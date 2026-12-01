@@ -191,6 +191,41 @@ async fn a_stale_release_changes_nothing_and_a_live_one_frees_the_scope() {
     }
 }
 
+/// A claim whose answer was dropped leaves its owner's lease with no fence:
+/// a release by that owner frees it whatever the epoch, and another
+/// owner's name changes nothing.
+#[tokio::test]
+async fn a_release_by_owner_frees_only_that_owners_lease() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, path) = board(&dir, format).await;
+        let a = claim(&store, "a", NOW).await;
+        let before = dump(&raw(&path));
+        assert!(
+            !store
+                .board_embed_release_owner(&scope(), "b")
+                .await
+                .expect("release"),
+            "{format:?}"
+        );
+        assert_eq!(dump(&raw(&path)), before, "{format:?}: not b's lease");
+        assert!(
+            store
+                .board_embed_release_owner(&scope(), "a")
+                .await
+                .expect("release"),
+            "{format:?}"
+        );
+        let state = store
+            .board_embed_state(&scope(), NOW + 1)
+            .await
+            .expect("state");
+        assert_eq!((state.owner, state.lease_live), (None, false), "{format:?}");
+        let b = claim(&store, "b", NOW + 1).await;
+        assert_eq!(b.epoch, a.epoch + 1, "{format:?}: the next claim raises it");
+    }
+}
+
 /// Another owner's fence, an old epoch, and an expired lease with no one
 /// after it: every fenced write refuses with the right reason and writes
 /// nothing.

@@ -635,6 +635,51 @@ async fn the_model_is_never_called_while_a_store_call_is_open() {
     }
 }
 
+/// A host stops the worker by dropping its turn. A claim the store wrote,
+/// whose answer never reached the worker, is still this worker's lease: the
+/// stop gives it up, so the next worker need not wait the lease out.
+#[tokio::test]
+async fn a_stop_while_the_claim_is_unanswered_gives_the_written_lease_up() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.store.row().claim_unanswered = true;
+    let mut worker = rig.worker("w1");
+    {
+        let turn = worker.turn();
+        tokio::pin!(turn);
+        let written = async {
+            while rig.store.row().owner.is_none() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            turn = &mut turn => panic!("the claim never answers: {turn:?}"),
+            () = written => {}
+        }
+    }
+    assert_eq!(
+        rig.store.row().owner.as_deref(),
+        Some("w1"),
+        "control: the store wrote the claim"
+    );
+    assert_eq!(
+        worker.fence(),
+        None,
+        "control: no answer reached the worker"
+    );
+
+    worker.stop().await.expect("stop");
+
+    assert_eq!(rig.store.row().owner, None, "the stop gave the lease up");
+    rig.store.row().claim_unanswered = false;
+    let next = rig.worker("w2").turn().await;
+    assert!(
+        matches!(next, Turn::Published { embedded: 1, .. }),
+        "{next:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_loop_sleeps_on_the_timer_and_gives_the_lease_up_when_told_to_stop() {
     let rig = Rig::new();
