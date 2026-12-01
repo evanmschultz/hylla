@@ -2730,20 +2730,36 @@ where
         // gets a new generation; before the embedding plan is final and before
         // the digest, so neither covers a row left open.
         let phase = PhaseClock::start(timings, &artifact, "unchanged");
-        let unchanged = match &kept_against {
-            Some(base) if base.keeps_vectors_under(&declaration) => {
-                crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated)
+        let keeps = kept_against
+            .as_ref()
+            .is_some_and(|base| base.keeps_vectors_under(&declaration));
+        let mut restated = restated;
+        // A kept row keeps its open vector, so a row whose kind is never
+        // embedded is kept only when it holds none. The store is asked about
+        // those rows alone, as they stood at the base, so a retry of this
+        // candidate decides the same way.
+        if keeps && let (Some(index), Some(at)) = (self.storage.vector(), request_base) {
+            let asked = crate::unchanged::never_embedded_with_open_rows(&cs.nodes, &reader.nodes);
+            if !asked.is_empty() {
+                restated.extend(
+                    index
+                        .vectors_open_at(&Scope::Artifact(artifact.clone()), &asked, at)
+                        .await
+                        .map_err(IngestError::ReadCheckpointBase)?,
+                );
             }
-            _ => {
-                if !reader.nodes.is_empty() {
-                    tracing::info!(
-                        artifact = %artifact,
-                        "re-ingest restates every row: the base's vectors were made under \
-                         another embedding declaration, or under one it did not record"
-                    );
-                }
-                crate::report::UnchangedReport::default()
+        }
+        let unchanged = if keeps {
+            crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated)
+        } else {
+            if !reader.nodes.is_empty() {
+                tracing::info!(
+                    artifact = %artifact,
+                    "re-ingest restates every row: the base's vectors were made under \
+                     another embedding declaration, or under one it did not record"
+                );
             }
+            crate::report::UnchangedReport::default()
         };
         drop(restated);
         drop(prior_edges);
@@ -5391,6 +5407,107 @@ mod tests {
         }
         assert_eq!(lock_nodes, locks.len(), "every lock file keeps its node");
         assert!(package_nodes > 0, "the readable locks gave package nodes");
+    }
+
+    /// The developer's rule: a lock file is never embedded. A store an older
+    /// build embedded still holds an open vector on its lock file node; an
+    /// ingest that finds the lock file unchanged does not keep that vector, so
+    /// vector search no longer returns the lock file.
+    #[tokio::test]
+    async fn a_kept_lock_file_does_not_keep_an_older_builds_vector() {
+        use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(
+            dir.path().join("Cargo.lock"),
+            lockfile_fixture("cargo/lock.toml"),
+        )
+        .expect("write Cargo.lock");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n")
+            .expect("write lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/lock-vector-closes", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (_, blob_dir) = blob_store();
+        let pipeline = || {
+            embedding_pipeline(
+                storage.clone(),
+                FsBlobStore::new(
+                    Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8"),
+                ),
+            )
+        };
+        pipeline()
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first ingest");
+
+        // What an older build left: the same open lock file row, embedded.
+        // The store embeds only an eligible row, so the vector is written
+        // while the row reads as code, and the lock file row is put back.
+        let lock_id = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("Cargo.lock")
+            .build();
+        let lock = storage.get_node(&scope, &lock_id).await.expect("lock node");
+        let mut as_code = lock.clone();
+        as_code.core.kind = "code.Function".into();
+        let apply_row = |node: Node| ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![node],
+            edges: Vec::new(),
+        };
+        storage
+            .apply(apply_row(as_code.clone()))
+            .await
+            .expect("row as code");
+        let vector = crate::testing::text_vector("Cargo.lock");
+        let index = Storage::vector(&storage).expect("vector capability");
+        index
+            .apply_embedding_outcomes(
+                &scope,
+                vec![EmbeddingWrite {
+                    node_id: lock_id.clone(),
+                    facet: EmbeddingFacet::Content,
+                    expected_version_start: lock.version.version_start,
+                    expected_content_fingerprint: as_code.core.content_fingerprint(),
+                    outcome: EmbeddingOutcome::Embedded(vector.clone()),
+                }],
+            )
+            .await
+            .expect("plant the vector");
+        storage.apply(apply_row(lock)).await.expect("row back");
+        let found = |hits: &[hylla_model::SearchHit]| hits.iter().any(|h| h.id == lock_id);
+        let k = NonZeroU32::new(1_000).unwrap();
+        let before = index.top_k(&vector, k, Some(&scope)).await.expect("search");
+        assert!(
+            found(&before),
+            "the planted vector is searchable: {before:?}"
+        );
+
+        let second = pipeline()
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("second ingest");
+        assert!(
+            second.unchanged.nodes > 0,
+            "the unchanged tree keeps its rows: {second:?}"
+        );
+        let after = index.top_k(&vector, k, Some(&scope)).await.expect("search");
+        assert!(
+            !found(&after),
+            "vector search skips the lock file: {after:?}"
+        );
+        let open = index
+            .vectors_open_at(
+                &scope,
+                std::slice::from_ref(&lock_id),
+                Snapshot::committed(2).unwrap(),
+            )
+            .await
+            .expect("read");
+        assert!(open.is_empty(), "no open vector on the lock file at HEAD");
     }
 
     /// The files `report` names as left out for `reason`, in report order.
