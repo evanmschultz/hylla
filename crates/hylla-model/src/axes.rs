@@ -56,6 +56,19 @@ pub enum AxisError {
         /// The offending start.
         start: i64,
     },
+    /// A predicate bound reached the value reserved for rows with no value
+    /// on that axis. Those rows are asked for by name, never by a bound.
+    #[error("{axis} predicate bound {bound} reaches the value reserved for rows with no {axis}")]
+    ReservedBound {
+        /// Which axis.
+        axis: Axis,
+        /// The offending bound (the number, for the version axis).
+        bound: i64,
+    },
+    /// An exact tail rule named the empty tail. The plain release is asked
+    /// for by [`TailRule::Exclude`].
+    #[error("an exact tail rule needs a non-empty tail")]
+    EmptyExactTail,
 }
 
 /// One of the three axes, named in errors.
@@ -386,31 +399,79 @@ pub enum AxisSelect<P> {
 }
 
 /// A read filter on the git axis.
+///
+/// Every bound is a real commit time, above [`NO_GIT`]: a bound at or below
+/// it would make a window overlap read return the rows with no git. Those
+/// rows are asked for only by [`Self::include_no_git`]. The constructors and
+/// the JSON reader refuse such a bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "GitPredicateWire")]
 pub struct GitPredicate {
     /// The point or range of commit times.
-    pub select: AxisSelect<i64>,
+    select: AxisSelect<i64>,
     /// Also return rows with no git. Off unless asked for by name.
-    #[serde(default)]
     pub include_no_git: bool,
+}
+
+/// The JSON form of [`GitPredicate`], checked before it becomes one.
+#[derive(Deserialize)]
+struct GitPredicateWire {
+    select: AxisSelect<i64>,
+    #[serde(default)]
+    include_no_git: bool,
+}
+
+impl TryFrom<GitPredicateWire> for GitPredicate {
+    type Error = AxisError;
+
+    fn try_from(wire: GitPredicateWire) -> Result<Self, AxisError> {
+        let mut pred = match wire.select {
+            AxisSelect::At(time) => Self::at(time)?,
+            AxisSelect::Range { start, end } => Self::range(start, end)?,
+        };
+        pred.include_no_git = wire.include_no_git;
+        Ok(pred)
+    }
+}
+
+/// Refuses a git bound at or below [`NO_GIT`].
+const fn git_bound(bound: i64) -> Result<i64, AxisError> {
+    if bound <= NO_GIT {
+        Err(AxisError::ReservedBound {
+            axis: Axis::Git,
+            bound,
+        })
+    } else {
+        Ok(bound)
+    }
 }
 
 impl GitPredicate {
     /// Rows current at commit time `time`.
-    #[must_use]
-    pub const fn at(time: i64) -> Self {
-        Self {
-            select: AxisSelect::At(time),
-            include_no_git: false,
+    ///
+    /// # Errors
+    /// [`AxisError::ReservedBound`] when `time <= NO_GIT`.
+    pub const fn at(time: i64) -> Result<Self, AxisError> {
+        match git_bound(time) {
+            Ok(time) => Ok(Self {
+                select: AxisSelect::At(time),
+                include_no_git: false,
+            }),
+            Err(err) => Err(err),
         }
     }
 
     /// Rows current at some time in `[start, end)`.
-    #[must_use]
-    pub const fn range(start: i64, end: i64) -> Self {
-        Self {
-            select: AxisSelect::Range { start, end },
-            include_no_git: false,
+    ///
+    /// # Errors
+    /// [`AxisError::ReservedBound`] when `start <= NO_GIT`.
+    pub const fn range(start: i64, end: i64) -> Result<Self, AxisError> {
+        match git_bound(start) {
+            Ok(start) => Ok(Self {
+                select: AxisSelect::Range { start, end },
+                include_no_git: false,
+            }),
+            Err(err) => Err(err),
         }
     }
 
@@ -419,6 +480,12 @@ impl GitPredicate {
     pub const fn including_no_git(mut self) -> Self {
         self.include_no_git = true;
         self
+    }
+
+    /// The point or range of commit times.
+    #[must_use]
+    pub const fn select(&self) -> AxisSelect<i64> {
+        self.select
     }
 
     /// True when a row with this git window passes the filter.
@@ -431,6 +498,46 @@ impl GitPredicate {
             AxisSelect::At(time) => pair.contains(time),
             AxisSelect::Range { start, end } => pair.overlaps(start, end),
         }
+    }
+}
+
+/// A pre-release tail named whole by [`TailRule::Exact`]. Never empty: the
+/// plain release has the empty tail and is asked for by [`TailRule::Exclude`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ExactTail(String);
+
+impl ExactTail {
+    /// The tail `text`, without a leading `-` (`rc.1`).
+    ///
+    /// # Errors
+    /// [`AxisError::EmptyExactTail`] when `text` is empty.
+    pub fn new(text: impl Into<String>) -> Result<Self, AxisError> {
+        let text = text.into();
+        if text.is_empty() {
+            return Err(AxisError::EmptyExactTail);
+        }
+        Ok(Self(text))
+    }
+
+    /// The tail text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ExactTail {
+    type Error = AxisError;
+
+    fn try_from(text: String) -> Result<Self, AxisError> {
+        Self::new(text)
+    }
+}
+
+impl From<ExactTail> for String {
+    fn from(tail: ExactTail) -> Self {
+        tail.0
     }
 }
 
@@ -449,14 +556,23 @@ pub enum TailRule {
     Include,
     /// Only rows whose tail is exactly this text. A plain release is not
     /// returned; a caller that wants both asks twice or uses [`Self::Include`].
-    Exact(String),
-    /// Only rows whose tail starts with this text and is not empty. A plain
-    /// release is not returned, even for an empty prefix; a caller that wants
-    /// both asks twice or uses [`Self::Include`].
+    Exact(ExactTail),
+    /// Only rows whose tail starts with this text and is not empty. The empty
+    /// prefix admits every tail. A plain release is not returned, even for the
+    /// empty prefix; a caller that wants both asks twice or uses
+    /// [`Self::Include`].
     StartsWith(String),
 }
 
 impl TailRule {
+    /// The rule that admits only the tail `text`.
+    ///
+    /// # Errors
+    /// [`AxisError::EmptyExactTail`] when `text` is empty.
+    pub fn exact(text: impl Into<String>) -> Result<Self, AxisError> {
+        ExactTail::new(text).map(Self::Exact)
+    }
+
     /// True when a row with this tail passes the rule. `tail` is the row's
     /// tail text, empty for a plain release.
     #[must_use]
@@ -464,7 +580,7 @@ impl TailRule {
         match self {
             Self::Exclude => tail.is_empty(),
             Self::Include => true,
-            Self::Exact(text) => !tail.is_empty() && tail == text,
+            Self::Exact(text) => tail == text.as_str(),
             Self::StartsWith(prefix) => !tail.is_empty() && tail.starts_with(prefix.as_str()),
         }
     }
@@ -478,39 +594,89 @@ impl TailRule {
 
 /// A read filter on the version axis.
 ///
-/// [`Self::matches`] judges a row's window; [`Self::tails`] judges the
-/// row's tail text. A row passes when both pass. A row with no version is
-/// judged by [`Self::include_no_version`] alone.
+/// [`Self::matches_window`] judges a row's window alone; [`Self::matches_row`]
+/// judges a row by its window and its tail text, by [`Self::tails`]. A row
+/// with no version is judged by [`Self::include_no_version`] alone.
+///
+/// Every bound is a real release number, zero or more: a bound below that
+/// would make a window overlap read return the rows with no version. Those
+/// rows are asked for only by [`Self::include_no_version`]. The constructors
+/// and the JSON reader refuse such a bound.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "VersionPredicateWire")]
 pub struct VersionPredicate {
     /// The point or range of versions.
-    pub select: AxisSelect<VersionPoint>,
+    select: AxisSelect<VersionPoint>,
     /// Also return rows with no version. Off unless asked for by name.
-    #[serde(default)]
     pub include_no_version: bool,
     /// Which tails pass. Left out of the wire form when it is the default.
-    #[serde(default, skip_serializing_if = "TailRule::is_exclude")]
+    #[serde(skip_serializing_if = "TailRule::is_exclude")]
     pub tails: TailRule,
+}
+
+/// The JSON form of [`VersionPredicate`], checked before it becomes one.
+#[derive(Deserialize)]
+struct VersionPredicateWire {
+    select: AxisSelect<VersionPoint>,
+    #[serde(default)]
+    include_no_version: bool,
+    #[serde(default)]
+    tails: TailRule,
+}
+
+impl TryFrom<VersionPredicateWire> for VersionPredicate {
+    type Error = AxisError;
+
+    fn try_from(wire: VersionPredicateWire) -> Result<Self, AxisError> {
+        let mut pred = match wire.select {
+            AxisSelect::At(point) => Self::at(point)?,
+            AxisSelect::Range { start, end } => Self::range(start, end)?,
+        };
+        pred.include_no_version = wire.include_no_version;
+        Ok(pred.with_tails(wire.tails))
+    }
+}
+
+/// Refuses a version bound whose number is below zero.
+const fn version_bound(bound: VersionPoint) -> Result<VersionPoint, AxisError> {
+    if bound.number < 0 {
+        Err(AxisError::ReservedBound {
+            axis: Axis::Version,
+            bound: bound.number,
+        })
+    } else {
+        Ok(bound)
+    }
 }
 
 impl VersionPredicate {
     /// Rows current at version `point`.
-    #[must_use]
-    pub const fn at(point: VersionPoint) -> Self {
-        Self {
-            select: AxisSelect::At(point),
-            include_no_version: false,
-            tails: TailRule::Exclude,
+    ///
+    /// # Errors
+    /// [`AxisError::ReservedBound`] when the point's number is below zero.
+    pub const fn at(point: VersionPoint) -> Result<Self, AxisError> {
+        match version_bound(point) {
+            Ok(point) => Ok(Self {
+                select: AxisSelect::At(point),
+                include_no_version: false,
+                tails: TailRule::Exclude,
+            }),
+            Err(err) => Err(err),
         }
     }
 
     /// Rows current at some version in `[start, end)`.
-    #[must_use]
-    pub const fn range(start: VersionPoint, end: VersionPoint) -> Self {
-        Self {
-            select: AxisSelect::Range { start, end },
-            include_no_version: false,
-            tails: TailRule::Exclude,
+    ///
+    /// # Errors
+    /// [`AxisError::ReservedBound`] when the start number is below zero.
+    pub const fn range(start: VersionPoint, end: VersionPoint) -> Result<Self, AxisError> {
+        match version_bound(start) {
+            Ok(start) => Ok(Self {
+                select: AxisSelect::Range { start, end },
+                include_no_version: false,
+                tails: TailRule::Exclude,
+            }),
+            Err(err) => Err(err),
         }
     }
 
@@ -528,9 +694,16 @@ impl VersionPredicate {
         self
     }
 
-    /// True when a row with this version window passes the filter.
+    /// The point or range of versions.
     #[must_use]
-    pub fn matches(&self, pair: &VersionPair) -> bool {
+    pub const fn select(&self) -> AxisSelect<VersionPoint> {
+        self.select
+    }
+
+    /// True when a row with this version window passes the filter, judged by
+    /// the window alone and never by the tail rule.
+    #[must_use]
+    pub fn matches_window(&self, pair: &VersionPair) -> bool {
         if pair.is_none() {
             return self.include_no_version;
         }
@@ -538,6 +711,18 @@ impl VersionPredicate {
             AxisSelect::At(point) => pair.contains(point),
             AxisSelect::Range { start, end } => pair.overlaps(start, end),
         }
+    }
+
+    /// True when a row with this version window and this tail text passes
+    /// the filter: the window and the tail rule both pass. `tail` is empty
+    /// for a plain release. A row with no version passes by
+    /// [`Self::include_no_version`] alone.
+    #[must_use]
+    pub fn matches_row(&self, pair: &VersionPair, tail: &str) -> bool {
+        if pair.is_none() {
+            return self.include_no_version;
+        }
+        self.matches_window(pair) && self.tails.admits(tail)
     }
 }
 
@@ -562,8 +747,8 @@ mod tests {
         assert!(!pair.contains(200), "end is outside");
         assert!(!pair.contains(99), "before start is outside");
         assert!(!pair.contains(201), "after end is outside");
-        assert!(GitPredicate::at(100).matches(&pair));
-        assert!(!GitPredicate::at(200).matches(&pair));
+        assert!(GitPredicate::at(100).unwrap().matches(&pair));
+        assert!(!GitPredicate::at(200).unwrap().matches(&pair));
     }
 
     #[test]
@@ -594,42 +779,51 @@ mod tests {
     #[test]
     fn ranges_are_half_open() {
         let pair = GitPair::new(100, 200).unwrap();
-        assert!(GitPredicate::range(150, 300).matches(&pair));
-        assert!(GitPredicate::range(199, 300).matches(&pair));
+        assert!(GitPredicate::range(150, 300).unwrap().matches(&pair));
+        assert!(GitPredicate::range(199, 300).unwrap().matches(&pair));
         assert!(
-            !GitPredicate::range(200, 300).matches(&pair),
+            !GitPredicate::range(200, 300).unwrap().matches(&pair),
             "touching end"
         );
         assert!(
-            !GitPredicate::range(50, 100).matches(&pair),
+            !GitPredicate::range(50, 100).unwrap().matches(&pair),
             "touching start"
         );
-        assert!(GitPredicate::range(50, 101).matches(&pair));
-        assert!(!GitPredicate::range(150, 150).matches(&pair), "empty range");
+        assert!(GitPredicate::range(50, 101).unwrap().matches(&pair));
+        assert!(
+            !GitPredicate::range(150, 150).unwrap().matches(&pair),
+            "empty range"
+        );
     }
 
     #[test]
     fn git_range_from_one_never_matches_no_git_unless_named() {
         let none = GitPair::NONE;
         assert_eq!((none.start(), none.end()), (NO_GIT, NO_GIT));
-        assert!(!GitPredicate::range(1, OPEN).matches(&none));
-        assert!(!GitPredicate::range(0, OPEN).matches(&none));
-        assert!(!GitPredicate::at(0).matches(&none));
+        assert!(!GitPredicate::range(1, OPEN).unwrap().matches(&none));
         assert!(
             GitPredicate::range(1, OPEN)
+                .unwrap()
                 .including_no_git()
                 .matches(&none)
         );
-        assert!(GitPredicate::at(5).including_no_git().matches(&none));
+        assert!(
+            GitPredicate::at(5)
+                .unwrap()
+                .including_no_git()
+                .matches(&none)
+        );
         // Naming no-git rows still returns the rows the range selects.
         let real = GitPair::new(10, 20).unwrap();
         assert!(
             GitPredicate::range(1, OPEN)
+                .unwrap()
                 .including_no_git()
                 .matches(&real)
         );
         assert!(
             !GitPredicate::range(30, OPEN)
+                .unwrap()
                 .including_no_git()
                 .matches(&real)
         );
@@ -640,10 +834,21 @@ mod tests {
         let none = VersionPair::NONE;
         assert_eq!(none.start().number, NO_VERSION);
         assert_eq!(none.end().number, NO_VERSION);
-        let all = VersionPredicate::range(VersionPoint::NONE, VersionPoint::OPEN);
-        assert!(!all.matches(&none));
-        assert!(!VersionPredicate::at(VersionPoint::NONE).matches(&none));
-        assert!(all.including_no_version().matches(&none));
+        let all = VersionPredicate::range(VersionPoint::tail(0), VersionPoint::OPEN).unwrap();
+        assert!(!all.matches_window(&none));
+        assert!(!all.matches_row(&none, ""));
+        assert!(
+            !VersionPredicate::at(VersionPoint::release(0))
+                .unwrap()
+                .matches_window(&none)
+        );
+        let named = all.including_no_version();
+        assert!(named.matches_window(&none));
+        assert!(named.matches_row(&none, ""));
+        assert!(
+            named.matches_row(&none, "rc.1"),
+            "no version: the tail rule is not asked"
+        );
     }
 
     #[test]
@@ -718,13 +923,13 @@ mod tests {
     #[test]
     fn predicates_round_trip_through_serde_and_default_the_none_flags() {
         for pred in [
-            GitPredicate::at(5),
-            GitPredicate::range(1, OPEN).including_no_git(),
+            GitPredicate::at(5).unwrap(),
+            GitPredicate::range(1, OPEN).unwrap().including_no_git(),
         ] {
             let json = serde_json::to_string(&pred).unwrap();
             assert_eq!(serde_json::from_str::<GitPredicate>(&json).unwrap(), pred);
         }
-        let v = VersionPredicate::range(VersionPoint::release(1), VersionPoint::OPEN);
+        let v = VersionPredicate::range(VersionPoint::release(1), VersionPoint::OPEN).unwrap();
         let json = serde_json::to_string(&v).unwrap();
         assert_eq!(serde_json::from_str::<VersionPredicate>(&json).unwrap(), v);
         let bare: GitPredicate = serde_json::from_str(r#"{"select":{"at":5}}"#).unwrap();
@@ -733,7 +938,7 @@ mod tests {
             serde_json::from_str(r#"{"select":{"at":{"number":1,"rank":1}}}"#).unwrap();
         assert!(!bare.include_no_version);
         assert_eq!(bare.tails, TailRule::Exclude);
-        assert_eq!(bare.select, AxisSelect::At(VersionPoint::release(1)));
+        assert_eq!(bare.select(), AxisSelect::At(VersionPoint::release(1)));
         let bad =
             serde_json::from_str::<VersionPredicate>(r#"{"select":{"at":{"number":1,"rank":2}}}"#);
         assert!(bad.is_err(), "a rank outside 0 and 1 is refused");
@@ -741,7 +946,7 @@ mod tests {
 
     #[test]
     fn version_predicate_tail_rule_round_trips_and_the_default_is_omitted() {
-        let plain = VersionPredicate::at(VersionPoint::release(1));
+        let plain = VersionPredicate::at(VersionPoint::release(1)).unwrap();
         let json = serde_json::to_string(&plain).unwrap();
         assert_eq!(
             json,
@@ -749,10 +954,11 @@ mod tests {
         );
         for rule in [
             TailRule::Include,
-            TailRule::Exact("rc.1".to_owned()),
+            TailRule::exact("rc.1").unwrap(),
             TailRule::StartsWith("rc".to_owned()),
         ] {
             let pred = VersionPredicate::range(VersionPoint::tail(1), VersionPoint::OPEN)
+                .unwrap()
                 .with_tails(rule.clone());
             let json = serde_json::to_string(&pred).unwrap();
             assert!(json.contains("\"tails\""), "{json}");
@@ -762,7 +968,7 @@ mod tests {
             );
         }
         assert_eq!(
-            serde_json::to_string(&TailRule::Exact("rc.1".to_owned())).unwrap(),
+            serde_json::to_string(&TailRule::exact("rc.1").unwrap()).unwrap(),
             r#"{"exact":"rc.1"}"#
         );
         assert_eq!(
@@ -789,13 +995,12 @@ mod tests {
 
     #[test]
     fn tail_rule_exact_admits_only_that_text_and_not_the_release() {
-        let rule = TailRule::Exact("rc.1".to_owned());
+        let rule = TailRule::exact("rc.1").unwrap();
         assert!(rule.admits("rc.1"));
         assert!(!rule.admits("rc.10"), "exact, not a prefix");
         assert!(!rule.admits("rc"));
         assert!(!rule.admits("RC.1"), "case counts");
         assert!(!rule.admits(""), "the release is not admitted");
-        assert!(!TailRule::Exact(String::new()).admits(""));
     }
 
     #[test]
@@ -808,7 +1013,107 @@ mod tests {
         assert!(!rule.admits("xrc"));
         assert!(!rule.admits(""), "the release is not admitted");
         let empty = TailRule::StartsWith(String::new());
-        assert!(empty.admits("anything"));
+        assert!(
+            empty.admits("anything"),
+            "the empty prefix admits every tail"
+        );
         assert!(!empty.admits(""), "the release is not admitted");
+    }
+
+    #[test]
+    fn predicates_read_from_json_refuse_bounds_that_reach_the_none_values() {
+        for json in [
+            r#"{"select":{"at":0}}"#,
+            r#"{"select":{"at":-5}}"#,
+            r#"{"select":{"range":{"start":0,"end":5}}}"#,
+            r#"{"select":{"range":{"start":-1,"end":5}}}"#,
+        ] {
+            let read = serde_json::from_str::<GitPredicate>(json);
+            assert!(read.is_err(), "{json}: {read:?}");
+        }
+        for json in [
+            r#"{"select":{"at":{"number":-1,"rank":1}}}"#,
+            r#"{"select":{"range":{"start":{"number":-1,"rank":1},"end":{"number":3,"rank":1}}}}"#,
+        ] {
+            let read = serde_json::from_str::<VersionPredicate>(json);
+            assert!(read.is_err(), "{json}: {read:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_exact_tail_is_refused_when_read_from_json() {
+        let read = serde_json::from_str::<TailRule>(r#"{"exact":""}"#);
+        assert!(read.is_err(), "{read:?}");
+        let read = serde_json::from_str::<VersionPredicate>(
+            r#"{"select":{"at":{"number":1,"rank":1}},"tails":{"exact":""}}"#,
+        );
+        assert!(read.is_err(), "{read:?}");
+    }
+
+    #[test]
+    fn an_empty_exact_tail_is_refused_at_construction() {
+        assert_eq!(TailRule::exact(""), Err(AxisError::EmptyExactTail));
+        assert_eq!(
+            ExactTail::new(String::new()),
+            Err(AxisError::EmptyExactTail)
+        );
+        assert_eq!(
+            TailRule::exact("rc.1").unwrap(),
+            TailRule::Exact(ExactTail::new("rc.1").unwrap())
+        );
+    }
+
+    #[test]
+    fn predicates_refuse_bounds_that_reach_the_none_values_at_construction() {
+        let git = |bound| AxisError::ReservedBound {
+            axis: Axis::Git,
+            bound,
+        };
+        assert_eq!(GitPredicate::at(NO_GIT), Err(git(0)));
+        assert_eq!(GitPredicate::at(-3), Err(git(-3)));
+        assert_eq!(GitPredicate::range(NO_GIT, OPEN), Err(git(0)));
+        assert_eq!(GitPredicate::range(-1, 5), Err(git(-1)));
+        assert!(GitPredicate::at(1).is_ok());
+        assert!(GitPredicate::range(1, OPEN).is_ok());
+        let version = |bound| AxisError::ReservedBound {
+            axis: Axis::Version,
+            bound,
+        };
+        assert_eq!(VersionPredicate::at(VersionPoint::NONE), Err(version(-1)));
+        assert_eq!(
+            VersionPredicate::range(VersionPoint::NONE, VersionPoint::OPEN),
+            Err(version(-1))
+        );
+        assert_eq!(
+            VersionPredicate::range(VersionPoint::tail(-7), VersionPoint::release(3)),
+            Err(version(-7))
+        );
+        assert!(VersionPredicate::at(VersionPoint::tail(0)).is_ok());
+        assert!(VersionPredicate::range(VersionPoint::release(0), VersionPoint::OPEN).is_ok());
+    }
+
+    #[test]
+    fn version_matches_row_judges_the_window_and_the_tail() {
+        let pair = VersionPair::new(VersionPoint::tail(10), VersionPoint::release(20)).unwrap();
+        let plain = VersionPredicate::at(VersionPoint::release(15)).unwrap();
+        assert!(plain.matches_window(&pair));
+        assert!(plain.matches_row(&pair, ""));
+        assert!(
+            !plain.matches_row(&pair, "rc.1"),
+            "the default rule leaves tails out"
+        );
+        assert!(
+            plain.matches_window(&pair),
+            "the window alone ignores the tail rule"
+        );
+        let rc = plain.clone().with_tails(TailRule::exact("rc.1").unwrap());
+        assert!(rc.matches_row(&pair, "rc.1"));
+        assert!(!rc.matches_row(&pair, "rc.2"));
+        assert!(!rc.matches_row(&pair, ""));
+        let outside = VersionPredicate::at(VersionPoint::release(30))
+            .unwrap()
+            .with_tails(TailRule::Include);
+        assert!(!outside.matches_row(&pair, ""), "the window must pass too");
+        assert!(!outside.matches_row(&pair, "rc.1"));
     }
 }

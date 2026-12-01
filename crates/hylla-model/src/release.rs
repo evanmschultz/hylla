@@ -20,7 +20,12 @@
 //! (never truncated/wrapped): 2^21 minor+patch headroom exceeds any real semver,
 //! and silently masking would alias distinct releases onto one packed value.
 //! Prerelease/build metadata (`-rc.1`, `+build`) has no numeric release order and
-//! is kept out of the packed value entirely — it rides on `VersionInfo::label`.
+//! is kept out of the packed value entirely. [`ReleaseName`] parses a whole name
+//! into the number, a [`ReleaseRank`] (whether a pre-release tail is present),
+//! the tail text and the build part; the rank orders a tail below its release
+//! on the version axis ([`crate::axes::VersionPoint`]), and the tail text is
+//! what a read matches by [`crate::axes::TailRule`]. [`VersionInfo::label`]
+//! carries the display label beside a [`Version`].
 
 use std::cmp::Ordering;
 
@@ -503,7 +508,9 @@ impl ReleaseName {
     }
 
     /// The pre-release tail without its leading `-` (`rc.1`, `SNAPSHOT`),
-    /// byte for byte as given; empty for a plain release.
+    /// byte for byte as given; empty for a plain release. Unlike
+    /// [`VersionInfo::label`] (`-rc.1`), it has no dash; the stored tail
+    /// column holds this form.
     #[must_use]
     pub fn tail(&self) -> &str {
         &self.tail

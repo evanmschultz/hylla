@@ -8,13 +8,11 @@
 //! (`=`/`<=`/`>=`/`<`/`>`) rather than always returning latest state as the Go
 //! MVP effectively did despite carrying the column. The old `as_of_version:
 //! Option<Snapshot>` point read is now the SUGAR [`SnapshotPredicate::at`]
-//! (equality) — one variant of the comparator set (typed temporal
-//! predicates, F12: storage stays snapshot-domain; version/git-hash ranges
-//! resolve to these snapshot predicates at the MCP layer).
+//! (equality) — one variant of the comparator set.
 //!
 //! The optional `version` and `git` fields filter by the version and git
-//! axes ([`crate::axes`]). A store that does not filter by one of them yet
-//! refuses a query that sets it.
+//! axes ([`crate::axes`]) beside the snapshot axis. A store that does not
+//! filter by one of them yet refuses a query that sets it, never ignores it.
 
 use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
@@ -25,11 +23,12 @@ use crate::ids::NodeId;
 use crate::scope::Scope;
 use crate::snapshot::Snapshot;
 
-/// A typed temporal comparator over the SNAPSHOT axis — the storage-domain
-/// predicate every node/edge read filters history by (F12).
+/// A typed temporal comparator over the SNAPSHOT axis — the predicate every
+/// node/edge read filters history by on that axis.
 ///
-/// Storage stays snapshot-domain: release-`Version` ranges and git-hash ranges
-/// are RESOLVED to these snapshot predicates at the MCP layer (never here).
+/// The version and git axes have their own predicates
+/// ([`VersionPredicate`], [`GitPredicate`]) in the `version` and `git`
+/// fields of [`NodeQuery`] and [`EdgeQuery`].
 /// Two distinct read shapes are encoded:
 ///
 /// - [`At`](Self::At) — POINT-IN-TIME / `as_of`: the single row whose half-open
@@ -270,16 +269,17 @@ mod tests {
         let node = NodeQuery {
             version: Some(
                 VersionPredicate::range(VersionPoint::release(1), VersionPoint::OPEN)
+                    .unwrap()
                     .with_tails(TailRule::StartsWith("rc".to_owned())),
             ),
-            git: Some(GitPredicate::at(1_700_000_000).including_no_git()),
+            git: Some(GitPredicate::at(1_700_000_000).unwrap().including_no_git()),
             ..Default::default()
         };
         let json = serde_json::to_string(&node).unwrap();
         assert_eq!(serde_json::from_str::<NodeQuery>(&json).unwrap(), node);
         let edge = EdgeQuery {
-            version: Some(VersionPredicate::at(VersionPoint::release(2))),
-            git: Some(GitPredicate::range(1, OPEN)),
+            version: Some(VersionPredicate::at(VersionPoint::release(2)).unwrap()),
+            git: Some(GitPredicate::range(1, OPEN).unwrap()),
             ..Default::default()
         };
         let json = serde_json::to_string(&edge).unwrap();

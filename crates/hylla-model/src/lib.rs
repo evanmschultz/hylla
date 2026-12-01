@@ -37,8 +37,8 @@ pub mod weights;
 
 pub use artifact::ArtifactRef;
 pub use axes::{
-    Axis, AxisError, AxisSelect, GitPair, GitPredicate, NO_GIT, NO_VERSION, OPEN, SnapshotPair,
-    TailRule, VersionPair, VersionPoint, VersionPredicate,
+    Axis, AxisError, AxisSelect, ExactTail, GitPair, GitPredicate, NO_GIT, NO_VERSION, OPEN,
+    SnapshotPair, TailRule, VersionPair, VersionPoint, VersionPredicate,
 };
 pub use blob::{BlobError, BlobRef};
 pub use changeset::{ChangeSet, ChangeSetError};

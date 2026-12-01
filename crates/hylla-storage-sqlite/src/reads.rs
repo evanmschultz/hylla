@@ -3140,8 +3140,8 @@ mod tests {
         let mut changes = make_changeset(scope.clone(), nodes);
         changes.edges = vec![edge_between(&artifact, "a", "b", at.value())];
         storage.apply(changes).await.expect("fixture");
-        let version = VersionPredicate::at(VersionPoint::release(1));
-        let git = GitPredicate::at(1_700_000_000);
+        let version = VersionPredicate::at(VersionPoint::release(1)).expect("version");
+        let git = GitPredicate::at(1_700_000_000).expect("git");
         let limit = NonZeroU32::new(10).expect("non-zero");
         let refused = |axis: Axis| {
             move |err: SqliteError| {
