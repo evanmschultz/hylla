@@ -28,9 +28,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::stream::{BoxStream, try_unfold};
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, ContainsSpan, Cursor, Edge, EdgeFamily, EdgeQuery, Enrichment,
-    Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Snapshot,
-    SnapshotPredicate, SnapshotWindow, Validate,
+    ArtifactRef, Axis, ConfidenceTier, ContainsSpan, Cursor, Edge, EdgeFamily, EdgeQuery,
+    Enrichment, GitPredicate, Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page,
+    Scope, Snapshot, SnapshotPredicate, SnapshotWindow, Validate, VersionPredicate,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
@@ -1632,6 +1632,9 @@ impl SqliteStorage {
         q: NodeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
+            return refused_stream(refused);
+        }
         let read = node_keyset_read(&q, NODE_COLUMNS);
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         Box::pin(row_stream(
@@ -1655,6 +1658,9 @@ impl SqliteStorage {
     /// predicates come from the same [`node_predicates`] the row read uses, so
     /// the two answers cannot drift.
     pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
+            return refused_stream(refused);
+        }
         let read = node_keyset_read(&q, NODE_ID_COLUMN);
         Box::pin(row_stream(
             self.conn.clone(),
@@ -1698,6 +1704,7 @@ impl SqliteStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, SqliteError> {
+        refuse_axis_filters(q.version.as_ref(), q.git.as_ref())?;
         let read = node_keyset_read(&q, NODE_COLUMNS);
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         self.keyset_page(
@@ -1767,6 +1774,9 @@ impl SqliteStorage {
         q: EdgeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
+            return refused_stream(refused);
+        }
         let read = edge_keyset_read(&q);
         Box::pin(row_stream(self.conn.clone(), read, row_to_edge, chunk_rows))
     }
@@ -1784,6 +1794,7 @@ impl SqliteStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, SqliteError> {
+        refuse_axis_filters(q.version.as_ref(), q.git.as_ref())?;
         let read = edge_keyset_read(&q);
         self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
             .await
@@ -2368,6 +2379,21 @@ pub(crate) fn row_to_work_receipt(row: &Row<'_>) -> Result<WorkReceiptRow, Sqlit
         pushed_at,
         seq,
     })
+}
+
+/// Refuses a read that filters by the version or git axis: no row of this
+/// store carries those axes yet, so the filter cannot be applied, and a read
+/// that ignored it would return rows the caller asked to leave out.
+fn refuse_axis_filters(
+    version: Option<&VersionPredicate>,
+    git: Option<&GitPredicate>,
+) -> Result<(), SqliteError> {
+    let axis = match (version, git) {
+        (Some(_), _) => Axis::Version,
+        (None, Some(_)) => Axis::Git,
+        (None, None) => return Ok(()),
+    };
+    Err(SqliteError::AxisFilterUnsupported { axis })
 }
 
 /// A stream that yields only `refused`.
@@ -3088,6 +3114,7 @@ mod tests {
     use futures::StreamExt;
     use hylla_model::{
         ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier as Tier, Snapshot, SnapshotPredicate,
+        VersionPoint,
     };
     use hylla_test_support::fixtures::{make_changeset, make_many_nodes, make_node, test_artifact};
     use pretty_assertions::assert_eq;
@@ -3098,6 +3125,78 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    #[tokio::test]
+    async fn a_query_with_a_version_or_git_axis_filter_is_refused_never_unfiltered() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let nodes = vec![
+            make_node(&artifact, "a", at.value()),
+            make_node(&artifact, "b", at.value()),
+        ];
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = vec![edge_between(&artifact, "a", "b", at.value())];
+        storage.apply(changes).await.expect("fixture");
+        let version = VersionPredicate::at(VersionPoint::release(1)).expect("version");
+        let git = GitPredicate::at(1_700_000_000).expect("git");
+        let limit = NonZeroU32::new(10).expect("non-zero");
+        let refused = |axis: Axis| {
+            move |err: SqliteError| {
+                assert!(
+                    matches!(err, SqliteError::AxisFilterUnsupported { axis: got } if got == axis),
+                    "{err:?}"
+                );
+            }
+        };
+        for (version, git, axis) in [
+            (Some(version.clone()), None, Axis::Version),
+            (None, Some(git), Axis::Git),
+            (Some(version.clone()), Some(git), Axis::Version),
+        ] {
+            let nodes = NodeQuery {
+                scope: Some(scope.clone()),
+                version: version.clone(),
+                git,
+                ..NodeQuery::default()
+            };
+            let edges = EdgeQuery {
+                scope: Some(scope.clone()),
+                version: version.clone(),
+                git,
+                ..EdgeQuery::default()
+            };
+            let check = refused(axis);
+            let streamed: Vec<_> = storage.nodes(nodes.clone()).collect().await;
+            assert_eq!(streamed.len(), 1, "one refusal, no rows");
+            for row in streamed {
+                check(row.expect_err("nodes refused"));
+            }
+            let ids: Vec<_> = storage.node_ids(nodes.clone()).collect().await;
+            assert_eq!(ids.len(), 1, "one refusal, no ids");
+            for id in ids {
+                check(id.expect_err("node ids refused"));
+            }
+            let page = storage.nodes_page(nodes, limit, None).await;
+            check(page.expect_err("node page refused"));
+            let streamed: Vec<_> = storage.edges(edges.clone()).collect().await;
+            assert_eq!(streamed.len(), 1, "one refusal, no rows");
+            for row in streamed {
+                check(row.expect_err("edges refused"));
+            }
+            let page = storage.edges_page(edges, limit, None).await;
+            check(page.expect_err("edge page refused"));
+        }
+        // Without the axis fields the same read returns the rows.
+        let plain = NodeQuery {
+            scope: Some(scope.clone()),
+            ..NodeQuery::default()
+        };
+        let rows: Vec<_> = storage.nodes(plain).collect().await;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(Result::is_ok));
     }
 
     #[tokio::test]

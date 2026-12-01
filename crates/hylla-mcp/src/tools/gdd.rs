@@ -3606,6 +3606,8 @@ impl HyllaServer {
             from: Some(from.clone()),
             to: Some(to.clone()),
             snapshot: None,
+            version: None,
+            git: None,
         });
         let mut matched: Option<Edge> = None;
         while let Some(row) = stream.next().await {
@@ -15075,6 +15077,8 @@ mod tests {
             from: Some(from.clone()),
             to: Some(to.clone()),
             snapshot: None,
+            version: None,
+            git: None,
         });
         let edge = stream.next().await.expect("edge row").expect("ok");
         assert_eq!(edge.edge_family, EdgeFamily::DependsOn);
@@ -15123,6 +15127,8 @@ mod tests {
             from: Some(from.clone()),
             to: Some(to.clone()),
             snapshot: None,
+            version: None,
+            git: None,
         });
         assert!(stream.next().await.is_none(), "no edge landed");
     }
@@ -15225,6 +15231,8 @@ mod tests {
             from: Some(from.clone()),
             to: Some(to.clone()),
             snapshot: None,
+            version: None,
+            git: None,
         });
         assert!(
             stream.next().await.is_none(),

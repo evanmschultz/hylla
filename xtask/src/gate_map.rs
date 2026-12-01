@@ -147,6 +147,24 @@ impl Project {
     }
 }
 
+/// The app's vitest project of specs that start real Node and Playwright programs
+/// (`REAL_PROGRAM_SPECS` in app/vite.config.ts). A Playwright start takes seconds, which a busy
+/// unit run stretches past any unit limit, so the project runs alone, after the unit run, on one
+/// worker; it exists only when [`REAL_PROGRAMS_ENV`] is `1`, so the unit run never meets it.
+pub const REAL_PROGRAMS_PROJECT: &str = "real-programs";
+/// The variable that makes [`REAL_PROGRAMS_PROJECT`] exist. A rerun of one of its tests keeps the
+/// step's environment, so it finds the test in this project.
+pub const REAL_PROGRAMS_ENV: &str = "XTASK_VITEST_REAL_PROGRAMS";
+
+/// vitest's arguments, from `app/`, for the real-programs run.
+pub fn vitest_real_programs_args() -> Vec<String> {
+    vec![
+        "run".to_owned(),
+        "--allowOnly=false".to_owned(),
+        format!("--project={REAL_PROGRAMS_PROJECT}"),
+    ]
+}
+
 /// A path shape. Every directory ends in `/`.
 pub enum Pat {
     Under(&'static str),
@@ -183,8 +201,14 @@ pub enum Effect {
     Tier(Tier),
     /// Only the vitest tests whose import graph holds this path (`vitest related`).
     VitestRelated(Project),
+    /// These app tests, which start the path by its file name: `vitest related` follows imports
+    /// only, so it would select none of them.
+    VitestTests(&'static [&'static str]),
     /// The project's whole suite.
     VitestFull(Project),
+    /// The app's real-programs run ([`REAL_PROGRAMS_PROJECT`]): its specs start the programs
+    /// these paths are, or read them, so `vitest related` cannot see them.
+    VitestRealPrograms,
     /// The root lock: the workspace members whose resolved dependencies changed.
     RootLock,
     /// The root manifest: the members inheriting a changed `[workspace.dependencies]` entry, and
@@ -198,6 +222,11 @@ pub enum Effect {
     Everything,
 }
 
+/// The app tests that start a wrapper, fixture or runner by its path ([`Effect::VitestTests`]).
+const OWNED_PROCESS_TEST: &str = "app/tests/owned-process.test.ts";
+const PHONE_VITE_TEST: &str = "app/tests/phone-vite.test.ts";
+const WORK_WRITES_TEST: &str = "app/tests/work-writes.test.ts";
+
 pub struct Rule {
     pub pat: Pat,
     pub effects: &'static [Effect],
@@ -206,7 +235,7 @@ pub struct Rule {
 
 use Effect::{
     E2eSpec, Everything, Owner, PackageAt, Prose, RealAppIfNative, RootLock, RootManifest,
-    Tier as T, VitestFull, VitestRelated,
+    Tier as T, VitestFull, VitestRealPrograms, VitestRelated, VitestTests,
 };
 
 /// The map. The FIRST matching rule decides; a path no rule matches selects every tier.
@@ -532,6 +561,16 @@ pub const RULES: &[Rule] = &[
     },
     // The real-app specs import some of the e2e helpers.
     Rule {
+        pat: Pat::File("app/tests/e2e/serve-session.ts"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            T(Tier::E2e),
+            RealAppIfNative,
+            VitestTests(&[WORK_WRITES_TEST]),
+        ],
+        why: "the MCP session runner the work-writes test starts by path",
+    },
+    Rule {
         pat: Pat::Under("app/tests/e2e/"),
         effects: &[T(Tier::FrontendStatic), T(Tier::E2e), RealAppIfNative],
         why: "the Playwright specs",
@@ -565,6 +604,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
+            VitestRealPrograms,
             T(Tier::E2e),
         ],
         why: "the browser tier's page-server lifetime owner",
@@ -574,18 +614,82 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
+            VitestRealPrograms,
             T(Tier::E2e),
         ],
         why: "the page-server exit and normal-teardown controls",
     },
     Rule {
+        pat: Pat::File("app/tests/page-server-watch.ts"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            VitestRealPrograms,
+            T(Tier::E2e),
+        ],
+        why: "how the browser tier's runner stops when its page server fails",
+    },
+    // The page-server suite starts real Playwright runs, so the real-programs run runs it, under
+    // its own Node config, from inside its leak check; neither is in the unit run.
+    Rule {
+        pat: Pat::File("app/tests/page-server.test.ts"),
+        effects: &[T(Tier::FrontendStatic), VitestRealPrograms],
+        why: "the page-server suite, which starts real Playwright runs",
+    },
+    Rule {
+        pat: Pat::File("app/tests/page-server-leaves-nothing.test.ts"),
+        effects: &[T(Tier::FrontendStatic), VitestRealPrograms],
+        why: "the page-server suite's leak check, which runs that suite",
+    },
+    Rule {
+        pat: Pat::File("app/tests/page-server.vitest.config.ts"),
+        effects: &[T(Tier::FrontendStatic), VitestRealPrograms],
+        why: "the Node config the page-server suite runs under",
+    },
+    Rule {
+        pat: Pat::File("app/tests/page-server-report.ts"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            VitestRealPrograms,
+        ],
+        why: "how the leak check reads the page-server suite's report",
+    },
+    Rule {
         pat: Pat::File("app/tests/owned-process.ts"),
-        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
         why: "the Playwright setup process owner",
     },
     Rule {
+        pat: Pat::File("app/tests/owned-child.mjs"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestTests(&[OWNED_PROCESS_TEST, PHONE_VITE_TEST]),
+            T(Tier::E2e),
+        ],
+        why: "the wrapper that ends an owned process's group for the Playwright setup",
+    },
+    Rule {
+        pat: Pat::Under("app/tests/fixtures/owned-child/"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestTests(&[OWNED_PROCESS_TEST]),
+            T(Tier::E2e),
+        ],
+        why: "the owned-child wrapper's controls",
+    },
+    Rule {
         pat: Pat::File("app/tests/nested-runner.ts"),
-        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            VitestRealPrograms,
+            T(Tier::E2e),
+        ],
         why: "how a Playwright spec reads a nested runner's failure",
     },
     Rule {
@@ -598,6 +702,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
+            VitestRealPrograms,
             PackageAt("xtask/"),
             T(Tier::RealApp),
             PackageAt("app/src-tauri/"),
@@ -610,6 +715,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
+            VitestRealPrograms,
             T(Tier::E2e),
             T(Tier::RealApp),
         ],
@@ -900,7 +1006,9 @@ pub fn is_front_end(rule: &Rule) -> bool {
                 e,
                 Prose
                     | VitestRelated(_)
+                    | VitestTests(_)
                     | VitestFull(_)
+                    | VitestRealPrograms
                     | E2eSpec
                     | RealAppIfNative
                     | T(Tier::FrontendStatic | Tier::E2e | Tier::RealApp)
@@ -1015,6 +1123,9 @@ pub struct Plan {
     pub decisions: Vec<(Tier, Result<String, String>)>,
     pub app: Vitest,
     pub mobile: Vitest,
+    /// Whether the app's real-programs run ([`REAL_PROGRAMS_PROJECT`]) runs: a changed path it
+    /// reads, or the whole app suite.
+    pub real_programs: bool,
     pub e2e: E2eSpecs,
     /// Each changed path and what it selected, for the report.
     pub routes: Vec<(String, String)>,
@@ -1489,6 +1600,7 @@ pub fn plan_with(
     let mut hit: BTreeMap<Tier, String> = BTreeMap::new();
     let mut app = Vitest::None;
     let mut mobile = Vitest::None;
+    let mut real_programs = false;
     let mut routes = Vec::new();
     let mut not_prose: Option<&str> = None;
     let mut e2e_specs: BTreeSet<String> = BTreeSet::new();
@@ -1625,6 +1737,12 @@ pub fn plan_with(
                     related(&mut mobile, path.clone());
                     said.push("vitest-mobile related".to_owned());
                 }
+                VitestTests(tests) => {
+                    for t in *tests {
+                        related(&mut app, (*t).to_owned());
+                    }
+                    said.push(format!("vitest-app {}", tests.join(" ")));
+                }
                 VitestFull(proj) => {
                     if *proj == Project::App {
                         app = Vitest::Full;
@@ -1632,6 +1750,10 @@ pub fn plan_with(
                         mobile = Vitest::Full;
                     }
                     said.push(format!("vitest-{} whole", proj.dir()));
+                }
+                VitestRealPrograms => {
+                    real_programs = true;
+                    said.push(format!("vitest-app {REAL_PROGRAMS_PROJECT}"));
                 }
                 RealAppIfNative => {
                     let why = if pkgs.2.contains(path) {
@@ -1733,6 +1855,8 @@ pub fn plan_with(
         app = Vitest::Full;
         mobile = Vitest::Full;
     }
+    // The whole app suite holds its real-programs run.
+    let real_programs = real_programs || app == Vitest::Full;
 
     let names = |g: Graph| -> Vec<&str> {
         reached
@@ -1799,7 +1923,9 @@ pub fn plan_with(
                     .cloned()
                     .or_else(|| has(FE_API).then(|| format!("reaches {FE_API}, the devserver"))),
                 Tier::VitestApp => match &app {
-                    Vitest::None => None,
+                    Vitest::None => {
+                        real_programs.then(|| format!("the {REAL_PROGRAMS_PROJECT} run alone"))
+                    }
                     Vitest::Full => Some("the whole app suite".to_owned()),
                     Vitest::Related(s) => {
                         Some(format!("the tests importing {} changed file(s)", s.len()))
@@ -1842,6 +1968,7 @@ pub fn plan_with(
         decisions,
         app,
         mobile,
+        real_programs,
         e2e,
         routes,
     }
@@ -2020,6 +2147,12 @@ pub fn shell(
     };
     out.push(sh_array("GATE_VITEST_APP", &vitest(&p.app)));
     out.push(sh_array("GATE_VITEST_MOBILE", &vitest(&p.mobile)));
+    let real_programs = if p.real_programs {
+        vitest_real_programs_args()
+    } else {
+        Vec::new()
+    };
+    out.push(sh_array("GATE_VITEST_REAL_PROGRAMS", &real_programs));
     // Bare words, so the line reads as the paths it names; only a plain path is ever narrowed.
     let specs: Vec<&str> = match &p.e2e {
         E2eSpecs::Specs(s) => s.iter().map(String::as_str).collect(),
@@ -4448,11 +4581,106 @@ GATE_FLAKES=/owned/flakes
         let pkgs = real();
         for file in [
             "app/tests/page-server.mjs",
+            "app/tests/page-server-watch.ts",
             "app/tests/fixtures/page-server-exit/server.mjs",
         ] {
             let plan = of(&pkgs, &[file]);
             assert!(run_set(&plan).contains("e2e"), "{file}");
             assert!(plan.everything.is_none());
+        }
+    }
+
+    /// Each path the real-programs run reads selects that run, and with it the vitest-app tier,
+    /// though no app unit test imports the path; an ordinary app test selects neither the run
+    /// nor the whole suite; every whole app suite holds it. The recipe gets the run's arguments,
+    /// or none.
+    #[test]
+    fn real_program_inputs_run_the_real_programs_run() {
+        let pkgs = real();
+        for file in [
+            "app/tests/page-server.test.ts",
+            "app/tests/page-server-leaves-nothing.test.ts",
+            "app/tests/page-server.vitest.config.ts",
+            "app/tests/page-server-report.ts",
+            "app/tests/page-server.mjs",
+            "app/tests/page-server-watch.ts",
+            "app/tests/fixtures/page-server-exit/owner.mjs",
+            "app/tests/nested-runner.ts",
+            "app/tests/fixture-bound.ts",
+            "app/tests/fixture-bound-protocol.json",
+        ] {
+            let plan = of(&pkgs, &[file]);
+            assert!(plan.everything.is_none(), "{file}: {:?}", plan.everything);
+            assert!(plan.real_programs, "{file}");
+            assert!(run_set(&plan).contains("vitest-app"), "{file}");
+        }
+        let ordinary = of(&pkgs, &["app/tests/fixture-bound.test.ts"]);
+        assert!(!ordinary.real_programs);
+        assert!(run_set(&ordinary).contains("vitest-app"));
+        let whole = of(&pkgs, &["app/vite.config.ts"]);
+        assert_eq!(whole.app, Vitest::Full);
+        assert!(whole.real_programs);
+
+        let line = |p: &Plan| -> String {
+            shell(&root(), &pkgs, p, &p.decisions, &Err("a test".to_owned()))
+                .into_iter()
+                .find(|l| l.starts_with("GATE_VITEST_REAL_PROGRAMS="))
+                .expect("the plan names the real-programs run's arguments")
+        };
+        assert_eq!(line(&ordinary), "GATE_VITEST_REAL_PROGRAMS=()");
+        let alone = of(&pkgs, &["app/tests/page-server.test.ts"]);
+        assert_eq!(alone.app, Vitest::None);
+        assert_eq!(
+            line(&alone),
+            "GATE_VITEST_REAL_PROGRAMS=('run' '--allowOnly=false' '--project=real-programs')"
+        );
+    }
+
+    /// A wrapper, fixture or runner that an app test starts by its path, and no test imports,
+    /// runs that test: `vitest related` alone would select nothing and pass. Each named test is
+    /// on disk, so a rename cannot leave the rule naming nothing.
+    #[test]
+    fn a_path_a_test_starts_runs_that_test() {
+        let pkgs = real();
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "app/tests/owned-child.mjs",
+                &[OWNED_PROCESS_TEST, PHONE_VITE_TEST],
+            ),
+            (
+                "app/tests/fixtures/owned-child/parent.mjs",
+                &[OWNED_PROCESS_TEST],
+            ),
+            (
+                "app/tests/fixtures/owned-child/holder.mjs",
+                &[OWNED_PROCESS_TEST],
+            ),
+            ("app/tests/e2e/serve-session.ts", &[WORK_WRITES_TEST]),
+        ];
+        for (file, tests) in cases {
+            let plan = of(&pkgs, &[file]);
+            assert!(plan.everything.is_none(), "{file}: {:?}", plan.everything);
+            assert!(run_set(&plan).contains("vitest-app"), "{file}");
+            let Vitest::Related(ref named) = plan.app else {
+                panic!("{file}: the app plan is {:?}", plan.app);
+            };
+            for t in *tests {
+                assert!(named.contains(*t), "{file}: {t} is not run: {named:?}");
+                assert!(root().join(t).is_file(), "{t} is gone");
+            }
+            let line = shell(
+                &root(),
+                &pkgs,
+                &plan,
+                &plan.decisions,
+                &Err("a test".to_owned()),
+            )
+            .into_iter()
+            .find(|l| l.starts_with("GATE_VITEST_APP="))
+            .expect("the plan names the app run's arguments");
+            for t in *tests {
+                assert!(line.contains(t), "{file}: {line}");
+            }
         }
     }
 
@@ -4484,6 +4712,8 @@ GATE_FLAKES=/owned/flakes
         for file in [
             "app/tests/vite-warm-entry.ts",
             "app/tests/owned-process.ts",
+            "app/tests/owned-child.mjs",
+            "app/tests/fixtures/owned-child/parent.mjs",
             "app/tests/nested-runner.ts",
             "app/tests/fixtures/vite-warm-entry/nested-failure.config.ts",
             "app/tests/fixtures/vite-warm-entry/controls.config.ts",
@@ -5116,21 +5346,51 @@ GATE_FLAKES=/owned/flakes
             "GATE_XTASK is not set before step()"
         );
         let keep = "--run \"$GATE_FLAKES\" --keep-in \"$GATE_ROOT\"";
-        for (tier, var) in [
-            ("vitest-app", "GATE_VITEST_APP"),
-            ("vitest-mobile", "GATE_VITEST_MOBILE"),
+        // The app's two vitest steps sit in its tier's block, each run only when the plan gave
+        // it arguments: vitest with none would watch.
+        let app = r
+            .split_once("if runs vitest-app; then\n")
+            .expect("the vitest-app tier is gated")
+            .1
+            .split_once("\nfi\n")
+            .expect("the vitest-app tier ends")
+            .0;
+        // Each step has its own suite name, so its inventory and work files are its own; the
+        // real-programs run comes after the unit run.
+        let mut at = Vec::new();
+        for (step, var, env) in [
+            ("vitest-app", "GATE_VITEST_APP", String::new()),
+            (
+                "vitest-real-programs",
+                "GATE_VITEST_REAL_PROGRAMS",
+                format!("{REAL_PROGRAMS_ENV}=1 "),
+            ),
         ] {
-            let line = r
-                .lines()
-                .find(|l| l.starts_with(&format!("runs {tier} && step {tier} ")))
-                .unwrap_or_else(|| panic!("no {tier} step"));
-            assert!(
-                line.ends_with(&format!(
-                    "cargo xtask gate-flakes {tier} {keep} -- \"${{{var}[@]}}\""
-                )),
-                "{line}"
+            let want = format!(
+                "[ ${{#{var}[@]}} -eq 0 ] || step {step} env {env}CARGO_TARGET_DIR=\"$GATE_TARGET\" \
+                 cargo xtask gate-flakes {step} {keep} -- \"${{{var}[@]}}\""
             );
+            let line = app.lines().position(|l| l.trim() == want);
+            assert!(
+                line.is_some(),
+                "no `{want}` in the vitest-app block:\n{app}"
+            );
+            at.extend(line);
         }
+        assert!(
+            at[0] < at[1],
+            "the real-programs run is not after the unit run:\n{app}"
+        );
+        let mobile = r
+            .lines()
+            .find(|l| l.starts_with("runs vitest-mobile && step vitest-mobile "))
+            .expect("no vitest-mobile step");
+        assert!(
+            mobile.ends_with(&format!(
+                "cargo xtask gate-flakes vitest-mobile {keep} -- \"${{GATE_VITEST_MOBILE[@]}}\""
+            )),
+            "{mobile}"
+        );
         let joined = r.replace("\\\n", " ");
         let open = "if runs e2e; then\n";
         let block = joined[joined.find(open).unwrap()..]

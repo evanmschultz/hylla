@@ -9,11 +9,22 @@ vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
     ...actual,
-    spawn: () =>
-      actual.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        detached: true,
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
+    // The real wrapper, around a stand-in for Vite that runs until stopped or
+    // for 20 s at most. Any other spawn passes through unchanged.
+    spawn: (
+      file: string,
+      args: readonly string[],
+      options: import("node:child_process").SpawnOptions,
+    ) => {
+      const [wrapper] = args;
+      if (!wrapper?.endsWith("/owned-child.mjs"))
+        return actual.spawn(file, args, options);
+      return actual.spawn(
+        file,
+        [wrapper, process.execPath, "-e", "setTimeout(() => {}, 20_000)"],
+        options,
+      );
+    },
   };
 });
 

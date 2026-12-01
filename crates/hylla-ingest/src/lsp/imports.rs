@@ -15,7 +15,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use bage::facts::Resolution;
-use bage::lsp::Client;
+use bage::lsp::{Client, LspError, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
@@ -27,11 +27,14 @@ use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
-use crate::lsp::symbols::{ContainmentDepth, SymbolError};
+use crate::lsp::symbols::{self, Ask, ContainmentDepth, OnRefusal, SymbolError};
 use crate::parser::FileFacts;
 
 /// Provenance of every edge this pass builds.
 pub const LSP_IMPORTS_PROVENANCE: &str = "lsp.definition@0.1.0";
+
+/// The pass's name in its progress lines and failures.
+const PASS: &str = "imports";
 
 /// The import pass could not build its edges.
 #[derive(Debug, Error)]
@@ -187,7 +190,8 @@ struct Definition {
 }
 
 /// Asks every session where each definite use of an imported name is defined,
-/// and turns the answers into `imports` edges.
+/// and turns the answers into `imports` edges. Up to `in_flight` questions
+/// are outstanding on each server at once.
 ///
 /// `root` is the absolute directory the servers were opened at, holding the
 /// same bytes `documents` reads. Each server first passes its readiness gate
@@ -201,6 +205,7 @@ pub async fn build(
     sessions: &mut LspSessions,
     root: &Utf8Path,
     parallelism: NonZeroUsize,
+    in_flight: NonZeroUsize,
     units: &EmbeddingUnits,
     documents: &Documents,
     ready: &Arc<ReadyGates>,
@@ -332,7 +337,14 @@ pub async fn build(
                 let Some(plan) = plans.get(scope.language()) else {
                     return Ok((Vec::new(), Vec::new()));
                 };
-                definitions(client, &absolute, scope, &plan.within(scope), &ready)
+                definitions(
+                    client,
+                    &absolute,
+                    scope,
+                    &plan.within(scope),
+                    &ready,
+                    in_flight,
+                )
             })
             .await
     };
@@ -410,14 +422,15 @@ pub async fn build(
 }
 
 /// Runs on the blocking pool: gate, then every definition query of one
-/// language. Returns the definitions found and the uses that found none
-/// outside their own file.
+/// language, up to `in_flight` at once. Returns the definitions found and the
+/// uses that found none outside their own file.
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
     scope: &SessionScope,
     plan: &Plan,
     ready: &ReadyGates,
+    in_flight: NonZeroUsize,
 ) -> Result<(Vec<Definition>, Vec<UnresolvedImport>), PassFailure> {
     if plan.queries.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -428,46 +441,34 @@ fn definitions(
     // declaring nothing has no declaration to judge readiness at, and each
     // use its server leaves in the file is reported unresolved below.
     ready.wait(scope, client, root, None)?;
+    let mut progress = symbols::QueryProgress::new(PASS, scope.label(), plan.queries.len());
+    let answers = reached(root, &plan.queries, in_flight, &mut progress, |asked| {
+        symbols::definition_many(client, root, asked, in_flight)
+    })?;
     let mut found = Vec::new();
     let mut stayed = Vec::new();
-    let mut progress =
-        crate::lsp::symbols::QueryProgress::new("imports", scope.label(), plan.queries.len());
-    for query in &plan.queries {
-        progress.tick();
+    for (query, answers) in plan.queries.iter().zip(answers) {
         let absolute = root.join(&query.path);
-        let here = query.document.text();
         // Reached a declaration: in another file, or one of this file's own.
         let mut resolved = false;
-        for at in definition_or_refusal(client, &absolute, here, query.line, query.character)? {
-            // An answer inside the asking file says nothing about another file:
-            // a package qualifier resolves to its own import declaration (gopls
-            // does exactly this). Ask the server again where IT pointed — one
-            // bounded hop, so the target is still the server's answer and never
-            // an inference of ours.
-            let answers = if at.path == absolute.as_str() {
-                definition_or_refusal(client, &absolute, here, at.start_line, at.start_char)?
-            } else {
-                vec![at]
-            };
-            for at in answers {
-                resolved = resolved
-                    || !crate::lsp::ready::same_file(&at.path, &absolute)
-                    || query
-                        .document
-                        .byte_offset(at.start_line, at.start_char)
-                        .is_ok_and(|byte| {
-                            plan.declared
-                                .get(&query.path)
-                                .is_some_and(|names| names.contains(&(byte as u64)))
-                        });
-                found.push(Definition {
-                    from: query.from.clone(),
-                    from_file: query.from_file.clone(),
-                    path: at.path,
-                    line: at.start_line,
-                    character: at.start_char,
-                });
-            }
+        for at in answers {
+            resolved = resolved
+                || !crate::lsp::ready::same_file(&at.path, &absolute)
+                || query
+                    .document
+                    .byte_offset(at.start_line, at.start_char)
+                    .is_ok_and(|byte| {
+                        plan.declared
+                            .get(&query.path)
+                            .is_some_and(|names| names.contains(&(byte as u64)))
+                    });
+            found.push(Definition {
+                from: query.from.clone(),
+                from_file: query.from_file.clone(),
+                path: at.path,
+                line: at.start_line,
+                character: at.start_char,
+            });
         }
         if !resolved {
             stayed.push(UnresolvedImport {
@@ -481,32 +482,125 @@ fn definitions(
     Ok((found, stayed))
 }
 
-/// The server's definitions at a position, with a ready server's refusal read
-/// as none: its own word that it cannot follow the name out of the file (gopls
-/// refuses a package it cannot find), so the use is reported unresolved.
-/// Silence, a closed connection and a server that never became ready
-/// still fail the pass.
-fn definition_or_refusal(
-    client: &mut Client,
-    absolute: &Utf8Path,
-    text: &str,
-    line: u32,
-    character: u32,
-) -> Result<Vec<bage::lsp::SymbolLocation>, PassFailure> {
-    match client.definition(absolute.as_str(), text, line, character) {
-        Ok(found) => Ok(found),
-        Err(bage::lsp::LspError::Refused { message, .. }) => {
-            tracing::debug!(
-                path = %absolute,
-                line,
-                character,
-                %message,
-                "a ready server refused a definition query; the use is reported unresolved"
-            );
-            Ok(Vec::new())
-        }
-        Err(e) => Err(e.into()),
-    }
+/// Where one first answer leads.
+enum Hop {
+    /// Another file: the answer stands.
+    Elsewhere(SymbolLocation),
+    /// The asking file: the answer at this index of the chunk's second asks
+    /// takes its place.
+    Again(usize),
+}
+
+/// Every query's definitions, a chunk at a time through `send`: first at each
+/// use, then once more at each answer that stayed inside the asking file.
+///
+/// An answer inside the asking file says nothing about another file: a package
+/// qualifier resolves to its own import declaration (gopls does exactly this).
+/// The server is asked again where IT pointed, one bounded hop, so the target
+/// is still the server's answer and never an inference of ours.
+///
+/// A ready server's refusal, at either hop, is read as no answer: its own word
+/// that it cannot follow the name out of the file (gopls refuses a package it
+/// cannot find), so the use is reported unresolved. Silence, a closed
+/// connection and a server that never became ready still fail the pass, at the
+/// first query in plan order whose ask failed, and no query of a later chunk
+/// is asked.
+fn reached(
+    root: &Utf8Path,
+    queries: &[Query],
+    in_flight: NonZeroUsize,
+    progress: &mut symbols::QueryProgress<'_>,
+    mut send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<SymbolLocation>, LspError>>,
+) -> symbols::Answers<SymbolLocation> {
+    let asks: Vec<Ask<'_>> = queries
+        .iter()
+        .map(|query| Ask {
+            path: &query.path,
+            text: query.document.text(),
+            line: query.line,
+            character: query.character,
+        })
+        .collect();
+    symbols::ask_in_chunks(
+        PASS,
+        &asks,
+        in_flight,
+        OnRefusal::Empty,
+        progress,
+        |chunk| {
+            let mut again: Vec<Ask<'_>> = Vec::new();
+            let mut hops: Vec<Result<Vec<Hop>, LspError>> = Vec::with_capacity(chunk.len());
+            // No second ask is needed for a query after the chunk's first failure:
+            // that failure is the one the chunk reports.
+            let mut stopped = false;
+            for (ask, answer) in chunk.iter().zip(send(chunk)) {
+                if stopped {
+                    hops.push(Ok(Vec::new()));
+                    continue;
+                }
+                let answer = match answer {
+                    Ok(answer) => answer,
+                    Err(e) => {
+                        stopped = !matches!(e, LspError::Refused { .. });
+                        hops.push(Err(e));
+                        continue;
+                    }
+                };
+                let absolute = root.join(ask.path);
+                hops.push(Ok(answer
+                    .into_iter()
+                    .map(|at| {
+                        if at.path == absolute.as_str() {
+                            again.push(Ask {
+                                line: at.start_line,
+                                character: at.start_char,
+                                ..*ask
+                            });
+                            Hop::Again(again.len() - 1)
+                        } else {
+                            Hop::Elsewhere(at)
+                        }
+                    })
+                    .collect()));
+            }
+            let mut second: Vec<Option<Result<Vec<SymbolLocation>, LspError>>> = if again.is_empty()
+            {
+                Vec::new()
+            } else {
+                send(&again).into_iter().map(Some).collect()
+            };
+            hops.into_iter()
+                .map(|hops| {
+                    let mut found = Vec::new();
+                    for hop in hops? {
+                        let index = match hop {
+                            Hop::Elsewhere(at) => {
+                                found.push(at);
+                                continue;
+                            }
+                            Hop::Again(index) => index,
+                        };
+                        match second[index].take().expect("one answer per second ask") {
+                            Ok(answers) => found.extend(answers),
+                            Err(LspError::Refused { message, .. }) => {
+                                let ask = &again[index];
+                                tracing::debug!(
+                                    pass = PASS,
+                                    path = %ask.path,
+                                    line = ask.line,
+                                    character = ask.character,
+                                    %message,
+                                    "a ready server refused a query; the use is reported unresolved"
+                                );
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    Ok(found)
+                })
+                .collect()
+        },
+    )
 }
 
 /// The DEEPEST unit whose span holds `byte`, by containment.
@@ -552,6 +646,120 @@ mod tests {
             end,
             depth,
         }
+    }
+
+    const FOUR: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+
+    /// Ten uses on lines 0 to 9 of `src/lib.rs`.
+    fn queries() -> Vec<Query> {
+        let document = Arc::new(Document::new("x\n".repeat(50)));
+        let file = unit("src/lib.rs", 0, 100, 0).id;
+        (0..10u32)
+            .map(|n| Query {
+                from: unit(&format!("u{n}"), 0, 1, 1).id,
+                from_file: file.clone(),
+                path: "src/lib.rs".into(),
+                document: Arc::clone(&document),
+                line: n,
+                character: 4,
+                name: format!("n{n}"),
+            })
+            .collect()
+    }
+
+    fn at(path: &str, line: u32) -> SymbolLocation {
+        SymbolLocation {
+            path: path.to_owned(),
+            start_line: line,
+            start_char: 0,
+            end_line: line,
+            end_char: 1,
+        }
+    }
+
+    fn reached_by(
+        queries: &[Query],
+        send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<SymbolLocation>, LspError>>,
+    ) -> symbols::Answers<SymbolLocation> {
+        let mut progress = symbols::QueryProgress::new(PASS, "rust", queries.len());
+        reached(Utf8Path::new("/root"), queries, FOUR, &mut progress, send)
+    }
+
+    /// Use 1's first answer is inside its own file, so the server is asked
+    /// again there and that answer takes its place; use 2's first answer is
+    /// refused, which is no answer. Every other use is answered in another
+    /// file at its own line.
+    #[test]
+    fn an_answer_in_the_asking_file_is_asked_again_and_a_refusal_is_none() {
+        let queries = queries();
+        let mut sent = Vec::new();
+        let answers = reached_by(&queries, |chunk| {
+            chunk
+                .iter()
+                .map(|ask| {
+                    sent.push(ask.line);
+                    match ask.line {
+                        1 => Ok(vec![at("/root/src/lib.rs", 30), at("/root/src/b.rs", 1)]),
+                        2 => Err(LspError::Refused {
+                            method: "textDocument/definition".to_owned(),
+                            code: Some(0),
+                            message: "no package".to_owned(),
+                        }),
+                        30 => Ok(vec![at("/root/src/a.rs", 40)]),
+                        line => Ok(vec![at("/root/src/a.rs", line)]),
+                    }
+                })
+                .collect()
+        })
+        .expect("every use answered");
+        assert_eq!(answers.len(), 10);
+        assert_eq!(
+            answers[1],
+            [at("/root/src/a.rs", 40), at("/root/src/b.rs", 1)],
+            "the second answer stands where the first was, in order"
+        );
+        assert!(answers[2].is_empty());
+        for n in [0, 3, 4, 9] {
+            assert_eq!(answers[n], [at("/root/src/a.rs", n as u32)]);
+        }
+        assert_eq!(
+            sent,
+            [0, 1, 2, 3, 30, 4, 5, 6, 7, 8, 9],
+            "the second ask follows its chunk's first asks"
+        );
+    }
+
+    /// The stop rule: a closed server at use 5's ask fails the pass, and no
+    /// use of the chunk after it is asked.
+    #[test]
+    fn a_failure_stops_the_pass_before_the_next_chunk() {
+        let queries = queries();
+        let mut sent = Vec::new();
+        let failure = reached_by(&queries, |chunk| {
+            chunk
+                .iter()
+                .map(|ask| {
+                    sent.push(ask.line);
+                    if ask.line == 5 {
+                        Err(LspError::Closed {
+                            method: "textDocument/definition".to_owned(),
+                        })
+                    } else {
+                        Ok(vec![at("/root/src/a.rs", ask.line)])
+                    }
+                })
+                .collect()
+        })
+        .expect_err("a closed server fails the pass");
+        assert!(
+            matches!(failure, PassFailure::Server(LspError::Closed { .. })),
+            "{failure:?}"
+        );
+        assert_eq!(
+            sent,
+            (0..8).collect::<Vec<_>>(),
+            "chunk three is never sent"
+        );
     }
 
     #[test]

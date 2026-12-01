@@ -90,7 +90,7 @@ pub use defaults::{
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Driven, Engine,
     EngineError, RetryPolicy, RunReport, RunSpec, RunStart, RunStatus, SpawnAuthority, StepCache,
-    StepResult, SuspendedGate, refuse_unknown_end,
+    StepResult, SuspendedGate, TypedStepTarget, refuse_unknown_end,
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,

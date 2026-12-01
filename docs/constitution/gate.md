@@ -318,8 +318,9 @@ passes a thread or job count, and the recipe sets none.
   does not run the browser matrix.
   A retry-only pass fails when the local producer sets `--fail-on-flaky-tests`
   (`E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is not a clean first pass.
-- **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile`, `e2e` and the real-app
-  tier, through `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
+- **The recipe does the re-run itself** for `vitest-app` (its unit run, and its real-programs run
+  as the step `vitest-real-programs`, whose inventory `gate-run record` reads with the unit run's),
+  `vitest-mobile`, `e2e` and the real-app tier, through `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
   - The failed tests come from the tool's own reports, never from console text: Playwright's
     `--reporter=json`, and for vitest its `--reporter=json` plus the gate's second report,
     `xtask/src/gate_flakes_vitest_reporter.mjs`, through vitest's Reporter API. vitest's JSON report
@@ -682,9 +683,14 @@ runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 # and format, and `licence lists current`. The vitest steps run each project's binary as
 # `ci-job frontend-unit` does, narrowed by the plan to `vitest related` where it can be, through
 # `gate-flakes`, which reads vitest's JSON report and re-runs only a timeout. All need
-# `pnpm install --frozen-lockfile` in app/ AND mobile/.
+# `pnpm install --frozen-lockfile` in app/ AND mobile/. The app's real-programs run (specs that
+# start real Node and Playwright programs) runs after the unit run, alone, on one worker; the
+# plan gives it its own arguments, empty when nothing it reads changed.
 runs frontend-static && step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-static
-runs vitest-app && step vitest-app env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_APP[@]}"
+if runs vitest-app; then
+  [ ${#GATE_VITEST_APP[@]} -eq 0 ] || step vitest-app env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_APP[@]}"
+  [ ${#GATE_VITEST_REAL_PROGRAMS[@]} -eq 0 ] || step vitest-real-programs env XTASK_VITEST_REAL_PROGRAMS=1 CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-real-programs --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_REAL_PROGRAMS[@]}"
+fi
 runs vitest-mobile && step vitest-mobile env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-mobile --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_MOBILE[@]}"
 
 # THE TWO TAURI CRATES, outside the workspace and so blind to every `--workspace` step. Each runs
@@ -951,6 +957,15 @@ Local properties that need care:
   - Under `ci-job changed`, each project runs what the map's plan says for it: nothing, the
     recipe's `vitest related --run` over the changed files, or the whole suite.
     `ci-job frontend-unit` and `all` run both suites whole.
+  - Last comes the app's real-programs run: `XTASK_VITEST_REAL_PROGRAMS=1 vitest run
+    --allowOnly=false --project=real-programs` in `app/`, on the first shard. Its specs start real
+    Node and Playwright programs, so they run alone, on one worker, never beside the unit run's
+    workers; the project exists only under that variable. It runs with every whole app suite, and
+    under `ci-job changed` when a changed path is one it reads (the map's `VitestRealPrograms`).
+    A test of it that times out is rerun alone, twice, like any other. Its page-server leak check
+    runs `app/tests/page-server.test.ts` nested and reads that run's report: a nested test that
+    only timed out fails the check as an owned bound's expiry, so the gate reads a timeout; a
+    failed assertion, a test that did not run or a folder left behind fails it as real.
 - `deps-security`: each scanner runs independently. No step of the push recipe runs it; the
   distinct `ci-job changed` checkpoint must run it when selected. Hosted CI's `dependencies` job
   runs the same scanners on each pull request and once a day, and holds no merge.

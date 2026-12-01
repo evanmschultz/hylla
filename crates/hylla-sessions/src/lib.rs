@@ -16,6 +16,8 @@ mod fixture;
 #[cfg(unix)]
 pub mod handover;
 pub mod ids;
+#[cfg(target_os = "macos")]
+mod instance;
 #[cfg(unix)]
 pub mod launch;
 pub mod modes;
@@ -42,7 +44,7 @@ pub use client::{
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
 #[cfg(unix)]
-pub use process::ClosingSession;
+pub use process::{ClosingSession, Reaping, wait_exit_unreaped};
 #[cfg(unix)]
 pub use proto::{
     AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, Attached, Exited,
