@@ -14,12 +14,129 @@ import {
 } from "./graphLayout";
 import { IngestLauncher } from "./IngestLauncher";
 import { NodeDetailPanel } from "./NodeDetailPanel";
-import { useGraphStore } from "./store";
+import { type GraphRead, useGraphStore } from "./store";
 import { buildGraphChunked, type HyllaGraph } from "./toGraphology";
 import { type SelectedFoldControl, useFold } from "./useFold";
 import { useGraphData } from "./useGraphData";
 
 export { IngestLauncher };
+
+/** How often a screen reader hears the count of a slow read again. */
+const ANNOUNCE_EVERY_S = 30;
+
+/** How long a read runs before the page says so: a quicker one says nothing. */
+const NOTICE_AFTER_MS = 2_000;
+
+/** The ms the running read has been waited on, counted each second, or
+ * `null` when none runs. */
+function useReadAge(read: GraphRead | null): number | null {
+  const [now, setNow] = React.useState(() => Date.now());
+  const running = read !== null;
+  React.useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  return read === null ? null : Math.max(0, now - read.since);
+}
+
+/** The page's line for reads: what it shows, what a screen reader hears, and
+ * whether it offers Retry. */
+interface ReadNotice {
+  shown: string;
+  spoken: string;
+  retry: boolean;
+}
+
+/**
+ * The running read's words, once it has run {@link NOTICE_AFTER_MS}:
+ * "Refreshing…" while a shown view is read again, "Still loading (n s)" once
+ * its wait has run out, or "Waiting for an earlier read to end (n s)" while
+ * an earlier read holds it back. Over a shown view an overdue read says its
+ * overdue words first, and a refresh given up says so, with Retry. The seconds
+ * count on screen; a screen reader hears the line when it starts, then at
+ * most every {@link ANNOUNCE_EVERY_S} s, and overdue or given-up words once.
+ */
+function useReadNotice(): ReadNotice | null {
+  const read = useGraphStore((s) => s.read);
+  const refreshing = useGraphStore((s) => s.status === "ready");
+  const givenUp = useGraphStore((s) => s.givenUp);
+  const age = useReadAge(read);
+  if (refreshing && givenUp !== null && read === null)
+    return { shown: givenUp, spoken: givenUp, retry: true };
+  if (read === null || age === null || age < NOTICE_AFTER_MS) return null;
+  if (!read.stalled) {
+    return refreshing
+      ? { shown: "Refreshing…", spoken: "Refreshing…", retry: false }
+      : null;
+  }
+  const seconds = Math.floor(age / 1000);
+  const heard = Math.floor(seconds / ANNOUNCE_EVERY_S) * ANNOUNCE_EVERY_S;
+  const words = read.waiting
+    ? "Waiting for an earlier read to end"
+    : "Still loading";
+  const count = `${words} (${seconds} s)`;
+  if (refreshing && read.overdue !== undefined)
+    return {
+      shown: `${read.overdue} ${count}`,
+      spoken: read.overdue,
+      retry: false,
+    };
+  return {
+    shown: count,
+    spoken: heard === 0 ? words : `${words} (${heard} s)`,
+    retry: false,
+  };
+}
+
+/** The running read's line as the page shows it; {@link ReadAnnouncer}
+ * speaks it. */
+function ReadLine({
+  className,
+}: {
+  className?: string;
+}): React.ReactElement | null {
+  const notice = useReadNotice();
+  if (notice === null) return null;
+  return (
+    <div className={className}>
+      <p
+        aria-hidden="true"
+        data-testid="graph-read-status"
+        className="text-body text-muted-foreground"
+      >
+        {notice.shown}
+      </p>
+      {notice.retry && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="pointer-events-auto mt-1"
+          onClick={() => useGraphStore.getState().retry()}
+        >
+          Retry
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** The page's one status region for reads, mounted for the page's life so a
+ * screen reader hears each change of its text. */
+function ReadAnnouncer(): React.ReactElement {
+  const notice = useReadNotice();
+  return (
+    <p
+      role="status"
+      aria-live="polite"
+      className="sr-only"
+      data-testid="graph-read-announcer"
+    >
+      {notice?.spoken ?? ""}
+    </p>
+  );
+}
 
 /**
  * Graph window body: wires the live backend into the {@link useGraphStore} via
@@ -46,6 +163,10 @@ function GraphBody(): React.ReactElement {
   const view = useGraphStore((s) => s.view);
   const head = useGraphStore((s) => s.head);
   const error = useGraphStore((s) => s.error);
+  const retryable = useGraphStore((s) => s.retryable);
+  // While a read runs, a Retry would start none: the button only hides the
+  // alert, and says so.
+  const readRunning = useGraphStore((s) => s.read !== null);
   const revision = useGraphStore((s) => s.revision);
   const scope = useGraphStore((s) => s.scope);
   const selection = useGraphStore((s) => s.selection);
@@ -98,7 +219,9 @@ function GraphBody(): React.ReactElement {
         // else is a real build failure and must surface as an alert, not console.
         if (ac.signal.aborted) return;
         const message = err instanceof Error ? err.message : String(err);
-        useGraphStore.getState().setError(`Failed to build graph: ${message}`);
+        useGraphStore
+          .getState()
+          .setError(`Failed to build graph: ${message}`, true);
       });
     return () => ac.abort();
   }, [view]);
@@ -131,6 +254,26 @@ function GraphBody(): React.ReactElement {
           <AlertDescription>
             {error ?? "Failed to load the graph."}
           </AlertDescription>
+          <ReadLine className="mt-2" />
+          {retryable && (
+            <div className="mt-3">
+              {readRunning ? (
+                <Button
+                  variant="outline"
+                  onClick={() => useGraphStore.getState().hide()}
+                >
+                  Hide
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  onClick={() => useGraphStore.getState().retry()}
+                >
+                  Retry
+                </Button>
+              )}
+            </div>
+          )}
         </Alert>
       </div>
     );
@@ -197,12 +340,11 @@ function GraphBody(): React.ReactElement {
 
   if (status === "idle" || status === "loading" || !view || !graph) {
     return (
-      <div
-        className="flex h-full items-center justify-center"
-        role="status"
-        aria-label="Loading graph"
-      >
-        <Spinner className="size-6" />
+      <div className="flex h-full flex-col items-center justify-center gap-3">
+        <div role="status" aria-label="Loading graph">
+          <Spinner className="size-6" />
+        </div>
+        <ReadLine />
       </div>
     );
   }
@@ -224,6 +366,9 @@ function GraphBody(): React.ReactElement {
           onReady={markRendererReady}
           sheet={sheetRef}
         />
+        {/* A background refetch keeps the canvas, also when it is overdue or
+            given up: only this line says so. */}
+        <ReadLine className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-md border bg-card px-3 py-1" />
         {/* FE1b data-layer acceptance testids retained sr-only (screen-reader +
             Playwright assertable) — the visible HUD lives in GraphCanvas. */}
         <div className="sr-only" data-testid="graph-data-panel">
@@ -265,6 +410,7 @@ function GraphFrame(): React.ReactElement {
   return (
     <GraphShell layout={layout} rootRef={rootRef}>
       <GraphBody />
+      <ReadAnnouncer />
       <ArtifactPane />
       <IngestLauncher />
     </GraphShell>
