@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -6,7 +5,13 @@ import { fileURLToPath } from "node:url";
 import { createServer, type ViteDevServer } from "vite";
 import { FixtureBoundExpired } from "../fixture-bound";
 import { nestedEnv, nestedRunFailure } from "../nested-runner";
-import { stopOwnedProcess, withinBound } from "../owned-process";
+import {
+  NESTED_PLAYWRIGHT_STOP_WAIT_MS,
+  type OwnedProcess,
+  spawnOwned,
+  stopOwnedProcess,
+  withinBound,
+} from "../owned-process";
 import { freePort } from "./phone-vite";
 import { expect, test } from "./protocol-capture";
 
@@ -25,7 +30,7 @@ async function nestedProbe(
   const outer = info.outputPath(`outer-${probe}-report.json`);
   const output: string[] = [];
   const cli = fileURLToPath(import.meta.resolve("@playwright/test/cli"));
-  const child = spawn(
+  const nested = spawnOwned(
     process.execPath,
     [
       cli,
@@ -42,28 +47,24 @@ async function nestedProbe(
         HYLLA_WARM_PROBE_REPORT: report,
         HYLLA_WARM_PROBE_OUTPUT: info.outputPath(`nested-${probe}-output`),
       }),
-      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
-  child.stdout?.on("data", (bytes) => output.push(String(bytes)));
-  child.stderr?.on("data", (bytes) => output.push(String(bytes)));
-  const exited = new Promise<{
-    code: number | null;
-    signal: NodeJS.Signals | null;
-  }>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", (code, signal) => resolve({ code, signal }));
-  });
+  nested.child.stdout?.on("data", (bytes) => output.push(String(bytes)));
+  nested.child.stderr?.on("data", (bytes) => output.push(String(bytes)));
   try {
-    const result = await withinBound(exited, 20_000, `nested ${probe} probe`);
+    const result = await withinBound(
+      nested.ended,
+      20_000,
+      `nested ${probe} probe`,
+    );
     expect(
       existsSync(outer),
       "the nested run wrote the outer run's report",
     ).toBe(false);
     return nestedRunFailure(result, report, output.join(""));
   } finally {
-    await stopOwnedProcess(child, exited);
+    await stopOwnedProcess(nested);
   }
 }
 
@@ -244,10 +245,7 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
       },
     ],
   });
-  let child: ReturnType<typeof spawn> | undefined;
-  let exited:
-    | Promise<{ code: number | null; signal: NodeJS.Signals | null }>
-    | undefined;
+  let runner: OwnedProcess | undefined;
   const output: string[] = [];
   const report = info.outputPath("nested-report.json");
   let failure: unknown;
@@ -275,7 +273,7 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
     env.HYLLA_WARM_PROBE_OUTPUT = info.outputPath("nested-output");
     env.HYLLA_WARM_PROBE_REPORT = report;
     const cli = fileURLToPath(import.meta.resolve("@playwright/test/cli"));
-    child = spawn(
+    runner = spawnOwned(
       process.execPath,
       [
         cli,
@@ -286,17 +284,16 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
       {
         cwd: app,
         env,
-        detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       },
+      // Its browser runs in a session of its own, which the runner's teardown
+      // ends. The body awaits the runner's end first, so the stop meets a live
+      // runner only in a test that has already failed.
+      { stopWaitMs: NESTED_PLAYWRIGHT_STOP_WAIT_MS },
     );
-    child.stdout?.on("data", (bytes) => output.push(String(bytes)));
-    child.stderr?.on("data", (bytes) => output.push(String(bytes)));
-    const runner = child;
-    exited = new Promise((resolve, reject) => {
-      runner.once("error", reject);
-      runner.once("close", (code, signal) => resolve({ code, signal }));
-    });
+    runner.child.stdout?.on("data", (bytes) => output.push(String(bytes)));
+    runner.child.stderr?.on("data", (bytes) => output.push(String(bytes)));
+    const exited = runner.ended;
     // No timed sleep: either an actual main.tsx request arrives or the child
     // ends with its complete output. Release only after observing that request.
     await Promise.race([
@@ -320,7 +317,7 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
   } finally {
     releaseEntry();
     const cleanup = await Promise.allSettled([
-      child && exited ? stopOwnedProcess(child, exited) : Promise.resolve(),
+      runner ? stopOwnedProcess(runner) : Promise.resolve(),
       withinBound(vite.close(), 5_000, "probe Vite cleanup"),
     ]);
     const errors = cleanup.flatMap((result) =>

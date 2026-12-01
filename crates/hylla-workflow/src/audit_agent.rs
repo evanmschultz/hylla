@@ -1696,6 +1696,8 @@ pub async fn spawn_audit<S: AgentSpawner>(
         run_id: spawn.run_id,
         step_key: AUDIT_RUN_KIND.to_string(),
         agent_type: AUDIT_RUN_KIND.to_string(),
+        name: None,
+        target: None,
         branch: spawn.branch,
         snapshot: spawn.snapshot,
         authority: spawn.authority,

@@ -35,6 +35,7 @@ pub mod parser;
 pub mod pipeline;
 pub mod plan;
 pub mod refutation;
+pub mod release;
 pub mod report;
 pub mod retraction;
 pub mod router;

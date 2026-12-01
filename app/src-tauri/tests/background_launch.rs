@@ -797,6 +797,412 @@ fn the_exit_reason_is_read_for_its_own_job_and_pid() {
     assert!(background::exit_lines(shown, "app.hylla.test.bg-62843", 10973).is_empty());
 }
 
+/// Lines of a real system log: the second launch of `take-turns`, spawned by
+/// launchd and killed by Gatekeeper 173 ms later, and the lines around them.
+/// The first launch's spawn line has the form of the second's, with the
+/// first's own job label and pid: the capture held none of it. The last four
+/// lines are decoys made by hand: the second's pid under another job's label,
+/// ended by a TERM and with the exec security-policy reason, and a Gatekeeper kill of
+/// a pid that starts with the second's digits.
+const GATEKEEPER_KILL_LOG: &str = "\
+2026-11-25 05:24:41.444 Df launchd[1:7b10000] [gui/501/application.app.hylla.test.bg-take-turns-ad444260-0.16369771.16369775.CDF0D99D-4309-4B87-8AAC-A91A489CF08B [94195]:] Successfully spawned hylla-app[94195] because launch job demand
+2026-11-25 05:24:45.691 Df runningboardd[655:7b13556] [com.apple.runningboard:ttl] [app<application.app.hylla.test.bg-take-turns-ad444260-0.16369771.16369775.CDF0D99D-4309-4B87-8AAC-A91A489CF08B(501)>:94195] termination reported by launchd (2, 15, 15)
+2026-11-25 05:24:45.904 Df launchd[1:7b13632] [gui/501/application.app.hylla.test.bg-take-turns-ad444260-0.16369875.16369879.D36BCAD4-F124-41BA-96A6-0277C598B517 [97986]:] xpcproxy spawned with pid 97986
+2026-11-25 05:24:45.913 Df launchd[1:7b146c6] [gui/501/application.app.hylla.test.bg-take-turns-ad444260-0.16369875.16369879.D36BCAD4-F124-41BA-96A6-0277C598B517 [97986]:] Successfully spawned hylla-app[97986] because launch job demand
+2026-11-25 05:24:46.085 E  syspolicyd[46463:7b04b89] [com.apple.syspolicy:default] Target is not the object that was scanned: (16777249,16369875) != (16777249,16369771), <private>
+2026-11-25 05:24:46.085 E  syspolicyd[46463:7b078da] [com.apple.syspolicy.exec:default] Terminating process due to Gatekeeper rejection: 94195, <private>
+2026-11-25 05:24:46.085 E  syspolicyd[46463:7b138cc] [com.apple.syspolicy.exec:default] Terminating process due to Gatekeeper rejection: 97986, <private>
+2026-11-25 05:24:46.086 Df runningboardd[655:7b13ec3] [com.apple.runningboard:ttl] [app<application.app.hylla.test.bg-take-turns-ad444260-0.16369875.16369879.D36BCAD4-F124-41BA-96A6-0277C598B517(501)>:97986] termination reported by launchd (9, 8, 9)
+2026-11-25 05:24:46.200 Df launchd[1:7b14700] [gui/501/application.app.hylla.test.bg-decoy-0.555.556.0A1B2C3D-0000-0000-0000-000000000000 [97986]:] Successfully spawned hylla-app[97986] because launch job demand
+2026-11-25 05:24:46.300 Df runningboardd[655:7b13ec4] [com.apple.runningboard:ttl] [app<application.app.hylla.test.bg-decoy-0.555.556.0A1B2C3D-0000-0000-0000-000000000000(501)>:97986] termination reported by launchd (2, 15, 15)
+2026-11-25 05:24:46.310 Df runningboardd[655:7b13ec5] [com.apple.runningboard:ttl] [app<application.app.hylla.test.bg-decoy-0.555.556.0A1B2C3D-0000-0000-0000-000000000000(501)>:97986] termination reported by launchd (9, 8, 9)
+2026-11-25 05:24:46.320 E  syspolicyd[46463:7b138cd] [com.apple.syspolicy.exec:default] Terminating process due to Gatekeeper rejection: 979860, <private>
+";
+
+/// The id the log's launches ran as.
+const TAKE_TURNS: &str = "app.hylla.test.bg-take-turns-ad444260-0";
+
+/// The log's lines at `picks`, joined as `log show` prints them.
+fn kill_log(picks: &[usize]) -> String {
+    let lines: Vec<&str> = GATEKEEPER_KILL_LOG.lines().collect();
+    picks.iter().map(|&at| format!("{}\n", lines[at])).collect()
+}
+
+/// The log does not always keep launchd's spawn line. Catches: the pid read
+/// only from that line, so a kill whose spawn line the log dropped is never
+/// seen.
+#[test]
+fn a_kill_is_read_from_the_termination_line_alone() {
+    let job = background::job_label(TAKE_TURNS, 16369875, 16369879);
+    let first = background::job_label(TAKE_TURNS, 16369771, 16369775);
+    // The log does not always keep launchd's spawn line: runningboardd's
+    // termination line names the label, the pid and the reason by itself.
+    assert_eq!(
+        background::system_end(Ok(kill_log(&[7]).as_str()), &job),
+        background::SystemEnd::Killed(97986)
+    );
+    // The first app's own termination line, a TERM, is an end and no kill.
+    assert_eq!(
+        background::system_end(Ok(kill_log(&[1]).as_str()), &first),
+        background::SystemEnd::NotKilled
+    );
+    // Gatekeeper's word on a pid no line under the label names proves nothing.
+    assert_eq!(
+        background::system_end(Ok(kill_log(&[6]).as_str()), &job),
+        background::SystemEnd::NotKnown
+    );
+}
+
+/// The second launch's job, killed by Gatekeeper, reads as killed by the
+/// system, by its own pid, with its spawn and end lines. The termination's
+/// reason under the label (namespace 9, code 8) is the proof; Gatekeeper's own
+/// word names a pid alone and proves nothing by itself. Catches: the kill
+/// clause dropped, the label built in another shape, lines of the first launch
+/// or of the decoys read as this job's, or syspolicyd's line read as proof.
+#[test]
+fn a_gatekeeper_kill_of_the_tried_job_reads_as_killed_by_the_system() {
+    let lines: Vec<&str> = GATEKEEPER_KILL_LOG.lines().collect();
+    let job = background::job_label(TAKE_TURNS, 16369875, 16369879);
+    assert!(
+        lines[3].contains(&job),
+        "{job} is not the label launchd wrote"
+    );
+    let record = background::job_record(GATEKEEPER_KILL_LOG, &job);
+    assert_eq!(record.spawned, [97986]);
+    assert_eq!(record.killed, Some(97986));
+    assert_eq!(record.lines, [lines[2], lines[3], lines[6], lines[7]]);
+    assert_eq!(
+        background::system_end(Ok(GATEKEEPER_KILL_LOG), &job),
+        background::SystemEnd::Killed(97986)
+    );
+    assert_eq!(
+        background::system_end(Ok(kill_log(&[2, 3, 7]).as_str()), &job),
+        background::SystemEnd::Killed(97986),
+        "the termination's reason alone did not prove the kill"
+    );
+    // syspolicyd's line names a pid alone and comes for apps that ended
+    // another way too: with no termination under the label it proves nothing.
+    assert_eq!(
+        background::system_end(Ok(kill_log(&[2, 3, 6]).as_str()), &job),
+        background::SystemEnd::NotKnown
+    );
+    // The first app ended by the test's TERM and syspolicyd named it later:
+    // its own termination line wins, on the whole log.
+    let first = background::job_label(TAKE_TURNS, 16369771, 16369775);
+    assert_eq!(
+        background::system_end(Ok(GATEKEEPER_KILL_LOG), &first),
+        background::SystemEnd::NotKilled
+    );
+    let report = background::system_log_report(Ok(GATEKEEPER_KILL_LOG), &job, &[], TAKE_TURNS);
+    let (own, others) = report
+        .split_once("\nunder other jobs of the id:\n")
+        .expect("the first launch's lines are named apart");
+    assert_eq!(own, [lines[2], lines[3], lines[6], lines[7]].join("\n"));
+    assert_eq!(others, [lines[0], lines[1]].join("\n"));
+    let bare = format!(
+        "{}2026-11-25 05:24:46.085 E  syspolicyd[46463:7b138cc] [com.apple.syspolicy.exec:default] \
+         Terminating process due to Gatekeeper rejection: 97986\n",
+        kill_log(&[2, 3])
+    );
+    assert_eq!(
+        background::system_end(Ok(bare.as_str()), &job),
+        background::SystemEnd::NotKnown,
+        "Gatekeeper's word alone, at the end of its line, was read as proof"
+    );
+    assert!(
+        background::job_record(&bare, &job)
+            .lines
+            .iter()
+            .any(|line| line.ends_with("Gatekeeper rejection: 97986")),
+        "the report leaves out Gatekeeper's word at the end of its line"
+    );
+}
+
+/// A try after a kill runs the same files under the same label, and the read
+/// still holds the killed try. The earlier try's kill is never read as the
+/// later try's: a second try that ended another way is not killed, and one
+/// with no end yet is not known. Catches: the earlier tries' pids not left
+/// out, so a real failure of the second try is launched again as a kill.
+#[test]
+fn an_earlier_trys_kill_is_never_read_as_the_next_trys() {
+    let job = background::job_label(TAKE_TURNS, 16369875, 16369879);
+    let killed_first = kill_log(&[7]);
+    let second_end = |reason: &str| {
+        format!(
+            "{killed_first}2026-11-25 05:24:48.500 Df runningboardd[655:7b13ec3] \
+             [com.apple.runningboard:ttl] [app<{job}D36BCAD4-F124-41BA-96A6-0277C598B517(501)>:98001] \
+             termination reported by launchd {reason}\n"
+        )
+    };
+    let crashed = second_end("(2, 11, 11)");
+    // The control: read as one try, the first pid's kill is what is found.
+    assert_eq!(
+        background::system_end(Ok(crashed.as_str()), &job),
+        background::SystemEnd::Killed(97986)
+    );
+    assert_eq!(
+        background::system_end_after(Ok(crashed.as_str()), &job, &[97986]),
+        background::SystemEnd::NotKilled
+    );
+    assert_eq!(
+        background::job_record_after(&crashed, &job, &[97986]).spawned,
+        [98001]
+    );
+    // The second try's end has not reached the log yet.
+    assert_eq!(
+        background::system_end_after(Ok(killed_first.as_str()), &job, &[97986]),
+        background::SystemEnd::NotKnown
+    );
+    // A second kill is the second try's own.
+    assert_eq!(
+        background::system_end_after(Ok(second_end("(9, 8, 9)").as_str()), &job, &[97986]),
+        background::SystemEnd::Killed(98001)
+    );
+    // The report names the second try's own lines, never the first's kill.
+    let report = background::system_log_report(Ok(crashed.as_str()), &job, &[97986], TAKE_TURNS);
+    assert!(report.contains(":98001]"), "{report}");
+    assert!(
+        !report.contains("97986"),
+        "an earlier try's kill shown as this try's:\n{report}"
+    );
+    assert_eq!(
+        background::system_log_report(Ok(killed_first.as_str()), &job, &[97986], TAKE_TURNS),
+        format!("launchd spawned nothing under {job}")
+    );
+}
+
+/// An app that ran and was ended by a TERM is no kill by the system: the first
+/// launch's own lines, and the second's pid ended in another namespace, read
+/// as not killed. Catches: any termination read as a kill.
+#[test]
+fn an_end_by_term_is_no_kill_by_the_system() {
+    let first = background::job_label(TAKE_TURNS, 16369771, 16369775);
+    let first_only = kill_log(&[0, 1]);
+    let record = background::job_record(&first_only, &first);
+    assert_eq!(record.spawned, [94195]);
+    assert_eq!(record.killed, None);
+    assert_eq!(
+        background::system_end(Ok(kill_log(&[0, 1]).as_str()), &first),
+        background::SystemEnd::NotKilled
+    );
+    let second = background::job_label(TAKE_TURNS, 16369875, 16369879);
+    let termed = format!(
+        "{}2026-11-25 05:24:46.086 Df runningboardd[655:7b13ec3] [com.apple.runningboard:ttl] \
+         [app<{second}D36BCAD4-F124-41BA-96A6-0277C598B517(501)>:97986] termination reported by \
+         launchd (2, 15, 15)\n",
+        kill_log(&[2, 3])
+    );
+    assert_eq!(
+        background::system_end(Ok(termed.as_str()), &second),
+        background::SystemEnd::NotKilled
+    );
+}
+
+/// A pid counts only under the tried job's own label: the same pid spawned,
+/// ended with the exec security-policy reason or killed under another job never
+/// counts, nor a kill of a pid that only starts with its digits, nor a spawn
+/// under the same id from another wrapper's files or under an id that is a
+/// prefix of it. Catches: a spawn matched by pid or by the id alone, a
+/// termination matched without the label, or a Gatekeeper pid matched as a
+/// prefix.
+#[test]
+fn a_pid_under_another_jobs_label_is_ignored() {
+    let lines: Vec<&str> = GATEKEEPER_KILL_LOG.lines().collect();
+    let job = background::job_label(TAKE_TURNS, 16369875, 16369879);
+    // The kill and the decoy spawn, with the tried job's spawn left out.
+    assert_eq!(
+        background::system_end(Ok(kill_log(&[0, 1, 4, 5, 6, 8, 9, 10, 11]).as_str()), &job),
+        background::SystemEnd::NotKnown
+    );
+    // The tried job's spawn, with only the decoys' ends of its pid.
+    let decoys = kill_log(&[2, 3, 8, 9, 10, 11]);
+    let record = background::job_record(&decoys, &job);
+    assert_eq!(record.spawned, [97986]);
+    assert_eq!(record.killed, None, "{:?}", record.lines);
+    assert_eq!(record.lines, [lines[2], lines[3]]);
+    assert!(!record.ended, "another job's end read as this one's");
+    assert_eq!(
+        background::system_end(Ok(decoys.as_str()), &job),
+        background::SystemEnd::NotKnown
+    );
+    // Another wrapper's files, and an id that is a prefix of this one.
+    for other in [
+        background::job_label(TAKE_TURNS, 16369875, 16369876),
+        background::job_label("app.hylla.test.bg-take-turns-ad444260", 16369875, 16369879),
+    ] {
+        assert_eq!(
+            background::system_end(Ok(GATEKEEPER_KILL_LOG), &other),
+            background::SystemEnd::NotKnown,
+            "{other}"
+        );
+    }
+}
+
+/// A read that failed, or that names no spawn, is not known: never a kill, and
+/// the report says why. Catches: a failed or empty read taken as a kill or as
+/// proof of none, or a report that drops the reason.
+#[test]
+fn an_empty_or_failed_read_is_not_known() {
+    let job = background::job_label(TAKE_TURNS, 16369875, 16369879);
+    assert_eq!(
+        background::system_end(Ok(""), &job),
+        background::SystemEnd::NotKnown
+    );
+    let why = "log show gave nothing within 15s";
+    assert_eq!(
+        background::system_end(Err(why), &job),
+        background::SystemEnd::NotKnown
+    );
+    assert_eq!(
+        background::system_log_report(Err(why), &job, &[], TAKE_TURNS),
+        format!("the system log read failed: {why}")
+    );
+    assert_eq!(
+        background::system_log_report(Ok(""), &job, &[], TAKE_TURNS),
+        format!("launchd spawned nothing under {job}")
+    );
+}
+
+/// A spawn whose end has not reached the log yet proves nothing: it is not
+/// known, so the read waits on, and the report says no end came. An exec
+/// failure of another reason is an end, and no kill. Catches: a spawn alone
+/// read as not killed (the read would stop before the kill lands), the note
+/// dropped, or any namespace-9 end read as Gatekeeper's.
+#[test]
+fn a_spawn_with_no_end_yet_is_not_known_and_another_exec_failure_is_no_kill() {
+    let job = background::job_label(TAKE_TURNS, 16369875, 16369879);
+    let spawned = kill_log(&[2, 3]);
+    let record = background::job_record(&spawned, &job);
+    assert_eq!(record.spawned, [97986]);
+    assert!(!record.ended);
+    assert_eq!(
+        background::system_end(Ok(spawned.as_str()), &job),
+        background::SystemEnd::NotKnown
+    );
+    assert!(
+        background::system_log_report(Ok(spawned.as_str()), &job, &[], TAKE_TURNS)
+            .ends_with("\nno end of it reached the system log within the read"),
+        "the report does not say no end came"
+    );
+    let bad_macho = format!(
+        "{spawned}2026-11-25 05:24:46.086 Df runningboardd[655:7b13ec3] \
+         [com.apple.runningboard:ttl] [app<{job}D36BCAD4-F124-41BA-96A6-0277C598B517(501)>:97986] \
+         termination reported by launchd (9, 1, 9)\n"
+    );
+    assert_eq!(
+        background::system_end(Ok(bad_macho.as_str()), &job),
+        background::SystemEnd::NotKilled
+    );
+}
+
+/// A launch has two more tries after its first kill, one after its second,
+/// none after its third. Catches: a try counted twice or not at all, or a
+/// count that lets a fourth launch run.
+#[test]
+fn each_kill_takes_one_try() {
+    let left: Vec<u32> = (0..5).map(background::tries_left).collect();
+    assert_eq!(left, [2, 1, 0, 0, 0]);
+}
+
+/// The two numbers a job label carries are the wrapper folder's file number,
+/// then its executable's. Catches: the two swapped, or another file read.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_wrappers_files_are_its_folder_then_its_executable() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = tempfile::tempdir().expect("dir");
+    let wrapper = dir.path().join("app.hylla.test.bg-files-1.app");
+    let macos = wrapper.join("Contents/MacOS");
+    std::fs::create_dir_all(&macos).expect("folders");
+    std::fs::write(macos.join("hylla-app"), b"").expect("executable");
+    let number = |path: &Path| std::fs::metadata(path).expect("file number").ino();
+    assert_eq!(
+        background::wrapper_files(&wrapper),
+        Ok((number(&wrapper), number(&macos.join("hylla-app"))))
+    );
+    assert!(background::wrapper_files(&dir.path().join("none.app")).is_err());
+}
+
+/// Every case of a launch whose `open` ended with no app: only an `open` that
+/// ended well, with the app silent and the system's kill proven, launches
+/// again, while tries are left; on the last try it fails. Catches: relaunching
+/// an app that ran and ended, relaunching without proof, relaunching after an
+/// `open` that failed, never failing after the last try, or a launch that ran
+/// and ended read as failed.
+#[test]
+fn only_a_proven_kill_of_a_silent_app_launches_again() {
+    use background::AfterGone::{Fail, LaunchAgain, Return};
+    let mut seen = 0;
+    for open_ok in [false, true] {
+        for wrote in [false, true] {
+            for killed in [false, true] {
+                for tries_left in 0..=background::RELAUNCHES {
+                    let want = match (open_ok, wrote, killed, tries_left) {
+                        (false, false, _, _) => Fail,
+                        (_, true, _, _) | (true, false, false, _) => Return,
+                        (true, false, true, 0) => Fail,
+                        (true, false, true, _) => LaunchAgain,
+                    };
+                    assert_eq!(
+                        background::after_gone(open_ok, wrote, killed, tries_left),
+                        want,
+                        "open ok {open_ok}, the app wrote {wrote}, killed by the system \
+                         {killed}, {tries_left} tries left"
+                    );
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(seen, 24);
+    assert_eq!(
+        background::RELAUNCHES,
+        2,
+        "a launch tries three times at most"
+    );
+}
+
+/// Only another app blocks a relaunch after a kill: of what runs from the
+/// wrapper, its daemon program, a daemon handed over from the earlier launch
+/// and an older build's daemon run as the app's executable keep running beside
+/// a relaunch by design, and another wrapper's app is not this one's. Catches:
+/// the check counting every process in the wrapper's `Contents/MacOS`, as
+/// [`background::owned_by`] does, so a relaunch beside a live handed-over
+/// daemon panics instead of launching again.
+#[test]
+fn only_the_wrappers_app_blocks_a_relaunch() {
+    let macos = PathBuf::from("/b/app.hylla.test.bg-x-1.app/Contents/MacOS");
+    let exe = macos.join("hylla-app");
+    let at = |name: &str| macos.join(name).to_string_lossy().into_owned();
+    let table = [
+        (21, at("hylla-app")),
+        (22, at(background::DAEMON_PROGRAM)),
+        (23, at(background::DAEMON_PROGRAM)),
+        (24, at("hylla-app")),
+        (25, at("hylla-app")),
+        (
+            26,
+            "/b/app.hylla.test.bg-x-2.app/Contents/MacOS/hylla-app".to_owned(),
+        ),
+    ];
+    // 23 and 24 are daemons the earlier launch handed over, 24 run as the
+    // app's executable; 25 is an older build's daemon run so, never handed.
+    let handed = [23, 24];
+    let is_daemon = |pid: u32| pid == 25;
+    assert_eq!(
+        background::apps_from_wrapper(&table, &exe, &handed, is_daemon),
+        [21]
+    );
+    // With the app gone, the daemons alone never block it.
+    assert_eq!(
+        background::apps_from_wrapper(&table[1..], &exe, &handed, is_daemon),
+        Vec::<u32>::new()
+    );
+    // The control: everything the wrapper's folder runs holds every daemon.
+    let (in_folder, _) = background::owned_by(&table[1..], std::slice::from_ref(&macos));
+    assert_eq!(in_folder, [22, 23, 24, 25]);
+}
+
 /// The daemons the app's log names: the one it started, the one it moved its
 /// terminals to, and the one a move finished in after the old one stopped,
 /// and nothing from a line that only looks like one.
