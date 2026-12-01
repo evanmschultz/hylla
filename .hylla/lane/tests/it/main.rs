@@ -1,0 +1,13 @@
+//! One test program for hylla-lane: each integration test file is a module of it.
+
+mod common;
+
+mod commit;
+mod conclude;
+mod cut;
+mod land;
+mod log;
+mod release;
+mod roles;
+mod status;
+mod sync;
