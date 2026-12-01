@@ -187,7 +187,7 @@ fn two_ingests_in_one_throwaway_serve() {
         );
     }
     println!("MCP_MEASURE_INPUT {arguments}");
-    println!("MCP_MEASURE_VERSION_NOTE a07=GitOrdinal pair=SemverBitpack");
+    println!("MCP_MEASURE_VERSION_NOTE a07=GitOrdinal pair=SemverDecimal");
     let mut outcomes = Vec::new();
     for (id, version) in [2, 3].into_iter().zip(versions) {
         if failure.is_some() {
