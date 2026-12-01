@@ -95,6 +95,58 @@ fn a_clean_slot_gets_the_branch_at_origin_main_and_its_owner() {
 }
 
 #[test]
+fn a_slot_whose_old_branch_adds_only_clean_merges_of_main_holds_nothing_unlanded() {
+    // A clean merge of main; a real commit behind such a merge; a merge holding a hand-made change.
+    for (case, want) in [
+        ("merge", "adds only clean merges of"),
+        ("commit then merge", "keeps commits not in"),
+        ("changed merge", "keeps commits not in"),
+    ] {
+        let fx = Fixture::new();
+        let slot = fx.make_lane("old-a");
+        if case == "commit then merge" {
+            fx.commit_in(&slot, "c.txt", "c\n");
+        }
+        let tip = fx.advance_origin("d.txt", "d\n");
+        fx.git(&slot, &["fetch", "-q", "origin"]);
+        if case == "changed merge" {
+            fx.git(
+                &slot,
+                &["merge", "-q", "--no-ff", "--no-commit", "origin/main"],
+            );
+            fx.write(&slot, "e.txt", "e\n");
+            fx.git(&slot, &["add", "e.txt"]);
+            fx.git(&slot, &["commit", "-q", "--no-edit"]);
+        } else {
+            fx.git(
+                &slot,
+                &["merge", "-q", "--no-ff", "--no-edit", "origin/main"],
+            );
+        }
+        let out = fx.lane(
+            &fx.main,
+            &[
+                "cut",
+                "--as",
+                "orch",
+                "--for",
+                "astra5c",
+                "new-b",
+                "--slot",
+                slot.as_str(),
+            ],
+        );
+        assert_eq!(code(&out), 0, "{case}: {}", stderr(&out));
+        assert!(
+            stdout(&out).contains(&format!("old branch old-a {want} origin/main")),
+            "{case}: {}",
+            stdout(&out)
+        );
+        assert_eq!(fx.head(&slot), tip, "{case}");
+    }
+}
+
+#[test]
 fn a_detached_slot_with_commits_no_branch_reaches_is_refused() {
     let fx = Fixture::new();
     let slot = fx.make_lane("old-a");
