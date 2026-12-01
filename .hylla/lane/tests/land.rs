@@ -1084,6 +1084,22 @@ fn the_hosted_route_pushes_and_opens_first_then_merges_on_a_passing_gate_check()
 }
 
 #[test]
+fn a_lane_behind_main_is_pushed_and_lands_on_its_own_green_gate_with_no_merge_of_main() {
+    let l = Land::new();
+    let h = l.head.clone();
+    l.fx.advance_origin("d.txt", "d\n");
+    l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(h.as_str()));
+    let m = l.merged(1);
+    let second =
+        l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
+    assert_eq!(second.trim(), h);
+    assert_eq!(l.fx.head(&l.fx.main), m, "the main checkout was synced");
+}
+
+#[test]
 fn a_hosted_gate_with_no_verdict_yet_exits_75_with_the_pull_request_open_and_nothing_merged() {
     let l = Land::new();
     let h = &l.head;
@@ -1196,6 +1212,7 @@ fn hosted_proof(l: &Land, h: &str) -> String {
 
 #[test]
 fn a_lane_with_only_merges_of_main_on_its_pushed_head_lands_that_head_and_pushes_nothing() {
+    // Main moved by a change of its own since R's base; R's own green gate is the whole proof.
     let l = Land::new();
     let r = l.head.clone();
     let local = l.merge_main_on_top();
@@ -1228,6 +1245,7 @@ fn a_lane_with_only_merges_of_main_on_its_pushed_head_lands_that_head_and_pushes
         stdout(&out)
     );
     assert_eq!(l.fx.head(&l.lane), local, "the lane keeps its head");
+    assert_eq!(l.fx.head(&l.fx.main), m, "the main checkout was synced");
     assert!(
         stdout(&out).contains(&format!(
             "{} kept at its head {local}, which adds only clean merges of origin/main to the commit that landed",
@@ -1300,52 +1318,37 @@ fn a_lane_with_more_than_clean_merges_of_main_on_its_pushed_head_pushes_its_head
     }
 }
 
-/// The reason gate-proof gives when origin/main moved from the commit's base by code.
-fn moved(r: &str) -> String {
-    format!(
-        "origin/main moved from the commit's base {r} to {r} by more than docs or rules, or by rules beside a change to rules or their checker; merge origin/main, push, and let the hosted gate run again"
-    )
+/// A reason gate-proof gives when the hosted gate failed on the commit.
+fn failed(r: &str) -> String {
+    format!("the gate check of {r} concluded failure; failed jobs: lint; run {RUN}")
 }
 
 #[test]
 fn a_refused_pushed_head_refuses_and_pushes_nothing_so_its_hosted_run_stands() {
-    // Only a moved base leaves R's own gate unread, so only it gets the base-moved sentence.
-    for case in ["moved base", "failed gate"] {
-        let l = Land::new();
-        let r = l.head.clone();
-        let local = l.merge_main_on_top();
-        let reason = match case {
-            "moved base" => moved(&r),
-            _ => format!("the gate check concluded failure; failed jobs: lint; run {RUN}"),
-        };
-        l.proof(&format!("gate-proof: not-hosted {r}: {reason}"), 1);
-        let out = l.land(&["--as", "orch", "--hosted"]);
-        let want = match case {
-            "moved base" => format!(
-                "the pushed head {r} is refused by the hosted proof ({reason}); nothing was pushed, so its hosted run stands; the tool does not land it while that reason holds; to test the lane's head on the newest main, run lane land --hosted --push-head."
-            ),
-            _ => format!(
-                "the pushed head {r} is refused by the hosted proof ({reason}); nothing was pushed: do what the reason names, or push the lane's head and judge it with lane land --hosted --push-head."
-            ),
-        };
-        assert_refused(&out, &want);
-        assert!(
-            !stdout(&out).contains("pushing"),
-            "{case}: {}",
-            stdout(&out)
-        );
-        assert_eq!(l.ref_updates("feat-l"), 1, "{case}: only the push by hand");
-        assert_eq!(l.origin_ref("feat-l").as_deref(), Some(r.as_str()));
-        assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &r)], "{case}");
-        assert_eq!(l.pr_state(1), "OPEN", "{case}");
-        assert!(!l.in_origin_main(&r), "{case}");
-        assert!(
-            !l.gh_calls().iter().any(|c| c.starts_with("pr merge")),
-            "{case}: {:?}",
-            l.gh_calls()
-        );
-        assert_eq!(l.fx.head(&l.lane), local, "{case}: the lane keeps its head");
-    }
+    let l = Land::new();
+    let r = l.head.clone();
+    let local = l.merge_main_on_top();
+    let reason = failed(&r);
+    l.proof(&format!("gate-proof: not-hosted {r}: {reason}"), 1);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_refused(
+        &out,
+        &format!(
+            "the pushed head {r} is refused by the hosted proof ({reason}); nothing was pushed: do what the reason names, or push the lane's head and judge it with lane land --hosted --push-head."
+        ),
+    );
+    assert!(!stdout(&out).contains("pushing"), "{}", stdout(&out));
+    assert_eq!(l.ref_updates("feat-l"), 1, "only the push by hand");
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(r.as_str()));
+    assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &r)]);
+    assert_eq!(l.pr_state(1), "OPEN");
+    assert!(!l.in_origin_main(&r));
+    assert!(
+        !l.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+        "{:?}",
+        l.gh_calls()
+    );
+    assert_eq!(l.fx.head(&l.lane), local, "the lane keeps its head");
 }
 
 #[test]
@@ -1353,7 +1356,7 @@ fn after_a_merge_by_hand_of_the_pushed_head_a_second_run_finds_it_landed_and_syn
     let l = Land::new();
     let r = l.head.clone();
     let local = l.merge_main_on_top();
-    l.proof(&format!("gate-proof: not-hosted {r}: {}", moved(&r)), 1);
+    l.proof(&format!("gate-proof: not-hosted {r}: {}", failed(&r)), 1);
     let out = l.land(&["--as", "orch", "--hosted"]);
     assert_eq!(code(&out), REFUSED, "{}\n{}", stdout(&out), stderr(&out));
     run_ok(l.fx.cmd(l.fx.bin.join("gh").as_str(), &l.lane).args([
@@ -1441,7 +1444,7 @@ fn a_pull_request_that_still_shows_the_old_head_after_a_push_refuses_once_and_th
     let l = Land::new();
     let r = l.head.clone();
     let local = l.merge_main_on_top();
-    l.proof_at(1, &format!("gate-proof: not-hosted {r}: {}", moved(&r)), 1);
+    l.proof_at(1, &format!("gate-proof: not-hosted {r}: {}", failed(&r)), 1);
     l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
     // GitHub shows R on the pull request for a while after the push of the lane's head.
     l.knob("view-head", &r);
@@ -1463,17 +1466,14 @@ fn push_head_pushes_and_judges_the_lanes_head_when_the_pushed_head_is_refused() 
     let l = Land::new();
     let r = l.head.clone();
     let local = l.merge_main_on_top();
-    l.proof_at(
-        1,
-        &format!("gate-proof: not-hosted {r}: origin/main moved by more than docs or rules"),
-        1,
-    );
+    l.proof_at(1, &format!("gate-proof: not-hosted {r}: {}", failed(&r)), 1);
     l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
     let out = l.land(&["--as", "orch", "--hosted", "--push-head"]);
     assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
     assert!(
         stdout(&out).contains(&format!(
-            "the pushed head {r} has no passing hosted gate (origin/main moved by more than docs or rules); pushing the lane's head {local}, as --push-head asks"
+            "the pushed head {r} has no passing hosted gate ({}); pushing the lane's head {local}, as --push-head asks",
+            failed(&r)
         )),
         "{}",
         stdout(&out)

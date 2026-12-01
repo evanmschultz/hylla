@@ -148,10 +148,6 @@ pub enum Refusal {
     )]
     NotHosted { head: String, reason: String },
     #[error(
-        "the pushed head {head} is refused by the hosted proof ({reason}); nothing was pushed, so its hosted run stands; the tool does not land it while that reason holds; to test the lane's head on the newest main, run lane land --hosted --push-head."
-    )]
-    PushedHeadBaseMoved { head: String, reason: String },
-    #[error(
         "the pushed head {head} is refused by the hosted proof ({reason}); nothing was pushed: do what the reason names, or push the lane's head and judge it with lane land --hosted --push-head."
     )]
     PushedHeadNotHosted { head: String, reason: String },
@@ -230,7 +226,6 @@ impl Refusal {
             Self::NotInstallScript { .. } => "NotInstallScript",
             Self::NotTooling { .. } => "NotTooling",
             Self::NotHosted { .. } => "NotHosted",
-            Self::PushedHeadBaseMoved { .. } => "PushedHeadBaseMoved",
             Self::PushedHeadNotHosted { .. } => "PushedHeadNotHosted",
             Self::PushedHeadClosed { .. } => "PushedHeadClosed",
             Self::RemoteDiverged { .. } => "RemoteDiverged",
@@ -377,10 +372,6 @@ mod tests {
                 reason: "r".into(),
             },
             Refusal::NotHosted {
-                head: "h".into(),
-                reason: "r".into(),
-            },
-            Refusal::PushedHeadBaseMoved {
                 head: "h".into(),
                 reason: "r".into(),
             },

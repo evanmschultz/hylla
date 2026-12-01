@@ -83,12 +83,6 @@ pub type Wait = Option<Duration>;
 /// What `--wait` waits at most, unless `--wait-minutes` says otherwise.
 pub const DEFAULT_WAIT_MINUTES: u64 = 120;
 
-/// The start of the reason gate-proof gives (xtask's `gate_proof::hosted_local`) when origin/main
-/// moved from H's base by more than docs or rules. It refuses then before it reads GitHub, so H's
-/// own hosted run may be green; every other `not-hosted` reason is GitHub's verdict on H itself.
-/// A reason that does not start so gets no advice to merge by hand.
-const BASE_MOVED_REASON: &str = "origin/main moved from the commit's base";
-
 /// How often `--wait` asks for the verdict again.
 const POLL: Duration = Duration::from_secs(30);
 
@@ -196,15 +190,17 @@ pub fn run(
     let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo);
     let (head, (number, pr)) = match pushed {
         Some(r) => 'picked: {
-            // A push would start a new hosted run and cancel the pushed head's, which may be
-            // green (its proof refuses before it reads GitHub when main moved by code), or would
-            // open a new pull request beside one a person closed: only --push-head does either.
+            // A push would start a new hosted run and cancel the pushed head's, or would open a
+            // new pull request beside one a person closed: only --push-head does either.
             let (why, refusal) = match open(&r) {
                 Ok((number, pr)) => match judge(&pr, &r) {
                     Ok(()) => break 'picked (r, (number, pr)),
                     Err(Error::Refused(Refusal::NotHosted { reason, .. })) => (
                         format!("the pushed head {r} has no passing hosted gate ({reason})"),
-                        pushed_refusal(&r, reason),
+                        Refusal::PushedHeadNotHosted {
+                            head: r.clone(),
+                            reason,
+                        },
                     ),
                     Err(e) => return Err(e),
                 },
@@ -273,22 +269,6 @@ pub fn run(
             pr: Some(number),
         },
     ))
-}
-
-/// The refusal for a pushed head R whose hosted proof refused with `reason`. Only a base that
-/// moved by code leaves R's own gate unread, so only then does it name the base-moved refusal.
-fn pushed_refusal(r: &str, reason: String) -> Refusal {
-    if reason.starts_with(BASE_MOVED_REASON) {
-        Refusal::PushedHeadBaseMoved {
-            head: r.to_owned(),
-            reason,
-        }
-    } else {
-        Refusal::PushedHeadNotHosted {
-            head: r.to_owned(),
-            reason,
-        }
-    }
 }
 
 /// Pushes H, opens or reuses its pull request and reads it.

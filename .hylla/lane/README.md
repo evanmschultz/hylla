@@ -160,9 +160,10 @@ Nobody commits on `main` or in the main checkout.
   receipt is asked. Step 2 checks the main checkout but runs no proof yet; steps 3 and 4 push H and
   open or reuse its pull request; then, before step 5, the main checkout's xtask runs
   `gate-proof --hosted <host/owner/name> H`. xtask is the one judge of every proof, so a branch
-  never judges itself, here too. It refuses (exit 1, `gate-proof: not-hosted H: <reason>`) a
-  commit whose `origin/main` moved from H's merge base by more than docs or rules, the same base rule as the receipt (the hosted run merged H with the main of its time).
-  Then it reads with `gh api` the hosted gate's pull request runs for H
+  never judges itself, here too. A green `gate` on H itself is the whole proof: an `origin/main`
+  that moved since H's merge base, by code too, is no reason to refuse and asks for no merge of
+  main first. Main's own run after the merge sees two changes that break together, and GitHub
+  still refuses a merge that conflicts. It reads with `gh api` the hosted gate's pull request runs for H
   (`actions/workflows/hosted-gate.yml/runs?head_sha=H&event=pull_request`) and H's check runs
   (`commits/H/check-runs`, every page). Only the newest such run counts, and of the check runs
   only one named `gate` (the workflow's fan-in job), made by the `github-actions` app in that
@@ -188,23 +189,18 @@ Nobody commits on `main` or in the main checkout.
   tree; and no commit that is not a merge is reachable from HEAD but from neither R nor
   `origin/main`. So a merge whose conflict was resolved by hand, or that holds a hand-made
   change, does not count. This way the sync after another landing, which merges main into every
-  lane, never pushes a new head that cancels the hosted run in flight. A pending verdict on R
-  exits 75 with nothing pushed. If R's proof refuses (`not-hosted`), it pushes nothing and exits
-  77, since a push would start a new hosted run and cancel R's. When the reason starts
-  `origin/main moved from the commit's base`, gate-proof refused before it read GitHub, so R's
-  own `gate` check may be green, and the sentence is: `the pushed head R is refused by the
-  hosted proof (<reason>); nothing was pushed, so its hosted run stands; the tool does not land
-  it while that reason holds; to test the lane's head on the newest main, run lane land --hosted
+  lane, never pushes a new head that cancels the hosted run in flight. A green R lands although
+  `origin/main` moved since R's base. A pending verdict on R exits 75 with nothing pushed. If R's
+  proof refuses (`not-hosted`, GitHub's verdict on R itself: a failed, skipped or cancelled
+  gate, or no gate check), it pushes nothing and exits 77, since a push would start a new hosted
+  run and cancel R's: `the pushed head R is refused by the hosted proof (<reason>); nothing was
+  pushed: do what the reason names, or push the lane's head and judge it with lane land --hosted
   --push-head.` When a pull request of the lane was merged outside the tool, running
   `lane land --hosted` again finds its head landed, pushes and merges nothing, and does step 7,
-  the sync of the other lanes and the rules install. Any other reason is
-  GitHub's verdict on R itself (a failed, skipped or cancelled gate) and names no base move:
-  `the pushed head R is refused by the hosted proof (<reason>); nothing was pushed: do what the
-  reason names, or push the lane's head and judge it with lane land --hosted --push-head.` A
-  closed, not merged, pull request for R refuses the same way: `pull request #N for the pushed
-  head R was closed; nothing was pushed: reopen it on GitHub if it should land, or push the lane's
-  head to a new pull request with lane land --hosted --push-head.` With `--push-head` (only with
-  `--hosted`) these three cases print `the pushed head R has no passing hosted gate (<reason>)`
+  the sync of the other lanes and the rules install. A closed, not merged, pull request for R
+  refuses the same way: `pull request #N for the pushed head R was closed; nothing was pushed:
+  reopen it on GitHub if it should land, or push the lane's head to a new pull request with lane
+  land --hosted --push-head.` With `--push-head` (only with `--hosted`) these two cases print `the pushed head R has no passing hosted gate (<reason>)`
   or `pull request #N for the pushed head R was closed`, then `; pushing the lane's head L, as
   --push-head asks`, and go on with HEAD as H, as when nothing was pushed before. When R's proof
   passes, `--push-head` changes nothing: R lands and nothing is pushed. In every other case (no
