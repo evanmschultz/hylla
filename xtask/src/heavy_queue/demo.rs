@@ -676,6 +676,7 @@ fn prepare(
     let service_config = Config {
         disk: roots.disk.clone(),
         floor_gib: config.floor_gib,
+        build_volumes: None,
         gate_marker: config.gate_marker.clone(),
         state_dir: p.state_dir.clone(),
         path: SERVICE_PATH.into(),
