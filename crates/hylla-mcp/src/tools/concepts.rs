@@ -226,14 +226,10 @@ pub(crate) enum ConceptToolError {
         /// How the user sets it.
         fix: String,
     },
-    /// Pairs are waiting to be scored or a verdict to be thresholded, and no
-    /// analogy policy is declared. Nothing is compiled to stand in for it.
-    #[error(
-        "concept linking needs per-model thresholds and a pair budget, and none are set. \
-         Set them in Settings > Models > Concept link thresholds, or set settings `{key}` \
-         to {{\"thresholds\": {{\"<model id>\": {{\"embed\": <0 to 1>, \"judge\": <0 to 1>}}}}, \
-         \"budget\": <pair budget, 1 or more>}}"
-    )]
+    /// The extract feed is asked for work, pairs are waiting to be scored or a
+    /// verdict to be thresholded, and no analogy policy is declared. Nothing
+    /// is compiled to stand in for it.
+    #[error("{}", hylla_concept::policy::undeclared_policy_message(key))]
     AnalogyPolicyUndeclared {
         /// The settings key to declare.
         key: &'static str,
