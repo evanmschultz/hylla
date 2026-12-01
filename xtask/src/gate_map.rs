@@ -3803,22 +3803,98 @@ mod tests {
     #[test]
     fn declared_embedded_tests_exist() {
         assert!(!REAL_APP_EMBEDDED.is_empty());
-        let tests = root().join("app/src-tauri/tests");
+        let text: Vec<String> = test_files(&root().join("app/src-tauri/tests"))
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect();
         for (name, _) in REAL_APP_EMBEDDED {
             let declaration = format!("fn {name}(");
             assert!(
-                std::fs::read_dir(&tests)
-                    .unwrap()
-                    .filter_map(Result::ok)
-                    .any(|entry| {
-                        entry.path().extension().is_some_and(|ext| ext == "rs")
-                            && std::fs::read_to_string(entry.path())
-                                .unwrap()
-                                .contains(&declaration)
-                    }),
+                text.iter().any(|t| t.contains(&declaration)),
                 "declared embedded test {name} does not exist"
             );
         }
+    }
+
+    /// Every `.rs` file under `dir`.
+    fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rs_files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The real-app harness's module name. It is a helper: a function it holds is no test.
+    const HARNESS: &str = "real_app";
+
+    /// The files under `tests` that hold tests: each `tests/*.rs` program, each `tests/it/*.rs`
+    /// module and each module folder of `tests/it`, but never the harness module of `it`, as
+    /// `real_app.rs` or `real_app/`.
+    fn test_files(tests: &Path) -> Vec<PathBuf> {
+        let rs_in = |dir: &Path| -> Vec<PathBuf> {
+            std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "rs"))
+                .collect()
+        };
+        let mut files = rs_in(tests);
+        let one = tests.join("it");
+        if one.is_dir() {
+            files.extend(
+                rs_in(&one)
+                    .into_iter()
+                    .filter(|p| p.file_stem().is_none_or(|s| s != HARNESS)),
+            );
+            for entry in std::fs::read_dir(&one).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() && path.join("mod.rs").is_file() && !path.ends_with(HARNESS) {
+                    rs_files(&path, &mut files);
+                }
+            }
+        }
+        files
+    }
+
+    /// The embedded-test check reads programs, modules of `it` and their folders, never the
+    /// harness.
+    #[test]
+    fn the_embedded_test_files_leave_out_the_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path();
+        for (path, body) in [
+            ("program.rs", "fn a() {}"),
+            ("real_app/mod.rs", "fn helper() {}"),
+            ("it/main.rs", "mod flat;"),
+            ("it/flat.rs", "fn b() {}"),
+            ("it/nested/mod.rs", "mod inner;"),
+            ("it/nested/inner.rs", "fn c() {}"),
+            ("it/real_app/mod.rs", "fn helper() {}"),
+            ("it/real_app.rs", "fn helper() {}"),
+        ] {
+            let path = tests.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        let mut found: Vec<String> = test_files(tests)
+            .iter()
+            .map(|f| f.strip_prefix(tests).unwrap().display().to_string())
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "it/flat.rs",
+                "it/main.rs",
+                "it/nested/inner.rs",
+                "it/nested/mod.rs",
+                "program.rs"
+            ]
+        );
     }
 
     /// Real-app and e2e build their backend from this checkout, in a gate build dir: no step
@@ -3911,59 +3987,381 @@ GATE_FLAKES=/owned/flakes
         );
     }
 
-    /// The real-app filter carries the card-text binary.
+    /// Where a real-app test file sits: its own program, `tests/x.rs`, or a module of the crate's
+    /// one program, `tests/it/x.rs`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Layout {
+        Program,
+        Module,
+    }
+
+    /// One top-level `|` term of a real-app filter: where the suites it selects sit, the suites,
+    /// and its text.
+    #[derive(Debug)]
+    struct RealAppTerm<'a> {
+        layout: Layout,
+        suites: Vec<String>,
+        text: &'a str,
+    }
+
+    /// The modules a `^…::` regex of the one program names: one name, or a group
+    /// `prefix(a|b|c)`, each a plain name.
+    fn module_names(pattern: &str) -> Option<Vec<String>> {
+        let plain =
+            |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let names: Vec<String> = match pattern.split_once('(') {
+            Some((prefix, group)) => group
+                .strip_suffix(')')?
+                .split('|')
+                .map(|alt| format!("{prefix}{alt}"))
+                .collect(),
+            None => vec![pattern.to_owned()],
+        };
+        names.iter().all(|n| plain(n)).then_some(names)
+    }
+
+    /// The suites one `|` term of a real-app filter selects, and where they sit. A program is
+    /// `binary(x)`, `binary(=x)` or `test(x)`; modules of `it` are
+    /// `binary(=it) & test(/^x::/)` or `binary(=it) & test(/^prefix(a|b)::/)`. Either may start
+    /// with `package(=hylla-app) & `.
+    fn real_app_suite(term: &str) -> Option<(Layout, Vec<String>)> {
+        let mut term = term.trim();
+        if let Some(rest) = term.strip_prefix("package(=") {
+            let (package, rest) = rest.split_once(") & ")?;
+            if package != "hylla-app" {
+                return None;
+            }
+            term = rest;
+        }
+        if let Some(rest) = term.strip_prefix("binary(=it) & test(/^") {
+            let (pattern, _) = rest.split_once("::/)")?;
+            return module_names(pattern).map(|s| (Layout::Module, s));
+        }
+        let first = term.split(" & ").next()?;
+        let suite = first
+            .strip_prefix("binary(")
+            .or_else(|| first.strip_prefix("test("))?
+            .strip_suffix(')')?
+            // `=` asks nextest for an exact name; the suite is the same.
+            .trim_start_matches('=');
+        (suite != "it" && !suite.starts_with('/'))
+            .then(|| (Layout::Program, vec![suite.to_owned()]))
+    }
+
+    /// The top-level `|` terms of `filter`: a `|` inside parentheses, a regex group's too,
+    /// splits nothing.
+    fn top_level_terms(filter: &str) -> Vec<&str> {
+        let mut terms = Vec::new();
+        let (mut depth, mut start) = (0usize, 0);
+        for (at, c) in filter.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                '|' if depth == 0 => {
+                    terms.push(&filter[start..at]);
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        terms.push(&filter[start..]);
+        terms
+    }
+
+    /// Each top-level term of a real-app filter with the suites it selects; a term this cannot
+    /// read fails.
+    fn real_app_terms(filter: &str) -> Vec<RealAppTerm<'_>> {
+        top_level_terms(filter)
+            .into_iter()
+            .map(|text| {
+                let (layout, suites) = real_app_suite(text)
+                    .unwrap_or_else(|| panic!("an unknown filter term {text:?} in {filter}"));
+                RealAppTerm {
+                    layout,
+                    suites,
+                    text: text.trim(),
+                }
+            })
+            .collect()
+    }
+
+    /// Whether `term` leaves out the test `name` of `suite`. nextest's `test(=…)` matches a whole
+    /// name: a program's test is named `name`, a module's `suite::name`, so each form counts
+    /// only in its own layout.
+    fn leaves_out(term: &RealAppTerm<'_>, suite: &str, name: &str) -> bool {
+        let full = match term.layout {
+            Layout::Program => name.to_owned(),
+            Layout::Module => format!("{suite}::{name}"),
+        };
+        term.suites.iter().any(|s| s == suite)
+            && term.text.contains(&format!(" & not test(={full})"))
+    }
+
+    /// The real-app filter the app's move writes: its suites as modules of `it`.
+    const MOVED_REAL_APP_FILTER: &str = "package(=hylla-app) & binary(=it) & \
+        test(/^real_app_(files|card_text|exit_failure_visual)::/) \
+        | package(=hylla-app) & binary(=it) & test(/^real_app_board_specs::/) \
+        & not test(=real_app_board_specs::real_app_board_column_readiness_passes_against_the_real_desktop) \
+        & not test(=real_app_board_specs::real_app_links_pass_against_the_real_desktop) \
+        & not test(=real_app_board_specs::real_app_links_show_more_passes_against_the_real_desktop) \
+        & not test(=real_app_board_specs::real_app_quit_at_once_keeps_a_burst_of_stored_writes)";
+
+    /// Both forms of a suite's term read as the same suite, each in its layout.
+    #[test]
+    fn a_real_app_term_reads_as_its_suite_in_either_layout() {
+        let one = |s: &str| vec![s.to_owned()];
+        for (term, layout, suites) in [
+            ("binary(real_app_x)", Layout::Program, one("real_app_x")),
+            ("binary(=real_app_x)", Layout::Program, one("real_app_x")),
+            ("test(real_app_x)", Layout::Program, one("real_app_x")),
+            (
+                "binary(=it) & test(/^real_app_x::/)",
+                Layout::Module,
+                one("real_app_x"),
+            ),
+            (
+                "binary(real_app_x) & not test(=t)",
+                Layout::Program,
+                one("real_app_x"),
+            ),
+            (
+                "binary(=it) & test(/^real_app_x::/) & not test(=real_app_x::t)",
+                Layout::Module,
+                one("real_app_x"),
+            ),
+            (
+                "package(=hylla-app) & binary(=it) & test(/^real_app_x::/)",
+                Layout::Module,
+                one("real_app_x"),
+            ),
+            (
+                "package(=hylla-app) & binary(=it) & test(/^real_app_(a|b|c)::/)",
+                Layout::Module,
+                vec![
+                    "real_app_a".into(),
+                    "real_app_b".into(),
+                    "real_app_c".into(),
+                ],
+            ),
+        ] {
+            assert_eq!(real_app_suite(term), Some((layout, suites)), "{term}");
+        }
+        for term in [
+            "binary(=it)",
+            "binary(=it) & test(real_app_x)",
+            "kind(lib)",
+            "package(=hylla-mobile) & binary(=it) & test(/^real_app_x::/)",
+            "binary(=it) & test(/^real_app_(a|b c)::/)",
+            "binary(=it) & test(/^real_app_.*::/)",
+        ] {
+            assert_eq!(real_app_suite(term), None, "{term}");
+        }
+        let terms =
+            real_app_terms("binary(=it) & test(/^real_app_x::/) & not test(=real_app_x::t)");
+        assert!(leaves_out(&terms[0], "real_app_x", "t"));
+        assert!(!leaves_out(&terms[0], "real_app_x", "u"));
+    }
+
+    /// A short exclusion in a module's term matches no test, and a full one in a program's term
+    /// neither: each leaves the test in.
+    #[test]
+    fn an_exclusion_counts_only_in_its_own_layout() {
+        let skipped = "real_app_quit_at_once_keeps_a_burst_of_stored_writes";
+        let short_in_module =
+            format!("binary(=it) & test(/^real_app_board_specs::/) & not test(={skipped})");
+        let full_in_program =
+            format!("binary(real_app_board_specs) & not test(=real_app_board_specs::{skipped})");
+        for filter in [&short_in_module, &full_in_program] {
+            let board = board_specs_term(filter);
+            assert!(
+                !leaves_out(&board, "real_app_board_specs", skipped),
+                "{filter}"
+            );
+        }
+        let program = format!("binary(real_app_board_specs) & not test(={skipped})");
+        let terms = real_app_terms(&program);
+        assert!(leaves_out(&terms[0], "real_app_board_specs", skipped));
+    }
+
+    /// The filter the app's move writes reads without a panic, its board term leaves out the
+    /// same tests, and a group regex names each of its suites.
+    #[test]
+    fn the_moved_real_app_filter_reads_as_the_same_suites() {
+        let terms = real_app_terms(MOVED_REAL_APP_FILTER);
+        assert_eq!(terms.len(), 2, "{terms:?}");
+        assert!(terms.iter().all(|t| t.layout == Layout::Module));
+        assert_eq!(
+            terms[0].suites,
+            [
+                "real_app_files",
+                "real_app_card_text",
+                "real_app_exit_failure_visual"
+            ]
+        );
+        let board = board_specs_term(MOVED_REAL_APP_FILTER);
+        for name in [
+            "real_app_board_column_readiness_passes_against_the_real_desktop",
+            "real_app_links_pass_against_the_real_desktop",
+            "real_app_links_show_more_passes_against_the_real_desktop",
+            "real_app_quit_at_once_keeps_a_burst_of_stored_writes",
+        ] {
+            assert!(leaves_out(&board, "real_app_board_specs", name), "{name}");
+        }
+        assert!(!leaves_out(
+            &terms[0],
+            "real_app_files",
+            "real_app_links_pass_against_the_real_desktop"
+        ));
+    }
+
+    /// Whether `term` runs each of its suites whole: one `binary(…)` of a program, or one
+    /// module regex of `it`, with no other condition after it.
+    fn selects_whole(term: &RealAppTerm<'_>) -> bool {
+        let text = term
+            .text
+            .strip_prefix("package(=hylla-app) & ")
+            .unwrap_or(term.text);
+        match term.layout {
+            Layout::Program => text.starts_with("binary(") && !text.contains(" & "),
+            Layout::Module => text
+                .strip_prefix("binary(=it) & test(/^")
+                .and_then(|rest| rest.split_once("::/)"))
+                .is_some_and(|(_, after)| after.trim().is_empty()),
+        }
+    }
+
+    /// Whether `filter` runs `suite` whole, in either layout.
+    fn runs_whole(filter: &str, suite: &str) -> bool {
+        real_app_terms(filter)
+            .iter()
+            .any(|t| selects_whole(t) && t.suites.iter().any(|s| s == suite))
+    }
+
+    /// The control on the two whole-suite checks: a term with another condition, or a fuzzy
+    /// `test(…)`, does not run its suite whole.
+    #[test]
+    fn a_suite_with_another_condition_is_not_run_whole() {
+        for filter in [
+            "binary(real_app_x)",
+            "binary(=real_app_x)",
+            "package(=hylla-app) & binary(=it) & test(/^real_app_(x|y)::/)",
+        ] {
+            assert!(runs_whole(filter, "real_app_x"), "{filter}");
+        }
+        for filter in [
+            "binary(real_app_x) & not test(=t)",
+            "binary(real_app_x) & test(=t)",
+            "test(real_app_x)",
+            "binary(=it) & test(/^real_app_x::/) & not test(=real_app_x::t)",
+        ] {
+            assert!(!runs_whole(filter, "real_app_x"), "{filter}");
+        }
+        assert!(runs_whole(MOVED_REAL_APP_FILTER, "real_app_card_text"));
+        assert!(runs_whole(
+            MOVED_REAL_APP_FILTER,
+            "real_app_exit_failure_visual"
+        ));
+    }
+
+    /// The real-app filter runs the card-text suite whole.
     #[test]
     fn the_real_app_filter_runs_the_card_text_binary() {
         assert!(
-            REAL_APP_FILTER.split(" | ").any(|term| matches!(
-                term.trim(),
-                "binary(real_app_card_text)" | "binary(=real_app_card_text)"
-            )),
+            runs_whole(REAL_APP_FILTER, "real_app_card_text"),
             "the real-app filter leaves out real_app_card_text: {REAL_APP_FILTER}"
         );
     }
 
+    /// The board specs' term, or what is wrong. A program's term must start with `binary(…)`:
+    /// a fuzzy `test(…)` matches by test name, so it is not the suite's term.
+    fn find_board_specs_term(filter: &str) -> Result<RealAppTerm<'_>, String> {
+        real_app_terms(filter)
+            .into_iter()
+            .find(|t| {
+                let text = t.text.trim();
+                let text = text.strip_prefix("package(=hylla-app) & ").unwrap_or(text);
+                t.suites.iter().any(|s| s == "real_app_board_specs")
+                    && (t.layout == Layout::Module || text.starts_with("binary("))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "no `binary(real_app_board_specs)` or `it` module term for the board suite in {filter}"
+                )
+            })
+    }
+
+    /// The board specs' term.
+    fn board_specs_term(filter: &str) -> RealAppTerm<'_> {
+        find_board_specs_term(filter).unwrap_or_else(|p| panic!("{p}"))
+    }
+
+    /// The control on the board suite's term: a fuzzy `test(…)` naming the suite is not it.
+    #[test]
+    fn a_fuzzy_test_term_is_not_the_board_suite() {
+        let skipped = "real_app_quit_at_once_keeps_a_burst_of_stored_writes";
+        for filter in [
+            format!("test(real_app_board_specs) & not test(={skipped})"),
+            format!("package(=hylla-app) & test(=real_app_board_specs) & not test(={skipped})"),
+        ] {
+            let problem = find_board_specs_term(&filter).err();
+            assert!(
+                problem
+                    .as_deref()
+                    .is_some_and(|p| p.contains("no `binary(real_app_board_specs)`")),
+                "{filter}: {problem:?}"
+            );
+        }
+        for filter in [
+            format!("binary(real_app_board_specs) & not test(={skipped})"),
+            format!("package(=hylla-app) & binary(=real_app_board_specs) & not test(={skipped})"),
+            format!(
+                "binary(=it) & test(/^real_app_board_specs::/) & not test(=real_app_board_specs::{skipped})"
+            ),
+        ] {
+            assert!(find_board_specs_term(&filter).is_ok(), "{filter}");
+        }
+    }
+
     #[test]
     fn the_real_app_filter_does_not_repeat_cases_in_the_board_suite() {
-        let filter = REAL_APP_FILTER;
+        let board = board_specs_term(REAL_APP_FILTER);
         for diagnostic in [
             "real_app_board_column_readiness_passes_against_the_real_desktop",
             "real_app_links_pass_against_the_real_desktop",
             "real_app_links_show_more_passes_against_the_real_desktop",
         ] {
             assert!(
-                filter.contains(&format!("not test(={diagnostic})")),
-                "the full board suite already runs this diagnostic's cases: {diagnostic}; {filter}"
+                leaves_out(&board, "real_app_board_specs", diagnostic),
+                "the full board suite already runs this diagnostic's cases: {diagnostic}; {}",
+                board.text
             );
         }
-        assert!(filter.contains("binary(real_app_board_specs)"));
     }
 
     /// The real-app tier runs `#[ignore]`d tests on purpose, so a declared skip in a suite it
     /// selects stays out only by name in the filter.
     #[test]
     fn the_real_app_filter_leaves_out_each_declared_skip() {
-        let filter = REAL_APP_FILTER;
-        let board = filter
-            .split(" | ")
-            .find(|term| term.starts_with("binary(real_app_board_specs)"))
-            .expect("the board suite's term");
+        let board = board_specs_term(REAL_APP_FILTER);
         let skipped = "real_app_quit_at_once_keeps_a_burst_of_stored_writes";
         assert!(
-            board.contains(&format!(" & not test(={skipped})")),
-            "a declared skip the tier would still run: {skipped}; {board}"
+            leaves_out(&board, "real_app_board_specs", skipped),
+            "a declared skip the tier would still run: {skipped}; {}",
+            board.text
         );
         assert!(
-            !board.contains("real_app_quit_at_once_keeps_a_draft_box_on_this_device"),
-            "the recovery-store quit proof must run: {board}"
+            !board
+                .text
+                .contains("real_app_quit_at_once_keeps_a_draft_box_on_this_device"),
+            "the recovery-store quit proof must run: {}",
+            board.text
         );
     }
 
     #[test]
     fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
-        let inventory: BTreeSet<&str> = REAL_APP_FILTER.split(" | ").collect();
         assert!(
-            inventory.contains("binary(real_app_exit_failure_visual)"),
+            runs_whole(REAL_APP_FILTER, "real_app_exit_failure_visual"),
             "the exit-failure visual tests must run: {REAL_APP_FILTER}"
         );
     }
@@ -3986,60 +4384,194 @@ GATE_FLAKES=/owned/flakes
         ),
     ];
 
-    /// The real-app filter names every `app/src-tauri/tests/real_app_*.rs` suite, or the suite is in
-    /// `REAL_APP_OUTSIDE_THE_GATE`; never both.
-    #[test]
-    fn the_real_app_filter_names_every_real_app_suite() {
-        let filter = REAL_APP_FILTER;
-        let named: Vec<&str> = filter
-            .split(" | ")
-            .map(|term| {
-                let term = term.split(" & ").next().expect("a selection term");
-                term.strip_prefix("binary(")
-                    .or_else(|| term.strip_prefix("test("))
-                    .and_then(|t| t.strip_suffix(')'))
-                    // `=` asks nextest for an exact name; the suite is the same.
-                    .map(|t| t.trim_start_matches('='))
-                    .unwrap_or_else(|| panic!("an unknown filter term {term:?} in {filter}"))
-            })
+    /// Whether `main`, the text of a `tests/it/main.rs`, declares the module `name`: a
+    /// `mod name;` line, after its attributes and a `pub`.
+    fn declares_module(main: &str, name: &str) -> bool {
+        main.lines().any(|line| {
+            let mut line = line.split("//").next().unwrap_or("").trim();
+            while line.starts_with("#[") {
+                match line.find(']') {
+                    Some(close) => line = line[close + 1..].trim_start(),
+                    None => return false,
+                }
+            }
+            let line = line.strip_prefix("pub ").unwrap_or(line);
+            line.strip_prefix("mod ")
+                .and_then(|rest| rest.trim().strip_suffix(';'))
+                .is_some_and(|m| m.trim() == name)
+        })
+    }
+
+    /// The `real_app_*` suites under `tests`, each with where it sits: `tests/x.rs` a program,
+    /// `tests/it/x.rs` or `tests/it/x/mod.rs` a module of `it` when `tests/it/main.rs`
+    /// declares it, as cargo compiles no other. A suite in both is a half-done move, named in the
+    /// problems.
+    fn real_app_suites_found(tests: &Path) -> (BTreeMap<String, Layout>, Vec<String>) {
+        let mut found = BTreeMap::new();
+        let mut problems = Vec::new();
+        let one = tests.join("it");
+        let main = std::fs::read_to_string(one.join("main.rs")).ok();
+        for (dir, layout) in [(tests, Layout::Program), (one.as_path(), Layout::Module)] {
+            if !dir.is_dir() {
+                continue;
+            }
+            for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let suite = match name.strip_suffix(".rs") {
+                    Some(stem) if path.is_file() => stem.to_owned(),
+                    None if layout == Layout::Module && path.join("mod.rs").is_file() => name,
+                    _ => continue,
+                };
+                if !suite.starts_with("real_app_") {
+                    continue;
+                }
+                if layout == Layout::Module
+                    && !main.as_deref().is_some_and(|m| declares_module(m, &suite))
+                {
+                    continue;
+                }
+                if found.insert(suite.clone(), layout).is_some() {
+                    problems.push(format!(
+                        "{suite} is in both {} and {}: a half-done move",
+                        tests.display(),
+                        one.display()
+                    ));
+                }
+            }
+        }
+        (found, problems)
+    }
+
+    /// What is wrong between `filter` and the `real_app_*` suites under `tests`: each suite is
+    /// in the filter, in the form its place asks for, or in `outside`, never both; and each name
+    /// either holds is a suite there.
+    fn real_app_suite_problems(
+        filter: &str,
+        tests: &Path,
+        outside: &[(&str, &str)],
+    ) -> Vec<String> {
+        let (found, mut problems) = real_app_suites_found(tests);
+        let named: Vec<(String, Layout)> = real_app_terms(filter)
+            .into_iter()
+            .flat_map(|t| t.suites.into_iter().map(move |s| (s, t.layout)))
             .collect();
-        let dir = root().join("app/src-tauri/tests");
-        let mut suites: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter_map(|n| {
-                n.strip_suffix(".rs")
-                    .filter(|s| s.starts_with("real_app_"))
-                    .map(str::to_owned)
-            })
-            .collect();
-        suites.sort();
-        assert!(
-            suites.iter().any(|s| s == "real_app_terminal_paste"),
-            "no real-app suites read from {}: {suites:?}",
-            dir.display()
-        );
-        for suite in &suites {
-            let in_filter = named.contains(&suite.as_str());
-            let outside = REAL_APP_OUTSIDE_THE_GATE
-                .iter()
-                .any(|(name, _)| name == suite);
-            assert!(
-                in_filter != outside,
-                "{suite}: in the filter {in_filter}, listed outside the gate {outside}; \
-                 add it to REAL_APP_FILTER in xtask/src/gate_map.rs or to REAL_APP_OUTSIDE_THE_GATE"
-            );
+        for (suite, layout) in &found {
+            let in_filter = named.iter().any(|(s, _)| s == suite);
+            let listed = outside.iter().any(|(name, _)| name == suite);
+            if in_filter == listed {
+                problems.push(format!(
+                    "{suite}: in the filter {in_filter}, listed outside the gate {listed}; \
+                     add it to REAL_APP_FILTER in xtask/src/gate_map.rs or to REAL_APP_OUTSIDE_THE_GATE"
+                ));
+            }
+            for (_, wrong) in named.iter().filter(|(s, l)| s == suite && l != layout) {
+                problems.push(format!(
+                    "{suite} is a {layout:?} in {} but the filter names it as a {wrong:?}: \
+                     nextest would select nothing",
+                    tests.display()
+                ));
+            }
         }
         for name in named
             .iter()
-            .chain(REAL_APP_OUTSIDE_THE_GATE.iter().map(|(n, _)| n))
+            .map(|(s, _)| s.as_str())
+            .chain(outside.iter().map(|(n, _)| *n))
         {
+            if !found.contains_key(name) {
+                problems.push(format!(
+                    "{name} is named but no such suite exists in {}",
+                    tests.display()
+                ));
+            }
+        }
+        problems
+    }
+
+    /// The real-app filter names every `app/src-tauri/tests/real_app_*.rs` program or
+    /// `app/src-tauri/tests/it/real_app_*.rs` module, in its form, or the suite is in
+    /// `REAL_APP_OUTSIDE_THE_GATE`; never both.
+    #[test]
+    fn the_real_app_filter_names_every_real_app_suite() {
+        let dir = root().join("app/src-tauri/tests");
+        let (found, _) = real_app_suites_found(&dir);
+        assert!(
+            found.contains_key("real_app_terminal_paste"),
+            "no real-app suites read from {}: {found:?}",
+            dir.display()
+        );
+        let problems = real_app_suite_problems(REAL_APP_FILTER, &dir, REAL_APP_OUTSIDE_THE_GATE);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// A suite moved into `it` while the filter keeps its program form is named, and so are a
+    /// module form for a program, a suite in both places, and a group naming a missing module. A
+    /// module `tests/it/main.rs` does not declare is no suite.
+    #[test]
+    fn a_real_app_term_in_the_wrong_layout_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = tests.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let put = |rel: &str| write(rel, "");
+        put("real_app_files.rs");
+        put("it/real_app_card_text.rs");
+        put("it/real_app_board_specs/mod.rs");
+        put("it/real_app_undeclared.rs");
+        // With no `main.rs`, cargo builds no `it`, so no module of it is a suite.
+        let (found, _) = real_app_suites_found(tests);
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["real_app_files"]);
+        write(
+            "it/main.rs",
+            "mod common;\n#[cfg(test)] pub mod real_app_card_text; // the card text\nmod real_app_board_specs;\n// mod real_app_undeclared;\n",
+        );
+        let (found, _) = real_app_suites_found(tests);
+        assert!(!found.contains_key("real_app_undeclared"), "{found:?}");
+        assert_eq!(found.get("real_app_card_text"), Some(&Layout::Module));
+        let good =
+            "binary(real_app_files) | binary(=it) & test(/^real_app_(card_text|board_specs)::/)";
+        assert_eq!(
+            real_app_suite_problems(good, tests, &[]),
+            Vec::<String>::new()
+        );
+        for (bad, why) in [
+            (
+                "binary(real_app_files) | binary(=real_app_card_text) \
+                 | binary(=it) & test(/^real_app_board_specs::/)",
+                "real_app_card_text is a Module",
+            ),
+            (
+                "binary(=it) & test(/^real_app_(files|card_text|board_specs)::/)",
+                "real_app_files is a Program",
+            ),
+            (
+                "binary(real_app_files) | binary(=it) & test(/^real_app_(card_text|board_specs|gone)::/)",
+                "real_app_gone is named but no such suite exists",
+            ),
+        ] {
+            let problems = real_app_suite_problems(bad, tests, &[]);
             assert!(
-                suites.iter().any(|s| s == name),
-                "{name} is named but no such suite exists in {}",
-                dir.display()
+                problems.iter().any(|p| p.contains(why)),
+                "{bad}: {problems:?}"
             );
         }
+        put("it/real_app_files.rs");
+        assert!(real_app_suite_problems(good, tests, &[]).is_empty());
+        write(
+            "it/main.rs",
+            "mod real_app_card_text;\nmod real_app_board_specs;\nmod real_app_files;\n",
+        );
+        let problems = real_app_suite_problems(good, tests, &[]);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("real_app_files is in both")),
+            "{problems:?}"
+        );
     }
 
     /// A file a crate compiles in is a Rust change, whatever its suffix or directory; the app's
