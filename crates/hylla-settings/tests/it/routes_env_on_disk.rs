@@ -40,7 +40,7 @@
 //! NEVER `#[ignore]`: this is a permanent boundary lock, not a probe. Every
 //! string here is SYNTHETIC and credential-free.
 //!
-//! `tests/secret_on_disk.rs` locks the `harness_profiles` env value; this file is
+//! `tests/it/secret_on_disk.rs` locks the `harness_profiles` env value; this file is
 //! its `agent_routes` sibling.
 
 use std::path::Path;
@@ -161,7 +161,7 @@ fn sentinel(tag: &str) -> String {
 /// each side push it into overflow pages. A short fixture passes for the wrong
 /// reason. Used for BOTH needles, so the control's needle sits MID-ELEMENT as the
 /// refused one would, at its own record offset and never the refused element's.
-/// Mirrors `tests/secret_on_disk.rs` `overflow_value`.
+/// Mirrors `tests/it/secret_on_disk.rs` `overflow_value`.
 fn overflow_element(sentinel: &str) -> String {
     let filler = "f".repeat(50_000);
     format!("{filler}{sentinel}{filler}")

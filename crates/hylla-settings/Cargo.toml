@@ -12,7 +12,7 @@ authors.workspace = true
 
 [package.metadata.cargo-shear]
 ignored-paths = ["tests/fixtures/unit_rules/rust/store.rs"]
-reasons = { "tests/fixtures/unit_rules/rust/store.rs" = "source read as data by tests/unit_rules_bage.rs, never compiled" }
+reasons = { "tests/fixtures/unit_rules/rust/store.rs" = "source read as data by tests/it/unit_rules_bage.rs, never compiled" }
 
 [features]
 # WHY: another crate's tests need a settings.db left in the rollback journal, where a

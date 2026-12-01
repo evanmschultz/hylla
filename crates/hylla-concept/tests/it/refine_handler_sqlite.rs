@@ -17,8 +17,6 @@ use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
-mod engine_guard;
-
 async fn store() -> SqliteStorage {
     let s = SqliteStorage::open_in_memory().await.expect("open");
     s.ensure_schema().await.expect("schema");

@@ -23,8 +23,6 @@ use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
-mod engine_guard;
-
 const LIVE: Snapshot = Snapshot(Snapshot::SCALE);
 const AT: Snapshot = Snapshot(2 * Snapshot::SCALE);
 

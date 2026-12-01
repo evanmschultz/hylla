@@ -32,8 +32,6 @@ use hylla_test_support::fixture_server::{
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
-mod engine_guard;
-
 const EMBED_MODEL: &str = "test-embedder";
 
 /// Generous enough that a local endpoint answers well inside it; a hang still

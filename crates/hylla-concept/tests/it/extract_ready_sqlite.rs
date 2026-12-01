@@ -1,6 +1,6 @@
 //! Fast (no-Docker, in-process SQLite) integration tier for the E6 concept
 //! EXTRACT-phase gate + marker (`extract_ready` / `mark_extract_done`), over a
-//! REAL `SqliteStorage` (SPEC §4.11.1 phase 1; no behavioral mocks).
+//! REAL `SqliteStorage` (no behavioral mocks).
 //!
 //! Locks: the summary-frontier gate (positive/negative), marker idempotence +
 //! ready flip, the corpus marker never polluting the artifact enrichment
@@ -18,8 +18,6 @@ use hylla_model::{
 use hylla_model::{UnitClass, UnitRules};
 use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
-
-mod engine_guard;
 
 /// A declaration for these fixtures: every node routes to `fixture`, whose
 /// one kind is a unit.

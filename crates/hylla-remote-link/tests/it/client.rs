@@ -1,6 +1,5 @@
 //! Client adapter acceptance against the crate's in-process responder: real sockets, real
 //! tungstenite, real snow, no desktop app.
-#![cfg(feature = "test-responder")]
 
 use std::time::Duration;
 

@@ -30,8 +30,6 @@ use hylla_test_support::dev_route::{
 };
 use smol_str::SmolStr;
 
-mod engine_guard;
-
 /// The canonical embedding model for Hylla's own evidence, on the same
 /// OpenRouter endpoint as the dev chat route.
 const EMBED_MODEL: &str = "openai/text-embedding-3-small";
