@@ -18,12 +18,14 @@
  * rows an `IntersectionObserver` reports visible, so cost tracks what a user
  * actually SEES (viewport-bounded, ~5-8 rows) rather than total corpus size.
  *
- * KNOWN GAP (surfaced, not fixed here — outside this unit's file allowlist):
- * {@link useGraphData}'s background poller tracks its OWN bootstrap-resolved
- * scope in a closure and can refetch/overwrite the store if THAT scope's
- * `graph_head` moves while a different artifact is manually selected here. At
- * rest (no concurrent ingest) this never fires — reconciling the poller with
- * externally-driven scope changes is a follow-up unit.
+ * The list is read again on {@link reload}, with no poll of its own: the
+ * picker calls it when the app stops waiting for its ingest, when the graph's
+ * head moves and when the picker is opened from the bar.
+ *
+ * KNOWN GAP: {@link useGraphData}'s background poller tracks its OWN
+ * bootstrap-resolved scope in a closure and can refetch/overwrite the store if
+ * THAT scope's `graph_head` moves while a different artifact is manually
+ * selected here. At rest (no concurrent ingest) this never fires.
  */
 
 import {
@@ -34,7 +36,7 @@ import {
   type HyllaClient,
   type Scope,
 } from "@/lib/hylla";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useGraphStore } from "./store";
 import { POLL_INTERVAL_MS } from "./useGraphData";
 
@@ -70,7 +72,7 @@ function describeError(err: unknown): string {
 const MAX_INFLIGHT_STATS = 1;
 
 /**
- * Fetches the artifact list once, exposes an on-demand `requestStats` for
+ * Fetches the artifact list, again on each {@link reload}, exposes an on-demand `requestStats` for
  * per-row polish data, and scope-switch actions that write through the graph
  * store's existing mutators. Own client + `AbortController` (StrictMode
  * double-mount safe, same discipline as {@link useGraphData}).
@@ -86,6 +88,10 @@ export function useArtifacts(client?: HyllaClient): {
   selectArtifact: (ref: ArtifactRef) => Promise<void>;
   /** Switches the graph view to the whole-corpus scope. */
   selectCorpus: () => Promise<void>;
+  /** Reads the list again. The stats of the `stale` rows ("all", or the
+   * named ones) are fetched again once they are in sight; the others keep
+   * theirs. */
+  reload: (stale: "all" | readonly ArtifactRef[]) => void;
 } {
   const [rows, setRows] = useState<ArtifactRow[]>([]);
   const [status, setStatus] = useState<ArtifactsStatus>("idle");
@@ -105,7 +111,16 @@ export function useArtifacts(client?: HyllaClient): {
   // awaiting a fetch slot; `inFlightRef` tracks the current slot count.
   const queueRef = useRef<ArtifactRef[]>([]);
   const inFlightRef = useRef(0);
+  /** Counts the reads of the list asked for; each runs the load again. */
+  const [reads, setReads] = useState(0);
 
+  const reload = useCallback((stale: "all" | readonly ArtifactRef[]): void => {
+    if (stale === "all") requestedRef.current.clear();
+    else for (const ref of stale) requestedRef.current.delete(rowKey(ref));
+    setReads((n) => n + 1);
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `reads` is the signal to read the list again
   useEffect(() => {
     const ac = new AbortController();
     let retry: ReturnType<typeof setTimeout> | null = null;
@@ -121,15 +136,23 @@ export function useArtifacts(client?: HyllaClient): {
       try {
         const artifacts = await api.listArtifacts();
         if (ac.signal.aborted) return;
-        setRows(
-          artifacts.map((a) => ({
-            ref: a.artifact,
-            displayName: a.meta.display_name,
-            structuralOnly: a.meta.structural_only === true,
-            stats: null,
-            coverage: null,
-          })),
-        );
+        const fresh: ArtifactRow[] = artifacts.map((a) => ({
+          ref: a.artifact,
+          displayName: a.meta.display_name,
+          structuralOnly: a.meta.structural_only === true,
+          stats: null,
+          coverage: null,
+        }));
+        // A row read before keeps its stats until fresh ones arrive.
+        setRows((prev) => {
+          const before = new Map(prev.map((r) => [rowKey(r.ref), r]));
+          return fresh.map((row) => {
+            const was = before.get(rowKey(row.ref));
+            return was === undefined
+              ? row
+              : { ...row, stats: was.stats, coverage: was.coverage };
+          });
+        });
         setStatus("ready");
       } catch (err) {
         if (ac.signal.aborted) return;
@@ -146,7 +169,7 @@ export function useArtifacts(client?: HyllaClient): {
       abortedRef.current = true;
       if (retry) clearTimeout(retry);
     };
-  }, [api]);
+  }, [api, reads]);
 
   /** Drains `queueRef` up to `MAX_INFLIGHT_STATS` concurrent fetch-pairs. */
   function pumpQueue(): void {
@@ -194,6 +217,9 @@ export function useArtifacts(client?: HyllaClient): {
     const key = rowKey(ref);
     if (requestedRef.current.has(key)) return;
     requestedRef.current.add(key);
+    // A reload forgets what was asked for, not the queue: a row still waiting
+    // its turn is fetched fresh once, when that turn comes.
+    if (queueRef.current.some((queued) => rowKey(queued) === key)) return;
     queueRef.current.push(ref);
     pumpQueue();
   }
@@ -223,5 +249,6 @@ export function useArtifacts(client?: HyllaClient): {
     requestStats,
     selectArtifact: (ref) => switchTo({ Artifact: ref }),
     selectCorpus: () => switchTo("Corpus"),
+    reload,
   };
 }
