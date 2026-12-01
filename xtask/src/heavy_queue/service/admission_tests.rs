@@ -2527,7 +2527,9 @@ fn an_audit_detail_is_cut_to_its_bound_on_a_char_boundary() {
 fn a_fake_path_named_like_a_lane_gets_no_run_back_and_another_lane_sees_none() {
     let h = Harness::start(&["ada", "bo"]);
     let a = h.submit("ada", "k1");
-    let fake = h.root.join("elsewhere").join("ada");
+    // The fake folder holds the run's id, so the check below that the reason names no run must
+    // tell the echoed path apart from a leaked id.
+    let fake = h.root.join(a.to_string()).join("ada");
     fs::create_dir_all(&fake).unwrap();
     let mut op = h.submit_op("ada", "k1");
     if let Op::Submit { checkout, .. } = &mut op {
@@ -2537,11 +2539,14 @@ fn a_fake_path_named_like_a_lane_gets_no_run_back_and_another_lane_sees_none() {
     let Reply::Denied { reason } = &reply else {
         panic!("a fake path got {reply:?}");
     };
-    assert!(
-        reason.contains("is not a canonical worktree path"),
-        "{reason}"
+    // The whole reason is the fixed text and the requester's own path, so it names no run.
+    assert_eq!(
+        reason,
+        &format!(
+            "checkout {} is not a canonical worktree path of this repository",
+            fake.display()
+        )
     );
-    assert!(!reason.contains(&a.to_string()), "{reason}");
     let from = Requester::Checkout(fake);
     for op in [
         Op::RunResult {
