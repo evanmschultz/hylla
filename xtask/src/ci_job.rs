@@ -5286,7 +5286,7 @@ pub(crate) mod tests {
     }
 
     /// A rules move of main keeps a round's passes only beside a batch that changes no rules file,
-    /// nothing under `.claude/` and nothing under `xtask/`, which holds lint's constitution check:
+    /// nothing under `.claude/`, `xtask/` or `.hylla/launcher/`, which hold lint's constitution check:
     /// the merge then holds main's rules beside the checker main has. Beside any of those the pass
     /// is void, the receipt does not land and a rerun tests origin/main. A prose move of main keeps
     /// the passes beside them all.
@@ -5299,6 +5299,7 @@ pub(crate) mod tests {
             ".claude/settings.json",
             "xtask/src/constitution.rs",
             "xtask/src/ci_job.rs",
+            ".hylla/launcher/src/constitution.rs",
         ] {
             let (d, base, _) = batch_repo();
             let root = d.path();

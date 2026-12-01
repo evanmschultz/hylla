@@ -1022,7 +1022,8 @@ without the pinned CPython fails `hook-suites` and still runs `real-app` and `ti
   - **A rules move of main holds only beside a batch that leaves rules and their checker alone.**
     The rules files are no prose: lint's constitution check reads them. When main's move touched
     one, the batch's own change since the tested base may touch no `AGENTS.md`,
-    `.hylla/constitutions.json`, nothing under `.claude/` and nothing under `xtask/`. Else the
+    `.hylla/constitutions.json`, nothing under `.claude/`, `xtask/` or `.hylla/launcher/` (the
+    check's code). Else the
     merge would join main's rules to a checker or rule text no round has run together, so the
     passes are void and the batch merges main and runs again. A move of prose alone holds beside
     any batch.

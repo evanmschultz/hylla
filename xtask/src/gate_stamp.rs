@@ -509,11 +509,13 @@ pub(crate) fn tested_base_holds(root: &Path, base: &str, origin: &str, head: &st
 }
 
 /// A path whose change can make main's new rules fail lint's constitution check: the rules
-/// files themselves, the contributor configuration, and xtask, which holds the check.
+/// files themselves, the contributor configuration, xtask, which runs the check, and the
+/// launcher, which holds most of its code.
 fn rules_input(path: &str) -> bool {
     matches!(path, "AGENTS.md" | ".hylla/constitutions.json")
         || path.starts_with(".claude/")
         || path.starts_with("xtask/")
+        || path.starts_with(".hylla/launcher/")
 }
 
 /// Inspect each landing on main, not just the net diff: a later revert cannot hide a code move.
