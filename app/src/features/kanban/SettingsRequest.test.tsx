@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 /**
- * A settings change an agent asked for, on a card (DL-631 item 2): the person
+ * A settings change an agent asked for, on a card: the person
  * reads every setting from and to, and answers only with Approve or Deny, a
  * denial carrying their words. The panel and Hylla's own client run for real;
  * the desktop answers through Tauri's own IPC mock. What the desktop does with
@@ -92,7 +92,7 @@ function panel(c: HyllaClient, card: KanbanFreeCard = boardCard()) {
       onStale={vi.fn()}
     />,
   );
-  // A card opens with its pinned box folded (DL-605 item 3).
+  // A card opens with its pinned box folded.
   openPinnedBox();
   return onAnswered;
 }
