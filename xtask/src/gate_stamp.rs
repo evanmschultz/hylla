@@ -1,6 +1,7 @@
 //! Gate evidence binds a clean tree and the tested scope. Tier names alone cannot prove
 //! that a wider package or file selection ran. Shared records let worktrees reuse only equal
-//! scopes; PR preflight also requires full local e2e evidence on the exact commit.
+//! scopes. A landing asks the `ci-job changed` receipt of the exact commit (`gate_proof.rs`),
+//! which holds no e2e evidence: no round runs the e2e job.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

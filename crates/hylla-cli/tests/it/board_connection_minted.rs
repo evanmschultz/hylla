@@ -20,11 +20,14 @@ use hylla_model::{
 use hylla_runtime::board_connection::{
     BoardConnection, BoardConnectionError, BoardConnectionRequest, mint_board_connection,
 };
+#[cfg(target_os = "macos")]
 use hylla_runtime::{
     DrawAgent, DrawnAgent, MintSaved, MintSavedError, RecordLeft, SavedConnection, board_admission,
     draw_agent, mint_saved,
 };
-use hylla_settings::{AgentState, SettingsDb, ShortId};
+#[cfg(target_os = "macos")]
+use hylla_settings::AgentState;
+use hylla_settings::{SettingsDb, ShortId};
 use hylla_work::{Author, NewWorkNode, WorkGraph, WorkNodeKind};
 use serde_json::{Value, json};
 
@@ -94,10 +97,12 @@ const BOARD_AGENT: [&str; 22] = [
 ];
 
 /// The agent types Hylla ships, by name.
+#[cfg(target_os = "macos")]
 const SHIPPED_TYPES: [&str; 5] = ["builder", "orch", "planner", "researcher", "verifier"];
 
 /// What every shipped type's limit keeps: every card and board read, a comment, a new card and a
 /// question to the developer. The queue reads are the orch's alone.
+#[cfg(target_os = "macos")]
 const EVERY_TYPE_KEEPS: [&str; 13] = [
     "hylla_board_columns",
     "hylla_board_entry_get",
@@ -258,6 +263,7 @@ impl Fixture {
 
     /// Draws and saves an agent of `type_id` as starting: under `name` when given, else by the
     /// type's rule. Its start folder is made under this fixture's root.
+    #[cfg(target_os = "macos")]
     async fn draw(&self, settings: &SettingsDb, type_id: &str, name: Option<&str>) -> DrawnAgent {
         let start = self.dir.path().join("start");
         std::fs::create_dir_all(&start).expect("the start folder");
@@ -278,6 +284,7 @@ impl Fixture {
     }
 
     /// Mints the board entry of the saved start `short_id` through the core.
+    #[cfg(target_os = "macos")]
     async fn mint_saved(
         &self,
         settings: &SettingsDb,
@@ -298,6 +305,7 @@ impl Fixture {
 }
 
 /// The state of the record kept under `short_id`; `None` when no record has it.
+#[cfg(target_os = "macos")]
 async fn record_state(settings: &SettingsDb, short_id: &ShortId) -> Option<AgentState> {
     settings
         .agent_record_get(short_id)
@@ -680,11 +688,13 @@ async fn a_name_an_agent_record_holds_is_minted() {
     );
 }
 
+// The name-lock read exists only on macOS: the tests gated for it start or draw an agent.
 /// One launch: a drawn start's entry is minted from its saved record. The run folder is named
 /// by the record's short id, the entry binds the record's name, and the record stays starting.
 ///
 /// Red: in `mint_saved` in `crates/hylla-runtime/src/board_connection.rs`, the line
 /// `        name: &agent.name,` becomes `        name: "other",`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn one_launch_mints_the_entry_of_the_saved_name_and_short_id() {
     let fixture = Fixture::new().await;
@@ -725,6 +735,7 @@ async fn one_launch_mints_the_entry_of_the_saved_name_and_short_id() {
 /// Red: in `mint_saved`, inside the `else` of the failed mint, the line
 /// `                remove_saved(ask.settings, &agent.short_id).await` becomes
 /// `                RecordLeft::LeftAsFound`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_mint_removes_the_saved_record() {
     let fixture = Fixture::new().await;
@@ -758,6 +769,7 @@ async fn a_failed_mint_removes_the_saved_record() {
 ///
 /// Red: in `mint_saved`, the line `    if record.state != AgentState::Starting {` becomes
 /// `    if false {`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mint_for_a_living_record_is_refused() {
     let fixture = Fixture::new().await;
@@ -797,6 +809,7 @@ async fn a_mint_for_a_living_record_is_refused() {
 ///
 /// Red: in `mint_saved`, the line `                RecordLeft::LeftAsFound` becomes
 /// `                remove_saved(ask.settings, &agent.short_id).await`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_mint_of_one_saved_start_leaves_the_record() {
     let fixture = Fixture::new().await;
@@ -838,6 +851,7 @@ async fn a_second_mint_of_one_saved_start_leaves_the_record() {
 ///
 /// Red: in `mint_saved`, the line `BoardConnectionError::RunDir(RunDirError::RunDirExists { .. })`
 /// gets ` | BoardConnectionError::Claim(_)` at its end, so a held name is left as found.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_name_is_refused_already_connected() {
     let fixture = Fixture::new().await;
@@ -871,6 +885,7 @@ async fn a_held_name_is_refused_already_connected() {
 }
 
 /// The settings of `fixture` with the shipped start rows and agent types seeded.
+#[cfg(target_os = "macos")]
 async fn shipped_settings(fixture: &Fixture) -> SettingsDb {
     let settings = fixture.settings().await;
     settings
@@ -885,6 +900,7 @@ async fn shipped_settings(fixture: &Fixture) -> SettingsDb {
 }
 
 /// The id of the stored agent type `name`.
+#[cfg(target_os = "macos")]
 async fn type_id_of(settings: &SettingsDb, name: &str) -> String {
     settings
         .agent_type_get_by_name(name)
@@ -901,6 +917,7 @@ async fn type_id_of(settings: &SettingsDb, name: &str) -> String {
 ///
 /// Red: in `seed/lagom_policies.json`, add `"hylla_search": { "presence": "keep" }` to the tools
 /// of the `researcher` limit, so its mint is refused as a corpus type.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn every_shipped_type_launches_with_its_board_connection() {
     let fixture = Fixture::new().await;
@@ -953,6 +970,7 @@ async fn every_shipped_type_launches_with_its_board_connection() {
 /// draw and saves the starts; it makes no connection.
 ///
 /// Red: in `seed/agent_types.json`, set the orch's `"naming_rule"` back to `"{type}"`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_shipped_orch_draws_orch1_then_orch2() {
     let fixture = Fixture::new().await;
