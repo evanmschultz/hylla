@@ -22,7 +22,7 @@ Summary, unprotected: the developer's latest answer on the board wins (DL-449). 
 ## ingest
 - foundation: LSP-first, level-built, root-relative, branch-true, summary-embedded; credit fenec/python_parser + Code-Craft/HCGS (DL-345, DL-348; → `docs/constitution/architecture.md` `CODE INGEST IS LSP-FIRST`)
 - edges from language server + tree-sitter; server missing → refused, install named; no guessed edges; MVP languages Rust, TS/TSX, JS, Python, Go (DL-348, DL-356, DL-412)
-- parse or refuse: whole ingest, before any write; one opt-in loud labelled plain-text route; `*.env` never; every ingest names artifact type + prompt set (DL-383, DL-386, DL-408)
+- text with no parser: split as plain text by default, labelled, every file named in the report, a switch refuses it instead (board card "Common files 1", `869761ed-1257-4d50-8d89-094682600f8a`); not text, keys and certificates not read and named; undeclared code, a missing server, or an EPUB or PDF with no reader refuses the whole ingest before any write; `*.env` never; every ingest names artifact type + prompt set
 - no structure before server loaded project; load failure or syntax error stops ingest, type error doesn't; hung server stopped by user-declared per-server limit, last message shown (DL-416, DL-433, DL-441)
 
 ## summaries-and-context

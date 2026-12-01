@@ -126,22 +126,26 @@ g_units[3]{id,unit,wave,detail}:
   GV3,"CI hygiene",1,"cargo-machete advisory job (would've auto-caught Q1); keep terax .size-limit.json and Q3 Rust size values as measured goals/regression telemetry, not MVP, merge, or capability vetoes (DL-110/DL-111). Never claim hosted CI runs the nested app size workflow unless `.github/workflows/` shows it. win+mac platform matrix w/ nextest retries; dependabot + PR/issue templates + CODEOWNERS; SKIP coderabbit (own review machinery). Correctness/security/lint block; audit/dead-code advise"
 ```
 
-### Unit PARSE-REFUSE + TYPE-ARG (DL-383 item 3; SPEC INV-218)
+### Unit PARSE-REFUSE + TYPE-ARG
 
-- **Parse-or-refuse:** an unrecognized extension has NO route (`crates/hylla-ingest/src/router.rs`);
-  plain text is reached only through the declared, loud opt-in (DL-386), never as a silent fallback.
-  Before any write, every non-ignored file must have a supported parse route (grammar, plus its
-  language server for code). Otherwise a typed, whole-ingest refusal: a missing
-  server names it and says install and retry; an unsupported format names the file and format and
-  asks for an issue. This covers CLI, MCP, fe-api and the app.
+- **Plain text by default, named in the report:** a text file with no parser takes the plain-text
+  route (`crates/hylla-ingest/src/router.rs`): cut at blank lines first, then line breaks, inside the
+  declared size, and every such file is named in the report with a loud warning. A switch on the
+  call refuses such a file instead. The ruling is the developer's, on board card "Common files 1"
+  (`869761ed-1257-4d50-8d89-094682600f8a`). A file that is not text, and a key or certificate file
+  (by name or by its first bytes), are not read and are named in the report. Before any write,
+  code in an undeclared language, code with no language server, and an EPUB or PDF with no reader
+  refuse the whole ingest by a typed refusal: a missing server names it and says install and retry.
+  This covers CLI, MCP, fe-api and the app.
 - **Required `--type`** (an open registry seeded with code, docs/markdown, paper and ebook, editable)
   and a **required prompt set** declared for that type. A set on the wrong type is refused. The app
   pre-fills the field visibly from the user's saved per-type choice.
 - **The prompt coverage refusal** (DL-378 gate) names uncovered kinds; the fix is declaring rules
   or a per-call ignore list beyond `.gitignore`.
-- **Proof:** three-host tests. An unsupported file (e.g. `.jl`) refuses with zero writes. A missing
-  server names it. A wrong-type prompt set refuses. A per-call ignore makes the same call pass.
-  Mutating a silent plain-text fallback into the router fails the tests.
+- **Proof:** three-host tests. A text file with no parser (e.g. `.jl`) is split and named by
+  default, and refuses with zero writes under the switch. A key with no telling name is never read.
+  A missing server names it. A wrong-type prompt set refuses. A per-call ignore makes the same call
+  pass.
 
 ## 3. E2E / battle-testing strategy
 

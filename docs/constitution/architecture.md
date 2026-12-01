@@ -70,15 +70,19 @@ Decided and load-bearing:
   language whose server is not on the system is NOT ingested**: the typed error reaches the user
   naming the server and how to install it, and static resolution is NEVER a fallback. Code with no
   language server, and non-code formats (ebooks, PDF, docx), follow their own DECLARED rules (DL-348
-  item 1). **WHAT HYLLA CANNOT PARSE, IT REFUSES — THE WHOLE INGEST, LOUDLY, BEFORE ANY WRITE
-  (DL-383 item 3).** A missing server says which to install and to try again; a format Hylla does not
-  support says so and asks for an issue. Never "ingest what fits", never a SILENT plain-text fallback.
-  **THE ONE WAY OUT IS DECLARED, OPT-IN AND LOUD (DL-386):** the refusal names a flag; re-run with it
-  and text files go through the generic plain-text splitter (zero overlap, declared size), the
-  ingest report warns that the result is weaker, and every such node is labelled `plain-text` with
-  the splitter version and size. Files with a real structure get a real route, chosen by declared
-  file rules and never by a model: lock files are dependency data, `.jsonl` splits one record per
-  line. `.env` is never ingested. Beyond that, parsing is not user-configurable; prompts are — a parsable kind with no
+  item 1). **A TEXT FILE HYLLA HAS NO PARSER FOR IS SPLIT AS PLAIN TEXT, AND THE REPORT NAMES IT**
+  (the developer's ruling, board card "Common files 1", `869761ed-1257-4d50-8d89-094682600f8a`). The
+  generic plain-text splitter cuts it at blank lines first, then at line breaks, inside the declared
+  size, with zero overlap. The ingest report warns that the result is weaker and names every such
+  file, and every such node is labelled `plain-text` with the splitter version and size. Nothing is
+  silent. A switch on the call refuses such a file instead. **WHAT HYLLA STILL CANNOT TAKE REFUSES
+  THE WHOLE INGEST, LOUDLY, BEFORE ANY WRITE:** code in a language the settings do not declare, code
+  whose language server is missing (the refusal says which to install and to try again), and an
+  EPUB or PDF with no reader bound. A file that is not text (not UTF-8) is not read, and the report
+  names it. A private key, a certificate or a credential store, known by its name or by its first
+  bytes, is never read under any setting, and the report names it. Files with a real structure get
+  a real route, chosen by declared file rules and never by a model: lock files are dependency data,
+  `.jsonl` splits one record per line. `.env` is never ingested. Beyond that, parsing is not user-configurable; prompts are — a parsable kind with no
   prompt-set body is a separate loud refusal the user fixes by declaring rules or ignoring files.
   Every ingest names an artifact TYPE and a prompt set, both required. (2) **LEVEL MEANS DEPENDENCY LEVEL, never nesting**: level 0 relies on no code defined
   inside the artifact (stdlib and third-party do not count), and level n is ALWAYS the artifact
