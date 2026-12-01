@@ -220,8 +220,39 @@ describe("FlowSurface", () => {
       pointerType: "mouse",
     });
     fireEvent.pointerUp(box, { pointerId: 1, pointerType: "mouse" });
-    fireEvent.click(box);
+    fireEvent.click(box, { detail: 1 });
     expect(calls.onNodeClick).not.toHaveBeenCalled();
+  });
+
+  it("drops no key press after a touch pan, which ends with no click", () => {
+    const { bench, calls } = setup();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const touch = { pointerType: "touch", pointerId: 1 };
+    fireEvent.pointerDown(surface, { ...touch, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(surface, { ...touch, clientX: 80, clientY: 40 });
+    fireEvent.pointerUp(surface, touch);
+    const box = screen.getAllByRole("button", {
+      name: bench.nodes[1].title,
+    })[0];
+    // Space on a button clicks it with no pointer: detail 0.
+    fireEvent.click(box, { detail: 0 });
+    expect(calls.onNodeClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("selects on the first click of a double click and opens on the double click, nothing more", () => {
+    const { bench, calls } = setup();
+    const box = screen.getAllByRole("button", {
+      name: bench.nodes[3].title,
+    })[0];
+    const id = bench.nodes[Number(box.getAttribute("data-flow-node"))].id;
+    fireEvent.click(box, { detail: 1 });
+    fireEvent.click(box, { detail: 2 });
+    fireEvent.doubleClick(box, { detail: 2 });
+    expect(calls.onNodeClick).toHaveBeenCalledTimes(1);
+    expect(calls.onNodeClick).toHaveBeenCalledWith(id);
+    expect(calls.onNodeDoubleClick).toHaveBeenCalledTimes(1);
+    expect(calls.onNodeDoubleClick).toHaveBeenCalledWith(id);
+    expect(calls.onBackgroundClick).not.toHaveBeenCalled();
   });
 
   it("marks lit, dimmed, selected and pinned boxes from its props", () => {
@@ -297,6 +328,22 @@ describe("FlowSurface", () => {
     fireEvent.keyDown(surface, { key: "0" });
     expect(world()).toBe(before);
   });
+
+  it("leaves a key with Ctrl, Alt or Meta to the app", () => {
+    const { view } = setup();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const world = () =>
+      view.container.querySelector<HTMLElement>(".flow-world")?.style
+        .transform ?? "";
+    const before = world();
+    for (const mod of ["ctrlKey", "altKey", "metaKey"]) {
+      for (const key of ["0", "-", "+", "ArrowLeft", "Home"]) {
+        const taken = !fireEvent.keyDown(surface, { key, [mod]: true });
+        expect(taken).toBe(false);
+      }
+    }
+    expect(world()).toBe(before);
+  });
   it("clips its overflow, so a box that has the keys past the edge never scrolls it", () => {
     const rule = /\.flow-surface\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
     expect(rule).toMatch(/overflow:\s*clip/);
@@ -340,6 +387,83 @@ describe("FlowSurface", () => {
     fireEvent.keyDown(surface, { key: "0" });
     expect(view.container.querySelector("canvas.flow-overview")).not.toBeNull();
     expect(view.container.querySelectorAll("button.flow-box")).toHaveLength(0);
+  });
+
+  it("keeps the keys on the surface when the canvas takes over, and gives them back to the box", () => {
+    const { view } = setup({}, { count: 3000, levels: 30 });
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const box = view.container.querySelector<HTMLElement>("button.flow-box");
+    if (box === null) throw new Error("no box");
+    const node = box.getAttribute("data-flow-node");
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "0" });
+    expect(view.container.querySelector("canvas.flow-overview")).not.toBeNull();
+    expect(document.activeElement).toBe(surface);
+    // The keys still work: Home goes back to the start, where the box is.
+    fireEvent.keyDown(surface, { key: "Home" });
+    expect(view.container.querySelector("canvas.flow-overview")).toBeNull();
+    expect(document.activeElement?.getAttribute("data-flow-node")).toBe(node);
+  });
+
+  it("reads the canvas's colours once per theme and size, not on every frame", () => {
+    setup({}, { count: 3000, levels: 30 });
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    fireEvent.keyDown(surface, { key: "0" });
+    runFrames();
+    const read = vi.spyOn(window, "getComputedStyle");
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        fireEvent.keyDown(surface, { key: "ArrowLeft" });
+        runFrames();
+      }
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("draws the canvas again when the screen's pixel ratio changes, and stops listening when it closes", () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const queries: string[] = [];
+    vi.stubGlobal("matchMedia", (query: string) => {
+      queries.push(query);
+      const set = listeners.get(query) ?? new Set();
+      listeners.set(query, set);
+      return {
+        matches: false,
+        media: query,
+        addEventListener: (_: string, f: () => void) => set.add(f),
+        removeEventListener: (_: string, f: () => void) => set.delete(f),
+      };
+    });
+    const ratio = window.devicePixelRatio;
+    try {
+      const { view } = setup({}, { count: 3000, levels: 30 });
+      const surface = screen.getByRole("region", { name: "Board flow" });
+      fireEvent.keyDown(surface, { key: "0" });
+      runFrames();
+      expect(frames.size).toBe(0);
+      const first = `(resolution: ${ratio || 1}dppx)`;
+      expect(listeners.get(first)?.size).toBe(1);
+      Object.defineProperty(window, "devicePixelRatio", {
+        value: 2,
+        configurable: true,
+      });
+      act(() => {
+        for (const f of [...(listeners.get(first) ?? [])]) f();
+      });
+      expect(frames.size).toBe(1);
+      expect(listeners.get(first)?.size).toBe(0);
+      expect(listeners.get("(resolution: 2dppx)")?.size).toBe(1);
+      view.unmount();
+      expect(listeners.get("(resolution: 2dppx)")?.size).toBe(0);
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", {
+        value: ratio,
+        configurable: true,
+      });
+      vi.stubGlobal("matchMedia", undefined);
+    }
   });
 
   it("moves the camera once a frame, however many wheel events come", () => {
@@ -440,11 +564,29 @@ describe("FlowSurface", () => {
       view.container.querySelector(
         `[data-flow-node="${bench.nodes.findIndex((n) => n.id === id)}"]`,
       );
-    expect(box("n0")?.getAttribute("aria-pressed")).toBe("true");
+    const title = (id: string) => bench.nodes.find((n) => n.id === id)?.title;
+    expect(box("n0")?.getAttribute("aria-pressed")).toBe("false");
+    expect(box("n0")?.getAttribute("aria-current")).toBe("true");
+    expect(box("n0")?.getAttribute("aria-label")).toBe(
+      `${title("n0")}, selected`,
+    );
     expect(box("n4")?.getAttribute("aria-pressed")).toBe("true");
+    expect(box("n4")?.hasAttribute("aria-current")).toBe(false);
+    expect(box("n4")?.getAttribute("aria-label")).toBe(
+      `${title("n4")}, pinned`,
+    );
     expect(box("n1")?.getAttribute("aria-pressed")).toBe("false");
-    const n4 = bench.nodes.find((n) => n.id === "n4");
-    expect(box("n4")?.getAttribute("aria-label")).toBe(`${n4?.title}, pinned`);
+    expect(box("n1")?.getAttribute("aria-label")).toBe(title("n1"));
+    cleanup();
+    const both = setup({ selected: "n4", pinned: "n4" });
+    const n4 = both.view.container.querySelector(
+      `[data-flow-node="${bench.nodes.findIndex((n) => n.id === "n4")}"]`,
+    );
+    expect(n4?.getAttribute("aria-label")).toBe(
+      `${title("n4")}, selected, pinned`,
+    );
+    expect(n4?.getAttribute("aria-pressed")).toBe("true");
+    expect(n4?.getAttribute("aria-current")).toBe("true");
   });
 
   it("says how many edges it drew straight or could not draw, once, in a status", () => {
@@ -467,6 +609,13 @@ describe("FlowSurface", () => {
       "path.flow-line--straight",
     );
     expect(straight).toHaveLength(1);
+    // Drawn as it is counted: straight lines through its points, no curve.
+    const r = (v: number) => Math.round(v * 10) / 10;
+    const pts: string[] = [];
+    for (let p = layout.pointStart[k]; p < layout.pointStart[k + 1]; p += 1) {
+      pts.push(`${r(layout.points[2 * p])} ${r(layout.points[2 * p + 1])}`);
+    }
+    expect(straight[0].getAttribute("d")).toBe(`M${pts.join("L")}`);
     // A pan changes nothing in it, so it is not read out again.
     const surface = screen.getByRole("region", { name: "Board flow" });
     fireEvent.keyDown(surface, { key: "ArrowLeft" });

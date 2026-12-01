@@ -152,8 +152,9 @@ function segmentEntersBox(
   const dy = q[1] - p[1];
   let lo = 0;
   let hi = 1;
+  // Liang-Barsky: den < 0 enters across that side, den > 0 leaves.
   const clip = (den: number, num: number) => {
-    if (den === 0) return num <= 0;
+    if (den === 0) return num >= 0;
     const t = num / den;
     if (den < 0) {
       if (t > hi) return false;
@@ -165,10 +166,10 @@ function segmentEntersBox(
     return true;
   };
   return (
-    clip(-dx, p[0] - x1) &&
-    clip(dx, x0 - p[0]) &&
-    clip(-dy, p[1] - y1) &&
-    clip(dy, y0 - p[1]) &&
+    clip(-dx, p[0] - x0) &&
+    clip(dx, x1 - p[0]) &&
+    clip(-dy, p[1] - y0) &&
+    clip(dy, y1 - p[1]) &&
     lo < hi
   );
 }
@@ -225,10 +226,14 @@ describe("levelLayout levels", () => {
     expect(back[back.length - 1][0]).toBe(r.x[0] + 100);
   });
 
-  it("reports a loop as broken and draws it flat", () => {
+  it("reports a loop as broken and marks it as a loop at its box's centre", () => {
     const r = levelLayout([node("a")], [edge("a", "a")]);
     expect(r.broken).toEqual(["a>a"]);
-    expect(r.route[0]).toBe(EdgeRoute.flat);
+    expect(r.route[0]).toBe(EdgeRoute.loop);
+    expect(pointsOf(r, 0)).toEqual([
+      [r.x[0] + 50, r.y[0] + 20],
+      [r.x[0] + 50, r.y[0] + 20],
+    ]);
   });
 
   it("draws an edge flat or reversed when given levels contradict it", () => {

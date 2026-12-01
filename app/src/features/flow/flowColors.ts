@@ -7,7 +7,7 @@
  * each as its fallback. A colour this cannot read is drawn as the theme
  * wrote it, and said in the console.
  */
-import { resolveCanvasBackground } from "@/features/graph/GraphCanvas";
+import { resolveCanvasBackground } from "@/modules/theme/canvasBackground";
 import { NON_TEXT, nudged, parseRgb } from "@/modules/theme/readableAccent";
 
 /** The tones a box's kind can take: the theme's terminal hues. */

@@ -185,6 +185,8 @@ export const EdgeRoute = {
   waitDirect: 5,
   /** A level edge past the waypoint bound: its two end points only. */
   unrouted: 6,
+  /** A level edge from a box to itself: two equal points, the box's centre. */
+  loop: 7,
 } as const;
 
 /**
@@ -220,7 +222,8 @@ export interface PackedLevelLayoutResult {
    * routed edge starts on its top box's far side, or where it leaves its
    * trunk, and ends on the facing side of its other box; a routed wait edge
    * leaves its upper box's far side and enters its lower box's near side; a
-   * flat, unrouted or waitDirect edge joins the two box centres.
+   * flat, unrouted or waitDirect edge joins the two box centres, and a loop
+   * is its box's centre twice.
    */
   readonly pointStart: Uint32Array;
   readonly points: Float64Array;
@@ -1042,7 +1045,7 @@ function layoutPacked(
     if (g.kind[k] === EdgeKind.wait) route[k] = EdgeRoute.wait;
     else if (u === v) {
       // A loop is a cycle of one edge.
-      route[k] = EdgeRoute.flat;
+      route[k] = EdgeRoute.loop;
       brokenFlag[k] = 1;
     }
   }

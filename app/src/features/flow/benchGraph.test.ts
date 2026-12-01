@@ -92,12 +92,25 @@ describe("parseBenchQuery", () => {
     );
 
     const large = benchGraph(200_000, 100);
-    const start = performance.now();
     const all = benchAdjacency(large);
-    const found = chainOf(large, all.down, all.up, 100_000);
-    const ms = performance.now() - start;
+    // Every read of the index is counted: the walk reads each box and edge
+    // of the chain a few times, never every edge for every box.
+    let reads = 0;
+    const counted = <T extends object>(array: T): T =>
+      new Proxy(array, {
+        get(target, key) {
+          if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+          return Reflect.get(target, key);
+        },
+      });
+    const watch = (a: typeof all.down) => ({
+      start: counted(a.start),
+      edges: counted(a.edges),
+    });
+    const found = chainOf(large, watch(all.down), watch(all.up), 100_000);
     expect(found.nodes.size).toBeGreaterThan(1);
-    // A scan of every edge for every box of the chain takes minutes here.
-    expect(ms).toBeLessThan(2000);
+    expect(reads).toBeLessThanOrEqual(
+      4 * (found.nodes.size + found.edges.size) + 8,
+    );
   }, 60_000);
 });

@@ -42,6 +42,7 @@ import {
   rootColorMode,
 } from "./flowColors";
 import {
+  drawnStraight,
   drawOverview,
   edgeNotes,
   edgeNotesText,
@@ -50,6 +51,7 @@ import {
   type OverviewInput,
   selfLoops,
   traceLoop,
+  traceStraight,
 } from "./flowDraw";
 import {
   buildFlowIndex,
@@ -118,6 +120,10 @@ export interface FlowSurfaceProps {
   readonly dimmed?: boolean;
   readonly selected?: string | null;
   readonly pinned?: string | null;
+  /**
+   * A click on a box. A double click calls this once, for its first click,
+   * then onNodeDoubleClick: its second click is not a click of its own.
+   */
   readonly onNodeClick: (id: string) => void;
   readonly onNodeDoubleClick: (id: string) => void;
   readonly onBackgroundClick: () => void;
@@ -273,8 +279,23 @@ function readCanvasColors(host: HTMLElement): OverviewColors {
     wait: read("--flow-wait", "--terminal-ansi-yellow"),
     box: read("--muted-foreground", "--foreground"),
     card: read("--card", "--background"),
+    selected: read("--foreground", "--primary"),
+    pinned: read("--primary", "--foreground"),
     tone,
   };
+}
+
+/** The device px per css px, kept current as the window moves between screens. */
+function usePixelRatio(): number {
+  const [ratio, setRatio] = useState(() => window.devicePixelRatio || 1);
+  useEffect(() => {
+    const query = window.matchMedia?.(`(resolution: ${ratio}dppx)`);
+    if (!query) return;
+    const update = () => setRatio(window.devicePixelRatio || 1);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, [ratio]);
+  return ratio;
 }
 
 export function FlowSurface({
@@ -300,6 +321,7 @@ export function FlowSurface({
   const markerId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const helpId = `flow-help-${markerId}`;
   const theme = useThemeVars();
+  const pixelRatio = usePixelRatio();
 
   const index: FlowIndex = useMemo(
     () =>
@@ -345,6 +367,9 @@ export function FlowSurface({
   viewRef.current = view;
   const fitRef = useRef<{ index: FlowIndex; k: number } | null>(null);
   const [focused, setFocused] = useState<number | null>(null);
+  // The box that had the keys when the canvas took over: the surface holds
+  // the keys meanwhile, and gives them back when the box is on the page again.
+  const parked = useRef<number | null>(null);
   // The camera with every move so far, ahead of the view until the next frame.
   const camRef = useRef<Camera | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -410,6 +435,7 @@ export function FlowSurface({
   // A new layout drops the box that had the keys: its number means another box now.
   // biome-ignore lint/correctness/useExhaustiveDependencies: index is the trigger.
   useEffect(() => {
+    parked.current = null;
     setFocused(null);
   }, [index]);
 
@@ -587,6 +613,10 @@ export function FlowSurface({
         const path = new SvgPath();
         traceLoop(loop, path);
         d = path.d;
+      } else if (drawnStraight(route)) {
+        const path = new SvgPath();
+        traceStraight(layout.points, run[0], run[1], path);
+        d = path.d;
       } else if (whole !== null) {
         d = runPath(whole, 0, whole.length / 2, layout);
       } else d = runPath(layout.points, run[0], run[1], layout);
@@ -614,6 +644,7 @@ export function FlowSurface({
       const band: ZoomBand = zoomBand(k, boxHeight[i]);
       const on = lit?.has(node.id) ?? false;
       const isPinned = pinned === node.id;
+      const isSelected = selected === node.id;
       return (
         <button
           type="button"
@@ -627,10 +658,15 @@ export function FlowSurface({
           data-tone={node.tone}
           data-lit={on && lit !== null ? "" : undefined}
           data-dim={shown && !on ? "" : undefined}
-          data-selected={selected === node.id ? "" : undefined}
+          data-selected={isSelected ? "" : undefined}
           data-pinned={isPinned ? "" : undefined}
-          aria-pressed={selected === node.id || isPinned}
-          aria-label={isPinned ? `${node.title}, pinned` : node.title}
+          aria-pressed={isPinned}
+          aria-current={isSelected ? "true" : undefined}
+          aria-label={[
+            node.title,
+            ...(isSelected ? ["selected"] : []),
+            ...(isPinned ? ["pinned"] : []),
+          ].join(", ")}
           style={{
             left: layout.x[i],
             top: layout.y[i],
@@ -769,12 +805,28 @@ export function FlowSurface({
   // is newest when the frame comes.
   const drawRef = useRef<OverviewInput | null>(null);
   const drawFrame = useRef<number | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: theme.version: the colours are read from the surface's style, which a theme change moves.
+  // The colours and the rem, read from the style once per theme and size.
+  const paintRef = useRef<{
+    key: string;
+    colors: OverviewColors;
+    remPx: number;
+  } | null>(null);
   useEffect(() => {
     const host = hostRef.current;
     if (!overview || host === null || view === null || size === null) {
       drawRef.current = null;
       return;
+    }
+    const key = `${theme.version} ${size.w} ${size.h}`;
+    if (paintRef.current?.key !== key) {
+      paintRef.current = {
+        key,
+        colors: readCanvasColors(host),
+        remPx:
+          Number.parseFloat(
+            window.getComputedStyle(document.documentElement).fontSize,
+          ) || 16,
+      };
     }
     drawRef.current = {
       index,
@@ -783,16 +835,15 @@ export function FlowSurface({
       lit,
       litEdges: litEdgeList,
       dimmed,
+      selected,
+      pinned,
       loops,
       cam: view.cam,
       width: size.w,
       height: size.h,
-      dpr: window.devicePixelRatio || 1,
-      remPx:
-        Number.parseFloat(
-          window.getComputedStyle(document.documentElement).fontSize,
-        ) || 16,
-      colors: readCanvasColors(host),
+      dpr: pixelRatio,
+      remPx: paintRef.current.remPx,
+      colors: paintRef.current.colors,
     };
     if (drawFrame.current !== null) return;
     drawFrame.current = requestAnimationFrame(() => {
@@ -817,9 +868,34 @@ export function FlowSurface({
     lit,
     litEdgeList,
     dimmed,
+    selected,
+    pinned,
     loops,
     theme.version,
+    pixelRatio,
   ]);
+
+  // When the canvas takes over, the box that had the keys leaves the page:
+  // the surface takes the keys, so they still pan and zoom. When the boxes
+  // come back, that box takes them again, if the surface still has them.
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (host === null) return;
+    if (overview) {
+      if (focused !== null && parked.current === null) {
+        parked.current = focused;
+        host.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const box = parked.current;
+    if (box === null) return;
+    parked.current = null;
+    if (document.activeElement !== host) return;
+    host
+      .querySelector<HTMLElement>(`[data-flow-node="${box}"]`)
+      ?.focus({ preventScroll: true });
+  }, [overview, focused]);
   useEffect(
     () => () => {
       if (drawFrame.current !== null) cancelAnimationFrame(drawFrame.current);
@@ -896,6 +972,8 @@ export function FlowSurface({
       style={style}
       onFocus={(e) => {
         const el = e.target.closest("[data-flow-node]");
+        // The surface holding the keys for a box off the page keeps that box.
+        if (el === null && parked.current !== null) return;
         setFocused(
           el === null ? null : Number(el.getAttribute("data-flow-node")),
         );
@@ -903,10 +981,13 @@ export function FlowSurface({
       onBlur={(e) => {
         const next = e.relatedTarget;
         if (!(next instanceof Node && e.currentTarget.contains(next))) {
+          parked.current = null;
           setFocused(null);
         }
       }}
       onKeyDown={(e) => {
+        // A chord belongs to the app or the system, never to the pan.
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
         const step = KEY_PAN_PX;
         const pan = (dx: number, dy: number) =>
           move((cam) => ({ ...cam, x: cam.x + dx, y: cam.y + dy }), true);
@@ -1004,7 +1085,9 @@ export function FlowSurface({
       onClick={(e) => {
         const moved = drag.current?.moved ?? false;
         drag.current = null;
-        if (moved) return;
+        // A click with no pointer (detail 0, Space on a box) never ends a
+        // drag; the second click of a double click is the double click's.
+        if (e.detail >= 2 || (moved && e.detail !== 0)) return;
         const id = nodeAt(e.target, e.clientX, e.clientY);
         if (id !== null) onNodeClick(id);
         else onBackgroundClick();

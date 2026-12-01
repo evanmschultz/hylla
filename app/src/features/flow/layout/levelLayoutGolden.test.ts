@@ -115,7 +115,8 @@ const CASES = [
 
 describe("levelLayout small graphs", () => {
   // The recorded bytes hold every output: routed wait edges, each edge's own
-  // points from where it leaves its trunk, and the bend's corner. A change to
+  // points from where it leaves its trunk, the bend's corner, and the mark on
+  // an edge from a box to itself. A change to
   // any of them is a change of output, recorded here on purpose.
   it("lays each small graph out to the recorded bytes", () => {
     const hashes = CASES.map(({ count, seed, options }) => {
@@ -127,6 +128,6 @@ describe("levelLayout small graphs", () => {
       expect(r.dropped.length).toBeGreaterThan(0);
       return hashResult(r);
     });
-    expect(hashes).toEqual(["a8a5c8e1", "49899db2", "29cacaae"]);
+    expect(hashes).toEqual(["fa44f125", "920c01e6", "b8465b22"]);
   });
 });

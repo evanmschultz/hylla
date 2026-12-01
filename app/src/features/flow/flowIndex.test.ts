@@ -60,7 +60,7 @@ function bruteForce(
 const sorted = (xs: readonly number[]) => [...xs].sort((a, b) => a - b);
 
 describe("the visible set", () => {
-  it("finds exactly what touches the view, and fast, on 50,000 boxes", () => {
+  it("finds exactly what touches the view, looking at few runs, on 50,000 boxes", () => {
     const bench = benchGraph(50_000, 100);
     const layout = levelLayout(bench.graph, { sweeps: 1, straighten: 1 });
     const index = buildFlowIndex(layout, bench.width, bench.height);
@@ -94,18 +94,13 @@ describe("the visible set", () => {
     }
     expect(found).toBeGreaterThan(0);
 
-    const view = views[0];
-    expect(queryVisible(index, view).nodes.length).toBeGreaterThan(10);
-    const times: number[] = [];
-    for (let run = 0; run < 20; run += 1) {
-      const start = performance.now();
-      queryVisible(index, view);
-      times.push(performance.now() - start);
-    }
-    times.sort((a, b) => a - b);
-    const median = times[10];
-    // The aim is 5 ms; the bound is loose so a busy machine does not fail it.
-    expect(median).toBeLessThan(50);
+    const view = queryVisible(index, views[0]);
+    expect(view.nodes.length).toBeGreaterThan(10);
+    // Its cost is the runs it looks at, near what it finds, never a scan of
+    // the drawing; its time is in the opt-in bench.
+    const runs = view.edges.length + view.trunks.length;
+    expect(runs).toBeGreaterThan(0);
+    expect(index.scanned).toBeLessThanOrEqual(4 * runs + 64);
   }, 120_000);
 
   it("keeps a query in one slab cheap when one run there spans the whole flow across", () => {
@@ -137,16 +132,6 @@ describe("the visible set", () => {
     expect(sorted(got.trunks)).toEqual(want.trunks);
     expect(got.edges).toContain(k);
     const found = got.edges.length + got.trunks.length;
-    const times: number[] = [];
-    for (let i = 0; i < 20; i += 1) {
-      const start = performance.now();
-      queryVisible(index, view);
-      times.push(performance.now() - start);
-    }
-    times.sort((a, b) => a - b);
-    console.info(
-      `one far-spanning run: ${index.scanned} runs looked at for ${found} found; median ${times[10].toFixed(3)} ms`,
-    );
     // A slab scan would look at every run of the slab: thousands here.
     expect(index.scanned).toBeLessThanOrEqual(4 * found + 64);
   }, 120_000);

@@ -9,6 +9,10 @@
  * between their boxes, in a dash-dot of their own; an edge from a box to
  * itself is a small loop on the box's far side. The note says how many are
  * straight and how many name a box that is not there, so none is silent.
+ *
+ * Far out, the lit, the selected and the pinned boxes stay in sight: drawn
+ * last, in their own colours, never under a quarter rem on screen, the
+ * selected and the pinned one under a ring.
  */
 import {
   edgeRun,
@@ -36,6 +40,34 @@ export function edgeStyle(
   if (route === EdgeRoute.unrouted) return "straight";
   if (route === EdgeRoute.wait || kind === "wait") return "wait";
   return "line";
+}
+
+/**
+ * Whether edge k's points are drawn as straight lines between them: an edge
+ * the engine gave only its boxes' centres (flat, unrouted, a wait with no free
+ * route). A bend between two centres would run over the boxes between them
+ * and hide that the edge was not routed.
+ */
+export function drawnStraight(route: number): boolean {
+  return (
+    route === EdgeRoute.unrouted ||
+    route === EdgeRoute.waitDirect ||
+    route === EdgeRoute.flat
+  );
+}
+
+/** A run of points as straight lines from point to point. */
+export function traceStraight(
+  points: ArrayLike<number>,
+  from: number,
+  to: number,
+  sink: PathSink,
+): void {
+  if (to - from < 2) return;
+  sink.moveTo(points[2 * from], points[2 * from + 1]);
+  for (let p = from + 1; p < to; p += 1) {
+    sink.lineTo(points[2 * p], points[2 * p + 1]);
+  }
 }
 
 /** The edges the engine drew straight, and those it could not draw. */
@@ -80,27 +112,34 @@ const LOOP_MAX = 10;
 
 /**
  * The loop of every edge from a box to itself, by edge index. The engine
- * gives such an edge two equal points, the box's centre; the loop leaves the
- * box's far side above its centre and comes back below it.
+ * marks such an edge EdgeRoute.loop and gives it its box's centre; the box is
+ * the one that holds that point, the nearest centre among any that touch it.
+ * The loop leaves the box's far side above its centre and comes back below it.
  */
 export function selfLoops(index: FlowIndex): Map<number, Loop> {
   const { layout, boxWidth, boxHeight } = index;
   const right = layout.direction === "RIGHT";
   const loops = new Map<number, Loop>();
   for (let k = 0; k < layout.route.length; k += 1) {
-    if (layout.route[k] !== EdgeRoute.flat) continue;
+    if (layout.route[k] !== EdgeRoute.loop) continue;
     const run = edgeRun(layout, k);
-    if (run === null || run[1] - run[0] !== 2) continue;
+    if (run === null) continue;
     const p = 2 * run[0];
     const cx = layout.points[p];
     const cy = layout.points[p + 1];
-    if (cx !== layout.points[p + 2] || cy !== layout.points[p + 3]) continue;
     const hit = queryVisible(index, { x0: cx, y0: cy, x1: cx, y1: cy });
-    const i = hit.nodes.find(
-      (j) =>
-        layout.x[j] + boxWidth[j] / 2 === cx &&
-        layout.y[j] + boxHeight[j] / 2 === cy,
-    );
+    let i: number | undefined;
+    let best = Number.POSITIVE_INFINITY;
+    for (const j of hit.nodes) {
+      const d = Math.hypot(
+        layout.x[j] + boxWidth[j] / 2 - cx,
+        layout.y[j] + boxHeight[j] / 2 - cy,
+      );
+      if (d < best) {
+        best = d;
+        i = j;
+      }
+    }
     if (i === undefined) continue;
     // Along the flow: out of the far side; across it: round the centre.
     const far = right ? layout.x[i] + boxWidth[i] : layout.y[i] + boxHeight[i];
@@ -129,6 +168,9 @@ export interface OverviewColors {
   readonly wait: string;
   readonly box: string;
   readonly card: string;
+  /** The rings round the selected box and the pinned box. */
+  readonly selected: string;
+  readonly pinned: string;
   readonly tone: Readonly<Record<string, string>>;
 }
 
@@ -163,6 +205,9 @@ export interface OverviewInput {
   /** The edges lit, by edge index. */
   readonly litEdges: readonly number[];
   readonly dimmed: boolean;
+  /** The selected box and the pinned box, by id. */
+  readonly selected: string | null;
+  readonly pinned: string | null;
   readonly loops: ReadonlyMap<number, Loop>;
   readonly cam: Camera;
   /** The view's size in css px, and device px per css px. */
@@ -237,7 +282,10 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
       return;
     }
     const run = edgeRun(layout, e);
-    if (run !== null) trace(layout.points, run[0], run[1]);
+    if (run === null) return;
+    if (drawnStraight(layout.route[e])) {
+      traceStraight(layout.points, run[0], run[1], ctx);
+    } else trace(layout.points, run[0], run[1]);
   };
 
   // Lines, one path per style; lit ones last, whole, their trunk's part too.
@@ -293,36 +341,45 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
   });
   stroke(colors.lit, 1, 2, [], () => {
     for (const e of litShown) {
-      const loop = loops.get(e);
-      if (loop !== undefined) traceLoop(loop, ctx);
-      else {
-        const whole = edgePath(layout, e);
-        trace(whole, 0, whole.length / 2);
+      if (loops.has(e) || drawnStraight(layout.route[e])) {
+        traceEdge(e);
+        continue;
       }
+      const whole = edgePath(layout, e);
+      trace(whole, 0, whole.length / 2);
     }
   });
 
   // Boxes: one path per colour and strength. A card under its tone, as the
-  // page draws one; a mark too small for that is one fill in its tone.
+  // page draws one; a mark too small for that is one fill in its tone. The
+  // lit, selected and pinned boxes are kept apart and drawn last.
   const markBelow = input.remPx / 3 / cam.k;
-  // Strengths: a mark's, lit, dimmed and plain; then a tone over a card's.
+  // Strengths: a mark's, dimmed and plain; then a tone over a card's.
   const STRENGTH = [1, 0.3, 0.75, 1, 0.18, 0.45] as const;
   const cards: [number[], number[]] = [[], []];
   const fills = new Map<string, number[][]>();
+  const litBoxes: number[] = [];
+  let selectedAt = -1;
+  let pinnedAt = -1;
   for (const i of now.nodes) {
     const node = nodes[i];
+    if (node !== undefined) {
+      if (node.id === input.selected) selectedAt = i;
+      if (node.id === input.pinned) pinnedAt = i;
+    }
     const on = node !== undefined && (lit?.has(node.id) ?? false);
-    const dim = shown && !on;
-    const color =
-      on && lit !== null
-        ? colors.lit
-        : (node?.tone && colors.tone[node.tone]) || colors.box;
+    if (on) {
+      litBoxes.push(i);
+      continue;
+    }
+    const dim = shown;
+    const color = (node?.tone && colors.tone[node.tone]) || colors.box;
     let byStrength = fills.get(color);
     if (byStrength === undefined) {
       byStrength = [[], [], [], [], [], []];
       fills.set(color, byStrength);
     }
-    const strength = on ? 0 : dim ? 1 : 2;
+    const strength = dim ? 1 : 2;
     if (Math.min(boxWidth[i], boxHeight[i]) < markBelow) {
       byStrength[strength].push(i);
       continue;
@@ -330,11 +387,27 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
     cards[dim ? 1 : 0].push(i);
     byStrength[3 + strength].push(i);
   }
-  const fill = (color: string, alpha: number, boxes: readonly number[]) => {
+  // A kept box is never under a quarter rem on screen: it grows round its centre.
+  const least = input.remPx / 4 / cam.k;
+  const box = (i: number, grow: boolean, out = 0) => {
+    const w = (grow ? Math.max(boxWidth[i], least) : boxWidth[i]) + 2 * out;
+    const h = (grow ? Math.max(boxHeight[i], least) : boxHeight[i]) + 2 * out;
+    ctx.rect(
+      layout.x[i] + (boxWidth[i] - w) / 2,
+      layout.y[i] + (boxHeight[i] - h) / 2,
+      w,
+      h,
+    );
+  };
+  const fill = (
+    color: string,
+    alpha: number,
+    boxes: readonly number[],
+    grow = false,
+  ) => {
     if (boxes.length === 0) return;
     ctx.beginPath();
-    for (const i of boxes)
-      ctx.rect(layout.x[i], layout.y[i], boxWidth[i], boxHeight[i]);
+    for (const i of boxes) box(i, grow);
     ctx.fillStyle = color;
     ctx.globalAlpha = alpha;
     ctx.fill();
@@ -346,6 +419,30 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
     byStrength.forEach((boxes, s) => {
       fill(color, STRENGTH[s], boxes);
     });
+  }
+  fill(colors.lit, 1, litBoxes, true);
+  // The selected and the pinned box: in their own tone, under a ring.
+  for (const [at, color, width] of [
+    [selectedAt, colors.selected, 2],
+    [pinnedAt, colors.pinned, 3],
+  ] as const) {
+    if (at < 0) continue;
+    const node = nodes[at];
+    const on = node !== undefined && (lit?.has(node.id) ?? false);
+    fill(
+      on ? colors.lit : (node?.tone && colors.tone[node.tone]) || colors.box,
+      1,
+      [at],
+      true,
+    );
+    ctx.beginPath();
+    // The ring stands one screen px off the box.
+    box(at, true, (width / 2 + 1) / cam.k);
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = width / cam.k;
+    ctx.setLineDash([]);
+    ctx.stroke();
   }
   ctx.globalAlpha = 1;
 }

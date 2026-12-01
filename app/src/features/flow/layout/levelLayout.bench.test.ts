@@ -1,4 +1,15 @@
 import { describe, it } from "vitest";
+import { benchGraph } from "../benchGraph";
+import { benchAdjacency, chainOf } from "../FlowBench";
+import { drawOverview, type OverviewContext, selfLoops } from "../flowDraw";
+import {
+  buildFlowIndex,
+  edgeRun,
+  type FlowLayout,
+  flowIndexParts,
+  queryVisible,
+} from "../flowIndex";
+import { fitCamera } from "../flowView";
 import {
   type LevelEdge,
   type LevelLayoutOptions,
@@ -163,11 +174,129 @@ function measure(
   );
 }
 
+/** A canvas context that draws nothing: the page's own cost of a frame. */
+const NO_CANVAS: OverviewContext = {
+  setTransform() {},
+  clearRect() {},
+  beginPath() {},
+  rect() {},
+  stroke() {},
+  fill() {},
+  setLineDash() {},
+  moveTo() {},
+  lineTo() {},
+  bezierCurveTo() {},
+  strokeStyle: "",
+  fillStyle: "",
+  globalAlpha: 1,
+  lineWidth: 1,
+};
+
+/** The median of runs of f, in ms. */
+function timed(runs: number, f: (run: number) => void): number {
+  const times: number[] = [];
+  for (let run = 0; run < runs; run += 1) {
+    const start = performance.now();
+    f(run);
+    times.push(performance.now() - start);
+  }
+  return median(times);
+}
+
+/** The bytes of an index's typed arrays. */
+function indexBytes(
+  layout: FlowLayout,
+  width: ArrayLike<number>,
+  height: ArrayLike<number>,
+) {
+  let bytes = 0;
+  for (const value of Object.values(
+    flowIndexParts(buildFlowIndex(layout, width, height)),
+  )) {
+    if (ArrayBuffer.isView(value)) bytes += value.byteLength;
+  }
+  return bytes;
+}
+
+/**
+ * The surface's costs on the 50,000-box bench: a query at zoom 1, a frame of
+ * the far-out canvas, a chain from its index, and the spatial index's memory
+ * with runs that stretch the whole drawing along the flow.
+ */
+function measureSurface(rows: (...names: string[]) => boolean) {
+  const bench = benchGraph(50_000, 100, { waitEvery: 20 });
+  const layout = levelLayout(bench.graph, { sweeps: 1, straighten: 1 });
+  if (rows("surface")) {
+    const index = buildFlowIndex(layout, bench.width, bench.height);
+    const mx = layout.x[25_000];
+    const my = layout.y[25_000];
+    const view = { x0: mx - 800, y0: my - 500, x1: mx + 800, y1: my + 500 };
+    const query = timed(20, () => queryVisible(index, view));
+    const cam = fitCamera(layout.width, layout.height, 1600, 1000, 32);
+    const input = {
+      index,
+      nodes: bench.nodes,
+      edges: bench.edges,
+      lit: null,
+      litEdges: [],
+      dimmed: false,
+      selected: "n10",
+      pinned: "n20",
+      loops: selfLoops(index),
+      width: 1600,
+      height: 1000,
+      dpr: 2,
+      remPx: 16,
+      colors: {
+        line: "",
+        lit: "",
+        wait: "",
+        box: "",
+        card: "",
+        selected: "",
+        pinned: "",
+        tone: {},
+      },
+    };
+    const frame = timed(15, (r) =>
+      drawOverview(NO_CANVAS, { ...input, cam: { ...cam, x: cam.x + r } }),
+    );
+    const large = benchGraph(200_000, 100);
+    const links = benchAdjacency(large);
+    const chain = timed(5, () => chainOf(large, links.down, links.up, 100_000));
+    console.log(
+      `flow surface 50,000 boxes: query at zoom 1 median ${query.toFixed(2)} ms; far-out frame (page side, no raster) median ${frame.toFixed(1)} ms; chain of a box in 200,000 median ${chain.toFixed(1)} ms`,
+    );
+  }
+  if (rows("index")) {
+    const sizes = [0, 100, 5_000].map((long) => {
+      const points = layout.points.slice();
+      let stretched = 0;
+      for (let k = 0; stretched < long && k < bench.edges.length; k += 1) {
+        const run = edgeRun(layout, k);
+        if (run === null) continue;
+        points[2 * run[0]] = 0;
+        points[2 * (run[1] - 1)] = layout.width;
+        stretched += 1;
+      }
+      const bytes = indexBytes(
+        { ...layout, points },
+        bench.width,
+        bench.height,
+      );
+      return `${long} long runs ${(bytes / 2 ** 20).toFixed(1)} MiB`;
+    });
+    console.log(`flow index 50,000 boxes: ${sizes.join("; ")}`);
+  }
+}
+
 // Measurement only, no assertion on time: run with FLOW_BENCH=1 and read the
 // lines with --reporter=verbose. FLOW_BENCH_ROWS="200x50000,12x50000x1.5,hub"
 // runs the rows it names: "levels x nodes", optionally "x density", "hub" for
 // one node with ${HUB_CHILDREN} children, "given" for given levels,
-// "12x200000" for 200,000 nodes at 12 levels, density 1.5.
+// "12x200000" for 200,000 nodes at 12 levels, density 1.5, "surface" for the
+// flow surface's query, frame and chain times, "index" for the spatial
+// index's memory with long runs.
 describe.skipIf(process.env.FLOW_BENCH !== "1")("level layout bench", () => {
   it("prints the median layout time and crossings per size", () => {
     const rows = process.env.FLOW_BENCH_ROWS?.split(",");
@@ -204,5 +333,6 @@ describe.skipIf(process.env.FLOW_BENCH !== "1")("level layout bench", () => {
       const { nodes, edges } = givenGraph(50_000, 1.5, 12);
       measure("given levels, 12 levels density 1.5", nodes, edges, {});
     }
+    if (wanted("surface", "index")) measureSurface(wanted);
   }, 900_000);
 });

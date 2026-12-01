@@ -13,7 +13,9 @@ import { buildFlowIndex, type FlowLayout, queryVisible } from "./flowIndex";
 import { fitCamera } from "./flowView";
 import { EdgeRoute, levelLayout } from "./layout/levelLayout";
 
-/** A 2D context that records each stroke and fill with the moves in its path. */
+type Rect4 = [x: number, y: number, w: number, h: number];
+
+/** A 2D context that records each stroke and fill with what its path holds. */
 class Recorder {
   strokeStyle: unknown = "";
   fillStyle: unknown = "";
@@ -21,15 +23,33 @@ class Recorder {
   lineWidth = 1;
   dash: number[] = [];
   moves = 0;
-  rects = 0;
+  lines = 0;
+  curves = 0;
+  boxes: Rect4[] = [];
+  /** Every path call, so a test can count the work of a frame. */
   calls = 0;
-  readonly strokes: { color: unknown; dash: number[]; moves: number }[] = [];
-  readonly fills: { color: unknown; alpha: number; rects: number }[] = [];
+  readonly strokes: {
+    color: unknown;
+    dash: number[];
+    width: number;
+    moves: number;
+    lines: number;
+    curves: number;
+    boxes: Rect4[];
+  }[] = [];
+  readonly fills: {
+    color: unknown;
+    alpha: number;
+    rects: number;
+    boxes: Rect4[];
+  }[] = [];
   setTransform() {}
   clearRect() {}
   beginPath() {
     this.moves = 0;
-    this.rects = 0;
+    this.lines = 0;
+    this.curves = 0;
+    this.boxes = [];
   }
   setLineDash(d: number[]) {
     this.dash = d;
@@ -39,27 +59,34 @@ class Recorder {
     this.calls += 1;
   }
   lineTo() {
+    this.lines += 1;
     this.calls += 1;
   }
   bezierCurveTo() {
+    this.curves += 1;
     this.calls += 1;
   }
-  rect() {
-    this.rects += 1;
+  rect(x: number, y: number, w: number, h: number) {
+    this.boxes.push([x, y, w, h]);
     this.calls += 1;
   }
   stroke() {
     this.strokes.push({
       color: this.strokeStyle,
       dash: this.dash,
+      width: this.lineWidth,
       moves: this.moves,
+      lines: this.lines,
+      curves: this.curves,
+      boxes: this.boxes,
     });
   }
   fill() {
     this.fills.push({
       color: this.fillStyle,
       alpha: this.globalAlpha,
-      rects: this.rects,
+      rects: this.boxes.length,
+      boxes: this.boxes,
     });
   }
 }
@@ -70,6 +97,8 @@ const COLORS = {
   wait: "wait",
   box: "box",
   card: "card",
+  selected: "selected",
+  pinned: "pinned",
   tone: {
     blue: "blue",
     red: "red",
@@ -93,6 +122,8 @@ function input(
     lit: null,
     litEdges: [],
     dimmed: false,
+    selected: null,
+    pinned: null,
     loops: selfLoops(index),
     cam: fitCamera(layout.width, layout.height, 1200, 800, 32),
     width: 1200,
@@ -174,7 +205,139 @@ describe("self loops", () => {
   });
 });
 
+describe("self loops from the engine's mark", () => {
+  it("finds every loop on boxes of fractional size, where a centre's sum is not exact", () => {
+    const count = 40;
+    const nodes = Array.from({ length: count }, (_, i) => ({
+      id: `n${i}`,
+      width: 100.1 + i * 0.37,
+      height: 30.3 + i * 0.13,
+    }));
+    const edges = [
+      ...nodes.slice(1).map((n, i) => ({
+        id: `e${i}`,
+        upper: nodes[i].id,
+        lower: n.id,
+        kind: "level" as const,
+      })),
+      ...nodes.map((n) => ({
+        id: `self-${n.id}`,
+        upper: n.id,
+        lower: n.id,
+        kind: "level" as const,
+      })),
+    ];
+    const layout = levelLayout(nodes, edges);
+    const index = buildFlowIndex(
+      layout,
+      nodes.map((n) => n.width),
+      nodes.map((n) => n.height),
+    );
+    const loops = selfLoops(index);
+    expect(loops.size).toBe(count);
+    for (let i = 0; i < count; i += 1) {
+      const loop = loops.get(count - 1 + i);
+      if (loop === undefined) throw new Error(`no loop on n${i}`);
+      // Its ends sit on its own box's far side.
+      expect(loop.x0).toBeCloseTo(layout.x[i] + nodes[i].width, 9);
+    }
+  });
+});
+
 describe("the far-out canvas", () => {
+  it("draws an edge it counts as straight as straight lines, on the canvas and when lit", () => {
+    const bench = benchGraph(400, 8);
+    const base = levelLayout(bench.graph);
+    // A routed edge with a gap step, which a bend would draw as a curve.
+    const k = base.route.findIndex((r, e) => {
+      if (r !== EdgeRoute.routed || base.trunkOf[e] >= 0) return false;
+      const from = base.pointStart[e];
+      const to = base.pointStart[e + 1];
+      for (let p = from; p + 1 < to; p += 1) {
+        if (
+          base.points[2 * p] !== base.points[2 * p + 2] &&
+          base.points[2 * p + 1] !== base.points[2 * p + 3]
+        )
+          return true;
+      }
+      return false;
+    });
+    expect(k).toBeGreaterThanOrEqual(0);
+    const route = base.route.slice();
+    route[k] = EdgeRoute.unrouted;
+    const layout = { ...base, route };
+    const points = layout.pointStart[k + 1] - layout.pointStart[k];
+    // Near enough that every other line bends.
+    const near = { cam: { k: 1, x: 0, y: 0 }, width: 1e6, height: 1e6 };
+    const rec = new Recorder();
+    drawOverview(rec, input(layout, bench, near));
+    const dashed = rec.strokes.filter(
+      (s) => s.color === "line" && s.dash.join() === STRAIGHT_DASH.join(),
+    );
+    expect(dashed).toHaveLength(1);
+    expect(dashed[0]).toMatchObject({
+      moves: 1,
+      lines: points - 1,
+      curves: 0,
+    });
+    expect(rec.strokes.some((s) => s.curves > 0)).toBe(true);
+    const lit = new Recorder();
+    drawOverview(lit, input(layout, bench, { ...near, litEdges: [k] }));
+    expect(lit.strokes.find((s) => s.color === "lit")).toMatchObject({
+      moves: 1,
+      lines: points - 1,
+      curves: 0,
+    });
+  });
+
+  it("keeps the selected, the pinned and the lit boxes in sight at fit: drawn last, in their colours, at least a quarter rem", () => {
+    const bench = benchGraph(200, 5);
+    const layout = levelLayout(bench.graph);
+    const k = 0.01;
+    const rec = new Recorder();
+    drawOverview(
+      rec,
+      input(layout, bench, {
+        cam: { k, x: 0, y: 0 },
+        selected: "n5",
+        pinned: "n7",
+        lit: new Set(["n9"]),
+      }),
+    );
+    // A quarter of a 16 px rem, in layout px at this zoom.
+    const least = 16 / 4 / k;
+    const centred = (i: number) => (b: Rect4) =>
+      Math.abs(b[0] + b[2] / 2 - (layout.x[i] + bench.width[i] / 2)) < 1e-6 &&
+      Math.abs(b[1] + b[3] / 2 - (layout.y[i] + bench.height[i] / 2)) < 1e-6 &&
+      b[2] >= least - 1e-6 &&
+      b[3] >= least - 1e-6;
+    const fillOf = (i: number) =>
+      rec.fills.findIndex((f) => f.boxes.some(centred(i)));
+    const plain = rec.fills.reduce(
+      (last, f, j) => (f.boxes.every((b) => b[2] < least) ? j : last),
+      -1,
+    );
+    expect(plain).toBeGreaterThanOrEqual(0);
+    for (const i of [5, 7, 9]) expect(fillOf(i)).toBeGreaterThan(plain);
+    expect(rec.fills[fillOf(9)].color).toBe("lit");
+    const ring = (color: string, i: number) =>
+      rec.strokes.find(
+        (s) =>
+          s.color === color &&
+          s.boxes.some(
+            (b) =>
+              Math.abs(b[0] + b[2] / 2 - (layout.x[i] + bench.width[i] / 2)) <
+                1e-6 &&
+              Math.abs(b[1] + b[3] / 2 - (layout.y[i] + bench.height[i] / 2)) <
+                1e-6 &&
+              b[2] > least,
+          ),
+      );
+    expect(ring("selected", 5)).toBeDefined();
+    expect(ring("pinned", 7)).toBeDefined();
+    expect(ring("selected", 7)).toBeUndefined();
+  });
+
   it("draws straight edges in their own dash-dot, and every lit edge whose trunk is in view", () => {
     const bench = benchGraph(400, 8);
     const base = levelLayout(bench.graph);
@@ -242,27 +405,21 @@ describe("the far-out canvas", () => {
     ).toBe(200);
   });
 
-  it("draws 50,000 boxes at fit within the frame budget", () => {
+  it("draws 50,000 boxes at fit in a handful of paths, one call per point or box", () => {
     const bench = benchGraph(50_000, 100, { waitEvery: 20 });
     const layout = levelLayout(bench.graph, { sweeps: 1, straighten: 1 });
-    const at = input(layout, bench, { width: 1600, height: 1000, dpr: 2 });
-    const cam = fitCamera(layout.width, layout.height, 1600, 1000, 32);
-    const times: number[] = [];
-    let calls = 0;
-    for (let r = 0; r < 15; r += 1) {
-      const rec = new Recorder();
-      const start = performance.now();
-      drawOverview(rec, { ...at, cam: { ...cam, x: cam.x + r } });
-      times.push(performance.now() - start);
-      calls = rec.calls;
-    }
-    times.sort((a, b) => a - b);
-    console.info(
-      `drawOverview at fit, 50,000 boxes: median ${times[7].toFixed(1)} ms, ${calls} path calls`,
+    const rec = new Recorder();
+    drawOverview(
+      rec,
+      input(layout, bench, { width: 1600, height: 1000, dpr: 2 }),
     );
-    // The budget is 16 ms a frame for the whole draw; this times the calls
-    // the page makes, not the canvas's own raster, and is loose so a busy
-    // machine does not fail it.
-    expect(times[7]).toBeLessThan(48);
+    // One stroke per edge style and one for the lit edges; one fill per
+    // colour and strength, never one per box. Its time is in the opt-in bench.
+    expect(rec.strokes).toHaveLength(5);
+    const colours = Object.keys(COLORS.tone).length + 2;
+    expect(rec.fills.length).toBeLessThanOrEqual(2 + 6 * colours);
+    const pointPairs = (layout.points.length + layout.trunkPoints.length) / 2;
+    expect(rec.calls).toBeLessThanOrEqual(50_000 + pointPairs);
+    expect(rec.fills.reduce((n, f) => n + f.rects, 0)).toBe(50_000);
   }, 120_000);
 });
