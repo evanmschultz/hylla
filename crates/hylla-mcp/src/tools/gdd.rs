@@ -4065,7 +4065,7 @@ impl HyllaServer {
     /// than the one ingest applies. A row proves a language was declared; it
     /// proves nothing about the executable existing, spawning, or serving, so a
     /// declared-but-uninstalled server passes here and the edit lands.
-    /// `crates/hylla-cli/tests/lsp_gate_lifts_e2e.rs` locks exactly that: it
+    /// `crates/hylla-cli/tests/it/lsp_gate_lifts_e2e.rs` locks exactly that: it
     /// declares a Go server whose executable does not exist, and the write
     /// lands.
     /// A GDD write leg consumes NO server — bage's structural parse does the

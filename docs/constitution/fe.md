@@ -11,7 +11,7 @@
 - **PICK THE NARROWEST INSTRUMENT THAT CAN SEE THE PROPERTY. PLAYWRIGHT IS FOR WHAT RENDERS.**
   A property that is NOT visual — an MCP tool contract, search or graph-stats output, ingest, GDD,
   an audit row — is proven by driving the REAL BINARY over stdio from a Rust integration test
-  (`crates/hylla-cli/tests/serve_audit_wired.rs` is the worked example). That runs in the normal
+  (`crates/hylla-cli/tests/it/serve_audit_wired.rs` is the worked example). That runs in the normal
   cargo suite: no browser, no port, no devserver, no HMR. **Playwright REMAINS REQUIRED, and is the only instrument that can
   see, anything about rendering: the three breakpoints, a11y, the Cosmos graph canvas, and visible
   error surfaces.** *This is a rule about INSTRUMENT CHOICE FOR NEW WORK. No existing spec has been

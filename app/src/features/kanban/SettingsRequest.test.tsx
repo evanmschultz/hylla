@@ -5,7 +5,7 @@
  * reads every setting from and to, and answers only with Approve or Deny, a
  * denial carrying their words. The panel and Hylla's own client run for real;
  * the desktop answers through Tauri's own IPC mock. What the desktop does with
- * the decision is proven in `crates/hylla-cli/tests/serve_settings_approval.rs`.
+ * the decision is proven in `crates/hylla-cli/tests/it/serve_settings_approval.rs`.
  */
 
 import {
