@@ -213,7 +213,7 @@ const SKIPPED_DIRS: [&str; 3] = ["target", "node_modules", ".git"];
 /// listed, so a workspace exclusion (`app/src-tauri`) and a nested manifest
 /// (`crates/*/fuzz`) are covered by the same rule as a member. Any `read_dir`
 /// failure is an error, never a shorter list.
-fn manifests(workspace_root: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn manifests(workspace_root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut pending = vec![workspace_root.to_path_buf()];
     while let Some(dir) = pending.pop() {
