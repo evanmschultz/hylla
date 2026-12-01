@@ -5,10 +5,11 @@
  * them, and nothing else in this repo can see that: the pane's own suite mounts
  * a store someone else filled, and `client.test.ts` passes the flag in by hand.
  *
- * So both writers of `useGraphStore.view` are driven here through their real
- * code paths and Hylla's own client, on a desktop that records each query.
- * Flip either `include_concept_groups` to `false` and these two go red while
- * every other suite stays green — which is the state this file exists to end.
+ * So both ways a view is read, the bootstrap and a pick in the artifact
+ * picker, are driven here through their real code paths and Hylla's own
+ * client, on a desktop that records each query. Flip `include_concept_groups`
+ * to `false` and these two go red while every other suite stays green — which
+ * is the state this file exists to end.
  */
 
 import { desktop } from "@/features/kanban/desktop.test-support";
@@ -95,25 +96,25 @@ describe("the production graph_view route asks for concept groups", () => {
 
   it("does so when the artifact picker switches scope", async () => {
     const { queries, client } = recorder();
+    let select: (ref: typeof ARTIFACT) => void = () => {};
     function Probe(): null {
-      const { selectArtifact } = useArtifacts(client);
-      // Fired from render-effect order is enough: the assertion waits on the
-      // recorded query, not on a click.
-      void selectArtifact(ARTIFACT);
+      useGraphData(client);
+      select = useArtifacts(client).selectArtifact;
       return null;
     }
     render(<Probe />);
+    await waitFor(() => expect(queries()).toHaveLength(1));
 
-    await waitFor(() =>
-      expect(queries().some((q) => q.scope !== undefined)).toBe(true),
-    );
-    const switched = queries().find(
-      (q) => JSON.stringify(q.scope) === JSON.stringify(SCOPE),
-    );
-    expect(switched, "scope switch issues a graph_view").toBeDefined();
+    select(ARTIFACT);
+    await waitFor(() => expect(queries()).toHaveLength(2));
+    const switched = queries()[1];
+    expect(
+      JSON.stringify(switched?.scope),
+      "scope switch issues a graph_view",
+    ).toBe(JSON.stringify(SCOPE));
     expect(
       switched?.include_concept_groups,
-      "useArtifacts.switchTo must request concept groups",
+      "a pick's read must request concept groups",
     ).toBe(true);
   });
 });

@@ -1,12 +1,8 @@
 /**
  * Artifact picker data hook — drains `listArtifacts`, LAZILY resolves
  * per-artifact `graph_stats` + `enrichment_coverage` (only for rows the
- * caller actually requests — see {@link requestStats}), and drives scope
- * switches through the EXISTING {@link useGraphStore} write surface
- * (`setLoading`/`setScope`/`setHead`/`setView`/`setError`) — the SAME actions
- * {@link useGraphData} uses, so a manual scope switch bumps `revision`
- * exactly like a poll-driven refetch and the Sigma subtree remounts cleanly
- * (store.ts:76-98 doc). No new store field: the active scope is read straight
+ * caller actually requests — see {@link requestStats}), and switches scope by
+ * one write to {@link useGraphStore}: a pick. The active scope is read straight
  * off `useGraphStore` (single source of truth, never duplicated here).
  *
  * WHY LAZY (live-proven regression, not speculative): the shared dogfood
@@ -22,10 +18,9 @@
  * picker calls it when the app stops waiting for its ingest, when the graph's
  * head moves and when the picker is opened from the bar.
  *
- * KNOWN GAP: {@link useGraphData}'s background poller tracks its OWN
- * bootstrap-resolved scope in a closure and can refetch/overwrite the store if
- * THAT scope's `graph_head` moves while a different artifact is manually
- * selected here. At rest (no concurrent ingest) this never fires.
+ * ONE OWNER: {@link useGraphData}'s poller is the only one that reads a graph
+ * view. It sees the pick, reads the pressed artifact's view after the read
+ * that runs now has ended, and shows its failure with Retry.
  */
 
 import {
@@ -72,9 +67,9 @@ function describeError(err: unknown): string {
 const MAX_INFLIGHT_STATS = 1;
 
 /**
- * Fetches the artifact list, again on each {@link reload}, exposes an on-demand `requestStats` for
- * per-row polish data, and scope-switch actions that write through the graph
- * store's existing mutators. Own client + `AbortController` (StrictMode
+ * Fetches the artifact list, again on each {@link reload}, exposes an on-demand
+ * `requestStats` for per-row polish data, and scope-switch actions that write
+ * a pick to the graph store. Own client + `AbortController` (StrictMode
  * double-mount safe, same discipline as {@link useGraphData}).
  */
 export function useArtifacts(client?: HyllaClient): {
@@ -85,9 +80,9 @@ export function useArtifacts(client?: HyllaClient): {
    * already requested. Safe to call repeatedly (e.g. every intersection tick). */
   requestStats: (ref: ArtifactRef) => void;
   /** Switches the graph view to one artifact's scope. */
-  selectArtifact: (ref: ArtifactRef) => Promise<void>;
+  selectArtifact: (ref: ArtifactRef) => void;
   /** Switches the graph view to the whole-corpus scope. */
-  selectCorpus: () => Promise<void>;
+  selectCorpus: () => void;
   /** Reads the list again. The stats of the `stale` rows ("all", or the
    * named ones) are fetched again once they are in sight; the others keep
    * theirs. */
@@ -224,22 +219,9 @@ export function useArtifacts(client?: HyllaClient): {
     pumpQueue();
   }
 
-  async function switchTo(scope: Scope): Promise<void> {
-    const store = useGraphStore.getState();
-    store.setLoading();
-    try {
-      const [view, head] = await Promise.all([
-        // Concepts on every view the store holds, so switching scope never
-        // empties the pane (this writes the SAME store `useGraphData` does).
-        api.graphView({ scope, kinds: [], include_concept_groups: true }),
-        api.graphHead(scope),
-      ]);
-      store.setScope(scope);
-      store.setHead(head);
-      store.setView(view);
-    } catch (err) {
-      store.setError(describeError(err));
-    }
+  // The newest pick wins: the poller reads the scope the store holds.
+  function switchTo(scope: Scope): void {
+    useGraphStore.getState().pick(scope);
   }
 
   return {

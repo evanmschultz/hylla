@@ -227,7 +227,7 @@ export default function ArtifactPane({
           aria-pressed={scope === "Corpus"}
           onClick={() => {
             closePicker();
-            void selectCorpus();
+            selectCorpus();
           }}
           data-testid="artifact-scope-corpus"
         >
@@ -251,7 +251,7 @@ export default function ArtifactPane({
                   aria-pressed={active}
                   onClick={() => {
                     closePicker();
-                    void selectArtifact(row.ref);
+                    selectArtifact(row.ref);
                   }}
                   data-testid={`artifact-row-${row.ref.artifact_id}`}
                   className="flex w-full flex-col gap-1 rounded-md border px-2 py-1.5 text-left text-body transition-colors data-[active=true]:border-primary data-[active=true]:bg-accent hover:bg-accent"

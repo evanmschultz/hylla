@@ -1,0 +1,369 @@
+// @vitest-environment jsdom
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** One `hylla_graph_view` call, ended by the test. */
+interface ViewCall {
+  answer(view: unknown): void;
+  refuse(why: string): void;
+}
+
+// The desktop at Tauri's IPC, answering before any module loads. Each test
+// sets the graph's head and ends each view read by hand.
+const desktop = vi.hoisted(() => ({
+  head: { node_count: 1, edge_count: 0, max_snapshot: 1 },
+  views: [] as ViewCall[],
+}));
+await vi.hoisted(async () => {
+  const { mockIPC } = await import("@tauri-apps/api/mocks");
+  mockIPC(
+    (cmd) => {
+      if (cmd === "hylla_list_artifacts")
+        return [
+          {
+            artifact: { artifact_id: "big", branch: "main" },
+            meta: { display_name: "big", latest_version: 1 },
+          },
+        ];
+      if (cmd === "hylla_graph_head") return desktop.head;
+      if (cmd === "hylla_graph_view")
+        return new Promise((resolve, reject) => {
+          desktop.views.push({ answer: resolve, refuse: reject });
+        });
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
+});
+
+// The canvas needs WebGL, which jsdom lacks; this suite looks at what sits
+// around it.
+vi.mock("./GraphCanvas", () => ({
+  GraphCanvas: () => <div data-testid="canvas-stub" />,
+}));
+
+import GraphPage from "./GraphPage";
+import { useGraphStore } from "./store";
+import { POLL_INTERVAL_MS } from "./useGraphData";
+
+// jsdom has no IntersectionObserver; the picker only watches whether its list
+// is scrolled, which nothing here asks.
+vi.stubGlobal(
+  "IntersectionObserver",
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  },
+);
+
+const VIEW = {
+  nodes: [
+    {
+      id: "big@main/root",
+      name: "root",
+      kind: "code.function_item",
+      has_children: false,
+      enriched: false,
+    },
+  ],
+  edges: [],
+  node_total: 1,
+  edge_total: 0,
+  truncated: false,
+  excluded: {
+    nodes: 0,
+    nodes_by_kind: {},
+    edges_dangling_filtered: 0,
+    edges_dangling_unresolved: 0,
+  },
+  concept_groups: [],
+};
+
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+const OVERDUE =
+  "The graph is taking longer than 40 s. It is still loading in the background.";
+const OVERDUE_WAITING =
+  "The graph is taking longer than 40 s. It waits for an earlier read to end.";
+const GIVEN_UP_OVER_VIEW =
+  "the graph read was given up after 300 s; this view may be old";
+
+/** The page's one status region for reads: it stays for the page's life. */
+function announcer(): HTMLElement {
+  const regions = document.querySelectorAll<HTMLElement>(
+    '[data-testid="graph-read-announcer"]',
+  );
+  expect(regions).toHaveLength(1);
+  expect(regions[0].getAttribute("role")).toBe("status");
+  return regions[0];
+}
+
+/** The read's words as a screen reader hears them and as the page shows
+ * them, or `null` when the page shows no line. */
+function readStatus(): { spoken: string; shown: string } | null {
+  const line = screen.queryByTestId("graph-read-status");
+  const spoken = announcer().textContent ?? "";
+  if (line === null) {
+    expect(spoken).toBe("");
+    return null;
+  }
+  expect(line.getAttribute("aria-hidden")).toBe("true");
+  return { spoken, shown: line.textContent ?? "" };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  useGraphStore.setState(useGraphStore.getInitialState(), true);
+  desktop.head = { node_count: 1, edge_count: 0, max_snapshot: 1 };
+  desktop.views.length = 0;
+});
+
+afterEach(async () => {
+  cleanup();
+  // End every read still running, so none holds the next test's reads.
+  for (const call of desktop.views) call.answer(VIEW);
+  await vi.advanceTimersByTimeAsync(0);
+  vi.useRealTimers();
+});
+
+describe("the graph page while a read is slow", () => {
+  it("says still loading in a quiet status line, heard at start and then every 30 s", async () => {
+    render(<GraphPage />);
+    await advance(0);
+    expect(desktop.views).toHaveLength(1);
+    expect(readStatus()).toBeNull();
+
+    await advance(10_000);
+    expect(readStatus()).toEqual({
+      spoken: "Still loading",
+      shown: "Still loading (10 s)",
+    });
+    await advance(5_000);
+    expect(readStatus()).toEqual({
+      spoken: "Still loading",
+      shown: "Still loading (15 s)",
+    });
+    await advance(15_000);
+    expect(readStatus()).toEqual({
+      spoken: "Still loading (30 s)",
+      shown: "Still loading (30 s)",
+    });
+    const line = screen.getByTestId("graph-read-status");
+    expect(line.closest('[role="alert"]')).toBeNull();
+    expect(screen.queryByText("Graph unavailable")).toBeNull();
+    expect(desktop.views).toHaveLength(1);
+
+    await act(async () => desktop.views[0].answer(VIEW));
+    await advance(0);
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+    expect(readStatus()).toBeNull();
+  });
+
+  it("keeps a loaded canvas through a slow refetch, with the line over it after 2 s, in one status region", async () => {
+    render(<GraphPage />);
+    const region = announcer();
+    await advance(0);
+    await act(async () => desktop.views[0].answer(VIEW));
+    await advance(0);
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+
+    desktop.head = { ...desktop.head, max_snapshot: 2 };
+    await advance(POLL_INTERVAL_MS);
+    expect(desktop.views).toHaveLength(2);
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+    expect(readStatus()).toBeNull();
+    await advance(1_000);
+    expect(readStatus()).toBeNull();
+    await advance(1_000);
+    expect(readStatus()).toEqual({
+      spoken: "Refreshing…",
+      shown: "Refreshing…",
+    });
+
+    await advance(8_000);
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+    expect(readStatus()).toEqual({
+      spoken: "Still loading",
+      shown: "Still loading (10 s)",
+    });
+    expect(screen.queryByText("Graph unavailable")).toBeNull();
+    expect(announcer()).toBe(region);
+
+    await act(async () => desktop.views[1].answer(VIEW));
+    await advance(0);
+    expect(readStatus()).toBeNull();
+    expect(announcer()).toBe(region);
+  });
+
+  it("says at 40 s that the read still runs, keeps counting, and its button only hides and says so", async () => {
+    render(<GraphPage />);
+    await advance(40_000);
+    expect(screen.getByText("Graph unavailable")).toBeTruthy();
+    expect(screen.getByText(OVERDUE)).toBeTruthy();
+    expect(readStatus()?.shown).toBe("Still loading (40 s)");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(screen.queryByText("Graph unavailable")).toBeNull();
+    await advance(20_000);
+    expect(desktop.views).toHaveLength(1);
+    expect(readStatus()?.shown).toBe("Still loading (60 s)");
+
+    await act(async () => desktop.views[0].answer(VIEW));
+    await advance(POLL_INTERVAL_MS);
+    expect(desktop.views).toHaveLength(1);
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+    expect(readStatus()).toBeNull();
+  });
+
+  it("keeps a shown view through an overdue refresh, says so over it once, and keeps it with Retry when the refresh is given up", async () => {
+    render(<GraphPage />);
+    await advance(0);
+    await act(async () => desktop.views[0].answer(VIEW));
+    await advance(0);
+    desktop.head = { ...desktop.head, max_snapshot: 2 };
+    await advance(POLL_INTERVAL_MS);
+    expect(desktop.views).toHaveLength(2);
+
+    await advance(40_000);
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+    expect(screen.queryByText("Graph unavailable")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(readStatus()).toEqual({
+      spoken: OVERDUE,
+      shown: `${OVERDUE} Still loading (40 s)`,
+    });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hide" })).toBeNull();
+    await advance(30_000);
+    expect(readStatus()).toEqual({
+      spoken: OVERDUE,
+      shown: `${OVERDUE} Still loading (70 s)`,
+    });
+
+    await advance(230_000);
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+    expect(screen.queryByText("Graph unavailable")).toBeNull();
+    expect(readStatus()).toEqual({
+      spoken: GIVEN_UP_OVER_VIEW,
+      shown: GIVEN_UP_OVER_VIEW,
+    });
+    await advance(POLL_INTERVAL_MS * 5);
+    expect(desktop.views).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+    expect(desktop.views).toHaveLength(3);
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+    expect(readStatus()).toBeNull();
+  });
+
+  it("counts the notice from the start of a wait behind a read of another scope, and says it waits", async () => {
+    render(<GraphPage />);
+    await advance(0);
+    expect(desktop.views).toHaveLength(1);
+    act(() =>
+      useGraphStore
+        .getState()
+        .pick({ Artifact: { artifact_id: "small", branch: "main" } }),
+    );
+    await advance(0);
+    expect(desktop.views).toHaveLength(1);
+
+    await advance(40_000);
+    expect(screen.getByText("Graph unavailable")).toBeTruthy();
+    expect(screen.getByText(OVERDUE_WAITING)).toBeTruthy();
+    expect(readStatus()?.shown).toBe(
+      "Waiting for an earlier read to end (40 s)",
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Hide" })).toBeTruthy();
+
+    await act(async () => desktop.views[0].answer(VIEW));
+    await advance(0);
+    expect(desktop.views).toHaveLength(2);
+    expect(screen.getByText(OVERDUE)).toBeTruthy();
+    expect(readStatus()?.shown).toBe("Still loading (40 s)");
+
+    // The give-up of its own read counts from that read's start, at 40 s.
+    await advance(299_000);
+    expect(
+      screen.queryByText(
+        "the graph read was given up after 300 s: no answer came",
+      ),
+    ).toBeNull();
+    await advance(1_000);
+    expect(
+      screen.getByText(
+        "the graph read was given up after 300 s: no answer came",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("gives a read with no reply up at 300 s, says so, and Retry reads", async () => {
+    render(<GraphPage />);
+    await advance(300_000);
+    expect(
+      screen.getByText(
+        "the graph read was given up after 300 s: no answer came",
+      ),
+    ).toBeTruthy();
+    expect(readStatus()).toBeNull();
+    expect(desktop.views).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+    expect(desktop.views).toHaveLength(2);
+  });
+});
+
+describe("the graph page when a read fails", () => {
+  it("offers no Retry for a broken scope link", async () => {
+    window.history.replaceState(null, "", "/?artifact_id=big");
+    try {
+      render(<GraphPage />);
+      await advance(0);
+      expect(screen.getByText("Graph unavailable")).toBeTruthy();
+      expect(screen.getByText(/Incomplete graph scope link/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("shows the reason with Retry, reads nothing on its own, and reads once on Retry", async () => {
+    render(<GraphPage />);
+    await advance(0);
+    await act(async () => desktop.views[0].refuse("the core is down"));
+    await advance(0);
+    expect(screen.getByText("Graph unavailable")).toBeTruthy();
+    expect(screen.getByText("the core is down")).toBeTruthy();
+
+    await advance(POLL_INTERVAL_MS * 10);
+    expect(desktop.views).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+    expect(desktop.views).toHaveLength(2);
+    await act(async () => desktop.views[1].answer(VIEW));
+    await advance(0);
+    expect(screen.queryByText("Graph unavailable")).toBeNull();
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+  });
+});
