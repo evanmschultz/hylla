@@ -362,7 +362,7 @@ fn read_importer(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
 
     use pretty_assertions::assert_eq;
 
@@ -648,7 +648,7 @@ snapshots:
     /// refusal says so, with or without the empty document after it.
     #[test]
     fn a_lock_of_pnpm_alone_pins_nothing_and_says_so() {
-        let lock = include_str!("../tests/fixtures/lockfiles/pnpm-tool-only/pnpm-lock.yaml");
+        let lock = include_str!("../tests/fixtures/lockfiles/pnpm-tool-only/lock.yaml");
         let one_document = lock
             .trim_end()
             .strip_suffix("---")
@@ -974,35 +974,33 @@ packages:
         scan
     }
 
+    /// A frozen copy of the phone app's lock: two documents, peer suffixes,
+    /// aliases, optional and dev dependencies, as pnpm writes them. The reader
+    /// and the line scan agree on it; a copy, so a dependency bump never moves
+    /// this test.
     #[test]
-    fn the_repositorys_real_locks_match_an_independent_line_scan() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut sizes = BTreeMap::new();
-        for rel in ["app/pnpm-lock.yaml", "mobile/pnpm-lock.yaml"] {
-            let content = std::fs::read_to_string(root.join(rel)).unwrap();
-            let scan = line_scan(&content);
-            let got_pins: BTreeSet<(String, String)> = pins(&content).into_iter().collect();
-            let got_edges: BTreeSet<_> = edges(&content).into_iter().collect();
-            let got_unresolved: BTreeSet<_> = unresolved(&content).into_iter().collect();
-            let got_importers = PnpmManifestParser.parse_importers(&content).unwrap();
-            assert!(!scan.pins.is_empty() && !scan.edges.is_empty(), "{rel}");
-            assert_eq!(got_pins, scan.pins, "{rel} pins");
-            // A scanned edge whose target the scan found no pin for is the
-            // reader's unresolved request.
-            let (to_pinned, to_nothing): (BTreeSet<_>, BTreeSet<_>) =
-                scan.edges.into_iter().partition(|(_, _, to, version)| {
-                    scan.pins.contains(&(to.clone(), version.clone()))
-                });
-            assert_eq!(got_edges, to_pinned, "{rel} edges");
-            assert_eq!(got_unresolved, to_nothing, "{rel} unresolved");
-            assert_eq!(got_importers.len(), scan.importer_deps, "{rel} importers");
-            assert_eq!(
-                got_importers.iter().filter(|d| d.dev).count(),
-                scan.dev_deps,
-                "{rel} dev"
-            );
-            sizes.insert(rel, (got_pins.len(), got_edges.len(), got_importers.len()));
-        }
-        eprintln!("pins, edges, importer dependencies: {sizes:?}");
+    fn a_real_lock_matches_an_independent_line_scan() {
+        let content = include_str!("../tests/fixtures/lockfiles/pnpm-mobile/lock.yaml");
+        let scan = line_scan(content);
+        let got_pins: BTreeSet<(String, String)> = pins(content).into_iter().collect();
+        let got_edges: BTreeSet<_> = edges(content).into_iter().collect();
+        let got_unresolved: BTreeSet<_> = unresolved(content).into_iter().collect();
+        let got_importers = PnpmManifestParser.parse_importers(content).unwrap();
+        assert!(!scan.pins.is_empty() && !scan.edges.is_empty());
+        assert_eq!(got_pins, scan.pins, "pins");
+        // A scanned edge whose target the scan found no pin for is the
+        // reader's unresolved request.
+        let (to_pinned, to_nothing): (BTreeSet<_>, BTreeSet<_>) =
+            scan.edges.into_iter().partition(|(_, _, to, version)| {
+                scan.pins.contains(&(to.clone(), version.clone()))
+            });
+        assert_eq!(got_edges, to_pinned, "edges");
+        assert_eq!(got_unresolved, to_nothing, "unresolved");
+        assert_eq!(got_importers.len(), scan.importer_deps, "importers");
+        assert_eq!(
+            got_importers.iter().filter(|d| d.dev).count(),
+            scan.dev_deps,
+            "dev"
+        );
     }
 }

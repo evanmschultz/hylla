@@ -1332,7 +1332,7 @@ require (
     const YARN_BERRY: &str = include_str!("../tests/fixtures/lockfiles/yarn-berry/yarn.lock");
     const POETRY: &str = include_str!("../tests/fixtures/lockfiles/poetry/poetry.lock");
     const GO_SUM: &str = include_str!("../tests/fixtures/lockfiles/go/go.sum");
-    const CARGO_REAL: &str = include_str!("../tests/fixtures/lockfiles/cargo/Cargo.lock");
+    const CARGO_REAL: &str = include_str!("../tests/fixtures/lockfiles/cargo/lock.toml");
 
     type Pin = (String, String);
     type Edge = (String, String, String);
