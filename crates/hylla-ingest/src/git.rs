@@ -635,32 +635,70 @@ pub(crate) fn reaches(
     Ok(false)
 }
 
-/// Answers whether one commit holds another in its history. The repository
+/// Answers which commits one commit holds in its history. The repository
 /// answers in [`branch_base`]; a logic test hands in a small fake, so
 /// [`newest_held_snapshot`] is tested with no repository.
 pub trait CommitHistory {
-    /// Whether `ancestor` is `commit` itself or in its history, through any
-    /// parent. A commit the history does not hold is never an ancestor.
+    /// Which of `candidates` are `commit` itself or in its history, through
+    /// any parent, read in one walk of that history: one walk per candidate
+    /// would read the whole history again for each one it does not hold. A
+    /// commit the history does not hold is never an ancestor.
     ///
     /// # Errors
     /// Whatever reading the history fails with.
-    fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, GitError>;
+    fn held<'a>(
+        &self,
+        commit: &str,
+        candidates: &[&'a str],
+    ) -> Result<std::collections::HashSet<&'a str>, GitError>;
 }
 
-/// The repository's own history, read through [`reaches`].
+/// The repository's own history, read by a gix walk over every parent.
 struct RepoHistory {
     repo: gix::Repository,
 }
 
 impl CommitHistory for RepoHistory {
-    fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, GitError> {
-        let held = gix::ObjectId::from_hex(ancestor.as_bytes())
-            .ok()
-            .filter(|id| self.repo.has_object(id));
-        match held {
-            Some(wanted) => reaches(&self.repo, commit, wanted),
-            None => Ok(false),
+    fn held<'a>(
+        &self,
+        commit: &str,
+        candidates: &[&'a str],
+    ) -> Result<std::collections::HashSet<&'a str>, GitError> {
+        let mut wanted: std::collections::HashMap<gix::ObjectId, Vec<&'a str>> =
+            std::collections::HashMap::new();
+        for candidate in candidates {
+            if let Some(id) = gix::ObjectId::from_hex(candidate.as_bytes())
+                .ok()
+                .filter(|id| self.repo.has_object(id))
+            {
+                wanted.entry(id).or_default().push(candidate);
+            }
         }
+        let mut held = std::collections::HashSet::new();
+        if wanted.is_empty() {
+            return Ok(held);
+        }
+        let walk_failed = |cause: &dyn std::fmt::Display| GitError::Command {
+            args: format!("rev-walk {commit}"),
+            code: None,
+            stderr: cause.to_string(),
+        };
+        let tip = gix::ObjectId::from_hex(commit.as_bytes()).map_err(|e| walk_failed(&e))?;
+        let walk = self
+            .repo
+            .rev_walk([tip])
+            .all()
+            .map_err(|e| walk_failed(&e))?;
+        for info in walk {
+            let id = info.map_err(|e| walk_failed(&e))?.id;
+            if let Some(found) = wanted.remove(&id) {
+                held.extend(found);
+                if wanted.is_empty() {
+                    break;
+                }
+            }
+        }
+        Ok(held)
     }
 }
 
@@ -676,14 +714,16 @@ pub fn newest_held_snapshot<K: Ord + Copy>(
     base: &str,
     snapshots: &[(K, &str)],
 ) -> Result<Option<K>, GitError> {
-    let mut newest_first: Vec<&(K, &str)> = snapshots.iter().collect();
-    newest_first.sort_by_key(|snapshot| std::cmp::Reverse(snapshot.0));
-    for (key, commit) in newest_first {
-        if history.holds(base, commit)? {
-            return Ok(Some(*key));
-        }
+    if snapshots.is_empty() {
+        return Ok(None);
     }
-    Ok(None)
+    let commits: Vec<&str> = snapshots.iter().map(|(_, commit)| *commit).collect();
+    let held = history.held(base, &commits)?;
+    Ok(snapshots
+        .iter()
+        .filter(|(_, commit)| held.contains(commit))
+        .map(|(key, _)| *key)
+        .max())
 }
 
 /// Where a branch was cut from main, and the main snapshot it starts from.
@@ -1935,20 +1975,42 @@ mod tests {
     struct FakeHistory(&'static [(&'static str, &'static [&'static str])]);
 
     impl CommitHistory for FakeHistory {
-        fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, GitError> {
+        fn held<'a>(
+            &self,
+            commit: &str,
+            candidates: &[&'a str],
+        ) -> Result<std::collections::HashSet<&'a str>, GitError> {
             let mut todo = vec![commit];
             let mut seen = std::collections::HashSet::new();
             while let Some(next) = todo.pop() {
-                if next == ancestor {
-                    return Ok(true);
-                }
                 if seen.insert(next)
                     && let Some((_, parents)) = self.0.iter().find(|(id, _)| *id == next)
                 {
                     todo.extend(parents.iter().copied());
                 }
             }
-            Ok(false)
+            Ok(candidates
+                .iter()
+                .copied()
+                .filter(|candidate| seen.contains(candidate))
+                .collect())
+        }
+    }
+
+    /// A history that counts the walks asked of it.
+    struct CountingHistory<'h> {
+        history: &'h FakeHistory,
+        walks: std::cell::Cell<usize>,
+    }
+
+    impl CommitHistory for CountingHistory<'_> {
+        fn held<'a>(
+            &self,
+            commit: &str,
+            candidates: &[&'a str],
+        ) -> Result<std::collections::HashSet<&'a str>, GitError> {
+            self.walks.set(self.walks.get() + 1);
+            self.history.held(commit, candidates)
         }
     }
 
@@ -2014,10 +2076,79 @@ mod tests {
     }
 
     #[test]
+    fn newest_held_snapshot_walks_the_history_once_for_all_snapshots() {
+        // Main ingested ten times after the branch was cut at "c": the ten
+        // newest snapshots are not held, so each would cost a full walk.
+        const LONG: FakeHistory = FakeHistory(&[
+            ("a", &[]),
+            ("b", &["a"]),
+            ("c", &["b"]),
+            ("d1", &["c"]),
+            ("d2", &["d1"]),
+            ("d3", &["d2"]),
+            ("d4", &["d3"]),
+            ("d5", &["d4"]),
+            ("d6", &["d5"]),
+            ("d7", &["d6"]),
+            ("d8", &["d7"]),
+            ("d9", &["d8"]),
+        ]);
+        let cases: &[HeldCase] = &[
+            (
+                "none of ten is held",
+                "c",
+                &[
+                    (1, "d1"),
+                    (2, "d2"),
+                    (3, "d3"),
+                    (4, "d4"),
+                    (5, "d5"),
+                    (6, "d6"),
+                    (7, "d7"),
+                    (8, "d8"),
+                    (9, "d9"),
+                    (10, "gone"),
+                ],
+                None,
+            ),
+            (
+                "only the oldest of ten is held",
+                "c",
+                &[
+                    (1, "a"),
+                    (2, "d1"),
+                    (3, "d2"),
+                    (4, "d3"),
+                    (5, "d4"),
+                    (6, "d5"),
+                    (7, "d6"),
+                    (8, "d7"),
+                    (9, "d8"),
+                    (10, "d9"),
+                ],
+                Some(1),
+            ),
+        ];
+        for (name, base, snapshots, want) in cases {
+            let counting = CountingHistory {
+                history: &LONG,
+                walks: std::cell::Cell::new(0),
+            };
+            let got = newest_held_snapshot(&counting, base, snapshots).expect(name);
+            assert_eq!(got, *want, "{name}");
+            assert_eq!(counting.walks.get(), 1, "{name}: one walk");
+        }
+    }
+
+    #[test]
     fn newest_held_snapshot_passes_a_failed_read_on_never_skips_it() {
         struct Broken;
         impl CommitHistory for Broken {
-            fn holds(&self, _: &str, _: &str) -> Result<bool, GitError> {
+            fn held<'a>(
+                &self,
+                _: &str,
+                _: &[&'a str],
+            ) -> Result<std::collections::HashSet<&'a str>, GitError> {
                 Err(op_failed("rev-walk", "broken"))
             }
         }
