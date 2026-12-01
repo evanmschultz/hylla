@@ -178,6 +178,14 @@ impl Store for BoardStore {
         Ok(())
     }
 
+    async fn release_owner(&self, owner: &str) -> Result<(), PortError> {
+        self.file
+            .board_embed_release_owner(&self.scope, owner)
+            .await
+            .map_err(storage)?;
+        Ok(())
+    }
+
     async fn state(&self) -> Result<StoreState, PortError> {
         let state = self
             .file
