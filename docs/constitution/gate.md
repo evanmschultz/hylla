@@ -8,7 +8,8 @@
 > (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each pull request
 > to main, on demand, and the dependencies job once a day. `.github/workflows/nightly.yml` runs
 > the nightly jobs once a night and on demand, never on a push or a pull request (see "Local entry
-> points" below). A red hosted run is a card. Nothing that compiles the workspace or runs a test
+> points" below). `.github/workflows/hosted-gate-trial.yml` is a measurement started by hand
+> (same section). A red hosted run is a card. Nothing that compiles the workspace or runs a test
 > runs on GitHub for a pull request. Composite actions, Dependabot
 > configuration and the upstream-advisory configuration are removed. The `ci-job changed` receipt
 > on the exact commit is the one merge proof. It is not a hosted check.
@@ -983,6 +984,13 @@ without the pinned CPython fails `hook-suites` and still runs `real-app` and `ti
   uses; `docs` calls `cargo doc` directly until `ci-job docs` is in main. It holds no merge: a red night is a card. Every job is off while the repository is
   private, where each runner minute is billed. `cargo xtask ci-job nightly` still runs the other
   three jobs locally, by hand (it has no docs job yet), and the timer and the run service's job below still exist.
+- **A hosted gate trial is a measurement, started by hand.** `.github/workflows/hosted-gate-trial.yml`
+  runs only on demand (`workflow_dispatch`), on free standard `ubuntu-24.04` runners, and only
+  while the repository is public. It builds the gate's test build once as a nextest archive, runs it
+  as six hashed partitions side by side, runs `cargo xtask ci-job lint` beside the build, and writes
+  each job's result and wall time to the run's summary. It caches cargo's state, our own crates
+  and incremental state. It holds no merge: the local gate stays the one merge proof. It is removed
+  or replaced when the hosted gate is decided.
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
   it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer
