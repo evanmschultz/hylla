@@ -3,7 +3,8 @@
 //! The worker is stopped from outside its turn: the turn in flight is
 //! dropped, then the lease is given up. Dropping a turn is safe because each
 //! store write is one transaction, a release matches its own owner and epoch
-//! only, and a dropped model call counts no try. The worker's own timer is
+//! only (or, for a claim cut off before its answer, its own owner alone), and
+//! a dropped model call counts no try. The worker's own timer is
 //! never cut short: a model call it ends early fails as that request's, and
 //! the worker's charge rule may then charge the piece a try for a timeout
 //! the provider never had in full.

@@ -38,6 +38,9 @@ pub struct Worker<S, P, M, T> {
     prepared: Option<String>,
     /// After the model could not be readied, no claim for it before a time.
     no_claim: Option<NoClaim>,
+    /// A claim was sent and its answer has not come back. A host that drops
+    /// the turn then may leave a lease the store wrote and no fence for it.
+    claim_unanswered: bool,
 }
 
 /// The model of `generation` could not be readied: no claim for it before
@@ -71,6 +74,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             fence: None,
             prepared: None,
             no_claim: None,
+            claim_unanswered: false,
         }
     }
 
@@ -108,15 +112,20 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         self.stop().await
     }
 
-    /// Gives up a held lease.
+    /// Gives up a held lease, and the lease a claim whose turn was dropped
+    /// before its answer came may have written.
     ///
     /// # Errors
     /// The store could not release it; the lease then ends on its own.
     pub async fn stop(&mut self) -> Result<(), PortError> {
-        match self.fence.take() {
-            Some(fence) => self.store.release(&fence).await,
-            None => Ok(()),
+        if let Some(fence) = self.fence.take() {
+            return self.store.release(&fence).await;
         }
+        if self.claim_unanswered {
+            self.store.release_owner(&self.owner).await?;
+            self.claim_unanswered = false;
+        }
+        Ok(())
     }
 
     /// The declared generation is read once, here; that one value goes to
