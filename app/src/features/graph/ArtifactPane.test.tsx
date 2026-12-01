@@ -11,7 +11,6 @@ import type {
   ArtifactSummary,
   GraphView,
   HyllaClient,
-  Scope,
 } from "@/lib/hylla";
 import {
   cleanup,
@@ -40,32 +39,24 @@ function summary(ref: ArtifactRef, name: string): ArtifactSummary {
   };
 }
 
-/** A client that lists `listed` and records the scope of every view read. */
-function clientOf(listed: ArtifactSummary[]): {
-  client: HyllaClient;
-  viewed: Scope[];
-} {
-  const viewed: Scope[] = [];
-  const client = {
+/** A client that lists `listed`. */
+function clientOf(listed: ArtifactSummary[]): HyllaClient {
+  return {
     listArtifacts: () => Promise.resolve(listed),
     graphStats: () => Promise.resolve({ node_count: 1, edge_count: 0 }),
     enrichmentCoverage: () => Promise.resolve({ coverage_ratio: 1 }),
-    graphView: (query: { scope: Scope }) => {
-      viewed.push(query.scope);
-      return Promise.resolve({ nodes: [], edges: [] } as unknown as GraphView);
-    },
+    graphView: () =>
+      Promise.resolve({ nodes: [], edges: [] } as unknown as GraphView),
     graphHead: () =>
       Promise.resolve({ node_count: 0, edge_count: 0, max_snapshot: 1 }),
   } as unknown as HyllaClient;
-  return { client, viewed };
 }
 
 async function renderPane(listed: ArtifactSummary[]) {
-  const made = clientOf(listed);
+  const client = clientOf(listed);
   await act(async () => {
-    render(<ArtifactPane client={made.client} />);
+    render(<ArtifactPane client={client} />);
   });
-  return made;
 }
 
 beforeEach(() => {
@@ -87,6 +78,7 @@ afterEach(() => {
     head: null,
     view: null,
     status: "idle",
+    picks: 0,
   });
 });
 
@@ -110,10 +102,7 @@ describe("the artifact picker's branches", () => {
   });
 
   it("switches the scope to the branch that was clicked", async () => {
-    const { viewed } = await renderPane([
-      summary(MAIN, "Hylla"),
-      summary(FEATURE, "Hylla"),
-    ]);
+    await renderPane([summary(MAIN, "Hylla"), summary(FEATURE, "Hylla")]);
     const group = screen.getByRole("list", { name: "Hylla" });
     const feature = within(group).getByRole("button", {
       name: /feature\/panes/,
@@ -121,8 +110,13 @@ describe("the artifact picker's branches", () => {
     await act(async () => {
       fireEvent.click(feature);
     });
-    expect(viewed).toEqual([{ Artifact: FEATURE }]);
-    expect(useGraphStore.getState().scope).toEqual({ Artifact: FEATURE });
+    // The pane only records the pick; the poller reads the picked scope.
+    expect(useGraphStore.getState()).toMatchObject({
+      scope: { Artifact: FEATURE },
+      picks: 1,
+      head: null,
+      status: "loading",
+    });
     expect(feature.getAttribute("aria-pressed")).toBe("true");
     const main = within(group).getByRole("button", { name: /main/ });
     expect(main.getAttribute("aria-pressed")).toBe("false");
