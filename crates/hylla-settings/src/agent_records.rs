@@ -402,6 +402,10 @@ impl SettingsDb {
     /// Lists every agent: those that hold their name first, then by start
     /// time and short id. Drained, or truncated and reported.
     ///
+    /// The order is made after the read, on the parsed start times: their
+    /// stored text is not ordered. Every row is read even under a limit, so a
+    /// limit keeps the first rows of this order.
+    ///
     /// # Errors
     /// Contention past the budget, [`crate::SettingsError::UnknownAgentState`],
     /// reconstruction, or driver failures.
@@ -409,16 +413,25 @@ impl SettingsDb {
         &self,
         limit: Option<usize>,
     ) -> Result<Listing<AgentRecord>, SettingsError> {
-        list_drained(
+        let mut items = list_drained(
             self.conn(),
-            &format!(
-                "SELECT {COLUMNS} FROM agent_records \
-                 ORDER BY holds_name DESC, started_at, short_id"
-            ),
-            limit,
+            &format!("SELECT {COLUMNS} FROM agent_records ORDER BY short_id"),
+            None,
             row_to_agent_record,
         )
-        .await
+        .await?
+        .items;
+        items.sort_by(|a, b| {
+            b.holds_name
+                .cmp(&a.holds_name)
+                .then(a.agent.started_at.cmp(&b.agent.started_at))
+                .then_with(|| a.agent.short_id.cmp(&b.agent.short_id))
+        });
+        let truncated = limit.is_some_and(|n| items.len() > n);
+        if let Some(n) = limit {
+            items.truncate(n);
+        }
+        Ok(Listing { items, truncated })
     }
 
     /// The names starting, living and lost agents hold, in the form
@@ -693,8 +706,9 @@ fn state_of(tx: &Transaction, short_id: &str) -> Result<Option<AgentState>, Sett
     }
 }
 
-/// `at` in UTC, in the RFC 3339 form every time column holds, so stored
-/// times order as text.
+/// `at` in UTC, in the RFC 3339 form every time column holds. The text is not
+/// ordered (the formatter cuts trailing zeros from a fraction of a second), so
+/// a stored time is parsed before it is compared.
 fn utc_rfc3339(at: OffsetDateTime) -> Result<String, SettingsError> {
     util::format_rfc3339(at.to_offset(UtcOffset::UTC))
 }
@@ -1059,6 +1073,47 @@ mod tests {
             vec![again, ended],
             "holders list first"
         );
+    }
+
+    /// The clock writes a time with its trailing zeros cut, so two start times
+    /// within one second can differ in length and their text order is not their
+    /// time order. The list gives the agent started first first, and a limit
+    /// keeps it; on one instant the short id decides. Each case's older agent has
+    /// the larger short id, so an order that missed the time would put it last.
+    #[tokio::test]
+    async fn agent_record_list_orders_by_start_time_not_by_text() {
+        let at_nanos = |nanos: i64| at(1_800_000_000) + time::Duration::nanoseconds(nanos);
+        assert!(
+            utc_rfc3339(at_nanos(123_450_000))
+                .expect("a time")
+                .ends_with(".12345Z"),
+            "the clock cuts zeros"
+        );
+        for (case, older, newer) in [
+            ("a whole second, then half a second on", 0, 500_000_000),
+            ("a microsecond that ends in zero", 123_450_000, 123_457_000),
+            ("one nanosecond apart", 100, 101),
+            ("one instant", 7, 7),
+        ] {
+            let (db, type_id) = db_with_type().await;
+            let mut first = new_agent("bbbbbb", "builder-1", &type_id, "term-1");
+            first.started_at = at_nanos(older);
+            let mut second = new_agent("aaaaaa", "builder-2", &type_id, "term-2");
+            second.started_at = at_nanos(newer);
+            let first = db.agent_record_save(&first).await.expect("save");
+            let second = db.agent_record_save(&second).await.expect("save");
+            let want = if older == newer {
+                vec![second, first]
+            } else {
+                vec![first, second]
+            };
+            let listed = db.agent_record_list(None).await.expect("list");
+            assert_eq!(listed.items, want, "{case}");
+            assert!(!listed.truncated, "{case}");
+            let page = db.agent_record_list(Some(1)).await.expect("a page");
+            assert_eq!(page.items, want[..1], "{case}: a page");
+            assert!(page.truncated, "{case}: a page");
+        }
     }
 
     /// A terminal a starting or living agent holds is refused and both tables
