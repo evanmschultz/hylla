@@ -268,16 +268,16 @@ type Why = (&'static str, Option<String>);
 
 /// A check that could not answer or failed: what was checked, where, why, and the system error.
 struct Doubt {
-    what: &'static str,
+    what: String,
     path: PathBuf,
     why: &'static str,
     error: Option<String>,
 }
 
 impl Doubt {
-    fn new(what: &'static str, path: &Path, (why, error): Why) -> Self {
+    fn new(what: impl Into<String>, path: &Path, (why, error): Why) -> Self {
         Self {
-            what,
+            what: what.into(),
             path: path.to_path_buf(),
             why,
             error,
@@ -286,7 +286,7 @@ impl Doubt {
 
     /// Fixed words for every session; the path and the error go to the operator's audit.
     fn hold(&self) -> Hold {
-        Hold::with_detail(held(self.what, self.why), self.named())
+        Hold::with_detail(held(&self.what, self.why), self.named())
     }
 
     /// The text a console reader sees, naming the path and the error.
@@ -579,9 +579,10 @@ impl LockSlots {
     }
 
     /// The build volume `volume` is a mounted folder: it lies on another device than its parent
-    /// folder. Gives its device.
+    /// folder. Gives its device. A doubt names the volume by its folder name, as the floor does.
     fn mounted(&self, volume: &Path) -> Result<u64, Doubt> {
-        let doubt = |why: Why| Doubt::new("the build volume", volume, why);
+        let what = format!("the build volume {}", volume_name(volume));
+        let doubt = |why: Why| Doubt::new(what.clone(), volume, why);
         folder(volume).map_err(doubt)?;
         let device = (self.probe.device)(volume).map_err(|e| doubt(unreadable(&e)))?;
         let Some(parent) = volume.parent() else {
@@ -1239,14 +1240,35 @@ fn below_floor(volume: &Path, free: u64) -> Hold {
     Hold::with_detail(floor_reason(volume), format!("{} GiB free", free / GIB))
 }
 
+/// The words before and after the volume's name in the hold of a build volume under the floor.
+const BELOW_FLOOR: (&str, &str) = (
+    "free space on the build volume ",
+    " is below the service's floor",
+);
+
 /// The reason of the hold of a build volume `volume` under the floor: its folder name, never
 /// its path.
 pub(super) fn floor_reason(volume: &Path) -> String {
-    let name = volume.file_name().map_or_else(
+    let (head, tail) = BELOW_FLOOR;
+    format!("{head}{}{tail}", volume_name(volume))
+}
+
+/// Whether `hold` is a build volume's floor hold, as [`floor_reason`] builds it.
+pub(super) fn is_below_floor(hold: &Hold) -> bool {
+    let (head, tail) = BELOW_FLOOR;
+    hold.reason
+        .strip_prefix(head)
+        .and_then(|rest| rest.strip_suffix(tail))
+        .is_some_and(|name| !name.is_empty())
+}
+
+/// The build volume `volume` as every session's hold names it: its folder name, or its whole
+/// path when it has none.
+fn volume_name(volume: &Path) -> String {
+    volume.file_name().map_or_else(
         || volume.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
-    );
-    format!("free space on the build volume {name} is below the service's floor")
+    )
 }
 
 /// The modified time of the file at `path`, not following a symbolic link.
@@ -1484,6 +1506,9 @@ mod tests {
         assert!(!is_all_busy(&Hold::new("all  slots busy")));
         assert!(!is_all_busy(&Hold::new("all 2 slots busy; more")));
         assert!(!is_all_busy(&below_floor(Path::new("/Volumes/disk"), 0)));
+        assert!(is_below_floor(&below_floor(Path::new("/Volumes/disk"), 0)));
+        assert!(!is_below_floor(&Hold::new(GATE_ON)));
+        assert!(!is_below_floor(&hold));
     }
 
     #[test]
@@ -2021,7 +2046,11 @@ mod tests {
             device: device_of,
         });
         let reason = hold_of(&p, &s).unwrap();
-        assert!(reason.contains("build volume is not mounted"), "{reason}");
+        let name = p.disk.file_name().unwrap().to_string_lossy();
+        assert!(
+            reason.starts_with(&format!("the build volume {name} is not mounted")),
+            "{reason}"
+        );
         assert_eq!(s.take("bo run=r2"), Ok(None));
         assert!(!s.dirs()[1].exists(), "nothing was made");
         let err = s.holds(&slot, &line).unwrap_err();
@@ -2406,7 +2435,7 @@ mod tests {
         for (volume, held) in [
             (&p.disk, None),
             (&gate, Some(floor)),
-            (&plain, Some("the build volume is not mounted")),
+            (&plain, Some("the build volume plain is not mounted")),
         ] {
             let reason = s.hold_on(volume).map(|hold| hold.reason);
             match held {
@@ -2523,12 +2552,19 @@ mod tests {
     fn a_missing_or_unreadable_volume_or_lock_root_holds_admission() {
         let p = place();
         let s = slots(&p);
+        let name = p.disk.file_name().unwrap().to_string_lossy().into_owned();
         fs::remove_dir(&p.disk).unwrap();
         let reason = hold_of(&p, &s).unwrap();
-        assert!(reason.contains("build volume is missing"), "{reason}");
+        assert!(
+            reason.contains(&format!("build volume {name} is missing")),
+            "{reason}"
+        );
         fs::write(&p.disk, "").unwrap();
         let reason = hold_of(&p, &s).unwrap();
-        assert!(reason.contains("build volume is not a folder"), "{reason}");
+        assert!(
+            reason.contains(&format!("build volume {name} is not a folder")),
+            "{reason}"
+        );
         fs::remove_file(&p.disk).unwrap();
         fs::create_dir(&p.disk).unwrap();
         assert_eq!(hold_of(&p, &s), None);

@@ -541,8 +541,9 @@ impl Config {
 }
 
 /// Checks `build_volumes`: at least one, each an absolute path as every config path is, none
-/// named twice and none inside another, so each lane's own build folder lies on exactly one, and
-/// `disk` among them.
+/// named twice and none inside another, so each lane's own build folder lies on exactly one, no
+/// two with the same folder name, which every session's hold names a volume by, and `disk` among
+/// them.
 fn check_build_volumes(volumes: &[PathBuf], disk: &Path) -> Result<(), String> {
     if volumes.is_empty() {
         return Err("has an empty `build_volumes`; leave it out for `disk` alone".into());
@@ -560,11 +561,20 @@ fn check_build_volumes(volumes: &[PathBuf], disk: &Path) -> Result<(), String> {
                     other.display()
                 ));
             }
+            if volume.file_name() == other.file_name() {
+                return Err(format!(
+                    "has `build_volumes` {} and {}, which end in the same folder name, so a \
+                     hold that names a volume by it would name both",
+                    volume.display(),
+                    other.display()
+                ));
+            }
         }
     }
     if !volumes.iter().any(|volume| volume == disk) {
         return Err(format!(
-            "has `build_volumes` without `disk` ({}): the lock root and every run's output lie              on `disk`, so list it among the build volumes too",
+            "has `build_volumes` without `disk` ({}): the lock root and every run's output lie \
+             on `disk`, so list it among the build volumes too",
             disk.display()
         ));
     }
@@ -996,17 +1006,24 @@ lane_notice_card = "lanes-card"
                 "the same folder or one lies inside the other",
             ),
             (
-                r#"build_volumes = "/Volumes/HyllaGate""#,
-                "cannot be parsed",
+                r#"build_volumes = ["/Volumes/HyllaBuild", "/Volumes/Other/HyllaBuild"]"#,
+                "which end in the same folder name",
             ),
             (
-                r#"build_volumes = ["/Volumes/HyllaGate"]"#,
-                "has `build_volumes` without `disk` (/Volumes/HyllaBuild)",
+                r#"build_volumes = "/Volumes/HyllaGate""#,
+                "cannot be parsed",
             ),
         ] {
             let err = Config::parse(&format!("{line}\n{GOOD}")).unwrap_err();
             assert!(err.contains(refusal), "{line}: {err}");
         }
+        let line = r#"build_volumes = ["/Volumes/HyllaGate"]"#;
+        let err = Config::parse(&format!("{line}\n{GOOD}")).unwrap_err();
+        assert_eq!(
+            err,
+            "has `build_volumes` without `disk` (/Volumes/HyllaBuild): the lock root and every \
+             run's output lie on `disk`, so list it among the build volumes too"
+        );
     }
 
     #[test]

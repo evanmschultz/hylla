@@ -56,7 +56,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use super::admission_tests::{DISK_FLOOR, Harness, bo_on_gate, head_look, hold_volume, queue_of};
+use super::admission_tests::{GATE_FLOOR, Harness, bo_on_gate, head_look, hold_volume, queue_of};
 use super::operator_act_tests::set_aside_run;
 use super::reconcile_tests::{OTHER as OTHER_CLAIM, console};
 use super::*;
@@ -2384,6 +2384,12 @@ fn a_plain_run_queued_behind_a_held_tauri_run_is_admitted_beside_the_gate_job() 
     assert!(!h.runner.runs.lock().unwrap()[0].admitted.tauri);
     until("the gate's hold again", || held_for_the_gate(&h, "ada"));
     assert_eq!(h.runner.starts(), vec![plain]);
+    // A run that passed it on no other build volume leaves its hold again with its own line.
+    let held = audit_lines(&h, "held")
+        .into_iter()
+        .filter(|line| line["id"] == tauri.to_string() && line["reason"] == TAURI_WAITS_FOR_GATE)
+        .count();
+    assert_eq!(held, 2);
     fs::write(root(&h).join("go"), "").unwrap();
     assert!(matches!(
         h.wait(ORCH, job),
@@ -2399,21 +2405,21 @@ fn a_run_on_another_volume_stays_put_while_an_operator_job_holds_every_run() {
     let h = harness_granted(gated, false, |_, _| {}, None, bo_on_gate);
     let (job, _) = start(&h, "k1");
     until("the job's start", || starts(&root(&h)) == 1);
-    hold_volume(&h, &h.config.disk, DISK_FLOOR);
-    let a = h.submit("ada", "k1");
+    hold_volume(&h, &h.config.disk.with_file_name("gate"), GATE_FLOOR);
     let b = h.submit("bo", "k1");
-    assert_eq!(head_look(&h), ("idle", vec![a, b]));
+    let a = h.submit("ada", "k1");
+    assert_eq!(head_look(&h), ("idle", vec![b, a]));
     assert!(h.runner.starts().is_empty());
     fs::write(root(&h).join("go"), "").unwrap();
     assert!(matches!(
         h.wait(ORCH, job),
         Reply::End { code: Some(3), .. }
     ));
-    // With the job ended, bo's run moves ahead of ada's, which its volume still holds.
-    assert_eq!(h.wait_starts(1), vec![b]);
-    assert_eq!(queue_of(&h), vec![a]);
+    // With the job ended, ada's run moves ahead of bo's, which its volume still holds.
+    assert_eq!(h.wait_starts(1), vec![a]);
+    assert_eq!(queue_of(&h), vec![b]);
     h.slots.state.lock().unwrap().volume_holds.clear();
-    assert_eq!(h.wait_starts(2), vec![b, a]);
+    assert_eq!(h.wait_starts(2), vec![a, b]);
     h.runner.finish(a);
     h.runner.finish(b);
 }
@@ -2423,24 +2429,24 @@ fn a_tauri_run_on_another_volume_never_moves_ahead_during_the_gate_job() {
     let h = harness_granted(gated, true, |_, job| job.beside = true, None, bo_on_gate);
     let (job, _) = start(&h, "k1");
     until("the job's start", || starts(&root(&h)) == 1);
-    hold_volume(&h, &h.config.disk, DISK_FLOOR);
-    let a = h.submit("ada", "k1");
-    until("ada's volume hold", || {
-        h.list_as("ada").hold.as_deref() == Some(DISK_FLOOR)
+    hold_volume(&h, &h.config.disk.with_file_name("gate"), GATE_FLOOR);
+    let b = h.submit("bo", "k1");
+    until("bo's volume hold", || {
+        h.list_as("bo").hold.as_deref() == Some(GATE_FLOOR)
     });
-    let b = submit_tauri(&h, "bo", "k1");
-    assert_eq!(head_look(&h), ("idle", vec![a, b]));
+    let a = submit_tauri(&h, "ada", "k1");
+    assert_eq!(head_look(&h), ("idle", vec![b, a]));
     assert!(h.runner.starts().is_empty());
-    // Ada's volume has room again: ada's run starts, and bo's Tauri run waits for the gate's job.
+    // Bo's volume has room again: bo's run starts, and ada's Tauri run waits for the gate's job.
     h.slots.state.lock().unwrap().volume_holds.clear();
-    assert_eq!(h.wait_starts(1), vec![a]);
-    until("the gate's hold", || held_for_the_gate(&h, "bo"));
+    assert_eq!(h.wait_starts(1), vec![b]);
+    until("the gate's hold", || held_for_the_gate(&h, "ada"));
     fs::write(root(&h).join("go"), "").unwrap();
     assert!(matches!(
         h.wait(ORCH, job),
         Reply::End { code: Some(3), .. }
     ));
-    assert_eq!(h.wait_starts(2), vec![a, b]);
+    assert_eq!(h.wait_starts(2), vec![b, a]);
     h.runner.finish(a);
     h.runner.finish(b);
 }

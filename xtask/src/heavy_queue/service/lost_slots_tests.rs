@@ -1381,6 +1381,27 @@ fn claims_unread_past_the_limit_refuse_runs_while_a_floor_holds_first_and_every_
     drop(unlistable);
 }
 
+/// A hold the slots read before their count that is no floor, as the gate's marker is: it says
+/// nothing of the slots beneath it.
+const GATE_MARKER_HOLD: &str = "the gate marker stands, so nothing is admitted";
+
+#[test]
+fn claims_unread_past_the_limit_refuse_nothing_while_a_hold_other_than_a_floor_holds_first() {
+    let h = counted();
+    h.slots.state.lock().unwrap().held = [Some("zed pid=7".into()), Some("zed pid=8".into())];
+    let c = h.submit("cy", "k1");
+    let unlistable = plant_unlistable_runs(&h);
+    until("the first failed read", || unread_lines(&h).len() == 1);
+    // The gate's marker comes to hold before the slots are counted, which are still all busy.
+    h.slots.state.lock().unwrap().hold = Some(GATE_MARKER_HOLD.into());
+    move_unread_since(&h, unix_now() - waiting_limit(&h));
+    assert_eq!(refusal_at(&h, unix_now()), None);
+    assert!(events(&h, "slot-claims-unread-refused").is_empty());
+    assert_eq!(meta(&h, c).state, State::Queued);
+    assert!(h.runner.starts().is_empty(), "nothing started");
+    drop(unlistable);
+}
+
 #[test]
 fn claims_unread_past_the_waiting_limit_refuse_nothing_while_a_run_of_this_service_is_live() {
     let h = counted();
@@ -4141,6 +4162,19 @@ fn other_locks_past_the_limit_end_the_head_while_a_floor_holds_first() {
         other => panic!("not an end: {other:?}"),
     }
     assert_eq!(other_episodes(&h).len(), 1);
+    assert!(h.runner.starts().is_empty(), "nothing started");
+}
+
+#[test]
+fn other_locks_past_the_limit_keep_the_head_queued_while_a_hold_other_than_a_floor_holds_first() {
+    let h = listed();
+    let t0 = unix_now() - LIMIT + MARGIN;
+    others_fill_the_slots(&h, Some(t0));
+    h.slots.state.lock().unwrap().hold = Some(GATE_MARKER_HOLD.into());
+    let c = h.submit("cy", "k1");
+    assert_eq!(head_looks_at(&h, t0 + LIMIT), ["idle", "idle"]);
+    assert_eq!(meta(&h, c).state, State::Queued);
+    assert!(other_episodes(&h).is_empty());
     assert!(h.runner.starts().is_empty(), "nothing started");
 }
 

@@ -1387,6 +1387,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             admitted: HashMap::new(),
             hold: None,
             held_audited: None,
+            volume_passer: None,
             take_failed_cause: None,
             generation: 0,
             unrecorded: HashMap::new(),
@@ -2041,8 +2042,12 @@ struct Inner {
     hold: Option<String>,
     /// The run and the hold reason the last `held` audit line named, so a head that a run on
     /// another build volume passed, which clears `hold` as it starts, is not audited again for
-    /// the same hold.
+    /// the same hold. Cleared when any other run starts or leaves the queue, so a later hold of
+    /// its own is audited.
     held_audited: Option<(RunId, String)>,
+    /// The run the last move past a held head's build volume put at the head, whose start keeps
+    /// `held_audited`.
+    volume_passer: Option<RunId>,
     /// The cause the last `take-failed` audit line named, so a new cause under the one fixed
     /// hold is audited too.
     take_failed_cause: Option<String>,
@@ -2307,6 +2312,7 @@ impl Inner {
     fn pop_head(&mut self) -> Option<RunId> {
         let id = self.queue.pop_front()?;
         self.admitted.remove(&id);
+        self.left_queue(id);
         self.generation = self.generation.wrapping_add(1);
         Some(id)
     }
@@ -2338,8 +2344,21 @@ impl Inner {
         };
         self.queue.remove(at);
         self.admitted.remove(&id);
+        self.left_queue(id);
         self.generation = self.generation.wrapping_add(1);
         true
+    }
+
+    /// Forgets the last `held` audit line as run `id` starts or leaves the queue, unless `id` is
+    /// the run moved past that line's head for its build volume.
+    fn left_queue(&mut self, id: RunId) {
+        let passer = self.volume_passer == Some(id);
+        if passer {
+            self.volume_passer = None;
+        }
+        if !passer || self.held_audited.as_ref().is_some_and(|(at, _)| *at == id) {
+            self.held_audited = None;
+        }
     }
 }
 
@@ -2462,6 +2481,22 @@ impl Shared {
         panic::catch_unwind(AssertUnwindSafe(|| self.slots.every_slot_busy())).unwrap_or(false)
     }
 
+    /// Whether `hold` leaves every slot busy: it says so itself, or it is a build volume's floor,
+    /// which the slots read before their count, and the count apart from it is full. Any other
+    /// hold, such as the gate's marker, says nothing of the slots beneath it.
+    pub(super) fn busy_under(&self, hold: &Hold) -> bool {
+        lock_slots::is_all_busy(hold) || (lock_slots::is_below_floor(hold) && self.slots_all_busy())
+    }
+
+    /// Whether the slots' hold on `disk` leaves every slot busy, as [`Shared::busy_under`]
+    /// reads it; a hold check that panics reads as not busy, and the head's own check reports it.
+    pub(super) fn slots_busy(&self) -> bool {
+        match panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold())) {
+            Ok(Some(hold)) => self.busy_under(&hold),
+            _ => false,
+        }
+    }
+
     /// What holds a run on each build volume, for a list with no run queued: each distinct
     /// reason once, in the config's order, so a volume under its floor is named while another has
     /// room. The first goes through [`Shared::with_slots_wait`]; a hold check that fails gives its
@@ -2527,6 +2562,7 @@ impl Shared {
             return false;
         };
         inner.queue.push_front(id);
+        inner.volume_passer = Some(id);
         inner.generation = inner.generation.wrapping_add(1);
         true
     }

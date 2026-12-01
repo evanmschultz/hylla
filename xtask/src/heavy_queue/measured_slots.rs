@@ -405,12 +405,18 @@ impl MeasuredSlots {
     /// Every reading now, in the fixed form the module docs give, for the service's audit: free
     /// space read on each build volume, in the config's order.
     pub fn readings_line(&self) -> String {
-        let free: Vec<String> = self
+        let mut reads: Vec<io::Result<u64>> = self
             .volumes
             .iter()
-            .map(|volume| free_shown(&(self.probe.free_bytes)(volume)))
+            .map(|volume| (self.probe.free_bytes)(volume))
             .collect();
-        self.snapshot(&self.disk)
+        let free: Vec<String> = reads.iter().map(free_shown).collect();
+        // `disk` is among the volumes, so its free space is the one read above.
+        let disk = match self.volumes.iter().position(|volume| *volume == self.disk) {
+            Some(at) => reads.swap_remove(at),
+            None => (self.probe.free_bytes)(&self.disk),
+        };
+        self.snapshot_with(disk)
             .line_with_free(self.limits.max_runs, &free.join(","))
     }
 
@@ -425,10 +431,15 @@ impl MeasuredSlots {
 
     /// Every reading now, free space read on the build volume `volume`.
     fn snapshot(&self, volume: &Path) -> Snapshot {
+        self.snapshot_with((self.probe.free_bytes)(volume))
+    }
+
+    /// Every other reading now, beside the free space `free` already read.
+    fn snapshot_with(&self, free: io::Result<u64>) -> Snapshot {
         Snapshot {
             load: self.readings.load(),
             pressure: self.readings.pressure(),
-            free: (self.probe.free_bytes)(volume),
+            free,
             live: self.live(),
         }
     }
@@ -1100,6 +1111,24 @@ mod tests {
         assert!(p.marker.exists(), "the marker stays");
         let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
         s.release(&slot, &line).unwrap();
+    }
+
+    #[test]
+    fn the_readings_line_reads_each_build_volume_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        fn counted(_: &Path) -> io::Result<u64> {
+            READS.fetch_add(1, Ordering::SeqCst);
+            Ok(100 * GIB)
+        }
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake).with_probe(probe(counted));
+        assert_eq!(
+            s.readings_line(),
+            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=0/2"
+        );
+        assert_eq!(READS.load(Ordering::SeqCst), 1, "`disk` is read once");
     }
 
     #[test]
