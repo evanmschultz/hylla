@@ -132,8 +132,8 @@ g_units[3]{id,unit,wave,detail}:
   declared size, and every such file is named in the report with a loud warning. A switch on the
   call refuses such a file instead. The ruling is the developer's, on board card "Common files 1"
   (`869761ed-1257-4d50-8d89-094682600f8a`). A file that is not text, and a key or certificate file
-  (by its name on every route; by its content only on the plain-text route, in its first 4096
-  bytes), are not read and are named in the report. Before any write,
+  (by its name on every route; by its content only on the plain-text route, a key on any line
+  of the whole file), are not read and are named in the report. Before any write,
   code in an undeclared language, code with no language server, and an EPUB or PDF with no reader
   refuse the whole ingest by a typed refusal: a missing server names it and says install and retry.
   This covers CLI, MCP, fe-api and the app.

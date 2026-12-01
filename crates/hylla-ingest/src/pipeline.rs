@@ -3301,12 +3301,14 @@ struct TextScreen {
     failures: Vec<crate::builder::plain::TextRouteError>,
 }
 
-/// Reads every text-route file and sorts it. Its first [`TEXT_HEAD_BYTES`]
-/// are read first: a plain-text file whose head is a private key or is not
-/// UTF-8 is left out with its reason and never read whole, so a large binary
-/// costs one small read and nothing of it reaches a node, the keyword index
-/// or an embedding. A file longer than its head is then read whole once; a
-/// plain-text file whose whole bytes are not UTF-8 is left out too. Every
+/// Reads every text-route file and sorts it. A plain-text file's first
+/// [`TEXT_HEAD_BYTES`] are read first: one whose head holds a private key or
+/// is not UTF-8 is left out with its reason and never read whole, so a large
+/// binary costs one small read. A plain-text file longer than its head is
+/// then read whole once, and one whose whole bytes hold a private key or are
+/// not UTF-8 is left out too, so nothing of a key anywhere in the file
+/// reaches a node, the keyword index or an embedding. A JSONL file or an env
+/// template is read whole once, with no head read. Every
 /// other text-route file is checked from those bytes exactly as the build
 /// will check it: UTF-8, one JSON value per `.jsonl`
 /// line, an assignment, comment or blank on every env template line, and, with
@@ -3334,10 +3336,11 @@ fn screen_text_routes(
             screen.kept.push(file);
             continue;
         }
-        let head =
-            read_head(&file.path, TEXT_HEAD_BYTES).map_err(|source| (file.path.clone(), source))?;
-        let whole = head.len() < TEXT_HEAD_BYTES;
-        if file.route == Route::PlainText {
+        let read_whole = |path: &Utf8Path| read(path).map_err(|source| (path.to_owned(), source));
+        let src = if file.route == Route::PlainText {
+            let head = read_head(&file.path, TEXT_HEAD_BYTES)
+                .map_err(|source| (file.path.clone(), source))?;
+            let whole = head.len() < TEXT_HEAD_BYTES;
             let left_out = if holds_private_key(&head) {
                 Some(NotReadReason::KeyOrCertificate)
             } else if !head_is_text(&head, whole) {
@@ -3349,11 +3352,22 @@ fn screen_text_routes(
                 screen.left_out.push((reason, file.path));
                 continue;
             }
-        }
-        let src = if whole {
-            head
+            if whole {
+                head
+            } else {
+                // The whole file, read again: a key past the head, cut by
+                // it, or written since the head read is found here.
+                let src = read_whole(&file.path)?;
+                if holds_private_key(&src) {
+                    screen
+                        .left_out
+                        .push((NotReadReason::KeyOrCertificate, file.path));
+                    continue;
+                }
+                src
+            }
         } else {
-            read(&file.path).map_err(|source| (file.path.clone(), source))?
+            read_whole(&file.path)?
         };
         let checked = match (file.route, split_size) {
             (Route::PlainText, _) if std::str::from_utf8(&src).is_err() => {
@@ -11117,7 +11131,11 @@ while True:
             ("justfile", "build:\n    cargo build\n"),
             (
                 "server.pem",
-                "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\n",
+                concat!(
+                    "-----BEGIN ",
+                    "PRIVATE KEY-----\nsecret\n-----END ",
+                    "PRIVATE KEY-----\n"
+                ),
             ),
         ]);
         std::fs::write(repo.path().join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).expect("binary");
@@ -11220,7 +11238,7 @@ while True:
         format!("{begin}\nFAKEKEYFILLERFAKEKEYFILLER\nFAKEKEYFILLER\n{end}\n")
     }
 
-    /// A private key whose name says nothing is known by its first bytes and
+    /// A private key whose name says nothing is known by its content and
     /// never read in: the report names it as a key, and no stored node holds
     /// any of its bytes.
     #[tokio::test]
@@ -11273,12 +11291,13 @@ while True:
         }
     }
 
-    /// Before the build, each text-route file's first bytes are read once:
-    /// the key check and the text check share that read, and a plain-text
-    /// file that is not text by them is left out with no full read. A file
-    /// longer than that head is read whole once more, for the route's own
-    /// check; a shorter one is never read again. A file of another route is
-    /// not read at all.
+    /// Before the build, each plain-text file's first bytes are read once:
+    /// the key check and the text check share that read, and a file that is
+    /// not text by them is left out with no full read. A file longer than
+    /// that head is read whole once more, and a key anywhere in those bytes
+    /// leaves it out too; a shorter one is never read again. A JSONL file or
+    /// an env template is read whole once, with no head read. A file of
+    /// another route is not read at all.
     #[test]
     fn the_text_screen_reads_a_head_first_and_a_binary_never_whole() {
         use std::cell::RefCell;
@@ -11287,9 +11306,19 @@ while True:
         let big_text = "word ".repeat(2_000).into_bytes();
         // One byte, then two-byte characters: the head ends inside one.
         let wide = format!("a{}", "\u{e9}".repeat(5_000)).into_bytes();
+        // A key past the head, and one whose BEGIN marker the head cuts.
+        let late_key = format!("{}\n{}", "word ".repeat(2_000), fake_openssh_key()).into_bytes();
+        let cut_key = format!(
+            "{}\n{}",
+            "x".repeat(TEXT_HEAD_BYTES - 7),
+            fake_openssh_key()
+        )
+        .into_bytes();
         let bytes: BTreeMap<&str, Vec<u8>> = [
             ("notes.txt", b"one\n\ntwo\n".to_vec()),
             ("deploy_key", fake_openssh_key().into_bytes()),
+            ("late_key", late_key),
+            ("cut_key", cut_key),
             ("blob", vec![0xff, 0xfe, 0x00, 0x01]),
             ("big.bin", vec![0xff; 3 * TEXT_HEAD_BYTES]),
             ("big.txt", big_text),
@@ -11334,21 +11363,29 @@ while True:
         assert_eq!(
             heads.into_inner(),
             once(&[
-                ".env.example",
                 "big.bin",
                 "big.txt",
                 "blob",
+                "cut_key",
                 "deploy_key",
+                "late_key",
                 "notes.txt",
-                "rows.jsonl",
                 "wide.txt",
             ]),
-            "each text-route file's head is read once, src/lib.rs never"
+            "each plain-text file's head is read once, no other route's"
         );
         assert_eq!(
             wholes.into_inner(),
-            once(&["big.txt", "wide.txt"]),
-            "only a text file longer than its head is read whole, once; big.bin never"
+            once(&[
+                ".env.example",
+                "big.txt",
+                "cut_key",
+                "late_key",
+                "rows.jsonl",
+                "wide.txt"
+            ]),
+            "a plain-text file longer than its head is read whole, once, big.bin never; \
+             a JSONL file and an env template once"
         );
         assert_eq!(
             screen.left_out,
@@ -11363,7 +11400,15 @@ while True:
                 ),
                 (
                     crate::not_read::NotReadReason::KeyOrCertificate,
+                    Utf8PathBuf::from("cut_key")
+                ),
+                (
+                    crate::not_read::NotReadReason::KeyOrCertificate,
                     Utf8PathBuf::from("deploy_key")
+                ),
+                (
+                    crate::not_read::NotReadReason::KeyOrCertificate,
+                    Utf8PathBuf::from("late_key")
                 ),
             ]
         );

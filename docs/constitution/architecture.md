@@ -74,7 +74,7 @@ Decided and load-bearing:
   EPUB or PDF with no reader bound. A file that is not text (not UTF-8) is not read, and the report
   names it. A private key, a certificate or a credential store is never read under any setting, and
   the report names it. It is known by its name on every route, and by its content only on the
-  plain-text route, in its first 4096 bytes. Files with a real structure get
+  plain-text route, by a key on any line of the whole file. Files with a real structure get
   a real route, chosen by declared file rules and never by a model: lock files are dependency data,
   `.jsonl` splits one record per line. `.env` is never ingested. Beyond that, parsing is not user-configurable; prompts are — a parsable kind with no
   prompt-set body is a separate loud refusal the user fixes by declaring rules or ignoring files.

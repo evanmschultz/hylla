@@ -21,7 +21,7 @@ pub enum NotReadReason {
     NeverIngested,
     /// A private key, a certificate or a credential store, known by its name
     /// ([`is_key_or_certificate`]) or, for a file bound for the plain-text
-    /// route, by its first bytes ([`holds_private_key`]): may hold secrets,
+    /// route, by its content ([`holds_private_key`]): may hold secrets,
     /// so it is never read in.
     KeyOrCertificate,
     /// On the declared skip list (`ingest.skip`, over the shipped definition).
@@ -159,9 +159,6 @@ pub fn is_key_or_certificate(path: &Utf8Path) -> bool {
             .any(|suffix| lower.ends_with(suffix))
 }
 
-/// How much of a file [`holds_private_key`] looks at.
-pub const KEY_SNIFF_BYTES: usize = 4096;
-
 /// What follows `-----BEGIN` on the line that opens a private key: a PEM
 /// private key of any kind, a PGP private key block, an OpenVPN static key.
 const PRIVATE_KEY_MARKERS: &[&[u8]] = &[
@@ -170,25 +167,45 @@ const PRIVATE_KEY_MARKERS: &[&[u8]] = &[
     b"OpenVPN Static key",
 ];
 
-/// Whether `bytes` open like a private key: within the first
-/// [`KEY_SNIFF_BYTES`], a line holding `-----BEGIN` and, after it, one of
-/// [`PRIVATE_KEY_MARKERS`], or a PuTTY key file's first word. A file whose
-/// name hides what it is still never reaches a node, the keyword index or an
-/// embedding.
+/// What a line that opens a private key starts with, after any byte-order
+/// mark and leading whitespace: a PuTTY key file, an SSH2 encrypted key, an
+/// age secret key. Built in pieces so no scanner takes this source for a key.
+const PRIVATE_KEY_LINE_STARTS: &[&[u8]] = &[
+    b"PuTTY-User-Key-File",
+    concat!("---- BEGIN SSH2 ENCRYPTED ", "PRIVATE KEY ----").as_bytes(),
+    concat!("AGE-SECRET-", "KEY-1").as_bytes(),
+];
+
+/// Whether any line of `bytes` opens a private key: it holds `-----BEGIN`
+/// and, after it, one of [`PRIVATE_KEY_MARKERS`], or it starts with one of
+/// [`PRIVATE_KEY_LINE_STARTS`]. The caller passes every byte of the file it
+/// holds, so a key anywhere in them is found, and a file whose name hides
+/// what it is never reaches a node, the keyword index or an embedding.
+///
+/// One pass, with no allocation: each line is searched once for
+/// `-----BEGIN`, and only a line that holds it is searched for the markers.
+/// The cost is linear in `bytes`, at most a few compares per byte.
 #[must_use]
 pub fn holds_private_key(bytes: &[u8]) -> bool {
     const BEGIN: &[u8] = b"-----BEGIN";
-    const PUTTY: &[u8] = b"PuTTY-User-Key-File";
-    let head = &bytes[..bytes.len().min(KEY_SNIFF_BYTES)];
-    head.starts_with(PUTTY)
-        || head.split(|b| *b == b'\n').any(|line| {
-            find(line, BEGIN).is_some_and(|at| {
+    const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+    bytes.split(|b| *b == b'\n').any(|line| {
+        let start = line.strip_prefix(BYTE_ORDER_MARK).unwrap_or(line);
+        let indent = start
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(start.len());
+        let start = &start[indent..];
+        PRIVATE_KEY_LINE_STARTS
+            .iter()
+            .any(|opening| start.starts_with(opening))
+            || find(line, BEGIN).is_some_and(|at| {
                 let rest = &line[at + BEGIN.len()..];
                 PRIVATE_KEY_MARKERS
                     .iter()
                     .any(|marker| find(rest, marker).is_some())
             })
-        })
+    })
 }
 
 /// Where `needle` first starts in `hay`.
@@ -583,20 +600,23 @@ mod tests {
         }
     }
 
-    /// A private key is known by its first bytes, whatever its name: a BEGIN
-    /// line naming a private key, a PGP private key block or an OpenVPN static
-    /// key, or a PuTTY key file's first word. Public keys, certificates and a
-    /// marker past the first 4096 bytes are not keys.
+    /// A private key is known by any line of the file, whatever its name and
+    /// wherever the line sits: a BEGIN line naming a private key, a PGP
+    /// private key block or an OpenVPN static key, or a line that opens a
+    /// PuTTY key file, an SSH2 encrypted key or an age secret key, after any
+    /// byte-order mark or indent. Public keys, certificates and those words
+    /// in the middle of a line are not keys.
     #[test]
-    fn private_keys_are_known_by_their_first_bytes() {
+    fn private_keys_are_known_by_any_line() {
         // Built in pieces so no scanner takes this source for a key.
         let line = |kind: &str| format!("-----BEGIN {kind}{}", "PRIVATE KEY-----");
         let body = "\nFAKEKEYFILLER\n-----END-----\n";
-        let far = format!(
-            "{}\n{}{body}",
-            "x".repeat(KEY_SNIFF_BYTES),
-            line("OPENSSH ")
-        );
+        // The BEGIN line after a filler line of `before` bytes and its newline.
+        let after = |before: usize| {
+            format!("{}\n{}{body}", "x".repeat(before), line("OPENSSH ")).into_bytes()
+        };
+        let ssh2 = format!("---- BEGIN SSH2 ENCRYPTED {}", "PRIVATE KEY ----");
+        let age = concat!("AGE-SECRET-", "KEY-1");
         let mut not_utf8 = vec![0xff, 0xfe, b'\n'];
         not_utf8.extend_from_slice(line("RSA ").as_bytes());
         let cases: Vec<(String, Vec<u8>, bool)> = vec![
@@ -675,7 +695,55 @@ mod tests {
                 format!("{} -----BEGIN\n", "PRIVATE KEY-----").into_bytes(),
                 false,
             ),
-            ("past the first 4096 bytes".into(), far.into_bytes(), false),
+            ("starting at byte 4096".into(), after(4095), true),
+            ("cut by byte 4096".into(), after(4090), true),
+            ("cut by byte 8192".into(), after(8185), true),
+            (
+                "in the last line with no newline".into(),
+                format!("notes\n{}", line("OPENSSH ")).into_bytes(),
+                true,
+            ),
+            (
+                "crlf".into(),
+                format!("# deploy\r\n{}\r\nFAKE\r\n-----END-----\r\n", line("RSA ")).into_bytes(),
+                true,
+            ),
+            (
+                "putty after a byte-order mark".into(),
+                b"\xef\xbb\xbfPuTTY-User-Key-File-3: ssh-ed25519\nFAKEKEYFILLER\n".to_vec(),
+                true,
+            ),
+            (
+                "putty after whitespace".into(),
+                b"\n  PuTTY-User-Key-File-2: ssh-rsa\nFAKEKEYFILLER\n".to_vec(),
+                true,
+            ),
+            (
+                "ssh2 encrypted".into(),
+                format!("{ssh2}\nComment: \"fake\"\nFAKEKEYFILLER\n").into_bytes(),
+                true,
+            ),
+            (
+                "ssh2 after a byte-order mark".into(),
+                format!("\u{feff}{ssh2}\r\nFAKEKEYFILLER\r\n").into_bytes(),
+                true,
+            ),
+            (
+                "ssh2 public key".into(),
+                b"---- BEGIN SSH2 PUBLIC KEY ----\nFAKE\n".to_vec(),
+                false,
+            ),
+            (
+                "age".into(),
+                format!("# created: now\n# public key: age1fake\n{age}FAKEKEYFILLER\n")
+                    .into_bytes(),
+                true,
+            ),
+            (
+                "age word later".into(),
+                format!("lines start with {age} in a key file\n").into_bytes(),
+                false,
+            ),
             ("empty".into(), Vec::new(), false),
             (
                 "prose".into(),
