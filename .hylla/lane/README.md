@@ -135,12 +135,15 @@ Nobody commits on `main` or in the main checkout.
      `origin/main` (P), ask for the proof again, and read `origin/main` again: if it moved during
      the proof, as another session's fetch can move it, it refuses. Then read the pull request again: it must still show H, and its
      `baseRefOid` must be the `origin/main` P just proven (an empty one refuses). Then
-     `gh pr merge N --merge --match-head-commit=H`.
+     `gh pr merge N --merge --match-head-commit=H`. With `--hosted` the proof judges H alone, so
+     P is not read and compared: only the pull request read after the proof must still show H.
   6. Check the pull request reads merged with head H, and that `origin/main` holds a merge commit
      M whose second parent is H and whose first parent is P. If main moved on GitHub between the
      proof and the merge, M sits on another base: the merge cannot be undone, so it fails loudly
      and the log keeps the error. A main that moves during `gh pr merge` is detected after the
-     fact, not prevented. If the merge only armed auto-merge (pending required checks), it turns
+     fact, not prevented. With `--hosted` M's first parent is not checked: a main that moved
+     before, during or after the proof or the merge fails nothing, and step 7 follows in the same
+     run. If the merge only armed auto-merge (pending required checks), it turns
      auto-merge off with `gh pr merge N --disable-auto` and fails, so nothing lands unproven
      later. Print `landed H as M (#N)`.
   7. Sync every other lane as `lane sync --all` does: the main checkout fast-forwards, each
@@ -178,7 +181,7 @@ Nobody commits on `main` or in the main checkout.
   exits 75 with the pull request open and nothing merged, and a later run reuses that pull request.
   With `--wait` it asks again every 30 s, prints each new state and gives up, exit 75, after
   `--wait-minutes` (120 by default, 1 to 1440). Step 5 then asks the hosted proof again, as for
-  every proof.
+  every proof; a main that moved meanwhile refuses nothing here either.
 
   With `--hosted`, H is picked right after the fetch of step 1. When origin's branch exists, is
   not HEAD, and HEAD adds to it only merges of `origin/main`, H is origin's tip R and nothing is
@@ -195,8 +198,8 @@ Nobody commits on `main` or in the main checkout.
   gate, or no gate check), it pushes nothing and exits 77, since a push would start a new hosted
   run and cancel R's: `the pushed head R is refused by the hosted proof (<reason>); nothing was
   pushed: do what the reason names, or push the lane's head and judge it with lane land --hosted
-  --push-head.` When a pull request of the lane was merged outside the tool, running
-  `lane land --hosted` again finds its head landed, pushes and merges nothing, and does step 7,
+  --push-head.` When a pull request of the lane was merged outside the tool, while origin still
+  has the lane's branch, running `lane land --hosted` again finds its head landed, pushes and merges nothing, and does step 7,
   the sync of the other lanes and the rules install. A closed, not merged, pull request for R
   refuses the same way: `pull request #N for the pushed head R was closed; nothing was pushed:
   reopen it on GitHub if it should land, or push the lane's head to a new pull request with lane
@@ -268,8 +271,8 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
   includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
-  head, several open pull requests from the branch, an `origin/main` that moved during the proof,
-  and a GitHub `main` other than the one just proven. The message is one
+  head, several open pull requests from the branch, and, on every route but `--hosted`, an
+  `origin/main` that moved during the proof and a GitHub `main` other than the one just proven. The message is one
   sentence that says what to do instead. Never retry with plain git.
 
 ## Install

@@ -9,8 +9,10 @@
 //! the hosted run. If that tip's proof refuses, or its pull request was closed, nothing is pushed
 //! and the landing refuses, so the tip's hosted run stands; only `push_head` pushes the lane's
 //! HEAD then and judges it. The proof
-//! is asked again right before the merge, and origin/main is read before
-//! and after it, so a base that moved in between refuses. Each step reads the state first and skips a write already done, so a second run
+//! is asked again right before the merge. A local proof judges H on origin/main, so origin/main
+//! is read before and after it, and a base that moved in between, or one GitHub shows other than
+//! it, refuses; a merge that then sits on another base fails. The hosted proof judges H alone:
+//! there main moving before, during or after it refuses nothing. Each step reads the state first and skips a write already done, so a second run
 //! after a lost reply repeats none. It never deletes a branch, never forces a push, and never
 //! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
 //! never picks another remote.
@@ -234,18 +236,25 @@ pub fn run(
             // The base may have moved since the first proof: ask again on today's origin/main.
             main_git.run(&["fetch", "--quiet", REMOTE])?;
             main_ready(&main_git, &base)?;
-            // gate-proof reads origin/main in its own process, and another session's fetch may
-            // move it meanwhile: the base it judged is the one read before it, and only while
-            // the one read after it is the same.
-            let origin = tip(git, &base)?;
+            // A local proof judges H on the origin/main gate-proof reads in its own process, and
+            // another session's fetch may move it meanwhile: the base it judged is the one read
+            // before it, and only while the one read after it is the same. The hosted proof
+            // judges H alone, so a main that moves is no reason to refuse.
+            let proven = (mode != Mode::Hosted)
+                .then(|| tip(git, &base))
+                .transpose()?;
             prove(&main, mode, &head, &repo)?;
-            if tip(git, &base)? != origin {
+            if let Some(p) = &proven
+                && tip(git, &base)? != *p
+            {
                 return Err(Refusal::BaseMoved.into());
             }
             // Read after the proof, so the base GitHub shows is compared with the one just proven.
             let pr = gh.view(number)?;
             check_open(&pr, &head)?;
-            if pr.base_ref_oid != origin {
+            if let Some(p) = &proven
+                && pr.base_ref_oid != *p
+            {
                 return Err(Refusal::BaseMoved.into());
             }
             gh.run(&[
@@ -255,7 +264,7 @@ pub fn run(
                 "--merge",
                 &format!("--match-head-commit={head}"),
             ])?;
-            Some(origin)
+            proven
         }
     };
 
@@ -1024,7 +1033,8 @@ fn check_open(pr: &Pr, head: &str) -> Result<()> {
 }
 
 /// Checks that the pull request merged H and that origin/main holds a merge commit M whose
-/// second parent is H and, when this run merged it, whose first parent is the base it proved;
+/// second parent is H and, when this run merged it on a local proof, whose first parent is the
+/// base it proved;
 /// returns M. A merge left armed to land later is turned off, since it would land unproven.
 fn verify(
     gh: &Gh<'_>,

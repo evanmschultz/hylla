@@ -824,6 +824,71 @@ fn a_merge_on_a_main_that_moved_during_it_fails_loudly() {
 }
 
 #[test]
+fn a_hosted_landing_lands_when_main_moves_during_its_proof_or_github_shows_another_base() {
+    for (knob, text) in [
+        ("origin-moves.2", String::new()),
+        ("base-oid", "0".repeat(40)),
+    ] {
+        let l = Land::new();
+        let h = l.head.clone();
+        l.knob(knob, &text);
+        l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+        let out = l.land(&["--as", "orch", "--hosted"]);
+        assert_eq!(code(&out), 0, "{knob}: {}\n{}", stdout(&out), stderr(&out));
+        let m = l.merged(1);
+        assert!(
+            stdout(&out).contains(&format!("landed {h} as {m} (#1)")),
+            "{knob}: {}",
+            stdout(&out)
+        );
+        assert!(l.in_origin_main(&h), "{knob}");
+        assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &h); 2], "{knob}");
+    }
+}
+
+#[test]
+fn a_hosted_merge_on_a_main_that_moved_during_it_lands_and_syncs_and_installs_in_the_same_run() {
+    let mut l = Land::new();
+    let other = l.fx.make_lane("other-l");
+    l.fx.write(&l.lane, ".hylla/constitutions.json", "{}\n");
+    l.fx.git(&l.lane, &["add", ".hylla/constitutions.json"]);
+    l.fx.git(&l.lane, &["commit", "-q", "-m", "docs: rules"]);
+    l.head = l.fx.head(&l.lane);
+    let h = l.head.clone();
+    l.knob("main-moves", "");
+    l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    let m = l.merged(1);
+    let moved =
+        l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^1")]);
+    let first =
+        l.fx.git_text(&l.fx.origin, &["log", "-1", "--format=%s", moved.trim()]);
+    assert_eq!(first.trim(), "chore: main moves");
+    let text = stdout(&out);
+    assert!(text.contains(&format!("landed {h} as {m} (#1)")), "{text}");
+    let main = l.fx.main.as_str();
+    assert!(text.contains(&format!("{main} merged")), "{text}");
+    assert!(text.contains(&format!("{other} merged")), "{text}");
+    assert_eq!(l.fx.head(&l.fx.main), m);
+    let installs: Vec<String> = l
+        .cargo_calls()
+        .into_iter()
+        .filter(|c| c.contains("constitution"))
+        .collect();
+    let call = |root: &str| {
+        format!("{main}|run --locked --quiet --package xtask -- constitution install --root {root}")
+    };
+    assert_eq!(installs, vec![call(main), call(other.as_str())]);
+    assert!(
+        text.contains(&format!(
+            "{main} rules installed: constitution install: wrote 0 files"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_merge_that_only_arms_auto_merge_is_turned_off_and_fails() {
     let l = Land::new();
     l.knob("merge-arms-auto", "");
