@@ -3827,6 +3827,7 @@ pub(crate) mod tests {
                 from: PathBuf::from(".cargo/config.toml"),
             },
             tauri: false,
+            build_volume: dir.to_path_buf(),
         }
     }
 

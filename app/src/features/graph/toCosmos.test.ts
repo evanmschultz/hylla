@@ -2,26 +2,51 @@ import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 import { describe, expect, it, vi } from "vitest";
 import {
   applySelectionFocus,
+  legendClassName,
   mintDevRendererGeneration,
   updateProjection,
 } from "./GraphCanvas";
 import {
+  FALLBACK_GRAPH_COLORS,
+  graphColors,
+  HUE_FALLBACK,
+  HUES,
+  OTHER_KIND_COLOR,
+} from "./themeColors";
+import {
   type CosmosInput,
-  KIND_COLORS,
+  foldedLeads,
   kindPalette,
   LABEL_BUDGET,
   LABEL_GAP_X,
   LABEL_MAX_CHARS,
   labelText,
-  OTHER_KIND_COLOR,
+  nodeName,
   pickLabelSites,
   SPACE_SIZE,
+  stepItems,
   toCosmos,
   visiblePointIndex,
 } from "./toCosmos";
 import { toGraphology } from "./toGraphology";
 
-/** Slim `GraphNode` fixture (FE2A flat wire) — fields the projection reads. */
+/** A theme as the graph reads it, with every colour it uses set. */
+function themeOf(mode: "light" | "dark") {
+  const vars: Record<string, string> = {
+    "--background": mode === "light" ? "#ffffff" : "#000000",
+    "--primary": "#cc2200",
+    "--muted-foreground": "#666666",
+    "--terminal-ansi-blue": "#0000aa",
+    "--terminal-ansi-bright-blue": "#6688ff",
+    "--terminal-ansi-magenta": "#aa00aa",
+    "--terminal-ansi-bright-magenta": "#ff66ff",
+  };
+  return graphColors({ read: (name) => vars[name] ?? "", mode });
+}
+const LIGHT = themeOf("light");
+const DARK = themeOf("dark");
+
+/** Slim `GraphNode` fixture — the fields the projection reads. */
 function node(
   id: string,
   opts: { hasChildren?: boolean; enriched?: boolean } = {},
@@ -110,6 +135,33 @@ describe("toCosmos id↔index maps", () => {
   });
 });
 
+describe("toCosmos dot size by graph size", () => {
+  /** One hub of degree 4 among `total` nodes; the rest have no edges. */
+  function hubGraph(total: number) {
+    const nodes = [node("hub")];
+    for (let k = 0; k < total - 1; k += 1) nodes.push(node(`n${k}`));
+    const edges = [1, 2, 3, 4].map((k) => edge("hub", `n${k}`));
+    return toGraphology(view(nodes, edges));
+  }
+
+  it("sizes a degree-4 node at 13 in a graph under 1000 nodes", () => {
+    const c = toCosmos(hubGraph(50));
+    expect(c.pointSizes[c.idToIndex.get("hub") as number]).toBeCloseTo(13, 5);
+  });
+
+  it("sizes a degree-4 node at 6.2 in a graph of 1000 nodes or more", () => {
+    const c = toCosmos(hubGraph(1000));
+    expect(c.pointSizes[c.idToIndex.get("hub") as number]).toBeCloseTo(6.2, 5);
+  });
+
+  it("keeps a hidden node at 0 in either size", () => {
+    for (const total of [50, 1000]) {
+      const c = toCosmos(hubGraph(total), new Set(["hub"]));
+      expect(c.pointSizes[c.idToIndex.get("hub") as number]).toBe(0);
+    }
+  });
+});
+
 describe("toCosmos fold visible-count math (NO SILENT CAPS)", () => {
   it("(b) hidden nodes are size-0 with EXACT counts and ZERO nodes dropped", () => {
     const g = toGraphology(sampleView());
@@ -180,39 +232,42 @@ describe("toCosmos links (index pairs)", () => {
   });
 });
 
-describe("toCosmos selection neighborhood styling", () => {
-  it("keeps selected + immediate neighbors legible and dims unrelated points", () => {
-    const selected = toCosmos(toGraphology(sampleView()), new Set(), "c1");
+describe("toCosmos selection styling", () => {
+  it("lights the selection's whole chain and dims a sibling off it", () => {
+    const selected = toCosmos(
+      toGraphology(sampleView()),
+      new Set(),
+      "c1",
+      LIGHT,
+    );
     const c1 = pointIndex(selected, "c1");
     const root = pointIndex(selected, "root");
     const leaf = pointIndex(selected, "leaf");
     const unrelated = pointIndex(selected, "c2");
 
-    expect(Array.from(selected.pointColors.slice(c1 * 4, c1 * 4 + 4))).toEqual([
-      expect.closeTo(0.35),
-      expect.closeTo(0.72),
-      1,
-      1,
-    ]);
-    // root is enriched, leaf is not — the neighbourhood keeps the enrichment
-    // channel it would carry anyway; only UNRELATED is dimmed by selection.
+    expect(Array.from(selected.pointColors.slice(c1 * 4, c1 * 4 + 4))).toEqual(
+      LIGHT.primary.map((c) => expect.closeTo(c)),
+    );
+    // root contains c1 (up) and c1 uses leaf (down): both are lit whole,
+    // whatever their enrichment. c2 is a sibling, reached only up and then
+    // down, so it is off the chain and dims as a small graph dims.
     expect(alphaAt(selected.pointColors, root)).toBe(1);
-    expect(alphaAt(selected.pointColors, leaf)).toBeCloseTo(0.55);
-    expect(alphaAt(selected.pointColors, unrelated)).toBeCloseTo(0.28);
+    expect(alphaAt(selected.pointColors, leaf)).toBe(1);
+    expect(alphaAt(selected.pointColors, unrelated)).toBeCloseTo(0.3);
   });
 
-  it("emphasizes selected-incident links and dims unrelated links", () => {
+  it("lights the chain's links and dims the rest", () => {
     const selected = toCosmos(toGraphology(sampleView()), new Set(), "c1");
 
     expect(selected.linkColors.length).toBe(selected.linkCount * 4);
     // Edge order is root-c1, root-c2, c1-leaf.
-    expect(alphaAt(selected.linkColors, 0)).toBeCloseTo(0.95);
-    expect(alphaAt(selected.linkColors, 1)).toBeCloseTo(0.14);
-    expect(alphaAt(selected.linkColors, 2)).toBeCloseTo(0.95);
+    expect(alphaAt(selected.linkColors, 0)).toBe(1);
+    expect(alphaAt(selected.linkColors, 1)).toBeCloseTo(0.03);
+    expect(alphaAt(selected.linkColors, 2)).toBe(1);
   });
 
   it("background-clear projection restores neutral point and link colors", () => {
-    const neutral = toCosmos(toGraphology(sampleView()));
+    const neutral = toCosmos(toGraphology(sampleView()), new Set(), null, DARK);
 
     for (let index = 0; index < neutral.total; index += 1) {
       const enriched = neutral.indexToId[index] === "root";
@@ -223,6 +278,11 @@ describe("toCosmos selection neighborhood styling", () => {
     for (let index = 0; index < neutral.linkCount; index += 1) {
       expect(alphaAt(neutral.linkColors, index)).toBeCloseTo(0.3);
     }
+    // Grey lines read heavier on a light canvas, so they rest fainter there.
+    const light = toCosmos(toGraphology(sampleView()), new Set(), null, LIGHT);
+    for (let index = 0; index < light.linkCount; index += 1) {
+      expect(alphaAt(light.linkColors, index)).toBeCloseTo(0.16);
+    }
   });
 
   it("lets hidden state win over selection and refuses hidden focus", () => {
@@ -230,6 +290,7 @@ describe("toCosmos selection neighborhood styling", () => {
       toGraphology(sampleView()),
       new Set(["c1"]),
       "c1",
+      DARK,
     );
     const c1 = pointIndex(hiddenSelection, "c1");
     const c2 = pointIndex(hiddenSelection, "c2");
@@ -259,6 +320,299 @@ describe("toCosmos selection neighborhood styling", () => {
     expect([...folded.idToIndex]).toEqual([...neutral.idToIndex]);
     expect(selected.indexToId).toEqual(neutral.indexToId);
     expect(folded.indexToId).toEqual(neutral.indexToId);
+  });
+});
+
+describe("toCosmos lights the whole chain of a selection", () => {
+  // A uses B, B uses C, D uses A; E stands alone.
+  const chainView = (strays: number) =>
+    view(
+      [
+        node("A"),
+        node("B"),
+        node("C"),
+        node("D"),
+        node("E"),
+        ...Array.from({ length: strays }, (_, i) => node(`s${i}`)),
+      ],
+      [
+        edge("A", "B", "depends_on"),
+        edge("B", "C", "depends_on"),
+        edge("D", "A", "depends_on"),
+      ],
+    );
+
+  it("lights A, C and D's path from B, and dims E", () => {
+    const input = toCosmos(toGraphology(chainView(0)), new Set(), "B", LIGHT);
+    const lit = ["A", "B", "C", "D"].map((id) => pointIndex(input, id));
+    const e = pointIndex(input, "E");
+    for (const i of lit) {
+      expect(alphaAt(input.pointColors, i)).toBe(1);
+      expect(input.lit?.[i]).toBe(1);
+    }
+    expect(input.lit?.[e]).toBe(0);
+    expect(alphaAt(input.pointColors, e)).toBeCloseTo(0.3);
+  });
+
+  it("dims what is off the chain to 0.1 in a large graph", () => {
+    const input = toCosmos(toGraphology(chainView(1000)), new Set(), "B");
+    expect(alphaAt(input.pointColors, pointIndex(input, "E"))).toBeCloseTo(0.1);
+  });
+
+  it("draws lit links in the theme's primary at width 3.5, the rest at 1", () => {
+    const input = toCosmos(toGraphology(chainView(0)), new Set(), "B", DARK);
+    expect(input.linkWidths.length).toBe(input.linkCount);
+    for (let l = 0; l < input.linkCount; l += 1) {
+      expect(input.linkWidths[l]).toBe(3.5);
+      expect(Array.from(input.linkColors.slice(l * 4, l * 4 + 4))).toEqual(
+        [...DARK.primary.slice(0, 3), 1].map((c) => expect.closeTo(c)),
+      );
+    }
+    const neutral = toCosmos(toGraphology(chainView(0)), new Set(), null, DARK);
+    expect(Array.from(neutral.linkWidths)).toEqual([1, 1, 1]);
+    expect(neutral.lit).toBeNull();
+  });
+
+  it("draws lit points 1.3 times their resting size and the focus in primary", () => {
+    const graph = toGraphology(chainView(0));
+    const neutral = toCosmos(graph, new Set(), null, LIGHT);
+    const input = toCosmos(graph, new Set(), "B", LIGHT);
+    const a = pointIndex(input, "A");
+    const b = pointIndex(input, "B");
+    const e = pointIndex(input, "E");
+    expect(input.pointSizes[a]).toBeCloseTo(neutral.pointSizes[a] * 1.3);
+    expect(input.pointSizes[e]).toBe(neutral.pointSizes[e]);
+    expect(Array.from(input.pointColors.slice(b * 4, b * 4 + 4))).toEqual(
+      LIGHT.primary.map((c) => expect.closeTo(c)),
+    );
+  });
+
+  it("walks through a folded node: what lies past it stays lit, its edges drop", () => {
+    // A is hidden and nothing contains it, so nothing stands in for it.
+    const input = toCosmos(toGraphology(chainView(0)), new Set(["A"]), "B");
+    expect(input.lit?.[pointIndex(input, "A")]).toBe(0);
+    expect(input.lit?.[pointIndex(input, "D")]).toBe(1);
+    expect(input.lit?.[pointIndex(input, "C")]).toBe(1);
+    expect(input.linkCount).toBe(1);
+  });
+
+  // B uses X, X uses C; the folded container K holds X; E stands alone.
+  const foldedChain = () =>
+    toGraphology(
+      view(
+        [
+          node("B"),
+          node("K", { hasChildren: true }),
+          node("X"),
+          node("C"),
+          node("E"),
+        ],
+        [
+          edge("B", "X", "depends_on"),
+          edge("X", "C", "depends_on"),
+          edge("K", "X"),
+        ],
+      ),
+    );
+
+  it("lights the folded container that stands for a hidden chain member, and what lies past it", () => {
+    const input = toCosmos(foldedChain(), new Set(["X"]), "B");
+    expect(input.lit?.[pointIndex(input, "K")]).toBe(1);
+    expect(input.lit?.[pointIndex(input, "C")]).toBe(1);
+    expect(input.lit?.[pointIndex(input, "X")]).toBe(0);
+    expect(input.lit?.[pointIndex(input, "E")]).toBe(0);
+  });
+
+  it("keeps that container drawn under a pin", () => {
+    const input = toCosmos(
+      foldedChain(),
+      new Set(["X"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
+    expect(visiblePointIndex(input, "K")).toBe(pointIndex(input, "K"));
+    expect(visiblePointIndex(input, "C")).toBe(pointIndex(input, "C"));
+    expect(visiblePointIndex(input, "E")).toBeUndefined();
+    expect(input.pinnedOutCount).toBe(1);
+  });
+
+  /** Each emitted link as `source>target`, with the folded nodes behind each end. */
+  const linkRows = (input: CosmosInput) =>
+    Array.from({ length: input.linkCount }, (_, l) => {
+      const end = (k: 0 | 1) => {
+        const folded = input.linkFoldedEnds.get(l)?.[k] ?? [];
+        return folded.length === 0
+          ? ""
+          : `(${folded.map((i) => input.indexToId[i]).join(",")})`;
+      };
+      return `${input.indexToId[input.links[l * 2]]}${end(0)}>${input.indexToId[input.links[l * 2 + 1]]}${end(1)}`;
+    }).sort();
+
+  it("under a pin, joins the container that stands for a folded node to each lit neighbour of it", () => {
+    const input = toCosmos(
+      foldedChain(),
+      new Set(["X"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
+    expect(linkRows(input)).toEqual(["B>K(X)", "K(X)>C"]);
+    for (let l = 0; l < input.linkCount; l += 1) {
+      expect(input.linkWidths[l]).toBe(3.5);
+      expect(input.linkColors[l * 4 + 3]).toBe(1);
+    }
+    for (const l of input.linkFoldedEnds.keys())
+      expect(l).toBeLessThan(input.linkCount);
+  });
+
+  it("lists each of 20,000 folded members behind one pair once, repeated edges too", () => {
+    // B uses X0..X19999, all inside the folded K: one drawn pair B>K carries
+    // every one of them. A second B>X edge per member must not list it twice.
+    const n = 20_000;
+    const xs = Array.from({ length: n }, (_, i) => `X${i}`);
+    const project = (repeat: boolean) =>
+      toCosmos(
+        toGraphology(
+          view(
+            [
+              node("B"),
+              node("K", { hasChildren: true }),
+              ...xs.map((x) => node(x)),
+            ],
+            [
+              ...xs.map((x) => edge("B", x, "depends_on")),
+              ...(repeat ? xs.map((x) => edge("B", x, "depends_on")) : []),
+              ...xs.map((x) => edge("K", x)),
+            ],
+          ),
+        ),
+        new Set(xs),
+        "B",
+        FALLBACK_GRAPH_COLORS,
+        true,
+      );
+    const once = project(false);
+    expect(once.linkCount).toBe(1);
+    const members = once.linkFoldedEnds.get(0)?.flat() ?? [];
+    expect(members).toHaveLength(n);
+    expect(new Set(members).size).toBe(n);
+    const repeated = project(true);
+    expect(repeated.linkCount).toBe(1);
+    expect(repeated.linkFoldedEnds.get(0)?.flat()).toEqual(members);
+  });
+
+  it("draws one stand-in link per pair, carrying every folded node it stands for", () => {
+    // B uses X and Y, both inside the folded K.
+    const graph = toGraphology(
+      view(
+        [node("B"), node("K", { hasChildren: true }), node("X"), node("Y")],
+        [
+          edge("B", "X", "depends_on"),
+          edge("B", "Y", "depends_on"),
+          edge("K", "X"),
+          edge("K", "Y"),
+        ],
+      ),
+    );
+    const input = toCosmos(
+      graph,
+      new Set(["X", "Y"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
+    expect(linkRows(input)).toEqual(["B>K(X,Y)"]);
+    expect([...foldedLeads(input, "B")].sort()).toEqual(["X", "Y"]);
+    expect(
+      stepItems(
+        graph,
+        "B",
+        "down",
+        (id) => id === "K" || foldedLeads(input, "B").has(id),
+      ).map((s) => s.id),
+    ).toEqual(["X", "Y"]);
+  });
+
+  it("puts the folded node on the real link when a lit link already joins the pair", () => {
+    // B uses K and X; K holds X and X is folded, so B>K is drawn already.
+    const graph = toGraphology(
+      view(
+        [node("B"), node("K", { hasChildren: true }), node("X")],
+        [
+          edge("B", "K", "depends_on"),
+          edge("B", "X", "depends_on"),
+          edge("K", "X"),
+        ],
+      ),
+    );
+    const input = toCosmos(
+      graph,
+      new Set(["X"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
+    expect(linkRows(input)).toEqual(["B>K(X)"]);
+    expect([...foldedLeads(input, "B")]).toEqual(["X"]);
+  });
+
+  it("draws no stand-in link without a pin", () => {
+    const input = toCosmos(foldedChain(), new Set(["X"]), "B");
+    expect(linkRows(input)).toEqual([]);
+  });
+
+  it("leads a step to the folded node through its stand-in links", () => {
+    const input = toCosmos(
+      foldedChain(),
+      new Set(["X"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
+    expect([...foldedLeads(input, "B")]).toEqual(["X"]);
+    expect([...foldedLeads(input, "C")]).toEqual(["X"]);
+    expect([...foldedLeads(input, "K")]).toEqual(["X"]);
+    expect([...foldedLeads(input, "E")]).toEqual([]);
+  });
+});
+
+describe("the name a node is shown by", () => {
+  it("falls back to the node's id when its name is blank", () => {
+    expect(nodeName("", "local/m@main/src/a.rs/zeta")).toBe("a.rs/zeta");
+    expect(nodeName("  ", "zeta")).toBe("zeta");
+    expect(nodeName("alpha", "x/y/alpha")).toBe("alpha");
+  });
+
+  it("is what a label reads on the canvas", () => {
+    const input = toCosmos(
+      toGraphology(view([{ ...node("p/q/zeta"), name: "" }], [])),
+    );
+    expect(input.pointLabels[0]).toBe("q/zeta");
+  });
+
+  it("names every row of the next steps and sorts them by it", () => {
+    // A uses a node whose name is blank, and `beta`.
+    const graph = toGraphology(
+      view(
+        [node("A"), { ...node("zz/zeta"), name: "" }, node("beta")],
+        [edge("A", "zz/zeta", "depends_on"), edge("A", "beta", "depends_on")],
+      ),
+    );
+    const rows = stepItems(graph, "A", "down", () => true);
+    expect(rows.map((r) => r.name)).toEqual(["beta", "zz/zeta"]);
+    expect(rows.map((r) => r.id)).toEqual(["beta", "zz/zeta"]);
+    expect(stepItems(graph, "A", "down", (id) => id === "beta")).toHaveLength(
+      1,
+    );
+  });
+});
+
+describe("the legend on the phone", () => {
+  it("hides while the info sheet is open over it, and shows again once it closes", () => {
+    expect(legendClassName(true).split(" ")).toContain("hidden");
+    expect(legendClassName(false).split(" ")).not.toContain("hidden");
+    expect(legendClassName(false)).not.toMatch(/hidden/);
   });
 });
 
@@ -300,6 +654,7 @@ describe("GraphCanvas imperative projection seam", () => {
       setPointSizes: vi.fn(),
       setLinks: vi.fn(),
       setLinkColors: vi.fn(),
+      setLinkWidths: vi.fn(),
       render: vi.fn(),
     };
 
@@ -314,6 +669,9 @@ describe("GraphCanvas imperative projection seam", () => {
     expect(cosmos.setLinks).toHaveBeenCalledExactlyOnceWith(input.links);
     expect(cosmos.setLinkColors).toHaveBeenCalledExactlyOnceWith(
       input.linkColors,
+    );
+    expect(cosmos.setLinkWidths).toHaveBeenCalledExactlyOnceWith(
+      input.linkWidths,
     );
     expect(cosmos.render).toHaveBeenCalledExactlyOnceWith(undefined, 0);
     expect(cosmos.setPointPositions).not.toHaveBeenCalled();
@@ -414,7 +772,7 @@ describe("toCosmos deterministic seed layout", () => {
         [],
       ),
     );
-    const { pointColors, legend } = toCosmos(graph);
+    const { pointColors, legend } = toCosmos(graph, new Set(), null, DARK);
     const rgb = (i: number): string =>
       Array.from(pointColors.slice(i * 4, i * 4 + 3)).join();
 
@@ -426,8 +784,45 @@ describe("toCosmos deterministic seed layout", () => {
     ]);
     // Legend swatch and canvas point read ONE palette, so a key can never name
     // a colour the canvas does not draw.
-    expect(legend[0].color).toBe(KIND_COLORS[0]);
-    expect(legend[1].color).toBe(KIND_COLORS[1]);
+    expect(legend[0].color).toBe(DARK.hue.blue);
+    expect(legend[1].color).toBe(DARK.hue.magenta);
+  });
+
+  it("(c3t) every colour comes from the theme it is given", () => {
+    const graph = toGraphology(
+      view(
+        [
+          { ...node("m", { enriched: true }), kind: "code.module_item" },
+          { ...node("m2", { enriched: true }), kind: "code.module_item" },
+          { ...node("f", { enriched: true }), kind: "code.function_item" },
+        ],
+        [edge("m", "m2"), edge("m2", "f")],
+      ),
+    );
+    const neutral = toCosmos(graph, new Set(), null, LIGHT);
+    const rgbaAt = (colors: Float32Array, i: number): number[] =>
+      Array.from(colors.slice(i * 4, i * 4 + 4));
+    const near = (rgba: readonly number[]) =>
+      rgba.map((c) => expect.closeTo(c, 5));
+
+    // The commonest kind takes the first hue.
+    expect(rgbaAt(neutral.pointColors, 0)).toEqual(near(LIGHT.hueRgba.blue));
+    expect(rgbaAt(neutral.pointColors, 2)).toEqual(near(LIGHT.hueRgba.magenta));
+    // Links rest in the theme's muted colour, faint on a light canvas.
+    expect(rgbaAt(neutral.linkColors, 0)).toEqual(
+      near([...LIGHT.muted.slice(0, 3), 0.16]),
+    );
+    // The key shows the same colours the canvas draws.
+    expect(neutral.legend.map((e) => e.color)).toEqual([
+      LIGHT.hue.blue,
+      LIGHT.hue.magenta,
+    ]);
+
+    const selected = toCosmos(graph, new Set(), "m", LIGHT);
+    expect(rgbaAt(selected.pointColors, 0)).toEqual(near(LIGHT.primary));
+    expect(rgbaAt(selected.linkColors, 0).slice(0, 3)).toEqual(
+      near(LIGHT.primary.slice(0, 3)),
+    );
   });
 
   it("(c3') enrichment takes alpha, never a second hue", () => {
@@ -451,15 +846,16 @@ describe("toCosmos deterministic seed layout", () => {
       Array.from({ length: 26 }, (_, i) => [`code.kind_${i}`, 26 - i] as const),
     );
     const palette = kindPalette(counts);
+    const fallback = HUES.map((h) => HUE_FALLBACK[h]);
     const named = [...counts.keys()]
-      .slice(0, KIND_COLORS.length)
-      .map((kind) => palette.get(kind));
-    expect(named).toEqual([...KIND_COLORS]);
-    expect(new Set(named).size).toBe(KIND_COLORS.length);
-    for (const kind of [...counts.keys()].slice(KIND_COLORS.length)) {
-      expect(palette.get(kind)).toBe(OTHER_KIND_COLOR);
+      .slice(0, HUES.length)
+      .map((kind) => palette.get(kind)?.css);
+    expect(named).toEqual(fallback);
+    expect(new Set(named).size).toBe(HUES.length);
+    for (const kind of [...counts.keys()].slice(HUES.length)) {
+      expect(palette.get(kind)?.css).toBe(OTHER_KIND_COLOR);
     }
-    expect(KIND_COLORS).not.toContain(OTHER_KIND_COLOR);
+    expect(fallback).not.toContain(OTHER_KIND_COLOR);
   });
 
   it("(c5) the projection carries a name and a degree per point", () => {
@@ -679,5 +1075,65 @@ describe("what a label reads", () => {
       ),
     );
     expect([...input.pointLabels]).toEqual(names);
+  });
+});
+
+describe("toCosmos pin shows only the chain", () => {
+  // A uses B, B uses C, D uses A, and D uses C across the chain; E stands alone.
+  const pinView = view(
+    ["A", "B", "C", "D", "E"].map((id) => node(id)),
+    [
+      edge("A", "B", "depends_on"),
+      edge("B", "C", "depends_on"),
+      edge("D", "A", "depends_on"),
+      edge("D", "C", "depends_on"),
+    ],
+  );
+
+  it("leaves only chain points with a size above 0", () => {
+    const input = toCosmos(toGraphology(pinView), new Set(), "B", LIGHT, true);
+    for (const id of ["A", "B", "C", "D"])
+      expect(input.pointSizes[pointIndex(input, id)]).toBeGreaterThan(0);
+    const e = pointIndex(input, "E");
+    expect(input.pointSizes[e]).toBe(0);
+    expect(alphaAt(input.pointColors, e)).toBe(0);
+    expect(input.pinned).toBe(true);
+    expect(input.pinnedOutCount).toBe(1);
+    expect(input.hiddenCount).toBe(0);
+    expect(input.visibleCount).toBe(4);
+    expect(input.total).toBe(5);
+  });
+
+  it("emits only the chain's links, never one across it", () => {
+    const input = toCosmos(toGraphology(pinView), new Set(), "B", LIGHT, true);
+    const pairs: string[] = [];
+    for (let l = 0; l < input.linkCount; l += 1)
+      pairs.push(
+        `${input.indexToId[input.links[l * 2]]}>${input.indexToId[input.links[l * 2 + 1]]}`,
+      );
+    expect(pairs.sort()).toEqual(["A>B", "B>C", "D>A"]);
+    expect(input.linkWidths.length).toBe(input.linkCount);
+    expect(input.linkColors.length).toBe(input.linkCount * 4);
+  });
+
+  it("without a pin the same selection only dims", () => {
+    const input = toCosmos(toGraphology(pinView), new Set(), "B", LIGHT, false);
+    expect(input.pinned).toBe(false);
+    expect(input.pinnedOutCount).toBe(0);
+    expect(input.pointSizes[pointIndex(input, "E")]).toBeGreaterThan(0);
+    expect(input.linkCount).toBe(4);
+  });
+
+  it("a pin with nothing visible selected filters nothing", () => {
+    const input = toCosmos(
+      toGraphology(pinView),
+      new Set(["B"]),
+      "B",
+      LIGHT,
+      true,
+    );
+    expect(input.pinned).toBe(false);
+    expect(input.pinnedOutCount).toBe(0);
+    expect(input.visibleCount).toBe(4);
   });
 });
