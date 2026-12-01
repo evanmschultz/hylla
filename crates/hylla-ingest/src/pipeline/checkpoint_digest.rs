@@ -983,7 +983,7 @@ mod tests {
         let baseline_mapping = SnapshotVersion {
             snapshot: Snapshot::new(1),
             version: Some(ReleaseStamp {
-                scheme: VersionScheme::SemverBitpack,
+                scheme: VersionScheme::SemverDecimal,
                 value: 7,
             }),
             label: Some("rc.1".to_owned()),
