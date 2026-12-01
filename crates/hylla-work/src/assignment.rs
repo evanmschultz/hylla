@@ -9,7 +9,9 @@
 //! write adds its line, which is thread activity like any comment.
 //!
 //! Every read that lists a card's duties goes by the id, which starts with the
-//! card's, never by the edge. A duty also names its card in its own record. A
+//! card's. A read of several cards' duties at an older pin also joins the
+//! duties the edge finds, never the edge alone: a duty an older build wrote has
+//! no edge. A duty also names its card in its own record. A
 //! card's delete closes the edge with the card and leaves the duty naming
 //! nothing, for the queue's reads to report rather than hide, and for a write to
 //! close.

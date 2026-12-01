@@ -95,10 +95,14 @@ impl WorkGraph {
     /// The duties on each of `cards` at `at`, in the order given, each as
     /// [`card_duties_at`](Self::card_duties_at) reads it for one card.
     ///
-    /// One read finds every duty by its `duty_of` edge into the cards, a seek on
-    /// each card's id at the pin, and one more reads their rows. The cost grows
-    /// with these cards' duties and never with the board's, at HEAD and at any
-    /// older pin alike.
+    /// A duty's id starts with its card's, so each card's open duties are one
+    /// seek on that id range. That range reads what is open now: at the
+    /// board's last write it is the whole read. At an older pin the ids it
+    /// gives are joined with the duties whose `duty_of` edge into the cards is
+    /// open at the pin, one seek on each card's id, and the rows of those ids
+    /// are read at the pin. A duty an older build wrote has no edge, and the
+    /// id range still finds it. The cost grows with these cards' duties and
+    /// never with the board's.
     ///
     /// # Errors
     /// Storage failure.
@@ -112,31 +116,46 @@ impl WorkGraph {
         if cards.is_empty() {
             return Ok(Vec::new());
         }
-        let edges: Vec<Edge> = self
-            .storage
-            .edges_by_ids_at(
-                &self.scope,
-                cards,
-                true,
-                &[WorkEdgeKind::DutyOf.as_str().to_owned()],
-                at,
-            )
-            .try_collect()
-            .await?;
-        let mut ids: Vec<NodeId> = edges
-            .into_iter()
-            .filter(is_duty_edge_to_its_card)
-            .map(|edge| edge.from)
-            .collect();
-        ids.sort();
-        ids.dedup();
-        let rows: Vec<Node> = if ids.is_empty() {
-            Vec::new()
+        let at_mark = self.high_water().await? == at;
+        let mut open_now: Vec<Node> = Vec::new();
+        for card in cards {
+            open_now.extend(self.assignment_nodes_on(card).await?);
+        }
+        // A write between the mark and the range reads moves the mark.
+        let rows: Vec<Node> = if at_mark && self.high_water().await? == at {
+            open_now
         } else {
-            self.storage
-                .nodes_by_ids_at(&self.scope, &ids, at)
+            let edges: Vec<Edge> = self
+                .storage
+                .edges_by_ids_at(
+                    &self.scope,
+                    cards,
+                    true,
+                    &[WorkEdgeKind::DutyOf.as_str().to_owned()],
+                    at,
+                )
                 .try_collect()
-                .await?
+                .await?;
+            let mut ids: Vec<NodeId> = open_now
+                .into_iter()
+                .map(|row| row.core.id)
+                .chain(
+                    edges
+                        .into_iter()
+                        .filter(is_duty_edge_to_its_card)
+                        .map(|edge| edge.from),
+                )
+                .collect();
+            ids.sort();
+            ids.dedup();
+            if ids.is_empty() {
+                Vec::new()
+            } else {
+                self.storage
+                    .nodes_by_ids_at(&self.scope, &ids, at)
+                    .try_collect()
+                    .await?
+            }
         };
         let mut groups: Vec<(NodeId, Vec<Node>)> = cards
             .iter()

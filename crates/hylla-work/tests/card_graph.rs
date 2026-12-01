@@ -563,3 +563,254 @@ async fn card_graph_tie_reads_stop_at_their_bound() {
     );
     assert!(keys(&graph).contains(&"blocker"), "a wait is no tie");
 }
+
+fn comment(key: &str) -> NewWorkNode {
+    NewWorkNode {
+        kind: WorkNodeKind::Comment,
+        key: key.into(),
+        author: Author::new("orchestrator").expect("author"),
+        body: format!("{key} links a card"),
+        to: Vec::new(),
+    }
+}
+
+fn work_artifact() -> ArtifactRef {
+    ArtifactRef::new("hylla.work", "main").expect("artifact")
+}
+
+/// The pin of the next write.
+async fn next_pin(work: &WorkGraph) -> Snapshot {
+    Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+        .expect("pin")
+}
+
+/// An assignment's key as the board writes it.
+fn duty_key(card: &NodeId, duty: Option<&str>) -> String {
+    let part = |raw: &str| {
+        raw.replace('%', "%25")
+            .replace('/', "%2F")
+            .replace('.', "%2E")
+    };
+    format!(
+        "{}.{}",
+        part(card.as_str()),
+        duty.map_or(String::new(), part)
+    )
+}
+
+/// Writes `duty` on `card` as a build older than the duty's edge to its card
+/// wrote it: the row alone, copied from `template`, with no `duty_of` edge.
+async fn duty_with_no_edge(
+    work: &WorkGraph,
+    template: &NodeId,
+    card: &WorkNode,
+    duty: Option<&str>,
+    blockers: &[NodeId],
+    serial: usize,
+) {
+    let artifact = work_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let mut row = work
+        .storage()
+        .get_node(&scope, template)
+        .await
+        .expect("template duty");
+    let key = duty_key(&card.id, duty);
+    row.core.id = NodeIdBuilder::new(&artifact)
+        .segment("assignment")
+        .segment(key.clone())
+        .build();
+    row.core.name = key.into();
+    row.version = SnapshotWindow::open(next_pin(work).await);
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().expect("template")).expect("json");
+    payload["uuid"] = serde_json::json!(format!("00000000-0000-4000-8000-{serial:012x}"));
+    let record = &mut payload["assignment"];
+    record["card"] = serde_json::json!(card.id.as_str());
+    match duty {
+        Some(duty) => record["duty"] = serde_json::json!(duty),
+        None => {
+            record.as_object_mut().expect("a record").remove("duty");
+        }
+    }
+    record["blocked_by"] =
+        serde_json::json!(blockers.iter().map(NodeId::as_str).collect::<Vec<_>>());
+    row.core.content = Some(payload.to_string());
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: Vec::new(),
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("a duty with no edge");
+}
+
+/// A duty written with no edge to its card, on the focus and on a shown card,
+/// still draws its wait: the graph finds a card's duties by their ids, at the
+/// board's last write and at an older pin.
+#[tokio::test]
+async fn card_graph_finds_the_waits_of_a_duty_with_no_edge_to_its_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let template = work
+        .assignment(&f.plan.id, None)
+        .await
+        .expect("read")
+        .expect("the plan's duty")
+        .id;
+    duty_with_no_edge(
+        &work,
+        &template,
+        &f.plan,
+        Some("legacy"),
+        std::slice::from_ref(&f.first.id),
+        1,
+    )
+    .await;
+    duty_with_no_edge(
+        &work,
+        &template,
+        &f.linked,
+        None,
+        std::slice::from_ref(&f.goal.id),
+        2,
+    )
+    .await;
+    let then = work.high_water().await.expect("pin");
+    card(&work, "after-the-pin", "ready", &[], None).await;
+
+    let now = graph(&work, &f.plan, &agent(), 50).await;
+    let past = work
+        .card_graph_at(
+            &f.plan.id,
+            then,
+            &agent(),
+            &BoardNames::default(),
+            &bounds(50),
+        )
+        .await
+        .expect("card graph")
+        .expect("seen");
+    for read in [&now, &past] {
+        assert!(
+            read.edges
+                .contains(&edge(&f.plan, &f.first, CardEdgeKind::Wait)),
+            "the focus's duty with no edge: {:?}",
+            read.edges
+        );
+        assert!(
+            read.edges
+                .contains(&edge(&f.linked, &f.goal, CardEdgeKind::Wait)),
+            "a shown card's duty with no edge: {:?}",
+            read.edges
+        );
+    }
+}
+
+/// A comment on the focus that links a card draws a link from the focus, and
+/// a comment on a shown card that links another shown card draws a link
+/// between them.
+#[tokio::test]
+async fn card_graph_a_link_made_by_an_entry_on_a_card_is_that_cards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let outside = card(&work, "outside", "ready", &[], None).await;
+    work.create_entry(
+        comment("plan-note"),
+        &[
+            (WorkEdgeKind::On, f.plan.id.clone()),
+            (WorkEdgeKind::RefersTo, outside.id.clone()),
+        ],
+        EntryMeta::default(),
+    )
+    .await
+    .expect("a comment on the plan");
+    work.create_entry(
+        comment("first-note"),
+        &[
+            (WorkEdgeKind::On, f.first.id.clone()),
+            (WorkEdgeKind::RefersTo, f.linked.id.clone()),
+        ],
+        EntryMeta::default(),
+    )
+    .await
+    .expect("a comment on the first step");
+    let graph = graph(&work, &f.plan, &agent(), 50).await;
+    assert!(keys(&graph).contains(&"outside"), "{:?}", keys(&graph));
+    assert!(
+        graph
+            .edges
+            .contains(&edge(&f.plan, &outside, CardEdgeKind::Link)),
+        "{:?}",
+        graph.edges
+    );
+    assert!(
+        graph
+            .edges
+            .contains(&edge(&f.first, &f.linked, CardEdgeKind::Link)),
+        "{:?}",
+        graph.edges
+    );
+}
+
+/// A tie read that ends exactly at `max_ties` is whole: the plan has three
+/// ties out and three in, and the shown cards three among them.
+#[tokio::test]
+async fn card_graph_a_tie_read_that_ends_exactly_at_its_bound_is_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let exact = CardGraphBounds {
+        max_ties: NonZeroU32::new(6).unwrap(),
+        ..bounds(50)
+    };
+    let graph = work
+        .card_graph_at(
+            &f.plan.id,
+            work.high_water().await.expect("pin"),
+            &agent(),
+            &BoardNames::default(),
+            &exact,
+        )
+        .await
+        .expect("card graph")
+        .expect("seen");
+    assert!(!graph.left_out.ties_unread, "{:?}", graph.left_out);
+    assert_eq!(graph.cards.len(), 7);
+}
+
+/// A card row that cannot be read, on a card the focus links, fails nothing
+/// and shows nothing of it: it is one more id not shown.
+#[tokio::test]
+async fn card_graph_a_card_row_that_cannot_be_read_is_counted_not_shown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let scope = Scope::Artifact(work_artifact());
+    let mut row = work
+        .storage()
+        .get_node(&scope, &f.linked.id)
+        .await
+        .expect("row");
+    row.core.content = Some("not a card".to_owned());
+    row.version = SnapshotWindow::open(next_pin(&work).await);
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: Vec::new(),
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("broken row");
+    let graph = graph(&work, &f.plan, &agent(), 50).await;
+    assert!(!keys(&graph).contains(&"linked"));
+    assert_eq!(graph.left_out.not_shown, 2, "{:?}", graph.left_out);
+    let shown = format!("{graph:?}");
+    assert!(!shown.contains(f.linked.id.as_str()), "{shown}");
+    assert!(!shown.contains("not a card"), "{shown}");
+}

@@ -2,14 +2,13 @@
 //!
 //! A board shows a node in three columns: what uses it on the left, what it
 //! holds in the middle, what it uses on the right. What a node holds is the
-//! `contains` tree. A use is an edge whose verb is one of [`DEPENDENCY_VERBS`],
-//! read in the edge's own direction: `from` uses `to`. Every other label a
-//! shipped writer stores ([`RELATED_LABELS`]: `expresses`, `annotates`,
-//! `cites`, `renamed-to`, `analogous-to` and the rest) is a relation that is
-//! no use. It is shown apart, in [`Board::related`], with its verb and the
-//! direction it is stored in, and never in a use column. A label in neither
-//! list is not read; a test holds the two lists equal to the labels the
-//! shipped edge weights name.
+//! `contains` tree. A use is an edge whose verb is one of [`BOARD_USE_VERBS`],
+//! read in the edge's own direction: `from` uses `to`. The labels in
+//! [`RELATED_LABELS`] (`expresses`, `annotates`, `cites`, `renamed-to`,
+//! `analogous-to` and the rest) are relations that are no use. Each is shown
+//! apart, in [`Board::related`], with its verb and the direction it is stored
+//! in, and never in a use column. A label in neither list is not read; a test
+//! holds that every label the shipped edge weights name is in one list.
 //!
 //! A use or relation by anything inside the node counts as the node's,
 //! credited to the child it sits under. The node at the far end is rolled up to
@@ -17,24 +16,28 @@
 //! as the board's node, or the far node itself when it sits no deeper. A far
 //! end that holds the board's node is drawn to its place in the breadcrumb.
 //!
-//! A far end whose id names another scope (another artifact, or the corpus of
-//! concepts) is shown as external, with that scope named, and no row of it is
-//! read. Code ingest stores no use edge across artifacts: a call out of the
-//! artifact is kept on its caller as an external call, not as an edge. The
-//! edges that cross scopes are the concept relations, such as `expresses` into
-//! the corpus.
+//! A far end whose id lies outside the board's scope is shown as external, by
+//! its whole id, and no row of it is read. Neither the edge row nor any row
+//! the board reads names the far end's scope, so the board names none. Code
+//! ingest stores no use edge across artifacts: a call out of the artifact is
+//! kept on its caller as an external call, not as an edge. The edges that
+//! cross scopes are the concept relations, such as `expresses` into the
+//! corpus.
 //!
 //! Every read names its ids: the rows, or the incident edges, of a list of ids
 //! at one pin. [`BoardReads`] is the whole port, so a board cannot drain a
-//! scope. Each bound stops its read: once it is reached no further row of that
-//! kind is read, and [`LeftOut`] says that more may exist. A caller that wants
-//! the rest raises that bound, or opens a child as its own board.
+//! scope. Each bound stops its read: the board takes one row past it, to learn
+//! whether more exist, uses none past it, and [`LeftOut`] says when more do.
+//! The store may fetch up to one chunk of rows past that row before the read
+//! is dropped. A caller that wants the rest raises that bound, or opens a
+//! child as its own board.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
+use std::pin::Pin;
 
 use futures::StreamExt;
-use futures::stream::BoxStream;
+use futures::stream::{BoxStream, Peekable};
 use hylla_model::edge::ANNOTATES_VERB;
 use hylla_model::{
     DEPENDENCY_VERBS, Edge, Node, NodeId, Scope, Snapshot, corpus_concept_namespace,
@@ -50,12 +53,29 @@ const CONTAINS: &str = "contains";
 /// A `contains` chain longer than this is treated as a cycle and cut there.
 const MAX_CHAIN: usize = 256;
 
+/// The label a lock file stores from a package to a package it needs.
+const DEPENDS_ON: &str = "depends_on";
+
+/// The labels a board reads as a use: [`DEPENDENCY_VERBS`] and `depends_on`.
+/// A lock file's `depends_on` is the dependency itself, so a package board
+/// shows what it needs on the right and what needs it on the left.
+/// [`DEPENDENCY_VERBS`] stays as it is: it is the set a summary accumulates
+/// through.
+pub const BOARD_USE_VERBS: [&str; DEPENDENCY_VERBS.len() + 1] = {
+    let mut verbs = [DEPENDS_ON; DEPENDENCY_VERBS.len() + 1];
+    let mut i = 0;
+    while i < DEPENDENCY_VERBS.len() {
+        verbs[i] = DEPENDENCY_VERBS[i];
+        i += 1;
+    }
+    verbs
+};
+
 /// The labels a shipped writer stores that are neither containment nor a use:
 /// a board shows each apart from the uses, with its verb and direction.
-pub const RELATED_LABELS: [&str; 14] = [
+pub const RELATED_LABELS: [&str; 15] = [
     "defines_value_of",
     ANNOTATES_VERB,
-    "depends_on",
     "cites",
     "retracts",
     "corrects",
@@ -66,6 +86,8 @@ pub const RELATED_LABELS: [&str; 14] = [
     "alias-of",
     "analogous-to",
     "analogous-to-candidate",
+    "analogy-candidate",
+    "analogy-rejected",
     "flags",
 ];
 
@@ -142,13 +164,13 @@ pub struct BoardItem {
     /// node, whose row is not read.
     pub kind: String,
     /// Display name, from the node's row at the pin; for an external node,
-    /// its id within its own scope.
+    /// its whole id.
     pub name: String,
     /// Edges rolled into this item. Zero on the focus.
     pub edges: usize,
-    /// The scope an external node's id names, as `artifact@branch`; `None`
-    /// for a node in the board's scope.
-    pub external: Option<String>,
+    /// Whether the node lies outside the board's scope, its row unread. No
+    /// row the board reads names that scope, so it is not named.
+    pub external: bool,
 }
 
 /// One item of the relations column: a node joined to the focus by a label
@@ -286,7 +308,7 @@ pub async fn board<R: BoardReads + ?Sized>(
     let depth = breadcrumb_ids.len();
 
     let walk = Walk::down(reads, scope, at, focus, bounds).await?;
-    let use_labels: Vec<String> = DEPENDENCY_VERBS.iter().map(|v| (*v).to_owned()).collect();
+    let use_labels: Vec<String> = BOARD_USE_VERBS.iter().map(|v| (*v).to_owned()).collect();
     let related_labels: Vec<String> = RELATED_LABELS.iter().map(|v| (*v).to_owned()).collect();
     let uses = Edges::read(reads, scope, at, &walk, &use_labels, bounds.max_edges).await?;
     let related = Edges::read(reads, scope, at, &walk, &related_labels, bounds.max_related).await?;
@@ -300,16 +322,13 @@ pub async fn board<R: BoardReads + ?Sized>(
     // Roll each far end in the board's scope up to the board's level; an end
     // in another scope stays itself, unread.
     let prefix = scope_prefix(scope);
-    let mut external: HashMap<NodeId, (String, String)> = HashMap::new();
+    let mut external: HashSet<NodeId> = HashSet::new();
     let mut far: BTreeSet<NodeId> = BTreeSet::new();
     for (_, (_, far_id, _)) in &far_edges {
-        match foreign(&prefix, far_id) {
-            Some(named) => {
-                external.insert(far_id.clone(), named);
-            }
-            None => {
-                far.insert(far_id.clone());
-            }
+        if far_id.as_str().starts_with(&prefix) {
+            far.insert(far_id.clone());
+        } else {
+            external.insert(far_id.clone());
         }
     }
     let far: Vec<NodeId> = far.into_iter().collect();
@@ -356,7 +375,7 @@ pub async fn board<R: BoardReads + ?Sized>(
     let mut credited: HashMap<NodeId, usize> = HashMap::new();
     let mut lines: BTreeMap<(NodeId, NodeId, Kind), (BTreeSet<String>, usize)> = BTreeMap::new();
     for (kind, (inner, far_id, edge)) in &far_edges {
-        let item = if external.contains_key(far_id) {
+        let item = if external.contains(far_id) {
             far_id.clone()
         } else {
             let Some(item) = rolled.get(far_id).cloned().flatten() else {
@@ -412,13 +431,13 @@ pub async fn board<R: BoardReads + ?Sized>(
 
     let cap = bounds.max_per_column.get() as usize;
     let item = |id: &NodeId, edges: usize| {
-        if let Some((named, name)) = external.get(id) {
+        if external.contains(id) {
             return Some(BoardItem {
                 id: id.clone(),
                 kind: String::new(),
-                name: name.clone(),
+                name: id.as_str().to_owned(),
                 edges,
-                external: Some(named.clone()),
+                external: true,
             });
         }
         found.get(id).map(|row| BoardItem {
@@ -426,7 +445,7 @@ pub async fn board<R: BoardReads + ?Sized>(
             kind: row.core.kind.to_string(),
             name: row.core.name.to_string(),
             edges,
-            external: None,
+            external: false,
         })
     };
     let by_edges = |a: &BoardItem, b: &BoardItem| {
@@ -518,7 +537,7 @@ pub async fn board<R: BoardReads + ?Sized>(
             kind: focus_row.core.kind.to_string(),
             name: focus_row.core.name.to_string(),
             edges: 0,
-            external: None,
+            external: false,
         },
         breadcrumb: breadcrumb_ids
             .iter()
@@ -541,23 +560,6 @@ fn scope_prefix(scope: &Scope) -> String {
         Scope::Artifact(artifact) => format!("{artifact}/"),
         Scope::Corpus => format!("{}/", corpus_concept_namespace()),
     }
-}
-
-/// For an id outside the scope whose `prefix` is given: the scope the id names,
-/// read up to the first `/` after its `@`, and the id within that scope.
-/// `None` for an id inside it.
-fn foreign(prefix: &str, id: &NodeId) -> Option<(String, String)> {
-    let id = id.as_str();
-    if id.starts_with(prefix) {
-        return None;
-    }
-    let split = id
-        .find('@')
-        .and_then(|at| id[at..].find('/').map(|slash| at + slash));
-    Some(match split {
-        Some(split) => (id[..split].to_owned(), id[split + 1..].to_owned()),
-        None => (id.to_owned(), id.to_owned()),
-    })
 }
 
 /// The rows of `ids` present at `at`, by id.
@@ -680,7 +682,9 @@ impl Walk {
         let mut first = true;
         while !frontier.is_empty() {
             let mut next = Vec::new();
-            let mut stream = reads.incident_at(scope, &frontier, false, &[CONTAINS.to_owned()], at);
+            let mut stream = reads
+                .incident_at(scope, &frontier, false, &[CONTAINS.to_owned()], at)
+                .peekable();
             let whole = take(&mut stream, max - read, |edge| {
                 read += 1;
                 if walk.owner.contains_key(&edge.to) {
@@ -714,11 +718,14 @@ impl Walk {
     }
 }
 
-/// Reads at most `budget` rows of `stream` into `sink`. `true` when the
-/// stream ended within the budget; `false` when the budget ran out first, so
-/// more rows may follow, unread.
+/// A read whose next row can be looked at before it is taken.
+type Rows<'a, T> = Peekable<BoxStream<'a, Result<T, StorageError>>>;
+
+/// Hands at most `budget` rows of `stream` to `sink`, then looks at one row
+/// more and keeps it in the stream. `true` when the stream ended within the
+/// budget; `false` when a row past it exists.
 async fn take<T>(
-    stream: &mut BoxStream<'_, Result<T, StorageError>>,
+    stream: &mut Rows<'_, T>,
     budget: usize,
     mut sink: impl FnMut(T),
 ) -> Result<bool, SearchError> {
@@ -728,7 +735,14 @@ async fn take<T>(
             None => return Ok(true),
         }
     }
-    Ok(false)
+    match Pin::new(&mut *stream).peek().await {
+        None => Ok(true),
+        Some(Ok(_)) => Ok(false),
+        Some(Err(_)) => match stream.next().await {
+            Some(Err(error)) => Err(error.into()),
+            _ => Ok(false),
+        },
+    }
 }
 
 /// The edges of one label list incident to the walked nodes.
@@ -764,8 +778,8 @@ impl Edges {
             in_unread: false,
         };
         let mut seen: HashSet<(NodeId, NodeId, String)> = HashSet::new();
-        let mut out = reads.incident_at(scope, &ids, false, labels, at);
-        let mut into = reads.incident_at(scope, &ids, true, labels, at);
+        let mut out = reads.incident_at(scope, &ids, false, labels, at).peekable();
+        let mut into = reads.incident_at(scope, &ids, true, labels, at).peekable();
         let out_share = max / 2;
         let mut out_read = 0;
         let out_whole = take(&mut out, out_share, |edge| {
@@ -1104,10 +1118,11 @@ mod tests {
     }
 
     /// Every file hangs from the root, as in a Rust artifact. A board of the
-    /// root stops each read at its bound, says so, and offers the folders of
-    /// the children it read.
+    /// root is handed at most one row past each bound, says the read stopped,
+    /// and offers the folders of the children it read. The spy counts the rows
+    /// handed to the board, not the rows the store fetched.
     #[tokio::test]
-    async fn a_root_of_2000_files_reads_no_row_past_its_bounds() {
+    async fn a_root_of_2000_files_is_handed_at_most_one_row_past_each_bound() {
         let mut nodes = vec![node("root", "container.artifact", None)];
         let mut edges = Vec::new();
         for n in 0..2_000 {
@@ -1138,8 +1153,10 @@ mod tests {
 
         let far_ends = (uses_rows + related_rows) as usize;
         let edge_rows = spy.edge_rows.load(Ordering::SeqCst);
-        // The walk, both edge reads, and one parent row per far end climbed.
-        let edge_bound = (walk + uses_rows + related_rows) as usize + far_ends;
+        // The walk, both edge reads, one row past each of the five reads that
+        // stop (the walk, and each direction of both edge reads), and one
+        // parent row per far end climbed.
+        let edge_bound = (walk + uses_rows + related_rows) as usize + 5 + far_ends;
         assert!(
             edge_rows <= edge_bound,
             "{edge_rows} edge rows read, bound {edge_bound}"
@@ -1286,30 +1303,40 @@ mod tests {
             board.edges.iter().filter(|e| !e.related).all(|e| e
                 .labels
                 .iter()
-                .all(|l| DEPENDENCY_VERBS.contains(&l.as_str()))),
+                .all(|l| BOARD_USE_VERBS.contains(&l.as_str()))),
             "no use line carries a relation"
         );
     }
 
-    /// Every label the shipped weights name is containment, a use or a
-    /// relation, so none is dropped unread.
+    /// Every label the shipped edge weights name is containment, a use or a
+    /// relation, and no label is in two of those. It compares the lists with
+    /// the weights file only, not with every label shipped code writes.
     #[test]
-    fn every_shipped_label_is_containment_a_use_or_a_relation() {
+    fn every_label_the_shipped_weights_name_is_containment_a_use_or_a_relation() {
         use crate::analytics::EdgeKindWeights;
         let weights = EdgeKindWeights::shipped().expect("the shipped weights");
         let shipped: BTreeSet<&str> = weights.as_map().keys().map(String::as_str).collect();
         let mut classified: BTreeSet<&str> = BTreeSet::from([CONTAINS]);
-        classified.extend(DEPENDENCY_VERBS);
+        classified.extend(BOARD_USE_VERBS);
         classified.extend(RELATED_LABELS);
         assert_eq!(
             classified.len(),
-            1 + DEPENDENCY_VERBS.len() + RELATED_LABELS.len()
+            1 + BOARD_USE_VERBS.len() + RELATED_LABELS.len(),
+            "a label is in two lists"
         );
-        assert_eq!(shipped, classified);
+        let unread: Vec<&&str> = shipped.difference(&classified).collect();
+        assert!(unread.is_empty(), "labels no list reads: {unread:?}");
+    }
+
+    /// The board's use labels are the summary's, and `depends_on`.
+    #[test]
+    fn the_boards_use_labels_are_the_dependency_verbs_and_depends_on() {
+        assert_eq!(BOARD_USE_VERBS[..DEPENDENCY_VERBS.len()], DEPENDENCY_VERBS);
+        assert_eq!(BOARD_USE_VERBS[DEPENDENCY_VERBS.len()], "depends_on");
     }
 
     /// A use into another artifact, and a concept relation into the corpus,
-    /// are external, named by their scope, and never missing.
+    /// are external, shown by their whole id, and never missing.
     #[tokio::test]
     async fn an_edge_into_another_scope_is_external_and_never_missing() {
         let (nodes, mut edges) = three_packages();
@@ -1328,24 +1355,129 @@ mod tests {
             .expect("present");
 
         assert_eq!(board.left_out.missing, 0);
-        let external: Vec<(&str, Option<&str>)> = board
+        let external: Vec<(&str, bool)> = board
             .uses
             .iter()
-            .map(|i| (i.name.as_str(), i.external.as_deref()))
+            .map(|i| (i.name.as_str(), i.external))
             .collect();
         assert_eq!(
             external,
             vec![
-                ("c", None),
-                ("src/lib.rs/run", Some("github.com/other/lib@main"))
+                ("c", false),
+                ("github.com/other/lib@main/src/lib.rs/run", true)
             ]
         );
         assert_eq!(board.related.len(), 1);
         assert_eq!(board.related[0].label, "expresses");
-        assert_eq!(
-            board.related[0].item.external.as_deref(),
-            Some("__corpus__@concepts")
+        assert!(board.related[0].item.external);
+        assert_eq!(board.related[0].item.name, "__corpus__@concepts/sense");
+    }
+
+    /// In a lock file's graph, a package's `depends_on` is the dependency
+    /// itself: what depends on the package is on the left, what it depends on
+    /// on the right.
+    #[tokio::test]
+    async fn a_lock_file_packages_depends_on_fills_the_use_columns() {
+        let mut nodes = vec![node("lock", "build.Lockfile.Cargo", None)];
+        let mut edges = Vec::new();
+        for package in ["app", "serde", "itoa"] {
+            nodes.push(node(package, "deps.Package.cargo", None));
+            edges.push(contains("lock", package));
+        }
+        edges.push(uses("app", "serde", "depends_on"));
+        edges.push(uses("serde", "itoa", "depends_on"));
+        let storage = store(nodes, edges).await;
+        let board = board(&storage, &scope(), at(), &id("serde"), &wide())
+            .await
+            .expect("board")
+            .expect("present");
+        assert_eq!(names(&board.used_by), vec![("app", 1)]);
+        assert_eq!(names(&board.uses), vec![("itoa", 1)]);
+        assert!(board.related.is_empty(), "{:?}", board.related);
+    }
+
+    /// A read that ends exactly at its bound is whole: a focus with exactly
+    /// `max_descendants` children shows them as children, a walk that fits its
+    /// bound leaves nothing unread, and an edge budget that fits every edge
+    /// leaves no column a lower bound.
+    #[tokio::test]
+    async fn a_read_that_ends_exactly_at_its_bound_is_whole() {
+        let (nodes, edges) = three_packages();
+        let storage = store(nodes, edges).await;
+        let walk = |max: u32| BoardBounds {
+            max_descendants: NonZeroU32::new(max).unwrap(),
+            ..wide()
+        };
+        let two = board(&storage, &scope(), at(), &id("a"), &walk(2))
+            .await
+            .expect("board")
+            .expect("present");
+        assert_eq!(two.contents_level, ContentsLevel::Children);
+        let shown: Vec<&str> = two.contents.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(shown, ["a/one.rs", "a/two.rs"]);
+        assert!(
+            two.left_out.descendants_unread,
+            "their functions are unread"
         );
+
+        let four = board(&storage, &scope(), at(), &id("a"), &walk(4))
+            .await
+            .expect("board")
+            .expect("present");
+        assert!(!four.left_out.descendants_unread, "{:?}", four.left_out);
+
+        let mut nodes = vec![node("busy", "code.Function", None)];
+        let mut edges = Vec::new();
+        for n in 0..10 {
+            let callee = format!("callee{n}");
+            nodes.push(node(&callee, "code.Function", None));
+            edges.push(uses("busy", &callee, "calls"));
+        }
+        for n in 0..3 {
+            let caller = format!("caller{n}");
+            nodes.push(node(&caller, "code.Function", None));
+            edges.push(uses(&caller, "busy", "calls"));
+        }
+        let storage = store(nodes, edges).await;
+        let exact = BoardBounds {
+            max_edges: NonZeroU32::new(13).unwrap(),
+            ..wide()
+        };
+        let busy = board(&storage, &scope(), at(), &id("busy"), &exact)
+            .await
+            .expect("board")
+            .expect("present");
+        assert_eq!((busy.uses.len(), busy.used_by.len()), (10, 3));
+        assert!(
+            !busy.left_out.uses_unread && !busy.left_out.used_by_unread,
+            "{:?}",
+            busy.left_out
+        );
+    }
+
+    /// An external far end shows its whole id: no row the board reads names
+    /// its scope, so none is guessed from the id's text, which a branch that
+    /// holds `/` would cut in the wrong place.
+    #[tokio::test]
+    async fn an_external_far_end_keeps_its_whole_id_and_no_guessed_scope() {
+        let (nodes, mut edges) = three_packages();
+        let other = ArtifactRef::new("github.com/other/lib", "feature/x").unwrap();
+        let far = NodeIdBuilder::new(&other).segment("src/lib.rs/run").build();
+        let mut call = uses("a/one.rs/run", "a/one.rs/run", "calls");
+        call.to = far.clone();
+        edges.push(call);
+        let storage = store(nodes, edges).await;
+        let board = board(&storage, &scope(), at(), &id("a"), &wide())
+            .await
+            .expect("board")
+            .expect("present");
+        let item = board
+            .uses
+            .iter()
+            .find(|i| i.id == far)
+            .expect("the external item");
+        assert_eq!(item.name, far.as_str());
+        assert!(item.external);
     }
 
     #[tokio::test]
