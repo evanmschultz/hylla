@@ -96,6 +96,13 @@ pub struct Config {
     /// The 1-minute load average at or over which nothing is admitted.
     #[serde(default = "default_max_load_1m")]
     pub max_load_1m: u32,
+    /// The most runs admitted at once while an operator job declared `beside` is live, counted
+    /// as `max_runs` counts them: 1 to `max_runs`. Read it through
+    /// [`Config::max_runs_beside_job`]: absent means [`DEFAULT_MAX_RUNS_BESIDE_JOB`], or
+    /// `max_runs` when that is lower. Runs beside a gate round slow it and time its tests out, so
+    /// a round gets most of the machine. Only new admissions wait; a run already live goes on.
+    #[serde(default)]
+    pub max_runs_beside_job: Option<u32>,
     /// How long an ordinary run may run, in seconds: [`MAX_RUN_SECS_MIN`] to
     /// [`MAX_RUN_SECS_MAX`]. Absent means no limit. At the limit the run's owner sends the run's
     /// group its one SIGTERM, and one SIGKILL after the grace if the run is still the service's
@@ -171,6 +178,9 @@ pub struct Config {
 
 /// The run count a config that names none gets.
 pub const DEFAULT_MAX_RUNS: u32 = 4;
+/// The run count beside a live beside operator job that a config naming none gets, when its
+/// `max_runs` is not lower: the developer's ruling for lane runs beside a gate round.
+pub const DEFAULT_MAX_RUNS_BESIDE_JOB: u32 = 2;
 /// How long the gate marker holds ordinary admission when no operator job declares it as its
 /// marker: a gate round of up to three hours, plus the default held limit of one hour.
 pub const DEFAULT_GATE_MARKER_LIMIT_SECS: u64 = 4 * 3600;
@@ -312,6 +322,14 @@ impl Config {
         Ok(self)
     }
 
+    /// The most runs admitted at once while an operator job declared `beside` is live:
+    /// `max_runs_beside_job` when set, else [`DEFAULT_MAX_RUNS_BESIDE_JOB`] or `max_runs`,
+    /// whichever is lower, so a config with `max_runs = 1` and no such key still loads.
+    pub fn max_runs_beside_job(&self) -> u32 {
+        self.max_runs_beside_job
+            .unwrap_or(DEFAULT_MAX_RUNS_BESIDE_JOB.min(self.max_runs))
+    }
+
     /// How old the gate marker may grow and still hold ordinary admission, in seconds: the largest
     /// `max_secs` plus `held_limit_secs` among the operator jobs whose marker is `gate_marker`, or
     /// [`DEFAULT_GATE_MARKER_LIMIT_SECS`] when no job's marker is. Every job has a `max_secs` once
@@ -399,6 +417,15 @@ impl Config {
         if !(1..=16).contains(&self.max_runs) {
             return Err(format!(
                 "has `max_runs` {}, which is not a whole number from 1 to 16",
+                self.max_runs
+            ));
+        }
+        if let Some(beside) = self.max_runs_beside_job
+            && !(1..=self.max_runs).contains(&beside)
+        {
+            return Err(format!(
+                "has `max_runs_beside_job` {beside}, which is not a whole number from 1 to its \
+                 `max_runs` {}",
                 self.max_runs
             ));
         }
@@ -697,6 +724,39 @@ lane_notice_card = "lanes-card"
         }
         let err = Config::parse(&format!("run_env = \"open\"\n{GOOD}")).unwrap_err();
         assert!(err.contains("run_env"), "{err}");
+    }
+
+    #[test]
+    fn the_run_limit_beside_a_job_defaults_to_two_and_stays_within_max_runs() {
+        let config = Config::parse(GOOD).unwrap();
+        assert_eq!(config.max_runs_beside_job, None, "an old config names none");
+        assert_eq!(config.max_runs_beside_job(), DEFAULT_MAX_RUNS_BESIDE_JOB);
+        assert_eq!(DEFAULT_MAX_RUNS_BESIDE_JOB, 2);
+        let one = Config::parse(&format!("max_runs = 1\n{GOOD}")).unwrap();
+        assert_eq!(
+            one.max_runs_beside_job(),
+            1,
+            "a lower max_runs bounds the default"
+        );
+        for (text, want) in [
+            ("max_runs_beside_job = 1", 1),
+            ("max_runs_beside_job = 4", 4),
+            ("max_runs = 6\nmax_runs_beside_job = 3", 3),
+        ] {
+            let set = Config::parse(&format!("{text}\n{GOOD}")).unwrap();
+            assert_eq!(set.max_runs_beside_job(), want, "{text}");
+        }
+        for bad in [
+            "max_runs_beside_job = 0",
+            "max_runs_beside_job = 5",
+            "max_runs = 2\nmax_runs_beside_job = 3",
+        ] {
+            let err = Config::parse(&format!("{bad}\n{GOOD}")).unwrap_err();
+            assert!(err.contains("`max_runs_beside_job`"), "{bad}: {err}");
+            assert!(err.contains("not a whole number from 1 to"), "{bad}: {err}");
+        }
+        let err = Config::parse(&format!("max_runs_beside_job = -1\n{GOOD}")).unwrap_err();
+        assert!(err.contains("max_runs_beside_job"), "{err}");
     }
 
     #[test]
