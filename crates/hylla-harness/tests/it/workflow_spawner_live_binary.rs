@@ -30,7 +30,7 @@
 //! records UNKNOWN), never silently green. Run:
 //! ```text
 //! HYLLA_TEST_HARNESS=1 cargo nextest run -p hylla-harness \
-//!   --run-ignored ignored-only -E 'binary(workflow_spawner_live_binary)'
+//!   --run-ignored ignored-only -E 'binary(=it) & test(/^workflow_spawner_live_binary::/)'
 //! ```
 //!
 //! # Assertion split (what is observable through the PUBLIC surface)
@@ -69,9 +69,7 @@ use hylla_workflow::{
     AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, SpawnAuthority,
 };
 
-mod support {
-    pub mod shipped;
-}
+use crate::support;
 
 /// Parent-config leak sentinel — must never surface in the child's audited action
 /// stream (shares the value with `isolation_live.rs` for grep-parity across the

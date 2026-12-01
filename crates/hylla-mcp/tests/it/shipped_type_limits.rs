@@ -8,7 +8,7 @@ use hylla_mcp::registry::{self, AuthorityClass, ToolCategory};
 use serde_json::Value;
 
 /// The shipped agent types, as the settings crate seeds them.
-const SHIPPED_TYPES: &str = include_str!("../../hylla-settings/seed/agent_types.json");
+const SHIPPED_TYPES: &str = include_str!("../../../hylla-settings/seed/agent_types.json");
 
 /// Every card and board read each shipped type's limit keeps. The queue reads in
 /// [`QUEUE_READS`] are not among them: the queue is the orch's duty.

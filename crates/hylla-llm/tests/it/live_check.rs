@@ -9,7 +9,7 @@
 //! HYLLA_LIVE_BASE_URL=<base url, e.g. https://openrouter.ai/api/v1> \
 //! HYLLA_LIVE_MODEL=<model id> \
 //! HYLLA_LIVE_KEY_ENV=<name of the variable holding the key> \
-//! cargo nextest run -p hylla-llm --test live_check --run-ignored ignored-only --no-capture
+//! cargo nextest run -p hylla-llm --test it --run-ignored ignored-only --no-capture live_check::
 //! ```
 //!
 //! Model quality is not judged: only the shape of the reply.
@@ -23,7 +23,7 @@ const LIVE_BOUND: Duration = Duration::from_secs(600);
 
 /// One small sample module from the end-to-end seed tree, never Hylla's own
 /// product source.
-const FIXTURE: &str = include_str!("../../../fixtures/e2e-seed/src/lib.rs");
+const FIXTURE: &str = include_str!("../../../../fixtures/e2e-seed/src/lib.rs");
 const FIXTURE_PATH: &str = "src/lib.rs";
 const ARTIFACT_ID: &str = "live-check-seed";
 const BRANCH: &str = "main";

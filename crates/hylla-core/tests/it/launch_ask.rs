@@ -11,8 +11,6 @@
 //! Each check dismisses the tabs its daemon holds, which ends their shells, before its folder is
 //! removed. Every wait is bounded and names what it waited for.
 
-#![cfg(unix)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::future::Future;

@@ -1,6 +1,6 @@
 //! Policy is read one last time right before each request to the model.
 
-mod support;
+use crate::support;
 
 use hylla_board_embed::{PieceNow, Turn};
 use pretty_assertions::assert_eq;

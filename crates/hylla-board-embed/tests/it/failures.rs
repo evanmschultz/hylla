@@ -1,7 +1,7 @@
 //! How the worker handles a provider that is down, one that says to come
 //! back later, a refused text, and a text too long for the model.
 
-mod support;
+use crate::support;
 
 use hylla_board_embed::{PROBE_TEXT, PieceFailure, Timer, Turn};
 use pretty_assertions::assert_eq;

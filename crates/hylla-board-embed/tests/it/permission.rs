@@ -1,6 +1,6 @@
 //! Permission is read last before a request and again before storing.
 
-mod support;
+use crate::support;
 
 use hylla_board_embed::{PieceNow, Turn};
 use pretty_assertions::assert_eq;

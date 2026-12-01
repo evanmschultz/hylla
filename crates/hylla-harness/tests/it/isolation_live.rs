@@ -12,7 +12,7 @@
 //! # Gating (SKIP is never a false PASS)
 //! Gated behind `HYLLA_TEST_HARNESS=1` AND `#[ignore]` — a bare
 //! `cargo nextest run -p hylla-harness` never launches a real agent. Run
-//! explicitly (mirrors `hylla-llm/tests/ollama_live.rs`):
+//! explicitly (mirrors `hylla-llm/tests/it/ollama_live.rs`):
 //!
 //! ```text
 //! HYLLA_TEST_HARNESS=1 cargo nextest run -p hylla-harness --run-ignored ignored-only
@@ -46,10 +46,7 @@ use hylla_harness::{
 };
 use tokio_util::sync::CancellationToken;
 
-mod support {
-    pub mod shipped;
-}
-use support::shipped::{seeded_model, shipped};
+use crate::support::shipped::{seeded_model, shipped};
 
 /// The model a live codex case runs. No shipped route names a codex model, and a codex profile
 /// always places one, so the operator declares it.

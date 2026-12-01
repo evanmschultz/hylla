@@ -1,7 +1,7 @@
 //! How long the loop waits after a turn, so the paid model is never called
 //! again at once without progress.
 
-mod support;
+use crate::support;
 
 use hylla_board_embed::{PieceNow, Turn};
 use pretty_assertions::assert_eq;

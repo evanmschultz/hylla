@@ -1,7 +1,7 @@
 //! The model is bound to the turn's generation: every request and every
 //! store call of a turn name the same one.
 
-mod support;
+use crate::support;
 
 use hylla_board_embed::{Declared, Turn};
 use pretty_assertions::assert_eq;
