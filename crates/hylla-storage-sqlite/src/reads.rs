@@ -2581,12 +2581,29 @@ fn id_prefix_read(scope: &Scope, prefix: &str) -> KeysetRead {
 
 /// The stream read over `edges` for `q`; see [`node_keyset_read`].
 fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
-    let (clauses, params) = edge_predicates(q);
+    let (mut clauses, params) = edge_predicates(q);
     let mut keys = Vec::new();
     if q.scope.is_none() {
         keys.extend(["scope_kind", "artifact_id", "branch"]);
     }
-    keys.extend(["from_id", "to_id", "edge_family", "relation_kind"]);
+    let one_target = q.scope.is_some() && q.to.is_some() && q.from.is_none();
+    if one_target {
+        // Keyed target first, so every chunk seeks the target in an index that
+        // leads with it. Keyed source first, a resumed chunk ranges over the
+        // primary key from the cursor's source to the end of the scope. With
+        // the target fixed, the rows come in the same order either way.
+        keys.extend(["to_id", "from_id", "edge_family", "relation_kind"]);
+    } else {
+        keys.extend(["from_id", "to_id", "edge_family", "relation_kind"]);
+    }
+    if q.scope.is_some() && q.from.is_some() {
+        // Left usable, a pin's `version_start` bound draws the planner to a
+        // range over every edge opened before the pin rather than the primary
+        // key's seek on `from_id`.
+        for clause in &mut clauses {
+            *clause = without_start_seek(std::mem::take(clause));
+        }
+    }
     if selects_several_windows(q.snapshot) {
         keys.push("version_start");
     }
@@ -5344,6 +5361,153 @@ mod tests {
             plan.iter().any(|step| step.contains("idx_edges_into")),
             "bulk incoming plan: {plan:?}"
         );
+    }
+
+    /// Each read of one endpoint's edges, by `from` or by `to`, at HEAD or at a
+    /// pin, seeks an index on that endpoint in a scope of 200,000 edges. Its
+    /// production statement, first chunk and resumed, plans a SEARCH of `edges`
+    /// on the endpoint and no scan; any sort holds that endpoint's edges alone.
+    /// A read costs a small share of the VM steps of a read no index serves:
+    /// one edge kind that no row carries, which visits every row of the scope.
+    #[tokio::test]
+    async fn each_single_endpoint_edge_read_seeks_in_a_large_scope() {
+        const NODES: i64 = 50_000;
+        const FAN_OUT: i64 = 4;
+        const PROBES: i64 = 50;
+        const CONTROL_RATIO: u64 = 100;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = |n: i64| {
+            NodeIdBuilder::new(&artifact)
+                .segment(format!("fn_{n:05}"))
+                .build()
+        };
+        let prefix = id(0)
+            .as_str()
+            .strip_suffix("fn_00000")
+            .expect("the segment ends the id")
+            .to_owned();
+        let (kind, artifact_id, branch) = scope_columns(&scope);
+        let columns = (
+            kind.to_owned(),
+            artifact_id.to_owned(),
+            branch.to_owned(),
+            prefix,
+        );
+        let start = Snapshot::committed(1).expect("pin").value();
+        // Every node calls FAN_OUT others spread over the scope, so each has
+        // FAN_OUT edges out and, on average, as many in.
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    &format!(
+                        "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {NODES}),
+                              k(j) AS (VALUES(1) UNION ALL SELECT j + 1 FROM k WHERE j < {FAN_OUT})
+                         INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                             relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                         SELECT ?1, ?2, ?3, ?4 || printf('fn_%05d', i),
+                                ?4 || printf('fn_%05d', (i * 7 + j * 1009) % {NODES}),
+                                'depends_on', 'calls', 'test', 0.9, 'EXTRACTED', {start}
+                         FROM n, k"
+                    ),
+                    (&columns.0, &columns.1, &columns.2, &columns.3),
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("seed the edges");
+
+        let pin = Some(SnapshotPredicate::At(Snapshot::committed(1).expect("pin")));
+        let mut faults = Vec::new();
+        for (shape, snapshot, incoming) in [
+            ("from at HEAD", None, false),
+            ("to at HEAD", None, true),
+            ("from at a pin", pin, false),
+            ("to at a pin", pin, true),
+        ] {
+            let query = |endpoint: Option<NodeId>| {
+                let (from, to) = if incoming {
+                    (None, endpoint)
+                } else {
+                    (endpoint, None)
+                };
+                EdgeQuery {
+                    scope: Some(scope.clone()),
+                    from,
+                    to,
+                    snapshot,
+                    ..Default::default()
+                }
+            };
+            let control = {
+                let before = storage.reader_vm_step_count();
+                let rows = storage
+                    .edges(EdgeQuery {
+                        kinds: vec!["no_such_kind".into()],
+                        ..query(None)
+                    })
+                    .count()
+                    .await;
+                assert_eq!(rows, 0);
+                storage.reader_vm_step_count() - before
+            };
+            let before = storage.reader_vm_step_count();
+            let mut rows = 0;
+            for probe in 0..PROBES {
+                let edges: Vec<_> = storage
+                    .edges(query(Some(id(probe * (NODES / PROBES)))))
+                    .collect()
+                    .await;
+                assert!(edges.iter().all(Result::is_ok), "{shape}: {edges:?}");
+                rows += edges.len();
+            }
+            let each = (storage.reader_vm_step_count() - before) / PROBES as u64;
+            assert!(
+                rows >= PROBES as usize,
+                "{shape}: the probes read {rows} edges"
+            );
+
+            let read = edge_keyset_read(&query(Some(id(0))));
+            let endpoint = if incoming { "to_id=?" } else { "from_id=?" };
+            let resume: Vec<Value> = read
+                .keys
+                .iter()
+                .map(|key| Value::Text(format!("{key}-resume")))
+                .collect();
+            let mut plans = Vec::new();
+            for after in [None, Some(resume)] {
+                let (sql, params) = read.chunk_sql(after.as_deref(), 256).expect("chunk SQL");
+                let plan = storage
+                    .conn
+                    .with_read(move |conn| {
+                        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                                row.get::<_, String>(3)
+                            })?
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(SqliteError::from)
+                    })
+                    .await
+                    .expect("plan");
+                plans.push(plan);
+            }
+            eprintln!(
+                "EDGE_READ {shape}: {each} steps a read; the unindexed control {control}; plans {plans:?}"
+            );
+            let seeks = plans.iter().all(|plan| {
+                plan.iter()
+                    .any(|step| step.starts_with("SEARCH edges USING") && step.contains(endpoint))
+                    && !plan.iter().any(|step| step.starts_with("SCAN"))
+            });
+            if !seeks || each * CONTROL_RATIO >= control {
+                faults.push(format!(
+                    "{shape}: {each} steps a read, the unindexed control {control}, plans {plans:?}"
+                ));
+            }
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
     }
 
     /// Drains `read` statement by statement, because a statement's VM steps are
