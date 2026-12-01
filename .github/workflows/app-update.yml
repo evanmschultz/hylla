@@ -1,0 +1,331 @@
+# App update: every push to main builds the Mac release on GitHub and publishes it as one rolling
+# prerelease, so this Mac updates by a download (scripts/update-from-github.sh) instead of a local
+# release build.
+#
+# WHAT IT BUILDS: what scripts/stable-install.sh installs. The `hylla` program (the root
+# workspace's release profile, `-p hylla-cli`) and the Mac app bundle (`tauri build --bundles app`,
+# which carries the session daemon's program `hylla-sessions` beside the app's own), for Apple
+# silicon only. It signs them with scripts/sign-stable.sh, the same identifiers and options as a
+# local stable build, writes their release receipt with scripts/stable-release-receipt.sh, and packs
+# the app, the program and the receipt as one zip with a sha256 file.
+#
+# THE VERSION. The shared version (the `hylla` program and the Mac app) is the committed one with
+# its patch number raised by the run number: 0.0.16 committed and run 40 build 0.0.56. Each run on
+# main is one step past the run before it, so a newer build always carries a higher version. The
+# step "Set the shared version" rewrites, in this runner's checkout only, the same files a version
+# bump commit changes (xtask/src/version_bump.rs judges that set): [workspace.package] version in
+# Cargo.toml, the `=<version>` pins of path dependencies between our crates, both locks' entries
+# for our path packages, and the version of app/package.json and app/src-tauri/tauri.conf.json.
+# Nothing is committed. The builds run `--locked`, so a lock the step got wrong fails the build.
+#
+# SIGNING. A Developer ID certificate from the repository's secrets: APPLE_CERTIFICATE (the .p12,
+# base64), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY (the certificate's name as
+# `security find-identity` shows it) and APPLE_TEAM_ID. The job fails at its first step when one
+# is missing: it never publishes an unsigned build. The certificate goes into a keychain of this
+# job's own, made just before the signing and deleted at the job's end whatever happened. No
+# secret is ever a command's argument: each reaches only the step that needs it, by env. The
+# Tauri build gets none of them, so Tauri signs nothing; sign-stable.sh alone signs.
+# NOT NOTARIZED. sign-stable.sh signs with no hardened runtime and no secure timestamp (its header
+# says why), and notarization requires both. A download with `gh` carries no quarantine mark, so
+# Gatekeeper does not judge the app; scripts/update-from-github.sh refuses an app that has one.
+#
+# PUBLISHING. One prerelease, tag `rolling`, replaced by each run: its archive and sum file are
+# always the newest build of main. Only this job writes to the repository (`contents: write`,
+# for the release), with the job's own token.
+#
+# THE BUILD CACHE works as hosted-gate.yml's header says ("THE BUILD CACHE", "Source times"), under
+# its own key: this job builds the release profile, which no gate job shares.
+#
+# FREE ONLY WHILE THE REPOSITORY IS PUBLIC: the guard nightly.yml explains. macos-26 is a standard
+# runner (3 Apple M1 cores, 7 GB); never name a larger one.
+#
+# EVERY PINNED THING IS EXACT, and every action here is one hosted-gate.yml already pins:
+#   actions/checkout v7.0.1 · dtolnay/rust-toolchain master (2026-09-12) · actions/cache v6.1.0 ·
+#   actions/setup-node v7.0.0 · pnpm/action-setup v6.1.0 · Node 26.8.2.
+
+name: app update
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+permissions: {}
+
+# A newer push to main makes the older build pointless: it is cancelled.
+concurrency:
+    group: app-update
+    cancel-in-progress: true
+
+env:
+    CARGO_TERM_COLOR: always
+    RUST_BACKTRACE: 1
+    # A cached build gains nothing from incremental state.
+    CARGO_INCREMENTAL: "0"
+
+jobs:
+    build:
+        name: build, sign and publish the Mac update
+        # Off while the repository is private: then every runner minute is billed. Main only: a run
+        # by hand on another branch must not replace the release of main.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' }}
+        runs-on: macos-26
+        timeout-minutes: 180
+        permissions:
+            contents: write
+        steps:
+            # First, so a missing secret fails in seconds and never after an hour of building.
+            - name: The signing secrets are set
+              env:
+                  APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+                  APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+                  APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+                  APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+              run: |
+                  set -euo pipefail
+                  missing=''
+                  for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID; do
+                      if [ -z "${!name:-}" ]; then missing="$missing $name"; fi
+                  done
+                  if [ -n "$missing" ]; then
+                      echo "::error::No signed build without the signing secrets. Missing:$missing. Set them in the repository's Actions secrets; this run publishes nothing."
+                      exit 1
+                  fi
+                  if ! [[ $APPLE_TEAM_ID =~ ^[A-Z0-9]{10}$ ]]; then
+                      echo "::error::APPLE_TEAM_ID is not a ten-character team id; this run publishes nothing."
+                      exit 1
+                  fi
+
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Disk space
+              run: df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+
+            # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
+            # setup-node's pnpm cache asks pnpm where its store is.
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            - name: Install Node, with the pnpm store cache
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+                  cache: pnpm
+                  cache-dependency-path: app/pnpm-lock.yaml
+
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
+            # Before the version step, so the key reads the committed locks.
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      app/src-tauri/target/
+                  key: rust-v1-app-update-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-app-update-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-app-update-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # See "Source times" in hosted-gate.yml's header.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            # See "THE VERSION" in the header.
+            - name: Set the shared version
+              id: version
+              env:
+                  RUN_NUMBER: ${{ github.run_number }}
+              run: |
+                  set -euo pipefail
+                  # The perl programs read $ENV themselves, so each is in single quotes on purpose.
+                  # shellcheck disable=SC2016
+                  from="$(perl -ne 'if (/^\[/) { $in = /^\[workspace\.package\]\s*$/ } elsif ($in && /^version = "([0-9]+\.[0-9]+\.[0-9]+)"\s*$/) { print $1; exit }' Cargo.toml)"
+                  if ! [[ $from =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+                      echo "::error::Cargo.toml has no [workspace.package] version of the form x.y.z"
+                      exit 1
+                  fi
+                  to="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((10#${BASH_REMATCH[3]} + RUN_NUMBER))"
+                  export FROM="$from" TO="$to"
+                  # The root manifest: [workspace.package] version only.
+                  # shellcheck disable=SC2016
+                  perl -i -pe 'if (/^\[/) { $in = /^\[workspace\.package\]\s*$/ } elsif ($in) { s/^version = "\Q$ENV{FROM}\E"/version = "$ENV{TO}"/ }' Cargo.toml
+                  # The exact pins of path dependencies between our crates.
+                  # shellcheck disable=SC2016
+                  git ls-files -z -- '*Cargo.toml' | xargs -0 perl -i -pe 's/version = "=\Q$ENV{FROM}\E"(?=.*\bpath\s*=)/version = "=$ENV{TO}"/'
+                  # Each lock's entries for our path packages: a [[package]] block with no source line.
+                  for lock in Cargo.lock app/src-tauri/Cargo.lock; do
+                      perl -i -ne '
+                          sub flush { my $src = grep { /^source = / } @b; for (@b) { s/^version = "\Q$ENV{FROM}\E"$/version = "$ENV{TO}"/ unless $src; print } @b = () }
+                          flush() if /^\[\[package\]\]$/;
+                          push @b, $_;
+                          flush() if eof;' "$lock"
+                  done
+                  # The two JSON files of the shared version: their top-level version line.
+                  for json in app/package.json app/src-tauri/tauri.conf.json; do
+                      perl -0 -i -pe 's/^(  "version": ")\Q$ENV{FROM}\E(",?)$/${1}$ENV{TO}$2/m or die "no version $ENV{FROM} in $ARGV\n"' "$json"
+                  done
+                  # The step changed exactly the files a version bump changes, and each of the fixed ones.
+                  changed="$(git diff --name-only)"
+                  echo "$changed"
+                  for f in Cargo.toml Cargo.lock app/src-tauri/Cargo.lock app/package.json app/src-tauri/tauri.conf.json; do
+                      grep -qxF "$f" <<< "$changed" || { echo "::error::$f did not change from $from to $to"; exit 1; }
+                  done
+                  if grep -vxE 'Cargo\.lock|app/src-tauri/Cargo\.lock|app/package\.json|app/src-tauri/tauri\.conf\.json|(.*/)?Cargo\.toml' <<< "$changed"; then
+                      echo "::error::the version step changed a file that is not a version file"
+                      exit 1
+                  fi
+                  echo "version=$to" >> "$GITHUB_OUTPUT"
+                  echo "the shared version of this build: $to (committed: $from, run ${RUN_NUMBER})"
+
+            - name: Build the hylla program
+              run: cargo build --release --locked -p hylla-cli
+
+            # Its beforeBuildCommand builds the front end the app embeds. Arguments after `--` go to cargo.
+            - name: Build the Mac app
+              working-directory: app
+              run: node_modules/.bin/tauri build --bundles app -- --locked
+
+            - name: Stage the release parts
+              run: |
+                  set -euo pipefail
+                  stage="$RUNNER_TEMP/out/hylla-update"
+                  mkdir -p "$stage"
+                  ditto app/src-tauri/target/release/bundle/macos/Hylla.app "$stage/Hylla.app"
+                  cp -p target/release/hylla "$stage/hylla"
+                  test -f "$stage/Hylla.app/Contents/MacOS/hylla-sessions" || { echo "::error::the bundle carries no hylla-sessions"; exit 1; }
+                  got="$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$stage/Hylla.app/Contents/Info.plist")"
+                  test "$got" = "${{ steps.version.outputs.version }}" || { echo "::error::the app says version $got"; exit 1; }
+                  echo "STAGE=$stage" >> "$GITHUB_ENV"
+
+            # The keychain is this job's own, with a password made here; it never becomes the default.
+            # The .p12 is opened with its password read from env and packed again under the
+            # keychain's password, so the stored password is never an argument.
+            - name: Import the signing certificate
+              env:
+                  APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+                  APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+                  APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+              run: |
+                  set -euo pipefail
+                  umask 077
+                  dir="$RUNNER_TEMP/signing"
+                  kc="$RUNNER_TEMP/hylla-signing.keychain-db"
+                  mkdir -p "$dir"
+                  echo "KEYCHAIN=$kc" >> "$GITHUB_ENV"
+                  KC_PASSWORD="$(/usr/bin/openssl rand -hex 32)"
+                  export KC_PASSWORD
+                  printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$dir/given.p12"
+                  /usr/bin/openssl pkcs12 -in "$dir/given.p12" -passin env:APPLE_CERTIFICATE_PASSWORD -nodes \
+                      | /usr/bin/openssl pkcs12 -export -passout env:KC_PASSWORD -out "$dir/signing.p12"
+                  rm -f "$dir/given.p12"
+                  security create-keychain -p "$KC_PASSWORD" "$kc"
+                  security set-keychain-settings -lut 3600 "$kc"
+                  security unlock-keychain -p "$KC_PASSWORD" "$kc"
+                  security import "$dir/signing.p12" -k "$kc" -P "$KC_PASSWORD" -T /usr/bin/codesign
+                  rm -f "$dir/signing.p12"
+                  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASSWORD" "$kc" > /dev/null
+                  # codesign finds an identity only in a keychain of the search list.
+                  existing=()
+                  while IFS= read -r line; do
+                      line="${line#"${line%%[![:space:]]*}"}"; line="${line#\"}"; line="${line%\"}"
+                      [ -n "$line" ] && existing+=("$line")
+                  done < <(security list-keychains -d user)
+                  security list-keychains -d user -s "$kc" "${existing[@]}"
+                  # The identity by its certificate hash, from the one whose name is the given one.
+                  hash="$(security find-identity -v -p codesigning "$kc" \
+                      | awk -v want="$APPLE_SIGNING_IDENTITY" '{ name = $0; sub(/^[^"]*"/, "", name); sub(/"[^"]*$/, "", name); if (name == want) { print $2; exit } }')"
+                  [[ $hash =~ ^[0-9A-F]{40}$ ]] || { echo "::error::the certificate holds no valid code-signing identity named as APPLE_SIGNING_IDENTITY"; exit 1; }
+                  echo "SIGNING_HASH=$hash" >> "$GITHUB_ENV"
+
+            # sign-stable.sh signs and then checks the team and the identifiers of all three programs.
+            # The team id is in every signature it makes, so it is no secret as an argument.
+            - name: Sign
+              env:
+                  APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+              run: /bin/bash scripts/sign-stable.sh "$SIGNING_HASH" "$APPLE_TEAM_ID" "$STAGE/Hylla.app" "$STAGE/hylla"
+
+            # The receipt binds the signed bytes to this commit; stable-install.sh checks the parts
+            # against it. No phone app is built here: its build number is 0.
+            - name: Receipt and archive
+              run: |
+                  set -euo pipefail
+                  /bin/bash scripts/stable-release-receipt.sh "$GITHUB_SHA" "$STAGE/hylla" "$STAGE/Hylla.app" 0 > "$STAGE/release.json"
+                  cd "$RUNNER_TEMP/out"
+                  ditto -c -k --keepParent hylla-update hylla-mac-arm64.zip
+                  shasum -a 256 hylla-mac-arm64.zip > hylla-mac-arm64.zip.sha256
+                  cat hylla-mac-arm64.zip.sha256
+                  ls -l hylla-mac-arm64.zip
+
+            - name: Delete the signing keychain
+              if: ${{ always() }}
+              run: |
+                  if [ -n "${KEYCHAIN:-}" ] && [ -e "$KEYCHAIN" ]; then security delete-keychain "$KEYCHAIN"; fi
+                  rm -rf "$RUNNER_TEMP/signing"
+
+            # One rolling prerelease: the old one and its tag go, and the new one is made at this
+            # commit. A download in between finds no release and changes nothing.
+            - name: Publish the rolling prerelease
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  VERSION: ${{ steps.version.outputs.version }}
+              run: |
+                  set -euo pipefail
+                  cd "$RUNNER_TEMP/out"
+                  if gh release view rolling --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+                      gh release delete rolling --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+                  fi
+                  gh release create rolling --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+                      --title "Hylla $VERSION (rolling)" \
+                      --notes "Hylla $VERSION for Apple silicon Macs, built from $GITHUB_SHA. Install it with scripts/update-from-github.sh." \
+                      hylla-mac-arm64.zip hylla-mac-arm64.zip.sha256
+
+            - name: Trim before the save
+              if: ${{ !cancelled() }}
+              run: |
+                  cargo xtask build-trim target --delete
+                  cargo xtask build-trim app/src-tauri/target --delete
+
+            - name: Record the built commit
+              if: ${{ !cancelled() }}
+              run: git rev-parse HEAD > target/.ci-cache-marker
+
+            - name: Save the build cache
+              if: ${{ !cancelled() }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      app/src-tauri/target/
+                  key: ${{ steps.cache.outputs.cache-primary-key }}

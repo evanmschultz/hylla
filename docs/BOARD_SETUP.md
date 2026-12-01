@@ -43,7 +43,14 @@ A new program upgrades the databases it opens, with no backup.
 Use the install script. It asks the running app to quit for the update, and the app says "Updating Hylla…" and quits by itself. If the app does not, the script waits for you to quit it. It then backs up every database and checks each copy, swaps the app and the program together, and opens the new app:
 
 ```sh
-scripts/stable-install.sh <new Hylla.app> <new hylla program> <log file>
+scripts/stable-install.sh <signed Hylla.app> <signed hylla program> <log file> <release receipt> <signing team id>
+```
+
+GitHub builds, signs and publishes each push to main as the rolling prerelease (`.github/workflows/app-update.yml`).
+To install it, run the update script. It downloads the newest build, checks its sha256, refuses one that is not newer than the installed app, and hands it to the install script above:
+
+```sh
+scripts/update-from-github.sh <signing team id> <log file>
 ```
 
 **Only on a first install, where no Hylla data exists yet,** build the program in a clean checkout at that commit, from its root, and copy it onto your PATH:
@@ -63,7 +70,7 @@ It must print the path of the CLI you just built.
 A running board server keeps its old build until it restarts.
 
 You cannot check the commit afterward.
-`hylla --version` and the app's About page show no commit, and the version does not change between builds.
+`hylla --version` and the app's About page show no commit.
 
 ## 2. Point the CLI at Hylla's data folder
 
