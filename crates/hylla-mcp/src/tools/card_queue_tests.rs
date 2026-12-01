@@ -455,6 +455,8 @@ async fn a_column_made_private_during_an_agents_read_hides_its_card() {
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns: &QUEUE_COLUMNS,
+            settled: &QUEUE_SETTLED,
         };
         board
             .work()
