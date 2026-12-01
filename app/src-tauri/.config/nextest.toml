@@ -1,7 +1,7 @@
 # nextest config for this workspace (app/ is excluded from the root one, so
 # the root's .config/nextest.toml never reaches it).
 
-# A run outside the gate leaves the gate the rest of the machine (DL-771):
+# A run outside the gate leaves the gate the rest of the machine:
 # `default` runs 6 tests at once, half of this project's 12-core reference
 # machine, as the root config does; nextest takes no share of the cores. The
 # gate's checkout runs `--profile gate`, which inherits `default` and differs
@@ -50,7 +50,7 @@ success-output = "immediate"
 [test-groups]
 real-app-window = { max-threads = 1 }
 # TIMING: tests that time out when the machine is busy run one at a time, as
-# in the root config's group of the same name (DL-771). A group bounds its
+# in the root config's group of the same name. A group bounds its
 # members against each other only.
 timing = { max-threads = 1 }
 # One terminal-service test at a time. Each builds `hylla-sessions` with cargo into a folder they
