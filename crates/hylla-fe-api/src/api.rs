@@ -1378,11 +1378,10 @@ impl FeApi for LiveFeApi {
 
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError> {
         // Whole-store dashboard = current HEAD, all open rows (incl any open
-        // working-band). `graph_stats` is now snapshot-bounded (G14-B4a);
-        // `At(i64::MAX)` selects exactly the open-window rows — identical to the
-        // retired HEAD/`None` aggregate — since a closed row's `version_end` is
-        // never past `i64::MAX`. A per-artifact pinned dashboard is a separate
-        // FE surface, not this whole-store one.
+        // working-band). `graph_stats` is snapshot-bounded; `At(i64::MAX)`
+        // selects exactly the open-window rows, since a closed row's
+        // `version_end` is never past `i64::MAX`. A per-artifact pinned
+        // dashboard is a separate FE surface, not this whole-store one.
         if let Some(scope) = &scope {
             checked_scope(scope)?;
         }
@@ -3000,6 +2999,24 @@ mod tests {
         assert!(
             matches!(&error, FeError::Storage(StorageError::ArtifactNotFound(missing)) if *missing == artifact),
             "enrichment_coverage changed the storage error's variant: {error:?}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A storage refusal under the graph counts stays a storage error, so an
+    /// unknown artifact answers 404, never a 500 that reads as a server fault.
+    #[tokio::test]
+    async fn graph_stats_keeps_a_storage_refusal_a_storage_error() {
+        let artifact = artifact();
+        let spy = DrainSpy::refusing_node_reads(store().await, artifact.clone());
+        let api = LiveFeApi::new(Arc::new(spy));
+        let error = api
+            .graph_stats(Some(Scope::Artifact(artifact.clone())))
+            .await
+            .expect_err("the store refused the read");
+        assert!(
+            matches!(&error, FeError::Storage(StorageError::ArtifactNotFound(missing)) if *missing == artifact),
+            "graph_stats changed the storage error's variant: {error:?}"
         );
         assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
     }

@@ -15,8 +15,6 @@ use hylla_model::{ConfidenceTier, EdgeQuery, NodeQuery, Scope, SnapshotPredicate
 use hylla_storage::{Storage, StorageError};
 use serde::{Deserialize, Serialize};
 
-use crate::SearchError;
-
 /// Whole-scope graph counts: totals, per-kind breakdowns for both nodes and
 /// edges, and edges bucketed by [`ConfidenceTier`].
 ///
@@ -48,12 +46,14 @@ pub struct GraphStats {
 /// HEAD/all-open-rows aggregate for an unbounded whole-store dashboard.
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from either count.
+/// Either count's own [`StorageError`], unwrapped: the counts are the only
+/// source of failure, so a caller branches on the storage variant (an unknown
+/// artifact stays `ArtifactNotFound`) with no search error around it.
 pub async fn graph_stats(
     storage: &dyn Storage,
     scope: Option<Scope>,
     at: SnapshotPredicate,
-) -> Result<GraphStats, SearchError> {
+) -> Result<GraphStats, StorageError> {
     let mut stats = GraphStats::default();
 
     let node_counts = storage
