@@ -70,7 +70,16 @@ describe("watchedTauriInvoke", () => {
       if (end === "answers") held[0].resolve({ card: null, free_card: null });
       else held[0].reject("the desktop refused");
       expect(await settledYet(settled)).toBe(true);
-      await expect(settled).resolves.toBeUndefined();
+      if (end === "answers")
+        await expect(settled).resolves.toEqual({
+          ok: true,
+          value: { card: null, free_card: null },
+        });
+      else
+        await expect(settled).resolves.toMatchObject({
+          ok: false,
+          error: { kind: "tauri", message: "the desktop refused" },
+        });
     });
 
   it("answers as tauriInvoke does, and settles with the answer", async () => {
@@ -78,7 +87,7 @@ describe("watchedTauriInvoke", () => {
     const { answer, settled } = watchedTauriInvoke<string>("hylla_x");
     held[0].resolve("ok");
     await expect(answer).resolves.toBe("ok");
-    await expect(settled).resolves.toBeUndefined();
+    await expect(settled).resolves.toEqual({ ok: true, value: "ok" });
   });
 
   it("refuses as tauriInvoke does, and settled still resolves", async () => {
@@ -89,7 +98,10 @@ describe("watchedTauriInvoke", () => {
     const err = await answer.catch((e: unknown) => e);
     expect(err).toBeInstanceOf(HyllaClientError);
     expect(err).toMatchObject({ kind: "tauri", message: "no such card" });
-    await expect(settled).resolves.toBeUndefined();
+    await expect(settled).resolves.toMatchObject({
+      ok: false,
+      error: { kind: "tauri", message: "no such card" },
+    });
     await expect(tauriInvoke("hylla_x")).rejects.toMatchObject({
       kind: "tauri",
       message: "no such card",
@@ -116,6 +128,31 @@ describe("watchedCardRead", () => {
     held[0].resolve({ card: null, free_card: null });
     await expect(read).resolves.toEqual({ card: null, free_card: null });
     await expect(settled).resolves.toBeUndefined();
+  });
+
+  it("keeps the card's duties and what each waits on", async () => {
+    const held = heldDesktop();
+    const { read } = watchedCardRead({ kind: "tauri" }, "k");
+    const duties = [
+      {
+        owner: "orch",
+        state: "waiting",
+        blocked_by: ["hylla.work@main/card/other"],
+        blocked_out_of_sight: 1,
+      },
+    ];
+    held[0].resolve({
+      card: null,
+      free_card: null,
+      duties,
+      duties_unreadable: 2,
+    });
+    await expect(read).resolves.toEqual({
+      card: null,
+      free_card: null,
+      duties,
+      duties_unreadable: 2,
+    });
   });
 
   it("over HTTP, settles when the request does", async () => {

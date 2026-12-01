@@ -43,7 +43,7 @@ use smol_str::SmolStr;
 use thiserror::Error;
 
 use crate::handlers::submit::CONCEPT_VERSION;
-use crate::policy::{AnalogyPolicyError, SettingRows, analogy_policy};
+use crate::handlers::submit_sequence::{ConceptHost, ConceptSubmitError, prefilter_declaration};
 
 /// The structural kind of an extract-done marker node. A dedicated
 /// `concept.*` kind (distinct from `concept.Concept`) so a kind-filtered
@@ -319,34 +319,39 @@ pub async fn extract_containers(
 /// Why the extract feed handed out no work.
 #[derive(Debug, Error)]
 pub enum ExtractFeedError<E> {
-    /// The analogy policy is absent or unreadable, so the concepts an extract
-    /// agent would submit could not be compared.
+    /// The analogy policy, the declared embedder or the embed threshold for
+    /// its model is missing, so the submit of an extract would be refused.
     #[error(transparent)]
-    Policy(#[from] AnalogyPolicyError<E>),
+    Declaration(#[from] ConceptSubmitError<E>),
     /// The containers owed an extract could not be read.
     #[error(transparent)]
     Extract(#[from] ExtractReadyError),
 }
 
 /// The extract feed: the containers of `artifact` owed an extract agent, AS
-/// OF `at`, as [`extract_containers`] finds them, once the declared analogy
-/// policy reads back.
+/// OF `at`, as [`extract_containers`] finds them, once the prefilter's
+/// declaration reads back.
 ///
 /// Every concept an extract agent submits is compared against the corpus
-/// under that policy, and the submit refuses without it. So the feed refuses
-/// first: no agent spends tokens on an extract whose result would be refused.
+/// with the host's embedder, under the threshold the analogy policy declares
+/// for that embedder's model, and the submit refuses without them. So the
+/// feed asks the submit's own question first: no agent spends tokens on an
+/// extract whose result would be refused. A judge's threshold is read when
+/// its verdict comes in, since only then is the judging model known.
 ///
 /// # Errors
-/// [`ExtractFeedError::Policy`] when the policy row is absent, unparsable or
-/// unreadable; [`ExtractFeedError::Extract`] as [`extract_containers`].
-pub async fn extract_feed<R: SettingRows + ?Sized>(
-    rows: &R,
+/// [`ExtractFeedError::Declaration`] when the policy row is absent,
+/// unparsable or unreadable, the host cannot embed, or the policy holds no
+/// thresholds for the embedder's model; [`ExtractFeedError::Extract`] as
+/// [`extract_containers`].
+pub async fn extract_feed<H: ConceptHost>(
+    host: &H,
     store: &dyn Storage,
     policy: &dyn EligibilityPolicy,
     artifact: &ArtifactRef,
     at: SnapshotPredicate,
-) -> Result<ContainerFrontier, ExtractFeedError<R::Error>> {
-    analogy_policy(rows).await?;
+) -> Result<ContainerFrontier, ExtractFeedError<H::Error>> {
+    prefilter_declaration(host).await?;
     Ok(extract_containers(store, policy, artifact, at).await?)
 }
 
@@ -671,42 +676,22 @@ pub async fn mark_extract_done(
 #[cfg(test)]
 mod tests {
     use std::convert::Infallible;
+    use std::num::NonZeroUsize;
     use std::sync::Mutex;
 
     use hylla_enrich::DeclaredEligibilityPolicy;
+    use hylla_llm::{BatchLimits, CL100K_BASE, FallbackPolicy, GuardConfig, TokenCounter};
     use hylla_model::{ConfidenceTier, EdgeFamily, Enrichment, Snapshot, UnitClass, UnitRules};
     use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::policy::{CONCEPT_ANALOGY_POLICY_KEY, undeclared_policy_message};
-
-    /// Settings rows held in memory; every key read is recorded.
-    struct FakeRows {
-        policy: Option<serde_json::Value>,
-        read: Mutex<Vec<String>>,
-    }
-
-    impl FakeRows {
-        fn new(policy: Option<serde_json::Value>) -> Self {
-            Self {
-                policy,
-                read: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl SettingRows for FakeRows {
-        type Error = Infallible;
-
-        async fn setting_value(&self, key: &str) -> Result<Option<serde_json::Value>, Infallible> {
-            self.read.lock().expect("lock").push(key.to_owned());
-            Ok((key == CONCEPT_ANALOGY_POLICY_KEY)
-                .then(|| self.policy.clone())
-                .flatten())
-        }
-    }
+    use crate::analogy::AnalogyError;
+    use crate::handlers::submit_sequence::PrefilterEmbedding;
+    use crate::handlers::verdict::AnalogyQueueError;
+    use crate::policy::{
+        AnalogyPolicyError, CONCEPT_ANALOGY_POLICY_KEY, SettingRows, undeclared_policy_message,
+    };
 
     fn eligibility() -> DeclaredEligibilityPolicy {
         let rules =
@@ -789,82 +774,197 @@ mod tests {
             .expect("corpus nodes")
     }
 
-    /// With no policy row, the feed refuses a ready container, names the key
-    /// and how to set it, and hands out no work.
-    #[tokio::test]
-    async fn the_feed_refuses_without_a_declared_analogy_policy() {
-        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
-        let store = one_ready_file(&artifact).await;
-        let rows = FakeRows::new(None);
+    /// The embedder's model the fake host declares.
+    const EMBED_MODEL: &str = "the-embedder";
 
-        let err = extract_feed(&rows, &store, &eligibility(), &artifact, pin())
-            .await
-            .expect_err("no policy is declared");
+    /// An embedder the feed must never call: it names its model and refuses
+    /// every input.
+    struct NamedEmbedder;
 
-        assert!(
-            matches!(
-                err,
-                ExtractFeedError::Policy(AnalogyPolicyError::Undeclared {
-                    key: CONCEPT_ANALOGY_POLICY_KEY
-                })
-            ),
-            "{err:?}"
-        );
-        assert_eq!(
-            err.to_string(),
-            undeclared_policy_message(CONCEPT_ANALOGY_POLICY_KEY)
-        );
-        let text = err.to_string();
-        assert!(text.contains("`concepts.analogy_policy`"), "{text}");
-        assert!(
-            text.contains("Settings > Models > Concept link thresholds"),
-            "{text}"
-        );
-        assert_eq!(
-            *rows.read.lock().expect("lock"),
-            vec![CONCEPT_ANALOGY_POLICY_KEY.to_owned()]
-        );
-        assert!(corpus_nodes(&store).await.is_empty());
+    #[async_trait]
+    impl hylla_llm::Embedder for NamedEmbedder {
+        async fn embed(&self, _inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
+            Err(hylla_llm::LlmError::Transport(
+                "the extract feed never embeds".into(),
+            ))
+        }
+
+        fn model_id(&self) -> &str {
+            EMBED_MODEL
+        }
     }
 
-    /// A policy row that does not parse is refused the same way.
-    #[tokio::test]
-    async fn the_feed_refuses_an_unparsable_analogy_policy() {
-        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
-        let store = one_ready_file(&artifact).await;
-        let rows = FakeRows::new(Some(serde_json::json!({"budget": 4})));
-
-        let err = extract_feed(&rows, &store, &eligibility(), &artifact, pin())
-            .await
-            .expect_err("no thresholds");
-
-        assert!(
-            matches!(
-                err,
-                ExtractFeedError::Policy(AnalogyPolicyError::Corrupt { .. })
-            ),
-            "{err:?}"
-        );
+    /// A concept host whose settings rows are held in memory, every key read
+    /// recorded, and whose declared embedder is [`NamedEmbedder`].
+    struct FakeHost {
+        policy: Option<serde_json::Value>,
+        read: Mutex<Vec<String>>,
+        eligibility: DeclaredEligibilityPolicy,
     }
 
-    /// With the policy row present, the same feed hands out the ready file.
+    impl FakeHost {
+        fn new(policy: Option<serde_json::Value>) -> Self {
+            Self {
+                policy,
+                read: Mutex::new(Vec::new()),
+                eligibility: eligibility(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl SettingRows for FakeHost {
+        type Error = Infallible;
+
+        async fn setting_value(&self, key: &str) -> Result<Option<serde_json::Value>, Infallible> {
+            self.read.lock().expect("lock").push(key.to_owned());
+            Ok((key == CONCEPT_ANALOGY_POLICY_KEY)
+                .then(|| self.policy.clone())
+                .flatten())
+        }
+    }
+
+    impl ConceptHost for FakeHost {
+        fn eligibility(&self) -> Result<&dyn EligibilityPolicy, Infallible> {
+            Ok(&self.eligibility)
+        }
+
+        fn prefilter_embedding(&self) -> Result<PrefilterEmbedding<'_>, Infallible> {
+            Ok(PrefilterEmbedding {
+                embedder: &NamedEmbedder,
+                model: EMBED_MODEL,
+                guard: GuardConfig {
+                    max_input_tokens: 8_192,
+                    margin: 0,
+                    batch: BatchLimits {
+                        max_batch_tokens: NonZeroUsize::new(8_192).expect("non-zero"),
+                        max_batch_items: None,
+                        max_batch_bytes: None,
+                    },
+                },
+                counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
+                fallback: FallbackPolicy::Reject,
+            })
+        }
+    }
+
+    /// What one feed case must end in.
+    enum Expect {
+        /// The refusal for an absent policy, in its shared text.
+        Undeclared,
+        /// The refusal for a row that is not a policy.
+        Corrupt,
+        /// The refusal the submit gives for the embedder's model having no
+        /// thresholds, in the submit's own text.
+        NoThreshold,
+        /// The ready file is handed out.
+        Ready,
+    }
+
+    /// The feed refuses whatever the submit of an extract would refuse for
+    /// its declaration, before any work is handed out, in the submit's words;
+    /// with the embedder's model's thresholds declared it hands out the
+    /// ready file.
     #[tokio::test]
-    async fn the_feed_returns_work_with_a_declared_analogy_policy() {
-        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
-        let store = one_ready_file(&artifact).await;
-        let rows = FakeRows::new(Some(serde_json::json!({
-            "thresholds": {"a-model": {"embed": 0.5, "judge": 0.5}},
-            "budget": 4,
-        })));
+    async fn the_feed_refuses_what_the_submit_would_refuse() {
+        let thresholds = serde_json::json!({"embed": 0.5, "judge": 0.5});
+        let cases = [
+            ("no row", None, Expect::Undeclared),
+            (
+                "a row that does not parse",
+                Some(serde_json::json!({"budget": 4})),
+                Expect::Corrupt,
+            ),
+            (
+                "a row with thresholds for another model only",
+                Some(serde_json::json!({
+                    "thresholds": {"another-model": thresholds.clone()},
+                    "budget": 4,
+                })),
+                Expect::NoThreshold,
+            ),
+            (
+                "a row with the embedder's model's thresholds",
+                Some(serde_json::json!({
+                    "thresholds": {EMBED_MODEL: thresholds.clone()},
+                    "budget": 4,
+                })),
+                Expect::Ready,
+            ),
+        ];
 
-        let frontier = extract_feed(&rows, &store, &eligibility(), &artifact, pin())
-            .await
-            .expect("a declared policy");
+        for (case, policy, expect) in cases {
+            let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
+            let store = one_ready_file(&artifact).await;
+            let host = FakeHost::new(policy);
 
-        assert_eq!(
-            frontier.ready,
-            vec![NodeIdBuilder::new(&artifact).segment("f.rs").build()]
-        );
-        assert_eq!(frontier.summary_frontier_remaining, 0);
+            let got = extract_feed(&host, &store, &eligibility(), &artifact, pin()).await;
+
+            assert_eq!(
+                *host.read.lock().expect("lock"),
+                vec![CONCEPT_ANALOGY_POLICY_KEY.to_owned()],
+                "{case}: the feed reads the policy row once"
+            );
+            assert!(
+                corpus_nodes(&store).await.is_empty(),
+                "{case}: the feed writes nothing"
+            );
+            let err = match (expect, got) {
+                (Expect::Ready, Ok(frontier)) => {
+                    assert_eq!(
+                        frontier.ready,
+                        vec![NodeIdBuilder::new(&artifact).segment("f.rs").build()],
+                        "{case}"
+                    );
+                    assert_eq!(frontier.summary_frontier_remaining, 0, "{case}");
+                    continue;
+                }
+                (Expect::Ready, Err(err)) => panic!("{case}: refused: {err:?}"),
+                (_, Ok(frontier)) => panic!("{case}: handed out {:?}", frontier.ready),
+                (expect, Err(err)) => (expect, err),
+            };
+            match err {
+                (
+                    Expect::Undeclared,
+                    err @ ExtractFeedError::Declaration(ConceptSubmitError::Policy(
+                        AnalogyPolicyError::Undeclared {
+                            key: CONCEPT_ANALOGY_POLICY_KEY,
+                        },
+                    )),
+                ) => {
+                    let text = err.to_string();
+                    assert_eq!(
+                        text,
+                        undeclared_policy_message(CONCEPT_ANALOGY_POLICY_KEY),
+                        "{case}"
+                    );
+                    assert!(text.contains("`concepts.analogy_policy`"), "{case}: {text}");
+                    assert!(
+                        text.contains("Settings > Models > Concept link thresholds"),
+                        "{case}: {text}"
+                    );
+                }
+                (
+                    Expect::Corrupt,
+                    ExtractFeedError::Declaration(ConceptSubmitError::Policy(
+                        AnalogyPolicyError::Corrupt { .. },
+                    )),
+                ) => {}
+                (
+                    Expect::NoThreshold,
+                    err @ ExtractFeedError::Declaration(ConceptSubmitError::Queue(
+                        AnalogyQueueError::Prefilter(AnalogyError::Config(
+                            hylla_config::ConfigError::MissingModelThresholds(_),
+                        )),
+                    )),
+                ) => assert_eq!(
+                    err.to_string(),
+                    hylla_config::ConfigError::MissingModelThresholds(EMBED_MODEL.to_owned())
+                        .to_string(),
+                    "{case}"
+                ),
+                (_, err) => panic!("{case}: wrong refusal: {err:?}"),
+            }
+        }
     }
 }

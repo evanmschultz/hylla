@@ -744,6 +744,21 @@ describe("FlowSurface", () => {
     expect(calls.onNodeClick).not.toHaveBeenCalled();
   });
 
+  it("sends Enter to onNodeEnter when a view gives one, and a double click still to onNodeDoubleClick", () => {
+    const onNodeEnter = vi.fn();
+    const { bench, calls } = setup({ onNodeEnter });
+    const box = screen.getAllByRole("button", {
+      name: bench.nodes[2].title,
+    })[0];
+    const id = bench.nodes[Number(box.getAttribute("data-flow-node"))].id;
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onNodeEnter).toHaveBeenCalledWith(id);
+    expect(calls.onNodeDoubleClick).not.toHaveBeenCalled();
+    fireEvent.doubleClick(box);
+    expect(calls.onNodeDoubleClick).toHaveBeenCalledWith(id);
+    expect(onNodeEnter).toHaveBeenCalledTimes(1);
+  });
+
   it("pins the box that has the keys on P, else the selected box, and leaves P with a chord", () => {
     const { bench, calls } = setup({ selected: "n2" });
     const box = screen.getAllByRole("button", {

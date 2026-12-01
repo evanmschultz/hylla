@@ -1,9 +1,15 @@
+// @vitest-environment jsdom
+
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   attachmentTrustOf,
+  createHyllaClient,
+  GRAPH_VIEW_GIVE_UP_MS,
+  GRAPH_VIEW_LIMIT_MS,
   linkReadOf,
   readInParts,
   wireChecks,
@@ -515,6 +521,215 @@ describe("reading a file in parts", () => {
     await expect(readInParts("att-1", 12, read)).rejects.toMatchObject({
       name: "HyllaClientError",
       kind: "decode",
+    });
+  });
+});
+
+afterEach(() => {
+  clearMocks();
+  vi.useRealTimers();
+});
+
+describe("graphViewWatched over the desktop's IPC", () => {
+  it("ends its answer at the deadline and its settled when the read ends", async () => {
+    vi.useFakeTimers();
+    let release: (view: unknown) => void = () => {};
+    mockIPC(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const call = client.graphViewWatched({
+      scope: "Corpus",
+      kinds: [],
+      include_concept_groups: true,
+    });
+    let ended = false;
+    void call.settled.then(() => {
+      ended = true;
+    });
+    const refused = expect(call.answer).rejects.toMatchObject({
+      kind: "tauri",
+      timeoutMs: 10_000,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await refused;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(ended).toBe(false);
+
+    release({ nodes: [], edges: [], node_total: 0, edge_total: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ended).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("gives a read that never ends up at its limit, as a failure", async () => {
+    vi.useFakeTimers();
+    mockIPC(() => new Promise(() => {}));
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const call = client.graphViewWatched({
+      scope: "Corpus",
+      kinds: [],
+      include_concept_groups: true,
+    });
+    call.answer.catch(() => {});
+    let ended = false;
+    void call.settled.then(() => {
+      ended = true;
+    });
+    await vi.advanceTimersByTimeAsync(GRAPH_VIEW_LIMIT_MS);
+    expect(ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(
+      GRAPH_VIEW_GIVE_UP_MS - GRAPH_VIEW_LIMIT_MS - 1,
+    );
+    expect(ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(call.settled).resolves.toMatchObject({
+      ok: false,
+      error: {
+        kind: "tauri",
+        message: "the graph read was given up after 300 s: no answer came",
+        timeoutMs: 300_000,
+      },
+    });
+    expect(GRAPH_VIEW_LIMIT_MS).toBe(40_000);
+    expect(GRAPH_VIEW_GIVE_UP_MS).toBe(300_000);
+  });
+
+  it("parses the view once: the answer and settled hold the same view", async () => {
+    mockIPC(() => ({
+      nodes: [],
+      edges: [{ from: "a", to: "b", edge_family: "contains" }],
+      node_total: 0,
+      edge_total: 1,
+    }));
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const call = client.graphViewWatched({
+      scope: "Corpus",
+      kinds: [],
+      include_concept_groups: true,
+    });
+    const view = await call.answer;
+    const outcome = await call.settled;
+    expect(outcome.ok && outcome.view).toBe(view);
+  });
+
+  it("ends settled with a typed failure, never a rejection, when the view does not parse", async () => {
+    mockIPC(() => ({
+      nodes: [],
+      edges: [{ from: "a", to: "b", edge_family: "no_such_family" }],
+      node_total: 0,
+      edge_total: 1,
+    }));
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const call = client.graphViewWatched({
+      scope: "Corpus",
+      kinds: [],
+      include_concept_groups: true,
+    });
+    await expect(call.answer).rejects.toMatchObject({ kind: "decode" });
+    await expect(call.settled).resolves.toMatchObject({
+      ok: false,
+      error: { kind: "decode" },
+    });
+  });
+
+  it("carries the late view in settled, with its edges parsed as the answer's are", async () => {
+    vi.useFakeTimers();
+    let release: (view: unknown) => void = () => {};
+    mockIPC(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const call = client.graphViewWatched({
+      scope: "Corpus",
+      kinds: [],
+      include_concept_groups: true,
+    });
+    const refused = expect(call.answer).rejects.toMatchObject({
+      timeoutMs: 10_000,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await refused;
+
+    const wire = { nodes: [], edges: [], node_total: 0, edge_total: 0 };
+    release(wire);
+    await expect(call.settled).resolves.toEqual({
+      ok: true,
+      view: { ...wire, edges: [] },
+    });
+  });
+
+  it("carries a late refusal in settled", async () => {
+    vi.useFakeTimers();
+    let fail: (why: unknown) => void = () => {};
+    mockIPC(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const call = client.graphViewWatched({
+      scope: "Corpus",
+      kinds: [],
+      include_concept_groups: true,
+    });
+    const refused = expect(call.answer).rejects.toMatchObject({
+      timeoutMs: 10_000,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await refused;
+
+    fail("the desktop refused");
+    await expect(call.settled).resolves.toMatchObject({
+      ok: false,
+      error: { kind: "tauri", message: "the desktop refused" },
+    });
+  });
+});
+
+describe("graphViewWatched over HTTP", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("ends the read with its deadline: the request is aborted, and settled holds the failure", async () => {
+    vi.useFakeTimers();
+    let aborted = false;
+    vi.stubGlobal(
+      "fetch",
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://graph-view.test" },
+    });
+    const call = client.graphViewWatched({
+      scope: "Corpus",
+      kinds: [],
+      include_concept_groups: true,
+    });
+    const refused = expect(call.answer).rejects.toMatchObject({
+      kind: "network",
+      timeoutMs: 10_000,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await refused;
+    expect(aborted).toBe(true);
+    await expect(call.settled).resolves.toMatchObject({
+      ok: false,
+      error: { kind: "network", timeoutMs: 10_000 },
     });
   });
 });

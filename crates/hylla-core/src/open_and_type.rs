@@ -454,7 +454,7 @@ fn open_failed(e: &ClientError) -> Outcome {
             Outcome::NotCreated(Reason::NoDaemon(source.kind()))
         }
         ClientError::NoReply { .. } => Outcome::Unknown(Reason::Unanswered),
-        ClientError::DaemonGone => Outcome::Unknown(Reason::DaemonGone),
+        ClientError::DaemonGone(_) => Outcome::Unknown(Reason::DaemonGone),
         ClientError::Refused(words) if not_started(words) => {
             Outcome::NotCreated(Reason::TerminalNotStarted)
         }

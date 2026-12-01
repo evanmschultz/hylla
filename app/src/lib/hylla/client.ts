@@ -21,6 +21,8 @@ import { type WatchedCardRead, watchedCardRead } from "./cardRead";
 import { archivedApart, boardApart, changesApart } from "./history";
 import {
   DEFAULT_FE_API_URL,
+  HTTP_BODY_TIMEOUT_MS,
+  HTTP_TIMEOUT_MS,
   HyllaClientError,
   httpBytes,
   httpPostBytes,
@@ -30,6 +32,7 @@ import {
   type Transport,
   tauriInvoke,
   tauriInvokeRaw,
+  watchedTauriInvoke,
 } from "./transport";
 import type {
   ArtifactRef,
@@ -76,8 +79,10 @@ import type {
   KanbanAttachment,
   KanbanBoard,
   KanbanBoardChanges,
+  KanbanBoardGraph,
   KanbanBoardMark,
   KanbanBoardSinceRequest,
+  KanbanCardGraph,
   KanbanCardRead,
   KanbanCardVersion,
   KanbanColumn,
@@ -749,6 +754,15 @@ export interface HyllaClient {
   listArtifacts(): Promise<ArtifactSummary[]>;
   /** Filtered, decl-level-by-default view of one scope's graph (+ optional concept groups). */
   graphView(query: GraphViewQuery): Promise<GraphView>;
+  /**
+   * {@link HyllaClient.graphView} with `settled`: it resolves, and never
+   * rejects, when the read has ended or the transport has given it up (HTTP
+   * at its own deadlines, the desktop's IPC at {@link GRAPH_VIEW_GIVE_UP_MS}).
+   * On the desktop's IPC the answer's deadline stops the wait, never the
+   * call, so a caller that must not start a second read waits for `settled`
+   * and uses its late view.
+   */
+  graphViewWatched(query: GraphViewQuery): WatchedGraphView;
   /** Search-first query (imports facet + qualified-id ranking). */
   search(query: SearchQuery): Promise<Page<SearchHit>>;
   /** One node's full detail (itself + every incoming/outgoing edge). */
@@ -943,6 +957,19 @@ export interface HyllaClient {
   kanbanCard(cardId: string): Promise<KanbanCardRead>;
   /** {@link kanbanCard}, with when the call behind it ends either way. */
   kanbanCardWatched?(cardId: string): WatchedCardRead;
+  /**
+   * One card and the cards around it, as the person sees them now: the
+   * core's card graph, carried as it is. `null` when no card the person sees
+   * holds the id. The id of anything that is not a card is refused, as
+   * {@link kanbanCard} refuses it.
+   */
+  kanbanCardGraph(cardId: string): Promise<KanbanCardGraph | null>;
+  /**
+   * Every card of the board the person sees now and the edges between them:
+   * the core's board graph, carried as it is. Archived cards are taken in
+   * only when `includeArchived` asks.
+   */
+  kanbanBoardGraph(includeArchived: boolean): Promise<KanbanBoardGraph>;
   /**
    * What changed on the board after the reader's `since`: the light list
    * (threads' texts left for {@link kanbanCard}), then only changes. An
@@ -1341,6 +1368,84 @@ export interface HyllaClient {
 }
 
 /**
+ * How long a graph read runs before the page says it is slow: the HTTP leg's
+ * own two deadlines (the headers, then the body) added up, so an HTTP read has
+ * ended by then. A read on the desktop's IPC may still run after it.
+ */
+export const GRAPH_VIEW_LIMIT_MS = HTTP_TIMEOUT_MS + HTTP_BODY_TIMEOUT_MS;
+
+/**
+ * When `settled` gives up a graph read on the desktop's IPC that has not
+ * ended. It exists only so a lost IPC reply cannot hold the page for ever.
+ */
+export const GRAPH_VIEW_GIVE_UP_MS = 300_000;
+
+/** A graph read's answer, and the end of the read itself. */
+export interface WatchedGraphView {
+  /** The view, or the error; it rejects at the answer's deadline too. */
+  answer: Promise<GraphView>;
+  /**
+   * Resolves, never rejects, when the read itself ends or is given up: with
+   * its view or with its error. It holds the same parsed view `answer` gives, so a
+   * caller whose wait for `answer` ran out uses the late view from here.
+   */
+  settled: Promise<GraphViewOutcome>;
+}
+
+/** How a graph read ended. */
+export type GraphViewOutcome =
+  | { ok: true; view: GraphView }
+  | { ok: false; error: unknown };
+
+/** Every edge of a view read, in the form the rest of the app holds. */
+function parseGraphView(view: GraphView): GraphView {
+  return { ...view, edges: view.edges.map(parseGraphViewEdge) };
+}
+
+/**
+ * How a raw graph read ended, parsed once. A refusal is in the backend's
+ * words, as the graph page shows it; a view that does not parse is a failure
+ * too, so the promise never rejects.
+ */
+function outcomeOf(raw: Promise<GraphView>): Promise<GraphViewOutcome> {
+  return refusedInWords(() => raw).then(
+    (view): GraphViewOutcome => {
+      try {
+        return { ok: true, view: parseGraphView(view) };
+      } catch (error) {
+        return { ok: false, error };
+      }
+    },
+    (error: unknown): GraphViewOutcome => ({ ok: false, error }),
+  );
+}
+
+/** The view of an outcome, or its error thrown. */
+function viewOf(outcome: GraphViewOutcome): GraphView {
+  if (outcome.ok) return outcome.view;
+  throw outcome.error;
+}
+
+/** `read`, or a failure once {@link GRAPH_VIEW_GIVE_UP_MS} has passed. */
+function withinGiveUp(read: Promise<GraphView>): Promise<GraphView> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new HyllaClientError(
+            "tauri",
+            `the graph read was given up after ${GRAPH_VIEW_GIVE_UP_MS / 1000} s: no answer came`,
+            { timeoutMs: GRAPH_VIEW_GIVE_UP_MS },
+          ),
+        ),
+      GRAPH_VIEW_GIVE_UP_MS,
+    );
+  });
+  return Promise.race([read, limit]).finally(() => clearTimeout(timer));
+}
+
+/**
  * The single {@link HyllaClient} implementation, parameterized by {@link Transport}.
  * Each method dispatches on `transport.kind`; the HTTP arm targets the
  * `bin/devserver.rs` routes, the Tauri arm the `hylla_*` commands.
@@ -1355,17 +1460,35 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/artifacts");
   }
 
-  async graphView(query: GraphViewQuery): Promise<GraphView> {
+  graphView(query: GraphViewQuery): Promise<GraphView> {
+    return this.graphViewWatched(query).answer;
+  }
+
+  graphViewWatched(query: GraphViewQuery): WatchedGraphView {
     const t = this.transport;
-    // In the backend's words: the graph page shows this refusal as its alert.
-    const view = await refusedInWords(() =>
-      t.kind === "tauri"
-        ? tauriInvoke<GraphView>("hylla_graph_view", { query })
-        : httpRequest<GraphView>(t.baseUrl, "/graph_view", {
-            body: query,
-          }),
+    if (t.kind !== "tauri") {
+      // The request is aborted at its own deadlines, so its end is the read's
+      // end here, and the answer is built from it. The abort does not reach
+      // the server: it may still run the read after it.
+      const settled = outcomeOf(
+        httpRequest<GraphView>(t.baseUrl, "/graph_view", { body: query }),
+      );
+      return { answer: settled.then(viewOf), settled };
+    }
+    const call = watchedTauriInvoke<GraphView>("hylla_graph_view", { query });
+    const settled = outcomeOf(
+      withinGiveUp(
+        call.settled.then((out) =>
+          out.ok ? out.value : Promise.reject(out.error),
+        ),
+      ),
     );
-    return { ...view, edges: view.edges.map(parseGraphViewEdge) };
+    // The answer in time is the same parsed view `settled` holds: one parse.
+    const answer = call.answer.then(
+      () => settled.then(viewOf),
+      (cause: unknown) => refusedInWords(() => Promise.reject(cause)),
+    );
+    return { answer, settled };
   }
 
   async search(query: SearchQuery): Promise<Page<SearchHit>> {
@@ -1897,6 +2020,22 @@ class HyllaTransportClient implements HyllaClient {
 
   kanbanCardWatched(cardId: string): WatchedCardRead {
     return watchedCardRead(this.transport, cardId);
+  }
+
+  async kanbanCardGraph(cardId: string): Promise<KanbanCardGraph | null> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_card_graph", { cardId })
+      : httpRequest(t.baseUrl, "/kanban_card_graph", { query: { id: cardId } });
+  }
+
+  async kanbanBoardGraph(includeArchived: boolean): Promise<KanbanBoardGraph> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_board_graph", { includeArchived })
+      : httpRequest(t.baseUrl, "/kanban_board_graph", {
+          query: { include_archived: String(includeArchived) },
+        });
   }
 
   async kanbanBoardSince(
