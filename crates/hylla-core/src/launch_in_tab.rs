@@ -416,6 +416,10 @@ pub enum Unstarted {
     NotCreated(Reason),
     /// The daemon already held a session of that name. Nothing was typed into it.
     SessionInUse,
+    /// The daemon created the terminal, and nothing was typed into it: its shell showed no
+    /// output within the launch's bound, and the terminal was asked to close, or its shell ended
+    /// before it showed any.
+    NotTyped(Reason),
 }
 
 impl fmt::Display for Unstarted {
@@ -426,6 +430,9 @@ impl fmt::Display for Unstarted {
             Self::NotCreated(why) => write!(f, "no terminal was opened: {why}"),
             Self::SessionInUse => {
                 f.write_str("a terminal of that name was already there; nothing was typed")
+            }
+            Self::NotTyped(why) => {
+                write!(f, "the terminal was opened and nothing was typed: {why}")
             }
         }
     }
@@ -522,7 +529,9 @@ impl fmt::Display for Launch {
 ///    [`Launch::NameTaken`], and a declared name the save finds is no board name, or starts
 ///    with a hyphen, is refused by its own kind.
 /// 6. Builds the line with the saved name, and checks it as the tab's name.
-/// 7. Opens the tab, named for the agent, in the request's space, and types the line once.
+/// 7. Opens the tab, named for the agent, in the request's space, and types the line once, after
+///    the new shell has shown its first output. A shell that shows nothing within the bound gets
+///    no line, and its terminal is asked to close.
 ///
 /// When step 6 or 7 fails with nothing typed, the record and the prompt file are removed. When
 /// the open's outcome is unknown, both stay. A panic in `starts` or after the prompt file is
@@ -656,6 +665,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         Outcome::NotTried(why) => undo(starts, Unstarted::NotTried(why), receipt, file),
         Outcome::NotCreated(why) => undo(starts, Unstarted::NotCreated(why), receipt, file),
         Outcome::Existing => undo(starts, Unstarted::SessionInUse, receipt, file),
+        Outcome::NotTyped(why) => undo(starts, Unstarted::NotTyped(why), receipt, file),
     }
 }
 

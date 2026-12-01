@@ -2,9 +2,17 @@
 //!
 //! This is a client of the daemon over its socket. It sends one request that only creates: a
 //! session of that name that is already there is left as it is, and its client keeps it. Only
-//! when the daemon answers that it created the session does it write the line, once, on that
-//! same connection. Once the terminal shows the line back and starts a new line, it lets go of
-//! the connection, and the shell runs on.
+//! when the daemon answers that it created the session, and only once the new shell has shown
+//! its first output, does it write the line, once, on that same connection. Any output counts:
+//! what the daemon's answer replays, a banner, an rc file's text, zsh's end-of-line mark, a lone
+//! escape. So nothing is typed ahead of the shell. The wait makes it unlikely, not impossible,
+//! that the shell's first prompt lands inside the line's echo: where the terminal layer echoes
+//! typed input on its own time, a prompt written after that first output can still come between
+//! the echo's bytes. The proof then ends as unknown at the bound, unless a line editor draws the
+//! whole line again and proves it before then. A shell that shows nothing
+//! within the call's bound gets no line: the call asks the daemon to close that terminal. Once
+//! the terminal shows the line back and starts a new line, it lets go of the connection, and the
+//! shell runs on.
 //!
 //! The open request's environment can hold a secret word. Nothing here formats the request, its
 //! environment or the line. Every reason an outcome carries is fixed words. The daemon's own
@@ -15,7 +23,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -41,6 +49,14 @@ const WAITING: u8 = 0;
 const WRITING: u8 = 1;
 /// The caller stopped waiting before the line was written. The line is never written.
 const GIVEN_UP: u8 = 2;
+/// The daemon created the session, and the shell has shown no output yet. The caller still
+/// waits, and the line is not written. A caller whose bound ends here answers that the shell
+/// showed nothing, and the talking thread then closes the terminal.
+const HEARING: u8 = 3;
+/// The talking thread ended the wait for the shell's first output itself, so the line is never
+/// written. It sends its outcome next, before it reads or writes again, so a caller whose bound
+/// ends here waits for that outcome.
+const ENDED: u8 = 4;
 
 /// How one call of [`open_and_type()`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,12 +65,15 @@ pub enum Outcome {
     /// the line's end back with a line feed after it, which the call takes as its sign that the
     /// daemon passed the line on. A wrap that a line editor puts inside that end, where a long
     /// line meets the terminal's edge, does not break the proof, and a line feed counts as such a
-    /// wrap, so the end can show on more than one line. The end may hold no more wraps than a
-    /// terminal of the session's width can put in it; where they fall is not checked. Then the
-    /// call let go. A session made for
-    /// a space becomes visible to a listing and a watcher once the daemon has read that close,
-    /// which can be just after the call returns: a caller who must see it waits for the
-    /// watcher's news.
+    /// wrap, so the end can show on more than one line. The byte after a wrap of a space and a
+    /// carriage return may come once more after a carriage return, as zsh's line editor draws it
+    /// again there; that is part of the same wrap. After the end's last byte, one wrap of a space
+    /// and a carriage return may come before the line feed, as zsh's line editor writes when that
+    /// byte lands in the terminal's last column. The end may hold no more wraps than a terminal
+    /// of the session's width can put in it; where they fall is not checked. Then the call let go.
+    /// A session made for a space becomes visible to a listing and a watcher once the daemon has
+    /// read that close, which can be just after the call returns: a caller who must see it waits
+    /// for the watcher's news.
     ///
     /// The proof is not an acknowledgement by the daemon: output the daemon sent before it read
     /// the line can hold the same bytes and prove the line early. It does not prove that the
@@ -69,6 +88,12 @@ pub enum Outcome {
     /// The daemon already held a session of that name. Nothing was typed into it, nothing was
     /// attached to it, and its client was not taken over.
     Existing,
+    /// The daemon created the session, and nothing was typed into it. With
+    /// [`Reason::ShellSilent`] the shell showed no output within the bound, and the call asks the
+    /// daemon, on its own connection to that session, to close the terminal; that close is sent
+    /// by the talking thread, can come just after the call returns, and is not confirmed. With
+    /// [`Reason::ShellEnded`] the shell ended before it showed any output.
+    NotTyped(Reason),
     /// The open request may have been written, so the shell may exist and may hold the
     /// environment. The line was written at most once. Nothing more is written. A connection
     /// the daemon answered is let go of, at the latest when the talking thread ends, so a
@@ -84,6 +109,9 @@ impl fmt::Display for Outcome {
             Self::NotCreated(why) => write!(f, "no terminal was opened: {why}"),
             Self::Existing => {
                 f.write_str("a terminal of that name was already there; nothing was typed")
+            }
+            Self::NotTyped(why) => {
+                write!(f, "the terminal was opened and nothing was typed: {why}")
             }
             Self::Unknown(why) => write!(f, "the terminal may be open and the line lost: {why}"),
         }
@@ -155,6 +183,14 @@ pub enum Reason {
     /// The shell ended.
     #[error("the shell ended")]
     ShellEnded,
+    /// The shell showed no output within the bound, so the line was not written. The daemon was
+    /// asked to close the terminal.
+    #[error("the shell showed nothing within the bound; the terminal was asked to close")]
+    ShellSilent,
+    /// The connection failed after the daemon created the session and before the shell showed any
+    /// output. The line was not written.
+    #[error("the connection failed before the shell showed any output; nothing was typed")]
+    Unheard,
     /// The connection failed after the line was written.
     #[error("the connection failed after the line was written")]
     Unchecked,
@@ -216,9 +252,18 @@ pub(crate) fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
 }
 
 /// Asks the session daemon on `socket` to open `open` and, only if the daemon says it created
-/// the session, types `line` into it once, followed by a carriage return. It waits until the
-/// terminal shows the line's end back and starts a new line. Then it lets go of the connection:
-/// the shell runs on, and another client can attach to it.
+/// the session, waits for the shell's first output and then types `line` into it once, followed
+/// by a carriage return. It waits until the terminal shows the line's end back and starts a new
+/// line. Then it lets go of the connection: the shell runs on, and another client can attach to
+/// it.
+///
+/// Any output of the new session is its first output: what the daemon's answer replays, or a
+/// frame of output after it. Output read before the line is written is never read as the line's
+/// echo: the proof reads only frames read after the write, and a frame is read whole on one side
+/// of the write. A shell that shows nothing before the bound ends gets no line, and the call is
+/// [`Outcome::NotTyped`] with [`Reason::ShellSilent`]: the talking thread sends the daemon's
+/// close for that session on its own connection, which hangs the shell up. A shell that ends
+/// before it shows anything is [`Outcome::NotTyped`] with [`Reason::ShellEnded`].
 ///
 /// `line` is one line of plain bytes with a character other than a space: one that holds a line
 /// end or another control byte, or only spaces, is not sent, and the call is
@@ -238,7 +283,10 @@ pub(crate) fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
 /// - Until the line's write ends, each of its reads and writes waits at most the time the bound
 ///   had left when it connected. So it ends at most that long after the daemon last moved a
 ///   byte. A daemon that moves a byte within each such wait keeps it for as long as it goes on
-///   sending its answer or taking the line.
+///   sending its answer or taking the line. The wait for the shell's first output is such a read.
+///   It starts once the connect and the open's answer are done, and no new read starts after the
+///   bound. So the thread hears that the shell stayed silent, and sends the close, at most the
+///   time the bound had left at the connect after the bound ends.
 /// - Once the line is written, the thread hands the caller the connection before it reads.
 ///   The caller ends the connection at its bound, which ends any read the thread is in, a frame
 ///   that stops part way among them. A thread that hands the connection over only after the
@@ -259,9 +307,10 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
         thread::Builder::new()
             .name("hylla-core-open-and-type".into())
             .spawn(move || {
-                let outcome = talk(&socket, open, &typing, deadline, &state, &tx);
                 // The caller has gone only when its bound ended first.
-                let _ = tx.send(Word::Done(outcome));
+                if let Some(outcome) = talk(&socket, open, &typing, deadline, &state, &tx) {
+                    let _ = tx.send(Word::Done(outcome));
+                }
             })
     };
     if let Err(e) = talker {
@@ -277,12 +326,34 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
             Err(RecvTimeoutError::Timeout) => break,
         }
     }
+    after_bound(&state, &rx, armed)
+}
+
+/// How the call ends once its bound has ended and the talking thread has not said, given the
+/// connection the thread handed over, if it did.
+fn after_bound(state: &AtomicU8, rx: &Receiver<Word>, mut armed: Option<Arc<Writer>>) -> Outcome {
     // The bound has ended. The line is not written from here on, unless its write began already.
     if state
         .compare_exchange(WAITING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
     {
         return Outcome::Unknown(Reason::Unanswered);
+    }
+    // The session was made and its shell has shown nothing: the talking thread closes it.
+    if state
+        .compare_exchange(HEARING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        return Outcome::NotTyped(Reason::ShellSilent);
+    }
+    // The talking thread ended the wait itself, and nothing was written. Its outcome comes next,
+    // with no read or write before it, so this wait is short.
+    if state.load(Ordering::SeqCst) == ENDED {
+        return match rx.recv() {
+            Ok(Word::Done(outcome)) => outcome,
+            // No line was written, so no connection was handed over.
+            Ok(Word::Armed(_)) | Err(_) => Outcome::Unknown(Reason::TalkerLost),
+        };
     }
     // The write began. The talking thread may have ended as the bound did.
     loop {
@@ -299,7 +370,8 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
     Outcome::Unknown(Reason::Unfinished)
 }
 
-/// The whole exchange with the daemon, on the talking thread.
+/// The whole exchange with the daemon, on the talking thread. `None` when it has sent its
+/// outcome on `tx` itself.
 fn talk(
     socket: &Path,
     open: Open,
@@ -307,11 +379,11 @@ fn talk(
     deadline: Instant,
     state: &AtomicU8,
     tx: &Sender<Word>,
-) -> Outcome {
+) -> Option<Outcome> {
     // The caller has stopped waiting, so nothing is sent; it has answered already.
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() || state.load(Ordering::SeqCst) != WAITING {
-        return Outcome::Unknown(Reason::Unanswered);
+        return Some(Outcome::Unknown(Reason::Unanswered));
     }
     // The width bounds how many wraps the terminal can put inside the line's end.
     let cols = open.cols;
@@ -320,27 +392,48 @@ fn talk(
     drop(open);
     let mut client = match opened {
         Ok(Created::New(client)) => *client,
-        Ok(Created::AlreadyThere) => return Outcome::Existing,
-        Err(e) => return open_failed(&e),
+        Ok(Created::AlreadyThere) => return Some(Outcome::Existing),
+        Err(e) => return Some(open_failed(&e)),
     };
     if !client.attached().created {
         let_go(client);
-        return Outcome::Unknown(Reason::AttachedExisting);
+        return Some(Outcome::Unknown(Reason::AttachedExisting));
     }
     // The caller's bound ended first: it has answered already, and no line is written.
     if state
-        .compare_exchange(WAITING, WRITING, Ordering::SeqCst, Ordering::SeqCst)
+        .compare_exchange(WAITING, HEARING, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
         let_go(client);
-        return Outcome::Unknown(Reason::Unanswered);
+        return Some(Outcome::Unknown(Reason::Unanswered));
+    }
+    let ended = first_output(&mut client, deadline, state).err();
+    let next = if ended.is_some() { ENDED } else { WRITING };
+    // A caller whose bound ended while the shell had shown nothing has answered that it stayed
+    // silent, so its terminal is closed, whatever came after.
+    if state
+        .compare_exchange(HEARING, next, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Some(silent(client));
+    }
+    if let Some(outcome) = ended {
+        // A caller whose bound ends now waits for this word, so it goes before the close and the
+        // let-go, which can wait on the daemon.
+        let _ = tx.send(Word::Done(outcome));
+        if outcome == Outcome::NotTyped(Reason::ShellSilent) {
+            let _ = silent(client);
+        } else {
+            let_go(client);
+        }
+        return None;
     }
     // The one write of the line. A failure drops the client, which closes its connection.
     if client.send(&typing.typed).is_err() {
-        return Outcome::Unknown(Reason::LineNotWritten);
+        return Some(Outcome::Unknown(Reason::LineNotWritten));
     }
     let Ok(parts) = client.into_parts() else {
-        return Outcome::Unknown(Reason::Unchecked);
+        return Some(Outcome::Unknown(Reason::Unchecked));
     };
     let mut reader = parts.reader;
     let writer = Arc::new(parts.writer);
@@ -349,7 +442,7 @@ fn talk(
     let heard = shown_back(&mut reader, &typing.echo, cols, deadline);
     // Ends this connection only. The daemon detaches it, and the session keeps running.
     let _ = writer.disconnect();
-    heard.map_or(Outcome::Typed, Outcome::Unknown)
+    Some(heard.map_or(Outcome::Typed, Outcome::Unknown))
 }
 
 /// The outcome of an open that failed. Only a failed connect, or the daemon's words that it could
@@ -392,6 +485,45 @@ fn not_started(words: &str) -> bool {
         .any(|start| words.starts_with(start))
 }
 
+/// Waits on `client`, a connection to a session the daemon has just created, until the shell
+/// has shown its first output, and gives `Ok` then. The replay the daemon's answer carried
+/// counts. The bytes read here are dropped: they come before the line, so they are never its
+/// echo. Each read waits at most the time the bound had left when the call connected, and none
+/// starts once `deadline` has passed or the caller has stopped waiting. The `Err` is how the
+/// call ends instead, with nothing typed.
+fn first_output(client: &mut Client, deadline: Instant, state: &AtomicU8) -> Result<(), Outcome> {
+    if !client.replay().is_empty() {
+        return Ok(());
+    }
+    loop {
+        if Instant::now() >= deadline || state.load(Ordering::SeqCst) != HEARING {
+            return Err(Outcome::NotTyped(Reason::ShellSilent));
+        }
+        match client.next_event() {
+            Ok(Event::Output(bytes)) if !bytes.is_empty() => return Ok(()),
+            Ok(Event::Output(_)) => {}
+            Ok(Event::Exit(_)) => return Err(Outcome::NotTyped(Reason::ShellEnded)),
+            Err(ClientError::NoReply { .. }) => {
+                return Err(Outcome::NotTyped(Reason::ShellSilent));
+            }
+            Err(ClientError::TakenOver) => return Err(Outcome::Unknown(Reason::TakenOver)),
+            Ok(Event::InputDropped { .. }) | Err(_) => {
+                return Err(Outcome::Unknown(Reason::Unheard));
+            }
+        }
+    }
+}
+
+/// Ends the terminal of a shell that showed nothing, through the daemon's close for the session
+/// `client` is attached to, and lets go of the connection. The daemon hangs the shell up; it
+/// reads the close before the connection's end, as frames come in order. A close that cannot be
+/// sent is not tried again.
+fn silent(mut client: Client) -> Outcome {
+    let _ = client.close();
+    let_go(client);
+    Outcome::NotTyped(Reason::ShellSilent)
+}
+
 /// Lets go of a connection on which nothing was typed. The session keeps running.
 fn let_go(client: Client) {
     // A split that fails still drops both halves, which closes the connection.
@@ -412,21 +544,29 @@ fn let_go(client: Client) {
 /// - Between two of the echo's bytes at most one wrap may come, as a line editor puts one where a
 ///   long line meets the terminal's right edge: a line feed, or one space followed by a carriage
 ///   return, a line feed or both. A space the line itself has there may be read either way.
+/// - After a wrap of one space and a carriage return, with no line feed, the one byte that comes
+///   next may come once more after a carriage return, as zsh's line editor draws it again there.
+///   That is still the same one wrap. A byte drawn again anywhere else breaks the run.
 /// - The whole run holds at most [`wraps_allowed`] wraps for the echo's length and the
 ///   session's width `cols`: one for each `cols` gaps between the echo's bytes, rounded up,
 ///   and never fewer than one. That is the most a terminal of that width can put in the echo.
 ///   A width of zero allows one. So an echo of [`ECHO_PROOF`] bytes at a width of one less than
 ///   that or more allows exactly one wrap.
+/// - After the echo's last byte, one space followed by a carriage return may come before the
+///   line feed, as zsh's line editor wraps a line whose last byte lands in the terminal's last
+///   column. It is one wrap, counted like the others.
 /// - Nothing else may come in the run. A second line feed between the same two bytes breaks it,
-///   and so does a space after the echo's last byte.
+///   and so does, after the echo's last byte, a space with no carriage return after it, a second
+///   space, or any other byte that shows.
 ///
 /// The run may span frames. The final line feed is the terminal's answer to the line's end, so a
 /// prompt or other text that holds the line's bytes but does not end the line there proves
 /// nothing.
 ///
-/// - A terminal that wraps in another way, such as with a backspace or by writing a byte of the
-///   line again, leaves the line unproven, and the call ends as [`Reason::Unfinished`] at its
-///   bound. So does a terminal that does not show what is typed.
+/// - A terminal that wraps in another way, such as with a backspace, by writing more than one
+///   byte again, or with a line feed and no carriage return after a space after the echo's last
+///   byte, leaves the line unproven, and the
+///   call ends as [`Reason::Unfinished`] at its bound. So does a terminal that does not show what is typed.
 /// - The daemon marks no output as coming after an input. So output it sent before it read the
 ///   line can still be read after the write, and output that already holds the run proves the
 ///   line early. A line feed in the run is read as a wrap, so such a run can span as many lines
@@ -480,7 +620,7 @@ fn wraps_allowed(len: usize, cols: u16) -> usize {
 }
 
 /// Bit sets of readings, one for each count of wraps a reading holds. A reading holds at most
-/// one wrap in each gap between two of the echo's bytes, so fewer than [`ECHO_PROOF`] in all.
+/// [`Echo::most`] wraps, which is below [`ECHO_PROOF`].
 type ByWraps = [u32; ECHO_PROOF];
 
 /// Looks for one run of the echo's bytes and a line feed, by the rule of [`shown_back`], in
@@ -497,13 +637,21 @@ struct Echo<'a> {
     /// stored in any set: a run can start at any byte.
     at: ByWraps,
     /// As `at`, then a space that can start a wrap. Only a carriage return or a line feed may
-    /// follow it. The wrap is not counted yet.
+    /// follow it. The wrap is not counted yet. After the echo's last byte, only a carriage
+    /// return may follow it.
     spaced: ByWraps,
     /// As `at`, then a space and a carriage return: a wrap, counted, which a line feed may
-    /// still end.
+    /// still end. After the echo's last byte, that line feed ends the run.
     returned: ByWraps,
     /// As `at`, then a wrap that held a line feed, counted. Another line feed ends the reading.
     fed: ByWraps,
+    /// As `at`, where the reading's last byte came right after a wrap of a space and a carriage
+    /// return, with no line feed. zsh's line editor may draw that byte again after a carriage
+    /// return.
+    drawn: ByWraps,
+    /// As `drawn`, then a carriage return. The reading's last byte may come once more here, and
+    /// the reading then stays where it is.
+    redraw: ByWraps,
     /// Where the output so far stands in an escape sequence, which can span frames.
     escape: Escape,
 }
@@ -518,6 +666,8 @@ impl<'a> Echo<'a> {
             spaced: [0; ECHO_PROOF],
             returned: [0; ECHO_PROOF],
             fed: [0; ECHO_PROOF],
+            drawn: [0; ECHO_PROOF],
+            redraw: [0; ECHO_PROOF],
             escape: Escape::Plain,
         }
     }
@@ -540,13 +690,25 @@ impl<'a> Echo<'a> {
     fn step(&mut self, byte: u8) -> bool {
         let whole = 1_u32 << self.echo.len();
         match byte {
-            b'\n' if self.at.iter().any(|set| set & whole != 0) => return true,
-            // A carriage return keeps every reading, and makes a wrap of a space before it.
+            // The echo's last byte, then nothing or one wrap of a space and a carriage return.
+            b'\n'
+                if self
+                    .at
+                    .iter()
+                    .chain(&self.returned)
+                    .any(|set| set & whole != 0) =>
+            {
+                return true;
+            }
+            // A carriage return keeps every reading, and makes a wrap of a space before it. After
+            // the one byte that followed a wrap of a space and a carriage return, it lets that
+            // byte come again; a second carriage return takes that back.
             b'\r' => {
                 let spaced = std::mem::take(&mut self.spaced);
                 for (into, from) in self.returned[1..=self.most].iter_mut().zip(spaced) {
                     *into |= from;
                 }
+                self.redraw = std::mem::take(&mut self.drawn);
             }
             // A line feed is the one wrap a gap may hold, or ends the wrap a space and a carriage
             // return began, which is counted already. A reading that already had a line feed in
@@ -555,31 +717,55 @@ impl<'a> Echo<'a> {
                 let mut fed = std::mem::take(&mut self.returned);
                 let at = std::mem::take(&mut self.at);
                 let spaced = std::mem::take(&mut self.spaced);
-                let begun = at.into_iter().zip(spaced).map(|(at, spaced)| at | spaced);
+                // A line feed after the echo's last byte is the run's end, never a wrap.
+                let begun = at
+                    .into_iter()
+                    .zip(spaced)
+                    .map(|(at, spaced)| (at | spaced) & !whole);
                 for (into, from) in fed[1..=self.most].iter_mut().zip(begun) {
                     *into |= from;
                 }
                 self.fed = fed;
+                self.drawn = [0; ECHO_PROOF];
+                self.redraw = [0; ECHO_PROOF];
             }
             _ => {
                 let mut at = [0; ECHO_PROOF];
+                let mut drawn = [0; ECHO_PROOF];
                 for (wraps, next) in at.iter_mut().enumerate().take(self.most + 1) {
                     let from = self.at[wraps] | self.returned[wraps] | self.fed[wraps];
-                    // A new reading, with no wrap yet, can start at this byte.
-                    *next = self.advance(from | u32::from(wraps == 0), byte);
+                    // A new reading, with no wrap yet, can start at this byte. A reading whose
+                    // last byte zsh draws again stays where it is.
+                    *next = self.advance(from | u32::from(wraps == 0), byte)
+                        | self.again(self.redraw[wraps], byte);
+                    drawn[wraps] = self.advance(self.returned[wraps], byte);
                 }
-                // A space can begin a wrap only between two of the echo's bytes.
+                // A space can begin a wrap between two of the echo's bytes, or after its last
+                // byte, where zsh's line editor wraps a line that ends at the right edge.
                 self.spaced = if byte == b' ' {
-                    self.at.map(|set| set & !whole)
+                    self.at
                 } else {
                     [0; ECHO_PROOF]
                 };
                 self.at = at;
                 self.returned = [0; ECHO_PROOF];
                 self.fed = [0; ECHO_PROOF];
+                self.drawn = drawn;
+                self.redraw = [0; ECHO_PROOF];
             }
         }
         false
+    }
+
+    /// The readings in `from` whose last byte is `byte`, where they are.
+    fn again(&self, from: u32, byte: u8) -> u32 {
+        let mut at = 0;
+        for (i, &want) in self.echo.iter().enumerate() {
+            if from & (1 << (i + 1)) != 0 && want == byte {
+                at |= 1 << (i + 1);
+            }
+        }
+        at
     }
 
     /// The readings in `from` that `byte` moves on by one of the echo's bytes.
@@ -731,13 +917,67 @@ mod tests {
             &state,
             &tx,
         );
-        assert_eq!(outcome, Outcome::Unknown(Reason::Unanswered));
+        assert_eq!(outcome, Some(Outcome::Unknown(Reason::Unanswered)));
         let rest = stand_in.join().expect("the stand-in ran");
         assert!(
             rest.is_empty(),
             "the call wrote {} bytes after the answer",
             rest.len()
         );
+    }
+
+    /// It fails when the talking thread writes the line after the caller gave up while the shell
+    /// had shown nothing, or does not then close the terminal. The stand-in shows output only
+    /// once the caller has given up.
+    #[test]
+    fn output_after_the_caller_gave_up_on_a_silent_shell_gets_no_line() {
+        let (_dir, socket, listener) = listener();
+        let state = Arc::new(AtomicU8::new(WAITING));
+        let caller = Arc::clone(&state);
+        let stand_in = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept the call");
+            stream
+                .set_read_timeout(Some(BOUND))
+                .expect("bound the stand-in's reads");
+            for wanted in [Tag::Hello, Tag::Create] {
+                let frame = proto::read_frame(&mut stream).expect("read a frame");
+                assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
+            }
+            stream
+                .write_all(&created_answer())
+                .expect("answer the open");
+            // The caller's bound ends while the call waits for the shell's first output.
+            let deadline = Instant::now() + BOUND;
+            while caller
+                .compare_exchange(HEARING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "the call did not wait for output within {BOUND:?}"
+                );
+                thread::yield_now();
+            }
+            proto::write_frame(&mut stream, Tag::Output, b"$ ").expect("show the prompt");
+            let mut frames = Vec::new();
+            while let Ok(Some((tag, body))) = proto::read_frame(&mut stream) {
+                frames.push((tag, body));
+            }
+            frames
+        });
+        let (tx, _rx) = mpsc::channel();
+        let typing = Typing::new(b"echo typed");
+        let outcome = talk(
+            &socket,
+            shell(),
+            &typing,
+            Instant::now() + BOUND,
+            &state,
+            &tx,
+        );
+        assert_eq!(outcome, Some(Outcome::NotTyped(Reason::ShellSilent)));
+        let frames = stand_in.join().expect("the stand-in ran");
+        assert_eq!(frames, vec![(Tag::Close, Vec::new())]);
     }
 
     /// It fails when the talking thread connects once the caller has given up.
@@ -755,11 +995,81 @@ mod tests {
             &state,
             &tx,
         );
-        assert_eq!(outcome, Outcome::Unknown(Reason::Unanswered));
+        assert_eq!(outcome, Some(Outcome::Unknown(Reason::Unanswered)));
         listener
             .set_nonblocking(true)
             .expect("ask the listener without waiting");
         assert!(listener.accept().is_err(), "the call connected");
+    }
+
+    /// It fails when a caller whose bound ends after the talking thread ended the wait for the
+    /// shell's first output itself, and before that thread's word came, answers anything but
+    /// that word. Nothing was written then, so the answer is not unknown.
+    #[test]
+    fn a_bound_that_ends_as_the_talker_ends_the_wait_gets_the_talker_s_word() {
+        let state = AtomicU8::new(ENDED);
+        let (tx, rx) = mpsc::channel();
+        let (open_tx, open_rx) = mpsc::channel::<()>();
+        // The talking thread, held between its end of the wait and its word until the caller
+        // has begun to answer.
+        let talker = thread::spawn(move || {
+            open_rx.recv().expect("the caller begins");
+            tx.send(Word::Done(Outcome::NotTyped(Reason::ShellEnded)))
+                .expect("the caller waits for the word");
+        });
+        open_tx.send(()).expect("the talker waits");
+        let outcome = after_bound(&state, &rx, None);
+        talker.join().expect("the talker ran");
+        assert_eq!(outcome, Outcome::NotTyped(Reason::ShellEnded));
+        assert_eq!(state.load(Ordering::SeqCst), ENDED);
+    }
+
+    /// It fails when the talking thread that ends the wait for the shell's first output itself
+    /// does not mark that end, does not send its word itself, or writes after the shell ended.
+    #[test]
+    fn a_talker_that_ends_the_wait_itself_marks_it_and_sends_its_word() {
+        let (_dir, socket, listener) = listener();
+        let state = Arc::new(AtomicU8::new(WAITING));
+        let (tx, rx) = mpsc::channel();
+        let stand_in = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept the call");
+            stream
+                .set_read_timeout(Some(BOUND))
+                .expect("bound the stand-in's reads");
+            for wanted in [Tag::Hello, Tag::Create] {
+                let frame = proto::read_frame(&mut stream).expect("read a frame");
+                assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
+            }
+            stream
+                .write_all(&created_answer())
+                .expect("answer the open");
+            proto::write_json(
+                &mut stream,
+                Tag::Exit,
+                &proto::Exited {
+                    code: None,
+                    signal: None,
+                },
+            )
+            .expect("end the shell");
+            let mut rest = Vec::new();
+            let _ = stream.read_to_end(&mut rest);
+            rest
+        });
+        let typing = Typing::new(b"echo typed");
+        let deadline = Instant::now() + BOUND;
+        let talker = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || talk(&socket, shell(), &typing, deadline, &state, &tx))
+        };
+        let word = rx.recv_timeout(BOUND).expect("the talker's word");
+        assert!(matches!(
+            word,
+            Word::Done(Outcome::NotTyped(Reason::ShellEnded))
+        ));
+        assert_eq!(state.load(Ordering::SeqCst), ENDED);
+        assert_eq!(talker.join().expect("the talker ran"), None);
+        assert!(stand_in.join().expect("the stand-in ran").is_empty());
     }
 
     /// It fails when the proof of the echo is not the line's last bytes, or when the typed bytes
@@ -803,6 +1113,7 @@ mod tests {
         assert!(!shown(&[b"ba", b"ba\n"]));
         assert!(!shown(&[b"$ aab"]));
         assert!(!shown(&[b"$ aab ", b"\n"]));
+        assert!(!shown(&[b"$ aab \n\r\n"]));
         assert!(!shown(&[b"aab$ \n"]));
     }
 
@@ -876,8 +1187,8 @@ mod tests {
     }
 
     /// It fails when a byte that is no wrap counts as one: a space with no carriage return or
-    /// line feed after it, two spaces, other output after the wrap, or a space after the line's
-    /// last byte. It also fails when a wrap split across frames is missed.
+    /// line feed after it, two spaces, or other output after the wrap. It also fails when a wrap
+    /// split across frames is missed.
     #[test]
     fn only_a_wrap_may_come_inside_the_echo() {
         assert!(shown(&[b"a", b" ", b"\r", b"ab\n"]));
@@ -886,7 +1197,6 @@ mod tests {
         assert!(!shown(&[b"a ab\n"]));
         assert!(!shown(&[b"a  \rab\n"]));
         assert!(!shown(&[b"a \r-ab\n"]));
-        assert!(!shown(&[b"aab \r\n"]));
         assert!(!shown(&[b"aa \rb"]));
     }
 
@@ -1050,6 +1360,164 @@ mod tests {
         }
     }
 
+    /// It fails when the wrap zsh's line editor writes at the right edge does not prove the line
+    /// at each place inside the echo, also split across frames at each byte: a space, a carriage
+    /// return, an erase to the end of the line, the next byte, a carriage return and that byte
+    /// again. It also fails when a near miss proves it: that byte again with no carriage return
+    /// or after a wrap that held a line feed or after no wrap; another byte after the carriage
+    /// return; two bytes drawn again; the byte drawn twice again; or a foreign byte. The plain
+    /// echo and the older wraps still prove it.
+    #[test]
+    fn zsh_s_wrap_that_draws_one_byte_again_proves_the_line() {
+        let (line, typing) = long_line();
+        for at in gaps(line.len()) {
+            // `X` stands for the byte after the wrap and `Y` for the one after that.
+            let cases: [(&str, &[u8], bool); 14] = [
+                ("zsh's wrap", b" \r\x1b[KX\r", true),
+                ("zsh's wrap, no erase", b" \rX\r", true),
+                ("no wrap", b"", true),
+                ("a space and a carriage return", b" \r", true),
+                ("a line feed", b"\r\n", true),
+                ("again, no carriage return", b" \rX", false),
+                ("again after a line feed", b" \r\nX\r", false),
+                ("again after no wrap", b"X\r", false),
+                ("again after a carriage return", b"\rX\r", false),
+                ("another byte", b" \rX\r-", false),
+                ("a foreign byte", b" \rX-\r", false),
+                ("drawn twice again", b" \rX\rX\r", false),
+                ("a wrap after the byte drawn again", b" \rX\r \r", false),
+                ("two drawn again", b" \rXY\r", false),
+            ];
+            for (name, form, proven) in cases {
+                let Some(wrap) = form
+                    .iter()
+                    .map(|byte| match byte {
+                        b'X' => line.get(at).copied(),
+                        b'Y' => line.get(at + 1).copied(),
+                        byte => Some(*byte),
+                    })
+                    .collect::<Option<Vec<u8>>>()
+                else {
+                    // The line has no byte after the wrap's next one.
+                    continue;
+                };
+                let out = wrapped(&line, at, &wrap, true);
+                assert_eq!(
+                    Echo::new(&typing.echo, COLS).shown(&out),
+                    proven,
+                    "{name} after byte {at}"
+                );
+                if proven {
+                    for cut in 0..out.len() {
+                        let mut seen = Echo::new(&typing.echo, COLS);
+                        assert!(
+                            !seen.shown(&out[..cut]) && seen.shown(&out[cut..]),
+                            "{name} after byte {at}, split at {cut}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// It fails when zsh's wrap counts as more than one wrap, or as none: two of them prove the
+    /// line at a width that allows two and not at one that allows one.
+    #[test]
+    fn zsh_s_wrap_counts_as_one_wrap() {
+        let (line, typing) = long_line();
+        let first = gaps(line.len()).start;
+        let second = first + 7;
+        let mut out = b"$ ".to_vec();
+        out.extend_from_slice(&line[..first]);
+        for (from, to) in [(first, second), (second, line.len())] {
+            out.extend_from_slice(b" \r\x1b[K");
+            out.push(line[from]);
+            out.push(b'\r');
+            out.extend_from_slice(&line[from..to]);
+        }
+        out.extend_from_slice(b"\r\n");
+        for (cols, proven) in [(14, true), (15, false), (COLS, false)] {
+            assert_eq!(
+                Echo::new(&typing.echo, cols).shown(&out),
+                proven,
+                "at a width of {cols}"
+            );
+        }
+    }
+
+    /// It fails when the wrap zsh's line editor writes after a line whose last byte lands in the
+    /// terminal's last column does not prove the line, with or without its erases, also split
+    /// across frames at each byte, and also when the line's last byte is a space. It also fails
+    /// when a near miss proves it after the echo's last byte: a space with no carriage return, a
+    /// space and a line feed, two spaces, a space then a byte that shows, a byte that shows, or
+    /// two such wraps.
+    #[test]
+    fn zsh_s_wrap_after_the_line_s_last_byte_proves_the_line() {
+        let (line, typing) = long_line();
+        let mut spaced = line.clone();
+        if let Some(last) = spaced.last_mut() {
+            *last = b' ';
+        }
+        let spaced_typing = Typing::new(&spaced);
+        let cases: [(&str, &[u8], bool); 11] = [
+            ("zsh's wrap", b" \r\x1b[K\x1b[K\x1b[?2004l\r\r\n", true),
+            ("zsh's wrap, no erase", b" \r\r\r\n", true),
+            ("a space and a carriage return", b" \r\n", true),
+            ("no wrap", b"\r\n", true),
+            ("a space and a line feed", b" \n", false),
+            ("a space, no carriage return", b" \x1b[K\n", false),
+            ("two spaces", b"  \r\r\n", false),
+            ("a space and a byte", b" -\r\n", false),
+            ("a space, a return and a byte", b" \r-\r\n", false),
+            ("a byte", b"-\r\n", false),
+            ("two wraps", b" \r \r\r\n", false),
+        ];
+        for (line, typing) in [(&line, &typing), (&spaced, &spaced_typing)] {
+            for (name, end, proven) in cases {
+                let mut out = b"$ ".to_vec();
+                out.extend_from_slice(line);
+                out.extend_from_slice(end);
+                assert_eq!(Echo::new(&typing.echo, COLS).shown(&out), proven, "{name}");
+                if proven {
+                    for cut in 0..out.len() {
+                        let mut seen = Echo::new(&typing.echo, COLS);
+                        assert!(
+                            !seen.shown(&out[..cut]) && seen.shown(&out[cut..]),
+                            "{name}, split at {cut}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// It fails when zsh's wrap after the line's last byte is not counted as a wrap: with one
+    /// wrap inside the echo it proves the line at a width that allows two and not at one that
+    /// allows one.
+    #[test]
+    fn zsh_s_wrap_after_the_line_s_last_byte_counts_as_a_wrap() {
+        let (line, typing) = long_line();
+        for at in gaps(line.len()) {
+            for inner in [&b" \r"[..], b"\r\n", b" \rX\r"] {
+                let inner: Vec<u8> = inner
+                    .iter()
+                    .map(|byte| if *byte == b'X' { line[at] } else { *byte })
+                    .collect();
+                let mut out = wrapped(&line, at, &inner, false);
+                out.extend_from_slice(b" \r\x1b[K\x1b[K\r\r\n");
+                for (cols, proven) in [(14, true), (15, false), (COLS, false)] {
+                    assert_eq!(
+                        Echo::new(&typing.echo, cols).shown(&out),
+                        proven,
+                        "a wrap after byte {at} at a width of {cols}"
+                    );
+                }
+            }
+        }
+        assert!(!shown(&[b"a \rab \r\r\n"]));
+        assert!(shown_at(1, &[b"a \rab \r\r\n"]));
+    }
+
     /// It fails when two wraps in two gaps of the echo prove the line at a width that allows one,
     /// or do not prove it at a width that allows two; or when three prove it at a width that
     /// allows two, or do not at a width that allows more.
@@ -1122,12 +1590,30 @@ mod tests {
         line
     }
 
-    /// Reads `terminal` into `seen` until it ends with a prompt, or fails at `deadline`.
+    /// Whether `seen` holds a prompt of `$ ` after its first line feed, or anywhere when
+    /// `anywhere`. zsh writes escape sequences after its prompt, so the prompt need not end it.
     #[cfg(target_os = "macos")]
-    fn read_to_prompt(terminal: &mut std::fs::File, seen: &mut Vec<u8>, deadline: Instant) {
+    fn prompted(seen: &[u8], anywhere: bool) -> bool {
+        let from = match seen.iter().position(|byte| *byte == b'\n') {
+            Some(at) => at,
+            None if anywhere => 0,
+            None => return false,
+        };
+        seen[from..].windows(2).any(|pair| pair == b"$ ")
+    }
+
+    /// Reads `terminal` into `seen` until it holds a prompt, after a line feed unless
+    /// `anywhere`, or fails at `deadline`.
+    #[cfg(target_os = "macos")]
+    fn read_to_prompt(
+        terminal: &mut std::fs::File,
+        seen: &mut Vec<u8>,
+        deadline: Instant,
+        anywhere: bool,
+    ) {
         use std::os::fd::AsRawFd;
         let mut buf = [0_u8; 4096];
-        while !seen.ends_with(b"$ ") {
+        while !prompted(seen, anywhere) {
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(
                 !left.is_zero(),
@@ -1148,13 +1634,14 @@ mod tests {
         }
     }
 
-    /// What `/bin/sh`, told `term` and a prompt of `$ `, shows on a terminal [`COLS`] wide
-    /// once `line` is typed after its line editor is up: from the typed line to its next prompt.
+    /// What the shell `argv` starts, told `term` and a prompt of `$ `, shows on a terminal
+    /// [`COLS`] wide once `line` is typed after its line editor is up: from the typed line to
+    /// its next prompt.
     /// The editor is up once the prompt shows and the terminal no longer echoes by itself, so
     /// every byte shown is the editor's own: the terminal's own echo, which proves a line typed
     /// before the editor is up, is not there to prove it.
     #[cfg(target_os = "macos")]
-    fn shown_by_a_ready_shell(term: &str, line: &[u8]) -> Vec<u8> {
+    fn shown_by_a_ready_shell(argv: &[&str], term: &str, line: &[u8]) -> Vec<u8> {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
@@ -1184,8 +1671,9 @@ mod tests {
         // SAFETY: openpty succeeded, so both are open and owned by nobody else.
         let (master, slave) =
             unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-        let mut shell = Command::new("/bin/sh");
+        let mut shell = Command::new(argv[0]);
         shell
+            .args(&argv[1..])
             .env_clear()
             .envs([
                 ("PS1", "$ "),
@@ -1206,13 +1694,13 @@ mod tests {
                 Ok(())
             });
         }
-        let mut child = shell.spawn().expect("start /bin/sh");
+        let mut child = shell.spawn().expect("start the shell");
         // The command holds copies of the terminal's other end, which keep it open.
         drop(shell);
         let mut terminal = std::fs::File::from(master);
         let deadline = Instant::now() + BOUND;
 
-        read_to_prompt(&mut terminal, &mut Vec::new(), deadline);
+        read_to_prompt(&mut terminal, &mut Vec::new(), deadline, true);
         loop {
             // SAFETY: an all-zero termios is a valid value of a plain C struct.
             let mut mode: libc::termios = unsafe { std::mem::zeroed() };
@@ -1232,7 +1720,7 @@ mod tests {
             .write_all(&Typing::new(line).typed)
             .expect("type the line");
         let mut shown = Vec::new();
-        read_to_prompt(&mut terminal, &mut shown, deadline);
+        read_to_prompt(&mut terminal, &mut shown, deadline, false);
         // The shell is this test's own child; it ends with the test either way.
         let _ = child.kill();
         let _ = child.wait();
@@ -1240,29 +1728,45 @@ mod tests {
     }
 
     /// It fails when a line typed after the shell's line editor is up is not proven on the
-    /// terminal type a launch tells its shell: a line that wraps nowhere in its proof, and lines
-    /// that wrap at places inside it. Control: on a dumb terminal the editor scrolls a long line
-    /// sideways with backspaces, which the proof does not take, so there such a line is proven
-    /// only when it comes before the editor is up.
+    /// terminal type a launch tells its shell, by `/bin/sh`, bash or zsh: a line that wraps
+    /// nowhere in its proof, lines that wrap at places inside it, where zsh draws the byte after
+    /// the wrap again, and a line whose last byte lands in the last column, where zsh wraps after
+    /// it. Control: on a dumb terminal the editor scrolls a long line sideways
+    /// with backspaces, which the proof does not take, so there such a line is proven only when it
+    /// comes before the editor is up.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_line_typed_after_the_line_editor_is_up_is_proven_on_the_launch_s_terminal() {
         let long = no_op_line(155);
-        let shown = shown_by_a_ready_shell("dumb", &long);
+        let shown = shown_by_a_ready_shell(&["/bin/sh"], "dumb", &long);
         assert!(
             !Echo::new(&Typing::new(&long).echo, COLS).shown(&shown),
             "control: a dumb terminal proved the line: {}",
             shown.escape_ascii()
         );
-        // The prompt takes two columns, so the first wrap comes after the line's 78th byte.
-        for len in [155, 80, 86, 93] {
-            let line = no_op_line(len);
-            let shown = shown_by_a_ready_shell(crate::launch_ask::TERM, &line);
-            assert!(
-                Echo::new(&Typing::new(&line).echo, COLS).shown(&shown),
-                "a line of {len} bytes: {}",
-                shown.escape_ascii()
-            );
+        let shells: [&[&str]; 3] = [
+            &["/bin/sh"],
+            &["/bin/bash", "--norc", "--noprofile"],
+            &["/bin/zsh", "-f"],
+        ];
+        for argv in shells {
+            if !Path::new(argv[0]).is_file() {
+                println!("SKIP: {} is not on this machine", argv[0]);
+                continue;
+            }
+            // The prompt takes two columns, so the first wrap comes after the line's 78th byte:
+            // at 80 bytes it falls before the echo's 15th byte, at 93 after its first, and at 78
+            // the line's last byte lands in the last column, where zsh wraps after it.
+            for len in [155, 80, 86, 93, 78] {
+                let line = no_op_line(len);
+                let shown = shown_by_a_ready_shell(argv, crate::launch_ask::TERM, &line);
+                assert!(
+                    Echo::new(&Typing::new(&line).echo, COLS).shown(&shown),
+                    "{} and a line of {len} bytes: {}",
+                    argv[0],
+                    shown.escape_ascii()
+                );
+            }
         }
     }
 
