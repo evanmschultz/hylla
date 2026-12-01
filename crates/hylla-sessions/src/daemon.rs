@@ -1328,7 +1328,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             return proto::write_json(&mut stream, Tag::Identity, &identity(core));
         }
         Ok(Some(Greeting::Handover(request))) => {
-            stream.set_write_timeout(Some(timeouts.client_write))?;
+            // An asker that already left must not stop the handover: macOS
+            // refuses to configure a socket its peer closed, and the answer's
+            // write then fails at once without blocking.
+            match stream.set_write_timeout(Some(timeouts.client_write)) {
+                Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {}
+                set => set?,
+            }
             let result = crate::handover::give(core, &request);
             if result.new_pid.is_some() {
                 // The new daemon holds the socket now: this one's kept value
@@ -2927,6 +2933,33 @@ mod tests {
             Err(DaemonError::ZeroInputTimeout)
         ));
         assert!(!socket.exists(), "a refused config still bound {socket:?}");
+    }
+
+    /// A handover whose asker closed before the daemon read its request still
+    /// runs: macOS refuses to configure a socket its peer closed, and that
+    /// refusal must not drop the handover. Only the answer cannot go out.
+    #[test]
+    fn a_handover_whose_asker_already_left_still_runs() {
+        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+        let request = Handover {
+            exe: "/nonexistent".into(),
+            timeout_ms: 1000,
+            client_write_timeout_ms: None,
+            open_timeout_ms: None,
+            input_timeout_ms: None,
+        };
+        proto::write_json(&mut client_end, Tag::Handover, &request).unwrap();
+        drop(client_end);
+        // No host: the handover itself fails at once, and nothing moves.
+        let core = Arc::new(Core::new(second(), None));
+        match serve_client(1, daemon_end, &core) {
+            Err(ProtoError::Io(e)) => assert_eq!(
+                e.kind(),
+                io::ErrorKind::BrokenPipe,
+                "the handover never ran: {e}"
+            ),
+            other => panic!("only the answer was meant to fail: {other:?}"),
+        }
     }
 
     /// A terminal failure that is not the shell going away ends the client
