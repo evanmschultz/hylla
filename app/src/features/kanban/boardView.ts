@@ -15,7 +15,13 @@ import type {
   KanbanCard,
   KanbanFreeCard,
 } from "@/lib/hylla/types";
-import { attachmentCount, isBoardCard, onBoardFace } from "./board";
+import {
+  attachmentCount,
+  isBoardCard,
+  type LaidOutColumn,
+  layoutBoard,
+  onBoardFace,
+} from "./board";
 import { cardUnreceived } from "./recipients";
 
 export const BOARD_SORTS = [
@@ -29,8 +35,8 @@ export type BoardSort = (typeof BOARD_SORTS)[number];
 
 /**
  * The board's own order is the default: the latest activity on top, and a
- * card the person dragged where they put it until its next activity
- * (DL-616 item 1, DL-619 item 2). The order is the desktop's, so every
+ * card the person dragged where they put it until its next activity. The
+ * order is the desktop's, so every
  * screen shows the same one.
  */
 export const DEFAULT_SORT: BoardSort = "board";
@@ -70,7 +76,7 @@ export interface BoardFilter {
   /**
    * What the search box holds. A card whose name or text holds the words
    * shows at once; the board search (the MCP's own) then adds the cards it
-   * finds only in a thread or by meaning (DL-560).
+   * finds only in a thread or by meaning.
    */
   text: string;
   /** One declared column, by id. */
@@ -83,7 +89,7 @@ export interface BoardFilter {
   files: boolean;
   /**
    * Cards where something was sent and one of its recipients has not said
-   * it was received (DL-439 item 7).
+   * it was received.
    */
   unreceived: boolean;
 }
@@ -138,7 +144,7 @@ export function searchWords(text: string): string[] {
 }
 
 /**
- * What the search box asks, by the board search's own rule (DL-560): the
+ * What the search box asks, by the board search's own rule: the
  * last word, while nothing follows it, is the start of a word; every other
  * word is whole.
  */
@@ -283,8 +289,8 @@ function isPinned(card: AnyCard): boolean {
  * `rank` is each found card's place in the board search's answer, best
  * first; "best" puts a card it does not hold after every card it does.
  *
- * Pinned cards come first in every sort, the latest change first among them
- * (DL-574 item 2, DL-619 item 3): pinning keeps a card on top and nowhere else.
+ * Pinned cards come first in every sort, the latest change first among them:
+ * pinning keeps a card on top and nowhere else.
  */
 export function compareCards(
   sort: ShownSort,
@@ -401,6 +407,44 @@ export function viewBoard(
     marks,
     within,
   };
+}
+
+/** A column as the board draws it, with how many cards it shows. */
+export interface ShownColumn extends LaidOutColumn {
+  count: number;
+}
+
+/**
+ * The columns the board draws, each with the cards it shows: the declared
+ * columns not hidden, or only `onlyColumn`, holding the cards of `shown`
+ * ({@link viewBoard}) for the run `runId`. A sub-card is drawn on a column
+ * only as a search result named in `within`; otherwise it shows only in its
+ * parent's opened card ({@link onBoardFace}).
+ */
+export function columnsShown(
+  shown: KanbanBoard,
+  runId: string | null,
+  onlyColumn: string | null,
+  within: ReadonlyMap<string, string | null> | undefined,
+): ShownColumn[] {
+  return layoutBoard(shown, runId)
+    .columns.filter((c) => onlyColumn === null || c.name === onlyColumn)
+    .map((c) => {
+      const boardCards = c.boardCards.filter(
+        (card) => onBoardFace(card) || within?.has(card.id) === true,
+      );
+      return { ...c, count: c.cards.length + boardCards.length, boardCards };
+    });
+}
+
+/** The id of every card the columns draw. */
+export function shownCardIds(columns: readonly ShownColumn[]): Set<string> {
+  const ids = new Set<string>();
+  for (const c of columns) {
+    for (const card of c.cards) ids.add(card.id);
+    for (const card of c.boardCards) ids.add(card.id);
+  }
+  return ids;
 }
 
 /**
