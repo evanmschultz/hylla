@@ -22,12 +22,16 @@
 
 use camino::Utf8PathBuf;
 use hylla_ingest::ContentRuntimeError;
-use hylla_model::{ArtifactRef, Edge, EdgeFamily, ModelError, Node, NodeId, Scope};
-use hylla_search::analytics::ConceptGroup;
+use hylla_model::{ArtifactRef, Edge, ModelError, Node, NodeId, Scope};
 use hylla_storage::{ArtifactMeta, StorageError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use thiserror::Error;
+
+pub use hylla_search::analytics::{
+    DECL_LEVEL_EXCLUDED_KINDS, GraphExclusions, GraphNode, GraphView, GraphViewEdge,
+    passes_decl_level_filter,
+};
 
 /// Every way an [`crate::api::FeApi`] call can fail.
 ///
@@ -415,30 +419,6 @@ pub struct ArtifactSummary {
     pub meta: ArtifactMeta,
 }
 
-/// Structural kinds excluded from the DEFAULT decl-level [`GraphView`] when
-/// a caller passes no explicit `kinds` allow-list: `registry.SlotAnchor` is
-/// pure rename-tracking bookkeeping and `code.ImportTarget` is a contentless
-/// stub no builder mints and no eviction predicate can reach, so a corpus may
-/// still hold one — neither is a declaration a human or agent viewing the graph
-/// wants to see by default.
-pub const DECL_LEVEL_EXCLUDED_KINDS: &[&str] = &["registry.SlotAnchor", "code.ImportTarget"];
-
-/// Returns whether `kind` should appear in a [`GraphView`] under `allow`
-/// (the caller's explicit kind filter).
-///
-/// An empty `allow` list means "decl-level default": everything except
-/// [`DECL_LEVEL_EXCLUDED_KINDS`]. A non-empty `allow` list is an exact
-/// allow-list — `kind` must be one of the named kinds. Matches the
-/// "empty filter = permissive" convention `hylla_model::NodeQuery::kinds`
-/// itself already documents.
-pub fn passes_decl_level_filter(kind: &str, allow: &[String]) -> bool {
-    if allow.is_empty() {
-        !DECL_LEVEL_EXCLUDED_KINDS.contains(&kind)
-    } else {
-        allow.iter().any(|k| k == kind)
-    }
-}
-
 /// A [`crate::api::FeApi::graph_view`] request.
 ///
 /// WIRE STRICTNESS (CG-3b): `deny_unknown_fields` because the ConceptGroup
@@ -573,136 +553,6 @@ impl SearchRequest {
             page_rows: None,
         }
     }
-}
-
-/// One [`GraphView`] node — the SLIM wire projection the FE graph render
-/// needs, NOT a full `hylla_model::Node`.
-///
-/// FE2A fork-A projection (NOT a cap): every node in scope is still returned
-/// and `GraphView::node_total` stays the true count — only each node's HEAVY
-/// per-node body (`content`, `locator`, `scope`, `version` window,
-/// `enrichment` payload) is dropped from the graph-view wire, because the
-/// canvas render only needs identity + a kind glyph + fold/enrich affordances.
-/// A caller wanting a node's full body pulls it from
-/// [`crate::api::FeApi::node_detail`] on click — one round trip per opened
-/// node, not the whole heavy corpus on every graph fetch.
-#[derive(Debug, Clone, Serialize)]
-pub struct GraphNode {
-    /// Stable node identity (the `node_detail` lookup key).
-    pub id: NodeId,
-    /// Human-readable display name (`hylla_model::NodeCore::name`).
-    pub name: String,
-    /// Structural kind (`hylla_model::NodeCore::kind`, e.g. `code.Function`) —
-    /// drives the render glyph/color.
-    pub kind: String,
-    /// True if some returned edge is a `contains` edge originating at this
-    /// node (i.e. it has at least one containment child in this view) — the
-    /// fold/expand affordance, computed without a second round trip.
-    pub has_children: bool,
-    /// True iff the source node carries `enrichment.is_some()` — a BOOLEAN
-    /// presence flag for the "summarized" badge, never the summary body
-    /// (which rides `node_detail`).
-    pub enriched: bool,
-}
-
-/// One [`GraphView`] edge — the SLIM wire projection, NOT a full
-/// `hylla_model::Edge`.
-///
-/// FE2A fork-A projection (NOT a cap): every edge in scope is still returned
-/// and `GraphView::edge_total` stays true — only the per-edge provenance body
-/// (`scope`, `algo_provenance`, `confidence`, `confidence_tier`, `veracity`,
-/// `version` window) is dropped, since the canvas render only needs the two
-/// endpoints and a relation label. Full edge provenance rides
-/// [`crate::api::FeApi::node_detail`]'s incoming/outgoing sets.
-#[derive(Debug, Clone, Serialize)]
-pub struct GraphViewEdge {
-    /// Source node id.
-    pub from: NodeId,
-    /// Target node id.
-    pub to: NodeId,
-    /// Structural edge-table family (the primary discriminator) — drives the
-    /// render style.
-    pub edge_family: EdgeFamily,
-    /// Dependency verb refining a `depends_on` row (`imports`/`calls`/…);
-    /// `None` on `contains`/`defines_value_of` (`hylla_model::Edge`
-    /// invariant: `Some` iff `edge_family == DependsOn`).
-    pub relation_kind: Option<String>,
-}
-
-/// What a [`GraphView`] did NOT draw, counted where the drop happens.
-///
-/// NO SILENT CAPS: the kind filter removes real nodes, so a viewer told only
-/// `node_total` is told a number it cannot reconcile against what the same
-/// scan saw. The per-kind breakdown is what lets a surface say WHICH
-/// declarations are absent rather than only how many.
-///
-/// Every count here is HEAD. `graph_view` sends no snapshot, version or
-/// git predicate, so its scan returns open windows only and a closed-window
-/// node is in neither `node_total` nor `nodes`.
-///
-/// The two edge counts are SEPARATE because they answer different questions
-/// and have different fixes: one is the viewer's own filter talking back, the
-/// other is an endpoint this call never saw at all. A single merged figure
-/// cannot tell a reader whether widening `kinds` would bring the edge back.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct GraphExclusions {
-    /// Nodes dropped by the kind filter. `node_total + nodes` equals the
-    /// open-window node count of `scope`.
-    pub nodes: u64,
-    /// The same total split by node kind — the filter's own accounting, never
-    /// a re-scan.
-    pub nodes_by_kind: std::collections::BTreeMap<String, u64>,
-    /// Undrawable edges whose every missing endpoint WAS dropped by this
-    /// call's kind filter — so widening `kinds` would restore them. These
-    /// edges ARE still in `edges` and DO count toward `edge_total`; nothing is
-    /// filtered twice.
-    pub edges_dangling_filtered: u64,
-    /// Undrawable edges with at least one endpoint this call never scanned at
-    /// all: outside `scope`, on a closed window, or an id no node carries.
-    /// Widening `kinds` would NOT restore these, which is exactly why they are
-    /// not pooled with the filtered count.
-    ///
-    /// An edge missing endpoints of both classes lands HERE: the unresolved
-    /// endpoint is the cause the viewer cannot act on, and the buckets stay
-    /// disjoint so their sum is the true undrawable total.
-    pub edges_dangling_unresolved: u64,
-}
-
-/// A [`crate::api::FeApi::graph_view`] result.
-///
-/// `node_total`/`edge_total` are the TRUE counts of what this call's
-/// underlying scan found (both `nodes`/`edges` storage reads are
-/// cursor-drained to completion, never a bounded page) — `truncated` stays
-/// `false` unconditionally because this method never bounds its own read,
-/// closing the exact "`GraphForArtifact` silently truncates AND lies about
-/// totals" gap the v1 postmortem calls out (NO SILENT CAPS).
-///
-/// `nodes`/`edges` are SLIM projections ([`GraphNode`]/[`GraphViewEdge`], not
-/// `hylla_model::Node`/`Edge`): every node/edge is still present and the
-/// totals stay true (`truncated: false`) — only each row's heavy per-item body
-/// is dropped from the graph wire, since it lives on `node_detail`. This is a
-/// wire shape, NOT a NO-SILENT-CAPS violation: nothing is omitted, only
-/// per-row detail deferred.
-#[derive(Debug, Clone, Serialize)]
-pub struct GraphView {
-    /// Every node passing the kind filter, slim-projected.
-    pub nodes: Vec<GraphNode>,
-    /// Every edge in `scope`, slim-projected.
-    pub edges: Vec<GraphViewEdge>,
-    /// `nodes.len()` — named explicitly (rather than left implicit) so a
-    /// caller has one field to compare against `nodes.len()` as a
-    /// self-consistency check.
-    pub node_total: u64,
-    /// `edges.len()`, same rationale as `node_total`.
-    pub edge_total: u64,
-    /// Always `false` — see the struct doc.
-    pub truncated: bool,
-    /// What this call could not draw, so a viewer can reconcile `node_total`
-    /// against the open-window node count of `scope` and can tell a
-    /// filtered-out endpoint from one that was never scanned.
-    pub excluded: GraphExclusions,
-    /// Populated only when the request set `include_concept_groups: true`.
-    pub concept_groups: Vec<ConceptGroup>,
 }
 
 /// A [`crate::api::FeApi::node_detail`] result: one node plus its full
@@ -2590,23 +2440,6 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-
-    #[test]
-    fn empty_kind_filter_excludes_decl_level_bookkeeping_kinds() {
-        assert!(!passes_decl_level_filter("registry.SlotAnchor", &[]));
-        assert!(!passes_decl_level_filter("code.ImportTarget", &[]));
-        assert!(passes_decl_level_filter("code.Function", &[]));
-    }
-
-    #[test]
-    fn explicit_kind_filter_is_an_exact_allow_list() {
-        let allow = vec!["code.Function".to_string()];
-        assert!(passes_decl_level_filter("code.Function", &allow));
-        assert!(!passes_decl_level_filter("file.Source", &allow));
-        // Even a normally-excluded bookkeeping kind is allowed if the
-        // caller explicitly asked for it.
-        assert!(!passes_decl_level_filter("registry.SlotAnchor", &allow));
-    }
 
     #[test]
     fn parse_node_id_round_trips_a_plain_string() {

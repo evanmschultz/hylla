@@ -9,8 +9,9 @@ use crate::SettingsError;
 use crate::db::{Connection, Row, Value};
 use crate::retry::query_rows_with_lock_retry;
 
-/// Current UTC time formatted RFC 3339 — the on-disk form of every
-/// `updated_at`/`created_at` column. UTC-only keeps the text total-orderable.
+/// Current UTC time formatted RFC 3339: the on-disk form of every
+/// `updated_at`/`created_at` column. The text is not ordered: compare two
+/// stored times through [`rfc3339_instant`].
 pub(crate) fn now_rfc3339() -> Result<String, SettingsError> {
     format_rfc3339(OffsetDateTime::now_utc())
 }
@@ -19,6 +20,18 @@ pub(crate) fn now_rfc3339() -> Result<String, SettingsError> {
 /// stamp read back out of a row and one written into one cannot differ in shape.
 pub(crate) fn format_rfc3339(at: OffsetDateTime) -> Result<String, SettingsError> {
     at.format(&Rfc3339).map_err(SettingsError::time_format)
+}
+
+/// The instant a stored RFC 3339 time names, or `None` when it does not parse.
+///
+/// Stored times are compared through this, never as text: the formatter cuts
+/// trailing zeros from the fraction of a second, so `…00Z`, `…00.12345Z` and
+/// `…00.123457Z` are all written and their text order is not their time order.
+/// `None` orders before every instant, so a time that does not parse never
+/// wins a pick of the latest.
+#[must_use]
+pub fn rfc3339_instant(raw: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(raw, &Rfc3339).ok()
 }
 
 /// Parses a stored RFC 3339 timestamp back to [`OffsetDateTime`].

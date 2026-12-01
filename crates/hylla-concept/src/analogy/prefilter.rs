@@ -1,7 +1,7 @@
 //! Embeddings PREFILTER over concept SUMMARIES (never bare labels) — the
 //! cheap first stage of the required prefilter + LLM-pairwise-verdict
-//! analogy pipeline (SPEC §4.3.2: "Analogy = embeddings PREFILTER + LLM
-//! pairwise VERDICT (both), not slug-match"). Ranks candidate cross-domain
+//! analogy pipeline: analogy is an embeddings PREFILTER plus an LLM pairwise
+//! VERDICT, both, never a slug match. Ranks candidate cross-domain
 //! concept pairs by cosine similarity over their summary embeddings and
 //! keeps only the top `budget` pairs at or above the per-model embed
 //! threshold, so the expensive LLM judge only ever sees a bounded,
@@ -31,10 +31,10 @@ pub struct PrefilterConcept<'a> {
     pub id: &'a str,
     /// The domain this concept instance was extracted from — only
     /// cross-domain pairs are analogy candidates; same-domain slug matches
-    /// are the cheap floor this pipeline is not for (SPEC §4.3.2).
+    /// are the cheap floor this pipeline is not for.
     pub domain: &'a str,
     /// The grounded, containment-summarized text embedded for similarity —
-    /// NEVER the bare label (SPEC-delta CHANGE: label-only
+    /// NEVER the bare label (label-only
     /// embeddings-as-verdict is the exact degenerate baseline the analogy
     /// design forbids).
     pub summary: &'a str,
@@ -56,7 +56,7 @@ pub struct RankedPair {
 /// The prefilter's output: the ranked, budget-truncated pairs plus explicit
 /// truncation reporting.
 ///
-/// §1.1.22 NO SILENT CAPS: `budget` is the one explicit truncation this
+/// No silent caps: `budget` is the one explicit truncation this
 /// pipeline applies, and it must always be reported, never hidden inside a
 /// shortened `Vec` a caller has no way to distinguish from "there were
 /// simply no more candidates".
@@ -72,15 +72,15 @@ pub struct PrefilterOutcome {
     /// actually cut candidates that had cleared the threshold.
     pub truncated: bool,
     /// Every over-cap concept the embeddings guard rejected (pre-flight OR
-    /// provider-isolated), as a REPORTED [`FallbackEvent`] (§1.1.22 NO SILENT
-    /// CAPS): an over-cap summary is EXCLUDED from ranking (its siblings still
+    /// provider-isolated), as a REPORTED [`FallbackEvent`] (no silent
+    /// caps): an over-cap summary is EXCLUDED from ranking (its siblings still
     /// rank) but never silently dropped. Empty for the pure [`rank_pairs`] path
     /// (no embedding, no cap enforcement); populated by [`embed_and_rank`].
     pub fallback_events: Vec<FallbackEvent>,
 }
 
 /// The Em1/EM1WB pre-flight guard wiring [`embed_and_rank`] needs to enforce the
-/// per-model input cap and REPORT every over-cap concept (§6.3.2, §1.1.22).
+/// per-model input cap and REPORT every over-cap concept.
 ///
 /// Resolved by the wiring caller from `hylla_config` (this crate stays the
 /// pipeline; config resolution stays at the seam) — the cap/margin come from
@@ -94,14 +94,14 @@ pub struct EmbedGuard {
     /// Real per-model token counter driving the pre-flight estimate.
     pub counter: TokenCounter,
     /// Canonical over-cap fallback policy token, stamped into each event and fed
-    /// to the §6.3.2.3 phase matrix (concept summaries = the SUMMARY phase).
+    /// to the over-cap fallback phase matrix (concept summaries = the SUMMARY phase).
     pub fallback_policy: SmolStr,
     /// Correlates every emitted [`FallbackEvent`] back to the caller's run/pass.
     pub run_id: SmolStr,
     /// Caller-supplied 1-based resummarize attempt for THIS pass (finding S4).
     ///
     /// Threaded from the caller (`LinkCorpusParams.resummarize_attempt`) so the
-    /// §6.3.2.3 terminal-reject boundary is REACHABLE: a re-run after `N` shorter
+    /// terminal-reject boundary is REACHABLE: a re-run after `N` shorter
     /// regenerations passes `N+1`, and once it exceeds
     /// [`hylla_llm::MAX_RESUMMARIZE_ATTEMPTS`] the resolved outcome becomes
     /// terminal `Reject` instead of an unbounded loop of `Resummarize { attempt:
@@ -196,11 +196,11 @@ pub fn rank_pairs(
 /// the successfully-embedded cross-domain pairs with [`rank_pairs`].
 ///
 /// The `guard` enforces the per-model cap BEFORE any input reaches the wire
-/// (§1.1.22 NO SILENT CAPS): each over-cap concept — rejected pre-flight OR
+/// (no silent caps): each over-cap concept — rejected pre-flight OR
 /// isolated by the provider — is EXCLUDED from ranking and surfaced as a
 /// [`FallbackEvent`] in [`PrefilterOutcome::fallback_events`], while its
 /// under-cap siblings still embed and rank. Concept summaries are the SUMMARY
-/// phase (§6.3.2.3), so each event's action is resolved via the phase matrix
+/// phase, so each event's action is resolved via the phase matrix
 /// with the guard's configured policy.
 ///
 /// # Errors
@@ -301,7 +301,7 @@ pub(crate) async fn embed_guarded<'a>(
 /// targets, so the REAL count is carried verbatim — never a `u32::MAX` clamp
 /// that would fabricate a bogus number on the very field meant to report the
 /// over-cap honestly (finding S6). The outcome is the SUMMARY-phase action the
-/// §6.3.2.3 matrix resolves for the guard's policy at the caller-supplied
+/// fallback phase matrix resolves for the guard's policy at the caller-supplied
 /// `guard.resummarize_attempt` (finding S4 — a 1-based, boundary-reachable
 /// attempt, not a hardcoded `1` that could never reach terminal reject).
 fn over_cap_event(
@@ -785,7 +785,7 @@ mod tests {
     async fn threaded_resummarize_attempt_past_the_bound_reports_terminal_reject() {
         // Finding S4 regression: BEFORE the fix `over_cap_event` hardcoded
         // attempt 1, so a `resummarize` policy could NEVER report terminal reject
-        // — the §6.3.2.3 bound was unreachable. With the caller-supplied attempt
+        // — the terminal-reject bound was unreachable. With the caller-supplied attempt
         // threaded through `EmbedGuard`, a pass that already exhausted the bound
         // (attempt = MAX + 1) resolves the SUMMARY-phase `resummarize` policy to
         // terminal `Reject`, proving the boundary is now reachable end to end.
