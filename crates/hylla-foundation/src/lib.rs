@@ -1,4 +1,4 @@
-//! Foundation tests for the founding ingest model (DL-345, DL-346, DL-348).
+//! Foundation tests for the founding ingest model.
 //!
 //! Everything lives under `tests/`: each target asserts one founding behaviour
 //! over `fixtures/foundation/` ingested through the real CLI ingest path into a
