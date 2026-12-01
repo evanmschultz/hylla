@@ -6,7 +6,7 @@
 //! pass when the wdio binary is not declared. The app runs on its own fresh
 //! data dir, never the developer's.
 
-mod real_app;
+use crate::real_app;
 
 use std::time::Duration;
 

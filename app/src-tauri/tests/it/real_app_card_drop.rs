@@ -16,7 +16,7 @@
 
 #![cfg(target_os = "macos")]
 
-mod real_app;
+use crate::real_app;
 
 use std::path::Path;
 use std::time::Duration;
@@ -403,7 +403,7 @@ async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
 }
 
 /// Shows the board, opens `card` on it, and opens its comment box, which a
-/// card shows folded until the person opens it (DL-605 item 3).
+/// card shows folded until the person opens it.
 async fn open_card(app: &RealApp, card: &str) {
     app.until_ok(
         "the card open on the real board, its comment box open",

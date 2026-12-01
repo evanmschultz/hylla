@@ -9,7 +9,7 @@
 //! Opt-in: it opens a window and wants a real corpus, so it reports a named SKIP
 //! rather than a silent pass when its declaration is absent.
 
-mod real_app;
+use crate::real_app;
 
 use std::time::{Duration, Instant};
 

@@ -7,7 +7,7 @@
 
 #![cfg(target_os = "macos")]
 
-mod background;
+use crate::background;
 
 use std::path::Path;
 use std::time::{Duration, Instant};

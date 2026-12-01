@@ -8,7 +8,7 @@
 //! background (`background::launch`). The pre-build `none` path is locked by
 //! `desktop_settings_refusal.rs`.
 
-mod background;
+use crate::background;
 
 use std::path::Path;
 use std::time::{Duration, Instant};

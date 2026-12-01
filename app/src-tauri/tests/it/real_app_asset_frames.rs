@@ -12,7 +12,7 @@
 //! or served by the loopback server, and carries its script inline, since a
 //! relative script address does not resolve under an asset address.
 
-mod real_app;
+use crate::real_app;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

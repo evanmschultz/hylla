@@ -15,7 +15,7 @@
 //! fails it as NOT RUN. The specs' own SKIP counts as a failure here: a spec
 //! that did not run proved nothing.
 
-mod real_app;
+use crate::real_app;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]

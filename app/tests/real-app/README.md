@@ -7,7 +7,7 @@ Playwright cannot reach this. Playwright talks to the devserver over HTTP, and
 Tauri branch had no test at all. `tauri::test`'s mock runtime has no webview, so
 it cannot cover it either.
 
-The test lives at `app/src-tauri/tests/real_app_ipc.rs`.
+The test lives at `app/src-tauri/tests/it/real_app_ipc.rs`.
 
 ## What it covers that Playwright cannot
 
@@ -144,11 +144,11 @@ Each call is made on the real app and on the fake, and the answers must match.
 with Enter, the name limit, reset, close) and "Reset terminal" from the
 command palette on the app's own terminal service.
 
-`src-tauri/tests/real_app_files.rs` runs the file specs on an app it starts in
+`src-tauri/tests/it/real_app_files.rs` runs the file specs on an app it starts in
 the background, on a throwaway home and data dir.
-`src-tauri/tests/real_app_terminals.rs` runs `terminals.test.ts` on an app of
+`src-tauri/tests/it/real_app_terminals.rs` runs `terminals.test.ts` on an app of
 its own: it takes the app's focus and windows, so beside the file specs in one
-app it broke them. `src-tauri/tests/real_app_type_look.rs` runs
+app it broke them. `src-tauri/tests/it/real_app_type_look.rs` runs
 `type-look.test.ts` on an app of its own too, after seeding the cards it
 measures: it changes the window's text size as it goes. A skipped spec fails
 any of them. `cargo xtask ci-job real-app` runs all three, with the rest of

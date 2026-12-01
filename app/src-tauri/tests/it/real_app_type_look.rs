@@ -15,7 +15,7 @@
 //! SKIPPED; asked for with `--run-ignored`, it must run, so a missing binary
 //! fails it as NOT RUN, and the spec's own SKIP fails it too.
 
-mod real_app;
+use crate::real_app;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};

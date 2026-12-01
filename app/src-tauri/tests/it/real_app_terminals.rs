@@ -11,11 +11,10 @@
 //! SKIPPED; asked for with `--run-ignored`, it must run, so a missing binary
 //! fails it as NOT RUN, and the spec's own SKIP fails it too.
 
-mod real_app;
+use crate::real_app;
 
 #[cfg(target_os = "macos")]
-#[path = "terminal_process_tree/mod.rs"]
-mod terminal_process_tree;
+use crate::terminal_process_tree;
 
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]

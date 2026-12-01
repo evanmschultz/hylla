@@ -9,7 +9,7 @@
 //! Each round also reads whether AppKit counts the window occluded, so a run
 //! says how many of its rounds proved this for a window nobody could see.
 
-mod real_app;
+use crate::real_app;
 
 use real_app::RealApp;
 

@@ -14,7 +14,7 @@ import type { WebDriver } from "./webdriver";
  * WHAT THE PAGE KEPT JUST BEFORE A QUIT IS THERE AFTER A RELAUNCH, AND WHAT
  * IT COULD NOT KEEP IS LOGGED AS IT QUITS ANYWAY, WITH NOTHING ASKED, on the
  * real desktop app. Two specs on one data dir, home and bundle id
- * (`quit_flush` in `src-tauri/tests/real_app_board_specs.rs`):
+ * (`quit_flush` in `src-tauri/tests/it/real_app_board_specs.rs`):
  *
  *   quit-flush-before.test.ts  writes, then quits
  *                              `HYLLA_REALAPP_QUIT_FLUSH_WAIT_MS` after the

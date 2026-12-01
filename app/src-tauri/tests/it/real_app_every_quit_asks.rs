@@ -14,7 +14,7 @@
 
 #![cfg(target_os = "macos")]
 
-mod real_app;
+use crate::real_app;
 
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::SocketAddr;

@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use common::{git_available, GitRepoFixture};
 use hylla_app_lib::modules::fs::to_canon;
