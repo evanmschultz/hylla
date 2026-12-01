@@ -24,7 +24,7 @@ use crate::handlers::verdict::{
     AnalogyPairId, AnalogyPairIdError, AnalogyQueueError, PairContext, PrefilterRun, QueueOutcome,
     RecordedVerdict, pair_context, plan_candidates, record_verdict,
 };
-use crate::policy::{AnalogyPolicyError, SettingRows, analogy_policy};
+use crate::policy::{AnalogyPolicyError, ConceptAnalogyPolicy, SettingRows, analogy_policy};
 use crate::{ConceptSenseId, SenseSelection};
 
 /// The declared embedding stage the prefilter runs under.
@@ -271,6 +271,43 @@ pub async fn submit_concept_batch<H: ConceptHost>(
     })
 }
 
+/// What the prefilter runs under: the declared analogy policy, the host's
+/// declared embedder, and the embed threshold declared for that embedder's
+/// model.
+pub(crate) struct PrefilterDeclaration<'a> {
+    /// The declared analogy policy.
+    pub(crate) policy: ConceptAnalogyPolicy,
+    /// The host's declared embedder.
+    pub(crate) embedding: PrefilterEmbedding<'a>,
+    /// The embed threshold declared for the embedder's model.
+    pub(crate) embed_threshold: f64,
+}
+
+/// Reads what the prefilter runs under. A concept submit that queues a pair
+/// asks this, and the extract feed asks it before it hands out work, so both
+/// refuse the same missing policy, embedder or threshold in the same words.
+///
+/// # Errors
+/// [`ConceptSubmitError::Policy`] when the policy is absent or unreadable;
+/// the host's error when it cannot embed; [`ConceptSubmitError::Queue`] when
+/// the policy holds no thresholds for the embedder's model.
+pub(crate) async fn prefilter_declaration<H: ConceptHost>(
+    host: &H,
+) -> Result<PrefilterDeclaration<'_>, ConceptSubmitError<H::Error>> {
+    let policy = analogy_policy(host).await?;
+    let embedding = host
+        .prefilter_embedding()
+        .map_err(ConceptSubmitError::Host)?;
+    let embed_threshold = thresholds_for(&policy.thresholds, embedding.model)
+        .map_err(AnalogyQueueError::from)?
+        .embed;
+    Ok(PrefilterDeclaration {
+        policy,
+        embedding,
+        embed_threshold,
+    })
+}
+
 /// Runs the embeddings prefilter for `focus` and queues every kept pair.
 ///
 /// The graph is read first: when no cross-artifact pair exists, nothing is
@@ -295,13 +332,11 @@ pub async fn queue_analogy_candidates<H: ConceptHost>(
             ..QueueOutcome::default()
         });
     }
-    let policy = analogy_policy(host).await?;
-    let embedding = host
-        .prefilter_embedding()
-        .map_err(ConceptSubmitError::Host)?;
-    let embed_threshold = thresholds_for(&policy.thresholds, embedding.model)
-        .map_err(AnalogyQueueError::from)?
-        .embed;
+    let PrefilterDeclaration {
+        policy,
+        embedding,
+        embed_threshold,
+    } = prefilter_declaration(host).await?;
     let guard = EmbedGuard {
         config: embedding.guard,
         counter: embedding.counter,
