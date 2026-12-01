@@ -699,7 +699,7 @@ mod tests {
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
             path: path.clone(),
-            route: router::route_declared(&path, true).expect("plain text"),
+            route: router::route(&path).expect("plain text"),
         };
         assert_eq!(walked.route, Route::PlainText);
         let size = SplitSize::checked_against_cap(

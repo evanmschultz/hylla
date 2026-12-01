@@ -393,12 +393,10 @@ mod file_root_kind_lockstep_tests {
         )
         .expect("under any cap");
 
-        // The plain-text route is the default; the walk declares it here.
-        let walked = walker::walk_source_routed(
+        let walked = walker::walk_source_declared(
             &crate::source::SourceTree::dir(root),
             &crate::skiplist::SkipList::shipped(),
             &crate::ignore_list::CallIgnore::none(),
-            true,
         )
         .expect("walk the fixture tree")
         .files;

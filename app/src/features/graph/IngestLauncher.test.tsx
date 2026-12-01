@@ -921,7 +921,7 @@ describe("refusal headings", () => {
 
   it("renders a line that heads no items as a plain line", async () => {
     const message =
-      "Hylla cannot parse 1 file. Nothing was ingested.\n- .jl: 1 file\nOr split the unsupported text files as plain text, a weaker result: drop `refuse_plain_text` from this call.\nNot read: 1 file.\n- Dot paths: 1 file: `.config/tool.jl`.";
+      "Hylla cannot read 1 file as declared. Nothing was ingested.\n- rows.jsonl: 1 file\nFix the file, or add it to this call's ignore list.\nNot read: 1 file.\n- Dot paths: 1 file: `.config/tool.jl`.";
     const { client } = desktopWith(refusing(message));
     await renderLauncher(client);
     await choose("ingest-type", "code");
@@ -934,7 +934,7 @@ describe("refusal headings", () => {
     ).toEqual(["Not read: 1 file."]);
     const lines = within(alert).getAllByTestId("ingest-error-line");
     expect(lines.map((l) => l.textContent)).toEqual([
-      "Or split the unsupported text files as plain text, a weaker result: drop refuse_plain_text from this call.",
+      "Fix the file, or add it to this call's ignore list.",
     ]);
     expect(lines[0].className).not.toContain("font-semibold");
   });

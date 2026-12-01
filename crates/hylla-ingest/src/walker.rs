@@ -78,7 +78,7 @@ pub struct Walk {
 }
 
 impl Walk {
-    fn push(&mut self, path: Utf8PathBuf, skip: &SkipList, ignore: &CallIgnore, plain_text: bool) {
+    fn push(&mut self, path: Utf8PathBuf, skip: &SkipList, ignore: &CallIgnore) {
         let reason = NotReadReason::of(&path, skip);
         // The surface readers honour the call's ignore list too, so an
         // ignored surface file is not read another way.
@@ -91,7 +91,7 @@ impl Walk {
             self.ignored_by_call += 1;
             return;
         }
-        match router::route_declared(&path, plain_text) {
+        match router::route(&path) {
             Some(route) => self.files.push(WalkedFile { path, route }),
             None => self.unsupported.push(path),
         }
@@ -124,15 +124,10 @@ pub fn walk_declared(
     skip: &SkipList,
     ignore: &CallIgnore,
 ) -> Result<Walk, WalkError> {
-    walk_dir(root, skip, ignore, true)
+    walk_dir(root, skip, ignore)
 }
 
-fn walk_dir(
-    root: &Utf8Path,
-    skip: &SkipList,
-    ignore: &CallIgnore,
-    plain_text: bool,
-) -> Result<Walk, WalkError> {
+fn walk_dir(root: &Utf8Path, skip: &SkipList, ignore: &CallIgnore) -> Result<Walk, WalkError> {
     refuse_file_root(root)?;
     let mut builder = WalkBuilder::new(root.as_std_path());
     builder.sort_by_file_name(|a, b| a.cmp(b));
@@ -164,7 +159,7 @@ fn walk_dir(
         let walked = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
         // Root-relative, so an ancestor of the checkout named `build` or
         // `target` cannot empty the artifact.
-        found.push(root_relative(root, &walked)?, skip, ignore, plain_text);
+        found.push(root_relative(root, &walked)?, skip, ignore);
     }
     Ok(found)
 }
@@ -195,28 +190,12 @@ pub fn walk_source_declared(
     skip: &SkipList,
     ignore: &CallIgnore,
 ) -> Result<Walk, WalkError> {
-    walk_source_routed(source, skip, ignore, true)
-}
-
-/// [`walk_source_declared`] under this ingest's plain-text declaration: with
-/// `plain_text` (the default), a file Hylla has no parser for is routed to the
-/// plain-text split; without it (the refusal switch) it is collected as
-/// unsupported.
-///
-/// # Errors
-/// As [`walk_source_declared`].
-pub fn walk_source_routed(
-    source: &SourceTree,
-    skip: &SkipList,
-    ignore: &CallIgnore,
-    plain_text: bool,
-) -> Result<Walk, WalkError> {
     let Some(tracked) = source.declared_files() else {
-        return walk_dir(source.root(), skip, ignore, plain_text);
+        return walk_dir(source.root(), skip, ignore);
     };
     let mut found = Walk::default();
     for path in tracked {
-        found.push(path.to_owned(), skip, ignore, plain_text);
+        found.push(path.to_owned(), skip, ignore);
     }
     Ok(found)
 }
@@ -664,19 +643,16 @@ mod tests {
             roots.push(base.join("checkout"));
         }
         for root in roots {
-            for plain_text in [false, true] {
-                let err = walk_source_routed(
-                    &SourceTree::dir(root.clone()),
-                    &SkipList::shipped(),
-                    &CallIgnore::none(),
-                    plain_text,
-                )
-                .expect_err("a file root is never walked");
-                assert!(
-                    matches!(&err, WalkError::RootNotADirectory { root: r } if *r == root),
-                    "{root}: {err:?}"
-                );
-            }
+            let err = walk_source_declared(
+                &SourceTree::dir(root.clone()),
+                &SkipList::shipped(),
+                &CallIgnore::none(),
+            )
+            .expect_err("a file root is never walked");
+            assert!(
+                matches!(&err, WalkError::RootNotADirectory { root: r } if *r == root),
+                "{root}: {err:?}"
+            );
         }
     }
 
@@ -709,9 +685,9 @@ mod tests {
         );
     }
 
-    /// A file with no parse route is collected by name, never routed and
-    /// never dropped: a paged document with no reader always, and a file with
-    /// no parser under the refusal switch. By default that file is plain text.
+    /// A file with no parse route, a paged document with no reader, is
+    /// collected by name, never routed and never dropped. A file with no
+    /// parser is plain text.
     #[test]
     fn unsupported_files_are_collected_not_routed() {
         let dir = TempDir::new().expect("tempdir");
@@ -734,23 +710,6 @@ mod tests {
         );
         assert_eq!(found.unsupported, ["book.epub"]);
         assert_eq!(found.ignored_by_call, 0);
-
-        let refused = walk_source_routed(
-            &SourceTree::dir(root.clone()),
-            &SkipList::shipped(),
-            &CallIgnore::none(),
-            false,
-        )
-        .expect("walk");
-        assert_eq!(
-            refused
-                .files
-                .iter()
-                .map(|f| f.path.as_str())
-                .collect::<Vec<_>>(),
-            ["lib.rs"]
-        );
-        assert_eq!(refused.unsupported, ["book.epub", "solver.jl"]);
     }
 
     /// Every file Hylla leaves out before routing is named, on a directory

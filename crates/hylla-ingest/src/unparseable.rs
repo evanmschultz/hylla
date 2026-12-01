@@ -46,18 +46,10 @@ pub struct Unparseable {
     pub formats: Vec<UnparseableFormat>,
     /// What the walk left out before routing, so the refusal hides nothing.
     pub not_read: crate::not_read::NotRead,
-    /// The switch to drop so unsupported text files are split as plain text
-    /// instead of refusing; `None` when every file here needs a reader or is
-    /// a paged document, which no text split can stand in for.
-    pub plain_text_opt_in: Option<&'static str>,
 }
 
 /// The setting that binds the PDF reader.
 pub const PDF_READER_SETTING: &str = "doc.pdfium_lib_path";
-
-/// The per-ingest switch that refuses a text file Hylla has no parser for
-/// instead of splitting it as plain text, spelled as every route declares it.
-pub const REFUSE_PLAIN_TEXT: &str = "refuse_plain_text";
 
 /// Text-route files that cannot be built as their route, found by reading
 /// them before any write. The whole ingest refuses.
@@ -170,10 +162,6 @@ impl Unparseable {
         if by_format.is_empty() {
             return None;
         }
-        let plain_text_opt_in = unsupported
-            .iter()
-            .any(|path| !crate::router::is_paged_without_reader(path))
-            .then_some(REFUSE_PLAIN_TEXT);
         let formats = by_format
             .into_iter()
             .map(|((format, reader), mut files)| {
@@ -194,7 +182,6 @@ impl Unparseable {
         Some(Self {
             formats,
             not_read: crate::not_read::NotRead::default(),
-            plain_text_opt_in,
         })
     }
 
@@ -320,12 +307,6 @@ impl Unparseable {
                 f,
                 "\nReady to paste: {}",
                 paste_ignores(self.ignore_patterns())
-            )?;
-        }
-        if let Some(flag) = self.plain_text_opt_in {
-            write!(
-                f,
-                "\nOr split the unsupported text files as plain text, a weaker result: drop `{flag}` from this call."
             )?;
         }
         if !self.not_read.is_empty() {
@@ -994,27 +975,9 @@ mod tests {
              `LICENSE` to this call's ignore list.\n\
              - .pdf: 1 file, e.g. paper.pdf. Needs a reader. Set `doc.pdfium_lib_path`, or add \
              `*.pdf` to this call's ignore list.\n\
-             Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.pdf'\n\
-             Or split the unsupported text files as plain text, a weaker result: drop \
-             `refuse_plain_text` from this call."
+             Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.pdf'"
         );
         assert_eq!(refusal.formats[0].files, paths(&["a.jl", "b/solver.jl"]));
-        let json = serde_json::to_value(&refusal).expect("serializes");
-        assert_eq!(json["plain_text_opt_in"], "refuse_plain_text", "{json}");
-    }
-
-    /// A refusal holding only documents that need a reader, or paged documents
-    /// with none, offers no text split: none can stand in for a reader.
-    #[test]
-    fn a_reader_only_refusal_names_no_plain_text_opt_in() {
-        for (unsupported, need_reader) in [
-            (paths(&[]), paths(&["paper.pdf"])),
-            (paths(&["book.epub"]), paths(&[])),
-        ] {
-            let refusal = Unparseable::from_files(&unsupported, &need_reader).expect("refusal");
-            assert_eq!(refusal.plain_text_opt_in, None);
-            assert!(!refusal.to_string().contains("plain_text"), "{refusal}");
-        }
     }
 
     fn declared_languages() -> crate::lsp::detect::LanguageServers {

@@ -32,8 +32,7 @@ pub enum Route {
     /// handled by `hylla-doc`'s `DocLoader` (Layer0 raw blob / Layer1 page
     /// images / Layer2 extracted text), landing with `Position == nil`.
     Doc,
-    /// A file Hylla has no parser for, split as plain text: the default for
-    /// every ingest. Never reached under the refusal switch.
+    /// A file Hylla has no parser for, split as plain text.
     PlainText,
     /// A `.jsonl` file: one JSON value per line, one record node per line.
     Jsonl,
@@ -62,27 +61,18 @@ const JSONL_EXTENSION: &str = "jsonl";
 /// The format name an env template is covered and refused under.
 const ENV_TEMPLATE_FORMAT: &str = "dotenv";
 
-/// Decides where `path`'s content should be ingested under the default
-/// declaration, or `None` when Hylla has no route for it: a file Hylla has no
-/// parser for is split as plain text ([`route_declared`]).
+/// Decides where `path`'s content should be ingested, or `None` when Hylla
+/// has no route for it. A file Hylla has no parser for is split as plain text.
 ///
 /// EPUB has no route: the only document loader reads PDF.
-#[must_use]
-pub fn route(path: &Utf8Path) -> Option<Route> {
-    route_declared(path, true)
-}
-
-/// [`route`] under this ingest's declaration: with `plain_text` (the default),
-/// a file Hylla has no parser for is split as plain text; without it (the
-/// refusal switch) it has no route and the caller refuses the whole ingest.
 ///
 /// Only the name decides here: whether the bytes are really text is checked
 /// when they are read, and a plain-text file that is not is left out unread.
 #[must_use]
-pub fn route_declared(path: &Utf8Path, plain_text: bool) -> Option<Route> {
+pub fn route(path: &Utf8Path) -> Option<Route> {
     // The walk already leaves every env file, key and certificate out;
-    // refusing them here too means no caller that routes a path itself, under
-    // any declaration, can hand their secrets to a builder.
+    // refusing them here too means no caller that routes a path itself can
+    // hand their secrets to a builder.
     if hylla_model::is_never_ingested(path) || crate::not_read::is_key_or_certificate(path) {
         return None;
     }
@@ -104,13 +94,13 @@ pub fn route_declared(path: &Utf8Path, plain_text: bool) -> Option<Route> {
         }
     }
     match Lang::for_path(path.as_str()) {
-        Lang::Text => plain_text.then_some(Route::PlainText),
+        Lang::Text => Some(Route::PlainText),
         lang => Some(Route::Bage(lang)),
     }
 }
 
-/// Whether `path` is a paged document no reader takes yet: it refuses under
-/// every declaration and never takes the plain-text route.
+/// Whether `path` is a paged document no reader takes yet: it refuses the
+/// ingest and never takes the plain-text route.
 #[must_use]
 pub fn is_paged_without_reader(path: &Utf8Path) -> bool {
     path.extension().is_some_and(|ext| {
@@ -169,17 +159,11 @@ mod tests {
         assert_eq!(at("page.mdx"), Some(Route::Bage(Lang::Markdown)));
     }
 
-    /// A file with no parser is split as plain text by default, and has no
-    /// route under the refusal switch.
+    /// A file with no parser is split as plain text.
     #[test]
-    fn unrecognized_extension_is_plain_text_unless_refused() {
+    fn unrecognized_extension_is_plain_text() {
         for path in ["solver.jl", "page.adoc", "styles.scss", "LICENSE"] {
             assert_eq!(at(path), Some(Route::PlainText), "{path}");
-            assert_eq!(
-                route_declared(Utf8Path::new(path), false),
-                None,
-                "{path} was given a route under the refusal switch"
-            );
         }
     }
 
@@ -187,28 +171,16 @@ mod tests {
     /// the plain-text route.
     #[test]
     fn epub_has_no_route_until_books_land() {
-        for plain_text in [false, true] {
-            for path in ["book.epub", "book.EPUB"] {
-                assert_eq!(
-                    route_declared(Utf8Path::new(path), plain_text),
-                    None,
-                    "{path}"
-                );
-            }
+        for path in ["book.epub", "book.EPUB"] {
+            assert_eq!(at(path), None, "{path}");
         }
     }
 
-    /// A private key or a certificate routes nowhere, under any declaration.
+    /// A private key or a certificate routes nowhere.
     #[test]
     fn a_key_or_certificate_never_routes() {
         for path in ["server.pem", "tls/site.KEY", "ca.crt", "id.p12", "cert.pfx"] {
-            for plain_text in [false, true] {
-                assert_eq!(
-                    route_declared(Utf8Path::new(path), plain_text),
-                    None,
-                    "{path} plain_text={plain_text}"
-                );
-            }
+            assert_eq!(at(path), None, "{path}");
         }
     }
 
@@ -226,27 +198,20 @@ mod tests {
             assert_eq!(at("NOTICE"), Some(Route::PlainText));
         }
 
-        /// The plain-text route reaches exactly the files the refusal switch
-        /// refuses: a parsed language, a document and a `.jsonl` keep their
-        /// own route.
+        /// The plain-text route reaches only files with no parser: a parsed
+        /// language, a document and a `.jsonl` keep their own route.
         #[test]
         fn plain_text_routes_only_files_with_no_parser() {
-            let declared = |path: &str| route_declared(Utf8Path::new(path), true);
             for path in ["notes.txt", "NOTICE", "solver.jl", "page.adoc"] {
-                assert_eq!(declared(path), Some(Route::PlainText), "{path}");
-                assert_eq!(
-                    route_declared(Utf8Path::new(path), false),
-                    None,
-                    "{path} routes under the refusal switch"
-                );
+                assert_eq!(at(path), Some(Route::PlainText), "{path}");
             }
-            assert_eq!(declared("src/lib.rs"), Some(Route::Bage(Lang::Rust)));
-            assert_eq!(declared("README.md"), Some(Route::Bage(Lang::Markdown)));
-            assert_eq!(declared("paper.pdf"), Some(Route::Doc));
-            assert_eq!(declared("rows.jsonl"), Some(Route::Jsonl));
+            assert_eq!(at("src/lib.rs"), Some(Route::Bage(Lang::Rust)));
+            assert_eq!(at("README.md"), Some(Route::Bage(Lang::Markdown)));
+            assert_eq!(at("paper.pdf"), Some(Route::Doc));
+            assert_eq!(at("rows.jsonl"), Some(Route::Jsonl));
         }
 
-        /// No env file routes anywhere, under any declaration: a
+        /// No env file routes anywhere: a
         /// `.env.<suffix>` name whose suffix is a parsed extension (`.json`,
         /// `.yml`, `.pdf`, `.jsonl`) would otherwise take that route.
         #[test]
@@ -264,45 +229,30 @@ mod tests {
                 ".env.jsonl",
                 ".env.Example",
             ] {
-                for plain_text in [false, true] {
-                    assert_eq!(
-                        route_declared(Utf8Path::new(path), plain_text),
-                        None,
-                        "{path} plain_text={plain_text}"
-                    );
-                }
+                assert_eq!(at(path), None, "{path}");
             }
         }
     }
 
-    /// An env template is ingested by its own declared rule under any
-    /// declaration; no other env file routes, and the template's name is exact.
+    /// An env template is ingested by its own declared rule; no other env
+    /// file routes, and the template's name is exact.
     #[test]
     fn an_env_template_routes_by_name_and_env_never_does() {
-        for plain_text in [false, true] {
-            let declared = |path: &str| route_declared(Utf8Path::new(path), plain_text);
-            assert_eq!(declared(".env.example"), Some(Route::EnvTemplate));
-            assert_eq!(declared("svc/.env.example"), Some(Route::EnvTemplate));
-            assert_eq!(declared(".env"), None, "plain_text={plain_text}");
-            assert_eq!(declared("svc/.ENV"), None, "plain_text={plain_text}");
-        }
+        assert_eq!(at(".env.example"), Some(Route::EnvTemplate));
+        assert_eq!(at("svc/.env.example"), Some(Route::EnvTemplate));
+        assert_eq!(at(".env"), None);
+        assert_eq!(at("svc/.ENV"), None);
         assert_eq!(
             Route::EnvTemplate.kind_name(Utf8Path::new(".env.example")),
             "dotenv"
         );
     }
 
-    /// `.jsonl` is a declared file rule, on under any declaration.
+    /// `.jsonl` is a declared file rule: one record per line.
     #[test]
-    fn jsonl_routes_one_record_per_line_under_any_declaration() {
-        for plain_text in [false, true] {
-            for path in ["data/rows.jsonl", "ROWS.JSONL"] {
-                assert_eq!(
-                    route_declared(Utf8Path::new(path), plain_text),
-                    Some(Route::Jsonl),
-                    "{path}"
-                );
-            }
+    fn jsonl_routes_one_record_per_line() {
+        for path in ["data/rows.jsonl", "ROWS.JSONL"] {
+            assert_eq!(at(path), Some(Route::Jsonl), "{path}");
         }
         assert_eq!(Route::Jsonl.kind_name(Utf8Path::new("rows.jsonl")), "jsonl");
         assert_eq!(

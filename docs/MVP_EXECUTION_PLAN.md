@@ -22,7 +22,7 @@ if TS-first/throughput ever dominates; wasmtime = fallback if guest-lang-agnosti
 
 ## 2. Unit specifications by track
 
-### Track F — the founding ingest model (DL-345, DL-346, DL-348 items 1-10)
+### Track F — the founding ingest model
 
 Credit: the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`), given
 its vocabulary by Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975). Each unit has
@@ -38,7 +38,7 @@ re-summarised up to the artifact (item 3; interim until the summary checker desi
 benchmarks against known-good baselines including graphify (item 9). U-DOC's check is
 `cargo xtask doc-foundation`, run inside `cargo xtask ci`.
 
-### Track S — static-analysis substrate (REQUIRED per SPEC §6.7.8/§6.2)
+### Track S — static-analysis substrate (REQUIRED)
 
 Below the declaration-level graph (bage outline → node per declaration block, system-created
 `contains`/import edges — never LLM-authored; polyglot via tree-sitter) sits the tier-2
@@ -47,9 +47,9 @@ Y, never released"). It is required scope.
 
 ```toon
 s_units[4]{id,unit,detail}:
-  S1,"bage tier-2 node contract","extend hylla-io/bage (OURS) node contract to emit sub-declaration resource/lifecycle/concurrency sites as tier-2 blocks: Allocation, ResourceAcquisition, ResourceRelease, EarlyReturn, Panic/Throw, Defer/Finally, Spawn, lock/unlock (§6.2 MVP set); opt-in per language adapter; declaration-level floor unchanged"
-  S2,"tier-2 ingest emission","hylla-ingest persists tier-2 nodes with contains parent-child + content-duplication invariant (§6.2); tier-2 = summary_required=false (§1.2.4.4 — NO LLM summary on sub-symbol nodes; summaries stay on tier-1 functions/methods/classes); edge sourcing per SPEC INV-063: tree-sitter within a unit, the LANGUAGE SERVER for every cross-file code edge with static resolution NEVER a fallback (DL-348 item 1), LLM only across the code-to-non-code boundary — structural edges NEVER LLM"
-  S3,"§6.12 static checks","graph-nav analyzers over tier-2: resource open/close pairing (missing ResourceRelease), lock/unlock balance, concurrency; findings surfaced via skills (§6.13), never verdicts"
+  S1,"bage tier-2 node contract","extend hylla-io/bage (OURS) node contract to emit sub-declaration resource/lifecycle/concurrency sites as tier-2 blocks: Allocation, ResourceAcquisition, ResourceRelease, EarlyReturn, Panic/Throw, Defer/Finally, Spawn, lock/unlock (the MVP set); opt-in per language adapter; declaration-level floor unchanged"
+  S2,"tier-2 ingest emission","hylla-ingest persists tier-2 nodes with contains parent-child + content-duplication invariant; tier-2 = summary_required=false (NO LLM summary on sub-symbol nodes; summaries stay on tier-1 functions/methods/classes); edge sourcing: tree-sitter within a unit, the LANGUAGE SERVER for every cross-file code edge with static resolution NEVER a fallback, LLM only across the code-to-non-code boundary — structural edges NEVER LLM"
+  S3,"static checks","graph-nav analyzers over tier-2: resource open/close pairing (missing ResourceRelease), lock/unlock balance, concurrency; findings surfaced via skills, never verdicts"
   S4,"drill-down deps (RM9 slice)","traverse open-source dep graph N layers (workflows, lockfiles) so a poisoned dep surface is navigable → dev pivots/pins the dep"
 ```
 
@@ -63,7 +63,7 @@ them. A walked language with no server and no declaration saying it needs none i
 
 ```toon
 sk_units[1]{id,unit,detail}:
-  Sk1,"skill rename sweep (ATOMIC docs+code)","crate hylla-skill; wire names hylla_skill_run/hylla_skill_list; SkillDef/SkillResult; SPEC §6.13/§6.14 + all normative docs swept; registry↔router parity green; clean break — no aliases"
+  Sk1,"skill rename sweep (ATOMIC docs+code)","crate hylla-skill; wire names hylla_skill_run/hylla_skill_list; SkillDef/SkillResult; all normative docs swept; registry↔router parity green; clean break — no aliases"
 ```
 
 ### Track Em — embedding guard + tiering surfaces (RATIFIED 2026-07-14; Em1 gates E4)
@@ -71,10 +71,10 @@ sk_units[1]{id,unit,detail}:
 ```toon
 em_units[5]{id,unit,detail}:
   Em1,"embedding input-cap guard (GATES E4)","per-model max_input_tokens + tokenizer config keys (per-model-thresholds pattern, fail-loud unset/unknown model); effective_cap = cap − configurable margin; Embedder port → index-preserving per-item result (typed InputTooLong slot, siblings embed); provider-error classification: item-attributable → offending slot, aggregate/batch-limit → deterministic chunking + sibling retry; phase matrix (summary: resummarize target effective_cap, bounded attempts default 2, terminal reject; content: SPLIT into `_N` nodes with no eligible byte lost, resummarize INVALID, and a declared-model capacity failure is LOUD — never a rejection-only successful ingest); typed fallback event (node, field, model, tokens, cap, policy, outcome, run id) in run report; embedding_rejected queryable flag = terminal per run; acceptance: tokenizer-mismatch, stale-cap, whole-batch-reject, aggregate-limit, every fallback × both vector fields covered by always-on tests + env-gated OpenAI integration test"
-  Em2,"node-split operation","split size = the USER-DECLARED CHARACTER size (settings.db, Tauri AND MCP, global AND per ingest), never clamped or derived; ingest splits AT NODE PARSING so chunks are nodes and edges attach to them; oversized units of EVERY kind, code included, become new `_N` nodes under the parent's path id with no eligible byte lost; meaningful boundaries preferred (code syntactic, prose paragraph→sentence→clause); code embeds by the language's declared unit rule (DL-348 item 6): a function-level unit embeds its content plus its summary once one exists, a container embeds ONLY its summary, statement-level nodes embed nothing, structural mode embeds nothing; a size the declared model cannot take fails LOUD; an explicit split of an already-persisted node = ONE atomic branch-pinned ChangeSet via apply(): original window closes, fragments = `_N` siblings under original's parent with typed persisted SplitState origin/index provenance, no new edge kind; CAS conflicts standard; explicit split-node op on FE node inspector + trusted orch surface — RESERVED from gated agent MCP by capability ruling (graph_edit agent surface unaffected)"
+  Em2,"node-split operation","split size = the USER-DECLARED CHARACTER size (settings.db, Tauri AND MCP, global AND per ingest), never clamped or derived; ingest splits AT NODE PARSING so chunks are nodes and edges attach to them; oversized units of EVERY kind, code included, become new `_N` nodes under the parent's path id with no eligible byte lost; meaningful boundaries preferred (code syntactic, prose paragraph→sentence→clause); code embeds by the language's declared unit rule: a function-level unit embeds its content plus its summary once one exists, a container embeds ONLY its summary, statement-level nodes embed nothing, structural mode embeds nothing; a size the declared model cannot take fails LOUD; an explicit split of an already-persisted node = ONE atomic branch-pinned ChangeSet via apply(): original window closes, fragments = `_N` siblings under original's parent with typed persisted SplitState origin/index provenance, no new edge kind; CAS conflicts standard; explicit split-node op on FE node inspector + trusted orch surface — RESERVED from gated agent MCP by capability ruling (graph_edit agent surface unaffected)"
   Em3,"tiering + effort config family","models.<algo_id> scalar→TABLE migration: .model/.reasoning_effort(low|medium|high|xhigh|max normalized, adapter-mapped, typed unsupported-effort error)/.max_input_tokens/.tokenizer/.fallback_policy; bare scalar = structured migrate error, no silent coercion; settings-change invalidation: model/cap/policy edits invalidate affected vectors + schedule re-embed/re-split, mixed-dimension index = defect"
-  Em4,"FE + orch-surface customization","settings UI panes for Em3 keys (model, effort, caps, split policy per algo); SPEC §5 amendment unit: define trusted orch surface (transport + authn, non-agent-reachable, §5.4 agent exclusion intact) then orch tools for these keys + prompt templates; until it lands FE = only mutation surface; negative test: gated agent MCP cannot mutate any Em3 key; Playwright vs live backend per FE rules"
-  Em5,"Ollama-default supersession sweep","SPEC §4.3/§6.3/§6.3.1 Go-era 'Ollama default' wording → 'supported openai-compat option, no implicit default, §7.7 fail-loud'; docs-only, pairs with Em3"
+  Em4,"FE + orch-surface customization","settings UI panes for Em3 keys (model, effort, caps, split policy per algo); a unit that defines the trusted orch surface (transport + authn, non-agent-reachable, agent exclusion intact) then orch tools for these keys + prompt templates; until it lands FE = only mutation surface; negative test: gated agent MCP cannot mutate any Em3 key; Playwright vs live backend per FE rules"
+  Em5,"Ollama-default supersession sweep","Go-era 'Ollama default' wording → 'supported openai-compat option, no implicit default, fail-loud'; docs-only, pairs with Em3"
 ```
 
 ### Track Hs — harness usage skills (RATIFIED 2026-07-14)
@@ -94,7 +94,7 @@ v_units[7]{id,unit,detail}:
   V3,"GDD merge","completion of a GDD copy: user checks green, a byte-verify structural ingest of the copy, a fast-forward git merge through Hylla (fail loud on conflict or a moved target), enrichment of only what changed, what sits above it and its dependents, then promotion of the copy branch with replaced rows' windows closing at merge; a GDD merge never re-ingests; the git commit records git-hash PROVENANCE only, never an ordinal; the declared copy-history retention applies"
   V4,"typed query predicates","as_of_version→comparison predicates (snapshot =/<=/>=/</>, version ranges, git-hash-range→ordinal range); as_of = sugar; consumer scenario: time-travel deps context (query dep version project actually uses, replaces context7-style lookups)"
   V5,"contained-arm ambiguity","contained-arm ambiguity = typed fail-loud error. GDD edits act only on the paired copy; a live-graph edit leg is a conformance defect, not an interim design"
-  V6,"CLI snapshot default","ingest-count semantics; snapshots are never wall-clock (SPEC INV-041)"
+  V6,"CLI snapshot default","ingest-count semantics; snapshots are never wall-clock"
   V7,"ingest reconcile + dirty-tree guard","ingest never cleans GDD working state: working rows → fail-loud REFUSAL, read-and-report only, NO auto-clean; cleanup only under an explicit recorded override committing inside the candidate-apply txn; dirty-git-tree ingest = typed reject default + explicit allow_dirty override; external-commit DETECTION = roadmap only"
 ```
 
@@ -109,7 +109,7 @@ q_units[6]{id,unit,wave,detail}:
   Q3,"xtask size regression tripwire",1,"build release and measure after nextest; a miss forces explicit review/rebaseline but never vetoes required capability or MVP acceptance; size goals are owned by docs/constitution/quality.md and the comparator is xtask/src/size.rs, pdfium dylib external; honest bundled-SQLite+rustls floor, no vanity"
   Q4,"feature matrix",1,"features llm(reqwest/rustls/aws-lc) doc(image/pdfium-render) serve(rmcp) gdd; default=all; payoff = purpose-built slim Tauri sidecar (storage+fe-api), NOT the CLI; compile-time: reqwest ring provider or llm-gate kills aws-lc-sys cmake hog"
   Q5,"hylla-llm reqwest timeout",1,"every outbound client in hylla-llm (openai_compat) is built ONLY with a declared request timeout AND connect timeout — reqwest's default is none, and a hung provider would stall enrichment/concept forever; a fired timeout is a typed fail-loud error; pair w/ CancellationToken when the CLI serve seam lands"
-  Q6,"single-impl trait triage",1,"NodeLocatorResolver/EnrichmentStore/ScopeProvider/EligibilityPolicy/GraphCheck all 1-impl-0-doubles; verify vs SPEC seam list; collapse non-seams (prime suspect: EnrichmentStore duplicating Storage); + why-comments mcp/view.rs:45-49 let _ writeln"
+  Q6,"single-impl trait triage",1,"NodeLocatorResolver/EnrichmentStore/ScopeProvider/EligibilityPolicy/GraphCheck all 1-impl-0-doubles; verify against the seam list; collapse non-seams (prime suspect: EnrichmentStore duplicating Storage); + why-comments mcp/view.rs:45-49 let _ writeln"
 ```
 
 The `wave` column is the audit's original grouping, not an order of work. Fuzzing hostile
@@ -142,8 +142,8 @@ g_units[3]{id,unit,wave,detail}:
   pre-fills the field visibly from the user's saved per-type choice.
 - **The prompt coverage refusal** names uncovered kinds; the fix is declaring rules
   or a per-call ignore list beyond `.gitignore`.
-- **Proof:** three-host tests. A text file with no parser (e.g. `.jl`) is split and named by
-  default, and refuses with zero writes under the switch. A key with no telling name is never read.
+- **Proof:** three-host tests. A text file with no parser (e.g. `.jl`) is split and named. A key
+  with no telling name is never read.
   A missing server names it. A wrong-type prompt set refuses. A per-call ignore makes the same call
   pass.
 

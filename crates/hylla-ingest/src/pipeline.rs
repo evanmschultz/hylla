@@ -803,7 +803,6 @@ where
     call_ignore: CallIgnore,
     artifact_type: Option<ArtifactTypeCover>,
     skip_list: SkipList,
-    plain_text: bool,
     structural_only: bool,
     /// Test-only: every language-server pass asks about every file. See
     /// [`Self::with_every_pass_in_full`].
@@ -872,7 +871,6 @@ where
             call_ignore: CallIgnore::none(),
             artifact_type: None,
             skip_list: SkipList::shipped(),
-            plain_text: true,
             structural_only: false,
             #[cfg(feature = "test-doubles")]
             every_pass_in_full: false,
@@ -918,18 +916,6 @@ where
     #[must_use]
     pub fn runs_every_pass_in_full(&self) -> bool {
         self.every_pass_in_full
-    }
-
-    /// This ingest's plain-text declaration. With it (the default), a text
-    /// file Hylla has no parser for is split as plain text at the declared
-    /// split size, cut at blank lines first, then line breaks; every such node
-    /// is labelled, and the report names every such file. A file with no
-    /// parser whose bytes are not UTF-8 is left out and named as not read.
-    /// `false` is the refusal switch: such a file refuses the whole ingest.
-    #[must_use]
-    pub fn with_plain_text(mut self, plain_text: bool) -> Self {
-        self.plain_text = plain_text;
-        self
     }
 
     /// The call's own ignore list, beyond `.gitignore`. It governs every file
@@ -1686,16 +1672,11 @@ where
 
         // Every refusal about what the walk found leaves the store untouched.
         let phase = PhaseClock::start(timings, &artifact, "walk");
-        let walk = walker::walk_source_routed(
-            &source,
-            &self.skip_list,
-            &self.call_ignore,
-            self.plain_text,
-        )
-        .map_err(|source| IngestError::Walk {
-            repo: repo.to_owned(),
-            source,
-        })?;
+        let walk = walker::walk_source_declared(&source, &self.skip_list, &self.call_ignore)
+            .map_err(|source| IngestError::Walk {
+                repo: repo.to_owned(),
+                source,
+            })?;
         *left_out = LeftOut {
             ignored_by_call: walk.ignored_by_call,
             not_read: walk.not_read.clone(),
@@ -7019,20 +7000,19 @@ mod tests {
         );
     }
 
-    /// A walk that finds, under the refusal switch, a format Hylla cannot
-    /// parse, code in an undeclared language AND code no server could load
+    /// A walk that finds a format Hylla cannot parse, code in an undeclared
+    /// language AND code no server could load
     /// refuses ONCE, naming all three
     /// and one ignore list that leaves every file out, so fixing one refusal
     /// never reveals the next.
     #[tokio::test]
     async fn every_refusal_a_walk_finds_is_reported_in_one_pass() {
         let dir = repo_with(&[
-            ("solver.jl", "x = 1\n"),
+            ("book.epub", ""),
             (
                 "native/util.go",
                 "package native\n\nfunc F() int { return 1 }\n",
             ),
-            ("LICENSE", "MIT\n"),
             ("tools/y.rs", "pub fn y() -> i32 {\n    1\n}\n"),
         ]);
         let root = utf8_root(&dir);
@@ -7044,7 +7024,6 @@ mod tests {
         let mut requirements = shipped_requirements();
         requirements.remove("go");
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_plain_text(false)
             .with_language_servers(
                 server("sleep", &["3600"])
                     .with_language_requirements(requirements)
@@ -7064,14 +7043,13 @@ mod tests {
         assert_eq!(refused.unserved.len(), 1, "{refused:?}");
         assert_eq!(
             refused.ignore,
-            ["*.jl", "LICENSE", "*.go", "tools/y.rs"],
+            ["*.epub", "*.go", "tools/y.rs"],
             "one list leaves every refused file out"
         );
         let text = error.to_string();
         assert!(
             text.ends_with(
-                "Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.go' --ignore \
-                 'tools/y.rs'"
+                "Ready to paste: --ignore '*.epub' --ignore '*.go' --ignore 'tools/y.rs'"
             ),
             "{text}"
         );
@@ -10383,31 +10361,30 @@ while True:
             .await
     }
 
-    /// Under the refusal switch, a file with no parser refuses the whole
-    /// ingest before any write.
+    /// A paged document with no reader refuses the whole ingest before any
+    /// write.
     #[tokio::test]
     async fn an_unsupported_file_refuses_the_whole_ingest_before_any_write() {
-        let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("solver.jl", "f(x) = x\n")]);
-        let artifact = ArtifactRef::new("github.com/me/julia", "main").unwrap();
+        let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("book.epub", "")]);
+        let artifact = ArtifactRef::new("github.com/me/book", "main").unwrap();
         let storage = embedding_store().await;
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
         let err = embedding_pipeline(storage, blobs)
-            .with_plain_text(false)
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
             )
             .await
-            .expect_err("a .jl file has no parse route");
+            .expect_err("an .epub file has no parse route");
         let IngestError::Unparseable(refusal) = &err else {
             panic!("expected Unparseable, got {err:?}");
         };
         assert_eq!(refusal.formats.len(), 1);
-        assert_eq!(refusal.formats[0].files, [Utf8PathBuf::from("solver.jl")]);
+        assert_eq!(refusal.formats[0].files, [Utf8PathBuf::from("book.epub")]);
         let text = err.to_string();
-        for part in ["solver.jl", ".jl", "Not supported", "ignore"] {
+        for part in ["book.epub", ".epub", "Not supported", "ignore"] {
             assert!(text.contains(part), "{part:?} missing from {text}");
         }
         assert_untouched(&observer, &artifact).await;
@@ -10423,60 +10400,15 @@ while True:
     }
 
     /// Declared code and prose beside a code-looking file bage has no
-    /// grammar for, so that file is an unknown format like any other.
+    /// grammar for.
     const UNPARSED_CODE_REPO: &[(&str, &str)] = &[
         ("lib.rs", "pub fn f() -> u32 {\n    1\n}\n"),
         ("README.md", "# Mixed\n\nSome code.\n"),
         ("src/Main.java", "class Main { void run() {} }\n"),
     ];
 
-    /// Under the refusal switch, code in a format bage does not parse refuses
-    /// the whole ingest through the unparseable path, before any write, naming
-    /// the file and the fix.
-    #[tokio::test]
-    async fn code_bage_does_not_parse_refuses_the_whole_ingest_before_any_write() {
-        let repo = repo_with(UNPARSED_CODE_REPO);
-        let artifact = ArtifactRef::new("github.com/me/unparsed-code", "main").unwrap();
-        let storage = embedding_store().await;
-        let observer = storage.clone();
-        let (blobs, _bd) = blob_store();
-        let err = embedding_pipeline(storage, blobs)
-            .with_plain_text(false)
-            .with_language_servers(shipped_languages_serverless_rust())
-            .ingest(
-                &utf8_root(&repo),
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-            )
-            .await
-            .expect_err("bage has no grammar for a .java file");
-        let IngestError::Unparseable(refusal) = &err else {
-            panic!("expected Unparseable, got {err:?}");
-        };
-        assert_eq!(refusal.formats.len(), 1, "{refusal:?}");
-        assert_eq!(refusal.formats[0].format, "java");
-        assert_eq!(
-            refusal.formats[0].reason,
-            crate::unparseable::UnparseableReason::NotSupported
-        );
-        assert_eq!(
-            refusal.formats[0].files,
-            [Utf8PathBuf::from("src/Main.java")]
-        );
-        let text = err.to_string();
-        for part in [
-            "Hylla cannot parse 1 file. Nothing was ingested.",
-            "- .java: 1 file, e.g. src/Main.java. Not supported.",
-            "Ready to paste: --ignore '*.java'",
-        ] {
-            assert!(text.contains(part), "{part:?} missing from {text}");
-        }
-        assert_untouched(&observer, &artifact).await;
-        assert!(node_paths(&observer, &artifact).await.is_empty());
-    }
-
-    /// The same repo with that file ignored ingests: the refusal is about
-    /// that file and nothing else.
+    /// With the file bage has no grammar for ignored, the declared half of
+    /// the repo ingests and nothing else lands.
     #[tokio::test]
     async fn the_parsed_half_of_the_same_repo_ingests() {
         let repo = repo_with(UNPARSED_CODE_REPO);
@@ -11365,7 +11297,7 @@ while True:
     /// runs, and an absent declared server is never reported.
     #[tokio::test]
     async fn the_unparseable_refusal_precedes_the_prompt_gate_and_server_probe() {
-        let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("solver.jl", "f(x) = x\n")]);
+        let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("book.epub", "")]);
         let artifact = ArtifactRef::new("github.com/me/order", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
@@ -11379,7 +11311,6 @@ while True:
         )])
         .with_language_requirements(shipped_requirements());
         let pl = embedding_pipeline(storage, blobs)
-            .with_plain_text(false)
             .with_language_servers(absent)
             .with_plan_gate(gate.clone());
         let err = pl
@@ -11394,7 +11325,7 @@ while True:
         assert_eq!(gate.0.load(Ordering::Relaxed), 0, "the gate ran first");
 
         let err = pl
-            .with_call_ignore(CallIgnore::new(&["*.jl"]).expect("pattern"))
+            .with_call_ignore(CallIgnore::new(&["*.epub"]).expect("pattern"))
             .ingest(&utf8_root(&repo), artifact, Snapshot::committed(1).unwrap())
             .await
             .expect_err("the absent server refuses once the file is ignored");
@@ -12142,7 +12073,7 @@ while True:
             .keys()
             .map(|path| WalkedFile {
                 path: Utf8PathBuf::from(*path),
-                route: crate::router::route_declared(Utf8Path::new(path), true)
+                route: crate::router::route(Utf8Path::new(path))
                     .expect("every fixture has a route"),
             })
             .collect();
@@ -12359,78 +12290,6 @@ while True:
                 "{case}: a file over the limit by its size is never read"
             );
         }
-    }
-
-    /// The refusal switch brings back the refusal: every text file with no
-    /// parser, the binary too, refuses the whole ingest before any write, and
-    /// the refusal names the switch to drop. A private key is never read either
-    /// way.
-    #[tokio::test]
-    async fn the_refusal_switch_refuses_text_with_no_parser_naming_the_switch() {
-        let repo = repo_with_unparsed_text();
-        let artifact = ArtifactRef::new("github.com/me/plain-refused", "main").unwrap();
-        let storage = vector_store(crate::testing::dimension()).await;
-        let observer = storage.clone();
-        let (blobs, _bd) = blob_store();
-        let err = pipeline(storage, blobs)
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(false)
-            .ingest(
-                &utf8_root(&repo),
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-            )
-            .await
-            .expect_err("the switch refuses text with no parser");
-        let IngestError::Unparseable(refusal) = &err else {
-            panic!("expected Unparseable, got {err:?}");
-        };
-        let mut refused: Vec<&str> = refusal
-            .formats
-            .iter()
-            .flat_map(|f| f.files.iter().map(|p| p.as_str()))
-            .collect();
-        refused.sort_unstable();
-        assert_eq!(refused, ["LICENSE", "blob.bin", "notes.txt"]);
-        assert_eq!(refusal.plain_text_opt_in, Some("refuse_plain_text"));
-        let said = err.to_string();
-        assert!(said.contains("drop `refuse_plain_text`"), "{said}");
-        assert!(said.contains("`server.pem`"), "{said}");
-        assert_untouched(&observer, &artifact).await;
-    }
-
-    /// Under the refusal switch, a text file Hylla has no parser for refuses
-    /// the whole ingest before any write, and the refusal names the switch to
-    /// drop so it is split instead.
-    #[tokio::test]
-    async fn a_text_file_under_the_refusal_switch_refuses_naming_it() {
-        let repo = repo_with(&[("README.md", "# Doc\n\nBody.\n"), ("notes.txt", NOTES)]);
-        let artifact = ArtifactRef::new("github.com/me/no-opt-in", "main").unwrap();
-        let storage = vector_store(crate::testing::dimension()).await;
-        let observer = storage.clone();
-        let (blobs, _bd) = blob_store();
-        let err = pipeline(storage, blobs)
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(false)
-            .ingest(
-                &utf8_root(&repo),
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-            )
-            .await
-            .expect_err("the refusal switch, no parser");
-        let IngestError::Unparseable(refusal) = &err else {
-            panic!("expected Unparseable, got {err:?}");
-        };
-        assert_eq!(refusal.formats[0].files, [Utf8PathBuf::from("notes.txt")]);
-        assert_eq!(refusal.plain_text_opt_in, Some("refuse_plain_text"));
-        assert!(
-            err.to_string().contains("drop `refuse_plain_text`"),
-            "{err}"
-        );
-        assert_untouched(&observer, &artifact).await;
     }
 
     /// By default, every text file with no parser is split at the declared

@@ -38,9 +38,6 @@ struct Call<'a> {
     artifact_type: &'a str,
     prompt_set: &'a str,
     ignore: &'a [&'a str],
-    /// The refusal switch. The CLI and MCP declare it; the FE request has no
-    /// such field, so the FE always takes the default.
-    refuse_plain_text: bool,
 }
 
 impl<'a> Call<'a> {
@@ -50,15 +47,6 @@ impl<'a> Call<'a> {
             artifact_type: "code",
             prompt_set: "default",
             ignore: &[],
-            refuse_plain_text: false,
-        }
-    }
-
-    /// This call under the refusal switch.
-    fn refusing(self) -> Self {
-        Self {
-            refuse_plain_text: true,
-            ..self
         }
     }
 }
@@ -141,9 +129,6 @@ fn cli_with_options(
         args.insert(0, "--json");
     }
     args.extend_from_slice(options);
-    if call.refuse_plain_text {
-        args.push("--refuse-plain-text");
-    }
     for pattern in call.ignore {
         args.extend(["--ignore", pattern]);
     }
@@ -218,7 +203,6 @@ fn mcp_arguments(w: &World, call: &Call<'_>) -> Value {
         "artifact_type": call.artifact_type,
         "prompt_profile": call.prompt_set,
         "ignore": call.ignore,
-        "refuse_plain_text": call.refuse_plain_text,
     })
 }
 
@@ -682,19 +666,6 @@ fn node_files(w: &World, artifact: &str) -> Vec<String> {
     out
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn cli_refuse_plain_text_refuses_before_any_corpus_write() {
-    let w = world(&[("notes.txt", "These notes take the plain-text route.\n")]).await;
-    let artifact = "github.com/hylla-io/plain-control";
-    let (ok, stdout, stderr) = cli(&w, &Call::code(artifact).refusing());
-    assert!(!ok, "the refusal switch ingested plain text: {stdout}");
-    let refusal: Value = serde_json::from_str(&stdout).expect("typed refusal");
-    assert_eq!(refusal["error"]["type"], "unparseable", "{refusal}");
-    assert!(stderr.contains("notes.txt"), "{stderr}");
-    assert!(stderr.contains("drop `refuse_plain_text`"), "{stderr}");
-    assert_nothing_written(&w, artifact, "cli refusal switch").await;
-}
-
 /// Text Hylla has no parser for, beside two files bage parses (`go.mod`,
 /// `justfile`), a file that is not UTF-8, a private key known by its
 /// extension, one known by its name, and a fake one whose name says nothing.
@@ -1085,29 +1056,28 @@ async fn cli_plain_text_keeps_prompt_profile_enforcement() {
     assert_nothing_written(&w, artifact, "cli plain prompt").await;
 }
 
-const JULIA_REPO: &[(&str, &str)] = &[
+const BOOK_REPO: &[(&str, &str)] = &[
     ("README.md", "# Solver\n\nSolves things.\n"),
     ("data.json", "{\n  \"n\": 1\n}\n"),
-    ("solver.jl", "solve(x) = x + 1\n"),
+    ("book.epub", ""),
 ];
 
 /// The oracle every host must repeat: the pipeline's own refusal for this walk.
-fn julia_oracle() -> String {
-    hylla_ingest::Unparseable::from_files(&[Utf8PathBuf::from("solver.jl")], &[])
+fn book_oracle() -> String {
+    hylla_ingest::Unparseable::from_files(&[Utf8PathBuf::from("book.epub")], &[])
         .expect("a refusal")
         .to_string()
 }
 
-/// Under the refusal switch the CLI and MCP refuse a file with no parser with
-/// one answer and write nothing. The FE has no switch: it splits the file as
-/// plain text and names it.
+/// A paged document no reader takes refuses on every host with one answer,
+/// and nothing is written.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_hosts_refuse_an_unsupported_file_under_the_switch_with_one_answer() {
-    let w = world(JULIA_REPO).await;
-    let expected = julia_oracle();
+async fn the_hosts_refuse_a_paged_document_with_no_reader_with_one_answer() {
+    let w = world(BOOK_REPO).await;
+    let expected = book_oracle();
     for part in [
-        "solver.jl",
-        ".jl",
+        "book.epub",
+        ".epub",
         "Not supported",
         "ignore",
         "Open an issue",
@@ -1115,18 +1085,18 @@ async fn the_hosts_refuse_an_unsupported_file_under_the_switch_with_one_answer()
         assert!(expected.contains(part), "{part:?} unnamed in {expected}");
     }
 
-    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/refuse-cli").refusing());
-    assert!(!ok, "the CLI ingested a .jl file: {stdout}");
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/refuse-cli"));
+    assert!(!ok, "the CLI ingested an .epub file: {stdout}");
     assert!(stderr.contains(&expected), "cli: {stderr}");
     let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
     assert_eq!(json["error"]["type"], "unparseable", "{json}");
     assert_eq!(
-        json["error"]["formats"][0]["files"][0], "solver.jl",
+        json["error"]["formats"][0]["files"][0], "book.epub",
         "{json}"
     );
     assert_nothing_written(&w, "github.com/hylla-io/refuse-cli", "cli").await;
 
-    let response = mcp(&w, &Call::code("github.com/hylla-io/refuse-mcp").refusing());
+    let response = mcp(&w, &Call::code("github.com/hylla-io/refuse-mcp"));
     assert!(
         mcp_refusal(&response).contains(&expected),
         "mcp: {response}"
@@ -1137,20 +1107,21 @@ async fn the_hosts_refuse_an_unsupported_file_under_the_switch_with_one_answer()
     );
     assert_nothing_written(&w, "github.com/hylla-io/refuse-mcp", "mcp").await;
 
-    let summary = fe(&w, &Call::code("github.com/hylla-io/refuse-fe"))
+    let error = fe(&w, &Call::code("github.com/hylla-io/refuse-fe"))
         .await
-        .expect("the FE splits a .jl file as plain text by default");
-    assert_eq!(
-        summary.plain_text.expect("the FE names the split").files,
-        [Utf8PathBuf::from("solver.jl")]
-    );
+        .expect_err("the FE refuses an .epub file");
+    let FeError::Unparseable(refusal) = &error else {
+        panic!("expected FeError::Unparseable, got {error:?}");
+    };
+    assert_eq!(refusal.to_string(), expected);
+    assert_nothing_written(&w, "github.com/hylla-io/refuse-fe", "fe").await;
 }
 
 /// Files Hylla leaves out before routing: every one lands in the walk's
 /// not-read list, none is parsed, none is silently dropped.
 const LEFT_OUT_REPO: &[(&str, &str)] = &[
     ("README.md", "# Solver\n\nSolves things.\n"),
-    ("control.jl", "solve(x) = x + 1\n"),
+    ("control.epub", ""),
     ("vendor/solver.jl", "f(x) = x\n"),
     ("dist/app.jl", "g() = 1\n"),
     (".config/tool.jl", "h() = 2\n"),
@@ -1183,13 +1154,12 @@ fn left_out_oracle() -> hylla_ingest::NotRead {
 }
 
 /// Every file the walk leaves out before routing is named on every host: in
-/// the refusal when the ingest refuses, in the report when it lands. The FE
-/// has no refusal switch, so it lands both times.
+/// the refusal when the ingest refuses, in the report when it lands.
 #[tokio::test(flavor = "multi_thread")]
 async fn files_left_out_before_routing_are_named_on_every_host() {
     let w = world(LEFT_OUT_REPO).await;
     let oracle = left_out_oracle();
-    let expected = hylla_ingest::Unparseable::from_files(&[Utf8PathBuf::from("control.jl")], &[])
+    let expected = hylla_ingest::Unparseable::from_files(&[Utf8PathBuf::from("control.epub")], &[])
         .expect("a refusal")
         .with_not_read(oracle.clone())
         .to_string();
@@ -1205,30 +1175,27 @@ async fn files_left_out_before_routing_are_named_on_every_host() {
     }
     let groups = serde_json::to_value(&oracle.groups).expect("serializes");
 
-    let (ok, stdout, stderr) = cli(
-        &w,
-        &Call::code("github.com/hylla-io/left-out-cli").refusing(),
-    );
-    assert!(!ok, "the CLI ingested a .jl file: {stdout}");
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/left-out-cli"));
+    assert!(!ok, "the CLI ingested an .epub file: {stdout}");
     assert!(stderr.contains(&expected), "cli: {stderr}");
     let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
     assert_eq!(json["error"]["not_read"]["groups"], groups, "{json}");
 
-    let response = mcp(
-        &w,
-        &Call::code("github.com/hylla-io/left-out-mcp").refusing(),
-    );
+    let response = mcp(&w, &Call::code("github.com/hylla-io/left-out-mcp"));
     assert!(
         mcp_refusal(&response).contains(&expected),
         "mcp: {response}"
     );
 
-    let summary = fe(&w, &Call::code("github.com/hylla-io/left-out-fe"))
+    let error = fe(&w, &Call::code("github.com/hylla-io/left-out-fe"))
         .await
-        .expect("the FE splits a .jl file as plain text by default");
-    assert_eq!(summary.not_read, oracle);
+        .expect_err("the FE refuses an .epub file");
+    let FeError::Unparseable(refusal) = &error else {
+        panic!("expected FeError::Unparseable, got {error:?}");
+    };
+    assert_eq!(refusal.not_read, oracle);
 
-    let ignore = ["control.jl"];
+    let ignore = ["control.epub"];
     let with = |artifact| Call {
         ignore: &ignore,
         ..Call::code(artifact)
@@ -1310,72 +1277,8 @@ const UNPARSED_CODE_FILES: &[(&str, &str)] = &[
     ("README.md", "# Mixed\n\nSome code.\n"),
 ];
 
-/// The oracle every host must repeat: the pipeline's own unparseable refusal.
-fn unparsed_code_oracle() -> String {
-    hylla_ingest::Unparseable::from_files(&[Utf8PathBuf::from("src/Main.java")], &[])
-        .expect("a refusal")
-        .to_string()
-}
-
-/// Under the refusal switch, code in a format bage does not parse refuses the
-/// whole ingest on the CLI and MCP through the unparseable path, naming the
-/// file and the fix; the corpus, the pin and the blob dirs read back empty.
-/// The FE has no switch: it splits the file as plain text and names it.
-#[tokio::test(flavor = "multi_thread")]
-async fn code_bage_does_not_parse_refuses_under_the_switch_and_writes_nothing() {
-    let w = world(UNPARSED_CODE_FILES).await;
-    hylla_test_support::fixtures::write_rust_crate(
-        w.repo.as_std_path(),
-        "pub fn f() -> u32 {\n    1\n}\n",
-    );
-    let expected = unparsed_code_oracle();
-    for part in [
-        "Hylla cannot parse 1 file. Nothing was ingested.",
-        "- .java: 1 file, e.g. src/Main.java. Not supported.",
-        "`*.java`",
-    ] {
-        assert!(expected.contains(part), "{part:?} unnamed in {expected}");
-    }
-
-    let (ok, stdout, stderr) = cli(
-        &w,
-        &Call::code("github.com/hylla-io/unparsed-cli").refusing(),
-    );
-    assert!(!ok, "the CLI ingested a file bage cannot parse: {stdout}");
-    assert!(stderr.contains(&expected), "cli: {stderr}");
-    let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
-    assert_eq!(json["error"]["type"], "unparseable", "{json}");
-    assert_eq!(
-        json["error"]["formats"][0]["files"][0], "src/Main.java",
-        "{json}"
-    );
-    assert_nothing_written(&w, "github.com/hylla-io/unparsed-cli", "cli").await;
-
-    let response = mcp(
-        &w,
-        &Call::code("github.com/hylla-io/unparsed-mcp").refusing(),
-    );
-    assert!(
-        mcp_refusal(&response).contains(&expected),
-        "mcp: {response}"
-    );
-    assert_eq!(
-        response["error"]["data"]["type"], "unparseable",
-        "{response}"
-    );
-    assert_nothing_written(&w, "github.com/hylla-io/unparsed-mcp", "mcp").await;
-
-    let summary = fe(&w, &Call::code("github.com/hylla-io/unparsed-fe"))
-        .await
-        .expect("the FE splits a file bage cannot parse as plain text by default");
-    assert_eq!(
-        summary.plain_text.expect("the FE names the split").files,
-        [Utf8PathBuf::from("src/Main.java")]
-    );
-}
-
-/// The same repo with that file ignored ingests: the refusal was about that
-/// file and nothing else.
+/// With the file bage has no grammar for ignored, the parsed half of the
+/// repo ingests and the ignored file stays out of the graph.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_repo_without_the_unparsed_file_ingests() {
     let w = world(UNPARSED_CODE_FILES).await;
@@ -1458,8 +1361,8 @@ async fn an_empty_language_declaration_refuses_code_on_every_host() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_per_call_ignore_makes_the_same_call_pass_on_every_host() {
-    let w = world(JULIA_REPO).await;
-    let ignore = ["*.jl"];
+    let w = world(BOOK_REPO).await;
+    let ignore = ["*.epub"];
     let with = |artifact| Call {
         ignore: &ignore,
         ..Call::code(artifact)
@@ -1470,20 +1373,20 @@ async fn a_per_call_ignore_makes_the_same_call_pass_on_every_host() {
     let report: Value = serde_json::from_str(&stdout).expect("--json report");
     let report = report.get("ingest").unwrap_or(&report);
     assert_eq!(report["files_ignored_by_call"], 1, "{report}");
-    assert_eq!(report["ignore_patterns"], json!(["*.jl"]), "{report}");
+    assert_eq!(report["ignore_patterns"], json!(["*.epub"]), "{report}");
 
     let response = mcp(&w, &with("github.com/hylla-io/ignore-mcp"));
     let out = response
         .pointer("/result/structuredContent")
         .unwrap_or_else(|| panic!("mcp did not ingest: {response}"));
     assert_eq!(out["files_ignored_by_call"], 1, "{out}");
-    assert_eq!(out["ignore_patterns"], json!(["*.jl"]), "{out}");
+    assert_eq!(out["ignore_patterns"], json!(["*.epub"]), "{out}");
 
     let summary = fe(&w, &with("github.com/hylla-io/ignore-fe"))
         .await
         .expect("fe ingests with the file ignored");
     assert_eq!(summary.files_ignored_by_call, 1);
-    assert_eq!(summary.ignore_patterns, ["*.jl"]);
+    assert_eq!(summary.ignore_patterns, ["*.epub"]);
 
     for artifact in [
         "github.com/hylla-io/ignore-cli",
