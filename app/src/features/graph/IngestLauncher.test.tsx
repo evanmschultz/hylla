@@ -269,8 +269,8 @@ describe("IngestLauncher", () => {
           },
           {
             reason: "build_surface",
-            group: "Dockerfile",
-            files: ["Dockerfile"],
+            group: ".github/workflows/ci.yml",
+            files: [".github/workflows/ci.yml"],
           },
           {
             reason: "dependency_data",
@@ -292,11 +292,13 @@ describe("IngestLauncher", () => {
     );
     expect(notRead.textContent).toContain("On the skip list: vendor/ (2)");
     expect(notRead.textContent).not.toContain("Cargo.lock");
-    expect(notRead.textContent).not.toContain("Dockerfile");
+    expect(notRead.textContent).not.toContain(".github/workflows/ci.yml");
 
     const read = screen.getByTestId("ingest-read-another-way");
     expect(within(read).getByText("Read another way: 2 files")).toBeTruthy();
-    expect(read.textContent).toContain("As a build surface: Dockerfile");
+    expect(read.textContent).toContain(
+      "As a build surface: .github/workflows/ci.yml",
+    );
     expect(read.textContent).toContain("As dependency data: Cargo.lock");
   });
 

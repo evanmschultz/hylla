@@ -1,9 +1,9 @@
 {
   "astro": {
     "requires_server": false,
-    "server_why": "a Astro component reaches others through imports its bundler resolves at build time; Hylla asks no server for them, so the file is read for its blocks alone",
+    "server_why": "an Astro component reaches others through imports its bundler resolves at build time; Hylla asks no server for them, so the file is read for its blocks alone",
     "why": {
-      "unit": "a Astro file mixes markup, scripts and styles that only the file holds, so the file carries every byte as content plus summary; a block inside it embedding its bytes too would put them in the index twice",
+      "unit": "an Astro file mixes markup, scripts and styles that only the file holds, so the file carries every byte as content plus summary; a block inside it embedding its bytes too would put them in the index twice",
       "container": "a script's functions, classes and methods and a style's rule sets are summarized on their own, so a search can land on one by what it does, while their bytes are already embedded once by the file",
       "graph_only": "the frontmatter, markup pieces, script and style elements, statement-level declarations and the interstitial runs between them are structure, never summarized"
     },

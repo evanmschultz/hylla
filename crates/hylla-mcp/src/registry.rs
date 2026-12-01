@@ -1450,9 +1450,11 @@ pub const REGISTRY: &[ToolSpec] = &[
                   path is relative to the artifact root; absolute paths and escapes are refused. \
                   Every leg reflects its change in the graph in the same call. After the trust \
                   gate, edit_region and create_file/move_file DESTINATION refuse \
-                  (lsp-unavailable) on CODE-language targets with no configured LSP; doc-class \
-                  files (.txt/LICENSE/.env/Dockerfile/Cargo.lock/.md) proceed in bage \
-                  whole-file/markdown mode, and delete_file/move_file SOURCE are unaffected.",
+                  (lsp-unavailable) when the target's language has no unit rule, or its unit \
+                  rule says it needs a language server and none is configured; whatever \
+                  ingest reads with no server (prose, data and build files such as a \
+                  Dockerfile, and languages such as bash or Ruby) proceeds, and \
+                  delete_file/move_file SOURCE are unaffected.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,

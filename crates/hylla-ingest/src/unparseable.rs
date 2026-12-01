@@ -483,8 +483,26 @@ pub struct UnsupportedLanguage {
     pub supported: Vec<String>,
 }
 
+/// Whether `servers` refuses files of bage's `language`: a language the
+/// declaration does not name, or, under an empty declaration, any code.
+///
+/// Ingest refuses the walk on it and GDD refuses a write on it, so both read
+/// one rule. Whether an accepted language then needs a server is
+/// [`LanguageServers::requires_server`](crate::lsp::detect::LanguageServers::requires_server).
+#[must_use]
+pub fn refuses_language(language: &str, servers: &crate::lsp::detect::LanguageServers) -> bool {
+    if servers.declares_languages() {
+        !servers.is_declared(language)
+    } else {
+        is_code(language)
+    }
+}
+
 /// Whether bage's `language` is code rather than a document or config
-/// format. An unknown name is code, so a doubt refuses.
+/// format. An unknown name is code, so a doubt refuses. It decides only under
+/// an empty declaration; `Sql` and `Proto` count as code here, so an empty
+/// declaration refuses them, while the shipped declaration lets them in with
+/// no server.
 fn is_code(language: &str) -> bool {
     use bage::parser::Lang;
     !matches!(
@@ -516,15 +534,9 @@ impl UnsupportedLanguage {
         found: impl IntoIterator<Item = (&'a str, &'a Utf8PathBuf)>,
         servers: &crate::lsp::detect::LanguageServers,
     ) -> Option<Self> {
-        let declared = servers.declares_languages();
         let mut by_language: BTreeMap<String, Vec<Utf8PathBuf>> = BTreeMap::new();
         for (language, path) in found {
-            let refused = if declared {
-                !servers.is_declared(language)
-            } else {
-                is_code(language)
-            };
-            if refused {
+            if refuses_language(language, servers) {
                 by_language
                     .entry(language.to_ascii_lowercase())
                     .or_default()
