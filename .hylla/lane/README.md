@@ -162,9 +162,7 @@ Nobody commits on `main` or in the main checkout.
   open or reuse its pull request; then, before step 5, the main checkout's xtask runs
   `gate-proof --hosted <host/owner/name> H`. xtask is the one judge of every proof, so a branch
   never judges itself, here too. It refuses (exit 1, `gate-proof: not-hosted H: <reason>`) a
-  commit that changes `.github/workflows/hosted-gate.yml`, since its own run would judge it with
-  the changed gate, and one whose `origin/main` moved from H's merge base by more than docs or
-  rules, the same base rule as the receipt (the hosted run merged H with the main of its time).
+  commit whose `origin/main` moved from H's merge base by more than docs or rules, the same base rule as the receipt (the hosted run merged H with the main of its time).
   Then it reads with `gh api` the hosted gate's pull request runs for H
   (`actions/workflows/hosted-gate.yml/runs?head_sha=H&event=pull_request`) and H's check runs
   (`commits/H/check-runs`, every page). Only the newest such run counts, and of the check runs
