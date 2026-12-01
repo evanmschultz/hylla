@@ -440,18 +440,23 @@ async fn dropping_the_call_ends_its_http_request() {
     let requests = ports.model.requests();
 
     // The provider's declared timeout is far past this bound, so only the
-    // adapter's own timeout can end the call within it.
+    // adapter's own timeout can end the call within it. That limit is long
+    // enough for a slow machine to deliver the whole request to the probe
+    // first: a shorter one can drop the call before the probe has read it.
     let answer = tokio::time::timeout(
         Duration::from_secs(10),
         ports
             .model
-            .embed(&generation, vec!["hello".to_owned()], 300, &Permit(true)),
+            .embed(&generation, vec!["hello".to_owned()], 2_000, &Permit(true)),
     )
     .await
     .expect("the adapter's timeout ended the call");
 
     assert!(
-        matches!(answer, Err(ModelFailure::Request { .. })),
+        matches!(
+            &answer,
+            Err(ModelFailure::Request { reason }) if reason.contains("did not answer in 2000 ms")
+        ),
         "{answer:?}"
     );
     probe
