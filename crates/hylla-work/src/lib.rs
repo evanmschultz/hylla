@@ -12,6 +12,7 @@ mod assignment;
 mod attachment;
 mod board;
 pub mod board_embed;
+mod board_graph;
 mod card_duties;
 mod card_graph;
 mod declared;
@@ -60,6 +61,7 @@ pub use board::{
     Board, BoardColumns, BoardControlError, BoardDeletion, CardPatch, ColumnChange, MoveOutcome,
     OpenLink, RecipientsSet, board_columns, board_order, check_entry_label, taken_off,
 };
+pub use board_graph::{BOARD_GRAPH_MAX_CARDS, BOARD_GRAPH_MAX_TIES, BoardGraph, BoardGraphBounds};
 pub use card_duties::{CardDuties, CardDuty};
 pub use card_graph::{
     CardEdge, CardEdgeKind, CardGraph, CardGraphBounds, CardGraphLeftOut, GraphCard, WaitsOnFocus,
