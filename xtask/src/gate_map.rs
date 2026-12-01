@@ -1552,26 +1552,57 @@ pub fn holds_mac_gate(text: &str) -> bool {
     MAC_GATES.iter().any(|g| flat.contains(g))
 }
 
-/// The first of `changed` that holds macOS-specific code, read in `root`'s working tree: the
-/// hosted gate's workflow; a file whose text holds a platform gate ([`holds_mac_gate`]); a file
-/// gone from the tree inside a [`MAC_PACKAGES`] package, since its text can no longer be read; or
-/// a file that cannot be read for another reason. `None` when no changed file does.
-pub fn mac_specific_change(root: &Path, pkgs: &Packages, changed: &[String]) -> Option<String> {
+/// The root build inputs that hold no gate text but change how every platform builds; a change to
+/// one counts as macOS-specific. `Cargo.lock` and the `Cargo.toml` files do not count by
+/// themselves: every builder builds a dependency change on macOS, on the developer's Mac, before
+/// the pull request, and the nightly runs the macOS job whole.
+pub const MAC_BUILD_INPUTS: [&str; 2] = ["rust-toolchain.toml", ".cargo/config.toml"];
+
+/// The first of `changed` that holds macOS-specific code: the hosted gate's workflow; one of
+/// [`MAC_BUILD_INPUTS`]; a file whose text in `root`'s working tree, or at `base`, holds a
+/// platform gate ([`holds_mac_gate`]), so an edit that removes a gate counts too; a file gone from
+/// the tree inside a [`MAC_PACKAGES`] package. In doubt a path counts: a name git quoted (it
+/// starts with `"`), a file that cannot be read for a reason other than its absence, or a base
+/// version that cannot be read for a reason other than the path's absence at `base`. `None` when
+/// no changed file does.
+pub fn mac_specific_change(
+    root: &Path,
+    pkgs: &Packages,
+    base: Option<&str>,
+    changed: &[String],
+) -> Option<String> {
     changed
         .iter()
         .find(|path| {
-            if path.as_str() == HOSTED_GATE_WORKFLOW {
+            if path.as_str() == HOSTED_GATE_WORKFLOW
+                || MAC_BUILD_INPUTS.contains(&path.as_str())
+                || path.starts_with('"')
+            {
                 return true;
             }
-            match std::fs::read(root.join(path)) {
+            let now = match std::fs::read(root.join(path)) {
                 Ok(bytes) => holds_mac_gate(&String::from_utf8_lossy(&bytes)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => pkgs
                     .owner(path)
                     .is_some_and(|i| MAC_PACKAGES.contains(&pkgs.0[i].name.as_str())),
                 Err(_) => true,
-            }
+            };
+            now || base.is_some_and(|base| gated_at(root, base, path))
         })
         .cloned()
+}
+
+/// Whether `path` at the revision `base` holds a platform gate. A path absent at `base` does
+/// not; one whose version there cannot be read for any other reason does.
+fn gated_at(root: &Path, base: &str, path: &str) -> bool {
+    match ci_job::git(root, &["show", &format!("{base}:{path}")]) {
+        Ok(Some(text)) => holds_mac_gate(&text),
+        Ok(None) => !matches!(
+            ci_job::git(root, &["ls-tree", "--name-only", base, "--", path]),
+            Ok(Some(listed)) if listed.is_empty()
+        ),
+        Err(_) => true,
+    }
 }
 
 /// How `--github-output` selects the `mac-crates` job (the developer's ruling on card 8ea1e833).
@@ -1589,12 +1620,45 @@ pub enum MacRule {
 }
 
 /// The [`MacRule::Changed`] for a change: `change` is the plan of the `changed` paths alone,
-/// read in `root`'s working tree.
-pub fn mac_rule(root: &Path, pkgs: &Packages, change: &Plan, changed: &[String]) -> MacRule {
+/// read in `root`'s working tree and at `base`, the revision the change is measured from.
+pub fn mac_rule(
+    root: &Path,
+    pkgs: &Packages,
+    base: Option<&str>,
+    change: &Plan,
+    changed: &[String],
+) -> MacRule {
     MacRule::Changed {
         reached: mac_packages(pkgs, change),
-        why: mac_specific_change(root, pkgs, changed),
+        why: mac_specific_change(root, pkgs, base, changed),
     }
+}
+
+/// The [`MacRule`] of a push to main: the change `before..HEAD` itself, not from a merge-base, so
+/// a force push that drops a commit is judged too. A `before` that names no commit here (GitHub's
+/// all-zero id, or a commit a force push left out of the fetch) runs every macOS package.
+pub fn push_mac_rule(root: &Path, pkgs: &Packages, before: Option<&str>) -> Result<MacRule> {
+    let resolved = match before {
+        Some(rev) => commit_of(root, rev)?,
+        None => None,
+    };
+    let Some(before) = resolved.filter(|c| !c.is_empty()) else {
+        eprintln!(
+            "gate-plan: mac-crates: no commit before the push to compare against; \
+             it runs every macOS package"
+        );
+        return Ok(MacRule::Every);
+    };
+    let changed = ci_job::changed_files(root, &[&before, "HEAD"])?;
+    let delta = delta_for(root, &before, pkgs, &changed);
+    let change = plan_with(pkgs, &changed, READS, &delta, None);
+    Ok(mac_rule(root, pkgs, Some(&before), &change, &changed))
+}
+
+/// The commit `rev` names in `root`, or `None` when it names none there.
+fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
+    let spec = format!("{rev}^{{commit}}");
+    ci_job::git(root, &["rev-parse", "--verify", "--quiet", &spec])
 }
 
 /// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
@@ -2414,9 +2478,10 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// as well, the root lock and manifest are compared against that revision. `--shell` prints the
 /// recipe's assignments, `--heavy` running heavy tiers locally on demand. `--github-output`
 /// prints the job selection as `key=value` lines; `--event` other than `pull_request` selects
-/// every job. `mac-crates` follows [`MacRule`]: `pull_request`, and `push` with `--base` naming
-/// main's commit before the push, judge the change; every other event, or a push whose base
-/// does not resolve, runs every macOS package.
+/// every job. `mac-crates` follows [`MacRule`]: `pull_request` judges the change from its
+/// merge-base, and `push` with `--base` naming main's commit before the push judges
+/// `<base>..HEAD` itself ([`push_mac_rule`]); every other event, or a push whose base does not
+/// resolve, runs every macOS package.
 /// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths: `shared` when no
 /// byte any binary is built from differs, so a base's prebuilt binaries could serve them.
 /// `--shell` skips a tier a passing gate ran on this exact tree unless `--no-stamps`; `--record`
@@ -2585,11 +2650,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     };
     let pkgs = Packages::load(root)?;
     let resolved_base = match base_arg.as_deref() {
-        // A force-push can leave main's commit before the push unreachable; the push's macOS rule
-        // then runs every package.
-        Some(rev) if event.as_deref() == Some("push") => {
-            ci_job::git(root, &["merge-base", "HEAD", rev])?.unwrap_or_default()
-        }
+        // A push is judged on main's commit before it, which may not resolve (an all-zero id, or
+        // a commit a force push dropped); `push_mac_rule` then runs every macOS package.
+        Some(rev) if event.as_deref() == Some("push") => commit_of(root, rev)?.unwrap_or_default(),
         Some(rev) => {
             ci_job::git(root, &["merge-base", "HEAD", rev])?.context("gate-plan: no merge-base")?
         }
@@ -2699,20 +2762,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     }
     if github {
         let rule = match event.as_deref() {
-            Some("pull_request") => mac_rule(root, &pkgs, &p, &changed),
-            Some("push") if base_arg.is_some() && !resolved_base.is_empty() => {
-                let changed = changed_paths(root, &resolved_base)?;
-                let delta = delta_for(root, &resolved_base, &pkgs, &changed);
-                let change = plan_with(&pkgs, &changed, READS, &delta, None);
-                mac_rule(root, &pkgs, &change, &changed)
+            Some("pull_request") => {
+                let base = (!resolved_base.is_empty()).then_some(resolved_base.as_str());
+                mac_rule(root, &pkgs, base, &p, &changed)
             }
-            Some("push") => {
-                eprintln!(
-                    "gate-plan: mac-crates: no commit before the push to compare against; \
-                     it runs every macOS package"
-                );
-                MacRule::Every
-            }
+            Some("push") => push_mac_rule(root, &pkgs, base_arg.as_deref())?,
             _ => MacRule::Every,
         };
         if let MacRule::Changed { reached, why } = &rule {
@@ -5394,7 +5448,7 @@ GATE_FLAKES=/owned/flakes
             let changed: Vec<String> = changed.iter().map(|s| (*s).to_owned()).collect();
             let change = plan(&pkgs, &changed);
             let reached = mac_packages(&pkgs, &change);
-            let rule = mac_rule(tree.path(), &pkgs, &change, &changed);
+            let rule = mac_rule(tree.path(), &pkgs, None, &change, &changed);
             let pr = outputs_by(&pkgs, &change, &rule);
             let push = outputs_by(&pkgs, &every, &rule);
             for (event, o) in [("pull request", &pr), ("push", &push)] {
@@ -5417,6 +5471,125 @@ GATE_FLAKES=/owned/flakes
             "{by_hand:?}"
         );
         assert_eq!(by_hand["mac_in_nightly"], "false", "{by_hand:?}");
+    }
+
+    /// What a file check reads beyond the working tree: a gate the change removed reads at the
+    /// base; the root build inputs count; a dependency change alone does not; and what cannot be
+    /// read or resolved counts. A push judges `before..HEAD`, and runs every macOS package when
+    /// `before` names no commit.
+    #[test]
+    fn mac_specific_change_reads_the_base_and_counts_what_it_cannot_read() {
+        let pkgs = real();
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path();
+        let git = |args: &[&str]| {
+            let o = Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        let put = |path: &str, text: &str| {
+            let at = repo.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        let pair = "crates/hylla-foundation/src/pair.rs";
+        git(&["init", "-q", "-b", "main"]);
+        put(
+            pair,
+            "#[cfg(target_os = \"macos\")]\nfn a() {}\n#[cfg(not(target_os = \"macos\"))]\nfn a() {}\n",
+        );
+        put("Cargo.lock", "version = 4\n");
+        put("crates/hylla-foundation/src/plain.rs", "fn p() {}\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        put(pair, "fn a() {}\n");
+        put("Cargo.lock", "version = 4\n# changed\n");
+        put("crates/hylla-foundation/src/plain.rs", "fn p() { }\n");
+        put("crates/hylla-foundation/src/added.rs", "fn n() {}\n");
+        std::fs::create_dir_all(repo.join("crates/hylla-foundation/src/dir.rs")).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "two"]);
+        // (case, base, changed path, counts)
+        let cases: &[(&str, Option<&str>, &str, bool)] = &[
+            ("a gate removed: held at the base", Some(&base), pair, true),
+            ("a gate removed, with no base to read", None, pair, false),
+            (
+                "the toolchain file",
+                Some(&base),
+                "rust-toolchain.toml",
+                true,
+            ),
+            (
+                "the cargo configuration",
+                Some(&base),
+                ".cargo/config.toml",
+                true,
+            ),
+            ("the root lock alone", Some(&base), "Cargo.lock", false),
+            (
+                "a plain file, plain at the base",
+                Some(&base),
+                "crates/hylla-foundation/src/plain.rs",
+                false,
+            ),
+            (
+                "a plain file absent at the base",
+                Some(&base),
+                "crates/hylla-foundation/src/added.rs",
+                false,
+            ),
+            (
+                "a base that cannot be read",
+                Some("no-such-revision"),
+                "crates/hylla-foundation/src/plain.rs",
+                true,
+            ),
+            (
+                "a path that cannot be read: a directory",
+                Some(&base),
+                "crates/hylla-foundation/src/dir.rs",
+                true,
+            ),
+            (
+                "a name git quoted",
+                Some(&base),
+                "\"crates/hylla-foundation/src/caf\\303\\251.rs\"",
+                true,
+            ),
+        ];
+        for (case, at, path, counts) in cases {
+            let changed = vec![(*path).to_owned()];
+            let got = mac_specific_change(repo, &pkgs, *at, &changed);
+            assert_eq!(got.is_some(), *counts, "{case}: {got:?}");
+        }
+
+        for before in [
+            None,
+            Some("0000000000000000000000000000000000000000"),
+            Some("no-such-revision"),
+        ] {
+            let rule = push_mac_rule(repo, &pkgs, before).unwrap();
+            assert!(matches!(rule, MacRule::Every), "push from {before:?}");
+        }
+        match push_mac_rule(repo, &pkgs, Some(&base)).unwrap() {
+            MacRule::Changed { why, .. } => {
+                assert_eq!(why.as_deref(), Some(pair), "the push's gate removal")
+            }
+            MacRule::Every => panic!("a push from a resolved commit judges its change"),
+        }
     }
 
     /// The Tauri contract tests run vitest's `desktop-link` and `phone-markup` projects in app/:

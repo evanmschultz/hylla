@@ -7,8 +7,9 @@
 # THE JOBS, and what each runs. Each calls the repository's own entry point where one exists, so a
 # hosted run and a local run do the same thing.
 #   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
-#               change, the same map the local gate uses. A push to main and a run by hand run
-#               every job (`--event` other than `pull_request`) but mac-crates, as below.
+#               change, the same map the local gate uses. A run by hand runs every job, and a
+#               push to main every job but mac-crates, which follows its rule below (`--event`
+#               other than `pull_request`).
 #   quick       The format checks and the locked reads that `ci-job lint` runs first
 #               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
 #               point of its own), and `ci-job deps-security` when the map selects it.
@@ -22,10 +23,18 @@
 #               sets macOS apart from Linux (`gate_map::MAC_PACKAGES`, which an xtask test keeps
 #               whole), on the one runner that has it. On a pull request and on a push to main
 #               it runs only when the change reaches one of them and a changed file holds
-#               macOS-specific code: a platform gate, a deleted file in one of those crates, or
-#               this file (`gate_map::mac_specific_change`). Otherwise nightly.yml's mac-crates
-#               job runs it, for every package (the developer's ruling on card 8ea1e833). A run
-#               by hand runs it for every package.
+#               macOS-specific code (`gate_map::mac_specific_change`): a platform gate in the
+#               file now or at the base, so a removed gate counts; rust-toolchain.toml or
+#               .cargo/config.toml; a deleted file in one of those crates; this file; or a path
+#               the check cannot read. Cargo.lock and the Cargo.toml files do not count by
+#               themselves: every builder builds a dependency change on macOS, on the developer's
+#               Mac, before the pull request, and the nightly runs the job whole. A push is
+#               judged on `before..HEAD` itself; a `before` that names no commit runs every
+#               package. Otherwise nightly.yml's mac-crates job runs it, for every package (the
+#               developer's ruling on card 8ea1e833). What no file check can see goes to the
+#               nightly too: a change outside a gated file that breaks code inside a gate
+#               elsewhere, and the platform's run-time checks. A run by hand runs it for every
+#               package.
 #   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here.
 #   gate        The fan-in.
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
