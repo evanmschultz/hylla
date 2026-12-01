@@ -1057,7 +1057,7 @@ pub(crate) fn judge(text: &str, table: &dyn ProcTable) -> Verdict {
     judged(text, table).unwrap_or_else(Doubt::verdict)
 }
 
-/// [`judge`] with the reason of an unsure verdict kept typed.
+/// `judge` with the reason of an unsure verdict kept typed.
 fn judged(text: &str, table: &dyn ProcTable) -> Result<Verdict, Doubt> {
     let Some(line) = HolderLine::parse(text) else {
         let pid = old_format_pid(text).ok_or(Doubt::NoProcess)?;
