@@ -9,6 +9,7 @@ export {
   attachmentTrustOf,
   changedElsewhere,
   createHyllaClient,
+  GRAPH_VIEW_LIMIT_MS,
   type HyllaClient,
 } from "./client";
 export { historyApart, isBoardChange } from "./history";

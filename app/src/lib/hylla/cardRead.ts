@@ -26,7 +26,10 @@ export function watchedCardRead(
             query: { id: cardId },
           }),
         );
-  return { read: call.answer.then(cardReadApart), settled: call.settled };
+  return {
+    read: call.answer.then(cardReadApart),
+    settled: call.settled.then(() => {}),
+  };
 }
 
 function httpCall<T>(answer: Promise<T>) {
