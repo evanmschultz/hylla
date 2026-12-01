@@ -1,4 +1,8 @@
 //! Every integration test of the crate, as one test program: one build and one link.
+//!
+//! Two files stay their own test programs in `tests/`: `selection_writes` and
+//! `queue_move_cost`. Each measures the bytes its whole process writes, so no other
+//! test may share its process, which a plain `cargo test` of this program would do.
 
 #[path = "../support/big_board.rs"]
 mod big_board;
@@ -65,7 +69,6 @@ mod orchestrator_card;
 mod pinned_links;
 mod queue;
 mod queue_holes;
-mod queue_move_cost;
 mod reader_never_blocks_writer;
 mod receipt_delete;
 mod receipt_write;
@@ -74,7 +77,6 @@ mod recovery_oracle;
 mod reparent;
 mod reveal_receipts;
 mod reveal_receipts_formats;
-mod selection_writes;
 mod settings_request;
 mod sight;
 mod sight_heads;

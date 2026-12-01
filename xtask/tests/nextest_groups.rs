@@ -43,22 +43,6 @@ fn exact<'a>(filter: &'a str, call: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// The modules a `test(/^name::/)` or `test(/^(a|b)::/)` call names: whole files of a test
-/// program that holds one module per file.
-fn modules(filter: &str) -> Vec<&str> {
-    filter
-        .match_indices("test(/^")
-        .flat_map(|(at, call)| {
-            let rest = &filter[at + call.len()..];
-            let names = &rest[..rest.find("::/)").expect("a closed module pattern")];
-            names
-                .trim_start_matches('(')
-                .trim_end_matches(')')
-                .split('|')
-        })
-        .collect()
-}
-
 /// Every `.rs` file under `dir`.
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
@@ -74,21 +58,12 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// What is wrong with the exact names one weighted override carries, for a package at `dir`.
 fn missing_names(dir: &Path, filter: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    let binaries = exact(filter, "binary(=");
-    let tests = dir.join("tests");
-    for binary in &binaries {
+    for binary in exact(filter, "binary(=") {
+        let tests = dir.join("tests");
         if !tests.join(format!("{binary}.rs")).is_file()
             && !tests.join(binary).join("main.rs").is_file()
         {
             problems.push(format!("no test target `{binary}` in {}", tests.display()));
-        }
-    }
-    if let [binary] = binaries[..] {
-        for module in modules(filter) {
-            let file = tests.join(binary).join(format!("{module}.rs"));
-            if !file.is_file() {
-                problems.push(format!("no module `{module}` at {}", file.display()));
-            }
         }
     }
     let mut files = Vec::new();
@@ -144,7 +119,7 @@ fn members(config: &toml::Value, group: &str) -> Vec<String> {
 
 /// The deadline behaviours the developer kept in every round: the session daemon's open time
 /// limits, a dead daemon's typed error, the agent start deadline and stop, the land-forward retry
-/// wait, and the search that answers while work.db is held (a whole test file). The run service
+/// wait, and the search that answers while work.db is held (a whole test target). The run service
 /// tests' helper deadline joins them: it measures no cost, so it stays in the round too.
 const DEADLINE_TESTS: [&str; 8] = [
     "a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout",
@@ -156,7 +131,7 @@ const DEADLINE_TESTS: [&str; 8] = [
     "a_child_that_writes_nothing_before_the_deadline_fails_as_no_output_before_deadline",
     "a_child_that_writes_and_then_hangs_fails_as_client_did_not_finish",
 ];
-const DEADLINE_MODULE: &str = "board_search_held_lock";
+const DEADLINE_BINARY: &str = "board_search_held_lock";
 
 /// The `hylla` program's three measures, which leave the round with the board cost tests.
 const HYLLA_MEASURES: [&str; 3] = [
@@ -182,12 +157,16 @@ fn the_deadline_tests_are_their_own_group_and_the_measures_are_timing() {
     let mut want = DEADLINE_TESTS.to_vec();
     want.sort_unstable();
     assert_eq!(tests, want, "the deadline group's tests");
-    let whole: Vec<&str> = deadline
+    let binaries: Vec<&str> = deadline
         .iter()
         .filter(|f| exact(f, "test(=").is_empty())
-        .flat_map(|f| modules(f))
+        .flat_map(|f| exact(f, "binary(="))
         .collect();
-    assert_eq!(whole, [DEADLINE_MODULE], "the deadline group's whole files");
+    assert_eq!(
+        binaries,
+        [DEADLINE_BINARY],
+        "the deadline group's whole targets"
+    );
     let timing = members(&config, "timing");
     for filter in &timing {
         for test in exact(filter, "test(=") {
@@ -197,8 +176,8 @@ fn the_deadline_tests_are_their_own_group_and_the_measures_are_timing() {
             );
         }
         assert!(
-            !modules(filter).contains(&DEADLINE_MODULE),
-            "{DEADLINE_MODULE} is in timing: {filter}"
+            !exact(filter, "binary(=").contains(&DEADLINE_BINARY),
+            "{DEADLINE_BINARY} is in timing: {filter}"
         );
     }
     let timing_binaries: Vec<&str> = timing
@@ -342,11 +321,5 @@ fn a_filter_naming_a_missing_binary_or_test_is_named() {
         problems[1].contains("fn no_such_test_anywhere("),
         "{problems:?}"
     );
-    let module = missing_names(
-        &dir,
-        "binary(=it) & test(/^(board_size_budget|no_such_module)::/)",
-    );
-    assert_eq!(module.len(), 1, "{module:?}");
-    assert!(module[0].contains("no_such_module"), "{module:?}");
-    assert!(missing_names(&dir, "binary(=it) & test(/^board_size_budget::/)").is_empty());
+    assert!(missing_names(&dir, "binary(=board_size_budget)").is_empty());
 }

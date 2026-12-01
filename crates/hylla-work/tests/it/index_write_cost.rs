@@ -4,7 +4,7 @@
 //! one does. It judges nothing, because the numbers are a landing decision. Run it by
 //! hand, under `cargo test`: the fixture and the writes together pass nextest's limit.
 //!
-//! `cargo test -p hylla-work --test index_write_cost -- --ignored --nocapture`
+//! `cargo test -p hylla-work --test it index_write_cost:: -- --ignored --nocapture`
 //!
 //! The same writes run with every index, without each index in turn, and with every
 //! index again, so a drift in what a write costs as the file grows shows up as two

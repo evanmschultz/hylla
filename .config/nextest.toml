@@ -230,7 +230,10 @@ filter = '''package(=xtask) & binary(=heavy_queue_service) & (
 test-group = 'deadline'
 
 [[profile.default.overrides]]
-filter = '''package(=hylla-work) & binary(=it) & test(/^(history_cost|index_write_cost|notice_cost|queue_move_cost|write_cost_growth|answer_settle_reads|card_facts_reads|card_places_reads|link_sight_reads|selection_writes|terminal_question_reads)::/)'''
+filter = '''package(=hylla-work) & (
+    binary(=queue_move_cost) | binary(=selection_writes)
+    | (binary(=it) & test(/^(history_cost|index_write_cost|notice_cost|write_cost_growth|answer_settle_reads|card_facts_reads|card_places_reads|link_sight_reads|terminal_question_reads)::/))
+)'''
 test-group = 'timing'
 
 [[profile.default.overrides]]
