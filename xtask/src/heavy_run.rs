@@ -1052,6 +1052,7 @@ impl Doubt {
 /// free the slot, and only when a line in this tool's format proves it: the wrapper is gone or
 /// its pid has another start time, the program's process group has no member, and the
 /// program's pid is gone or has another start time. Every other case keeps the hold.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn judge(text: &str, table: &dyn ProcTable) -> Verdict {
     judged(text, table).unwrap_or_else(Doubt::verdict)
 }
