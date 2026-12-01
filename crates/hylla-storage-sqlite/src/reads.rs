@@ -2596,6 +2596,15 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
     } else {
         keys.extend(["from_id", "to_id", "edge_family", "relation_kind"]);
     }
+    let table = if one_target && q.snapshot.is_none() {
+        // Each open edge into the target, sought by the target alone; the sort
+        // that follows holds that target's open edges and nothing else. Left
+        // to choose, the planner walks the whole scope in primary-key order to
+        // spare that sort.
+        "edges INDEXED BY idx_edges_open_by_to"
+    } else {
+        "edges"
+    };
     if q.scope.is_some() && q.from.is_some() {
         // Left usable, a pin's `version_start` bound draws the planner to a
         // range over every edge opened before the pin rather than the primary
@@ -2609,7 +2618,7 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
     }
     KeysetRead {
         projection: EDGE_COLUMNS,
-        table: "edges",
+        table,
         clauses,
         params,
         keys,

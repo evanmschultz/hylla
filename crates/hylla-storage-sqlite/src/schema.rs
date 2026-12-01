@@ -685,16 +685,16 @@ CREATE INDEX IF NOT EXISTS idx_edges_closed
 /// The name of [`OPEN_EDGE_INTO_INDEX_SQL`].
 const OPEN_EDGE_INTO_INDEX: &str = "idx_edges_open_by_to";
 
-/// One entry per open edge, keyed by its target and then the rest of its
-/// identity. Eviction's close of a retired node's edges seeks the edges into
-/// it here; the edges out of it ride the primary key. A HEAD read of the edges
-/// into one node walks them here in the stream's own key order: with only the
-/// target in the key, the planner walks the whole scope in primary-key order
-/// rather than sort. The text is what `sqlite_master` stores, so a current
-/// file compares equal and a narrower definition under the same name is
-/// written again ([`ensure_open_edge_into_index`]).
+/// One entry per open edge, keyed by its target alone. Eviction's close of a
+/// retired node's edges seeks the edges into it here; the edges out of it ride
+/// the primary key. A HEAD read of the edges into one node names this index
+/// and sorts that node's open edges itself. The rest of the identity stays out
+/// of the key: every board write opens an edge and would pay for those bytes
+/// in this entry. The text is what `sqlite_master` stores, so a current file
+/// compares equal and any other definition under the same name is written
+/// again ([`ensure_open_edge_into_index`]).
 const OPEN_EDGE_INTO_INDEX_SQL: &str = concat!(
-    "CREATE INDEX idx_edges_open_by_to\n    ON edges (scope_kind, artifact_id, branch, to_id, from_id, edge_family, relation_kind)\n    WHERE ",
+    "CREATE INDEX idx_edges_open_by_to\n    ON edges (scope_kind, artifact_id, branch, to_id)\n    WHERE ",
     window_open!()
 );
 
@@ -1899,9 +1899,9 @@ fn edges_checked(conn: &Connection) -> Result<bool, SqliteError> {
 }
 
 /// Writes [`OPEN_EDGE_INTO_INDEX_SQL`] when the file holds no index of that
-/// name or another definition under it. An older build opening the file
-/// finds the name and keeps the wider index, so the two never rewrite it in
-/// turn.
+/// name or another definition under it, such as one keyed on the whole edge
+/// identity. A build that creates the index with `IF NOT EXISTS` keeps
+/// whatever definition it finds.
 ///
 /// One immediate transaction, checked again under the lock, so two handles
 /// opening one file cannot both write it.
@@ -2293,11 +2293,11 @@ mod tests {
             .expect("open-window index");
     }
 
-    /// A file holding the open-edge index under its older, target-only
-    /// definition gains this build's on open, keeps its edges, and a second
-    /// open leaves the index as it is.
+    /// A file holding the open-edge index keyed on the whole edge identity
+    /// gains this build's target-only definition on open and keeps its edges.
+    /// The rewrite runs once: a second open changes no schema.
     #[tokio::test]
-    async fn ensure_schema_widens_the_open_edge_index_of_an_existing_database() {
+    async fn ensure_schema_narrows_the_open_edge_index_of_an_existing_database() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
         let storage = SqliteStorage::open_local(&path).await.expect("open");
@@ -2307,7 +2307,7 @@ mod tests {
             .execute_batch(
                 "DROP INDEX idx_edges_open_by_to;
                  CREATE INDEX idx_edges_open_by_to
-                     ON edges (scope_kind, artifact_id, branch, to_id)
+                     ON edges (scope_kind, artifact_id, branch, to_id, from_id, edge_family, relation_kind)
                      WHERE version_end IS NULL;
                  INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
                      relation_kind, algo_provenance, confidence, confidence_tier, version_start)
@@ -2315,7 +2315,7 @@ mod tests {
                      1, 'EXTRACTED', 1);",
             )
             .await
-            .expect("a file with the older index");
+            .expect("a file with the full-identity index");
         drop(storage);
 
         let stored = |storage: SqliteStorage| async move {
@@ -2329,20 +2329,29 @@ mod tests {
                     )?;
                     let edges: i64 =
                         conn.query_row("SELECT count(*) FROM edges", (), |row| row.get(0))?;
-                    Ok((sql, edges))
+                    let schema_version: i64 =
+                        conn.query_row("PRAGMA schema_version", (), |row| row.get(0))?;
+                    Ok((sql, edges, schema_version))
                 })
                 .await
-                .expect("the index and the edges")
+                .expect("the index, the edges and the schema version")
         };
+        let mut versions = Vec::new();
         for open in ["upgrade", "idempotent reopen"] {
             let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
             reopened.ensure_schema().await.expect(open);
+            let (sql, edges, schema_version) = stored(reopened).await;
             assert_eq!(
-                stored(reopened).await,
+                (sql, edges),
                 (OPEN_EDGE_INTO_INDEX_SQL.to_owned(), 1),
                 "{open}"
             );
+            versions.push(schema_version);
         }
+        assert_eq!(
+            versions[0], versions[1],
+            "the second open rewrote the schema"
+        );
     }
 
     /// A file written before the open-window index gains it on open, and the
