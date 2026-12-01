@@ -1,3 +1,4 @@
+import { PHONE_SHEET_SHARE } from "../../src/features/graph/stage";
 import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 import { pickCandidateNode } from "./hover-sweep";
 import { expect, type Page, test } from "./protocol-capture";
@@ -18,7 +19,11 @@ import { expect, type Page, test } from "./protocol-capture";
  * Acceptance (per non-desktop project):
  *  (a) click-select → DOM/HUD `graph-selection` non-none;
  *  (b) wheel zoom changes camera k, drag pan moves camera x/y;
- *  (c) dblclick fold → folded-count=1 + hidden>0, dblclick expand → both 0;
+ *  (c) select, then the Fold button → folded-count=1 + hidden>0, the
+ *      Expand button → both 0; at both widths the info box is a bottom sheet
+ *      (the narrow and phone bands of `graphLayout.ts`); at mobile it leaves
+ *      the node above it, the Pin button pins the selection, and so does a
+ *      second tap on the same node, which lands on the canvas;
  *  (d) 0 `[role=alert]`/`[data-tone=error]` + 0 console/page errors;
  *  (e) desktop-1280x800 skips-with-reason (delegated to graph-canvas.spec.ts).
  */
@@ -37,6 +42,7 @@ interface CosmosSeam {
     requirement: "connected" | "foldable",
   ): readonly { id: string; x: number; y: number }[];
   getCamera(): { x: number; y: number; k: number };
+  getPointScreenPosition(id: string): { x: number; y: number } | null;
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
@@ -76,14 +82,14 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
 
     await expect(page.getByTestId("graph-canvas-root")).toBeVisible();
     const pick = await pickCandidateNode(page, "connected");
-    expect(pick, "a hoverable node must be found on the canvas").not.toBeNull();
+    expect(pick, "a tappable node must be found on the canvas").not.toBeNull();
     if (!pick) return;
 
     await page.mouse.click(pick.sx, pick.sy);
@@ -112,9 +118,8 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
         { timeout: 8_000 },
       )
       .toBe(pick.id);
-    // A real single click still opens detail after the bounded double-click
-    // discrimination window; on mobile this is the full-screen overlay whose
-    // premature mount previously swallowed a double-click's second half.
+    // A single click opens the info box at once; on mobile it is a bottom
+    // sheet.
     await expect(page.getByTestId("node-detail-panel")).toBeVisible({
       timeout: 8_000,
     });
@@ -133,7 +138,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -195,7 +200,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const pageErrors = collectPageErrors(page);
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -213,26 +218,176 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     expect(hiddenBefore).toBe(0);
     expect(foldedBefore).toBe(0);
 
-    // Fold: double-click hides the contains-descendants.
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    await page.mouse.click(foldable.sx, foldable.sy);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+      { timeout: 8_000 },
+    );
+    await expect(page.getByTestId("node-detail-panel")).toBeVisible();
+
+    // Fold: the Fold button hides the contains-descendants. Only one copy of
+    // the button is in the page: the info sheet's here, the canvas's beside
+    // the wide box.
+    await page
+      .getByRole("button", { name: "Collapse selected subtree" })
+      .click();
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
     const hiddenFolded = await hudCount(page, "graph-hidden-count");
     expect(hiddenFolded).toBeGreaterThan(0);
-    if (testInfo.project.name === "mobile-375x667") {
-      await expect(page.getByTestId("node-detail-panel")).toHaveCount(0);
-    } else {
-      await expect(page.getByTestId("node-detail-panel")).toBeVisible();
-    }
+    await expect(page.getByTestId("node-detail-panel")).toBeVisible();
 
-    // Expand: double-click again restores every hidden node.
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    // Expand: the same button restores every hidden node.
+    await page.getByRole("button", { name: "Expand selected subtree" }).click();
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
-    if (testInfo.project.name === "mobile-375x667") {
-      await expect(page.getByTestId("node-detail-panel")).toHaveCount(0);
-    }
 
     // Error surfaces stay empty at the small viewport (acceptance d).
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
+  });
+
+  // At phone width the info box is a bottom sheet of at most
+  // PHONE_SHEET_SHARE of the screen, with no backdrop. A tap keeps the zoom:
+  // the camera pans only when the node lies under the sheet, and then just
+  // far enough to lift it above it, so a second tap on the node lands on the
+  // canvas and pins through the normal click path. The legend never lies over
+  // the canvas: it waits, closed, behind its bar button, sheet or no sheet.
+  // While pinned the box sits in the lower half and the pinned chain shows
+  // above it.
+  test("a second tap on the same node pins at phone width", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "mobile-375x667",
+      "the info box is a bottom sheet only at phone width",
+    );
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+
+    const pick = await pickCandidateNode(page, "connected");
+    expect(pick, "a tappable node must be found on the canvas").not.toBeNull();
+    if (!pick) return;
+    const cameraOf = () =>
+      page.evaluate(() =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.getCamera(),
+      );
+    const before = await cameraOf();
+    expect(before).toBeDefined();
+    const legendButton = page
+      .getByRole("toolbar", { name: "Graph boxes" })
+      .getByRole("button", { name: "Colour legend", exact: true });
+    await expect(legendButton).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("graph-legend")).toBeHidden();
+    await page.mouse.click(pick.sx, pick.sy);
+    const panel = page.getByTestId("node-detail-panel");
+    await expect(panel).toBeVisible({ timeout: 8_000 });
+    await expect(panel).toHaveAttribute("data-pinned", "false");
+    await expect(page.getByTestId("graph-legend")).toBeHidden();
+    await expect(legendButton).toHaveAttribute("aria-expanded", "false");
+
+    // The sheet: anchored to the bottom, no taller than its share of the
+    // screen.
+    const viewport = page.viewportSize();
+    const sheet = await panel.boundingBox();
+    const root = await page.getByTestId("graph-canvas-root").boundingBox();
+    expect(viewport).not.toBeNull();
+    expect(sheet).not.toBeNull();
+    expect(root).not.toBeNull();
+    if (!viewport || !sheet || !root) return;
+    expect(sheet.y + sheet.height).toBeCloseTo(viewport.height, 0);
+    expect(sheet.height).toBeLessThanOrEqual(
+      viewport.height * PHONE_SHEET_SHARE + 1,
+    );
+
+    // The node's point settles above the sheet's top edge, at the zoom the
+    // tap found.
+    const nodeAt = () =>
+      page.evaluate(
+        (id) =>
+          (
+            window as unknown as CosmosWindow
+          ).__hyllaCosmos?.getPointScreenPosition(id) ?? null,
+        pick.id,
+      );
+    await expect
+      .poll(
+        async () => {
+          const at = await nodeAt();
+          return at !== null && root.y + at.y < sheet.y;
+        },
+        { timeout: 8_000 },
+      )
+      .toBe(true);
+    const at = await nodeAt();
+    expect(at).not.toBeNull();
+    if (!at) return;
+    expect((await cameraOf())?.k).toBeCloseTo(before?.k ?? Number.NaN, 5);
+
+    // The same node again, now above the sheet: the second tap pins.
+    await page.mouse.click(root.x + at.x, root.y + at.y);
+    await expect(panel).toHaveAttribute("data-pinned", "true");
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${pick.id}`,
+    );
+    await expect(page.getByTestId("graph-pin")).toContainText("hidden off");
+
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
+  });
+
+  test("the Pin button pins at phone width and Esc unpins", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "mobile-375x667",
+      "the Pin button is the phone's way to the pin",
+    );
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+
+    const pick = await pickCandidateNode(page, "connected");
+    expect(pick, "a tappable node must be found on the canvas").not.toBeNull();
+    if (!pick) return;
+    await page.mouse.click(pick.sx, pick.sy);
+    const panel = page.getByTestId("node-detail-panel");
+    await expect(panel).toBeVisible({ timeout: 8_000 });
+    await expect(panel).toHaveAttribute("data-pinned", "false");
+
+    await page.getByRole("button", { name: "Pin", exact: true }).click();
+    await expect(panel).toHaveAttribute("data-pinned", "true");
+    await expect(page.getByTestId("graph-pin")).toContainText("hidden off");
+    const viewport = page.viewportSize();
+    const box = await panel.boundingBox();
+    expect(viewport).not.toBeNull();
+    expect(box).not.toBeNull();
+    if (viewport && box) {
+      expect(box.y).toBeGreaterThanOrEqual(viewport.height / 2 - 1);
+    }
+
+    // Esc steps back once: the pin goes, the selection stays.
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveAttribute("data-pinned", "false");
+    await expect(page.getByTestId("graph-pin")).toHaveCount(0);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${pick.id}`,
+    );
+
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),
     ).toHaveCount(0);
