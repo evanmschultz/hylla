@@ -1,7 +1,6 @@
 //! The one integration test program of hylla-workflow; each file here is a module of it.
 //!
-//! Kept as its own program: `tests/e2e_golden.rs` re-runs its own program by `--exact <test name>`
-//! through `current_exe`.
+//! `tests/e2e_golden.rs` stays a second test program beside this one, because it re-runs its own program by its exact test name through `current_exe`.
 
 mod board_declaration;
 mod board_evaluation;

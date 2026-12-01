@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! OPENROUTER_API_KEY=… cargo nextest run -p hylla-concept \
-//!   --run-ignored ignored-only -E 'binary(analogy_queue_live)'
+//!   --run-ignored ignored-only -E 'binary(=it) & test(/^analogy_queue_live::/)'
 //! ```
 
 use std::num::NonZeroUsize;
