@@ -258,7 +258,9 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
         await outgoingEdgeRows.count(),
         "container detail must expose an outgoing edge row",
       ).toBeGreaterThan(0);
-      const peerId = await outgoingEdgeRows.first().getAttribute("title");
+      const peerId = await outgoingEdgeRows
+        .first()
+        .getAttribute("data-node-id");
       expect(peerId).toBeTruthy();
       if (!peerId) throw new Error("outgoing edge row has no peer id");
       heldDetail = holdNodeResponse(peerId);

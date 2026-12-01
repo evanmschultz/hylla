@@ -19,7 +19,14 @@ import {
 } from "@testing-library/react";
 import { StrictMode, useEffect, useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { barButtonName, GraphShell } from "./GraphBar";
+import {
+  barButtonName,
+  GraphShell,
+  NOT_DRAWN,
+  NOT_DRAWN_CLASS,
+  SAID_MS,
+  UPDATING,
+} from "./GraphBar";
 import {
   createGraphHosts,
   GraphHostsProvider,
@@ -80,6 +87,39 @@ function LegendBox({ drawn = true }: { drawn?: boolean }): React.ReactElement {
         </div>
       </InHost>
     </>
+  );
+}
+
+/** The canvas: it fills the status box while it is mounted. */
+function Canvas(): React.ReactElement {
+  useGraphDrawn(true);
+  return (
+    <InHost part="status">
+      <div id="graph-box-status">
+        <button type="button" data-testid="status-inside">
+          inside the status
+        </button>
+        <button type="button">no id</button>
+      </div>
+    </InHost>
+  );
+}
+
+/** The line a box the graph fills shows while the graph is rebuilt. */
+function updatingLine(box: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-testid="graph-box-updating"][data-box="${box}"]`,
+  );
+}
+
+/** The ingest box: always filled, never emptied by a rebuild. */
+function IngestBox(): React.ReactElement {
+  return (
+    <InHost part="ingest">
+      <div id="graph-box-ingest">
+        <input aria-label="Path" />
+      </div>
+    </InHost>
   );
 }
 
@@ -265,7 +305,7 @@ describe("the boxes the graph fills, while it is empty or loading", () => {
     const button = screen.getByTestId("graph-bar-legend");
     expect(button.hasAttribute("aria-disabled")).toBe(false);
     expect(button.getAttribute("aria-controls")).toBe("graph-box-legend");
-    expect(screen.queryByTestId("graph-bar-not-drawn")).toBeNull();
+    expect(screen.getByTestId("graph-bar-not-drawn").textContent).toBe("");
     fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
     rerender(tree(false));
@@ -284,22 +324,16 @@ describe("the boxes the graph fills, while it is empty or loading", () => {
 });
 
 describe("a box open while the graph is rebuilt", () => {
-  /** The canvas: it fills the status box while it is mounted. */
-  function Canvas(): React.ReactElement {
-    useGraphDrawn(true);
-    return (
-      <InHost part="status">
-        <div id="graph-box-status">
-          <button type="button">inside the status</button>
-        </div>
-      </InHost>
-    );
-  }
-
-  /** The frame with the canvas of build `build`, or none while it builds. */
-  const tree = (layout: typeof WIDE, build: number | null) => (
+  /** The frame with the canvas of build `build`, none while it builds, or
+   * no graph at all ("gone"); `ingest` adds the ingest box. */
+  const tree = (
+    layout: typeof WIDE,
+    build: number | null | "gone",
+    ingest = false,
+  ) => (
     <GraphShell layout={layout}>
-      {build !== null && <Canvas key={build} />}
+      {build === "gone" ? <Gone /> : build !== null && <Canvas key={build} />}
+      {ingest && <IngestBox />}
     </GraphShell>
   );
 
@@ -314,6 +348,9 @@ describe("a box open while the graph is rebuilt", () => {
         rerender(tree(layout, null));
         expect(button.getAttribute("aria-expanded"), `gone ${build}`).toBe(
           "true",
+        );
+        expect(updatingLine("status")?.textContent, `updating ${build}`).toBe(
+          UPDATING,
         );
         rerender(tree(layout, build));
         expect(button.getAttribute("aria-expanded"), `back ${build}`).toBe(
@@ -339,6 +376,205 @@ describe("a box open while the graph is rebuilt", () => {
     button.focus();
     rerender(tree(NARROW, 1));
     expect(document.activeElement).toBe(button);
+  });
+
+  it("says it is updating in the open box, so its button is true to the screen", () => {
+    const { rerender } = render(tree(NARROW, 0));
+    const button = screen.getByTestId("graph-bar-status");
+    fireEvent.click(button);
+    rerender(tree(NARROW, null));
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    const controlled = document.getElementById(
+      button.getAttribute("aria-controls") ?? "",
+    );
+    expect(controlled?.textContent).toBe(UPDATING);
+    expect(controlled?.getAttribute("role")).toBe("status");
+    expect(controlled?.closest(".hidden")).toBeNull();
+    // No reason line: the button works.
+    expect(screen.getByTestId("graph-bar-not-drawn").textContent).toBe("");
+    rerender(tree(NARROW, 1));
+    expect(updatingLine("status")).toBeNull();
+    expect(document.getElementById("graph-box-status")?.textContent).toContain(
+      "inside the status",
+    );
+  });
+
+  it("opens a closed box while the graph is rebuilt, and it says it is updating", () => {
+    const { rerender } = render(tree(PHONE, 0));
+    rerender(tree(PHONE, null));
+    const button = screen.getByTestId("graph-bar-status");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById("graph-box-status")?.textContent).toBe(
+      UPDATING,
+    );
+  });
+
+  it("closes the updating box on Escape, with focus on its button", () => {
+    const { rerender } = render(tree(NARROW, 0));
+    const button = screen.getByTestId("graph-bar-status");
+    fireEvent.click(button);
+    rerender(tree(NARROW, null));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(button);
+    // Closed for good: the rebuilt graph does not open it again.
+    rerender(tree(NARROW, 1));
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes the updating box on a press outside it, never on one inside it", () => {
+    const { rerender } = render(tree(NARROW, 0));
+    const button = screen.getByTestId("graph-bar-status");
+    fireEvent.click(button);
+    rerender(tree(NARROW, null));
+    fireEvent.pointerDown(updatingLine("status") as HTMLElement);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.pointerDown(screen.getByTestId("graph-frame"));
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("gives focus to the box's button when no element in the rebuilt box has the same id or test id", () => {
+    const { rerender } = render(tree(NARROW, 0));
+    const button = screen.getByTestId("graph-bar-status");
+    fireEvent.click(button);
+    screen.getByRole("button", { name: "no id" }).focus();
+    rerender(tree(NARROW, null));
+    rerender(tree(NARROW, 1));
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("owes no focus once the person presses anywhere during the rebuild", () => {
+    const { rerender } = render(tree(NARROW, 0));
+    fireEvent.click(screen.getByTestId("graph-bar-status"));
+    screen.getByRole("button", { name: "inside the status" }).focus();
+    rerender(tree(NARROW, null));
+    // A press inside the box: it stays open, and focus stays on the page.
+    fireEvent.pointerDown(updatingLine("status") as HTMLElement);
+    rerender(tree(NARROW, 1));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("owes no focus once focus has gone anywhere during the rebuild", () => {
+    const { rerender } = render(tree(NARROW, 0));
+    const button = screen.getByTestId("graph-bar-status");
+    fireEvent.click(button);
+    screen.getByRole("button", { name: "inside the status" }).focus();
+    rerender(tree(NARROW, null));
+    button.focus();
+    button.blur();
+    rerender(tree(NARROW, 1));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("owes no focus once the graph is gone", () => {
+    const { rerender } = render(tree(NARROW, 0));
+    fireEvent.click(screen.getByTestId("graph-bar-status"));
+    screen.getByRole("button", { name: "inside the status" }).focus();
+    rerender(tree(NARROW, "gone"));
+    rerender(tree(NARROW, 1));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("holds no focus for a box a rebuild does not empty", () => {
+    const { rerender } = render(tree(WIDE, 0, true));
+    const field = screen.getByLabelText("Path") as HTMLInputElement;
+    field.focus();
+    rerender(tree(WIDE, null, true));
+    // Focus leaves the field with no focus event anywhere else.
+    field.blur();
+    rerender(tree(WIDE, 1, true));
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe("a box's three states", () => {
+  const tree = (build: number | null | "gone") => (
+    <GraphShell layout={NARROW}>
+      {build === "gone" ? <Gone /> : build !== null && <Canvas key={build} />}
+    </GraphShell>
+  );
+
+  /** What the status button and its box say now. */
+  function seen() {
+    const button = screen.getByTestId("graph-bar-status");
+    const controls = button.getAttribute("aria-controls");
+    const box = controls === null ? null : document.getElementById(controls);
+    return {
+      disabled: button.getAttribute("aria-disabled") === "true",
+      expanded: button.getAttribute("aria-expanded"),
+      boxShown: box !== null && box.closest(".hidden") === null,
+      updating: updatingLine("status") !== null,
+      reason: screen.getByTestId("graph-bar-not-drawn").textContent,
+    };
+  }
+
+  it("goes absent, filled, rebuilding, filled and absent, true to the screen in each", () => {
+    const { rerender } = render(tree("gone"));
+    const absent = {
+      disabled: true,
+      expanded: "false",
+      boxShown: false,
+      updating: false,
+      reason: NOT_DRAWN,
+    };
+    expect(seen(), "absent").toEqual(absent);
+    rerender(tree(0));
+    fireEvent.click(screen.getByTestId("graph-bar-status"));
+    const filled = {
+      disabled: false,
+      expanded: "true",
+      boxShown: true,
+      updating: false,
+      reason: "",
+    };
+    expect(seen(), "filled").toEqual(filled);
+    rerender(tree(null));
+    expect(seen(), "rebuilding").toEqual({ ...filled, updating: true });
+    rerender(tree(1));
+    expect(seen(), "filled again").toEqual(filled);
+    rerender(tree("gone"));
+    expect(seen(), "absent again").toEqual(absent);
+  });
+
+  it("keeps the reason's place, one line high, in every state, so the bar never changes height", () => {
+    const { rerender } = render(tree("gone"));
+    for (const build of ["gone", 0, null, 1, "gone"] as const) {
+      rerender(tree(build));
+      const reason = screen.getByTestId("graph-bar-not-drawn");
+      expect(reason.className, String(build)).toBe(NOT_DRAWN_CLASS);
+      expect(reason.parentElement, String(build)).toBe(
+        screen.getByTestId("graph-bar"),
+      );
+    }
+    const classes = NOT_DRAWN_CLASS.split(/\s+/);
+    // A fixed height of one line, a row of its own, never wrapping to two.
+    expect(classes).toEqual(
+      expect.arrayContaining(["h-5", "leading-5", "basis-full", "truncate"]),
+    );
+    expect(NOT_DRAWN_CLASS).not.toMatch(/\d+px/);
+  });
+
+  it("in the docked column: left out while absent, updating while rebuilt", () => {
+    const wide = (build: number | null | "gone") => (
+      <GraphShell layout={WIDE}>
+        {build === "gone" ? <Gone /> : build !== null && <Canvas key={build} />}
+      </GraphShell>
+    );
+    const { rerender } = render(wide("gone"));
+    const place = () =>
+      screen
+        .getByTestId("graph-dock")
+        .querySelector<HTMLElement>('[data-graph-box="status"]');
+    expect(place()?.className.split(/\s+/)).toContain("hidden");
+    rerender(wide(0));
+    expect(place()?.className.split(/\s+/)).not.toContain("hidden");
+    rerender(wide(null));
+    const updating = updatingLine("status");
+    expect(updating?.textContent).toBe(UPDATING);
+    // No box was asked for: nothing is read out on each rebuild.
+    expect(updating?.hasAttribute("role")).toBe(false);
   });
 });
 
@@ -371,6 +607,23 @@ describe("focus in a docked box as the frame narrows", () => {
     expect(screen.getByTestId("graph-said").textContent).toBe(
       "Colour legend is closed in the bar. Focus is on its button.",
     );
+  });
+
+  it("clears what it said, so the same words are read again next time", () => {
+    vi.useFakeTimers();
+    const { rerender } = render(tree(WIDE, false));
+    const said = screen.getByTestId("graph-said");
+    const words = "Colour legend is closed in the bar. Focus is on its button.";
+    for (const round of [1, 2]) {
+      rerender(tree(WIDE, false));
+      screen.getByRole("button", { name: "inside the legend" }).focus();
+      rerender(tree(NARROW, false));
+      expect(said.textContent, `said ${round}`).toBe(words);
+      act(() => {
+        vi.advanceTimersByTime(SAID_MS);
+      });
+      expect(said.textContent, `cleared ${round}`).toBe("");
+    }
   });
 });
 
@@ -477,14 +730,14 @@ describe("a running ingest on the bar", () => {
     );
     const button = screen.getByTestId("graph-bar-ingest");
     expect(button.getAttribute("aria-label")).toBe(
-      "Open the ingest form: running, 40 seconds so far",
+      "Ingest a repository: running, 40 seconds so far",
     );
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByTestId("graph-bar-ingest-running")).toBeTruthy();
   });
 
   it("is the plain name with no run", () => {
-    expect(barButtonName("ingest", null)).toBe("Open the ingest form");
+    expect(barButtonName("ingest", null)).toBe("Ingest a repository");
     expect(barButtonName("legend", "running, 1 second so far")).toBe(
       "Colour legend",
     );

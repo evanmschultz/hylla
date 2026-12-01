@@ -6,7 +6,8 @@
  *   again; Escape and a click outside close it too, and only one box is open
  *   at a time. Nothing floats over the canvas until a person asks. The narrow
  *   band puts it all in one row; the phone puts the search field alone in the
- *   first row and the rest in the second.
+ *   first row and the rest in the second. Under them, one line of its own says
+ *   why a muted button does nothing, while one does.
  * - The docked column, in the wide band: every box stacked at the left, with
  *   its own scroll, and the search row at the top of the canvas area beside it.
  *
@@ -28,12 +29,13 @@ import * as React from "react";
 import {
   BAR_BOXES,
   type BarBox,
+  type BoxState,
   barBoxClass,
   barBoxId,
-  boxReady,
+  boxState,
   boxWithFocus,
   createGraphHosts,
-  DOCK_BOX_CLASS,
+  dockBoxClass,
   focusIn,
   GraphBarProvider,
   type GraphBarState,
@@ -41,6 +43,8 @@ import {
   type GraphLayout,
   GraphLayoutProvider,
   giveFocusBack,
+  graphFills,
+  graphState,
   type HeldFocus,
   HostSlot,
   useGraphBar,
@@ -54,19 +58,30 @@ const NAMES: Readonly<
   concepts: { name: "Concepts", icon: Idea01Icon },
   status: { name: "Graph status", icon: Activity01Icon },
   legend: { name: "Colour legend", icon: PaintBoardIcon },
-  ingest: { name: "Open the ingest form", icon: FileImportIcon },
+  ingest: { name: "Ingest a repository", icon: FileImportIcon },
 };
 
-/** Why a box the graph fills does not open while the graph is empty or
- * loading. */
-const NOT_DRAWN = "Nothing to show until the graph is drawn.";
+/** Why a box the graph fills does not open while there is no graph. */
+export const NOT_DRAWN = "Nothing to show until the graph is drawn.";
 
-/** The elements a box's focus may go to when the one that had it is gone. */
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+/** The place of {@link NOT_DRAWN} in the bar: a row of its own, one line
+ * high, there in every state, so the bar keeps one height as the graph comes
+ * and goes. */
+export const NOT_DRAWN_CLASS =
+  "h-5 basis-full truncate text-small leading-5 text-muted-foreground";
+
+/** What a box the graph fills shows while the graph is being rebuilt. */
+export const UPDATING = "Updating…";
+
+/** How long the frame's spoken line stays, so the same words said again are
+ * read again. */
+export const SAID_MS = 3000;
 
 /** Marks a bar button, so a click on one is not a click outside its box. */
 const TRIGGER = "data-graph-bar-trigger";
+
+/** Marks a box's own element, so a click in its padding is inside it. */
+const BOX = "data-graph-box";
 
 /** The bar's button for `box`, while the bar is drawn. */
 function triggerOf(box: BarBox): HTMLElement | null {
@@ -75,9 +90,9 @@ function triggerOf(box: BarBox): HTMLElement | null {
 
 /**
  * The element in `host` that stands where `was` stood before the graph was
- * rebuilt: `was` itself while still there, else the one with its id, test id
- * or name, else the one of its kind with its words, else the first that
- * takes focus.
+ * rebuilt: `was` itself while still there, else the one with its id, else
+ * the one with its test id, else null. Only these name one element for sure;
+ * a guess could put focus on a different control.
  */
 export function sameElementIn(
   host: HTMLElement,
@@ -86,24 +101,14 @@ export function sameElementIn(
   if (was.isConnected && host.contains(was)) return was;
   const attribute = (name: string): HTMLElement | null => {
     const value = was.getAttribute(name);
-    if (value === null) return null;
+    if (value === null || value === "") return null;
     return (
       Array.from(host.querySelectorAll<HTMLElement>(`[${name}]`)).find(
         (element) => element.getAttribute(name) === value,
       ) ?? null
     );
   };
-  const tag = was.tagName.toLowerCase();
-  const words = was.textContent ?? "";
-  return (
-    attribute("id") ??
-    attribute("data-testid") ??
-    attribute("aria-label") ??
-    Array.from(host.querySelectorAll<HTMLElement>(tag)).find(
-      (element) => element.textContent === words,
-    ) ??
-    host.querySelector<HTMLElement>(FOCUSABLE)
-  );
+  return attribute("id") ?? attribute("data-testid");
 }
 
 /** The name the bar's button for `box` reads: a running ingest says so. */
@@ -123,8 +128,8 @@ export function useBarDismiss(): void {
   const { open, setOpen, closeBox } = useGraphBar();
   React.useEffect(() => {
     if (open === null) return;
-    const box = (): HTMLElement | null =>
-      document.getElementById(barBoxId(open));
+    const box = (): Element | null =>
+      document.querySelector(`[${BOX}="${open}"]`);
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || isComposingKey(event)) return;
       event.preventDefault();
@@ -156,10 +161,11 @@ function BarDismiss(): null {
 /**
  * The bar. One flex row that wraps: on the phone (`rows` 2) the search field
  * takes the whole first row. The same elements serve both, so a change
- * between them moves nothing.
+ * between them moves nothing. The reason line takes the last row in every
+ * state, so the bar keeps its height as the graph comes and goes.
  */
 export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
-  const { open, setOpen, ingestRun, drawn } = useGraphBar();
+  const { open, setOpen, ingestRun, graph } = useGraphBar();
   const two = rows === 2;
   const notDrawnId = React.useId();
   return (
@@ -181,9 +187,10 @@ export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
         {BAR_BOXES.map((box) => {
           const name = barButtonName(box, ingestRun);
           const running = box === "ingest" && ingestRun !== null;
-          // A box the graph fills is empty until the graph is drawn: its
-          // button stays in reach, muted, and says why instead of opening.
-          const ready = boxReady(box, drawn);
+          // A box the graph fills has nothing with no graph: its button
+          // stays in reach, muted, and says why instead of opening. While the
+          // graph is rebuilt the box opens and says so.
+          const ready = boxState(box, graph) !== "absent";
           return (
             <Button
               key={box}
@@ -219,17 +226,49 @@ export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
           );
         })}
       </div>
-      {!drawn && (
-        // Why the muted buttons do nothing yet: in sight, and read with each
-        // of them.
-        <span
-          id={notDrawnId}
-          className="text-small text-muted-foreground"
-          data-testid="graph-bar-not-drawn"
+      {/* Why the muted buttons do nothing yet: in sight, and read with each
+        of them. */}
+      <p
+        id={notDrawnId}
+        className={NOT_DRAWN_CLASS}
+        data-testid="graph-bar-not-drawn"
+      >
+        {graph === "absent" ? NOT_DRAWN : ""}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The place of one box: its look, the box's host and, while the graph is
+ * rebuilt, a line that says so. `live` makes that line a status a screen
+ * reader reads: the box a person opened from the bar.
+ */
+function BoxPlace({
+  box,
+  state,
+  className,
+  live,
+}: {
+  box: BarBox;
+  state: BoxState;
+  className: string;
+  live: boolean;
+}): React.ReactElement {
+  return (
+    <div className={className} {...{ [BOX]: box }}>
+      {state === "rebuilding" && (
+        <p
+          id={barBoxId(box)}
+          role={live ? "status" : undefined}
+          className="text-muted-foreground"
+          data-testid="graph-box-updating"
+          data-box={box}
         >
-          {NOT_DRAWN}
-        </span>
+          {UPDATING}
+        </p>
       )}
+      <HostSlot part={box} className="contents" />
     </div>
   );
 }
@@ -251,26 +290,50 @@ export function GraphShell({
   const [hosts] = React.useState(createGraphHosts);
   const [open, setOpenState] = React.useState<BarBox | null>(null);
   const [ingestRun, setIngestRun] = React.useState<string | null>(null);
-  const [drawn, setDrawnState] = React.useState(false);
-  /** Counts each drawing of the graph, so a rebuilt one that keeps `drawn`
-   * true still gives its box's focus back. */
+  const [present, setPresent] = React.useState(false);
+  const [canvasIn, setCanvasInState] = React.useState(false);
+  /** Counts each mounting of the canvas, so a box filled again gives its
+   * focus back. */
   const [drawings, setDrawings] = React.useState(0);
-  const setDrawn = React.useCallback((next: boolean) => {
-    setDrawnState(next);
-    if (next) setDrawings((n) => n + 1);
+  const setCanvasIn = React.useCallback((next: boolean) => {
+    setCanvasInState(next);
+    if (next) {
+      setPresent(true);
+      setDrawings((n) => n + 1);
+    }
   }, []);
-  /** The focus inside a box whose graph was taken out, until the box is
+  const setGraphGone = React.useCallback(() => setPresent(false), []);
+  const graph = graphState(present, canvasIn);
+  /** The focus inside a box whose canvas was taken out, until the box is
    * filled and in sight again. */
   const heldRef = React.useRef<{ box: BarBox; focus: HeldFocus } | null>(null);
+  // Focus the person puts anywhere, or a press anywhere, ends the focus
+  // owed to a box; so does the graph going away.
+  React.useEffect(() => {
+    const drop = (): void => {
+      heldRef.current = null;
+    };
+    document.addEventListener("focusin", drop, { capture: true });
+    document.addEventListener("pointerdown", drop, { capture: true });
+    return () => {
+      document.removeEventListener("focusin", drop, { capture: true });
+      document.removeEventListener("pointerdown", drop, { capture: true });
+    };
+  }, []);
+  React.useEffect(() => {
+    if (graph === "absent") heldRef.current = null;
+  }, [graph]);
   // A person's choice of box ends any focus still owed to an earlier one.
   const setOpen = React.useCallback((box: BarBox | null) => {
     heldRef.current = null;
     setOpenState(box);
   }, []);
-  // A box the graph fills stays open while the graph is gone, and is only
-  // not shown until it is drawn again.
+  // A box the graph fills stays open while the graph is rebuilt, saying so.
+  // With no graph at all it is not shown until there is one again.
   const shown =
-    layout.bar && open !== null && boxReady(open, drawn) ? open : null;
+    layout.bar && open !== null && boxState(open, graph) !== "absent"
+      ? open
+      : null;
   const shownRef = React.useRef(shown);
   shownRef.current = shown;
   const closeBox = React.useCallback(() => {
@@ -280,11 +343,13 @@ export function GraphShell({
   }, [setOpen]);
   const holdBoxFocus = React.useCallback(() => {
     const box = boxWithFocus(hosts);
-    const focus = box === null ? null : focusIn(hosts[box]);
-    if (box !== null && focus !== null) heldRef.current = { box, focus };
+    if (box === null || !graphFills(box)) return;
+    const focus = focusIn(hosts[box]);
+    if (focus !== null) heldRef.current = { box, focus };
   }, [hosts]);
   // The focus a rebuild took from a box comes back once the box is filled
-  // and in sight, unless the person has put it somewhere since.
+  // and in sight, unless the person has put it somewhere since: to the same
+  // element, or else to the box's button.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `drawings` is the signal that the box was filled again
   React.useLayoutEffect(() => {
     const held = heldRef.current;
@@ -310,7 +375,7 @@ export function GraphShell({
   if (wasBar !== layout.bar) {
     setWasBar(layout.bar);
     const box = layout.bar ? boxWithFocus(hosts) : null;
-    if (box !== null && boxReady(box, drawn)) setOpenState(box);
+    if (box !== null && boxState(box, graph) !== "absent") setOpenState(box);
     else if (box !== null) setClosedWithFocus(box);
   }
   React.useLayoutEffect(() => {
@@ -321,6 +386,13 @@ export function GraphShell({
       `${NAMES[closedWithFocus].name} is closed in the bar. Focus is on its button.`,
     );
   }, [closedWithFocus]);
+  // The spoken line is cleared after a while, so the same words said again
+  // are read again.
+  React.useEffect(() => {
+    if (said === "") return;
+    const timer = setTimeout(() => setSaid(""), SAID_MS);
+    return () => clearTimeout(timer);
+  }, [said]);
   const bar = React.useMemo<GraphBarState>(
     () => ({
       open: shown,
@@ -328,11 +400,21 @@ export function GraphShell({
       closeBox,
       ingestRun,
       setIngestRun,
-      drawn,
-      setDrawn,
+      graph,
+      setCanvasIn,
+      setGraphGone,
       holdBoxFocus,
     }),
-    [shown, setOpen, closeBox, ingestRun, drawn, setDrawn, holdBoxFocus],
+    [
+      shown,
+      setOpen,
+      closeBox,
+      ingestRun,
+      graph,
+      setCanvasIn,
+      setGraphGone,
+      holdBoxFocus,
+    ],
   );
   const wide = !layout.bar;
   return (
@@ -359,7 +441,13 @@ export function GraphShell({
                 data-testid="graph-dock"
               >
                 {BAR_BOXES.map((box) => (
-                  <HostSlot key={box} part={box} className={DOCK_BOX_CLASS} />
+                  <BoxPlace
+                    key={box}
+                    box={box}
+                    state={boxState(box, graph)}
+                    className={dockBoxClass(boxState(box, graph))}
+                    live={false}
+                  />
                 ))}
               </aside>
             ) : (
@@ -379,10 +467,12 @@ export function GraphShell({
                 {children}
                 {!wide &&
                   BAR_BOXES.map((box) => (
-                    <HostSlot
+                    <BoxPlace
                       key={box}
-                      part={box}
+                      box={box}
+                      state={boxState(box, graph)}
                       className={barBoxClass(box, shown)}
+                      live={shown === box}
                     />
                   ))}
               </div>

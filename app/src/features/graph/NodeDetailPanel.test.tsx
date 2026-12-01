@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { HyllaClient } from "@/lib/hylla";
+import type { HyllaClient, NodeDetail } from "@/lib/hylla";
 import {
   act,
   cleanup,
@@ -175,6 +175,57 @@ describe("the info box's header", () => {
       expect(header.contains(screen.getByTestId("node-detail-pin"))).toBe(true);
       cleanup();
     }
+  });
+});
+
+describe("the Pin and Fold buttons", () => {
+  it("show their key in sight, beside a name that stays the label", () => {
+    renderIn(PANE);
+    for (const [name, key] of [
+      ["Pin", "P"],
+      ["Collapse selected subtree", "F"],
+    ] as const) {
+      const button = screen.getByRole("button", { name });
+      const hint = button.querySelector("kbd");
+      expect(hint?.textContent, name).toBe(key);
+      // The name already says the key: read once, not twice.
+      expect(hint?.getAttribute("aria-hidden"), name).toBe("true");
+      expect(button.getAttribute("aria-keyshortcuts"), name).toBe(key);
+      expect(button.hasAttribute("title"), name).toBe(false);
+    }
+  });
+});
+
+describe("an edge row", () => {
+  const PEER = "repo@main/src/a/very/long/path/to/the/module.rs/handler";
+  const detail = {
+    node: {
+      core: { id: "Z", kind: "code.function_item", name: "z" },
+      enrichment: null,
+    },
+    incoming: [],
+    outgoing: [
+      { from: "Z", to: PEER, edge_family: "contains", relation_kind: null },
+    ],
+  } as unknown as NodeDetail;
+  const ready = {
+    nodeDetail: () => Promise.resolve(detail),
+  } as unknown as HyllaClient;
+
+  it("names its peer by id for the page, and wraps a long one so all of it is in sight", async () => {
+    render(
+      <GraphLayoutProvider value={PANE}>
+        <NodeDetailPanel client={ready} selectedFold={selectedFold} />
+      </GraphLayoutProvider>,
+    );
+    const outgoing = await screen.findByTestId("node-detail-outgoing");
+    const row = outgoing.querySelector("button");
+    expect(row?.dataset.nodeId).toBe(PEER);
+    expect(row?.textContent).toContain(PEER);
+    const classes = row?.className.split(/\s+/) ?? [];
+    expect(classes).toContain("break-words");
+    expect(classes).not.toContain("truncate");
+    expect(row?.hasAttribute("title")).toBe(false);
   });
 });
 

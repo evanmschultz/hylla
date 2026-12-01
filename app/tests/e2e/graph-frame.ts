@@ -4,8 +4,9 @@ import { expect, type Locator, type Page } from "./protocol-capture";
 /**
  * Opens the ingest form. The graph lays out by its own width
  * (`graphLayout.ts`): in the narrow and phone bands the form is a box behind
- * the bar's "Open the ingest form" button; the wide band's docked column
- * shows it already.
+ * the bar's "Ingest a repository" button; the wide band's docked column
+ * shows it already. The form has the same name, so the button is found by
+ * its role.
  */
 export async function openIngest(page: Page): Promise<void> {
   await expect(page.getByTestId("graph-frame")).toBeVisible({
@@ -14,7 +15,7 @@ export async function openIngest(page: Page): Promise<void> {
   const bar = page.getByRole("toolbar", { name: "Graph boxes" });
   if ((await bar.count()) === 0) return;
   // A running ingest adds its state to the name.
-  const button = bar.getByRole("button", { name: /^Open the ingest form/ });
+  const button = bar.getByRole("button", { name: /^Ingest a repository/ });
   if ((await button.getAttribute("aria-expanded")) !== "true")
     await button.click();
   await expect(button).toHaveAttribute("aria-expanded", "true");

@@ -11,7 +11,7 @@
  *
  * THE ROW IS LABELLED FROM THE SLUG. `ConceptGroup.summary` is the concept's
  * grounded summary, a sentence; this pane does not show it yet. It renders the
- * SLUG as a label, and the raw slug rides the row's `title`.
+ * SLUG as a label; the raw slug is on the row only as `data-slug`.
  *
  * WHERE IT SITS, by the graph's layout band (`graphLayout.ts`): a box in the
  * wide band's docked column, stacked under the artifact picker and never
@@ -145,7 +145,7 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
                     data-testid="concept-row"
                     data-slug={group.slug}
                   >
-                    <span className="min-w-0 flex-1 truncate">
+                    <span className="min-w-0 flex-1 break-words">
                       {conceptLabel(group.slug)}
                     </span>
                     <span className="shrink-0 text-muted-foreground">
@@ -183,8 +183,8 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
                             data-testid="concept-member"
                             data-node-id={member}
                           >
-                            <span className="w-full truncate">{leaf}</span>
-                            <span className="w-full truncate text-muted-foreground">
+                            <span className="w-full break-words">{leaf}</span>
+                            <span className="w-full break-words text-muted-foreground">
                               {where}
                               {!here && " · not in this view"}
                             </span>

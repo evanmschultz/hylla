@@ -36,6 +36,7 @@
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import {
   createHyllaClient,
@@ -74,7 +75,8 @@ interface EdgeRowProps {
   onSelect: (id: NodeId) => void;
 }
 
-/** One incoming/outgoing edge: shows the peer id + relation, click re-selects it. */
+/** One incoming/outgoing edge: shows the peer id + relation, click re-selects
+ * it. A long id wraps, so all of it is in sight. */
 function EdgeRow({
   edge,
   touch,
@@ -87,12 +89,23 @@ function EdgeRow({
     <li>
       <button
         type="button"
-        className={`${touch ? "min-h-11" : ""} w-full break-all rounded-sm px-2 py-1 text-left text-body hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`}
+        className={`${touch ? "min-h-11" : ""} w-full break-words rounded-sm px-2 py-1 text-left text-body hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`}
         onClick={() => onSelect(peer)}
+        data-node-id={peer}
       >
         <span className="text-muted-foreground">{label}</span> {peer}
       </button>
     </li>
+  );
+}
+
+/** A button's key, in sight beside its label. Its name already says the key
+ * (`aria-keyshortcuts`), so a screen reader does not read it twice. */
+function KeyHint({ children }: { children: string }): React.ReactElement {
+  return (
+    <Kbd aria-hidden="true" className="ml-1.5">
+      {children}
+    </Kbd>
   );
 }
 
@@ -150,8 +163,8 @@ function StepListBox({
           }}
           className={`${touch ? "min-h-11" : ""} flex cursor-pointer flex-col px-2 py-1 text-left hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-accent`}
         >
-          <span className="truncate">{item.name}</span>
-          <span className="truncate text-small text-muted-foreground">
+          <span className="break-words">{item.name}</span>
+          <span className="break-words text-small text-muted-foreground">
             {shortKind(item.kind)} · {item.families.join(", ")}
           </span>
         </div>
@@ -328,6 +341,7 @@ export function NodeDetailPanel({
             data-testid="node-detail-pin"
           >
             {pinned ? "Unpin" : "Pin"}
+            <KeyHint>P</KeyHint>
           </button>
           {layout.sheet && (
             <button
@@ -341,6 +355,7 @@ export function NodeDetailPanel({
               data-testid="node-detail-fold-selected"
             >
               {selectedFoldLabel(selectedFold.isFolded)}
+              <KeyHint>F</KeyHint>
             </button>
           )}
         </div>

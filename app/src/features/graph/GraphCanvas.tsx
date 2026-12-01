@@ -9,6 +9,7 @@
 
 import { Button } from "@/components/ui/button";
 import { Fold } from "@/components/ui/fold-bar";
+import { Kbd } from "@/components/ui/kbd";
 import { Graph } from "@cosmos.gl/graph";
 import {
   useCallback,
@@ -2154,6 +2155,10 @@ export function GraphCanvas({
       data-testid="graph-fold-selected"
     >
       {selectedFoldLabel(selectedFold.isFolded)}
+      {/* The key, in sight; the name says it already (`aria-keyshortcuts`). */}
+      <Kbd aria-hidden="true" className="ml-1.5">
+        F
+      </Kbd>
     </ToolButton>
   );
 

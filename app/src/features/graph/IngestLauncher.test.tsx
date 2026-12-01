@@ -875,13 +875,13 @@ describe("a running ingest in the bar's bands", () => {
     const button = screen.getByTestId("graph-bar-ingest");
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(button.getAttribute("aria-label")).toMatch(
-      /^Open the ingest form: running, .+ so far$/,
+      /^Ingest a repository: running, .+ so far$/,
     );
     expect(screen.getByTestId("graph-bar-ingest-running")).toBeTruthy();
     await act(async () => {
       finish({ nodes_written: 1, not_read: { groups: [] } });
     });
-    expect(button.getAttribute("aria-label")).toBe("Open the ingest form");
+    expect(button.getAttribute("aria-label")).toBe("Ingest a repository");
     expect(screen.queryByTestId("graph-bar-ingest-running")).toBeNull();
   });
 });

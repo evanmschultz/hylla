@@ -123,7 +123,7 @@ describe("ConceptPane", () => {
       true,
     );
 
-    // The group's name opens it, not only its arrow (DL-564).
+    // The group's name opens it, not only its arrow.
     fireEvent.click(within(row).getByText("Money in minor units"));
     expect(pressOf(row).getAttribute("aria-expanded")).toBe("true");
     expect((screen.getByTestId("concept-members") as HTMLElement).hidden).toBe(

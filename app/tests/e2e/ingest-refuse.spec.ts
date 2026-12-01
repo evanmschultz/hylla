@@ -62,7 +62,8 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
   ).toEqual([]);
 }
 
-const FORM = '[aria-label="Ingest a repository"]';
+/** The ingest form, by its role: the bar's button has the same name. */
+const FORM = 'form[aria-label="Ingest a repository"]';
 
 test.describe("ingest refuses what it cannot parse", () => {
   // Made and removed per worker: a module-level tree would outlive its own

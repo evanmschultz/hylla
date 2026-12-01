@@ -182,15 +182,25 @@ export function barBoxId(box: BarBox): string {
 }
 
 /** The look of a box opened from the bar: the app's popover look, under the
- * bar, at the right, never taller than the graph. A box with nothing drawn
- * into it (the graph being rebuilt) takes no room, and stays open. */
+ * bar, at the right, never taller than the graph. */
 export const BAR_BOX_CLASS =
-  "absolute top-2 right-2 left-2 z-40 ml-auto flex max-h-[calc(100%-1rem)] max-w-md flex-col gap-2 overflow-y-auto rounded-3xl bg-popover p-4 text-body text-popover-foreground shadow-lg ring-1 ring-foreground/5 has-[>:empty]:hidden dark:ring-foreground/10";
+  "absolute top-2 right-2 left-2 z-40 ml-auto flex max-h-[calc(100%-1rem)] max-w-md flex-col gap-2 overflow-y-auto rounded-3xl bg-popover p-4 text-body text-popover-foreground shadow-lg ring-1 ring-foreground/5 dark:ring-foreground/10";
 
-/** The look of a box in the wide band's docked column: a card in a stack.
- * A box with nothing drawn into it takes no room. */
+/** The look of a box in the wide band's docked column: a card in a stack. */
 export const DOCK_BOX_CLASS =
-  "flex shrink-0 flex-col gap-2 rounded-md border bg-card p-3 text-body text-card-foreground has-[>:empty]:hidden";
+  "flex shrink-0 flex-col gap-2 rounded-md border bg-card p-3 text-body text-card-foreground";
+
+/**
+ * What a box has to show:
+ *
+ * - absent: no graph at all (empty, failed, or none drawn yet), so a box the
+ *   graph fills has nothing; its button is muted and says why.
+ * - rebuilding: a graph is there, but the canvas that fills the box is being
+ *   built again from a newer view; the box opens and says "Updating…".
+ * - filled: the box shows its content. The picker and the ingest form are
+ *   always filled.
+ */
+export type BoxState = "absent" | "rebuilding" | "filled";
 
 export interface GraphBarState {
   /** The one box open from the bar, or null. */
@@ -201,12 +211,15 @@ export interface GraphBarState {
   /** A running ingest's state in words, for the Ingest button, or null. */
   readonly ingestRun: string | null;
   readonly setIngestRun: (run: string | null) => void;
-  /** The graph is drawn, so the boxes it fills have something to show. A
-   * graph being rebuilt from a newer view still counts as drawn. */
-  readonly drawn: boolean;
-  readonly setDrawn: (drawn: boolean) => void;
-  /** Notes the focus inside a box, before the drawn graph that fills it is
-   * taken out to be rebuilt, so it can come back once the box is filled. */
+  /** What the graph gives the boxes it fills ({@link boxState}). */
+  readonly graph: BoxState;
+  /** The canvas is mounted in the frame (true), or taken out (false). */
+  readonly setCanvasIn: (canvasIn: boolean) => void;
+  /** There is no graph at all: empty, failed, or no view yet. */
+  readonly setGraphGone: () => void;
+  /** Notes the focus inside a box the graph fills, before the canvas that
+   * fills it is taken out to be rebuilt, so it can come back once the box is
+   * filled again. */
   readonly holdBoxFocus: () => void;
 }
 
@@ -216,23 +229,35 @@ const NO_BAR: GraphBarState = {
   closeBox: () => {},
   ingestRun: null,
   setIngestRun: () => {},
-  drawn: false,
-  setDrawn: () => {},
+  graph: "absent",
+  setCanvasIn: () => {},
+  setGraphGone: () => {},
   holdBoxFocus: () => {},
 };
 
-/** The boxes the drawn graph fills: while the graph is empty or loading they
- * hold nothing, so their buttons do not open them. */
+/** The boxes the canvas fills: empty while it is out of the page. */
 const GRAPH_FILLED: ReadonlySet<BarBox> = new Set<BarBox>([
   "concepts",
   "status",
   "legend",
 ]);
 
-/** Whether `box` has something to show: the boxes the graph fills only once
- * it is drawn, the others always. */
-export function boxReady(box: BarBox, drawn: boolean): boolean {
-  return drawn || !GRAPH_FILLED.has(box);
+/** Whether the canvas fills `box`, so a rebuild empties it. */
+export function graphFills(box: BarBox): boolean {
+  return GRAPH_FILLED.has(box);
+}
+
+/** What `box` has to show while the graph is `graph`: a box the canvas
+ * fills follows the graph; the others are always filled. */
+export function boxState(box: BarBox, graph: BoxState): BoxState {
+  return graphFills(box) ? graph : "filled";
+}
+
+/** The graph's state from whether there is one and whether its canvas is
+ * mounted. */
+export function graphState(present: boolean, canvasIn: boolean): BoxState {
+  if (!present) return "absent";
+  return canvasIn ? "filled" : "rebuilding";
 }
 
 const GraphBarContext = React.createContext<GraphBarState>(NO_BAR);
@@ -245,28 +270,31 @@ export function useGraphBar(): GraphBarState {
 }
 
 /**
- * Marks the graph drawn while the calling canvas is mounted in a frame
- * (`framed`). A canvas taken out to be rebuilt from a newer view leaves the
- * mark, so a box open from the bar stays open across the rebuild; it notes
- * the focus inside the box first. {@link useGraphPresent} takes the mark away
- * when there is no graph at all.
+ * Tells the frame the calling canvas is mounted in it (`framed`): there is a
+ * graph, and the boxes it fills are filled. A canvas taken out to be rebuilt
+ * from a newer view leaves those boxes rebuilding, so a box open from the bar
+ * stays open and says so; it notes the focus inside the box first.
+ * {@link useGraphPresent} makes them absent when there is no graph at all.
  */
 export function useGraphDrawn(framed: boolean): void {
-  const { setDrawn, holdBoxFocus } = useGraphBar();
+  const { setCanvasIn, holdBoxFocus } = useGraphBar();
   React.useLayoutEffect(() => {
     if (!framed) return;
-    setDrawn(true);
-    return holdBoxFocus;
-  }, [framed, setDrawn, holdBoxFocus]);
+    setCanvasIn(true);
+    return () => {
+      holdBoxFocus();
+      setCanvasIn(false);
+    };
+  }, [framed, setCanvasIn, holdBoxFocus]);
 }
 
-/** Takes the drawn mark away while `present` is false: the graph is empty,
- * failed, or has no view yet. */
+/** Makes the boxes the graph fills absent while `present` is false: the
+ * graph is empty, failed, or has no view yet. */
 export function useGraphPresent(present: boolean): void {
-  const { setDrawn } = useGraphBar();
+  const { setGraphGone } = useGraphBar();
   React.useLayoutEffect(() => {
-    if (!present) setDrawn(false);
-  }, [present, setDrawn]);
+    if (!present) setGraphGone();
+  }, [present, setGraphGone]);
 }
 
 /**
@@ -275,6 +303,12 @@ export function useGraphPresent(present: boolean): void {
  */
 export function barBoxClass(box: BarBox, open: BarBox | null): string {
   return open === box ? BAR_BOX_CLASS : `${BAR_BOX_CLASS} hidden`;
+}
+
+/** The classes of a box in the docked column: a card, left out while it has
+ * nothing to show. */
+export function dockBoxClass(state: BoxState): string {
+  return state === "absent" ? `${DOCK_BOX_CLASS} hidden` : DOCK_BOX_CLASS;
 }
 
 /** A part of the graph the frame places by band: a box, the search field,

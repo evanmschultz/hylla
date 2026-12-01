@@ -5,6 +5,7 @@ import {
   barBoxId,
   DOCK_BOX_CLASS,
   DOCK_REM,
+  dockBoxClass,
   FREE_MIN_REM,
   graphLayoutFor,
   SIDE_BOX_REM,
@@ -89,8 +90,16 @@ describe("a box opened from the bar", () => {
     expect(BAR_BOX_CLASS).not.toMatch(/\d+px/);
   });
 
-  it("is a card in the docked column that takes no room while empty", () => {
-    expect(DOCK_BOX_CLASS).toMatch(/has-\[>:empty\]:hidden/);
+  it("is a card in the docked column, left out only while it has nothing to show", () => {
     expect(DOCK_BOX_CLASS).not.toMatch(/absolute|fixed|\d+px/);
+    expect(dockBoxClass("absent").split(" ")).toContain("hidden");
+    expect(dockBoxClass("rebuilding")).toBe(DOCK_BOX_CLASS);
+    expect(dockBoxClass("filled")).toBe(DOCK_BOX_CLASS);
+  });
+
+  it("is never hidden by being empty: what it shows decides", () => {
+    // An empty box hidden by CSS left its button saying it was open.
+    expect(BAR_BOX_CLASS).not.toMatch(/:empty/);
+    expect(DOCK_BOX_CLASS).not.toMatch(/:empty/);
   });
 });

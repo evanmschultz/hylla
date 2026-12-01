@@ -24,7 +24,8 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /** Pinned to the seeded fixture, so the page never waits on a large corpus. */
 const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
-const FORM = '[aria-label="Ingest a repository"]';
+/** The ingest form, by its role: the bar's button has the same name. */
+const FORM = 'form[aria-label="Ingest a repository"]';
 /** Past the 10 s read deadline the ingest used to share. */
 const HOLD_MS = 12_000;
 
