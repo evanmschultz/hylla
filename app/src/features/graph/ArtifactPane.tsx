@@ -33,7 +33,7 @@ import type { ArtifactRef, HyllaClient } from "@/lib/hylla";
 import * as React from "react";
 import { InHost, useGraphBar, useGraphHosts } from "./graphLayout";
 import { useGraphStore } from "./store";
-import { useArtifacts } from "./useArtifacts";
+import { type ArtifactRow, useArtifacts } from "./useArtifacts";
 
 /** True iff `ref` is the currently active graph scope's artifact. */
 function isActiveArtifact(
@@ -48,9 +48,35 @@ function isActiveArtifact(
   );
 }
 
+/** The branches of one artifact, in the order the list gives them. */
+interface ArtifactGroup {
+  artifactId: string;
+  displayName: string;
+  rows: ArtifactRow[];
+}
+
+/** Groups the rows by `artifact_id`, each group where its first row stands. */
+function groupByArtifact(rows: readonly ArtifactRow[]): ArtifactGroup[] {
+  const groups = new Map<string, ArtifactGroup>();
+  for (const row of rows) {
+    const id = row.ref.artifact_id;
+    const group = groups.get(id);
+    if (group) group.rows.push(row);
+    else
+      groups.set(id, {
+        artifactId: id,
+        displayName: row.displayName,
+        rows: [row],
+      });
+  }
+  return [...groups.values()];
+}
+
 /**
  * Graph window artifact picker: `<section>` with a "Whole corpus" toggle plus
- * one row per artifact (name, node/edge counts, coverage bar). Clicking a row
+ * one list per artifact, one row per branch (branch name, node/edge counts,
+ * coverage bar); the artifact's name stands once above several branches and
+ * beside the branch of a lone one. Clicking a row
  * (or the corpus toggle) switches `useGraphStore.scope` and re-fetches the
  * view; the active scope is highlighted via `aria-pressed`.
  */
@@ -77,6 +103,7 @@ export default function ArtifactPane({
   const bar = useGraphBar();
   /** Closes the picker where it is the bar's box; its button takes focus. */
   const closePicker = (): void => bar.closeBox();
+  const groupIdPrefix = React.useId();
   // The main graph view has left its initial bootstrap window (ready/empty/
   // error all count — only `idle`/`loading` gate the picker's own fetches).
   const graphSettled = graphStatus !== "idle" && graphStatus !== "loading";
@@ -176,6 +203,96 @@ export default function ArtifactPane({
     };
   }
 
+  /**
+   * One branch's row. In a group of several the artifact's name stands above
+   * the rows, so a row shows only its branch; alone, a row shows both.
+   */
+  function renderRow(row: ArtifactRow, inGroup: boolean): React.ReactNode {
+    const active = isActiveArtifact(scope, row.ref);
+    const coveragePct =
+      row.coverage === null
+        ? null
+        : Math.round(row.coverage.coverage_ratio * 100);
+    return (
+      <li
+        key={`${row.ref.artifact_id}@${row.ref.branch}`}
+        ref={observeRow(row.ref)}
+      >
+        <button
+          type="button"
+          aria-pressed={active}
+          onClick={() => {
+            closePicker();
+            void selectArtifact(row.ref);
+          }}
+          data-testid={`artifact-row-${row.ref.artifact_id}`}
+          className="flex w-full flex-col gap-1 rounded-md border px-2 py-1.5 text-left text-body transition-colors data-[active=true]:border-primary data-[active=true]:bg-accent hover:bg-accent"
+          data-active={active}
+          data-branch={row.ref.branch}
+        >
+          <span className="flex min-w-0 items-baseline gap-2">
+            {!inGroup && (
+              <span className="min-w-0 truncate">{row.displayName}</span>
+            )}
+            <span
+              className={
+                inGroup
+                  ? "min-w-0 truncate"
+                  : "max-w-1/2 shrink-0 truncate text-muted-foreground"
+              }
+              data-testid={`artifact-row-${row.ref.artifact_id}-branch`}
+            >
+              {row.ref.branch}
+            </span>
+          </span>
+          {/* "raw" prefix (not "nodes:") is deliberate: this is
+            `graph_stats.node_count`/`edge_count` — RAW storage counts
+            for the scope, NOT the decl-level `graph_view.node_total`
+            the canvas renders (a reduction; live-confirmed the two
+            diverge, e.g. corpus raw 60664 vs rendered 20248). Labeling
+            both "nodes" would silently conflate two different metrics
+            (the fail-loud rule) — "raw" flags the row as a
+            storage-scope indicator, not a preview of render totals. */}
+          <span
+            className="text-muted-foreground"
+            data-testid={`artifact-row-${row.ref.artifact_id}-counts`}
+          >
+            {row.stats === null
+              ? "raw nodes: — · raw edges: —"
+              : `raw nodes: ${row.stats.node_count} · raw edges: ${row.stats.edge_count}`}
+          </span>
+          {/* A structure-only artifact has no summaries by design, so a
+              0% bar would read as "not done yet". Say what it is. */}
+          {row.structuralOnly ? (
+            <span
+              className="text-muted-foreground"
+              data-testid={`artifact-row-${row.ref.artifact_id}-structural-only`}
+            >
+              Structure only: no summaries, no embeddings
+            </span>
+          ) : (
+            /* A bare percentage names no metric; the word is what makes
+              the number readable without the tooltip. */
+            <span className="flex items-center gap-2">
+              <span className="shrink-0 text-muted-foreground">Summarised</span>
+              <Progress
+                value={coveragePct ?? 0}
+                className="h-1.5"
+                aria-label={`Enrichment coverage for ${row.displayName}, branch ${row.ref.branch}`}
+              />
+              <span
+                className="w-9 shrink-0 text-right tabular-nums text-muted-foreground"
+                data-testid={`artifact-row-${row.ref.artifact_id}-coverage`}
+              >
+                {coveragePct === null ? "—" : `${coveragePct}%`}
+              </span>
+            </span>
+          )}
+        </button>
+      </li>
+    );
+  }
+
   return (
     <InHost part="artifacts">
       <section
@@ -234,80 +351,35 @@ export default function ArtifactPane({
           Whole corpus
         </Button>
 
-        <ul className="flex flex-col gap-2" data-testid="artifact-pane-list">
-          {rows.map((row) => {
-            const active = isActiveArtifact(scope, row.ref);
-            const coveragePct =
-              row.coverage === null
-                ? null
-                : Math.round(row.coverage.coverage_ratio * 100);
+        <div className="flex flex-col gap-2" data-testid="artifact-pane-list">
+          {groupByArtifact(rows).map((group) => {
+            const many = group.rows.length > 1;
+            const labelId = `${groupIdPrefix}-${group.artifactId}`;
             return (
-              <li
-                key={`${row.ref.artifact_id}@${row.ref.branch}`}
-                ref={observeRow(row.ref)}
-              >
-                <button
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    closePicker();
-                    void selectArtifact(row.ref);
-                  }}
-                  data-testid={`artifact-row-${row.ref.artifact_id}`}
-                  className="flex w-full flex-col gap-1 rounded-md border px-2 py-1.5 text-left text-body transition-colors data-[active=true]:border-primary data-[active=true]:bg-accent hover:bg-accent"
-                  data-active={active}
+              <div key={group.artifactId} className="flex flex-col gap-1">
+                {/* One branch carries the name on its own row; several share
+                    it once, above their rows. */}
+                {many && (
+                  <p id={labelId} className="truncate text-body">
+                    {group.displayName}
+                  </p>
+                )}
+                <ul
+                  aria-label={many ? undefined : group.displayName}
+                  aria-labelledby={many ? labelId : undefined}
+                  className={
+                    many
+                      ? "flex flex-col gap-1 border-l pl-2"
+                      : "flex flex-col gap-1"
+                  }
+                  data-testid={`artifact-group-${group.artifactId}`}
                 >
-                  <span className="truncate">{row.displayName}</span>
-                  {/* "raw" prefix (not "nodes:") is deliberate: this is
-                    `graph_stats.node_count`/`edge_count` — RAW storage counts
-                    for the scope, NOT the decl-level `graph_view.node_total`
-                    the canvas renders (a reduction; live-confirmed the two
-                    diverge, e.g. corpus raw 60664 vs rendered 20248). Labeling
-                    both "nodes" would silently conflate two different metrics
-                    (the fail-loud rule) — "raw" flags the row as a
-                    storage-scope indicator, not a preview of render totals. */}
-                  <span
-                    className="text-muted-foreground"
-                    data-testid={`artifact-row-${row.ref.artifact_id}-counts`}
-                  >
-                    {row.stats === null
-                      ? "raw nodes: — · raw edges: —"
-                      : `raw nodes: ${row.stats.node_count} · raw edges: ${row.stats.edge_count}`}
-                  </span>
-                  {/* A structure-only artifact has no summaries by design, so a
-                      0% bar would read as "not done yet". Say what it is. */}
-                  {row.structuralOnly ? (
-                    <span
-                      className="text-muted-foreground"
-                      data-testid={`artifact-row-${row.ref.artifact_id}-structural-only`}
-                    >
-                      Structure only: no summaries, no embeddings
-                    </span>
-                  ) : (
-                    /* A bare percentage names no metric; the word is what makes
-                      the number readable without the tooltip. */
-                    <span className="flex items-center gap-2">
-                      <span className="shrink-0 text-muted-foreground">
-                        Summarised
-                      </span>
-                      <Progress
-                        value={coveragePct ?? 0}
-                        className="h-1.5"
-                        aria-label={`Enrichment coverage for ${row.displayName}`}
-                      />
-                      <span
-                        className="w-9 shrink-0 text-right tabular-nums text-muted-foreground"
-                        data-testid={`artifact-row-${row.ref.artifact_id}-coverage`}
-                      >
-                        {coveragePct === null ? "—" : `${coveragePct}%`}
-                      </span>
-                    </span>
-                  )}
-                </button>
-              </li>
+                  {group.rows.map((row) => renderRow(row, many))}
+                </ul>
+              </div>
             );
           })}
-        </ul>
+        </div>
       </section>
     </InHost>
   );
