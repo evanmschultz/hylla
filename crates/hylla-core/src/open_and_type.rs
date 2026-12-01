@@ -1107,6 +1107,165 @@ mod tests {
         }
     }
 
+    /// A line of `len` bytes as long as a launch's, of words the shell runs as a no-op, so the
+    /// shell prints its next prompt and nothing else after it. Its last byte is no space.
+    #[cfg(target_os = "macos")]
+    fn no_op_line(len: usize) -> Vec<u8> {
+        let mut line = b": ".to_vec();
+        line.extend((2..len).map(|at| match at % 9 {
+            0 => b' ',
+            _ => b"abcdefghijklmnopqrstuvwxyz"[at % 26],
+        }));
+        if let Some(last) = line.last_mut() {
+            *last = b'z';
+        }
+        line
+    }
+
+    /// Reads `terminal` into `seen` until it ends with a prompt, or fails at `deadline`.
+    #[cfg(target_os = "macos")]
+    fn read_to_prompt(terminal: &mut std::fs::File, seen: &mut Vec<u8>, deadline: Instant) {
+        use std::os::fd::AsRawFd;
+        let mut buf = [0_u8; 4096];
+        while !seen.ends_with(b"$ ") {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "no prompt within {BOUND:?}: {}",
+                seen.escape_ascii()
+            );
+            let mut ready = libc::pollfd {
+                fd: terminal.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ms = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+            // SAFETY: one pollfd, a live local, as poll(2) takes.
+            if unsafe { libc::poll(&mut ready, 1, ms) } > 0 {
+                let n = terminal.read(&mut buf).expect("read the terminal");
+                seen.extend_from_slice(&buf[..n]);
+            }
+        }
+    }
+
+    /// What `/bin/sh`, told `term` and a prompt of `$ `, shows on a terminal [`COLS`] wide
+    /// once `line` is typed after its line editor is up: from the typed line to its next prompt.
+    /// The editor is up once the prompt shows and the terminal no longer echoes by itself, so
+    /// every byte shown is the editor's own: the terminal's own echo, which proves a line typed
+    /// before the editor is up, is not there to prove it.
+    #[cfg(target_os = "macos")]
+    fn shown_by_a_ready_shell(term: &str, line: &[u8]) -> Vec<u8> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let home = tempfile::Builder::new()
+            .prefix("ho")
+            .tempdir()
+            .expect("tempdir");
+        let (mut master, mut slave) = (-1, -1);
+        let mut size = libc::winsize {
+            ws_row: 24,
+            ws_col: COLS,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: openpty writes two descriptors into live locals and reads the size it is given.
+        let opened = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        assert_eq!(opened, 0, "openpty: {}", io::Error::last_os_error());
+        // SAFETY: openpty succeeded, so both are open and owned by nobody else.
+        let (master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .env_clear()
+            .envs([
+                ("PS1", "$ "),
+                ("TERM", term),
+                ("HISTFILE", "/dev/null"),
+                ("PATH", "/usr/bin:/bin"),
+            ])
+            .env("HOME", home.path())
+            .stdin(Stdio::from(slave.try_clone().expect("the terminal")))
+            .stdout(Stdio::from(slave.try_clone().expect("the terminal")))
+            .stderr(Stdio::from(slave));
+        // SAFETY: runs in the forked child before exec, and calls only setsid and ioctl.
+        unsafe {
+            shell.pre_exec(|| {
+                if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY.into(), 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = shell.spawn().expect("start /bin/sh");
+        // The command holds copies of the terminal's other end, which keep it open.
+        drop(shell);
+        let mut terminal = std::fs::File::from(master);
+        let deadline = Instant::now() + BOUND;
+
+        read_to_prompt(&mut terminal, &mut Vec::new(), deadline);
+        loop {
+            // SAFETY: an all-zero termios is a valid value of a plain C struct.
+            let mut mode: libc::termios = unsafe { std::mem::zeroed() };
+            // SAFETY: tcgetattr writes only into the live local it is given.
+            let read = unsafe { libc::tcgetattr(terminal.as_raw_fd(), &mut mode) };
+            assert_eq!(read, 0, "tcgetattr: {}", io::Error::last_os_error());
+            if mode.c_lflag & libc::ECHO == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the line editor was not up within {BOUND:?}"
+            );
+            thread::yield_now();
+        }
+        terminal
+            .write_all(&Typing::new(line).typed)
+            .expect("type the line");
+        let mut shown = Vec::new();
+        read_to_prompt(&mut terminal, &mut shown, deadline);
+        // The shell is this test's own child; it ends with the test either way.
+        let _ = child.kill();
+        let _ = child.wait();
+        shown
+    }
+
+    /// It fails when a line typed after the shell's line editor is up is not proven on the
+    /// terminal type a launch tells its shell: a line that wraps nowhere in its proof, and lines
+    /// that wrap at places inside it. Control: on a dumb terminal the editor scrolls a long line
+    /// sideways with backspaces, which the proof does not take, so there such a line is proven
+    /// only when it comes before the editor is up.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_line_typed_after_the_line_editor_is_up_is_proven_on_the_launch_s_terminal() {
+        let long = no_op_line(155);
+        let shown = shown_by_a_ready_shell("dumb", &long);
+        assert!(
+            !Echo::new(&Typing::new(&long).echo, COLS).shown(&shown),
+            "control: a dumb terminal proved the line: {}",
+            shown.escape_ascii()
+        );
+        // The prompt takes two columns, so the first wrap comes after the line's 78th byte.
+        for len in [155, 80, 86, 93] {
+            let line = no_op_line(len);
+            let shown = shown_by_a_ready_shell(crate::launch_ask::TERM, &line);
+            assert!(
+                Echo::new(&Typing::new(&line).echo, COLS).shown(&shown),
+                "a line of {len} bytes: {}",
+                shown.escape_ascii()
+            );
+        }
+    }
+
     /// It fails when an escape sequence with an intermediate byte, such as the one that picks a
     /// character set, is not left out whole, also when split across frames, or when its final
     /// byte counts as shown text.
