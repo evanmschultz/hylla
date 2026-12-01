@@ -1040,3 +1040,124 @@ fn a_second_run_after_a_merge_whose_reply_was_lost_does_the_sync_it_missed() {
     );
     assert_eq!(l.fx.head(&l.fx.main), m);
 }
+
+const RUN: &str = "https://github.invalid/o/r/actions/runs/7";
+
+#[test]
+fn the_hosted_route_pushes_and_opens_first_then_merges_on_a_passing_gate_check() {
+    let l = Land::new();
+    let h = &l.head;
+    l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    let m = l.merged(1);
+    assert!(
+        stdout(&out).contains(&format!("landed {h} as {m} (#1)")),
+        "{}",
+        stdout(&out)
+    );
+    assert!(l.in_origin_main(h));
+    let main = l.fx.main.as_str();
+    let proof =
+        format!("{main}|run --locked --quiet --package xtask -- gate-proof --hosted {REPO} {h}");
+    assert_eq!(l.cargo_calls(), vec![proof.clone(), proof]);
+    let create = l
+        .gh_calls()
+        .into_iter()
+        .find(|c| c.starts_with("pr create"))
+        .expect("pr create");
+    assert!(create.ends_with(&format!(
+        "--body=Lands {h}: the hosted gate's gate check on this exact commit, checked by lane land before the merge."
+    )), "{create}");
+}
+
+#[test]
+fn a_hosted_gate_with_no_verdict_yet_exits_75_with_the_pull_request_open_and_nothing_merged() {
+    let l = Land::new();
+    let h = &l.head;
+    l.proof(
+        &format!("gate-proof: hosted-pending {h}: the gate check is in_progress; run {RUN}"),
+        3,
+    );
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 75, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(
+        stderr(&out).contains("the gate check is in_progress"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(h.as_str()));
+    assert_eq!(l.pr_state(1), "OPEN");
+    assert!(!l.in_origin_main(h));
+    assert!(
+        !l.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+        "{:?}",
+        l.gh_calls()
+    );
+    assert_eq!(l.cargo_calls().len(), 1);
+
+    let logs = l.fx.main.join(".hylla/logs/lane");
+    let day = fs::read_dir(&logs)
+        .expect("log")
+        .next()
+        .expect("day")
+        .expect("entry");
+    let text = fs::read_to_string(day.path()).expect("read");
+    let last: serde_json::Value =
+        serde_json::from_str(text.lines().last().expect("line")).expect("json");
+    assert_eq!(last["result"], "pending");
+    assert_eq!(last["target"], "hosted");
+
+    // The next run reuses the pull request and lands once the check passed.
+    l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    let creates = l
+        .gh_calls()
+        .iter()
+        .filter(|c| c.starts_with("pr create"))
+        .count();
+    assert_eq!(creates, 1);
+    assert!(l.in_origin_main(h));
+}
+
+#[test]
+fn a_failed_hosted_gate_refuses_with_its_failed_jobs_and_run_and_merges_nothing() {
+    let l = Land::new();
+    let h = &l.head;
+    l.proof(
+        &format!(
+            "gate-proof: not-hosted {h}: the gate check concluded failure; failed jobs: lint, rust tests 2/6; run {RUN}"
+        ),
+        1,
+    );
+    assert_refused(
+        &l.land(&["--as", "orch", "--hosted"]),
+        &format!("failed jobs: lint, rust tests 2/6; run {RUN}"),
+    );
+    assert_eq!(l.pr_state(1), "OPEN");
+    assert!(!l.in_origin_main(h));
+    assert!(
+        !l.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+        "{:?}",
+        l.gh_calls()
+    );
+}
+
+#[test]
+fn wait_needs_hosted_and_hosted_takes_no_other_proof() {
+    let l = Land::new();
+    for args in [
+        vec!["--as", "orch", "--wait"],
+        vec!["--as", "orch", "--hosted", "--wait-minutes", "5"],
+        vec!["--as", "orch", "--hosted", "--docs-only"],
+        vec!["--as", "orch", "--hosted", "--tooling"],
+        vec!["--as", "orch", "--hosted", "--install-script"],
+        vec!["--as", "orch", "--hosted", "--wait", "--wait-minutes", "0"],
+    ] {
+        let out = l.land(&args);
+        assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
+    }
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
+}
