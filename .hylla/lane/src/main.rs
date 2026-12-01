@@ -26,7 +26,10 @@ lane land runs the main checkout's xtask (cargo run --locked --quiet --package x
 gate-proof) for \
 the proof, then pushes, opens or reuses the pull request and merges it with gh. With --hosted it \
 pushes and opens the pull request first, and the proof is the hosted gate's gate check on its \
-exact head commit, which xtask reads with gh. It never deletes \
+exact head commit, which xtask reads with gh. When the lane's head adds only clean merges of \
+origin/main to the head origin holds, that pushed head is judged and nothing is pushed; if its \
+proof refuses or its pull request was closed, it refuses too and pushes nothing, unless \
+--push-head asks it to push the lane's head and judge that. It never deletes \
 a branch, never forces a push and never passes --admin or --auto. After the merge it syncs every \
 other lane as lane sync --all does and, when the merge changed .hylla/constitutions.json, runs the rules \
 install (cargo run --locked --quiet --package xtask -- constitution install --root <checkout>, \
@@ -36,7 +39,8 @@ the main checkout and each lane it merged into.
 Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped, aborted or kept a conflict in a lane, or \
 land's sync or rules install after its merge left work, which it prints; 75 land --hosted found \
 no hosted gate verdict yet (no run, or its gate check queued or running) or --wait ran out, and \
-merged nothing; 77 refused by a rule.";
+merged nothing; 77 refused by a rule, land --hosted's refused pushed head included, with nothing \
+pushed.";
 
 #[derive(Parser)]
 #[command(name = TOOL, version = version(), about = ABOUT)]
@@ -166,16 +170,33 @@ enum Command {
         /// local receipt is asked. A failed check prints its failed jobs and run and refuses (77);
         /// no verdict yet exits 75 and merges nothing. When the lane's head adds only clean
         /// merges of origin/main to the branch origin holds, nothing is pushed and origin's tip is
-        /// judged and merged; if its check did not pass, the lane's head is pushed and judged.
+        /// judged and merged; if its proof refuses or its pull request was closed, nothing is
+        /// pushed and the landing refuses (77), so that tip's hosted run stands.
         #[arg(long)]
         hosted: bool,
+        /// With --hosted: when origin's tip was picked and its proof refuses or its pull request
+        /// was closed, push the lane's head and judge it instead of refusing. The push starts a
+        /// new hosted run, which cancels the tip's run. A tip whose proof passes still lands with
+        /// nothing pushed.
+        #[arg(
+            long,
+            requires = "hosted",
+            conflicts_with_all = ["docs_only", "install_script", "tooling"]
+        )]
+        push_head: bool,
         /// With --hosted: wait for a verdict that is not there yet, one look every 30 s.
-        #[arg(long, requires = "hosted")]
+        // clap drops a requirement that conflicts with a flag given, so the conflicts are named.
+        #[arg(
+            long,
+            requires = "hosted",
+            conflicts_with_all = ["docs_only", "install_script", "tooling"]
+        )]
         wait: bool,
         /// With --wait: the longest wait, in minutes.
         #[arg(
             long,
             requires = "wait",
+            conflicts_with_all = ["docs_only", "install_script", "tooling"],
             value_name = "MINUTES",
             default_value_t = land::DEFAULT_WAIT_MINUTES,
             value_parser = clap::value_parser!(u64).range(1..=1440)
@@ -248,6 +269,7 @@ impl Command {
                 tooling,
                 hosted,
                 wait,
+                push_head,
                 ..
             } => (
                 Some(name),
@@ -255,12 +277,14 @@ impl Command {
                 land_mode(*docs_only, *install_script, *tooling, *hosted)
                     .flag()
                     .map(|f| {
-                        let word = f.trim_start_matches('-');
+                        let mut words = vec![f.trim_start_matches('-')];
                         if *wait {
-                            format!("{word} wait")
-                        } else {
-                            word.to_owned()
+                            words.push("wait");
                         }
+                        if *push_head {
+                            words.push("push-head");
+                        }
+                        words.join(" ")
                     }),
             ),
         };
@@ -378,10 +402,11 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
             hosted,
             wait,
             wait_minutes,
+            push_head,
         } => {
             let mode = land_mode(docs_only, install_script, tooling, hosted);
             let wait = wait.then(|| Duration::from_secs(wait_minutes * 60));
-            return match land::run(cwd, &name, mode, wait) {
+            return match land::run(cwd, &name, mode, wait, push_head) {
                 Ok((done, landed)) => (
                     Ok(done),
                     Made {
