@@ -427,6 +427,8 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
         not_read: report.not_read,
         skip_list: report.skip_list,
         doc_links: report.doc_links,
+        plain_text: report.plain_text,
+        lockfile_dependencies: report.lockfile_dependencies,
     }
 }
 
@@ -3940,12 +3942,15 @@ mod tests {
                         line: 2,
                         reason: "EOF".into(),
                     }],
+                    not_read: hylla_ingest::NotRead::default(),
                 }),
             ),
             (
                 "no split size",
                 IngestError::PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize {
                     files: vec!["notes.txt".into()],
+                    why: hylla_ingest::NoSplitSize::NoEmbeddings,
+                    not_read: hylla_ingest::NotRead::default(),
                 }),
             ),
             (
@@ -3977,6 +3982,16 @@ mod tests {
                 assert_eq!(
                     body["plain_text_needs_split_size"]["files"],
                     serde_json::json!(["notes.txt"]),
+                    "{body}"
+                );
+                assert_eq!(
+                    body["plain_text_needs_split_size"]["why"], "no_embeddings",
+                    "{body}"
+                );
+                let text = body["error"].as_str().expect("the refusal text");
+                assert!(
+                    text.contains(": add them to this call's ignore list")
+                        && !text.contains("split_max_chars"),
                     "{body}"
                 );
             }
@@ -6164,7 +6179,33 @@ mod tests {
                 "files_ignored_by_call",
                 "not_read",
                 "skip_list",
+                "plain_text",
+                "lockfile_dependencies",
             ]
+        );
+    }
+
+    /// A lock file not read reaches the app with its reader and reason.
+    #[test]
+    fn ingest_summary_names_a_lock_file_not_read() {
+        let report = hylla_ingest::IngestReport {
+            lockfile_dependencies: serde_json::from_value(serde_json::json!([{
+                "path": "old/pnpm-lock.yaml",
+                "ecosystem": "npm",
+                "graph": {"packages_written": 0, "edges_written": 0,
+                          "edges_unresolved": 0, "edges_self_referential": 0},
+                "not_read": {"reader": "Pnpm", "reason": "lockfileVersion 5.4 is not read"}
+            }]))
+            .expect("lock report"),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        let lock = &v["lockfile_dependencies"][0];
+        assert_eq!(lock["path"], "old/pnpm-lock.yaml", "{v}");
+        assert_eq!(lock["not_read"]["reader"], "Pnpm", "{v}");
+        assert_eq!(
+            lock["not_read"]["reason"], "lockfileVersion 5.4 is not read",
+            "{v}"
         );
     }
 

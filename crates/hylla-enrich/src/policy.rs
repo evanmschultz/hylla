@@ -1,9 +1,8 @@
 //! Eligibility policy — which nodes are summary targets.
 //!
-//! A parser kind is classified by the user's per-language unit rules (DL-348
-//! item 6): units and containers are summarized, graph-only kinds never are,
-//! and a kind the declaration does not name is a typed error — never a guessed
-//! class, because a guess silently summarizes (or silently skips) real nodes.
+//! A parser kind is classified by the user's per-language unit rules: units
+//! and containers are summarized, graph-only kinds never are, and a kind the
+//! declaration does not name is a typed error — never a guessed class, because a guess silently summarizes (or silently skips) real nodes.
 //! This crate reads no settings or environment: the caller loads the
 //! declaration and hands it in with the routing rule ingest used.
 
@@ -46,10 +45,10 @@ pub enum IneligibleReason {
     ExternalStub,
     /// The node has no content to ground a summary in.
     NoContent,
-    /// A slug-slot shadow row carrying identity only (DL-124). Matched on the
+    /// A slug-slot shadow row carrying identity only. Matched on the
     /// FULL kind, so a real `registry.*` content node is never swept in.
     Bookkeeping,
-    /// A declared structural-only ingest wrote the node (DL-320 item 4): that
+    /// A declared structural-only ingest wrote the node: that
     /// mode promises no summaries and no vectors, so a summary here would
     /// contradict the node's own label and its artifact's.
     StructuralOnly,
@@ -103,7 +102,8 @@ pub enum EligibilityError {
     /// kind rule.
     #[error(
         "node `{node}` has kind `{kind}`, which is neither a declared parser kind, a builder kind, \
-         nor named by the declared enrichment kind rules"
+         nor named by the enrichment kind rules (the settings row `enrichment.kind_rules`); run \
+         `hylla settings review` and add the kind to that row (a reset would discard its edits)"
     )]
     UnknownKind {
         /// The unclassifiable node.
@@ -207,8 +207,7 @@ fn builder_kind(kind: &str) -> Option<Eligibility> {
 }
 
 /// Builder kinds that are a whole FILE. A file is a container for concept
-/// extraction whatever its language declares it for embedding (DL-393 item 3:
-/// files and up), and no declaration speaks for a kind a builder mints.
+/// extraction whatever its language declares it for embedding (files and up), and no declaration speaks for a kind a builder mints.
 const FILE_KINDS: [&str; 6] = [
     hylla_model::node::SOURCE_FILE_KIND,
     "doc.File",
@@ -528,6 +527,21 @@ mod tests {
         ));
     }
 
+    /// The refusal of an undeclared kind names the row and the command that
+    /// fixes it, and steers away from a reset that would discard edits.
+    #[test]
+    fn an_unknown_kind_names_the_settings_row_and_the_review_command() {
+        let message = classify("widget.Gadget").expect_err("unknown").to_string();
+        for needle in [
+            "`widget.Gadget`",
+            "`enrichment.kind_rules`",
+            "`hylla settings review`",
+            "add the kind to that row",
+        ] {
+            assert!(message.contains(needle), "{needle} in {message}");
+        }
+    }
+
     #[test]
     fn duplicate_language_declaration_is_refused() {
         let rules = UnitRules::new("rust", []).expect("empty");
@@ -556,7 +570,7 @@ mod tests {
             ("file.Source", Eligibility::Summarizable),
             ("doc.Doc", Eligibility::Summarizable),
             ("doc.Section", Eligibility::Summarizable),
-            // The text routes (DL-386): a file and each of its pieces is
+            // The text routes: a file and each of its pieces is
             // summarised, so the file's summary is built from its pieces'.
             ("plain-text.File", Eligibility::Summarizable),
             ("plain-text.Chunk", Eligibility::Summarizable),
@@ -611,7 +625,7 @@ mod tests {
         }
     }
 
-    /// DL-124: only the EXACT anchor kind is bookkeeping; a near miss is an
+    /// Only the EXACT anchor kind is bookkeeping; a near miss is an
     /// ordinary kind the declaration decides.
     #[test]
     fn bookkeeping_is_exact_kind_only() {
@@ -628,7 +642,7 @@ mod tests {
         );
     }
 
-    /// A structural-only ingest promised no summaries (DL-320 item 4), so a
+    /// A structural-only ingest promised no summaries, so a
     /// kind that would be summarized is not a target on a labelled node, while
     /// a kind that is never summarized keeps its own reason.
     #[test]

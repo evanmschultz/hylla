@@ -46,18 +46,18 @@ pub struct Unparseable {
     pub formats: Vec<UnparseableFormat>,
     /// What the walk left out before routing, so the refusal hides nothing.
     pub not_read: crate::not_read::NotRead,
-    /// The declaration that splits unsupported text files as plain text
-    /// instead of refusing; `None` when every file here needs
-    /// a reader, which no text split can stand in for.
+    /// The switch to drop so unsupported text files are split as plain text
+    /// instead of refusing; `None` when every file here needs a reader or is
+    /// a paged document, which no text split can stand in for.
     pub plain_text_opt_in: Option<&'static str>,
 }
 
 /// The setting that binds the PDF reader.
 pub const PDF_READER_SETTING: &str = "doc.pdfium_lib_path";
 
-/// The per-ingest declaration that opts into the plain-text split, spelled as
-/// every route declares it.
-pub const PLAIN_TEXT_OPT_IN: &str = "plain_text";
+/// The per-ingest switch that refuses a text file Hylla has no parser for
+/// instead of splitting it as plain text, spelled as every route declares it.
+pub const REFUSE_PLAIN_TEXT: &str = "refuse_plain_text";
 
 /// Text-route files that cannot be built as their route, found by reading
 /// them before any write. The whole ingest refuses.
@@ -65,6 +65,9 @@ pub const PLAIN_TEXT_OPT_IN: &str = "plain_text";
 pub struct TextRouteRefusal {
     /// One failure per file, in path order.
     pub failures: Vec<crate::builder::plain::TextRouteError>,
+    /// What the walk and the text screen left out, so the refusal hides
+    /// nothing.
+    pub not_read: crate::not_read::NotRead,
 }
 
 impl fmt::Display for TextRouteRefusal {
@@ -77,21 +80,68 @@ impl fmt::Display for TextRouteRefusal {
         for failure in &self.failures {
             write!(f, "\n- {failure}")?;
         }
-        f.write_str("\nFix the file, or add it to this call's ignore list.")
+        f.write_str("\nFix the file, or add it to this call's ignore list.")?;
+        if !self.not_read.is_empty() {
+            write!(f, "\n{}", self.not_read)?;
+        }
+        Ok(())
     }
 }
 
-/// The ingest declared the plain-text split but no split size, so there is
-/// nothing to cut at. The caller's to fix: declare a size, or drop the
-/// opt-in. Raised before any write.
+/// Files took the plain-text split, the default for a text file with no
+/// parser, but the ingest has no split size, so there is nothing to cut at.
+/// The caller's to fix: leave the files out, or reach a size the way [`why`]
+/// allows. Raised before any write.
+///
+/// [`why`]: PlainTextNeedsSplitSize::why
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
-#[error(
-    "{} routed to the plain-text split, which cuts at the declared split size, and none is declared: declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally. Nothing was ingested.",
-    files_are(.files.len())
-)]
 pub struct PlainTextNeedsSplitSize {
     /// Every file the plain-text route reached, in path order.
     pub files: Vec<Utf8PathBuf>,
+    /// Why the ingest has no split size, which decides what the refusal
+    /// offers: `split_max_chars` is named only where it can be set.
+    pub why: NoSplitSize,
+    /// What the walk and the text screen left out, so the refusal hides
+    /// nothing.
+    pub not_read: crate::not_read::NotRead,
+}
+
+/// Why an ingest has no plain-text split size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoSplitSize {
+    /// The ingest writes no embeddings: no split size applies, and
+    /// `split_max_chars` is refused in that mode.
+    NoEmbeddings,
+    /// The content model's declared fallback is `reject`, which never splits,
+    /// and `split_max_chars` is refused under it.
+    FallbackRejects,
+    /// The ingest splits, but no size reached it.
+    Undeclared,
+}
+
+impl fmt::Display for PlainTextNeedsSplitSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let files = files_are(self.files.len());
+        match self.why {
+            NoSplitSize::NoEmbeddings => write!(
+                f,
+                "{files} text with no parser, which the plain-text split cuts for embedding, and this ingest writes no embeddings: add them to this call's ignore list, or ingest with embeddings. Nothing was ingested."
+            ),
+            NoSplitSize::FallbackRejects => write!(
+                f,
+                "{files} text with no parser, which the plain-text split cuts, and the declared content fallback is `reject`, which never splits: add them to this call's ignore list, or declare models.embed_content.fallback_policy = \"split\". Nothing was ingested."
+            ),
+            NoSplitSize::Undeclared => write!(
+                f,
+                "{files} routed to the plain-text split, which cuts at the declared split size, and none is declared: add them to this call's ignore list, or declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally. Nothing was ingested."
+            ),
+        }?;
+        if !self.not_read.is_empty() {
+            write!(f, "\n{}", self.not_read)?;
+        }
+        Ok(())
+    }
 }
 
 /// `1 file is` / `3 files are`.
@@ -120,7 +170,10 @@ impl Unparseable {
         if by_format.is_empty() {
             return None;
         }
-        let plain_text_opt_in = (!unsupported.is_empty()).then_some(PLAIN_TEXT_OPT_IN);
+        let plain_text_opt_in = unsupported
+            .iter()
+            .any(|path| !crate::router::is_paged_without_reader(path))
+            .then_some(REFUSE_PLAIN_TEXT);
         let formats = by_format
             .into_iter()
             .map(|((format, reader), mut files)| {
@@ -272,7 +325,7 @@ impl Unparseable {
         if let Some(flag) = self.plain_text_opt_in {
             write!(
                 f,
-                "\nOr split the unsupported text files as plain text, a weaker result: declare `{flag}` on this call."
+                "\nOr split the unsupported text files as plain text, a weaker result: drop `{flag}` from this call."
             )?;
         }
         if !self.not_read.is_empty() {
@@ -817,6 +870,114 @@ mod tests {
         );
     }
 
+    /// The two refusals raised after the text screen name what the walk and
+    /// the screen left out, as the parse refusal does, in their text and
+    /// their data.
+    #[test]
+    fn the_text_screen_refusals_name_what_was_left_out() {
+        let mut not_read = crate::not_read::NotRead::default();
+        not_read.push(
+            crate::not_read::NotReadReason::KeyOrCertificate,
+            Utf8PathBuf::from("deploy_key"),
+        );
+        not_read.push(
+            crate::not_read::NotReadReason::NotText,
+            Utf8PathBuf::from("blob.bin"),
+        );
+        let no_size = |not_read| PlainTextNeedsSplitSize {
+            files: paths(&["notes.txt"]),
+            why: NoSplitSize::Undeclared,
+            not_read,
+        };
+        let text_route = |not_read| TextRouteRefusal {
+            failures: vec![crate::builder::plain::TextRouteError::NotJsonLine {
+                path: "rows.jsonl".into(),
+                line: 2,
+                reason: "EOF".into(),
+            }],
+            not_read,
+        };
+        let cases = [
+            (
+                "no split size",
+                no_size(not_read.clone()).to_string(),
+                no_size(crate::not_read::NotRead::default()).to_string(),
+            ),
+            (
+                "text route",
+                text_route(not_read.clone()).to_string(),
+                text_route(crate::not_read::NotRead::default()).to_string(),
+            ),
+        ];
+        for (case, named, bare) in cases {
+            for part in ["\nNot read: 2 files.", "`deploy_key`", "`blob.bin`"] {
+                assert!(
+                    named.contains(part),
+                    "{case}: {part:?} missing from {named}"
+                );
+            }
+            assert!(!bare.contains("Not read"), "{case}: {bare}");
+        }
+        let json = serde_json::to_value(no_size(not_read)).expect("serializes");
+        let reasons: Vec<&serde_json::Value> = json["not_read"]["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .map(|g| &g["reason"])
+            .collect();
+        assert!(
+            reasons.contains(&&serde_json::json!("key_or_certificate")),
+            "{json}"
+        );
+    }
+
+    /// The no-size refusal leads with the ignore list, which works in every
+    /// mode, and names `split_max_chars` only where that field can be set:
+    /// never with no embeddings, nor under the `reject` fallback.
+    #[test]
+    fn the_no_size_refusal_names_split_max_chars_only_where_it_can_be_set() {
+        let cases = [
+            (NoSplitSize::NoEmbeddings, "ingest with embeddings", false),
+            (
+                NoSplitSize::FallbackRejects,
+                "fallback_policy = \"split\"",
+                false,
+            ),
+            (
+                NoSplitSize::Undeclared,
+                "`ingest.split.max_chars` globally",
+                true,
+            ),
+        ];
+        for (why, fix, names_the_field) in cases {
+            let text = PlainTextNeedsSplitSize {
+                files: paths(&["notes.txt"]),
+                why,
+                not_read: crate::not_read::NotRead::default(),
+            }
+            .to_string();
+            let (_, offer) = text.split_once(": ").expect("the refusal offers a fix");
+            assert!(
+                offer.starts_with("add them to this call's ignore list"),
+                "{why:?}: {text}"
+            );
+            assert!(text.contains(fix), "{why:?}: {text}");
+            assert_eq!(
+                text.contains("split_max_chars"),
+                names_the_field,
+                "{why:?}: {text}"
+            );
+            assert!(text.contains("Nothing was ingested."), "{why:?}: {text}");
+        }
+        let json = serde_json::to_value(PlainTextNeedsSplitSize {
+            files: paths(&["notes.txt"]),
+            why: NoSplitSize::NoEmbeddings,
+            not_read: crate::not_read::NotRead::default(),
+        })
+        .expect("serializes");
+        assert_eq!(json["why"], "no_embeddings", "{json}");
+    }
+
     #[test]
     fn groups_by_format_and_names_a_file_and_the_fix() {
         let refusal = Unparseable::from_files(
@@ -834,21 +995,26 @@ mod tests {
              - .pdf: 1 file, e.g. paper.pdf. Needs a reader. Set `doc.pdfium_lib_path`, or add \
              `*.pdf` to this call's ignore list.\n\
              Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.pdf'\n\
-             Or split the unsupported text files as plain text, a weaker result: declare \
-             `plain_text` on this call."
+             Or split the unsupported text files as plain text, a weaker result: drop \
+             `refuse_plain_text` from this call."
         );
         assert_eq!(refusal.formats[0].files, paths(&["a.jl", "b/solver.jl"]));
         let json = serde_json::to_value(&refusal).expect("serializes");
-        assert_eq!(json["plain_text_opt_in"], "plain_text", "{json}");
+        assert_eq!(json["plain_text_opt_in"], "refuse_plain_text", "{json}");
     }
 
-    /// A refusal holding only documents that need a reader offers no text
-    /// split: none can stand in for a reader.
+    /// A refusal holding only documents that need a reader, or paged documents
+    /// with none, offers no text split: none can stand in for a reader.
     #[test]
     fn a_reader_only_refusal_names_no_plain_text_opt_in() {
-        let refusal = Unparseable::from_files(&[], &paths(&["paper.pdf"])).expect("refusal");
-        assert_eq!(refusal.plain_text_opt_in, None);
-        assert!(!refusal.to_string().contains("plain_text"), "{refusal}");
+        for (unsupported, need_reader) in [
+            (paths(&[]), paths(&["paper.pdf"])),
+            (paths(&["book.epub"]), paths(&[])),
+        ] {
+            let refusal = Unparseable::from_files(&unsupported, &need_reader).expect("refusal");
+            assert_eq!(refusal.plain_text_opt_in, None);
+            assert!(!refusal.to_string().contains("plain_text"), "{refusal}");
+        }
     }
 
     fn declared_languages() -> crate::lsp::detect::LanguageServers {

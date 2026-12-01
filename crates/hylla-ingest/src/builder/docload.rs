@@ -393,7 +393,7 @@ mod file_root_kind_lockstep_tests {
         )
         .expect("under any cap");
 
-        // The plain-text route is reached only under its opt-in.
+        // The plain-text route is the default; the walk declares it here.
         let walked = walker::walk_source_routed(
             &crate::source::SourceTree::dir(root),
             &crate::skiplist::SkipList::shipped(),
@@ -420,6 +420,7 @@ mod file_root_kind_lockstep_tests {
                 version,
                 &crate::source::SourceTree::dir(root),
                 file,
+                None,
                 Some(size),
                 hylla_model::Splitter::Lines,
             )

@@ -1270,6 +1270,12 @@ pub struct IngestParams {
     /// cannot parse, or a kind the type does not cover, is left out.
     #[serde(default)]
     pub ignore: Vec<String>,
+    /// Refuse the whole ingest on a text file Hylla has no parser for.
+    /// Omitted (the default): such a file is split as plain text, at blank
+    /// lines first, then line breaks, a weaker result named in the output's
+    /// `plain_text`.
+    #[serde(default)]
+    pub refuse_plain_text: bool,
     /// Content-split size in characters for THIS ingest, overriding the size
     /// this server's content-embedding declaration carries (settable
     /// globally AND per ingest).
@@ -1313,6 +1319,50 @@ impl From<SkippedFile> for SkippedFileDto {
     }
 }
 
+/// One lock file's dependency graph as the ingest read it — mirrors
+/// [`hylla_ingest::surfaces::lockfile::LockfileDependencyReport`].
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LockfileDependencyDto {
+    /// The lock file, root-relative.
+    pub path: String,
+    /// The package ecosystem its graph is read under (`cargo`, `npm`, ...).
+    pub ecosystem: String,
+    /// Set when the graph was not read: none of its packages is in the graph.
+    pub not_read: Option<LockfileNotReadDto>,
+    /// Dependency requests that gave no edge: the lock pins nothing for them.
+    pub edges_unresolved: u64,
+    /// Optional dependencies the lock names but does not pin; no fault.
+    pub optional_not_locked: u64,
+}
+
+/// Why one lock file's graph was not read.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LockfileNotReadDto {
+    /// The reader, by the lock kind's tag (`Pnpm`, `Bun`, ...).
+    pub reader: String,
+    /// The reader's refusal, or the file read in this one's place.
+    pub reason: String,
+    /// `true` when the package manager does not read this file either
+    /// (`package-lock.json` beside `npm-shrinkwrap.json`): nothing is wrong.
+    pub shadowed: bool,
+}
+
+impl From<hylla_ingest::surfaces::lockfile::LockfileDependencyReport> for LockfileDependencyDto {
+    fn from(lock: hylla_ingest::surfaces::lockfile::LockfileDependencyReport) -> Self {
+        Self {
+            path: lock.path.into_string(),
+            ecosystem: lock.ecosystem,
+            not_read: lock.not_read.map(|why| LockfileNotReadDto {
+                reader: why.reader,
+                reason: why.reason,
+                shadowed: why.shadowed,
+            }),
+            edges_unresolved: lock.graph.edges_unresolved,
+            optional_not_locked: lock.graph.optional_not_locked,
+        }
+    }
+}
+
 /// Files named per group before the rest are only counted, so a committed
 /// vendored tree of thousands of files cannot flood the tool result.
 const NOT_READ_FILES_NAMED: usize = 20;
@@ -1321,8 +1371,9 @@ const NOT_READ_FILES_NAMED: usize = 20;
 /// mirrors [`hylla_ingest::NotReadGroup`], with the file list folded.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NotReadGroupDto {
-    /// `never_ingested` (an env file), `skip_list`, `hidden`, `build_surface` or
-    /// `dependency_data` (a lockfile).
+    /// `never_ingested` (an env file), `key_or_certificate`, `skip_list`,
+    /// `hidden`, `not_text` (not UTF-8), `build_surface` or `dependency_data`
+    /// (a lockfile).
     pub reason: &'static str,
     /// `true` when another reader ingests these files (`build_surface`,
     /// `dependency_data`); `false` when nothing reads them.
@@ -1357,8 +1408,11 @@ pub struct NotReadFoldedDto {
 fn not_read_reason_name(reason: hylla_ingest::NotReadReason) -> &'static str {
     match reason {
         hylla_ingest::NotReadReason::NeverIngested => "never_ingested",
+        hylla_ingest::NotReadReason::KeyOrCertificate => "key_or_certificate",
         hylla_ingest::NotReadReason::SkipList => "skip_list",
         hylla_ingest::NotReadReason::Hidden => "hidden",
+        hylla_ingest::NotReadReason::NotText => "not_text",
+        hylla_ingest::NotReadReason::OverSizeLimit => "over_size_limit",
         hylla_ingest::NotReadReason::BuildSurface => "build_surface",
         hylla_ingest::NotReadReason::DependencyData => "dependency_data",
     }
@@ -1556,6 +1610,7 @@ impl From<&hylla_ingest::report::EmbeddingOmission> for IneligibleOmissionDto {
                 hylla_ingest::report::EmbeddingOmissionReason::DeclaredNotUnit => {
                     "declared_not_unit"
                 }
+                hylla_ingest::report::EmbeddingOmissionReason::LockFile => "lock_file",
             },
         }
     }
@@ -1799,8 +1854,8 @@ impl From<hylla_ingest::SplitUnit> for ContentSplitDto {
 /// actually did — NO SILENT CAPS.
 ///
 /// A PROJECTION of [`hylla_ingest::IngestReport`], not a copy of it: the
-/// report's per-lockfile dependency results and per-language embedding-rule
-/// provenance have no MCP consumer and are not carried here. Every field that
+/// report's per-language embedding-rule provenance has no MCP consumer and is
+/// not carried here. Every field that
 /// IS here is a field an agent acts on, and dropping one of those is a silent
 /// cap however small it looks.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1912,6 +1967,10 @@ pub struct IngestOutput {
     /// Per reason, how many groups and files `not_read` does not list. Empty
     /// means `not_read` lists every group.
     pub not_read_folded: Vec<NotReadFoldedDto>,
+    /// One entry per lock file a reader exists for: whether its dependency
+    /// graph was read, and what of it gave no edge. A lock not read keeps its
+    /// node, but none of its packages is in the graph.
+    pub lockfile_dependencies: Vec<LockfileDependencyDto>,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -1922,6 +1981,37 @@ pub struct IngestOutput {
     /// meaning. Every node it wrote, and the artifact, carry
     /// `structural_only: true`. `None` on every embedding ingest.
     pub structural_only: Option<String>,
+    /// The plain-text split this ingest took: every text file Hylla has no
+    /// parser for, named. `None` when no file went that way.
+    pub plain_text: Option<PlainTextDto>,
+}
+
+/// The plain-text split one ingest took — mirrors
+/// [`hylla_ingest::PlainTextReport`] field for field.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PlainTextDto {
+    /// The warning, in words a reader acts on.
+    pub warning: String,
+    /// The label every such node, and the artifact, carries.
+    pub label: String,
+    /// Version of the splitting rule that cut them.
+    pub splitter_version: u32,
+    /// The size, in characters, they were cut at.
+    pub size_chars: usize,
+    /// Every file split this way, root-relative, in path order.
+    pub files: Vec<String>,
+}
+
+impl From<hylla_ingest::PlainTextReport> for PlainTextDto {
+    fn from(p: hylla_ingest::PlainTextReport) -> Self {
+        Self {
+            warning: p.warning,
+            label: p.label,
+            splitter_version: p.splitter_version,
+            size_chars: p.size_chars,
+            files: p.files.into_iter().map(|f| f.into_string()).collect(),
+        }
+    }
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -2008,10 +2098,16 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             files_ignored_by_call: r.files_ignored_by_call,
             not_read,
             not_read_folded,
+            lockfile_dependencies: r
+                .lockfile_dependencies
+                .into_iter()
+                .map(LockfileDependencyDto::from)
+                .collect(),
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
             structural_only: r.structural_only.map(|s| s.warning),
+            plain_text: r.plain_text.map(PlainTextDto::from),
         }
     }
 }
@@ -2031,8 +2127,12 @@ impl HyllaServer {
         description = "Privileged: ingests an artifact into the graph (full tier only). \
                        WARNING: ingestion runs language servers, which EXECUTE code from the \
                        ingested source. Ingest only trusted code. \
-                       Every call names artifact_type and prompt_profile. A file Hylla cannot \
-                       parse refuses the whole ingest before any write; leave it out with ignore. \
+                       Every call names artifact_type and prompt_profile. A text file Hylla has \
+                       no parser for is split as plain text, at blank lines then line breaks, \
+                       and named in plain_text; refuse_plain_text refuses it instead. A file \
+                       that is not UTF-8, a private key or a certificate is not read and is \
+                       named in not_read. Any other file Hylla cannot parse refuses the whole \
+                       ingest before any write; leave it out with ignore. \
                        Mode structural writes NO embeddings and NO summaries: vector search \
                        cannot find its nodes, and every node and the artifact say \
                        structural_only: true. Hylla does not check language project-config \
@@ -2179,7 +2279,8 @@ impl HyllaServer {
                 .with_language_containers(language_containers)
                 .with_embedding_units(embedding_units)
                 .with_call_ignore(call_ignore)
-                .with_skip_list(skip_list),
+                .with_skip_list(skip_list)
+                .with_plain_text(!params.refuse_plain_text),
         );
         // Withholding the embedder AND declaring structural-only is what makes
         // `structural` structural: eligible content publishes vector-less under
@@ -2882,6 +2983,7 @@ mod tests {
             split_max_chars: None,
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
         }
     }
 
@@ -2932,6 +3034,7 @@ mod tests {
             split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
             ..split_params(&repo, &blob_dir)
         };
         let err = server
@@ -2969,6 +3072,7 @@ mod tests {
                 split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
                 ..split_params(&repo, &blob_dir)
             })
             .await
@@ -3003,6 +3107,7 @@ mod tests {
                 split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
                 ..split_params(&repo, &blob_dir)
             })
             .await
@@ -3145,6 +3250,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await;
         // SAFETY: see above.
@@ -3273,6 +3379,7 @@ mod tests {
                 split_max_chars: Some(NonZeroUsize::new(500).expect("positive")),
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
                 ..split_params(&repo, &blob_dir)
             })
             .await
@@ -3304,6 +3411,7 @@ mod tests {
             split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
             ..split_params(&repo, &blob_dir)
         };
 
@@ -3324,6 +3432,7 @@ mod tests {
                 split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
                 ..split_params(&repo, &reject_blobs)
             })
             .await
@@ -3768,6 +3877,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("ingest a real fixture repo");
@@ -3823,6 +3933,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("ingest eligible content through the MCP surface");
@@ -3940,6 +4051,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("a zero-eligible ingest is a pass, never a failure");
@@ -4016,6 +4128,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -4076,6 +4189,8 @@ mod tests {
         let missing = IngestToolError::from(IngestError::<DocLoadError>::PlainTextNeedsSplitSize(
             hylla_ingest::PlainTextNeedsSplitSize {
                 files: vec![Utf8PathBuf::from("notes.txt")],
+                why: hylla_ingest::NoSplitSize::NoEmbeddings,
+                not_read: hylla_ingest::NotRead::default(),
             },
         ));
         let wire = rmcp::ErrorData::from(missing);
@@ -4083,6 +4198,14 @@ mod tests {
         let data = wire.data.expect("typed data");
         assert_eq!(data["type"], "plain_text_needs_split_size", "{data}");
         assert_eq!(data["files"], serde_json::json!(["notes.txt"]), "{data}");
+        assert_eq!(data["why"], "no_embeddings", "{data}");
+        assert!(
+            wire.message
+                .contains(": add them to this call's ignore list")
+                && !wire.message.contains("split_max_chars"),
+            "{}",
+            wire.message
+        );
 
         let unit =
             NodeIdBuilder::new(&ArtifactRef::new("github.com/me/split", "main").expect("artifact"))
@@ -4149,6 +4272,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -4289,6 +4413,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await;
         // SAFETY: see above.
@@ -4342,6 +4467,7 @@ mod tests {
             split_max_chars: None,
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
         };
 
         // Caller supplies release identity 0.0.5 — the SNAPSHOT ignores it,
@@ -4426,6 +4552,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("ingest");
@@ -4560,6 +4687,7 @@ mod tests {
             split_max_chars: None,
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
         };
         server.run_ingest(params("0.0.1")).await.expect("ingest");
 
@@ -4678,6 +4806,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("ingest");
@@ -4726,6 +4855,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect_err("malformed release version must be a loud reject");
@@ -4785,6 +4915,7 @@ mod tests {
                     split_max_chars: None,
                     request_trace_path: None,
                     request_trace_capacity: None,
+                    refuse_plain_text: false,
                 })
                 .await
                 .expect("ingest");
@@ -4866,6 +4997,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("an invalid-UTF-8 omission is a reported outcome, never a failure");
@@ -5031,6 +5163,56 @@ mod tests {
         );
     }
 
+    /// A lock not read reaches the agent with its reader and reason, and a
+    /// read one with what of it gave no edge.
+    #[test]
+    fn the_ingest_output_names_each_lock_file_and_why_one_was_not_read() {
+        let report = hylla_ingest::IngestReport {
+            lockfile_dependencies: serde_json::from_value(serde_json::json!([
+                {
+                    "path": "old/pnpm-lock.yaml",
+                    "ecosystem": "npm",
+                    "graph": {"packages_written": 0, "edges_written": 0,
+                              "edges_unresolved": 0, "edges_self_referential": 0},
+                    "not_read": {"reader": "Pnpm", "reason": "lockfileVersion 5.4 is not read"}
+                },
+                {
+                    "path": "poetry.lock",
+                    "ecosystem": "pypi",
+                    "graph": {"packages_written": 9, "edges_written": 7,
+                              "edges_unresolved": 2, "edges_self_referential": 0,
+                              "optional_not_locked": 3}
+                }
+            ]))
+            .expect("lock reports"),
+            ..Default::default()
+        };
+        let out = serde_json::to_value(IngestOutput::from(report)).expect("serialize");
+        assert_eq!(
+            out["lockfile_dependencies"],
+            serde_json::json!([
+                {
+                    "path": "old/pnpm-lock.yaml",
+                    "ecosystem": "npm",
+                    "not_read": {
+                        "reader": "Pnpm",
+                        "reason": "lockfileVersion 5.4 is not read",
+                        "shadowed": false
+                    },
+                    "edges_unresolved": 0,
+                    "optional_not_locked": 0
+                },
+                {
+                    "path": "poetry.lock",
+                    "ecosystem": "pypi",
+                    "not_read": null,
+                    "edges_unresolved": 2,
+                    "optional_not_locked": 3
+                }
+            ])
+        );
+    }
+
     /// Vectorless runs must stay distinguishable from configured-and-empty ones:
     /// `null` is "no omission surface exists", `[]` is "nothing was omitted".
     /// Collapsing them would make an unreported omission indistinguishable from
@@ -5174,6 +5356,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("an explicitly declared narrow ingest is not refused");
@@ -5202,6 +5385,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("structural publishes eligible content under a label");

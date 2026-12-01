@@ -848,6 +848,14 @@ pub struct IngestSummary {
     /// Markdown links that wrote no `links-to` edge, counted by reason, and
     /// links whose heading was not found.
     pub doc_links: hylla_ingest::DocLinkReport,
+    /// The plain-text split this ingest took: every text file Hylla has no
+    /// parser for, named, with the warning that the result is weaker. `None`
+    /// when no file went that way.
+    pub plain_text: Option<hylla_ingest::PlainTextReport>,
+    /// One entry per lock file a reader exists for: its graph's counts, or
+    /// why it was not read. A lock not read keeps its node, but none of its
+    /// packages is in the graph, and the rendered graph cannot show that.
+    pub lockfile_dependencies: Vec<hylla_ingest::surfaces::lockfile::LockfileDependencyReport>,
 }
 
 /// One walked code language no language server served, and how many files of it

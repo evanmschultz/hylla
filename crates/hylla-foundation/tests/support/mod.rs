@@ -417,6 +417,7 @@ impl Foundation {
                 artifact_type: ARTIFACT_TYPE.to_owned(),
                 prompt_profile: PROMPT_SET.to_owned(),
                 ignore: FIXTURE_IGNORE.iter().map(|p| (*p).to_owned()).collect(),
+                refuse_plain_text: false,
                 plain_text: false,
             },
         )

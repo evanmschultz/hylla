@@ -1,4 +1,4 @@
-//! The cross-surface vulnerability JOIN (SPEC §6.12): landing dependency
+//! The cross-surface vulnerability JOIN: landing dependency
 //! drift findings onto the graph, and reading every `flags`-edged finding
 //! back regardless of which surface (dep manifest, CI workflow, Dockerfile,
 //! ...) it points into.
@@ -38,7 +38,7 @@ const DRIFT_FINDING_NODE_KIND: &str = "deps.Finding";
 pub const FLAGS_EDGE_KIND: &str = "flags";
 
 /// The `algo_provenance` tag stamped on every `flags` edge this module
-/// writes — `<algo-name>@<semver>` per SPEC §4.1, so a later change to the
+/// writes — `<algo-name>@<semver>`, so a later change to the
 /// drift-checking logic is distinguishable in provenance from an older run.
 const DRIFT_PROVENANCE: &str = concat!("hylla-deps@", env!("CARGO_PKG_VERSION"));
 
@@ -56,7 +56,7 @@ pub enum JoinError {
 }
 
 /// What [`land_drift_findings`] actually did — every count real, never a
-/// placeholder (SPEC §1.1.22 NO SILENT CAPS).
+/// placeholder (no silent caps).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DriftLandReport {
     /// Number of drift finding nodes written.
@@ -241,7 +241,7 @@ fn surface_of(kind: &str) -> String {
 /// belongs to.
 ///
 /// This is a pure read over [`Storage::nodes`]/[`Storage::edges`] — both
-/// cursor-drained by the adapter per SPEC §1.1.22, so this function sees
+/// cursor-drained by the adapter, so this function sees
 /// every matching row regardless of how large the graph is, never a
 /// silently-capped subset.
 ///

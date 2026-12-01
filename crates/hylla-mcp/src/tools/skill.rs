@@ -800,7 +800,7 @@ const BUILTIN_SKILLS: &[(&str, &str, &str)] = &[
     ),
     (
         "audit-resource-pairing",
-        "Bounded imports pull PLUS the tier-2 resource/lock/spawn pairing checks (DL-56 check-pack).",
+        "Bounded imports pull PLUS the tier-2 resource/lock/spawn pairing checks.",
         r#"
         name = "audit-resource-pairing"
         scope_key = "target"
@@ -4598,13 +4598,13 @@ mod tests {
                 from_package: "root".into(),
                 from_version: "1.0.0".into(),
                 to_package: "a".into(),
-                to_version: None,
+                to_version: "1.0.0".into(),
             },
             hylla_deps::LockEdge {
                 from_package: "a".into(),
                 from_version: "1.0.0".into(),
                 to_package: "b".into(),
-                to_version: None,
+                to_version: "1.0.0".into(),
             },
         ];
         let graph = hylla_deps::build_dependency_graph(
