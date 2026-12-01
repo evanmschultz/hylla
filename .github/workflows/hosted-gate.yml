@@ -8,7 +8,7 @@
 # hosted run and a local run do the same thing.
 #   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
 #               change, the same map the local gate uses. A push to main and a run by hand run
-#               every job (`--event` other than `pull_request`).
+#               every job (`--event` other than `pull_request`) but mac-crates, as below.
 #   quick       The format checks and the locked reads that `ci-job lint` runs first
 #               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
 #               point of its own), and `ci-job deps-security` when the map selects it.
@@ -20,7 +20,12 @@
 #   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
 #   mac-crates  The tests of the workspace crates whose code, tests or manifest hold a gate that
 #               sets macOS apart from Linux (`gate_map::MAC_PACKAGES`, which an xtask test keeps
-#               whole), on the one runner that has it; skipped when the change reaches none.
+#               whole), on the one runner that has it. On a pull request and on a push to main
+#               it runs only when the change reaches one of them and a changed file holds
+#               macOS-specific code: a platform gate, a deleted file in one of those crates, or
+#               this file (`gate_map::mac_specific_change`). Otherwise nightly.yml's mac-crates
+#               job runs it, for every package (the developer's ruling on card 8ea1e833). A run
+#               by hand runs it for every package.
 #   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here.
 #   gate        The fan-in.
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
@@ -29,8 +34,9 @@
 # THE BUILD CACHE. Each Rust job restores a cache of ~/.cargo's downloads and its build folders
 # (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
-# then of any. Only a push to main saves one (`SAVE_CACHE`), so a pull request always starts from
-# main's newest build and never writes. "Source times": a checkout gives every file a new modified
+# then of any. Only a push to main saves one (`SAVE_CACHE`), and nightly.yml's mac-crates job saves
+# mac-crates' under the same key, so a pull request always starts from main's newest build and
+# never writes. "Source times": a checkout gives every file a new modified
 # time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
 # one old time, and only the files that differ from the commit the cache was built on (kept in
 # target/.ci-cache-marker) get the current one. With no marker every file counts as changed: a wrong
@@ -95,6 +101,7 @@ jobs:
             test_packages: ${{ steps.plan.outputs.test_packages }}
             mac_crates: ${{ steps.plan.outputs.mac_crates }}
             mac_packages: ${{ steps.plan.outputs.mac_packages }}
+            mac_in_nightly: ${{ steps.plan.outputs.mac_in_nightly }}
             tauri_suites: ${{ steps.plan.outputs.tauri_suites }}
             frontend_static: ${{ steps.plan.outputs.frontend_static }}
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
@@ -148,10 +155,14 @@ jobs:
               env:
                   EVENT: ${{ github.event_name }}
                   BASE_SHA: ${{ github.event.pull_request.base.sha }}
+                  # Main's commit before the push: mac-crates judges the pushed change against it.
+                  BEFORE_SHA: ${{ github.event.before }}
               run: |
                   set -euo pipefail
                   if [ "$EVENT" = pull_request ]; then
                       cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" > "$RUNNER_TEMP/plan"
+                  elif [ "$EVENT" = push ]; then
+                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" > "$RUNNER_TEMP/plan"
                   else
                       cargo xtask gate-plan --github-output --event "$EVENT" > "$RUNNER_TEMP/plan"
                   fi
@@ -886,8 +897,8 @@ jobs:
             - name: Start Python once
               run: /usr/bin/python3 --version
 
-            # The packages of `gate_map::MAC_PACKAGES` the map reached; all of them when it reached the
-            # workspace. The job runs only when there is one.
+            # The packages of `gate_map::MAC_PACKAGES` the change reached; all of them on a run by
+            # hand. The job runs only when there is one.
             - name: Tests
               env:
                   PACKAGES: ${{ needs.changes.outputs.mac_packages }}
@@ -1067,6 +1078,7 @@ jobs:
                   TEST: ${{ needs.changes.outputs.test }}
                   TAURI: ${{ needs.changes.outputs.tauri_suites }}
                   MAC: ${{ needs.changes.outputs.mac_crates }}
+                  MAC_IN_NIGHTLY: ${{ needs.changes.outputs.mac_in_nightly }}
                   FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
                   FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
               run: |
@@ -1097,5 +1109,8 @@ jobs:
                   check rust-tests "$(selected "$TEST")"
                   check frontend "$frontend"
                   check mac-crates "$(selected "$MAC")"
+                  if [ "$MAC_IN_NIGHTLY" = true ]; then
+                      echo "::notice::mac crates did not run: this change touches no file with macOS-specific code. It runs in the nightly. Developer's ruling on card 8ea1e833."
+                  fi
                   check mac-tauri "$(selected "$TAURI")"
                   exit "$failed"

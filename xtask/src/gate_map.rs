@@ -1518,7 +1518,6 @@ pub const MAC_PACKAGES: &[&str] = &[
 ];
 
 /// The words of a platform gate that sets macOS apart from Linux, with no spaces.
-#[cfg(test)]
 pub const MAC_GATES: [&str; 3] = [
     r#"target_os="macos""#,
     r#"target_vendor="apple""#,
@@ -1544,18 +1543,79 @@ pub fn mac_packages(pkgs: &Packages, p: &Plan) -> String {
         .join(" ")
 }
 
+/// The hosted gate's workflow. A change to it runs its macOS job on the pull request.
+pub const HOSTED_GATE_WORKFLOW: &str = ".github/workflows/hosted-gate.yml";
+
+/// Whether `text`, with its spaces removed, holds one of [`MAC_GATES`].
+pub fn holds_mac_gate(text: &str) -> bool {
+    let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    MAC_GATES.iter().any(|g| flat.contains(g))
+}
+
+/// The first of `changed` that holds macOS-specific code, read in `root`'s working tree: the
+/// hosted gate's workflow; a file whose text holds a platform gate ([`holds_mac_gate`]); a file
+/// gone from the tree inside a [`MAC_PACKAGES`] package, since its text can no longer be read; or
+/// a file that cannot be read for another reason. `None` when no changed file does.
+pub fn mac_specific_change(root: &Path, pkgs: &Packages, changed: &[String]) -> Option<String> {
+    changed
+        .iter()
+        .find(|path| {
+            if path.as_str() == HOSTED_GATE_WORKFLOW {
+                return true;
+            }
+            match std::fs::read(root.join(path)) {
+                Ok(bytes) => holds_mac_gate(&String::from_utf8_lossy(&bytes)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => pkgs
+                    .owner(path)
+                    .is_some_and(|i| MAC_PACKAGES.contains(&pkgs.0[i].name.as_str())),
+                Err(_) => true,
+            }
+        })
+        .cloned()
+}
+
+/// How `--github-output` selects the `mac-crates` job (the developer's ruling on card 8ea1e833).
+pub enum MacRule {
+    /// A run by hand or the nightly: the job runs for every [`MAC_PACKAGES`] package the plan
+    /// reaches.
+    Every,
+    /// A pull request or a push to main: the job runs for the [`MAC_PACKAGES`] packages the
+    /// change reaches (`reached`, as [`mac_packages`] gives them), only when `why` names a changed
+    /// file that holds macOS-specific code; otherwise the nightly runs them.
+    Changed {
+        reached: String,
+        why: Option<String>,
+    },
+}
+
+/// The [`MacRule::Changed`] for a change: `change` is the plan of the `changed` paths alone,
+/// read in `root`'s working tree.
+pub fn mac_rule(root: &Path, pkgs: &Packages, change: &Plan, changed: &[String]) -> MacRule {
+    MacRule::Changed {
+        reached: mac_packages(pkgs, change),
+        why: mac_specific_change(root, pkgs, changed),
+    }
+}
+
 /// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
-/// underscores, then `test_packages`, then `mac_crates` and `mac_packages` for the hosted gate's
-/// macOS job. `.github/workflows/hosted-gate.yml` selects its jobs by these lines.
-pub fn github_output(pkgs: &Packages, p: &Plan) -> Vec<String> {
+/// underscores, then `test_packages`, then `mac_crates`, `mac_packages` and `mac_in_nightly`
+/// for the `mac-crates` job. `mac_in_nightly` is true when `rule` leaves reached macOS packages
+/// to the nightly. `.github/workflows/hosted-gate.yml` selects its jobs by these lines, and
+/// nightly.yml takes `mac_packages` from them.
+pub fn github_output(pkgs: &Packages, p: &Plan, rule: &MacRule) -> Vec<String> {
     let mut out: Vec<String> = job_selection(p)
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
     out.push(format!("test_packages={}", test_packages(pkgs, p)));
-    let mac = mac_packages(pkgs, p);
-    out.push(format!("mac_crates={}", !mac.is_empty()));
+    let (mac, specific) = match rule {
+        MacRule::Every => (mac_packages(pkgs, p), true),
+        MacRule::Changed { reached, why } => (reached.clone(), why.is_some()),
+    };
+    let reached = !mac.is_empty();
+    out.push(format!("mac_crates={}", reached && specific));
     out.push(format!("mac_packages={mac}"));
+    out.push(format!("mac_in_nightly={}", reached && !specific));
     out
 }
 
@@ -2354,7 +2414,9 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// as well, the root lock and manifest are compared against that revision. `--shell` prints the
 /// recipe's assignments, `--heavy` running heavy tiers locally on demand. `--github-output`
 /// prints the job selection as `key=value` lines; `--event` other than `pull_request` selects
-/// every job.
+/// every job. `mac-crates` follows [`MacRule`]: `pull_request`, and `push` with `--base` naming
+/// main's commit before the push, judge the change; every other event, or a push whose base
+/// does not resolve, runs every macOS package.
 /// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths: `shared` when no
 /// byte any binary is built from differs, so a base's prebuilt binaries could serve them.
 /// `--shell` skips a tier a passing gate ran on this exact tree unless `--no-stamps`; `--record`
@@ -2523,6 +2585,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     };
     let pkgs = Packages::load(root)?;
     let resolved_base = match base_arg.as_deref() {
+        // A force-push can leave main's commit before the push unreachable; the push's macOS rule
+        // then runs every package.
+        Some(rev) if event.as_deref() == Some("push") => {
+            ci_job::git(root, &["merge-base", "HEAD", rev])?.unwrap_or_default()
+        }
         Some(rev) => {
             ci_job::git(root, &["merge-base", "HEAD", rev])?.context("gate-plan: no merge-base")?
         }
@@ -2530,16 +2597,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             .map(|(_, mb)| mb)
             .unwrap_or_default(),
     };
-    let (label, n, p) = match (&event, base_arg.as_deref()) {
+    let (label, changed, p) = match (&event, base_arg.as_deref()) {
         (Some(e), _) if e != "pull_request" => {
-            let p = plan_with(
-                &pkgs,
-                &[],
-                READS,
-                &RootDelta::unknown("not compared"),
-                Some(format!("event {e} runs every job")),
-            );
-            (format!("event {e}"), 0, p)
+            (format!("event {e}"), Vec::new(), every_job_plan(&pkgs, e))
         }
         _ if !paths.is_empty() => {
             let delta = match base_arg.as_deref() {
@@ -2547,13 +2607,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 None => RootDelta::unknown("no --base to compare it against"),
             };
             let p = plan_with(&pkgs, &paths, READS, &delta, None);
-            ("the paths named by --path".to_owned(), paths.len(), p)
+            ("the paths named by --path".to_owned(), paths.clone(), p)
         }
         (Some(_), None) => bail!("gate-plan: a pull_request event needs --base <base sha>"),
-        (_, Some(_)) => {
-            let (label, changed, p) = plan_since(root, &pkgs, Some(&resolved_base))?;
-            (label, changed.len(), p)
-        }
+        (_, Some(_)) => plan_since(root, &pkgs, Some(&resolved_base))?,
         (None, None) => {
             let base = (!resolved_base.is_empty()).then_some(("resolved base", &resolved_base));
             let (label, changed, p) =
@@ -2562,9 +2619,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 Some((name, _)) => format!("{name}, {label}"),
                 None => label,
             };
-            (label, changed.len(), p)
+            (label, changed, p)
         }
     };
+    let n = changed.len();
     if paths.is_empty() && event.is_none() {
         for path in untracked_paths(root)? {
             eprintln!("{}", untracked_warning(&path));
@@ -2640,11 +2698,51 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     if github {
-        for line in github_output(&pkgs, &p) {
+        let rule = match event.as_deref() {
+            Some("pull_request") => mac_rule(root, &pkgs, &p, &changed),
+            Some("push") if base_arg.is_some() && !resolved_base.is_empty() => {
+                let changed = changed_paths(root, &resolved_base)?;
+                let delta = delta_for(root, &resolved_base, &pkgs, &changed);
+                let change = plan_with(&pkgs, &changed, READS, &delta, None);
+                mac_rule(root, &pkgs, &change, &changed)
+            }
+            Some("push") => {
+                eprintln!(
+                    "gate-plan: mac-crates: no commit before the push to compare against; \
+                     it runs every macOS package"
+                );
+                MacRule::Every
+            }
+            _ => MacRule::Every,
+        };
+        if let MacRule::Changed { reached, why } = &rule {
+            match why {
+                _ if reached.is_empty() => {
+                    eprintln!("gate-plan: mac-crates: the change reaches no macOS package")
+                }
+                Some(path) => eprintln!("gate-plan: mac-crates: {path} holds macOS-specific code"),
+                None => eprintln!(
+                    "gate-plan: mac-crates: no changed file holds macOS-specific code; \
+                     it runs in the nightly"
+                ),
+            }
+        }
+        for line in github_output(&pkgs, &p, &rule) {
             println!("{line}");
         }
     }
     Ok(())
+}
+
+/// The plan of an event that runs every job: a run by hand, the nightly, a push to main.
+fn every_job_plan(pkgs: &Packages, event: &str) -> Plan {
+    plan_with(
+        pkgs,
+        &[],
+        READS,
+        &RootDelta::unknown("not compared"),
+        Some(format!("event {event} runs every job")),
+    )
 }
 
 fn match_scope(stamp: &mut Option<gate_stamp::Stamp>, scope: &serde_json::Value) {
@@ -5082,7 +5180,11 @@ GATE_FLAKES=/owned/flakes
     }
 
     fn outputs(pkgs: &Packages, p: &Plan) -> BTreeMap<String, String> {
-        github_output(pkgs, p)
+        outputs_by(pkgs, p, &MacRule::Every)
+    }
+
+    fn outputs_by(pkgs: &Packages, p: &Plan, rule: &MacRule) -> BTreeMap<String, String> {
+        github_output(pkgs, p, rule)
             .into_iter()
             .map(|l| {
                 let (k, v) = l.split_once('=').unwrap();
@@ -5201,13 +5303,120 @@ GATE_FLAKES=/owned/flakes
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => panic!("{path}: {e}"),
             };
-            let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-            if MAC_GATES.iter().any(|g| flat.contains(g)) {
+            if holds_mac_gate(&text) {
                 gated.insert(pkg.name.as_str());
             }
         }
         let listed: BTreeSet<&str> = MAC_PACKAGES.iter().copied().collect();
         assert_eq!(gated, listed, "gated packages against MAC_PACKAGES");
+    }
+
+    /// On a pull request and on a push to main `mac-crates` runs only when a changed file holds
+    /// macOS-specific code, for the macOS packages the change reaches; otherwise `mac_in_nightly`
+    /// leaves them to the nightly. A run by hand, like the nightly, runs every macOS package.
+    #[test]
+    fn mac_crates_runs_for_a_change_only_when_it_holds_macos_specific_code() {
+        let pkgs = real();
+        let tree = tempfile::tempdir().unwrap();
+        let files: &[(&str, &str)] = &[
+            ("crates/hylla-cli/src/plain.rs", "pub fn plain() {}\n"),
+            (
+                "crates/hylla-cli/src/mac.rs",
+                "#[cfg(target_os = \"macos\")]\npub fn mac() {}\n",
+            ),
+            (
+                "crates/hylla-model/src/vendor.rs",
+                "#[cfg( target_vendor = \"apple\" )]\npub fn apple() {}\n",
+            ),
+            (
+                "docs/notes.md",
+                "Gate it with `#[cfg(target_os = \"macos\")]`.\n",
+            ),
+            (HOSTED_GATE_WORKFLOW, "name: hosted gate\n"),
+        ];
+        for (path, text) in files {
+            let at = tree.path().join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        // A push to main runs every other job, so its plan is the every-job plan; its macOS rule
+        // still judges the change alone.
+        let every = every_job_plan(&pkgs, "push");
+        // (case, changed paths, mac_crates on a pull request and on a push, mac_in_nightly)
+        let cases: &[(&str, &[&str], bool, bool)] = &[
+            (
+                "no changed file holds a gate",
+                &["crates/hylla-cli/src/plain.rs"],
+                false,
+                true,
+            ),
+            (
+                "a changed file holds a macOS gate",
+                &[
+                    "crates/hylla-cli/src/plain.rs",
+                    "crates/hylla-cli/src/mac.rs",
+                ],
+                true,
+                false,
+            ),
+            (
+                "a gate with spaces, in a package that reaches a macOS one",
+                &["crates/hylla-model/src/vendor.rs"],
+                true,
+                false,
+            ),
+            (
+                "a deleted file inside a macOS package",
+                &["crates/hylla-cli/src/gone.rs"],
+                true,
+                false,
+            ),
+            (
+                "a deleted file outside every macOS package",
+                &["crates/hylla-foundation/src/gone.rs"],
+                false,
+                true,
+            ),
+            (
+                "the hosted gate's workflow",
+                &[HOSTED_GATE_WORKFLOW],
+                true,
+                false,
+            ),
+            (
+                "gate words in a file that reaches no macOS package",
+                &["docs/notes.md"],
+                false,
+                false,
+            ),
+        ];
+        for (case, changed, runs, in_nightly) in cases {
+            let changed: Vec<String> = changed.iter().map(|s| (*s).to_owned()).collect();
+            let change = plan(&pkgs, &changed);
+            let reached = mac_packages(&pkgs, &change);
+            let rule = mac_rule(tree.path(), &pkgs, &change, &changed);
+            let pr = outputs_by(&pkgs, &change, &rule);
+            let push = outputs_by(&pkgs, &every, &rule);
+            for (event, o) in [("pull request", &pr), ("push", &push)] {
+                assert_eq!(o["mac_crates"], runs.to_string(), "{case}, {event}: {o:?}");
+                assert_eq!(
+                    o["mac_in_nightly"],
+                    in_nightly.to_string(),
+                    "{case}, {event}: {o:?}"
+                );
+                assert_eq!(o["mac_packages"], reached, "{case}, {event}");
+            }
+            assert_eq!(push["test_packages"], "--workspace", "{case}: {push:?}");
+        }
+        let by_hand = every_job_plan(&pkgs, "workflow_dispatch");
+        let by_hand = outputs_by(&pkgs, &by_hand, &MacRule::Every);
+        assert_eq!(by_hand["mac_crates"], "true", "{by_hand:?}");
+        assert_eq!(
+            by_hand["mac_packages"],
+            MAC_PACKAGES.join(" "),
+            "{by_hand:?}"
+        );
+        assert_eq!(by_hand["mac_in_nightly"], "false", "{by_hand:?}");
     }
 
     /// The Tauri contract tests run vitest's `desktop-link` and `phone-markup` projects in app/:
