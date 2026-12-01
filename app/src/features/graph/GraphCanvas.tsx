@@ -1126,7 +1126,7 @@ export function GraphCanvas({
       const message = error instanceof Error ? error.message : String(error);
       useGraphStore
         .getState()
-        .setError(`Failed to settle graph layout: ${message}`);
+        .setError(`Failed to settle graph layout: ${message}`, true);
     } finally {
       // Announced here, not at first paint: a consumer told "ready" over a
       // still-moving graph asks the user to click a target that is moving.
@@ -1164,7 +1164,7 @@ export function GraphCanvas({
       const message = error instanceof Error ? error.message : String(error);
       useGraphStore
         .getState()
-        .setError(`Failed to start graph layout: ${message}`);
+        .setError(`Failed to start graph layout: ${message}`, true);
       settleLayout();
       return;
     }
@@ -1305,7 +1305,7 @@ export function GraphCanvas({
       const message = error instanceof Error ? error.message : String(error);
       useGraphStore
         .getState()
-        .setError(`Failed to initialize graph renderer: ${message}`);
+        .setError(`Failed to initialize graph renderer: ${message}`, true);
       return;
     }
     if (import.meta.env.DEV) {
@@ -1373,7 +1373,7 @@ export function GraphCanvas({
         const message = error instanceof Error ? error.message : String(error);
         useGraphStore
           .getState()
-          .setError(`Failed to initialize graph renderer: ${message}`);
+          .setError(`Failed to initialize graph renderer: ${message}`, true);
       }
     })();
 

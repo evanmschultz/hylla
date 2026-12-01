@@ -1026,7 +1026,11 @@ describe("the graph reads", () => {
       const { client, reads, headFailures } = fakeClient();
       mount(client);
       await advance(0);
-      await act(async () => reads[0].fail(new Error("core down")));
+      await act(async () =>
+        reads[0].fail(
+          new HyllaClientError("network", "request to /graph_view failed"),
+        ),
+      );
       await advance(0);
       headFailures.push(new Error("head down"), new Error("head down"));
       await advance(POLL_INTERVAL_MS * 2);
@@ -1034,6 +1038,85 @@ describe("the graph reads", () => {
       expect(reads).toHaveLength(1);
 
       await advance(POLL_INTERVAL_MS);
+      expect(reads).toHaveLength(2);
+      await act(async () => reads[1].ok(VIEW_A));
+      await advance(POLL_INTERVAL_MS * 3);
+      expect(reads).toHaveLength(2);
+      expect(useGraphStore.getState()).toMatchObject({
+        status: "ready",
+        error: null,
+        view: VIEW_A,
+      });
+    });
+
+    it("reads again by itself at the same head only when the core was away, never after the core failed the read", async () => {
+      const cases: {
+        name: string;
+        error: Error;
+        headDown: boolean;
+        reads: number;
+      }[] = [
+        {
+          name: "a read given up at its limit",
+          error: new HyllaClientError("tauri", GIVEN_UP, {
+            timeoutMs: 300_000,
+          }),
+          headDown: true,
+          reads: 1,
+        },
+        {
+          name: "an error the core answered",
+          error: new HyllaClientError("http", "500 /graph_view: read failed", {
+            status: 500,
+          }),
+          headDown: true,
+          reads: 1,
+        },
+        {
+          name: "a core that could not be reached",
+          error: new HyllaClientError(
+            "network",
+            "request to /graph_view failed",
+          ),
+          headDown: false,
+          reads: 2,
+        },
+      ];
+      for (const c of cases) {
+        useGraphStore.setState(useGraphStore.getInitialState(), true);
+        const { client, reads, headFailures } = fakeClient();
+        const page = mount(client);
+        await advance(0);
+        await act(async () => reads[0].fail(c.error));
+        await advance(0);
+        if (c.headDown) {
+          headFailures.push(new Error("head down"));
+          await advance(POLL_INTERVAL_MS);
+        }
+        await advance(POLL_INTERVAL_MS);
+        expect(reads, c.name).toHaveLength(c.reads);
+        page.unmount();
+      }
+    });
+
+    it("keeps a failed read failed when the core comes back at the same head, and reads on Retry", async () => {
+      const { client, reads, headFailures } = fakeClient();
+      mount(client);
+      await advance(0);
+      await act(async () => reads[0].fail(new Error("core down")));
+      await advance(0);
+      headFailures.push(new Error("head down"), new Error("head down"));
+      await advance(POLL_INTERVAL_MS * 2);
+      expect(useGraphStore.getState()).toMatchObject({
+        status: "error",
+        failedRead: true,
+      });
+      expect(reads).toHaveLength(1);
+
+      await advance(POLL_INTERVAL_MS * 3);
+      expect(reads).toHaveLength(1);
+      act(() => useGraphStore.getState().retry());
+      await advance(0);
       expect(reads).toHaveLength(2);
       await act(async () => reads[1].ok(VIEW_A));
       await advance(POLL_INTERVAL_MS * 3);

@@ -17,7 +17,8 @@
  * ONE tick drives BOTH concerns — so a backend blip is never a permanent dead
  * page: a null scope re-attempts bootstrap, and a healthy `graph_head` while the
  * store shows a failed poll force-refetches to clear the alert even if the
- * marker did not move. A failed graph READ is different: it is heavy, so it is
+ * marker did not move. A read the core could not be reached for recovers the
+ * same way. A graph READ the core failed is different: it is heavy, so it is
  * shown with a Retry button, and the poller starts it again by itself only
  * once for each head it has not failed at.
  *
@@ -47,6 +48,7 @@ import {
   HyllaClientError,
   type Scope,
 } from "@/lib/hylla";
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import { useEffect } from "react";
 import { useGraphStore } from "./store";
 
@@ -110,6 +112,16 @@ function givenUpAfter(err: unknown): number | null {
   if (!(err instanceof HyllaClientError) || err.timeoutMs === undefined)
     return null;
   return err.timeoutMs > GRAPH_VIEW_LIMIT_MS ? err.timeoutMs / 1000 : null;
+}
+
+/** True when the read failed because the core could not be reached: the
+ * connection was refused or broke, or the phone's link to its desktop is
+ * away. A deadline is not this: the core may still run the read. The
+ * desktop's own leg has no such kind; its failures carry the core's words. */
+function coreAway(err: unknown): boolean {
+  if (!(err instanceof HyllaClientError)) return isLinkFailure(err);
+  if (err.timeoutMs !== undefined) return false;
+  return err.kind === "network" || isLinkFailure(err.cause);
 }
 
 /** Starts `query`'s read on the core and holds the client's read slot for it
@@ -401,12 +413,20 @@ export function useGraphData(client?: HyllaClient): void {
         // A pick of another scope while this read ran made it the view of a
         // scope no longer shown; the pick's own read follows.
         if (outcome === LEFT || !current()) return;
+        // A pick of this same scope dropped the head; this read serves it,
+        // whatever its end, so the next poll sees no move.
+        if (store().head === null) store().setHead(head);
         if (!outcome.ok) {
           // A refresh given up keeps the shown view; a first load has none.
           const after = givenUpAfter(outcome.error);
           const shown = store().status === "ready" && store().view !== null;
+          // A core that could not be reached failed no read: the next
+          // healthy head reads again, as after a failed poll.
           if (after === null || !shown)
-            store().setError(describeError(outcome.error), true);
+            store().setError(
+              describeError(outcome.error),
+              !coreAway(outcome.error),
+            );
           else
             store().setGivenUp(
               `the graph read was given up after ${after} s; this view may be old`,
@@ -414,8 +434,6 @@ export function useGraphData(client?: HyllaClient): void {
           return;
         }
         store().setView(outcome.view);
-        // A pick of this same scope dropped the head; this read serves it.
-        if (store().head === null) store().setHead(head);
       } finally {
         reading = false;
         stop();
@@ -517,9 +535,10 @@ export function useGraphData(client?: HyllaClient): void {
         // A failed view read is read again by itself only when the head moved
         // past the head it failed at: one read per head value, never a loop.
         const moved = headMoved(head, store().head);
-        // Recover from a transient poll failure: a healthy head after an error
-        // MUST clear the alert even when the marker did not move (the only other
-        // path back to ready is a data delta, which may never come).
+        // Recover from a transient poll failure, or a read the core could not
+        // be reached for: a healthy head after such an error MUST clear the
+        // alert even when the marker did not move (the only other path back to
+        // ready is a data delta, which may never come).
         const recovering = store().status === "error" && !store().failedRead;
         if (forced || moved || recovering) {
           store().setHead(head);
@@ -527,12 +546,15 @@ export function useGraphData(client?: HyllaClient): void {
         }
       } catch (err) {
         // A pick or a Retry while this step ran owns the page; its own step
-        // follows.
+        // follows. A failed graph read stays shown as it is: a failed head
+        // read must not clear its mark, or the next healthy head would start
+        // the heavy read again with no Retry.
         const state = store();
         if (
           !ac.signal.aborted &&
           state.picks === picks &&
-          state.retries === retries
+          state.retries === retries &&
+          !(state.status === "error" && state.failedRead)
         )
           state.setError(describeError(err));
       }

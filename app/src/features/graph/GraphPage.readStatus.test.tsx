@@ -44,9 +44,27 @@ await vi.hoisted(async () => {
 });
 
 // The canvas needs WebGL, which jsdom lacks; this suite looks at what sits
-// around it.
-vi.mock("./GraphCanvas", () => ({
-  GraphCanvas: () => <div data-testid="canvas-stub" />,
+// around it. A test that sets `canvas.real` mounts the real canvas over a
+// renderer that cannot start.
+const canvas = vi.hoisted(() => ({ real: false }));
+vi.mock("./GraphCanvas", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./GraphCanvas")>();
+  return {
+    ...real,
+    GraphCanvas: (props: Parameters<typeof real.GraphCanvas>[0]) =>
+      canvas.real ? (
+        <real.GraphCanvas {...props} />
+      ) : (
+        <div data-testid="canvas-stub" />
+      ),
+  };
+});
+vi.mock("@cosmos.gl/graph", () => ({
+  Graph: class {
+    constructor() {
+      throw new Error("no WebGL");
+    }
+  },
 }));
 
 import GraphPage from "./GraphPage";
@@ -132,6 +150,7 @@ beforeEach(() => {
   useGraphStore.setState(useGraphStore.getInitialState(), true);
   desktop.head = { node_count: 1, edge_count: 0, max_snapshot: 1 };
   desktop.views.length = 0;
+  canvas.real = false;
 });
 
 afterEach(async () => {
@@ -345,6 +364,25 @@ describe("the graph page when a read fails", () => {
     } finally {
       window.history.replaceState(null, "", "/");
     }
+  });
+
+  it("stops reading when the renderer cannot start, and reads again only on Retry", async () => {
+    canvas.real = true;
+    render(<GraphPage />);
+    await advance(0);
+    await act(async () => desktop.views[0].answer(VIEW));
+    await advance(0);
+    expect(screen.getByText("Graph unavailable")).toBeTruthy();
+    expect(
+      screen.getByText("Failed to initialize graph renderer: no WebGL"),
+    ).toBeTruthy();
+
+    await advance(POLL_INTERVAL_MS * 5);
+    expect(desktop.views).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+    expect(desktop.views).toHaveLength(2);
   });
 
   it("shows the reason with Retry, reads nothing on its own, and reads once on Retry", async () => {
