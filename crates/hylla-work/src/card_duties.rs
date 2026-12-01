@@ -6,13 +6,14 @@
 //! the card gets no duty and no count. A blocker the reader may not be told of
 //! is counted, never named.
 
-use hylla_model::{Node, NodeId, Snapshot};
+use futures::TryStreamExt;
+use hylla_model::{Edge, Node, NodeId, Snapshot};
 use hylla_settings::BoardNames;
 
-use crate::assignment::{HolderEnded, assignment_of, card_and_duty_of};
+use crate::assignment::{HolderEnded, assignment_of, card_and_duty_of, is_duty_edge_to_its_card};
 use crate::queue::sees_blocker_past_unreadable;
 use crate::sight::Subject;
-use crate::{Sight, WorkError, WorkGraph, decode};
+use crate::{Sight, WorkEdgeKind, WorkError, WorkGraph, decode};
 
 /// One duty on a card, as a card read shows it. Its blockers and their count
 /// mirror the queue's row for the same duty.
@@ -81,64 +82,179 @@ impl WorkGraph {
         } else {
             None
         };
-        let mut rows: Vec<Node> = match open_now {
+        let rows: Vec<Node> = match open_now {
             Some(rows) => rows,
             None => self.assignment_nodes_on_at(card, at).await?,
         };
-        // No duty reads the same to every reader, so nothing more is read.
-        if rows.is_empty() {
-            return Ok(CardDuties::default());
+        let mut seen = self
+            .duties_seen(vec![(card.clone(), rows)], at, sight, names)
+            .await?;
+        Ok(seen.pop().unwrap_or_default())
+    }
+
+    /// The duties on each of `cards` at `at`, in the order given, each as
+    /// [`card_duties_at`](Self::card_duties_at) reads it for one card.
+    ///
+    /// A duty's id starts with its card's, so each card's open duties are one
+    /// seek on that id range. That range reads what is open now: at the
+    /// board's last write it is the whole read. At an older pin the ids it
+    /// gives are joined with the duties whose `duty_of` edge into the cards is
+    /// open at the pin, one seek on each card's id, and the rows of those ids
+    /// are read at the pin. A duty an older build wrote has no edge, and the
+    /// id range still finds it. The cost grows with these cards' duties and
+    /// never with the board's.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn card_duties_of_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+        sight: &Sight,
+        names: &BoardNames,
+    ) -> Result<Vec<CardDuties>, WorkError> {
+        if cards.is_empty() {
+            return Ok(Vec::new());
         }
-        rows.sort_by(|a, b| a.core.id.cmp(&b.core.id));
-        let duties: Vec<_> = rows
+        let at_mark = self.high_water().await? == at;
+        let mut open_now: Vec<Node> = Vec::new();
+        for card in cards {
+            open_now.extend(self.assignment_nodes_on(card).await?);
+        }
+        // A write between the mark and the range reads moves the mark.
+        let rows: Vec<Node> = if at_mark && self.high_water().await? == at {
+            open_now
+        } else {
+            let edges: Vec<Edge> = self
+                .storage
+                .edges_by_ids_at(
+                    &self.scope,
+                    cards,
+                    true,
+                    &[WorkEdgeKind::DutyOf.as_str().to_owned()],
+                    at,
+                )
+                .try_collect()
+                .await?;
+            let mut ids: Vec<NodeId> = open_now
+                .into_iter()
+                .map(|row| row.core.id)
+                .chain(
+                    edges
+                        .into_iter()
+                        .filter(is_duty_edge_to_its_card)
+                        .map(|edge| edge.from),
+                )
+                .collect();
+            ids.sort();
+            ids.dedup();
+            if ids.is_empty() {
+                Vec::new()
+            } else {
+                self.storage
+                    .nodes_by_ids_at(&self.scope, &ids, at)
+                    .try_collect()
+                    .await?
+            }
+        };
+        let mut groups: Vec<(NodeId, Vec<Node>)> = cards
             .iter()
-            .filter_map(|row| decode(row).and_then(assignment_of).ok())
+            .map(|card| (card.clone(), Vec::new()))
             .collect();
-        // Counted only once the card is seen, so the count tells a reader
-        // nothing of a card hidden from them.
-        let unreadable = rows.len() - duties.len();
-        let mut facts = vec![card.clone()];
-        for duty in &duties {
-            for blocker in &duty.record.blocked_by {
-                facts.push(blocker.clone());
-                // An assignment blocker is judged by its card's column.
-                if let Some((on, _)) = card_and_duty_of(blocker) {
-                    facts.push(on);
+        for row in rows {
+            let Some((card, _)) = card_and_duty_of(&row.core.id) else {
+                continue;
+            };
+            if let Some((_, group)) = groups.iter_mut().find(|(on, _)| *on == card) {
+                group.push(row);
+            }
+        }
+        self.duties_seen(groups, at, sight, names).await
+    }
+
+    /// The duties each card's rows hold, as `sight` may see them, in the order
+    /// given. One head, narrowed to every card and blocker named, judges them
+    /// all.
+    async fn duties_seen(
+        &self,
+        groups: Vec<(NodeId, Vec<Node>)>,
+        at: Snapshot,
+        sight: &Sight,
+        names: &BoardNames,
+    ) -> Result<Vec<CardDuties>, WorkError> {
+        let mut parsed = Vec::with_capacity(groups.len());
+        let mut facts = Vec::new();
+        let mut all_rows = Vec::new();
+        for (card, mut rows) in groups {
+            // No duty reads the same to every reader, so nothing more is read.
+            if rows.is_empty() {
+                parsed.push((card, Vec::new(), 0, false));
+                continue;
+            }
+            rows.sort_by(|a, b| a.core.id.cmp(&b.core.id));
+            let duties: Vec<_> = rows
+                .iter()
+                .filter_map(|row| decode(row).and_then(assignment_of).ok())
+                .collect();
+            // Counted only once the card is seen, so the count tells a reader
+            // nothing of a card hidden from them.
+            let unreadable = rows.len() - duties.len();
+            facts.push(card.clone());
+            for duty in &duties {
+                for blocker in &duty.record.blocked_by {
+                    facts.push(blocker.clone());
+                    // An assignment blocker is judged by its card's column.
+                    if let Some((on, _)) = card_and_duty_of(blocker) {
+                        facts.push(on);
+                    }
                 }
             }
+            all_rows.extend(rows);
+            parsed.push((card, duties, unreadable, true));
+        }
+        if all_rows.is_empty() {
+            return Ok(parsed.iter().map(|_| CardDuties::default()).collect());
         }
         facts.sort();
         facts.dedup();
-        let head = self.narrow_head(rows, facts, at).await?;
-        if !head.ids_contains(card) || !sight.sees(&head, None, Subject::Card(card))? {
-            return Ok(CardDuties::default());
-        }
+        let head = self.narrow_head(all_rows, facts, at).await?;
         let current = |name: Option<String>| name.map(|n| names.current(&n).to_owned());
-        let mut shown = Vec::with_capacity(duties.len());
-        for duty in duties {
-            let record = duty.record;
-            let mut blocked_by = Vec::new();
-            let mut blocked_out_of_sight = 0;
-            for blocker in record.blocked_by {
-                if sees_blocker_past_unreadable(sight, &head, &blocker)? {
-                    blocked_by.push(blocker);
-                } else {
-                    blocked_out_of_sight += 1;
-                }
+        let mut out = Vec::with_capacity(parsed.len());
+        for (card, duties, unreadable, read) in parsed {
+            if !read
+                || !head.ids_contains(&card)
+                || !sight.sees(&head, None, Subject::Card(&card))?
+            {
+                out.push(CardDuties::default());
+                continue;
             }
-            shown.push(CardDuty {
-                duty: record.duty,
-                owner: current(record.owner),
-                assignee: current(record.assignee),
-                state: record.state,
-                blocked_by,
-                blocked_out_of_sight,
-                holder_ended: record.holder_ended,
+            let mut shown = Vec::with_capacity(duties.len());
+            for duty in duties {
+                let record = duty.record;
+                let mut blocked_by = Vec::new();
+                let mut blocked_out_of_sight = 0;
+                for blocker in record.blocked_by {
+                    if sees_blocker_past_unreadable(sight, &head, &blocker)? {
+                        blocked_by.push(blocker);
+                    } else {
+                        blocked_out_of_sight += 1;
+                    }
+                }
+                shown.push(CardDuty {
+                    duty: record.duty,
+                    owner: current(record.owner),
+                    assignee: current(record.assignee),
+                    state: record.state,
+                    blocked_by,
+                    blocked_out_of_sight,
+                    holder_ended: record.holder_ended,
+                });
+            }
+            out.push(CardDuties {
+                duties: shown,
+                unreadable,
             });
         }
-        Ok(CardDuties {
-            duties: shown,
-            unreadable,
-        })
+        Ok(out)
     }
 }
