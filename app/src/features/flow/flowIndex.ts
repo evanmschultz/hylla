@@ -485,7 +485,6 @@ export function queryNodes(index: FlowIndex, rect: Rect): number[] {
   return nodes;
 }
 
-/** Everything whose bounds touch rect. */
 /**
  * The box at a point: the one whose bounds hold it, else the nearest whose
  * bounds lie within `reach`, by distance to its bounds; -1 when none does.
@@ -525,6 +524,7 @@ export function nodeAtPoint(
   return best;
 }
 
+/** Everything whose bounds touch rect. */
 export function queryVisible(index: FlowIndex, rect: Rect): Visible {
   const { layout } = index;
   const right = layout.direction === "RIGHT";

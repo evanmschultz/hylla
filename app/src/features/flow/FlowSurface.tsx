@@ -394,6 +394,7 @@ export function FlowSurface({
 }: FlowSurfaceProps): ReactElement {
   const hostRef = useRef<HTMLElement>(null);
   const keyRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLParagraphElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const markerId = useId().replace(/[^a-zA-Z0-9]/g, "");
@@ -1148,9 +1149,12 @@ export function FlowSurface({
     return i < 0 ? null : (nodes[i]?.id ?? null);
   };
 
-  // The key's button takes its own presses and keys.
+  // The key's button and the title strip take their own presses and keys: a
+  // press on either never reaches the surface or a box under it.
   const inKey = (target: EventTarget | null) =>
-    target instanceof Node && (keyRef.current?.contains(target) ?? false);
+    target instanceof Node &&
+    ((keyRef.current?.contains(target) ?? false) ||
+      (stripRef.current?.contains(target) ?? false));
 
   // The box that has the keys, which Enter opens and P pins: the one in
   // focus; else the one parked while the canvas shows, if it is of this
@@ -1349,6 +1353,7 @@ export function FlowSurface({
         // A box clicked on the canvas is the one the keys act on now, not
         // the one parked before the click.
         parked.current = null;
+        setFocusedAt(null);
         onNodeClick(id);
       }}
       onDoubleClick={(e) => {
@@ -1455,7 +1460,9 @@ export function FlowSurface({
         )}
       </div>
       {folded && titleText !== null && (
-        <p className="flow-strip">{titleText}</p>
+        <p ref={stripRef} className="flow-strip">
+          {titleText}
+        </p>
       )}
     </section>
   );

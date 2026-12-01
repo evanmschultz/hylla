@@ -832,6 +832,56 @@ describe("FlowSurface", () => {
     expect(calls.onNodeDoubleClick).toHaveBeenLastCalledWith(bench.nodes[b].id);
   });
 
+  it("parks no box again after a click on the canvas chose another: zoom in and out keeps the clicked one", () => {
+    const { bench, layout, view, calls } = setup(
+      { selected: "n2" },
+      { count: 3000, levels: 30 },
+    );
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const box = view.container.querySelector<HTMLElement>("button.flow-box");
+    if (box === null) throw new Error("no box");
+    const a = Number(box.getAttribute("data-flow-node"));
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "0" });
+    const canvas = () => view.container.querySelector("canvas.flow-overview");
+    expect(canvas()).not.toBeNull();
+    const b = bench.nodes.length - 1;
+    expect(b).not.toBe(a);
+    const cam = fitCamera(layout.width, layout.height, 1200, 800, 32);
+    fireEvent.click(surface, {
+      detail: 1,
+      clientX: cam.x + (layout.x[b] + bench.width[b] / 2) * cam.k,
+      clientY: cam.y + (layout.y[b] + bench.height[b] / 2) * cam.k,
+    });
+    expect(calls.onNodeClick).toHaveBeenLastCalledWith(bench.nodes[b].id);
+    view.rerender(
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowSurface
+          layout={layout}
+          boxWidth={bench.width}
+          boxHeight={bench.height}
+          nodes={bench.nodes}
+          edges={bench.edges}
+          blockHeaders={[]}
+          label="Board flow"
+          {...calls}
+          selected={bench.nodes[b].id}
+        />
+      </div>,
+    );
+    // Zoom in until the boxes come back, then out to the canvas again.
+    for (let i = 0; i < 40 && canvas() !== null; i++) {
+      fireEvent.keyDown(surface, { key: "+" });
+    }
+    expect(canvas()).toBeNull();
+    fireEvent.keyDown(surface, { key: "0" });
+    expect(canvas()).not.toBeNull();
+    fireEvent.keyDown(surface, { key: "p" });
+    expect(calls.onNodePin).toHaveBeenLastCalledWith(bench.nodes[b].id);
+    fireEvent.keyDown(surface, { key: "Enter" });
+    expect(calls.onNodeDoubleClick).toHaveBeenLastCalledWith(bench.nodes[b].id);
+  });
+
   it("opens and pins the parked box on Enter and P while zoomed out, and ignores one parked in an older layout", () => {
     const { bench, layout, view, calls } = setup(
       { selected: "n2" },
@@ -1410,6 +1460,35 @@ describe("FlowSurface", () => {
     expect(calls.onNodeClick).toHaveBeenLastCalledWith(bench.nodes[a].id);
     fireEvent.doubleClick(surface, { detail: 2, ...inside(b, -1) });
     expect(calls.onNodeDoubleClick).toHaveBeenLastCalledWith(bench.nodes[b].id);
+  });
+
+  it("takes a press on the title strip as no press on the surface", () => {
+    vi.stubGlobal("ResizeObserver", sizedObserver(390, 844));
+    try {
+      const { bench, layout, view, calls } = setup(
+        { selected: "n0", pinned: "n0" },
+        { count: 3000, levels: 30 },
+      );
+      const strip = view.container.querySelector(".flow-strip");
+      if (strip === null) throw new Error("no strip");
+      fireEvent.click(strip, { detail: 1 });
+      expect(calls.onBackgroundClick).not.toHaveBeenCalled();
+      const surface = screen.getByRole("region", { name: "Board flow" });
+      fireEvent.keyDown(surface, { key: "0" });
+      expect(
+        view.container.querySelector("canvas.flow-overview"),
+      ).not.toBeNull();
+      const cam = fitCamera(layout.width, layout.height, 390, 844, 32);
+      fireEvent.click(strip, {
+        detail: 1,
+        clientX: cam.x + (layout.x[0] + bench.width[0] / 2) * cam.k,
+        clientY: cam.y + (layout.y[0] + bench.height[0] / 2) * cam.k,
+      });
+      expect(calls.onNodeClick).not.toHaveBeenCalled();
+      expect(calls.onBackgroundClick).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("draws each key sample long enough for two whole repeats of its dashes", () => {
