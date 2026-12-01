@@ -54,6 +54,25 @@ class FixedResizeObserver {
   disconnect() {}
 }
 
+/** A view of the given size, for a surface narrower or wider than the default. */
+const sizedObserver = (width: number, height: number) =>
+  class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      this.callback(
+        [
+          {
+            target,
+            contentRect: { width, height },
+          } as unknown as ResizeObserverEntry,
+        ],
+        this as unknown as ResizeObserver,
+      );
+    }
+    unobserve() {}
+    disconnect() {}
+  };
+
 /** Animation frames, run only when a test says so. */
 const frames = new Map<number, FrameRequestCallback>();
 let nextFrame = 1;
@@ -881,25 +900,28 @@ describe("FlowSurface", () => {
     expect(calls.onNodePin).toHaveBeenCalledTimes(1);
   });
 
-  it("tells a screen reader which box is selected and which is pinned", () => {
+  it("tells a screen reader which box is selected and which is pinned, with no toggle state", () => {
     const { bench, view } = setup({ selected: "n0", pinned: "n4" });
     const box = (id: string) =>
       view.container.querySelector(
         `[data-flow-node="${bench.nodes.findIndex((n) => n.id === id)}"]`,
       );
     const title = (id: string) => bench.nodes.find((n) => n.id === id)?.title;
-    expect(box("n0")?.getAttribute("aria-pressed")).toBe("false");
+    // A press selects; it toggles nothing, so no box has a pressed state.
+    expect(view.container.querySelectorAll("[aria-pressed]")).toHaveLength(0);
+    // Unselected: its title alone, nothing current.
+    expect(box("n1")?.hasAttribute("aria-current")).toBe(false);
+    expect(box("n1")?.getAttribute("aria-label")).toBe(title("n1"));
+    // Selected: the current box, and said so.
     expect(box("n0")?.getAttribute("aria-current")).toBe("true");
     expect(box("n0")?.getAttribute("aria-label")).toBe(
       `${title("n0")}, selected`,
     );
-    expect(box("n4")?.getAttribute("aria-pressed")).toBe("true");
+    // Pinned: said in its name; not current unless it is also selected.
     expect(box("n4")?.hasAttribute("aria-current")).toBe(false);
     expect(box("n4")?.getAttribute("aria-label")).toBe(
       `${title("n4")}, pinned`,
     );
-    expect(box("n1")?.getAttribute("aria-pressed")).toBe("false");
-    expect(box("n1")?.getAttribute("aria-label")).toBe(title("n1"));
     cleanup();
     const both = setup({ selected: "n4", pinned: "n4" });
     const n4 = both.view.container.querySelector(
@@ -908,7 +930,7 @@ describe("FlowSurface", () => {
     expect(n4?.getAttribute("aria-label")).toBe(
       `${title("n4")}, selected, pinned`,
     );
-    expect(n4?.getAttribute("aria-pressed")).toBe("true");
+    expect(n4?.hasAttribute("aria-pressed")).toBe(false);
     expect(n4?.getAttribute("aria-current")).toBe("true");
   });
 
@@ -1277,10 +1299,16 @@ describe("FlowSurface", () => {
     const nodes = bench.nodes.map((n) =>
       n.id === "n0" ? { ...n, title: long } : n,
     );
-    const { view } = setup({ nodes, selected: "n0" });
+    const { view } = setup({ nodes, selected: "n0", pinned: "n4" });
     expect(view.container.querySelector(".flow-key-title")?.textContent).toBe(
       `Selected: ${long}`,
     );
+    cleanup();
+    // The selected box pinned: the key says so.
+    const pinned = setup({ nodes, selected: "n0", pinned: "n0" });
+    expect(
+      pinned.view.container.querySelector(".flow-key-title")?.textContent,
+    ).toBe(`Pinned: ${long}`);
     cleanup();
     const none = setup({ nodes });
     expect(none.view.container.querySelector(".flow-key-title")).toBeNull();
@@ -1296,20 +1324,40 @@ describe("FlowSurface", () => {
     expect(focus).toMatch(
       /outline:\s*[\d.]+rem dashed var\(--flow-focus, var\(--ring\)\)/,
     );
-    // Selected: one thin solid ring; pinned: a ring twice as heavy, and a pin.
-    const ringOf = (body: string) =>
-      Number(/0 0 0 ([\d.]+)rem var\(--flow-ring/.exec(body)?.[1]);
-    const gapOf = (body: string) =>
-      Number(/0 0 0 ([\d.]+)rem var\(--background\)/.exec(body)?.[1]);
+    // Selected: one solid ring off the box. Pinned: that ring and a second
+    // one outside it, a gap between, in the pin's colour, and a pin.
+    const layers = (body: string) =>
+      [...body.matchAll(/0 0 0 ([\d.]+)rem (var\(--[\w-]+)/g)].map((m) => ({
+        reach: Number(m[1]),
+        gap: m[2] === "var(--background",
+        color: m[2],
+      }));
+    const rings = (body: string) => {
+      const all = layers(body);
+      return all.flatMap((l, j) =>
+        l.gap ? [] : [{ ...l, width: l.reach - (all[j - 1]?.reach ?? 0) }],
+      );
+    };
     const selected = rule(".flow-box[data-selected]");
     const pinned = rule(".flow-box[data-pinned]");
-    const selectedRing = ringOf(selected) - gapOf(selected);
-    const pinnedRing = ringOf(pinned) - gapOf(pinned);
-    expect(selectedRing).toBeGreaterThan(0);
-    expect(pinnedRing).toBeGreaterThanOrEqual(2 * selectedRing);
     expect(selected).not.toMatch(/dashed/);
+    const one = rings(selected);
+    const two = rings(pinned);
+    expect(one).toHaveLength(1);
+    expect(one[0].width).toBeGreaterThan(0);
+    expect(two).toHaveLength(2);
+    // Each ring of the pinned box is as heavy as the selected ring, and a
+    // gap of the canvas parts them, so the two read as two in any theme.
+    for (const r of two) expect(r.width).toBeGreaterThanOrEqual(one[0].width);
+    const all = layers(pinned);
+    const outer = all.indexOf(all.filter((l) => !l.gap)[1]);
+    expect(all[outer - 1]?.gap).toBe(true);
+    expect(two[0].color).toBe("var(--flow-ring");
+    expect(two[1].color).toBe("var(--flow-pin");
+    const reaches = all.map((l) => l.reach);
+    expect(reaches).toEqual([...reaches].sort((p, q) => p - q));
     const offset = Number(/outline-offset:\s*([\d.]+)rem/.exec(focus)?.[1]);
-    expect(offset).toBeGreaterThan(ringOf(pinned));
+    expect(offset).toBeGreaterThan(Math.max(...reaches));
     const { bench, view } = setup({ selected: "n0", pinned: "n4" });
     const box = (id: string) =>
       view.container.querySelector(
@@ -1320,5 +1368,155 @@ describe("FlowSurface", () => {
     expect(
       box("n4")?.querySelector(".flow-box-pin")?.getAttribute("aria-hidden"),
     ).toBe("true");
+  });
+
+  it("picks the box under the pointer on the canvas, not the first one within reach", () => {
+    const bench = benchGraph(3000, 30);
+    const base = levelLayout(bench.graph, { blockHeader: 24 });
+    const right = base.direction === "RIGHT";
+    const cam = fitCamera(base.width, base.height, 1200, 800, 32);
+    const across = (i: number) => (right ? base.y[i] : base.x[i]);
+    const size = (i: number) => (right ? bench.height[i] : bench.width[i]);
+    // Two neighbours across the first level, moved to 1 screen px apart.
+    const first = [...Array(base.x.length).keys()]
+      .filter((i) => base.level[i] === 0)
+      .sort((p, q) => across(p) - across(q));
+    const [a, b, c] = first;
+    const moved = (right ? base.y : base.x).slice();
+    moved[b] = across(a) + size(a) + 1 / cam.k;
+    // The move keeps b clear of the box after it.
+    if (c !== undefined) {
+      expect(moved[b] + size(b)).toBeLessThan(across(c));
+    }
+    const layout = right ? { ...base, y: moved } : { ...base, x: moved };
+    const { calls, view } = setup({ layout }, { count: 3000, levels: 30 });
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    fireEvent.keyDown(surface, { key: "0" });
+    expect(view.container.querySelector("canvas.flow-overview")).not.toBeNull();
+    // A point inside a box, half a screen px (or half the box) off the side
+    // that faces the other: within 2 px of both.
+    const inside = (i: number, side: 1 | -1) => {
+      const along = right
+        ? layout.x[i] + bench.width[i] / 2
+        : layout.y[i] + bench.height[i] / 2;
+      const inset = Math.min(size(i) / 2, 0.5 / cam.k);
+      const at = side === 1 ? moved[i] + size(i) - inset : moved[i] + inset;
+      const [lx, ly] = right ? [along, at] : [at, along];
+      return { clientX: cam.x + lx * cam.k, clientY: cam.y + ly * cam.k };
+    };
+    fireEvent.click(surface, { detail: 1, ...inside(b, -1) });
+    expect(calls.onNodeClick).toHaveBeenLastCalledWith(bench.nodes[b].id);
+    fireEvent.click(surface, { detail: 1, ...inside(a, 1) });
+    expect(calls.onNodeClick).toHaveBeenLastCalledWith(bench.nodes[a].id);
+    fireEvent.doubleClick(surface, { detail: 2, ...inside(b, -1) });
+    expect(calls.onNodeDoubleClick).toHaveBeenLastCalledWith(bench.nodes[b].id);
+  });
+
+  it("draws each key sample long enough for two whole repeats of its dashes", () => {
+    const bench = benchGraph(12, 3);
+    const base = levelLayout(bench.graph, { blockHeader: 24 });
+    const route = base.route.slice();
+    route[route.indexOf(EdgeRoute.routed)] = EdgeRoute.flat;
+    route[route.indexOf(EdgeRoute.routed)] = EdgeRoute.reversed;
+    route[route.indexOf(EdgeRoute.routed)] = EdgeRoute.unrouted;
+    const { view } = setup({ layout: { ...base, route } });
+    const rows = [...view.container.querySelectorAll("[data-key-style]")];
+    expect(rows.map((r) => r.getAttribute("data-key-style"))).toEqual(
+      expect.arrayContaining(["wait", "flat", "reversed", "straight"]),
+    );
+    for (const row of rows) {
+      const style = row.getAttribute(
+        "data-key-style",
+      ) as keyof typeof EDGE_DASH;
+      const line = row.querySelector("line");
+      const length =
+        Number(line?.getAttribute("x2")) - Number(line?.getAttribute("x1"));
+      const repeat = (EDGE_DASH[style] ?? []).reduce((s, d) => s + d, 0);
+      expect(length, style).toBeGreaterThanOrEqual(2 * repeat);
+      // The sample's box holds its line.
+      const box = row
+        .querySelector("svg")
+        ?.getAttribute("viewBox")
+        ?.split(" ")
+        .map(Number);
+      expect(box?.[2]).toBeGreaterThanOrEqual(Number(line?.getAttribute("x2")));
+    }
+  });
+
+  it("folds the key to one labelled button on a narrow surface, and shows the title in a strip off the drawing", () => {
+    vi.stubGlobal("ResizeObserver", sizedObserver(390, 844));
+    try {
+      const long =
+        "A title long enough that the box cuts it after two lines, so only here is it whole";
+      const bench = benchGraph(12, 3);
+      const nodes = bench.nodes.map((n) =>
+        n.id === "n0" ? { ...n, title: long } : n,
+      );
+      const { view, calls } = setup({ nodes, selected: "n0", pinned: "n0" });
+      const key = view.container.querySelector(".flow-key");
+      const toggle = screen.getByRole("button", { name: "Key" });
+      expect(key?.contains(toggle)).toBe(true);
+      expect(toggle.tabIndex).toBe(0);
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      const panel = document.getElementById(
+        toggle.getAttribute("aria-controls") ?? "",
+      );
+      expect(panel).not.toBeNull();
+      expect(panel?.hidden).toBe(true);
+      expect(key?.querySelector(".flow-key-title")).toBeNull();
+      // The whole title, on one line beside the drawing, never over a box.
+      const strip = view.container.querySelector(".flow-strip");
+      expect(strip?.textContent).toBe(`Pinned: ${long}`);
+      const pane = view.container.querySelector(".flow-view");
+      expect(pane?.contains(view.container.querySelector(".flow-world"))).toBe(
+        true,
+      );
+      expect(pane?.contains(strip ?? null)).toBe(false);
+      const stripRule = /\.flow-strip\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
+      expect(stripRule).toMatch(/white-space:\s*nowrap/);
+      expect(stripRule).toMatch(/text-overflow:\s*ellipsis/);
+      // The button opens the key, and its press is no background click.
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(panel?.hidden).toBe(false);
+      expect(calls.onBackgroundClick).not.toHaveBeenCalled();
+      // Enter on the button is the button's, never a box's open or pin.
+      fireEvent.keyDown(toggle, { key: "Enter" });
+      fireEvent.keyDown(toggle, { key: "p" });
+      expect(calls.onNodeDoubleClick).not.toHaveBeenCalled();
+      expect(calls.onNodePin).not.toHaveBeenCalled();
+      // Esc folds the key first, then unpins.
+      fireEvent.keyDown(toggle, { key: "Escape" });
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(calls.onUnpin).not.toHaveBeenCalled();
+      fireEvent.keyDown(toggle, { key: "Escape" });
+      expect(calls.onUnpin).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubGlobal("ResizeObserver", FixedResizeObserver);
+    }
+  });
+
+  it("folds the key by the surface's own width in rem", () => {
+    const folded = () => screen.queryByRole("button", { name: "Key" }) !== null;
+    const root = document.documentElement;
+    try {
+      // Wide: the key as it was, with no button and no strip.
+      const wide = setup({ selected: "n0" });
+      expect(folded()).toBe(false);
+      expect(wide.view.container.querySelector(".flow-strip")).toBeNull();
+      cleanup();
+      vi.stubGlobal("ResizeObserver", sizedObserver(600, 800));
+      setup();
+      expect(folded()).toBe(true);
+      cleanup();
+      // The same 1200 px at twice the text size is a narrow surface.
+      vi.stubGlobal("ResizeObserver", FixedResizeObserver);
+      root.style.fontSize = "32px";
+      setup();
+      expect(folded()).toBe(true);
+    } finally {
+      root.style.fontSize = "";
+      vi.stubGlobal("ResizeObserver", FixedResizeObserver);
+    }
   });
 });

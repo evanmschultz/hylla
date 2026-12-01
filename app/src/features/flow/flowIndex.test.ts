@@ -6,6 +6,7 @@ import {
   type FlowLayout,
   flowIndexParts,
   joinFlowIndex,
+  nodeAtPoint,
   queryVisible,
 } from "./flowIndex";
 import type { Rect } from "./flowView";
@@ -200,5 +201,50 @@ describe("the visible set", () => {
     const want = bruteForce(layout, bench.width, bench.height, view);
     expect(sorted(got.nodes)).toEqual(want.nodes);
     expect(sorted(got.edges)).toEqual(want.edges);
+  });
+});
+
+describe("the box at a point", () => {
+  it("takes the box that holds the point, else the nearest within reach, ties to the one drawn on top", () => {
+    const bench = benchGraph(12, 3);
+    const base = levelLayout(bench.graph, {});
+    const right = base.direction === "RIGHT";
+    const across = (i: number) => (right ? base.y[i] : base.x[i]);
+    const size = (i: number) => (right ? bench.height[i] : bench.width[i]);
+    const first = [...Array(base.x.length).keys()]
+      .filter((i) => base.level[i] === 0)
+      .sort((p, q) => across(p) - across(q));
+    const [a, b] = first;
+    // The two neighbours 1 unit apart; a reach of 2 takes in both.
+    const moved = (right ? base.y : base.x).slice();
+    moved[b] = across(a) + size(a) + 1;
+    const layout = right ? { ...base, y: moved } : { ...base, x: moved };
+    const index = buildFlowIndex(layout, bench.width, bench.height);
+    const point = (i: number, at: number): [number, number] => {
+      const along = right
+        ? layout.x[i] + bench.width[i] / 2
+        : layout.y[i] + bench.height[i] / 2;
+      return right ? [along, at] : [at, along];
+    };
+    // Inside each, half a unit off the side that faces the other.
+    expect(nodeAtPoint(index, ...point(b, moved[b] + 0.5), 2)).toBe(b);
+    expect(nodeAtPoint(index, ...point(a, moved[a] + size(a) - 0.5), 2)).toBe(
+      a,
+    );
+    // In the gap, nearer one: that one.
+    expect(nodeAtPoint(index, ...point(a, moved[a] + size(a) + 0.25), 2)).toBe(
+      a,
+    );
+    expect(nodeAtPoint(index, ...point(b, moved[b] - 0.25), 2)).toBe(b);
+    // Halfway: the one drawn on top.
+    const mid = moved[a] + size(a) + 0.5;
+    expect(
+      nodeAtPoint(index, ...point(a, mid), 2, (i) => (i === b ? 1 : 0)),
+    ).toBe(b);
+    expect(
+      nodeAtPoint(index, ...point(a, mid), 2, (i) => (i === a ? 1 : 0)),
+    ).toBe(a);
+    // Past the reach: none.
+    expect(nodeAtPoint(index, ...point(a, moved[a] - 3), 2)).toBe(-1);
   });
 });

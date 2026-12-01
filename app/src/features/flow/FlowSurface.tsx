@@ -24,7 +24,9 @@
  * A key, always in view, names each line style the graph draws and what lit
  * means while something is lit, and gives the selected box's whole title. It
  * sits in the corner of the view that covers no box at the flow's start,
- * chosen again whenever its size changes, and has nothing to press.
+ * chosen again whenever its size changes, and has nothing to press. On a
+ * surface too narrow for it, it folds to one button that opens it, and the
+ * selected box's title shows in a one-line strip under the drawing.
  */
 import "./flow.css";
 
@@ -50,6 +52,7 @@ import {
   dashArray,
   drawnStraight,
   drawOverview,
+  EDGE_DASH,
   edgeNotes,
   edgeNotesText,
   edgeStyle,
@@ -69,6 +72,7 @@ import {
   type FlowIndexParts,
   type FlowLayout,
   joinFlowIndex,
+  nodeAtPoint,
   queryNodes,
   queryVisible,
   type Visible,
@@ -175,6 +179,23 @@ const ARROW = 11;
 const HEADER_MIN_K = 0.5;
 /** The key's room from the view's edges, in screen px. */
 const KEY_INSET = 8;
+/**
+ * A surface narrower than this, in rem, folds its key to one button: the key
+ * is up to 20rem wide, so below twice that it would cover a large part of the
+ * view whatever corner it took.
+ */
+const KEY_FOLD_REM = 40;
+/** How far a click on the canvas reaches for a box, in screen px. */
+const PICK_REACH_PX = 2;
+/**
+ * A key sample's line, in its own units (sixteen to the rem): two whole
+ * repeats of the longest dash pattern, so every pattern reads as itself.
+ */
+const KEY_SAMPLE =
+  2 *
+  Math.max(
+    ...Object.values(EDGE_DASH).map((d) => d.reduce((s, v) => s + v, 0)),
+  );
 
 /** What each key entry says. The words name the line's look, not only its colour. */
 const KEY_WORDS: Record<KeyStyle | "lit", string> = {
@@ -373,9 +394,11 @@ export function FlowSurface({
 }: FlowSurfaceProps): ReactElement {
   const hostRef = useRef<HTMLElement>(null);
   const keyRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const markerId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const helpId = `flow-help-${markerId}`;
+  const keyListId = `flow-key-${markerId}`;
   const theme = useThemeVars();
   const pixelRatio = usePixelRatio();
 
@@ -419,6 +442,11 @@ export function FlowSurface({
         : (nodes.find((n) => n.id === selected)?.title ?? null),
     [nodes, selected],
   );
+  // The selected box's title as the key and the strip say it.
+  const titleText =
+    selectedTitle === null
+      ? null
+      : `${selected === pinned ? "Pinned" : "Selected"}: ${selectedTitle}`;
   const [corner, setCorner] = useState<KeyCorner>("bottom-left");
   const litEdgeList = useMemo(() => {
     const out: number[] = [];
@@ -454,20 +482,40 @@ export function FlowSurface({
   const camRef = useRef<Camera | null>(null);
   const frameRef = useRef<number | null>(null);
 
+  // The view is the surface less the title strip, when one shows.
   useLayoutEffect(() => {
-    const host = hostRef.current;
-    if (host === null) return;
+    const pane = paneRef.current;
+    if (pane === null) return;
     const measure = (w: number, h: number) =>
       setSize((s) => (s !== null && s.w === w && s.h === h ? s : { w, h }));
-    measure(host.clientWidth, host.clientHeight);
+    measure(pane.clientWidth, pane.clientHeight);
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver((entries) => {
       const box = entries[0]?.contentRect;
       if (box) measure(box.width, box.height);
     });
-    observer.observe(host);
+    observer.observe(pane);
     return () => observer.disconnect();
   }, []);
+
+  // One rem in css px, read again whenever the theme's version moves, which
+  // the root's font size moves too.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the version stands for the root's font size.
+  const remPx = useMemo(
+    () =>
+      Number.parseFloat(
+        window.getComputedStyle(document.documentElement).fontSize,
+      ) || 16,
+    [theme.version],
+  );
+  // A narrow surface folds the key to a button and shows the selected
+  // title in a strip under the drawing.
+  const folded = size !== null && size.w < KEY_FOLD_REM * remPx;
+  const [keyOpenState, setKeyOpen] = useState(false);
+  const keyOpen = folded && keyOpenState;
+  useEffect(() => {
+    if (!folded) setKeyOpen(false);
+  }, [folded]);
 
   // The flow's start: fitted while it reads, else its first level.
   const startCamera = useCallback(
@@ -511,7 +559,7 @@ export function FlowSurface({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key's words change its size.
   useLayoutEffect(() => {
     measureKey();
-  }, [measureKey, keyRows, selectedTitle, note]);
+  }, [measureKey, keyRows, titleText, note, folded, keyOpen]);
   useLayoutEffect(() => {
     const el = keyRef.current;
     if (el === null || typeof ResizeObserver === "undefined") return;
@@ -783,7 +831,6 @@ export function FlowSurface({
           data-dim={shown && !on ? "" : undefined}
           data-selected={isSelected ? "" : undefined}
           data-pinned={isPinned ? "" : undefined}
-          aria-pressed={isPinned}
           aria-current={isSelected ? "true" : undefined}
           aria-label={[
             node.title,
@@ -1083,21 +1130,27 @@ export function FlowSurface({
       target instanceof Element ? target.closest("[data-flow-node]") : null;
     if (el !== null)
       return nodes[Number(el.getAttribute("data-flow-node"))]?.id ?? null;
-    const host = hostRef.current;
+    const pane = paneRef.current;
     const v = viewRef.current;
-    if (!overview || host === null || v === null) return null;
-    const box = host.getBoundingClientRect();
+    if (!overview || pane === null || v === null) return null;
+    const box = pane.getBoundingClientRect();
     const lx = (clientX - box.left - v.cam.x) / v.cam.k;
     const ly = (clientY - box.top - v.cam.y) / v.cam.k;
-    const r = 2 / v.cam.k;
-    const hit = queryVisible(index, {
-      x0: lx - r,
-      y0: ly - r,
-      x1: lx + r,
-      y1: ly + r,
-    });
-    return hit.nodes.length > 0 ? (nodes[hit.nodes[0]]?.id ?? null) : null;
+    // The canvas draws the pinned box last, then the selected, then the lit.
+    const above = (i: number) => {
+      const id = nodes[i]?.id;
+      if (id === undefined) return 0;
+      if (id === pinned) return 3;
+      if (id === selected) return 2;
+      return lit?.has(id) ? 1 : 0;
+    };
+    const i = nodeAtPoint(index, lx, ly, PICK_REACH_PX / v.cam.k, above);
+    return i < 0 ? null : (nodes[i]?.id ?? null);
   };
+
+  // The key's button takes its own presses and keys.
+  const inKey = (target: EventTarget | null) =>
+    target instanceof Node && (keyRef.current?.contains(target) ?? false);
 
   // The box that has the keys, which Enter opens and P pins: the one in
   // focus; else the one parked while the canvas shows, if it is of this
@@ -1170,13 +1223,18 @@ export function FlowSurface({
       onKeyDown={(e) => {
         // A chord belongs to the app or the system, never to the pan.
         if (e.ctrlKey || e.altKey || e.metaKey) return;
+        if (e.key !== "Escape" && inKey(e.target)) return;
         const step = KEY_PAN_PX;
         const pan = (dx: number, dy: number) =>
           move((cam) => ({ ...cam, x: cam.x + dx, y: cam.y + dy }), true);
         switch (e.key) {
           case "Escape": {
-            // Esc unpins first and keeps the selection, then clears it;
-            // with nothing to clear it is the app's.
+            // Esc folds an open key first; then it unpins and keeps the
+            // selection, then clears it; with nothing to clear it is the app's.
+            if (keyOpen) {
+              setKeyOpen(false);
+              break;
+            }
             if (pinned === null && selected === null) return;
             if (e.repeat) break;
             if (pinned !== null) onUnpin();
@@ -1232,6 +1290,7 @@ export function FlowSurface({
       }}
       onPointerDown={(e) => {
         if (e.pointerType === "mouse" && e.button !== 0) return;
+        if (inKey(e.target)) return;
         const cam = camRef.current ?? viewRef.current?.cam;
         if (cam === undefined) return;
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1276,6 +1335,7 @@ export function FlowSurface({
       onPointerUp={endPointer}
       onPointerCancel={endPointer}
       onClick={(e) => {
+        if (inKey(e.target)) return;
         const moved = drag.current?.moved ?? false;
         drag.current = null;
         // A click with no pointer (detail 0, Space on a box) never ends a
@@ -1292,6 +1352,7 @@ export function FlowSurface({
         onNodeClick(id);
       }}
       onDoubleClick={(e) => {
+        if (inKey(e.target)) return;
         const id = nodeAt(e.target, e.clientX, e.clientY);
         if (id !== null) onNodeDoubleClick(id);
       }}
@@ -1304,65 +1365,97 @@ export function FlowSurface({
           " Enter opens the box that has the keys, or the selected box; P pins it. Escape unpins, then clears the selection."
         }
       </p>
-      <div
-        ref={keyRef}
-        className="flow-key"
-        data-corner={corner}
-        data-empty={
-          keyRows.length === 0 && selectedTitle === null && note === ""
-            ? ""
-            : undefined
-        }
-      >
-        {keyRows.length > 0 && (
-          <ul className="flow-key-list" aria-label="Key">
-            {keyRows.map((style) => (
-              <li key={style} className="flow-key-row" data-key-style={style}>
-                <svg
-                  className="flow-key-sample"
-                  aria-hidden="true"
-                  viewBox="0 0 24 8"
-                >
-                  <line
-                    className={KEY_LINE_CLASS[style]}
-                    strokeDasharray={
-                      style === "lit" ? undefined : dashArray(style)
-                    }
-                    data-lit={style === "lit" ? "" : undefined}
-                    x1={1}
-                    y1={4}
-                    x2={23}
-                    y2={4}
-                  />
-                </svg>
-                <span>{KEY_WORDS[style]}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {selectedTitle !== null && (
-          <p className="flow-key-title">Selected: {selectedTitle}</p>
-        )}
-        <p className="flow-note" role="status">
-          {note}
-        </p>
-      </div>
-      {overview ? (
-        <canvas ref={canvasRef} className="flow-overview" />
-      ) : (
-        view !== null && (
-          <div
-            className="flow-world"
-            style={
-              {
-                transform: `translate(${view.cam.x}px, ${view.cam.y}px) scale(${view.cam.k})`,
-                "--flow-k": view.cam.k,
-              } as CSSProperties
+      <div ref={paneRef} className="flow-view">
+        <div
+          ref={keyRef}
+          className="flow-key"
+          data-corner={corner}
+          data-folded={folded ? "" : undefined}
+          data-empty={
+            keyRows.length === 0 &&
+            note === "" &&
+            (folded || titleText === null)
+              ? ""
+              : undefined
+          }
+        >
+          {folded && keyRows.length > 0 && (
+            <button
+              type="button"
+              className="flow-key-toggle"
+              aria-expanded={keyOpen}
+              aria-controls={keyListId}
+              onClick={() => setKeyOpen((open) => !open)}
+            >
+              Key
+            </button>
+          )}
+          {keyRows.length > 0 && (
+            <ul
+              id={keyListId}
+              className="flow-key-list"
+              aria-label="Key"
+              hidden={folded && !keyOpen}
+            >
+              {keyRows.map((style) => (
+                <li key={style} className="flow-key-row" data-key-style={style}>
+                  <svg
+                    className="flow-key-sample"
+                    aria-hidden="true"
+                    viewBox={`0 0 ${KEY_SAMPLE + 2} 8`}
+                    style={{ width: `${(KEY_SAMPLE + 2) / 16}rem` }}
+                  >
+                    <line
+                      className={KEY_LINE_CLASS[style]}
+                      strokeDasharray={
+                        style === "lit" ? undefined : dashArray(style)
+                      }
+                      data-lit={style === "lit" ? "" : undefined}
+                      x1={1}
+                      y1={4}
+                      x2={KEY_SAMPLE + 1}
+                      y2={4}
+                    />
+                  </svg>
+                  <span>{KEY_WORDS[style]}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {!folded && titleText !== null && (
+            <p className="flow-key-title">{titleText}</p>
+          )}
+          <p
+            className={
+              folded && keyRows.length > 0 && !keyOpen
+                ? "flow-note sr-only"
+                : "flow-note"
             }
+            role="status"
           >
-            {content}
-          </div>
-        )
+            {note}
+          </p>
+        </div>
+        {overview ? (
+          <canvas ref={canvasRef} className="flow-overview" />
+        ) : (
+          view !== null && (
+            <div
+              className="flow-world"
+              style={
+                {
+                  transform: `translate(${view.cam.x}px, ${view.cam.y}px) scale(${view.cam.k})`,
+                  "--flow-k": view.cam.k,
+                } as CSSProperties
+              }
+            >
+              {content}
+            </div>
+          )
+        )}
+      </div>
+      {folded && titleText !== null && (
+        <p className="flow-strip">{titleText}</p>
       )}
     </section>
   );

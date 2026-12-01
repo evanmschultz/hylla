@@ -150,7 +150,7 @@ function readable(
  * theme's focus-ring colour, the dashed ring of the box that has the keys;
  * --flow-ring in the text colour, round the selected and the pinned box;
  * and --flow-pin in the primary colour, the pin drawn in the pinned box's
- * corner and its ring on the canvas. A colour the theme leaves empty is left
+ * corner and its outer ring. A colour the theme leaves empty is left
  * out, so the stylesheet's fallback draws it.
  */
 export function flowThemeVars(

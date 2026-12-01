@@ -486,6 +486,45 @@ export function queryNodes(index: FlowIndex, rect: Rect): number[] {
 }
 
 /** Everything whose bounds touch rect. */
+/**
+ * The box at a point: the one whose bounds hold it, else the nearest whose
+ * bounds lie within `reach`, by distance to its bounds; -1 when none does.
+ * Boxes as near as each other go to the one `above` ranks higher, the one
+ * drawn on top, else to the first found.
+ */
+export function nodeAtPoint(
+  index: FlowIndex,
+  x: number,
+  y: number,
+  reach: number,
+  above: (node: number) => number = () => 0,
+): number {
+  const { layout } = index;
+  let best = -1;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  let bestRank = Number.NEGATIVE_INFINITY;
+  const near = queryNodes(index, {
+    x0: x - reach,
+    y0: y - reach,
+    x1: x + reach,
+    y1: y + reach,
+  });
+  for (const i of near) {
+    const x0 = layout.x[i];
+    const y0 = layout.y[i];
+    const dx = Math.max(x0 - x, 0, x - (x0 + index.boxWidth[i]));
+    const dy = Math.max(y0 - y, 0, y - (y0 + index.boxHeight[i]));
+    const distance = Math.hypot(dx, dy);
+    if (distance > reach || distance > bestDistance) continue;
+    const rank = above(i);
+    if (distance === bestDistance && rank <= bestRank) continue;
+    best = i;
+    bestDistance = distance;
+    bestRank = rank;
+  }
+  return best;
+}
+
 export function queryVisible(index: FlowIndex, rect: Rect): Visible {
   const { layout } = index;
   const right = layout.direction === "RIGHT";
