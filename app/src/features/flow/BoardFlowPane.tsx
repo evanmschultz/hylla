@@ -11,8 +11,9 @@
  * The header holds the direction choice; a new direction lays the same graph
  * out again and keeps what is picked. A newer graph keeps the last drawing on
  * screen until its own layout is done, and keeps what is picked while the
- * graph still holds it. When a later read fails, the graph read last stays
- * drawn and a status line of its own says the failure.
+ * graph still holds it. When a newer layout fails, the last drawing stays
+ * and the count line says the failure. When a later read fails, the graph
+ * read last stays drawn and a status line of its own says the failure.
  */
 
 import {
@@ -38,20 +39,21 @@ import { type BoardFlowInput, shownWords } from "./fromBoard";
 import { createLevelLayoutClient } from "./layout/levelLayoutClient";
 import type { BoardFlowState } from "./useBoardFlow";
 
-/** The last layout done, or why it failed, and the graph it was for. */
-type Laid =
-  | {
-      readonly state: "ready";
-      readonly input: BoardFlowInput;
-      readonly layout: FlowLayout;
-    }
-  | {
-      readonly state: "error";
-      readonly input: BoardFlowInput;
-      readonly words: string;
-    };
+/** The last layout done, and the graph it was for. */
+interface Drawn {
+  readonly input: BoardFlowInput;
+  readonly layout: FlowLayout;
+}
+
+/** Why the layout of a graph failed. */
+interface LayoutFailure {
+  readonly input: BoardFlowInput;
+  readonly words: string;
+}
 
 export const LAYING_OUT_WORDS = "Laying out the cards…";
+/** Said after a layout failure while an older drawing stays on screen. */
+export const DRAWING_KEPT_WORDS = "the last drawing stays shown.";
 /** The name of the line that says a later read failed. */
 export const FLOW_OLD = "Latest flow unavailable";
 
@@ -72,7 +74,8 @@ export function BoardFlowPane({
 }): ReactElement {
   const [layouter] = useState(() => createLevelLayoutClient());
   useEffect(() => () => layouter.dispose(), [layouter]);
-  const [laid, setLaid] = useState<Laid | null>(null);
+  const [drawn, setDrawn] = useState<Drawn | null>(null);
+  const [failed, setFailed] = useState<LayoutFailure | null>(null);
   // The ref is what each event steps from: a double click's two events come
   // before React draws again.
   const pickRef = useRef<FlowPick>(NO_PICK);
@@ -94,7 +97,9 @@ export function BoardFlowPane({
     layouter
       .layout(input.graph, { direction }, { keep: true })
       .then(({ result }) => {
-        if (current) setLaid({ state: "ready", input, layout: result });
+        if (!current) return;
+        setDrawn({ input, layout: result });
+        setFailed(null);
       })
       .catch((error: unknown) => {
         if (
@@ -102,8 +107,7 @@ export function BoardFlowPane({
           (error instanceof DOMException && error.name === "AbortError")
         )
           return;
-        setLaid({
-          state: "error",
+        setFailed({
           input,
           words: `Could not lay out the cards: ${String(error)}`,
         });
@@ -113,7 +117,6 @@ export function BoardFlowPane({
     };
   }, [input, layouter, direction]);
 
-  const drawn = laid?.state === "ready" ? laid : null;
   const drawnInput = drawn?.input ?? null;
   const links = useMemo(() => {
     if (drawnInput === null) return null;
@@ -141,11 +144,13 @@ export function BoardFlowPane({
   const status =
     flow.state !== "ready"
       ? flow.words
-      : laid === null || laid.input !== flow.input
-        ? LAYING_OUT_WORDS
-        : laid.state === "error"
-          ? laid.words
-          : [...shownWords(laid.input), ...flow.leftOut].join(" ");
+      : failed !== null && failed.input === flow.input
+        ? drawn === null
+          ? failed.words
+          : `${failed.words} — ${DRAWING_KEPT_WORDS}`
+        : drawn === null || drawn.input !== flow.input
+          ? LAYING_OUT_WORDS
+          : [...shownWords(drawn.input), ...flow.leftOut].join(" ");
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-flow-pane="">

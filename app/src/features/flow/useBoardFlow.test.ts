@@ -13,6 +13,7 @@ import {
   MISSING_WORDS,
   type ReadFlowGraph,
   useBoardFlow,
+  WHOLE_READ,
 } from "./useBoardFlow";
 
 const NONE_LEFT = {
@@ -292,7 +293,7 @@ describe("useBoardFlow", () => {
     expect(first.input.edges.map((e) => e.id)).toEqual(["link:c->a"]);
     expect(first.input.nodes[0].detail).toBe("Ready to start");
     expect(first.leftOut).toEqual([
-      "1 card the board's search, filters and run choice leave out.",
+      "1 card the board's search and filters leave out.",
     ]);
 
     // The same cards kept again, in a new set, map nothing again.
@@ -307,10 +308,131 @@ describe("useBoardFlow", () => {
     rerender({ keep: new Set() });
     expect(result.current).toEqual({
       state: "empty",
-      words: `${EMPTY_WORDS} 3 cards the board's search, filters and run choice leave out.`,
+      words: `${EMPTY_WORDS} 3 cards the board's search and filters leave out.`,
     });
     rerender({ keep: null });
     expect(ids(result.current)).toEqual(["a", "b", "c"]);
     expect(f.asked).toEqual(["board"]);
+  });
+
+  it("keeps the same input when a read answers the same graph again", async () => {
+    const f = fakeReads();
+    const { result, rerender } = renderHook(
+      ({ version }: { version: number }) =>
+        useBoardFlow(f.of("board"), BOARD_FLOW_WORDS, version),
+      { initialProps: { version: 1 } },
+    );
+    await f.answer("board", boardOf("a", "b"));
+    const first = result.current;
+    if (first.state !== "ready") throw new Error(first.state);
+
+    rerender({ version: 2 });
+    await f.answer("board", boardOf("a", "b"));
+    expect(result.current.state === "ready" && result.current.input).toBe(
+      first.input,
+    );
+
+    rerender({ version: 3 });
+    await f.answer("board", boardOf("a", "b", "c"));
+    expect(ids(result.current)).toEqual(["a", "b", "c"]);
+  });
+
+  it("maps again for a new column label function, and not for the same one", async () => {
+    const f = fakeReads();
+    const { result, rerender } = renderHook(
+      ({ label }: { label: (id: string) => string }) =>
+        useBoardFlow(f.of("board"), BOARD_FLOW_WORDS, 1, {
+          keep: null,
+          columnLabel: label,
+        }),
+      { initialProps: { label: (id: string) => id } },
+    );
+    await f.answer("board", boardOf("a"));
+    const first = result.current;
+    if (first.state !== "ready") throw new Error(first.state);
+    const stable = (id: string) => `Column ${id}`;
+    rerender({ label: stable });
+    const second = result.current;
+    if (second.state !== "ready") throw new Error(second.state);
+    expect(second.input.nodes[0].detail).toBe("Column Ready");
+    rerender({ label: stable });
+    expect(result.current.state === "ready" && result.current.input).toBe(
+      second.input,
+    );
+  });
+
+  it("while hidden reads nothing and maps nothing; shown again, it reads once if the board moved", async () => {
+    const f = fakeReads();
+    const { result, rerender } = renderHook(
+      ({
+        version,
+        hidden,
+        keep,
+      }: {
+        version: number;
+        hidden: boolean;
+        keep: ReadonlySet<string> | null;
+      }) =>
+        useBoardFlow(
+          f.of("board"),
+          BOARD_FLOW_WORDS,
+          version,
+          { ...WHOLE_READ, keep },
+          hidden,
+        ),
+      {
+        initialProps: {
+          version: 1,
+          hidden: false,
+          keep: null as ReadonlySet<string> | null,
+        },
+      },
+    );
+    await f.answer("board", boardOf("a", "b"));
+    const first = result.current;
+    if (first.state !== "ready") throw new Error(first.state);
+
+    rerender({ version: 1, hidden: true, keep: null });
+    rerender({ version: 2, hidden: true, keep: null });
+    rerender({ version: 3, hidden: true, keep: new Set(["a"]) });
+    expect(f.asked).toEqual(["board"]);
+    expect(result.current.state === "ready" && result.current.input).toBe(
+      first.input,
+    );
+
+    rerender({ version: 3, hidden: false, keep: new Set(["a"]) });
+    expect(f.asked).toEqual(["board", "board"]);
+    expect(ids(result.current)).toEqual(["a"]);
+    await f.answer("board", boardOf("a", "b", "c"));
+    expect(ids(result.current)).toEqual(["a"]);
+
+    // Hidden and shown again with no board change: no read.
+    rerender({ version: 3, hidden: true, keep: new Set(["a"]) });
+    rerender({ version: 3, hidden: false, keep: new Set(["a"]) });
+    expect(f.asked).toEqual(["board", "board"]);
+  });
+
+  it("a read that lands while hidden shows only once the view shows again, with no read more", async () => {
+    const f = fakeReads();
+    const { result, rerender } = renderHook(
+      ({ version, hidden }: { version: number; hidden: boolean }) =>
+        useBoardFlow(
+          f.of("board"),
+          BOARD_FLOW_WORDS,
+          version,
+          WHOLE_READ,
+          hidden,
+        ),
+      { initialProps: { version: 1, hidden: false } },
+    );
+    await f.answer("board", boardOf("a"));
+    rerender({ version: 2, hidden: false });
+    rerender({ version: 2, hidden: true });
+    await f.answer("board", boardOf("a", "b"));
+    expect(ids(result.current)).toEqual(["a"]);
+
+    rerender({ version: 2, hidden: false });
+    expect(ids(result.current)).toEqual(["a", "b"]);
+    expect(f.asked).toEqual(["board", "board"]);
   });
 });

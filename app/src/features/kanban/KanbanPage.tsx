@@ -37,6 +37,7 @@ import {
   createHyllaClient,
   type HyllaClient,
   type KanbanBoard,
+  type KanbanColumn,
   type KanbanFreeCard,
 } from "@/lib/hylla";
 import { MEANING_SETTING_PLACE } from "@/lib/hylla/boardSearchWords";
@@ -137,6 +138,20 @@ import { useFitsSticky } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 import { WRITES_OFF, WRITES_REMOVED, WritesOffNote } from "./WritesOff";
+
+const NO_COLUMNS: readonly KanbanColumn[] = [];
+
+/** Columns that say the same words: the same names and labels, in order. */
+function sameColumnLabels(
+  a: readonly KanbanColumn[],
+  b: readonly KanbanColumn[],
+): boolean {
+  return (
+    a === b ||
+    (a.length === b.length &&
+      a.every((c, i) => c.name === b[i].name && c.label === b[i].label))
+  );
+}
 
 /** Short, stable run-id suffix (last 6 chars) — disambiguates duplicate
  * workflow names in the run selector without dumping the full ULID. */
@@ -855,7 +870,17 @@ export default function KanbanPage({
   // hidden columns too. While a search or a filter narrows the board, it
   // draws only the cards the columns draw for it and the chosen run. Each
   // column is said by the words the columns use.
-  const columns = board?.columns;
+  // A board read brings new column objects; the label function changes only
+  // when a column's name or label does, so the flow maps nothing again.
+  const labelled = useRef<readonly KanbanColumn[]>(NO_COLUMNS);
+  const readColumns = board?.columns ?? NO_COLUMNS;
+  if (!sameColumnLabels(labelled.current, readColumns))
+    labelled.current = readColumns;
+  const labelledColumns = labelled.current;
+  const flowColumnLabel = useCallback(
+    (id: string) => columnLabel(labelledColumns, id),
+    [labelledColumns],
+  );
   const narrowed = isFiltered(filter);
   const flowShape = useMemo<FlowShape>(
     () => ({
@@ -865,11 +890,19 @@ export default function KanbanPage({
           : shownCardIds(
               columnsShown(view.board, shownRunId, filter.column, view.within),
             ),
-      columnLabel: (id) => columnLabel(columns ?? [], id),
+      columnLabel: flowColumnLabel,
     }),
-    [view, narrowed, shownRunId, filter.column, columns],
+    [view, narrowed, shownRunId, filter.column, flowColumnLabel],
   );
-  const flow = useBoardFlow(readFlow, BOARD_FLOW_WORDS, reads, flowShape);
+  // Behind an open card or a card being made, the flow reads and lays out
+  // nothing; it reads once on the way back if the board moved meanwhile.
+  const flow = useBoardFlow(
+    readFlow,
+    BOARD_FLOW_WORDS,
+    reads,
+    flowShape,
+    openCard !== null || creating,
+  );
 
   // A board read before the tap may lack the question, so that one is refreshed
   // and only a read taken after the tap can say the question is gone.

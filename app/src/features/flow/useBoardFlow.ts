@@ -14,8 +14,9 @@
  * shown and says the failure beside it.
  *
  * The caller may narrow what is shown to the cards it names (the board's
- * search, filters and run choice), and names the words a column is said by.
- * Neither reads again: the last answer is mapped again.
+ * search and filters), and names the words a column is said by. Neither
+ * reads again: the last answer is mapped again. A read that answers the same
+ * graph keeps the shown one, so nothing is mapped or laid out again.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -143,24 +144,47 @@ const sameSet = (
     a.size === b.size &&
     [...a].every((id) => b.has(id)));
 
+/** A read answered again with the same cards and ties. */
+const sameAnswer = (a: FlowRead | null, b: FlowRead | null) =>
+  a === b ||
+  (a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
+
+const sameWanted = (a: Wanted, b: Wanted) =>
+  a.read === b.read && a.words === b.words && Object.is(a.version, b.version);
+
+/** What the shown graph is mapped from. */
+interface Shown {
+  readonly read: ReadFlowGraph | null;
+  readonly answer: Answer | null;
+  readonly keep: ReadonlySet<string> | null;
+  readonly columnLabel: (column: string) => string;
+}
+
 /**
  * @param read the read to make; null reads nothing. A new function is a new
  *   graph: the view says it is reading until its answer comes.
  * @param words the words of this read's states; a constant.
  * @param version the caller's live-update signal: each new value reads again.
  * @param shape what of the read to show; a new set holding the same cards
- *   maps nothing again.
+ *   maps nothing again. A new label function maps again: keep it stable.
+ * @param hidden true while the view is not on screen: it starts no read and
+ *   maps nothing, and keeps what it showed. Shown again, it reads once if
+ *   the version moved meanwhile.
  */
 export function useBoardFlow(
   read: ReadFlowGraph | null,
   words: FlowReadWords,
   version: unknown = 0,
   shape: FlowShape = WHOLE_READ,
+  hidden = false,
 ): BoardFlowState {
   const [answer, setAnswer] = useState<Answer | null>(null);
   const wanted = useRef<Wanted | null>(null);
+  /** The last read started. */
+  const asked = useRef<Wanted | null>(null);
   const running = useRef(false);
   const alive = useRef(true);
+  const hiddenNow = useRef(hidden);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -169,19 +193,17 @@ export function useBoardFlow(
   }, []);
 
   useEffect(() => {
-    const was = wanted.current;
-    if (
-      was !== null &&
-      was.read === read &&
-      was.words === words &&
-      Object.is(was.version, version)
-    )
-      return;
+    hiddenNow.current = hidden;
     const now: Wanted = { read, words, version };
-    wanted.current = now;
-    if (running.current) return;
+    const was = wanted.current;
+    if (was === null || !sameWanted(was, now)) wanted.current = now;
+    if (hidden || running.current) return;
+    const ask = wanted.current;
+    if (ask === null || ask.read === null) return;
+    if (asked.current !== null && sameWanted(asked.current, ask)) return;
     const start = (ask: Wanted, run: ReadFlowGraph) => {
       running.current = true;
+      asked.current = ask;
       const settle = (
         graph: FlowRead | null | undefined,
         error: string | null,
@@ -190,14 +212,26 @@ export function useBoardFlow(
         if (!alive.current) return;
         const latest = wanted.current;
         if (latest?.read === run)
-          setAnswer((prev) =>
-            graph !== undefined
-              ? { read: run, graph, error: null }
-              : prev?.read === run && prev.graph !== undefined
-                ? { ...prev, error }
-                : { read: run, graph: undefined, error },
-          );
-        if (latest !== null && latest !== ask && latest.read !== null)
+          setAnswer((prev) => {
+            const kept = prev?.read === run ? prev.graph : undefined;
+            if (graph === undefined)
+              return kept !== undefined
+                ? { read: run, graph: kept, error }
+                : { read: run, graph: undefined, error };
+            // The same graph keeps its identity: nothing is mapped or laid
+            // out again.
+            if (kept !== undefined && sameAnswer(kept, graph))
+              return prev !== null && prev.error === null
+                ? prev
+                : { read: run, graph: kept, error: null };
+            return { read: run, graph, error: null };
+          });
+        if (
+          latest !== null &&
+          latest !== ask &&
+          latest.read !== null &&
+          !hiddenNow.current
+        )
           start(latest, latest.read);
       };
       run().then(
@@ -205,14 +239,29 @@ export function useBoardFlow(
         (error: unknown) => settle(undefined, failedWords(ask.words, error)),
       );
     };
-    if (read !== null) start(now, read);
-  }, [read, words, version]);
+    start(ask, ask.read);
+  }, [read, words, version, hidden]);
 
   const keepRef = useRef(shape.keep);
   if (!sameSet(keepRef.current, shape.keep)) keepRef.current = shape.keep;
-  const keep = keepRef.current;
-  const { columnLabel } = shape;
-  const shown = answer !== null && answer.read === read ? answer : null;
+  // While hidden, what is shown stays as it was when the view went away.
+  const shownRef = useRef<Shown>({
+    read,
+    answer,
+    keep: keepRef.current,
+    columnLabel: shape.columnLabel,
+  });
+  if (!hidden)
+    shownRef.current = {
+      read,
+      answer,
+      keep: keepRef.current,
+      columnLabel: shape.columnLabel,
+    };
+  const { keep, columnLabel } = shownRef.current;
+  const showing = shownRef.current.read;
+  const held = shownRef.current.answer;
+  const shown = held !== null && held.read === showing ? held : null;
   const graph = shown?.graph;
   const mapped = useMemo(
     () =>
@@ -220,7 +269,7 @@ export function useBoardFlow(
     [graph, keep, columnLabel],
   );
 
-  if (read === null) return { state: "none", words: words.none };
+  if (showing === null) return { state: "none", words: words.none };
   if (shown === null) return { state: "loading", words: words.loading };
   if (mapped === null || (mapped.state !== "ready" && shown.error !== null))
     return { state: "error", words: shown.error ?? words.failed };

@@ -101,7 +101,7 @@ function markWords(mark: MatchMark | undefined): string {
 
 /**
  * Where the search found a card whose own text does not show why: in a
- * comment, a question, an answer, or by meaning (DL-560). Drawn only; the
+ * comment, a question, an answer, or by meaning. Drawn only; the
  * card's name says it.
  */
 function FoundMark({ mark }: { mark: MatchMark }): ReactElement {
@@ -587,7 +587,7 @@ function useSteadyCall<A extends unknown[], R>(
 
 const NO_KINDS: readonly KanbanTag[] = [];
 
-/** A lane's count beside its name: round, one digit a circle (DL-551). */
+/** A lane's count beside its name: round, one digit a circle. */
 export function ColumnCount({
   name,
   count,

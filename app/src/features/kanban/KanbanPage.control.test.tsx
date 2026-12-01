@@ -14,6 +14,7 @@ import {
 } from "@/lib/hylla";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -173,6 +174,8 @@ beforeEach(() => {
         };
       case "hylla_workflow_events":
         return { items: [], truncated: false };
+      case "hylla_board_column":
+        return board.columns;
       case "hylla_board_search":
         return {
           at_seq: 1,
@@ -986,6 +989,38 @@ describe("the board's layout", () => {
     await waitFor(() =>
       expect(laidOut[laidOut.length - 1]).toBe("6 boxes, 1 ties"),
     );
+  });
+
+  it("lays the flow out again only for a board read that changed its graph", async () => {
+    kept.set("kanban.layout", "flow");
+    page();
+    await waitFor(() => expect(laidOut).toEqual(["4 boxes, 0 ties"]));
+    const graphReads = () => calls("hylla_kanban_board_graph").length;
+    const settle = async () => {
+      for (let n = 0; n < 5; n += 1) await act(async () => {});
+    };
+    const columnChange = async () => {
+      const reads = graphReads();
+      fireEvent.click(await screen.findByRole("button", { name: "Columns" }));
+      const dialog = await screen.findByRole("dialog", { name: "Columns" });
+      fireEvent.click(
+        within(dialog).getByRole("checkbox", { name: "Show Later" }),
+      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(graphReads()).toBeGreaterThan(reads));
+      await settle();
+    };
+
+    // A board read whose graph is the same: no layout.
+    await columnChange();
+    expect(laidOut).toEqual(["4 boxes, 0 ties"]);
+
+    // A board read with a new card: exactly one layout.
+    board.free_cards.push(card("n", "backlog", 80, null));
+    await columnChange();
+    await waitFor(() => expect(laidOut).toHaveLength(2));
+    await settle();
+    expect(laidOut).toEqual(["4 boxes, 0 ties", "5 boxes, 0 ties"]);
   });
 
   it("opens on the layout saved on this device", async () => {

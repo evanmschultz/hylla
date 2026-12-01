@@ -32,13 +32,16 @@ import {
 import { type BoardFlowState, boardFlowState } from "./useBoardFlow";
 
 /** Each layout asked of the worker; the test lays it out on the page. */
-const { laidOut } = vi.hoisted(() => ({
+const { laidOut, failing } = vi.hoisted(() => ({
   laidOut: [] as { graph: unknown; options: unknown }[],
+  /** While set, each layout fails with this message. */
+  failing: { why: null as string | null },
 }));
 vi.mock("./layout/levelLayoutClient", () => ({
   createLevelLayoutClient: () => ({
     layout: (graph: PackedLevelGraph, options: LevelLayoutOptions = {}) => {
       laidOut.push({ graph, options });
+      if (failing.why !== null) return Promise.reject(new Error(failing.why));
       return Promise.resolve({ result: levelLayout(graph, options), ms: 0 });
     },
     dispose: () => {},
@@ -73,6 +76,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   laidOut.length = 0;
+  failing.why = null;
 });
 afterAll(() => {
   vi.unstubAllGlobals();
@@ -176,6 +180,43 @@ describe("BoardFlowPane", () => {
     );
   });
 
+  it("keeps the last drawing when a newer layout fails, and says the failure in the status line", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    const pane = (flow: BoardFlowState) => (
+      <div style={{ width: 1200, height: 800 }}>
+        <BoardFlowPane
+          flow={flow}
+          label="Board flow"
+          direction={DEFAULT_FLOW_DIRECTION}
+          onDirectionChange={() => {}}
+          onOpen={() => {}}
+        />
+      </div>
+    );
+    const { rerender } = render(pane(boardFlowState(BOARD)));
+    await screen.findAllByRole("button", { name: "Card a" });
+
+    failing.why = "the worker stopped";
+    rerender(
+      pane(
+        boardFlowState({
+          ...BOARD,
+          cards: [...BOARD.cards, card("e")],
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("flow-status").textContent).toBe(
+        "Could not lay out the cards: Error: the worker stopped — the last drawing stays shown.",
+      ),
+    );
+    expect(laidOut).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Card a" })).not.toHaveLength(
+      0,
+    );
+    expect(screen.queryByRole("button", { name: "Card e" })).toBeNull();
+  });
+
   it("says no failure line while the graph is current", async () => {
     await setup();
     expect(
@@ -192,7 +233,7 @@ describe("BoardFlowPane", () => {
     await setup(1200, narrowed);
     await waitFor(() =>
       expect(screen.getByTestId("flow-status").textContent).toBe(
-        "3 cards · 2 ties 1 card the board's search, filters and run choice leave out.",
+        "3 cards · 2 ties 1 card the board's search and filters leave out.",
       ),
     );
   });

@@ -159,9 +159,9 @@ export function narrowRead(
   return { read: { ...read, cards, edges }, left: all.size - kept.size };
 }
 
-/** How many cards the board's search, filters and run choice leave out. */
+/** How many cards the board's search and filters leave out. */
 export function narrowedWords(left: number): string {
-  return `${count(left, "card", "cards")} the board's search, filters and run choice leave out.`;
+  return `${count(left, "card", "cards")} the board's search and filters leave out.`;
 }
 
 /**
