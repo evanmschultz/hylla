@@ -305,6 +305,61 @@ where
         /// The committed snapshot that commit already maps to.
         existing_snapshot: i64,
     },
+    /// The commit the declared branch names reaches the newest commit this
+    /// branch line ingested only through a merged side: it came from a side
+    /// line. Raised before any write.
+    #[error(
+        "ingest refused: commit {commit} on branch {branch} came from a side line: the newest commit ingested on that branch, {newest}, is in its history only through a merge, not on its first-parent line. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id} --branch <that branch>`",
+        branch = .artifact.branch,
+        artifact_id = .artifact.artifact_id
+    )]
+    SideCommit {
+        /// The commit the declared branch names.
+        commit: String,
+        /// The newest commit ingested on the branch line.
+        newest: String,
+        /// The root the ingest read.
+        repo: Utf8PathBuf,
+        /// The artifact and branch line the ingest targeted.
+        artifact: ArtifactRef,
+    },
+    /// The declared branch's history was rewritten (amended, rebased or
+    /// reset): commits this branch line ingested are no longer on its
+    /// first-parent line. Raised before any write.
+    #[error(
+        "ingest refused: the history of branch {branch} was rewritten: its tip {tip} no longer has these ingested commits on its first-parent line: {lost}. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id} --branch <that branch>`",
+        branch = .artifact.branch,
+        artifact_id = .artifact.artifact_id,
+        lost = .lost.join(", ")
+    )]
+    HistoryRewritten {
+        /// The commit the declared branch names.
+        tip: String,
+        /// Every ingested commit off the tip's first-parent line, in the
+        /// order they were ingested.
+        lost: Vec<String>,
+        /// The root the ingest read.
+        repo: Utf8PathBuf,
+        /// The artifact and branch line the ingest targeted.
+        artifact: ArtifactRef,
+    },
+    /// The commit the declared branch names is older than the newest commit
+    /// this branch line ingested, on that commit's first-parent line.
+    /// Raised before any write. A stopgap until an older commit can slide in
+    /// between ingested ones (card
+    /// three-axes-the-tickets-git-by-time-decimal-semver-slide-in-2026-11-30):
+    /// the last of its tickets 19, 20 and 22 to land removes it.
+    #[error(
+        "ingest refused: commit {commit} is older than {newest}, the newest commit ingested on branch {branch}. Ingesting an older commit between ingested ones (slide-in) is not built yet; card three-axes-the-tickets-git-by-time-decimal-semver-slide-in-2026-11-30. Nothing was written"
+    )]
+    OlderCommit {
+        /// The commit the declared branch names.
+        commit: String,
+        /// The newest commit ingested on the branch line.
+        newest: String,
+        /// The branch line.
+        branch: String,
+    },
     /// Reading the recorded snapshot↔version mappings failed, so whether this
     /// commit is already ingested is unknown — and unknown refuses.
     #[error("read the recorded snapshot-version mappings: {0}")]
@@ -1477,8 +1532,8 @@ where
         // Independent of `allow_dirty`: a dirty tree is still the declared
         // branch's work, another branch's tree never is. A non-git root carries
         // no branch and is admitted, exactly as the dirty check admits it.
-        match crate::git::checked_out_branch(repo) {
-            Ok(checked_out) if checked_out.is_branch(&artifact.branch) => {}
+        let git_root = match crate::git::checked_out_branch(repo) {
+            Ok(checked_out) if checked_out.is_branch(&artifact.branch) => true,
             Ok(checked_out) => {
                 return Err(IngestError::BranchNotCheckedOut {
                     repo: repo.to_owned(),
@@ -1486,14 +1541,14 @@ where
                     checked_out,
                 });
             }
-            Err(crate::git::GitError::NotAGitRepo { .. }) => {}
+            Err(crate::git::GitError::NotAGitRepo { .. }) => false,
             Err(source) => {
                 return Err(IngestError::Git {
                     repo: repo.to_owned(),
                     source,
                 });
             }
-        }
+        };
 
         // Dirty-tree default-reject (ratified): a dirty git work tree matches no
         // commit, so ingesting it without `allow_dirty` would later record a
@@ -1606,6 +1661,53 @@ where
                     git_hash: hash.to_owned(),
                     existing_snapshot: existing.snapshot.value(),
                 });
+            }
+        }
+
+        // A branch line moves forward along first parents only, so the
+        // declared branch's tip must follow the newest commit it ingested.
+        if git_root {
+            let recorded = self
+                .storage
+                .snapshot_versions(&artifact)
+                .await
+                .map_err(IngestError::ReadMappings)?;
+            let ancestry =
+                crate::release::ancestry(repo, &artifact.branch, &recorded).map_err(|source| {
+                    IngestError::Git {
+                        repo: repo.to_owned(),
+                        source,
+                    }
+                })?;
+            match ancestry {
+                crate::release::Ancestry::Follows => {}
+                crate::release::Ancestry::Side { tip, newest } => {
+                    return Err(IngestError::SideCommit {
+                        commit: tip,
+                        newest,
+                        repo: repo.to_owned(),
+                        artifact: artifact.clone(),
+                    });
+                }
+                crate::release::Ancestry::Rewritten { tip, lost } => {
+                    return Err(IngestError::HistoryRewritten {
+                        tip,
+                        lost,
+                        repo: repo.to_owned(),
+                        artifact: artifact.clone(),
+                    });
+                }
+                // Stopgap until an older commit slides in between ingested
+                // ones: card
+                // three-axes-the-tickets-git-by-time-decimal-semver-slide-in-2026-11-30,
+                // removed by the last of its tickets 19, 20 and 22 to land.
+                crate::release::Ancestry::Older { tip, newest } => {
+                    return Err(IngestError::OlderCommit {
+                        commit: tip,
+                        newest,
+                        branch: artifact.branch.to_string(),
+                    });
+                }
             }
         }
 
@@ -4690,6 +4792,115 @@ mod tests {
                 .expect("head")
                 .node_count,
         )
+    }
+
+    /// Writes an index matching `main`'s head tree, so the work tree reads
+    /// as clean to the publication path's dirty check.
+    fn index_main_head(root: &Utf8Path) {
+        let repo = gix::open(root.as_std_path()).expect("open repo");
+        let tree = repo
+            .head_commit()
+            .expect("head commit")
+            .tree_id()
+            .expect("head tree")
+            .detach();
+        repo.index_from_tree(tree.as_ref())
+            .expect("index from tree")
+            .write(gix::index::write::Options::default())
+            .expect("write index");
+    }
+
+    /// An amended tip has dropped an ingested commit from the branch's
+    /// first-parent line: the ingest refuses before any write and names it.
+    #[tokio::test]
+    async fn an_amended_tip_refuses_before_any_write_naming_the_lost_commit() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        let c1 = commit_main(&root, &[("lib.rs", "fn f() -> i32 {\n    1\n}\n")]);
+        commit_next(&root, &[("lib.rs", "fn f() -> i32 {\n    2\n}\n")]);
+        index_main_head(&root);
+        let repo = gix::open(root.as_std_path()).expect("open repo");
+        let c2 = repo.head_id().expect("head").detach().to_string();
+        let artifact = ArtifactRef::new("github.com/me/amended", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        let one = Snapshot::committed(1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+        p.ingest_with_publication(&root, artifact.clone(), one, Some(commit_mapping(one, &c2)))
+            .await
+            .expect("the first ingest publishes the commit");
+        let before = published_state(&storage, &artifact).await;
+
+        let body = "fn f() -> i32 {\n    3\n}\n";
+        let blob = repo.write_blob(body.as_bytes()).expect("blob").detach();
+        let tree = gix::objs::Tree {
+            entries: vec![gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: "lib.rs".into(),
+                oid: blob,
+            }],
+        };
+        let tree = repo.write_object(&tree).expect("tree").detach();
+        let who = gix::actor::Signature {
+            name: "T".into(),
+            email: "t@t.test".into(),
+            time: gix::date::Time {
+                seconds: 1_700_000_002,
+                offset: 0,
+            },
+        };
+        let amended = repo
+            .write_object(&gix::objs::Commit {
+                message: "amended".into(),
+                tree,
+                author: who.clone(),
+                committer: who,
+                encoding: None,
+                parents: [c1].into_iter().collect(),
+                extra_headers: Vec::new(),
+            })
+            .expect("amend")
+            .detach();
+        repo.reference(
+            "refs/heads/main",
+            amended,
+            gix::refs::transaction::PreviousValue::Any,
+            "amend",
+        )
+        .expect("main at the amended commit");
+        let amended = amended.to_string();
+        std::fs::write(root.join("lib.rs").as_std_path(), body).expect("checkout");
+        index_main_head(&root);
+
+        let err = p
+            .ingest_with_publication(
+                &root,
+                artifact.clone(),
+                two,
+                Some(commit_mapping(two, &amended)),
+            )
+            .await
+            .expect_err("a rewritten branch must refuse");
+        match &err {
+            IngestError::HistoryRewritten { tip, lost, .. } => {
+                assert_eq!(tip, &amended);
+                assert_eq!(lost, &vec![c2.clone()]);
+            }
+            other => panic!("expected HistoryRewritten, got {other:?}"),
+        }
+        let message = err.to_string();
+        assert!(message.contains(&c2), "names the lost commit: {message}");
+        assert!(
+            message.contains("Nothing was written")
+                && message.contains("--artifact-id github.com/me/amended --branch"),
+            "says the corpus is untouched and how to ingest it apart: {message}"
+        );
+        assert_eq!(
+            published_state(&storage, &artifact).await,
+            before,
+            "the refused ingest wrote nothing"
+        );
     }
 
     /// Re-ingesting the commit an earlier snapshot already published refuses
