@@ -223,7 +223,7 @@ export default function ArtifactPane({
           aria-pressed={active}
           onClick={() => {
             closePicker();
-            void selectArtifact(row.ref);
+            selectArtifact(row.ref);
           }}
           data-testid={`artifact-row-${row.ref.artifact_id}`}
           className="flex w-full flex-col gap-1 rounded-md border px-2 py-1.5 text-left text-body transition-colors data-[active=true]:border-primary data-[active=true]:bg-accent hover:bg-accent"
@@ -248,11 +248,10 @@ export default function ArtifactPane({
           {/* "raw" prefix (not "nodes:") is deliberate: this is
             `graph_stats.node_count`/`edge_count` — RAW storage counts
             for the scope, NOT the decl-level `graph_view.node_total`
-            the canvas renders (a reduction; live-confirmed the two
-            diverge, e.g. corpus raw 60664 vs rendered 20248). Labeling
-            both "nodes" would silently conflate two different metrics
-            (the fail-loud rule) — "raw" flags the row as a
-            storage-scope indicator, not a preview of render totals. */}
+            the canvas renders, which is a reduction and usually far
+            smaller. Labeling both "nodes" would silently conflate two
+            different metrics (the fail-loud rule) — "raw" flags the row
+            as a storage-scope indicator, not a preview of render totals. */}
           <span
             className="text-muted-foreground"
             data-testid={`artifact-row-${row.ref.artifact_id}-counts`}
@@ -344,7 +343,7 @@ export default function ArtifactPane({
           aria-pressed={scope === "Corpus"}
           onClick={() => {
             closePicker();
-            void selectCorpus();
+            selectCorpus();
           }}
           data-testid="artifact-scope-corpus"
         >
