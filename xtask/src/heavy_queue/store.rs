@@ -1394,8 +1394,8 @@ impl Store {
     }
 
     /// Makes the next [`Store::set_state`] write that `at` names panic, once, on the calling
-    /// thread. Each call adds one such panic.
-    #[cfg(test)]
+    /// thread. Each call adds one such panic. Only the macOS-only service tests use it.
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn panic_next_write(&mut self, at: FailWrite) {
         self.panic_write.push(at);
     }
@@ -1448,14 +1448,15 @@ impl Store {
     }
 
     /// Makes the next [`Store::mark_released`] write fail, once. Each call adds one such failure.
-    #[cfg(test)]
+    /// Only the macOS-only service tests use it.
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn fail_next_mark_released(&mut self) {
         self.fail_mark_released += 1;
     }
 
     /// Writes `meta` as given, past every state rule, so a test can plant a record that
-    /// contradicts its proof.
-    #[cfg(test)]
+    /// contradicts its proof. Only the macOS-only service tests use it.
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn plant_meta(&self, meta: &Meta) -> Result<()> {
         self.write_meta(meta)
     }
