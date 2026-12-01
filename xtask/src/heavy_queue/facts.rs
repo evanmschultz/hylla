@@ -132,11 +132,12 @@
 //! reason.
 //!
 //! Build folder: the requester's `.hylla/cargo-build.toml` names the `target-dir`, so that path is
-//! never looked up as written. It is compared in memory with the checkout's own build folder on the
-//! config's `disk`, the build volume the operator assigns (`hylla-build-<checkout folder name>`,
-//! named by the check's own definition). Only that folder is looked at, walked from the build
-//! volume the same way and never followed: a folder there is the own folder; a link there stands
-//! for the path its own text names, which the check refuses, with nothing looked up at its target.
+//! never looked up as written. It is compared in memory with the checkout's own build folder on
+//! each build volume the operator assigns (the config's `build_volumes`, or its `disk` alone),
+//! `hylla-build-<checkout folder name>`, named by the check's own definition. Only the one that
+//! matches is looked at, walked from its own build volume the same way and never followed: a
+//! folder there is the own folder; a link there stands for the path its own text names, which the
+//! check refuses, with nothing looked up at its target.
 //! Any other path is refused as not this worktree's own, with nothing looked up there. A build
 //! volume that cannot be resolved reaches only the operator's audit log.
 //!
@@ -219,8 +220,8 @@ use std::sync::Arc;
 use super::config::{Config, RunEnv};
 use super::request::{
     AppProgram, BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, OPERATOR_ENV,
-    Request, RunHome, UNREADABLE_ENTRY_MAX, app_program_bin, cut_to, own_build_folder, run_cwd,
-    toml_jobs,
+    Request, RunHome, UNREADABLE_ENTRY_MAX, app_program_bin, cut_to, own_build_folder, own_volume,
+    run_cwd, toml_jobs,
 };
 use super::service::{FactsReader, effective_uid};
 use crate::tauri_crates::{TAURI_MANIFESTS, sibling_target_dir};
@@ -557,11 +558,22 @@ impl GitFactsReader {
                 Some(root) => {
                     // `root` is the requester's bound checkout, so `own_held` is its handle.
                     let checkout = Root::checkout(root).held_by(own_held.as_deref());
+                    let chain = build_table(checkout).and_then(|(from, build)| {
+                        let folder = target_dir(root, &from, &build)?;
+                        Ok((folder, from, build))
+                    });
+                    // The volume the named folder is this checkout's own on; with none, the
+                    // check refuses the folder, and `disk` stands for the Tauri siblings' look.
+                    let volume = chain
+                        .as_ref()
+                        .ok()
+                        .and_then(|(folder, _, _)| own_volume(config, root, folder))
+                        .unwrap_or(config.disk.as_path());
                     let tauri = tauri_crates(
                         checkout,
                         root,
-                        own_build_folder(&config.disk, root).as_deref(),
-                        &config.disk,
+                        own_build_folder(volume, root).as_deref(),
+                        volume,
                     );
                     // The gate mark decides whether the checkout is a lane at all.
                     let gate_marked = gate_mark(checkout).unwrap_or_else(|why| {
@@ -569,17 +581,13 @@ impl GitFactsReader {
                         identity_unreadable = true;
                         true
                     });
-                    let chain = build_table(checkout).and_then(|(from, build)| {
-                        let folder = target_dir(root, &from, &build)?;
-                        Ok((folder, from, build))
-                    });
                     match chain {
                         // No folder is proven, so the reason goes where the check reports it.
                         Err(why) => (gate_marked, None, false, tauri, Err(why)),
                         Ok((folder, from, build)) => {
-                            let own = own_build_folder(&config.disk, root);
+                            let own = own_build_folder(volume, root);
                             let (folder, is_dir) =
-                                folder_state(folder, own.as_deref(), &config.disk, &mut unreadable);
+                                folder_state(folder, own.as_deref(), volume, &mut unreadable);
                             let jobs = jobs_cap(from, &build).and_then(|cap| {
                                 let job = job.as_ref().map_err(Clone::clone)?;
                                 check_outer_configs(checkout, &job.cwd)?;
@@ -2192,8 +2200,8 @@ impl<'a> Root<'a> {
         }
     }
 
-    /// The config's `disk`, the build volume the operator assigns: only a checkout's own build
-    /// folder is looked up there.
+    /// One of the build volumes the operator assigns: only a checkout's own build folder, and
+    /// the Tauri folders beside it, are looked up there.
     fn build_volume(dir: &'a Path) -> Self {
         Self {
             dir,
@@ -6932,6 +6940,39 @@ mod tests {
             seen.push((facts, denied));
         }
         assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_lane_whose_own_folder_is_on_the_second_build_volume_is_read_and_admitted_there() {
+        let mut t = tree();
+        let gate = t.root.join("gate");
+        fs::create_dir_all(&gate).unwrap();
+        t.config.build_volumes = Some(vec![t.disk.clone(), gate.clone()]);
+        let ada = t.lane("ada");
+        fs::remove_dir(t.folder("ada")).unwrap();
+        let own = gate.join("hylla-build-wt-ada");
+        fs::create_dir_all(&own).unwrap();
+        t.cargo_build(
+            &ada,
+            &format!("[build]\ntarget-dir = \"{}\"\njobs = 6\n", own.display()),
+        );
+        let facts = t.read("ada", &ada);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(facts.build_folder.as_deref(), Some(own.as_path()));
+        assert!(facts.build_folder_is_dir);
+        assert_eq!(t.admitted_if_qualified("ada", &ada).build_volume, gate);
+        // A link there is looked at from the second volume and never followed, as on `disk`.
+        fs::remove_dir(&own).unwrap();
+        std::os::unix::fs::symlink(t.root.join("elsewhere"), &own).unwrap();
+        let facts = t.read("ada", &ada);
+        assert!(!facts.build_folder_is_dir);
+        let denied = t.check("ada", &ada).unwrap_err();
+        assert!(
+            denied
+                .reason
+                .contains("not this worktree's own build folder"),
+            "{denied:?}"
+        );
     }
 
     #[test]
