@@ -267,11 +267,8 @@ pub struct IngestArgs {
     /// constructor the global value goes through, so a size no piece could ever
     /// be embedded at refuses before any write rather than reaching the walk.
     ///
-    /// A run that splits nothing — `--mode structural`, an undeclared embedding
-    /// route, or `fallback_policy = "reject"` — REFUSES this flag instead of
-    /// dropping it. An ambient global may sit inert under such a declaration;
-    /// a size typed for this one call and silently ignored is the quiet degrade
-    /// splitting exists to prevent.
+    /// Every mode cuts at this size, `--mode structural` too, so a graph's
+    /// nodes are the same with and without embeddings.
     #[arg(long)]
     pub split_max_chars: Option<NonZeroUsize>,
     /// What this artifact IS — `code`, `docs`, `paper`, `ebook`, or a type you
@@ -300,58 +297,7 @@ pub struct IngestArgs {
     /// Maximum queued trace events. Required with the trace path.
     #[arg(long, requires = "request_trace_path")]
     pub request_trace_capacity: Option<NonZeroUsize>,
-    /// The old opt-in, kept so a saved command still parses. Splitting text
-    /// with no parser is the default now, so it changes nothing and says so on
-    /// stderr.
-    #[arg(long, hide = true)]
-    pub plain_text: bool,
 }
-
-/// What `--plain-text` prints: the flag is kept only so a saved command
-/// still parses.
-pub const PLAIN_TEXT_FLAG_NOTICE: &str = "--plain-text is the default now and does nothing";
-
-/// The line to print on stderr for a flag that only still parses, if `args`
-/// carries one.
-#[must_use]
-pub fn retired_flag_notice(args: &IngestArgs) -> Option<&'static str> {
-    args.plain_text.then_some(PLAIN_TEXT_FLAG_NOTICE)
-}
-
-/// A per-ingest `--split-max-chars` this run has nowhere to apply.
-///
-/// Typed so an operator branches the two shapes rather than substring-matching,
-/// and raised BEFORE any write so a refused flag leaves zero nodes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SplitSizeUnusable {
-    /// The run writes no embeddings, so no unit is an embedding unit to split.
-    NoEmbeddingRoute,
-    /// The declared fallback is `reject`: the operator asked for refusal of an
-    /// over-cap unit, and a per-call size cannot quietly convert that to a
-    /// split.
-    FallbackRejects,
-}
-
-impl std::fmt::Display for SplitSizeUnusable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SplitSizeUnusable::NoEmbeddingRoute => f.write_str(
-                "--split-max-chars declares the size content is EMBEDDED in, but this ingest \
-                 writes no embeddings (`--mode structural`, or no models.embed_content \
-                 declaration resolved), so nothing was ingested. Drop the flag, or ingest with \
-                 `--mode embeddings` and a declared embedding route.",
-            ),
-            SplitSizeUnusable::FallbackRejects => f.write_str(
-                "--split-max-chars needs models.embed_content.fallback_policy = \"split\"; this \
-                 declaration says \"reject\", which refuses an over-cap unit rather than \
-                 splitting it, so nothing was ingested. Declare `split` to split at the size you \
-                 asked for.",
-            ),
-        }
-    }
-}
-
-impl std::error::Error for SplitSizeUnusable {}
 
 /// The CLI-side result of `hylla ingest repo`: the committed [`IngestReport`]
 /// PLUS an optional post-ingest `--doi` bind failure.
@@ -381,9 +327,6 @@ pub struct IngestRunReport {
 /// backend `env` and its rows declare, at the auto ingest-count snapshot, then
 /// records the optional snapshot↔version mapping.
 pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<IngestRunReport> {
-    if let Some(notice) = retired_flag_notice(&args) {
-        eprintln!("{notice}");
-    }
     // FIRST, ahead of every read and every write: a mode this command cannot
     // serve must leave the corpus byte-identical, or the refusal is
     // indistinguishable from the silent partial ingest it exists to prevent.
@@ -406,10 +349,6 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
         IngestMode::Embeddings => true,
         IngestMode::Structural => false,
     };
-    // Beside the mode it contradicts, so the refusal costs no corpus open.
-    if !embed_content && args.split_max_chars.is_some() {
-        return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
-    }
 
     // Validate + encode `--release-version` FIRST, before ANY write: a bad
     // flag must leave the band uncommitted. The release number, when present,
@@ -520,26 +459,23 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
         Some(corpus_dim) => {
             let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
                 .context("resolve the content-embedding runtime this ingest writes through")?;
-            // The per-ingest half of the split size, rebound on the SAME cap-checking
-            // constructor the global declaration goes through, so one route
-            // decides every split size and none of them can skip the check.
+            // The per-ingest size, rebound on the SAME cap-checking constructor
+            // the global declaration goes through, so none can skip the check.
             let runtime = match args.split_max_chars {
                 None => runtime,
-                Some(chars) => {
-                    if runtime.fallback() != hylla_ingest::embedding::ContentFallback::Split {
-                        return Err(SplitSizeUnusable::FallbackRejects.into());
-                    }
-                    runtime
-                        .with_split_size(chars)
-                        .context("bind the --split-max-chars size this ingest splits content at")?
-                }
+                Some(chars) => runtime
+                    .with_split_size(chars)
+                    .context("bind the --split-max-chars size this ingest splits content at")?,
             };
             pipeline.with_content_embedding(runtime)
         }
         None => {
-            if args.split_max_chars.is_some() {
-                return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
-            }
+            // The same size an embedding ingest would cut at, so the graph's
+            // nodes match one enriched later.
+            let chars =
+                hylla_ingest::resolve_ingest_split_size(Some(&cascade), args.split_max_chars)
+                    .context("resolve the size this ingest splits content at")?;
+            let pipeline = pipeline.with_split_size(chars);
             if embed_content {
                 pipeline
             } else {
@@ -956,7 +892,6 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await
@@ -1017,7 +952,6 @@ mod tests {
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
-            plain_text: false,
         }
     }
 
@@ -1193,7 +1127,6 @@ mod tests {
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await
@@ -1274,7 +1207,6 @@ mod tests {
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await;
@@ -1320,7 +1252,6 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await
@@ -1454,7 +1385,6 @@ mod tests {
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
-            plain_text: false,
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
@@ -1509,7 +1439,6 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await
@@ -1558,7 +1487,6 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await
@@ -1602,7 +1530,6 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await
@@ -1646,7 +1573,6 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await
@@ -1710,7 +1636,6 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await
@@ -2093,7 +2018,6 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
             },
         )
         .await
@@ -2663,12 +2587,11 @@ mod tests {
         }
     }
 
-    /// A saved command that still says `--plain-text` parses: splitting
-    /// text with no parser is the default now. The flag is hidden, changes
-    /// nothing, and only prints one line on stderr.
+    /// `--plain-text` is gone: text with no parser is always split, so the
+    /// flag had nothing to switch, and a command that still names it is
+    /// refused by name rather than read as something else.
     #[test]
-    fn the_old_plain_text_flag_still_parses() {
-        use clap::CommandFactory as _;
+    fn the_old_plain_text_flag_is_refused() {
         let base = [
             "hylla",
             "ingest",
@@ -2681,35 +2604,11 @@ mod tests {
             "--prompt-profile",
             "default",
         ];
-        for (extra, notice) in [
-            (&[][..], None),
-            (&["--plain-text"][..], Some(PLAIN_TEXT_FLAG_NOTICE)),
-        ] {
-            let cli = crate::cmd::Cli::try_parse_from(base.iter().chain(extra));
-            assert!(cli.is_ok(), "{:?}", cli.as_ref().err());
-            let crate::cmd::Commands::Ingest {
-                action: IngestAction::Repo(args),
-            } = cli.expect("parsed").command
-            else {
-                panic!("expected ingest repo");
-            };
-            assert_eq!(retired_flag_notice(&args), notice, "{extra:?}");
-        }
-        assert_eq!(
-            PLAIN_TEXT_FLAG_NOTICE,
-            "--plain-text is the default now and does nothing"
-        );
-        let mut command = crate::cmd::Cli::command();
-        let help = command
-            .find_subcommand_mut("ingest")
-            .and_then(|ingest| ingest.find_subcommand_mut("repo"))
-            .expect("ingest repo")
-            .render_long_help()
-            .to_string();
-        assert!(
-            !help.contains(" --plain-text"),
-            "the old flag is hidden: {help}"
-        );
+        crate::cmd::Cli::try_parse_from(base).expect("the command parses without it");
+        let Err(err) = crate::cmd::Cli::try_parse_from(base.iter().chain(&["--plain-text"])) else {
+            panic!("the old flag is refused");
+        };
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument, "{err}");
     }
 
     /// Neither the type nor the prompt set is ever filled in: leaving either

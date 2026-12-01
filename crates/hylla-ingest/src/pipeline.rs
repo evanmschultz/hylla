@@ -225,10 +225,6 @@ where
     /// the declared size. Raised before the first write.
     #[error(transparent)]
     TextRoute(#[from] crate::unparseable::TextRouteRefusal),
-    /// The ingest declared the plain-text split but no split size, so there
-    /// is nothing to cut at. Raised before the first write.
-    #[error(transparent)]
-    PlainTextNeedsSplitSize(#[from] crate::unparseable::PlainTextNeedsSplitSize),
     #[error(transparent)]
     RequestTrace(#[from] crate::lsp::trace::TraceError),
     #[error("{primary}; additionally, {trace}")]
@@ -804,6 +800,9 @@ where
     artifact_type: Option<ArtifactTypeCover>,
     skip_list: SkipList,
     structural_only: bool,
+    /// The size this ingest cuts content at when its embedding runtime carries
+    /// none: the setting `ingest.split.max_chars`, or the call's own size.
+    split_chars: std::num::NonZeroUsize,
     /// Test-only: every language-server pass asks about every file. See
     /// [`Self::with_every_pass_in_full`].
     #[cfg(feature = "test-doubles")]
@@ -872,6 +871,7 @@ where
             artifact_type: None,
             skip_list: SkipList::shipped(),
             structural_only: false,
+            split_chars: crate::content_runtime::shipped_split_chars(),
             #[cfg(feature = "test-doubles")]
             every_pass_in_full: false,
             #[cfg(test)]
@@ -1000,13 +1000,27 @@ where
         self
     }
 
-    /// The size this ingest cuts content at: the content-embedding runtime's,
-    /// the one constructor that checks a size against the model's cap. `None`
-    /// for an ingest that cuts nothing.
-    fn split_size(&self) -> Option<crate::split::SplitSize> {
+    /// The size this ingest cuts content at, resolved by
+    /// [`crate::resolve_ingest_split_size`] from the same setting for every
+    /// ingest, embedded or structure-only, so a file's nodes are the same
+    /// either way. Without this call the shipped definition applies.
+    ///
+    /// An embedding runtime that carries its own size, checked against its
+    /// model's cap, cuts at that size instead.
+    #[must_use]
+    pub fn with_split_size(mut self, chars: std::num::NonZeroUsize) -> Self {
+        self.split_chars = chars;
+        self
+    }
+
+    /// The size this ingest cuts content at: the embedding runtime's when it
+    /// carries one, else [`Self::with_split_size`]'s. A piece still over an
+    /// embedding model's cap meets that model's declared fallback.
+    fn split_size(&self) -> crate::split::SplitSize {
         self.content_embedding
             .as_ref()
             .and_then(ContentEmbeddingRuntime::split_size)
+            .unwrap_or_else(|| crate::split::SplitSize::declared(self.split_chars))
     }
 
     /// The rule this ingest cuts under: the declared type's splitter. A
@@ -1778,24 +1792,6 @@ where
             .filter(|file| file.route == Route::PlainText)
             .map(|file| file.path.clone())
             .collect();
-        if !plain_text_files.is_empty() && split_size.is_none() {
-            use crate::unparseable::NoSplitSize;
-            let why = match self
-                .content_embedding
-                .as_ref()
-                .map(ContentEmbeddingRuntime::fallback)
-            {
-                None => NoSplitSize::NoEmbeddings,
-                Some(crate::embedding::ContentFallback::Reject) => NoSplitSize::FallbackRejects,
-                Some(crate::embedding::ContentFallback::Split) => NoSplitSize::Undeclared,
-            };
-            return Err(crate::unparseable::PlainTextNeedsSplitSize {
-                files: plain_text_files,
-                why,
-                not_read: left_out.not_read.clone(),
-            }
-            .into());
-        }
         if !screen.failures.is_empty() {
             return Err(crate::unparseable::TextRouteRefusal {
                 failures: screen.failures,
@@ -1803,8 +1799,8 @@ where
             }
             .into());
         }
-        if let (false, Some(size)) = (plain_text_files.is_empty(), split_size) {
-            let report = crate::report::PlainTextReport::new(plain_text_files, size.chars());
+        if !plain_text_files.is_empty() {
+            let report = crate::report::PlainTextReport::new(plain_text_files, split_size.chars());
             tracing::warn!(
                 artifact = %artifact,
                 files = report.files.len(),
@@ -2278,13 +2274,10 @@ where
         // can be re-pointed: past the ChangeSet an edge would name an id the
         // split removed.
         //
-        // ONE source, the content-embedding runtime, because that is the only
-        // constructor that checks a size against the model's cap. A second
-        // builder-level entry point would be a route on which a size no piece
-        // could ever be embedded at reaches the walk unchecked.
-        let split_size = self.split_size();
-        let mut content_splits = ContentSplitReport::default();
-        if let Some(size) = split_size {
+        // The same size with or without embeddings, so a structure-only graph
+        // holds the nodes an enriched one would.
+        let size = self.split_size();
+        let content_splits = {
             // What splits is what the embedding plan below would embed. A kind
             // the declaration cannot speak for is left whole, and the plan
             // refuses it loudly by name.
@@ -2358,11 +2351,11 @@ where
             // The user declared a size and the system acted on it, so the
             // report says so: a unit that silently became eleven nodes is the
             // class NO SILENT CAPS exists for.
-            content_splits = ContentSplitReport {
+            ContentSplitReport {
                 limit_chars: Some(size.chars()),
                 units: split.units,
-            };
-        }
+            }
+        };
 
         // A file the base holds open that this ingest produced nothing for —
         // deleted, or left out by the declaration since — is evicted too, so
@@ -3452,8 +3445,8 @@ struct TextScreen {
 /// template is read whole once, with no head read. Every other text-route file
 /// is checked from those bytes exactly as the build will check it: one JSON
 /// value per `.jsonl` line, an assignment, comment or blank on every env
-/// template line, and, with a split size, no character longer than it in a
-/// plain-text file. Every failure is named, not just the first. A file of any
+/// template line, and no character longer than the split size in a plain-text
+/// file. Every failure is named, not just the first. A file of any
 /// other route is not read.
 ///
 /// It reads the disk: call it on a blocking task.
@@ -3462,7 +3455,7 @@ fn screen_text_routes(
     size_of: impl Fn(&Utf8Path) -> std::io::Result<u64>,
     read_head: impl Fn(&Utf8Path, usize) -> std::io::Result<Vec<u8>>,
     read: impl Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
-    split_size: Option<crate::split::SplitSize>,
+    split_size: crate::split::SplitSize,
     limits: TextLimits,
 ) -> Result<TextScreen, (Utf8PathBuf, std::io::Error)> {
     use crate::builder::plain::{dotenv_entries, jsonl_records, plain_text_pieces};
@@ -3526,10 +3519,9 @@ fn screen_text_routes(
         } else {
             read_whole(&file.path)?
         };
-        let checked = match (file.route, split_size) {
-            (Route::PlainText, Some(size)) => plain_text_pieces(&file.path, &src, size).map(drop),
-            (Route::PlainText, None) => Ok(()),
-            (Route::EnvTemplate, _) => dotenv_entries(&file.path, &src).map(drop),
+        let checked = match file.route {
+            Route::PlainText => plain_text_pieces(&file.path, &src, split_size).map(drop),
+            Route::EnvTemplate => dotenv_entries(&file.path, &src).map(drop),
             _ => jsonl_records(&file.path, &src).map(drop),
         };
         if let Err(failure) = checked {
@@ -12099,7 +12091,7 @@ while True:
         )
         .expect("under the cap");
 
-        let screen = screen_text_routes(files, size_of, read_head, read, Some(size), limits)
+        let screen = screen_text_routes(files, size_of, read_head, read, size, limits)
             .expect("every read succeeds");
 
         let counted = |paths: &[(&str, usize)]| -> BTreeMap<String, usize> {
@@ -12628,60 +12620,221 @@ while True:
         assert_untouched(&observer, &artifact).await;
     }
 
-    /// The plain-text route cuts at the declared split size, so an ingest with
-    /// plain-text files and no size has nothing to cut at: it refuses by file
-    /// before any write rather than keeping each file whole under a size
-    /// nobody chose. It leads with the ignore list, which works in every
-    /// mode, and never names `split_max_chars` where that field is refused:
-    /// with no embeddings, or under the `reject` fallback.
-    #[tokio::test]
-    async fn plain_text_without_a_split_size_refuses_before_any_write() {
-        use crate::unparseable::NoSplitSize;
-        let key = fake_openssh_key();
-        let repo = repo_with(&[("notes.txt", NOTES), ("deploy_key", key.as_str())]);
-        std::fs::write(repo.path().join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).expect("binary");
-        for (case, structural, why) in [
-            ("no embeddings", true, NoSplitSize::NoEmbeddings),
-            ("reject fallback", false, NoSplitSize::FallbackRejects),
-        ] {
-            let artifact = ArtifactRef::new("github.com/me/no-size", "main").unwrap();
-            let storage = embedding_store().await;
-            let observer = storage.clone();
-            let (blobs, _bd) = blob_store();
-            let pipeline = if structural {
-                pipeline(storage, blobs).with_structural_only()
-            } else {
-                embedding_pipeline(storage, blobs)
-            };
-            let err = pipeline
-                .ingest(
-                    &utf8_root(&repo),
-                    artifact.clone(),
-                    Snapshot::committed(1).unwrap(),
-                )
-                .await
-                .expect_err("no size declared");
-            let IngestError::PlainTextNeedsSplitSize(refusal) = &err else {
-                panic!("{case}: expected PlainTextNeedsSplitSize, got {err:?}");
-            };
-            assert_eq!(refusal.files, [Utf8PathBuf::from("notes.txt")], "{case}");
-            assert_eq!(refusal.why, why, "{case}");
-            assert_eq!(
-                left_out_files(&refusal.not_read),
-                ["blob.bin", "deploy_key"],
-                "{case}: the refusal names what was left out"
-            );
-            let text = err.to_string();
-            for part in [
-                ": add them to this call's ignore list",
-                "`deploy_key`",
-                "`blob.bin`",
-            ] {
-                assert!(text.contains(part), "{case}: {part:?} missing from {text}");
+    /// The open nodes of `artifact` as `(id, byte bounds)`, sorted, and the
+    /// open edges, each checked to join two open nodes.
+    async fn open_shape(
+        storage: &SqliteStorage,
+        artifact: &ArtifactRef,
+    ) -> Vec<(String, Option<(u64, u64)>)> {
+        let nodes = artifact_nodes(storage, artifact).await;
+        let ids: HashSet<String> = nodes.iter().map(|n| n.core.id.to_string()).collect();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            let edge = edge.expect("edge row");
+            for end in [&edge.from, &edge.to] {
+                assert!(
+                    ids.contains(&end.to_string()),
+                    "edge {} -> {} names {end}, which is not an open node",
+                    edge.from,
+                    edge.to
+                );
             }
-            assert!(!text.contains("split_max_chars"), "{case}: {text}");
-            assert_untouched(&observer, &artifact).await;
         }
+        let mut shape: Vec<(String, Option<(u64, u64)>)> = nodes
+            .iter()
+            .map(|n| {
+                let bounds = n.core.locator.as_ref().map(|l| (l.start_byte, l.end_byte));
+                (n.core.id.to_string(), bounds)
+            })
+            .collect();
+        shape.sort();
+        shape
+    }
+
+    /// A structure-only ingest and an embedded one of the same file under the
+    /// same setting cut it the same way, so a structure-only graph enriched
+    /// later holds the nodes an embedded one would: plain text, a code unit
+    /// and a Markdown section over the size each become the same pieces, with
+    /// the same ids and bounds. The same file at a size above it stays whole,
+    /// so each case shows a cut.
+    #[tokio::test]
+    async fn structure_only_and_embedded_ingests_cut_every_file_the_same() {
+        const SIZE: usize = 40;
+        let size = std::num::NonZeroUsize::new(SIZE).unwrap();
+        let whole = std::num::NonZeroUsize::new(100_000).unwrap();
+        let cases = [
+            ("plain text", "notes.txt", NOTES),
+            (
+                "code unit",
+                "lib.rs",
+                "fn long() -> i32 {\n    let first = 1;\n    let second = 2;\n    \
+                 let third = 3;\n    first + second + third\n}\n",
+            ),
+            (
+                "markdown section",
+                "notes.md",
+                "# Notes\n\nA first paragraph that runs past the size.\n\n\
+                 A second paragraph that runs past it too.\n",
+            ),
+        ];
+        for (case, path, body) in cases {
+            let repo = repo_with(&[(path, body)]);
+            let artifact = ArtifactRef::new("github.com/me/split-parity", "main").unwrap();
+            let mut shapes = Vec::new();
+            for (run, structural, chars) in [
+                ("structure-only", true, size),
+                ("embedded", false, size),
+                ("structure-only above the size", true, whole),
+            ] {
+                let storage = embedding_store().await;
+                let observer = storage.clone();
+                let (blobs, _bd) = blob_store();
+                let base = pipeline(storage, blobs)
+                    .with_embedding_units(crate::testing::shipped_embedding_units());
+                let pipeline = if structural {
+                    base.with_structural_only().with_split_size(chars)
+                } else {
+                    base.with_content_embedding(crate::testing::split_content_embedding_runtime(
+                        chars.get(),
+                    ))
+                };
+                pipeline
+                    .ingest(
+                        &utf8_root(&repo),
+                        artifact.clone(),
+                        Snapshot::committed(1).unwrap(),
+                    )
+                    .await
+                    .unwrap_or_else(|e| panic!("{case}, {run}: {e}"));
+                shapes.push(open_shape(&observer, &artifact).await);
+            }
+            let [structural, embedded, uncut] = shapes.as_slice() else {
+                unreachable!("three runs");
+            };
+            assert_eq!(structural, embedded, "{case}");
+            assert!(
+                structural.len() > uncut.len(),
+                "{case}: nothing was cut at {SIZE}, so this proves nothing: {structural:?}"
+            );
+        }
+    }
+
+    /// A structure-only graph made at a larger size, as every one made
+    /// before structure-only ingests cut, is brought in line by its next
+    /// ingest: the whole node closes, the pieces open, and no open edge names
+    /// a closed node.
+    #[tokio::test]
+    async fn a_structure_only_graph_cut_at_a_new_size_closes_the_whole_and_opens_the_pieces() {
+        let body = "fn long() -> i32 {\n    let first = 1;\n    let second = 2;\n    \
+                    let third = 3;\n    first + second + third\n}\n";
+        let repo = repo_with(&[("lib.rs", body), ("notes.md", "# Notes\n\nShort.\n")]);
+        let artifact = ArtifactRef::new("github.com/me/split-later", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let (later_blobs, _ld) = blob_store();
+        let at = |chars: usize, blobs: FsBlobStore| {
+            pipeline(storage.clone(), blobs)
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_structural_only()
+                .with_split_size(std::num::NonZeroUsize::new(chars).unwrap())
+        };
+        at(100_000, blobs)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("the first ingest keeps the unit whole");
+        let before = open_shape(&observer, &artifact).await;
+        at(40, later_blobs)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+            )
+            .await
+            .expect("the next ingest cuts it");
+        let after = open_shape(&observer, &artifact).await;
+
+        let fresh_storage = embedding_store().await;
+        let fresh_observer = fresh_storage.clone();
+        let (fresh_blobs, _fd) = blob_store();
+        pipeline(fresh_storage, fresh_blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_structural_only()
+            .with_split_size(std::num::NonZeroUsize::new(40).unwrap())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("a fresh ingest at the new size");
+        assert_eq!(
+            after,
+            open_shape(&fresh_observer, &artifact).await,
+            "the re-cut graph is the one a fresh ingest at that size makes"
+        );
+        let ids = |shape: &[(String, Option<(u64, u64)>)]| -> HashSet<String> {
+            shape.iter().map(|(id, _)| id.clone()).collect()
+        };
+        let closed: Vec<String> = ids(&before).difference(&ids(&after)).cloned().collect();
+        let opened: Vec<String> = ids(&after).difference(&ids(&before)).cloned().collect();
+        assert_eq!(closed.len(), 1, "one whole unit closes: {closed:?}");
+        assert!(
+            opened.len() > 1
+                && opened
+                    .iter()
+                    .all(|piece| piece.starts_with(&format!("{}_", closed[0]))),
+            "its pieces open in its place: {closed:?} -> {opened:?}"
+        );
+    }
+
+    /// A structure-only ingest takes the plain-text split like any other: a
+    /// LICENSE-like file with no parser is cut at the shipped size when the
+    /// user set none, and nothing refuses for want of a size.
+    #[tokio::test]
+    async fn a_structure_only_ingest_splits_plain_text_at_the_shipped_size() {
+        let repo = repo_with(&[(
+            "LICENSE",
+            "Permission is hereby granted, free of charge, to any person.\n",
+        )]);
+        let artifact = ArtifactRef::new("github.com/me/structural-license", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let report = pipeline(storage, blobs)
+            .with_structural_only()
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("a structure-only ingest of plain text publishes");
+        let plain = report
+            .plain_text
+            .as_ref()
+            .expect("LICENSE took the plain-text split");
+        assert_eq!(plain.files, [Utf8PathBuf::from("LICENSE")]);
+        assert_eq!(
+            plain.size_chars,
+            crate::content_runtime::shipped_split_chars().get(),
+            "the shipped size applies when the user set none"
+        );
+        assert_eq!(plain.size_chars, 4000, "the shipped definition's size");
+        assert!(
+            artifact_nodes(&observer, &artifact)
+                .await
+                .iter()
+                .any(|n| n.core.kind.as_str() == "plain-text.Chunk"),
+            "LICENSE is published as plain text"
+        );
     }
 
     /// Every `*.env` file is left out like `.env`, in any case spelling and

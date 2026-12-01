@@ -23,7 +23,7 @@ use hylla_llm::{
 };
 use thiserror::Error;
 
-use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, EmbeddingRuntimeError};
+use crate::embedding::{ContentEmbeddingRuntime, EmbeddingRuntimeError};
 use crate::split::SplitSizeError;
 
 /// The ONE algo key every surface resolves `models.embed_content.*` under;
@@ -190,9 +190,9 @@ pub enum ContentRuntimeError {
     /// model id, content-illegal `resummarize`).
     #[error("construct the content embedding runtime")]
     RuntimeInvalid(#[from] EmbeddingRuntimeError),
-    /// Fallback `split` needs a size to split at, and none resolved or it was
-    /// not positive. The typed source names the key.
-    #[error("resolve ingest.split.max_chars, the size fallback `split` splits content at")]
+    /// Every ingest cuts content at a size, and none resolved or it was not
+    /// positive. The typed source names the key.
+    #[error("resolve ingest.split.max_chars, the size every ingest cuts content at")]
     SplitSizeUnresolved {
         /// Underlying keyed config reason.
         #[source]
@@ -631,26 +631,56 @@ pub fn resolve_content_embedding_runtime(
     bind_declared_split_size(cascade, runtime)
 }
 
-/// Under `split`, binds the declared split size so an over-size unit becomes
-/// `_N` nodes rather than aborting the ingest. Under `reject` the user asked
-/// for refusal, so nothing is bound and the guard refuses loudly.
+/// Binds the declared split size under either fallback, so an over-size unit
+/// becomes `_N` nodes and an enriched graph holds the nodes a structure-only
+/// one does. The fallback decides only what happens to a piece still over the
+/// model's cap.
 ///
 /// # Errors
-/// [`ContentRuntimeError::SplitSizeUnresolved`] when `split` is declared and
-/// no positive size resolves; [`ContentRuntimeError::SplitSizeAboveModelCap`]
-/// when the size cannot fit the model's cap.
+/// [`ContentRuntimeError::SplitSizeUnresolved`] when no positive size
+/// resolves; [`ContentRuntimeError::SplitSizeAboveModelCap`] when the size
+/// cannot fit the model's cap.
 fn bind_declared_split_size(
     cascade: &Cascade,
     runtime: ContentEmbeddingRuntime,
 ) -> Result<ContentEmbeddingRuntime, ContentRuntimeError> {
-    match runtime.fallback() {
-        ContentFallback::Reject => Ok(runtime),
-        ContentFallback::Split => {
-            let size = resolve_split_max_chars(cascade)
-                .map_err(|source| ContentRuntimeError::SplitSizeUnresolved { source })?;
-            Ok(runtime.with_split_size(size.value)?)
-        }
+    let size = resolve_ingest_split_size(Some(cascade), None)
+        .map_err(|source| ContentRuntimeError::SplitSizeUnresolved { source })?;
+    Ok(runtime.with_split_size(size)?)
+}
+
+/// The size one ingest cuts content at, the same for every ingest: the call's
+/// own size when it names one, else `ingest.split.max_chars` from `cascade`,
+/// else, for a host that holds no cascade, the shipped definition.
+///
+/// # Errors
+/// [`ConfigError::MissingKey`] when `cascade` declares no size;
+/// [`ConfigError::InvalidCap`] when the size it declares is not positive.
+pub fn resolve_ingest_split_size(
+    cascade: Option<&Cascade>,
+    per_call: Option<NonZeroUsize>,
+) -> Result<NonZeroUsize, ConfigError> {
+    match (per_call, cascade) {
+        (Some(chars), _) => Ok(chars),
+        (None, Some(cascade)) => resolve_split_max_chars(cascade).map(|size| size.value),
+        (None, None) => Ok(shipped_split_chars()),
     }
+}
+
+/// The shipped split size, read from its definition layer.
+///
+/// # Panics
+/// Never on a released build: the definition's validity is asserted by test.
+#[must_use]
+pub(crate) fn shipped_split_chars() -> NonZeroUsize {
+    let mut shipped = Cascade::new();
+    shipped.push(
+        hylla_config::Layer::defaults(hylla_config::SPLIT_DEFAULTS_TOML)
+            .expect("the shipped split definition is valid TOML"),
+    );
+    resolve_split_max_chars(&shipped)
+        .expect("the shipped split definition declares a positive size")
+        .value
 }
 
 #[cfg(test)]
@@ -740,11 +770,46 @@ mod tests {
         assert_eq!(declared.split_size().map(SplitSize::chars), Some(120));
     }
 
-    /// `reject` is the user asking for refusal; a split there would override it.
+    /// Both fallbacks bind the same size, so an ingest's nodes do not depend
+    /// on what happens to a piece still over the model's cap.
     #[test]
-    fn reject_binds_no_split_size() {
-        let runtime = resolve(&cascade(&route("reject", ""))).expect("reject resolves");
-        assert_eq!(runtime.split_size(), None);
+    fn both_fallbacks_bind_the_same_declared_size() {
+        for fallback in ["split", "reject"] {
+            for (extra, chars) in [("", 4000), ("[ingest.split]\nmax_chars = 120\n", 120)] {
+                let runtime = resolve(&cascade(&route(fallback, extra)))
+                    .unwrap_or_else(|e| panic!("{fallback} {chars}: {e}"));
+                assert_eq!(
+                    runtime.split_size().map(SplitSize::chars),
+                    Some(chars),
+                    "{fallback} {chars}"
+                );
+            }
+        }
+    }
+
+    /// Every ingest resolves its size the same way: the call's own size
+    /// first, then the setting, then, with no cascade at all, the shipped
+    /// definition. A cascade that declares none is loud, never a default.
+    #[test]
+    fn an_ingest_resolves_its_split_size_from_the_call_then_the_setting() {
+        let per_call = NonZeroUsize::new(60).expect("positive");
+        let declared = cascade("[ingest.split]\nmax_chars = 120\n");
+        let shipped = cascade("");
+        let cases: [(&str, Option<&Cascade>, Option<NonZeroUsize>, usize); 4] = [
+            ("the call's own size", Some(&declared), Some(per_call), 60),
+            ("the user's setting", Some(&declared), None, 120),
+            ("the shipped definition layer", Some(&shipped), None, 4000),
+            ("no cascade at all", None, None, 4000),
+        ];
+        for (case, cascade, per_call, chars) in cases {
+            let size = resolve_ingest_split_size(cascade, per_call)
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(size.get(), chars, "{case}");
+        }
+        assert_hermetic_env_unset();
+        let err = resolve_ingest_split_size(Some(&Cascade::new()), None)
+            .expect_err("a cascade that declares no size");
+        assert!(matches!(err, ConfigError::MissingKey(_)), "{err:?}");
     }
 
     /// No layer declaring a size under `split` is loud, never an unlimited unit.

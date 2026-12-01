@@ -80,71 +80,6 @@ impl fmt::Display for TextRouteRefusal {
     }
 }
 
-/// Files took the plain-text split, the default for a text file with no
-/// parser, but the ingest has no split size, so there is nothing to cut at.
-/// The caller's to fix: leave the files out, or reach a size the way [`why`]
-/// allows. Raised before any write.
-///
-/// [`why`]: PlainTextNeedsSplitSize::why
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
-pub struct PlainTextNeedsSplitSize {
-    /// Every file the plain-text route reached, in path order.
-    pub files: Vec<Utf8PathBuf>,
-    /// Why the ingest has no split size, which decides what the refusal
-    /// offers: `split_max_chars` is named only where it can be set.
-    pub why: NoSplitSize,
-    /// What the walk and the text screen left out, so the refusal hides
-    /// nothing.
-    pub not_read: crate::not_read::NotRead,
-}
-
-/// Why an ingest has no plain-text split size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NoSplitSize {
-    /// The ingest writes no embeddings: no split size applies, and
-    /// `split_max_chars` is refused in that mode.
-    NoEmbeddings,
-    /// The content model's declared fallback is `reject`, which never splits,
-    /// and `split_max_chars` is refused under it.
-    FallbackRejects,
-    /// The ingest splits, but no size reached it.
-    Undeclared,
-}
-
-impl fmt::Display for PlainTextNeedsSplitSize {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let files = files_are(self.files.len());
-        match self.why {
-            NoSplitSize::NoEmbeddings => write!(
-                f,
-                "{files} text with no parser, which the plain-text split cuts for embedding, and this ingest writes no embeddings: add them to this call's ignore list, or ingest with embeddings. Nothing was ingested."
-            ),
-            NoSplitSize::FallbackRejects => write!(
-                f,
-                "{files} text with no parser, which the plain-text split cuts, and the declared content fallback is `reject`, which never splits: add them to this call's ignore list, or declare models.embed_content.fallback_policy = \"split\". Nothing was ingested."
-            ),
-            NoSplitSize::Undeclared => write!(
-                f,
-                "{files} routed to the plain-text split, which cuts at the declared split size, and none is declared: add them to this call's ignore list, or declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally. Nothing was ingested."
-            ),
-        }?;
-        if !self.not_read.is_empty() {
-            write!(f, "\n{}", self.not_read)?;
-        }
-        Ok(())
-    }
-}
-
-/// `1 file is` / `3 files are`.
-fn files_are(n: usize) -> String {
-    if n == 1 {
-        "1 file is".to_owned()
-    } else {
-        format!("{n} files are")
-    }
-}
-
 impl Unparseable {
     /// Groups `unsupported` and `need_reader` by format; `None` when both are
     /// empty.
@@ -729,24 +664,21 @@ pub struct TypeSplitMismatch {
 }
 
 impl ArtifactTypeCover {
-    /// Refuses unless the size this ingest cuts at is the type's.
-    ///
-    /// `ingest` is `None` for an ingest that cuts nothing — one that embeds
-    /// nothing, or whose declared fallback rejects over-size content — and
-    /// there is then no size to disagree with.
+    /// Refuses unless the size this ingest cuts at is the type's. Every
+    /// ingest cuts at a size, with or without embeddings.
     ///
     /// # Errors
     /// [`TypeSplitMismatch`] naming both sizes.
-    pub fn check_split(&self, ingest: Option<SplitSize>) -> Result<(), TypeSplitMismatch> {
-        match ingest {
-            Some(size) if size.chars() != self.split.max_chars.get() => Err(TypeSplitMismatch {
-                artifact_type: self.name.clone(),
-                splitter: self.split.splitter,
-                type_chars: self.split.max_chars.get(),
-                ingest_chars: size.chars(),
-            }),
-            _ => Ok(()),
+    pub fn check_split(&self, ingest: SplitSize) -> Result<(), TypeSplitMismatch> {
+        if ingest.chars() == self.split.max_chars.get() {
+            return Ok(());
         }
+        Err(TypeSplitMismatch {
+            artifact_type: self.name.clone(),
+            splitter: self.split.splitter,
+            type_chars: self.split.max_chars.get(),
+            ingest_chars: ingest.chars(),
+        })
     }
 }
 
@@ -851,11 +783,10 @@ mod tests {
         );
     }
 
-    /// The two refusals raised after the text screen name what the walk and
-    /// the screen left out, as the parse refusal does, in their text and
-    /// their data.
+    /// The refusal raised after the text screen names what the walk and the
+    /// screen left out, as the parse refusal does.
     #[test]
-    fn the_text_screen_refusals_name_what_was_left_out() {
+    fn the_text_screen_refusal_names_what_was_left_out() {
         let mut not_read = crate::not_read::NotRead::default();
         not_read.push(
             crate::not_read::NotReadReason::KeyOrCertificate,
@@ -865,11 +796,6 @@ mod tests {
             crate::not_read::NotReadReason::NotText,
             Utf8PathBuf::from("blob.bin"),
         );
-        let no_size = |not_read| PlainTextNeedsSplitSize {
-            files: paths(&["notes.txt"]),
-            why: NoSplitSize::Undeclared,
-            not_read,
-        };
         let text_route = |not_read| TextRouteRefusal {
             failures: vec![crate::builder::plain::TextRouteError::NotJsonLine {
                 path: "rows.jsonl".into(),
@@ -878,85 +804,12 @@ mod tests {
             }],
             not_read,
         };
-        let cases = [
-            (
-                "no split size",
-                no_size(not_read.clone()).to_string(),
-                no_size(crate::not_read::NotRead::default()).to_string(),
-            ),
-            (
-                "text route",
-                text_route(not_read.clone()).to_string(),
-                text_route(crate::not_read::NotRead::default()).to_string(),
-            ),
-        ];
-        for (case, named, bare) in cases {
-            for part in ["\nNot read: 2 files.", "`deploy_key`", "`blob.bin`"] {
-                assert!(
-                    named.contains(part),
-                    "{case}: {part:?} missing from {named}"
-                );
-            }
-            assert!(!bare.contains("Not read"), "{case}: {bare}");
+        let named = text_route(not_read.clone()).to_string();
+        for part in ["\nNot read: 2 files.", "`deploy_key`", "`blob.bin`"] {
+            assert!(named.contains(part), "{part:?} missing from {named}");
         }
-        let json = serde_json::to_value(no_size(not_read)).expect("serializes");
-        let reasons: Vec<&serde_json::Value> = json["not_read"]["groups"]
-            .as_array()
-            .expect("groups")
-            .iter()
-            .map(|g| &g["reason"])
-            .collect();
-        assert!(
-            reasons.contains(&&serde_json::json!("key_or_certificate")),
-            "{json}"
-        );
-    }
-
-    /// The no-size refusal leads with the ignore list, which works in every
-    /// mode, and names `split_max_chars` only where that field can be set:
-    /// never with no embeddings, nor under the `reject` fallback.
-    #[test]
-    fn the_no_size_refusal_names_split_max_chars_only_where_it_can_be_set() {
-        let cases = [
-            (NoSplitSize::NoEmbeddings, "ingest with embeddings", false),
-            (
-                NoSplitSize::FallbackRejects,
-                "fallback_policy = \"split\"",
-                false,
-            ),
-            (
-                NoSplitSize::Undeclared,
-                "`ingest.split.max_chars` globally",
-                true,
-            ),
-        ];
-        for (why, fix, names_the_field) in cases {
-            let text = PlainTextNeedsSplitSize {
-                files: paths(&["notes.txt"]),
-                why,
-                not_read: crate::not_read::NotRead::default(),
-            }
-            .to_string();
-            let (_, offer) = text.split_once(": ").expect("the refusal offers a fix");
-            assert!(
-                offer.starts_with("add them to this call's ignore list"),
-                "{why:?}: {text}"
-            );
-            assert!(text.contains(fix), "{why:?}: {text}");
-            assert_eq!(
-                text.contains("split_max_chars"),
-                names_the_field,
-                "{why:?}: {text}"
-            );
-            assert!(text.contains("Nothing was ingested."), "{why:?}: {text}");
-        }
-        let json = serde_json::to_value(PlainTextNeedsSplitSize {
-            files: paths(&["notes.txt"]),
-            why: NoSplitSize::NoEmbeddings,
-            not_read: crate::not_read::NotRead::default(),
-        })
-        .expect("serializes");
-        assert_eq!(json["why"], "no_embeddings", "{json}");
+        let bare = text_route(crate::not_read::NotRead::default()).to_string();
+        assert!(!bare.contains("Not read"), "{bare}");
     }
 
     #[test]
@@ -1153,14 +1006,9 @@ mod tests {
             covers: BTreeSet::from(["pdf".to_owned()]),
             split: type_split(Splitter::Paragraphs, 2000),
         };
-        assert_eq!(cover.check_split(Some(split_size(2000))), Ok(()));
-        assert_eq!(
-            cover.check_split(None),
-            Ok(()),
-            "an ingest that cuts nothing"
-        );
+        assert_eq!(cover.check_split(split_size(2000)), Ok(()));
         let err = cover
-            .check_split(Some(split_size(4000)))
+            .check_split(split_size(4000))
             .expect_err("4000 is not the type's size");
         assert_eq!((err.type_chars, err.ingest_chars), (2000, 4000));
         let text = err.to_string();

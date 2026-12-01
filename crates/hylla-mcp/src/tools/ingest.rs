@@ -36,7 +36,7 @@ use camino::Utf8PathBuf;
 use futures::stream::BoxStream;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
-use hylla_ingest::embedding::{ContentFallback, EmbeddingLowerError};
+use hylla_ingest::embedding::EmbeddingLowerError;
 use hylla_ingest::pipeline::EmbeddingExecutionError;
 use hylla_ingest::release::{NextSnapshotError, exact_release_mapping};
 use hylla_ingest::skiplist::{SkipList, SkipListReport};
@@ -167,25 +167,6 @@ pub(crate) enum IngestToolError {
         /// The raw declaration.
         profile: String,
     },
-    /// `split_max_chars` reached an ingest that writes no embeddings, so no
-    /// unit is an embedding unit to split. Refused rather than dropped: an
-    /// ambient global may sit inert under such a declaration, but a size
-    /// declared for THIS call and silently ignored is a quiet degrade.
-    #[error(
-        "split_max_chars declares the size content is EMBEDDED in, but mode `structural` writes \
-         no embeddings, so nothing was ingested. Drop the field, or declare \
-         `mode: \"embeddings\"`."
-    )]
-    SplitSizeWithoutEmbeddings,
-    /// `split_max_chars` reached a server whose declared fallback is `reject`.
-    /// The operator asked for refusal of an over-cap unit; a per-call size
-    /// cannot quietly convert that into a split.
-    #[error(
-        "split_max_chars needs models.embed_content.fallback_policy = \"split\"; this server's \
-         declaration says \"reject\", which refuses an over-cap unit rather than splitting it, \
-         so nothing was ingested."
-    )]
-    SplitSizeUnderRejectFallback,
     /// The declared per-ingest size is one no piece could ever be embedded at.
     /// Raised before any snapshot is derived, so the corpus is untouched.
     #[error(transparent)]
@@ -393,9 +374,7 @@ impl From<IngestToolError> for rmcp::ErrorData {
             }
             // A per-call split size is the caller's declaration, and each
             // message names the declaration that makes it apply.
-            IngestToolError::SplitSizeWithoutEmbeddings
-            | IngestToolError::SplitSizeUnderRejectFallback
-            | IngestToolError::SplitSizeAboveModelCap(_) => {
+            IngestToolError::SplitSizeAboveModelCap(_) => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             _ => {}
@@ -467,12 +446,6 @@ impl From<IngestToolError> for rmcp::ErrorData {
                     return rmcp::ErrorData::invalid_params(
                         message,
                         Some(typed_data("type_split_mismatch", refusal)),
-                    );
-                }
-                IngestError::PlainTextNeedsSplitSize(refusal) => {
-                    return rmcp::ErrorData::invalid_params(
-                        message,
-                        Some(typed_data("plain_text_needs_split_size", refusal)),
                     );
                 }
                 // The caller ends the session (commit or abandon), and the
@@ -1306,10 +1279,8 @@ pub struct IngestParams {
     /// global value goes through, so a size no piece could ever be embedded at
     /// refuses before any write.
     ///
-    /// An ingest that splits nothing — `mode: "structural"`, or a declaration
-    /// whose `fallback_policy` is `reject` — REFUSES this field instead of
-    /// dropping it: a size declared for this one call and silently ignored is
-    /// the quiet degrade splitting exists to prevent.
+    /// Every mode cuts at this size, `mode: "structural"` too, so a graph's
+    /// nodes are the same with and without embeddings.
     #[serde(default)]
     pub split_max_chars: Option<NonZeroUsize>,
     /// New JSONL destination for this call's LSP request events. Omitted disables the file.
@@ -1968,8 +1939,7 @@ pub struct IngestOutput {
     pub re_export_gaps: Vec<ReExportGapDto>,
     /// The skip list applied and every file it kept out of the walk.
     pub skip_list: SkipListDto,
-    /// The declared character size units were split at, and every unit that
-    /// split. `None` limit with an empty list means nothing could split.
+    /// The declared character size units were split at; every ingest has one.
     pub split_max_chars: Option<usize>,
     /// Every unit the split divided. Empty means nothing exceeded the size.
     pub content_splits: Vec<ContentSplitDto>,
@@ -2205,14 +2175,8 @@ impl HyllaServer {
         // constructor the server's own declaration went through, so one route
         // decides every split size and none of them can skip the check.
         let content_embedding = match (content_embedding, params.split_max_chars) {
-            (runtime, None) => runtime,
-            (None, Some(_)) => return Err(IngestToolError::SplitSizeWithoutEmbeddings),
-            (Some(runtime), Some(chars)) => {
-                if runtime.fallback() != ContentFallback::Split {
-                    return Err(IngestToolError::SplitSizeUnderRejectFallback);
-                }
-                Some(runtime.with_split_size(chars)?)
-            }
+            (Some(runtime), Some(chars)) => Some(runtime.with_split_size(chars)?),
+            (runtime, _) => runtime,
         };
 
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
@@ -2306,12 +2270,19 @@ impl HyllaServer {
         // Withholding the embedder AND declaring structural-only is what makes
         // `structural` structural: eligible content publishes vector-less under
         // a label on every node and the artifact, never unlabelled.
+        // With no embedder the size comes from the same setting the server's
+        // embedding declaration read, so the nodes match an enriched ingest's.
         match content_embedding {
             Some(runtime) => pipeline = pipeline.with_content_embedding(runtime),
-            None if params.mode == IngestMode::Structural => {
-                pipeline = pipeline.with_structural_only();
+            None => {
+                pipeline = pipeline.with_split_size(hylla_ingest::resolve_ingest_split_size(
+                    self.board_cascade(),
+                    params.split_max_chars,
+                )?);
+                if params.mode == IngestMode::Structural {
+                    pipeline = pipeline.with_structural_only();
+                }
             }
-            None => {}
         }
         // The caller's release identity publishes in the SAME transaction as
         // the graph head, so a refused mapping leaves no graph behind. Explicit
@@ -2962,6 +2933,25 @@ mod tests {
     async fn splitting_server(
         max_input_tokens: usize,
     ) -> (HyllaServer, Arc<SqliteStorage>, tempfile::TempDir) {
+        server_over(crate::testing::splitting_content_embedding_runtime(
+            max_input_tokens,
+        ))
+        .await
+    }
+
+    /// A server whose declaration REJECTS a piece over `max_input_tokens`.
+    async fn rejecting_server(
+        max_input_tokens: usize,
+    ) -> (HyllaServer, Arc<SqliteStorage>, tempfile::TempDir) {
+        server_over(crate::testing::rejecting_content_embedding_runtime(
+            max_input_tokens,
+        ))
+        .await
+    }
+
+    async fn server_over(
+        runtime: hylla_ingest::embedding::ContentEmbeddingRuntime,
+    ) -> (HyllaServer, Arc<SqliteStorage>, tempfile::TempDir) {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
@@ -2974,9 +2964,7 @@ mod tests {
             ScopeBinding::unrestricted(),
             storage.clone(),
             wal,
-            Ok(crate::testing::splitting_content_embedding_runtime(
-                max_input_tokens,
-            )),
+            Ok(runtime),
         )
         .with_eligibility(crate::testing::eligibility_policy())
         .with_pairing_units(crate::testing::pairing_units())
@@ -3414,60 +3402,40 @@ mod tests {
         );
     }
 
-    /// A size this ingest has nowhere to apply is REFUSED, never dropped.
+    /// A per-ingest size applies in every mode: a structure-only ingest cuts
+    /// the oversized unit into the same pieces an embedding one does, so the
+    /// graph matches one enriched later.
     #[tokio::test]
-    async fn mcp_ingest_split_max_chars_is_refused_when_it_cannot_be_applied() {
-        let (server, storage, blob_dir) = splitting_server(4_096).await;
+    async fn mcp_ingest_split_max_chars_cuts_the_same_pieces_in_every_mode() {
         let repo = oversized_fixture_repo();
         let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
             .expect("artifact ref");
-        let sized = |mode| IngestParams {
-            mode,
-            split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
-            request_trace_path: None,
-            request_trace_capacity: None,
-            ..split_params(&repo, &blob_dir)
-        };
-
-        let err = server
-            .run_ingest(sized(IngestMode::Structural))
-            .await
-            .expect_err("structural writes no embeddings to split");
-        assert!(
-            matches!(err, IngestToolError::SplitSizeWithoutEmbeddings),
-            "expected the no-embeddings refusal, got {err:?}"
-        );
-
-        // The server's own declaration REFUSES an over-cap unit; a per-call
-        // size must not quietly convert that policy into a split.
-        let (rejecting, rejecting_storage, reject_blobs) = server_with_storage().await;
-        let reject_err = rejecting
-            .run_ingest(IngestParams {
-                split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
-                request_trace_path: None,
-                request_trace_capacity: None,
-                ..split_params(&repo, &reject_blobs)
-            })
-            .await
-            .expect_err("`reject` cannot be overridden per call");
-        assert!(
-            matches!(reject_err, IngestToolError::SplitSizeUnderRejectFallback),
-            "expected the reject-policy refusal, got {reject_err:?}"
-        );
-        for refusal in [err, reject_err] {
-            assert_eq!(
-                rmcp::ErrorData::from(refusal).code,
-                rmcp::model::ErrorCode::INVALID_PARAMS,
-                "a size the caller declared is the caller's to fix"
-            );
+        let mut graphs = Vec::new();
+        for mode in [IngestMode::Structural, IngestMode::Embeddings] {
+            let (server, storage, blob_dir) = splitting_server(4_096).await;
+            declare_code_split(&server, 60).await;
+            server
+                .run_ingest(IngestParams {
+                    mode,
+                    split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+                    request_trace_path: None,
+                    request_trace_capacity: None,
+                    ..split_params(&repo, &blob_dir)
+                })
+                .await
+                .unwrap_or_else(|e| panic!("{mode:?}: a per-ingest size must publish: {e}"));
+            let mut ids = open_node_ids(&storage, &artifact).await;
+            ids.sort();
+            graphs.push(ids);
         }
-
-        for store in [&storage, &rejecting_storage] {
-            assert!(
-                open_node_ids(store, &artifact).await.is_empty(),
-                "a refused per-ingest size wrote graph rows"
-            );
-        }
+        let whole = format!("{artifact}/lib.rs/wide");
+        assert!(
+            !graphs[0].contains(&whole)
+                && graphs[0].iter().filter(|id| id.starts_with(&whole)).count() > 1,
+            "the structure-only ingest cut the unit; ids = {:?}",
+            graphs[0]
+        );
+        assert_eq!(graphs[0], graphs[1], "both modes publish the same nodes");
     }
 
     /// A server over a corpus opened at the SAME declared width the test
@@ -4090,6 +4058,11 @@ mod tests {
     /// exceeds the test runtime's declared 8192-token guard, so the pipeline
     /// itself decides the rejection. Distinct words defeat any token merging
     /// that could put the large file back under the cap.
+    /// A cap a piece of `over_cap_repo`'s const at the shipped split size is
+    /// over, and its small function is under: every ingest cuts at that size,
+    /// so only a piece still over the model's cap meets `reject`.
+    const OVER_CAP_TOKENS: usize = 256;
+
     fn over_cap_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
@@ -4114,7 +4087,7 @@ mod tests {
     /// The refusal precedes apply, so not even the under-cap sibling lands.
     #[tokio::test]
     async fn mcp_ingest_refuses_real_over_cap_content_before_any_write() {
-        let (server, storage, blob_dir) = server_with_storage().await;
+        let (server, storage, blob_dir) = rejecting_server(OVER_CAP_TOKENS).await;
         let repo = over_cap_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
             .expect("utf8 tempdir")
@@ -4186,8 +4159,7 @@ mod tests {
     }
 
     /// Every split refusal is fixed by the caller — a declared size, the
-    /// ignore list, or the file — so each renders as their input, and the
-    /// missing-size refusal carries its file list as typed data.
+    /// ignore list, or the file — so each renders as their input.
     #[test]
     fn split_refusals_are_invalid_params() {
         let over = || hylla_ingest::ClusterOverSize {
@@ -4195,27 +4167,6 @@ mod tests {
             chars: 5,
             limit: 4,
         };
-        let missing = IngestToolError::from(IngestError::<DocLoadError>::PlainTextNeedsSplitSize(
-            hylla_ingest::PlainTextNeedsSplitSize {
-                files: vec![Utf8PathBuf::from("notes.txt")],
-                why: hylla_ingest::NoSplitSize::NoEmbeddings,
-                not_read: hylla_ingest::NotRead::default(),
-            },
-        ));
-        let wire = rmcp::ErrorData::from(missing);
-        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
-        let data = wire.data.expect("typed data");
-        assert_eq!(data["type"], "plain_text_needs_split_size", "{data}");
-        assert_eq!(data["files"], serde_json::json!(["notes.txt"]), "{data}");
-        assert_eq!(data["why"], "no_embeddings", "{data}");
-        assert!(
-            wire.message
-                .contains(": add them to this call's ignore list")
-                && !wire.message.contains("split_max_chars"),
-            "{}",
-            wire.message
-        );
-
         let unit =
             NodeIdBuilder::new(&ArtifactRef::new("github.com/me/split", "main").expect("artifact"))
                 .segment("a.rs")
@@ -4257,7 +4208,7 @@ mod tests {
     /// file, being a declared container, is never an embed candidate at all.
     #[tokio::test]
     async fn mcp_ingest_refusal_names_which_node_was_over_cap_and_why() {
-        let (server, _storage, blob_dir) = server_with_storage().await;
+        let (server, _storage, blob_dir) = rejecting_server(OVER_CAP_TOKENS).await;
         let repo = over_cap_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
             .expect("utf8 tempdir")
@@ -4315,13 +4266,15 @@ mod tests {
             }
             .to_string()
         };
-        // Only the oversized const: a whole-file node is a declared CONTAINER,
-        // so its bytes never reach the guard and it can never be the offender.
-        // Its under-cap sibling's own unit embeds instead.
-        let expected: std::collections::BTreeSet<String> = [node_id(huge, Some("CORPUS"))].into();
-        // Nodes that must never be named: the two containers, whose bytes the
-        // guard never sees, and the under-cap unit that embeds fine.
+        // Only the oversized const's pieces: a whole-file node is a declared
+        // CONTAINER, so its bytes never reach the guard and it can never be
+        // the offender. Its under-cap sibling's own unit embeds instead.
+        let corpus = node_id(huge, Some("CORPUS"));
+        // Nodes that must never be named: the const's whole id, which its
+        // pieces replaced, the two containers, whose bytes the guard never
+        // sees, and the under-cap unit that embeds fine.
         let innocent: std::collections::BTreeSet<String> = [
+            corpus.clone(),
             node_id(huge, None),
             node_id(small, None),
             node_id(small, Some("greet")),
@@ -4335,9 +4288,12 @@ mod tests {
             events.len(),
             "one record per node, never a duplicate standing in for a missing one: {events:?}"
         );
-        assert_eq!(
-            reported, expected,
-            "the refused nodes are exactly the over-cap ones: {events:?}"
+        assert!(
+            !reported.is_empty()
+                && reported
+                    .iter()
+                    .all(|node| node.starts_with(&format!("{corpus}_"))),
+            "the refused nodes are pieces of the over-cap const: {events:?}"
         );
         assert!(
             reported.is_disjoint(&innocent),

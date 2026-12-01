@@ -72,7 +72,7 @@ pub use code_only::{
 };
 pub use content_runtime::{
     ContentRuntimeError, DeclaredEmbedder, EMBED_CONTENT_ALGO, declared_key_variable,
-    resolve_content_embedding_runtime, resolve_declared_embedder,
+    resolve_content_embedding_runtime, resolve_declared_embedder, resolve_ingest_split_size,
 };
 pub use embedding::{EmbeddingUnits, EmbeddingUnitsError};
 pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};
@@ -124,10 +124,9 @@ pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
 };
 pub use unparseable::{
-    ArtifactTypeCover, NoSplitSize, PlainTextNeedsSplitSize, Refused, TextRouteRefusal,
-    TypeDoesNotCover, TypeSplitMismatch, UncoveredKind, Unparseable, UnparseableFormat,
-    UnparseableReason, UnservedLayout, UnsupportedLanguage, UnsupportedLanguageFiles,
-    paste_ignores,
+    ArtifactTypeCover, Refused, TextRouteRefusal, TypeDoesNotCover, TypeSplitMismatch,
+    UncoveredKind, Unparseable, UnparseableFormat, UnparseableReason, UnservedLayout,
+    UnsupportedLanguage, UnsupportedLanguageFiles, paste_ignores,
 };
 pub use walker::{
     Walk, WalkError, WalkedFile, folder_files, project_files, walk, walk_declared, walk_source,

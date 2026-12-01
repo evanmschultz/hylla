@@ -187,10 +187,6 @@ pub enum FeError {
     /// nodes published.
     #[error(transparent)]
     TextRoute(hylla_ingest::TextRouteRefusal),
-    /// The plain-text split was declared with no split size. Caller's to fix;
-    /// zero nodes published.
-    #[error(transparent)]
-    PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize),
     /// An over-size unit cannot be split at the declared size: a `_N` id
     /// another node already carries, or one character longer than the size.
     /// Caller's to fix, the size or a name; zero nodes published.

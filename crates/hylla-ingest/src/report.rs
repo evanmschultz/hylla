@@ -1214,8 +1214,8 @@ pub enum EmbeddingRuleProvenance {
 /// its id is gone from the graph and a caller holding that id finds nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentSplitReport {
-    /// The declared character size that governed this walk; `None` when the
-    /// declaration bound none, in which case nothing could split.
+    /// The declared character size that governed this walk; `None` only on a
+    /// report that names no size, such as an empty default.
     #[serde(default)]
     pub limit_chars: Option<usize>,
     /// Every unit that became pieces, ordered by path id.

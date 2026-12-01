@@ -72,16 +72,6 @@ where
         #[source]
         source: std::io::Error,
     },
-    /// A plain-text file reached the build with no declared split size. The
-    /// pipeline refuses such a walk before any write; a direct caller meets
-    /// this.
-    #[error(
-        "{path} is routed to the plain-text split, which needs a declared split size and none is set"
-    )]
-    NoSplitSize {
-        /// The plain-text file.
-        path: Utf8PathBuf,
-    },
 }
 
 /// Errors building one `Route::Bage` file (code decl-tree or markdown
@@ -168,8 +158,8 @@ pub enum FileOutcome {
 /// disk file for a non-git root) and are keyed on root-relative
 /// `walked.path`, unless `held` carries them: a text-route file the caller
 /// already read and checked is built from those bytes and not read again.
-/// `split` is the declared size a paged document's text is chunked at, under
-/// the type's `splitter`; `None` keeps each page one chunk.
+/// `split` is the size a paged document's text and a plain-text file are cut
+/// at, under the type's `splitter` for pages.
 ///
 /// # Errors
 /// Propagates [`RunFileError`] from whichever builder this route dispatches
@@ -185,7 +175,7 @@ pub async fn run_file<R, L, B>(
     source: &SourceTree,
     walked: &WalkedFile,
     held: Option<Vec<u8>>,
-    split: Option<SplitSize>,
+    split: SplitSize,
     splitter: Splitter,
 ) -> Result<FileOutcome, RunFileError<R::Error, L::Error>>
 where
@@ -207,7 +197,7 @@ where
                     source,
                 })?;
             let out = DocLoadBuilder::new(loader)
-                .with_split(split, splitter)
+                .with_split(Some(split), splitter)
                 .build_bytes(artifact, version, &walked.path, bytes, blobs)
                 .await?;
             let blobs_stored = u64::from(out.raw.is_some()) + out.pages.len() as u64;
@@ -235,12 +225,7 @@ where
             let out = match text_route {
                 FileBuilder::Jsonl => plain::build_jsonl(artifact, version, &walked.path, &src)?,
                 FileBuilder::Dotenv => plain::build_dotenv(artifact, version, &walked.path, &src)?,
-                _ => {
-                    let size = split.ok_or_else(|| RunFileError::NoSplitSize {
-                        path: walked.path.clone(),
-                    })?;
-                    plain::build_plain_text(artifact, version, &walked.path, &src, size)?
-                }
+                _ => plain::build_plain_text(artifact, version, &walked.path, &src, split)?,
             };
             Ok(FileOutcome::Built(FileBuildOutput {
                 nodes: out.nodes,
@@ -624,7 +609,7 @@ mod tests {
             &SourceTree::dir(root.clone()),
             &walked,
             None,
-            None,
+            SplitSize::declared(std::num::NonZeroUsize::new(4000).expect("positive")),
             Splitter::Lines,
         )
         .await
@@ -665,7 +650,7 @@ mod tests {
             &SourceTree::dir(root.clone()),
             &walked,
             None,
-            None,
+            SplitSize::declared(std::num::NonZeroUsize::new(4000).expect("positive")),
             Splitter::Lines,
         )
         .await
@@ -718,7 +703,7 @@ mod tests {
                 &SourceTree::dir(root.clone()),
                 &walked,
                 held.clone(),
-                Some(size),
+                size,
                 Splitter::Lines,
             )
             .await;
@@ -763,7 +748,7 @@ mod tests {
             &SourceTree::dir(root.clone()),
             &walked,
             None,
-            None,
+            SplitSize::declared(std::num::NonZeroUsize::new(4000).expect("positive")),
             Splitter::Lines,
         )
         .await

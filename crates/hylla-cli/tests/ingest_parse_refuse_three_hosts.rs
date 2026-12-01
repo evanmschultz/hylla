@@ -938,22 +938,20 @@ async fn cli_plain_text_keeps_real_server_code_as_code() {
     );
 }
 
-/// With no embeddings, text with no parser has no split size to cut at. The
-/// CLI and MCP refusals lead with the ignore list, which works in that mode,
-/// and never name `split_max_chars`, which that mode refuses. The FE always
-/// embeds, so it has no such mode.
+/// A structure-only ingest splits text with no parser at the same size an
+/// embedding one would, on the CLI and on MCP, so nothing refuses for want of
+/// a size and the graph matches one enriched later.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_structural_ingest_of_plain_text_offers_the_ignore_list_not_the_split_size() {
+async fn a_structural_ingest_splits_plain_text_on_every_host() {
     let w = world(&[("notes.txt", "A plain text note.\n")]).await;
-    let refused = |host: &str, text: &str| {
-        for part in [
-            "1 file is text with no parser",
-            ": add them to this call's ignore list",
-            "Nothing was ingested",
-        ] {
-            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
-        }
-        assert!(!text.contains("split_max_chars"), "{host}: {text}");
+    let chunks = |artifact: &str| {
+        count(
+            &w,
+            "nodes",
+            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
+             AND version_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+            artifact,
+        )
     };
     let artifact = "github.com/hylla-io/plain-structural-cli";
     let output = settings_rows::hylla(w.data_dir.as_std_path())
@@ -971,10 +969,13 @@ async fn a_structural_ingest_of_plain_text_offers_the_ignore_list_not_the_split_
             "default",
         ])
         .output()
-        .expect("real CLI refusal");
-    assert!(!output.status.success());
-    refused("cli", &String::from_utf8_lossy(&output.stderr));
-    assert_nothing_written(&w, artifact, "cli").await;
+        .expect("real CLI ingest");
+    assert!(
+        output.status.success(),
+        "cli: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(chunks(artifact), 1, "cli");
 
     let artifact = "github.com/hylla-io/plain-structural-mcp";
     let response = mcp_raw(
@@ -985,16 +986,8 @@ async fn a_structural_ingest_of_plain_text_offers_the_ignore_list_not_the_split_
             "prompt_profile": "default",
         }),
     );
-    refused("mcp", &mcp_refusal(&response));
-    assert_eq!(
-        response["error"]["data"]["type"], "plain_text_needs_split_size",
-        "{response}"
-    );
-    assert_eq!(
-        response["error"]["data"]["why"], "no_embeddings",
-        "{response}"
-    );
-    assert_nothing_written(&w, artifact, "mcp").await;
+    assert!(response.get("error").is_none(), "mcp: {response}");
+    assert_eq!(chunks(artifact), 1, "mcp");
 }
 
 #[tokio::test(flavor = "multi_thread")]

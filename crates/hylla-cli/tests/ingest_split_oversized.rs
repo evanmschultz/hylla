@@ -199,7 +199,6 @@ async fn ingest_declaring(
             ignore: Vec::new(),
             request_trace_path: None,
             request_trace_capacity: None,
-            plain_text: false,
         },
     )
     .await
@@ -506,47 +505,42 @@ async fn a_per_ingest_size_above_the_model_cap_fails_loud_before_any_write() {
     );
 }
 
-/// A per-ingest size a run cannot apply is REFUSED, never dropped: structural
-/// writes no embeddings, so no unit is an embedding unit to split.
+/// A per-ingest size applies in every mode: a structure-only run and a run
+/// under the `reject` fallback cut the same pieces at it as a `split` run,
+/// so a graph's nodes do not depend on how it was ingested.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_per_ingest_size_is_refused_when_the_run_writes_no_embeddings() {
-    let world = world(CAP_TOKENS, SPLIT_CHARS);
-    let artifact = "github.com/hylla-io/split-per-ingest-structural";
-    let error = ingest_declaring(&world, artifact, IngestMode::Structural, Some(60))
-        .await
-        .expect_err("a structural run has nowhere to apply a split size");
-    let chain = format!("{error:#}");
-    assert!(
-        chain.contains("--split-max-chars") && chain.contains("embeddings"),
-        "the refusal names the flag and why it cannot apply: {chain}"
-    );
-    // Refused beside the mode it contradicts, so the corpus is not even opened
-    // — a stronger zero-mutation claim than an empty `nodes` table.
-    assert!(
-        !world.state.path().join("corpus.sqlite3").exists(),
-        "a refused per-ingest size opened the corpus"
-    );
-}
-
-/// `reject` is the operator asking for refusal of an over-cap unit. A per-call
-/// size must not quietly convert that policy into a split.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_per_ingest_size_is_refused_under_the_reject_fallback() {
-    let world = world_under(CAP_TOKENS, SPLIT_CHARS, "reject");
-    let artifact = "github.com/hylla-io/split-per-ingest-reject";
-    let error = ingest_declaring(&world, artifact, IngestMode::Embeddings, Some(60))
-        .await
-        .expect_err("a per-call size cannot override the declared reject policy");
-    let chain = format!("{error:#}");
-    assert!(
-        chain.contains("--split-max-chars") && chain.contains("fallback_policy"),
-        "the refusal names the flag and the policy that refuses it: {chain}"
-    );
-    let conn = corpus(&world);
-    assert!(
-        open_nodes(&conn, artifact).is_empty(),
-        "a refused per-ingest size wrote graph rows"
-    );
+async fn a_per_ingest_size_cuts_the_same_pieces_in_every_mode() {
+    const PER_INGEST: usize = 60;
+    let artifact = "github.com/hylla-io/split-per-ingest-every-mode";
+    let mut cuts = Vec::new();
+    for (case, fallback, mode) in [
+        ("split", "split", IngestMode::Embeddings),
+        ("structure-only", "split", IngestMode::Structural),
+        ("reject", "reject", IngestMode::Embeddings),
+    ] {
+        let world = world_under(CAP_TOKENS, SPLIT_CHARS, fallback);
+        ingest_declaring(&world, artifact, mode, Some(PER_INGEST))
+            .await
+            .unwrap_or_else(|e| panic!("{case}: a per-ingest size must publish: {e:#}"));
+        let conn = corpus(&world);
+        let nodes = open_nodes(&conn, artifact);
+        let wide = pieces_of(&nodes, &format!("{artifact}@main/lib.rs/wide"));
+        let notes = pieces_of(&nodes, &format!("{artifact}@main/NOTES.md/notes"));
+        assert!(
+            wide.len() > 1 && notes.len() > 1,
+            "{case}: {wide:?} {notes:?}"
+        );
+        let widest = widest_piece(&nodes, &wide).max(widest_piece(&nodes, &notes));
+        assert!(
+            widest <= i64::try_from(PER_INGEST).expect("fits"),
+            "{case}: widest piece is {widest} bytes"
+        );
+        cuts.push((case, wide, notes));
+    }
+    let (_, wide, notes) = &cuts[0];
+    for (case, other_wide, other_notes) in &cuts[1..] {
+        assert_eq!((other_wide, other_notes), (wide, notes), "{case}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -615,7 +615,7 @@ impl ContentEmbeddingRuntime {
     }
 
     /// The declared split size this runtime carries; `None` when none was
-    /// bound, which leaves an over-cap unit to the declared fallback.
+    /// bound, and the pipeline's own size applies.
     #[must_use]
     pub fn split_size(&self) -> Option<SplitSize> {
         self.split_size

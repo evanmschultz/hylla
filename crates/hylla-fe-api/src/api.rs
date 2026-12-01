@@ -152,7 +152,6 @@ impl IntoResponse for FeError {
             | FeError::TypeDoesNotCover(_)
             | FeError::TypeSplitMismatch(_)
             | FeError::TextRoute(_)
-            | FeError::PlainTextNeedsSplitSize(_)
             | FeError::Split(_)
             | FeError::CallIgnore(_)
             // Same class: a prompt body this corpus declares it wants and does
@@ -235,10 +234,6 @@ impl FeError {
             }
             FeError::TypeSplitMismatch(refusal) => {
                 body["type_split_mismatch"] =
-                    serde_json::to_value(refusal).expect("refusal serializes");
-            }
-            FeError::PlainTextNeedsSplitSize(refusal) => {
-                body["plain_text_needs_split_size"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
             }
             FeError::EditSessionOpen(refusal) => {
@@ -372,7 +367,6 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
         IngestError::EditSessionOpen(refusal) => FeError::EditSessionOpen(refusal),
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
-        IngestError::PlainTextNeedsSplitSize(refusal) => FeError::PlainTextNeedsSplitSize(refusal),
         IngestError::Split(refusal) => FeError::Split(refusal),
         // The only gate this host installs is [`PromptProfileGate`]'s, and it
         // runs on memory after the walk: every refusal it raises is about the
@@ -3606,10 +3600,9 @@ mod tests {
         assert_eq!(head.core.content.as_deref(), Some("EDITED"));
     }
 
-    /// A text-route, missing-size or split refusal is fixed by the caller —
-    /// the file, the ignore list or a declared size — so each maps to its own
-    /// variant and answers 400, and the missing-size refusal carries its file
-    /// list as data beside the message.
+    /// A text-route or split refusal is fixed by the caller — the file, the
+    /// ignore list or a declared size — so each maps to its own variant and
+    /// answers 400.
     #[tokio::test]
     async fn text_route_and_split_refusals_are_the_callers_to_fix() {
         let over = || hylla_ingest::ClusterOverSize {
@@ -3620,7 +3613,7 @@ mod tests {
         let unit = NodeIdBuilder::new(&ArtifactRef::new("github.com/me/split", "main").unwrap())
             .segment("a.rs")
             .build();
-        let cases: [(&str, IngestError<CodeOnlyDocLoadError>); 3] = [
+        let cases: [(&str, IngestError<CodeOnlyDocLoadError>); 2] = [
             (
                 "text route",
                 IngestError::TextRoute(hylla_ingest::TextRouteRefusal {
@@ -3629,14 +3622,6 @@ mod tests {
                         line: 2,
                         reason: "EOF".into(),
                     }],
-                    not_read: hylla_ingest::NotRead::default(),
-                }),
-            ),
-            (
-                "no split size",
-                IngestError::PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize {
-                    files: vec!["notes.txt".into()],
-                    why: hylla_ingest::NoSplitSize::NoEmbeddings,
                     not_read: hylla_ingest::NotRead::default(),
                 }),
             ),
@@ -3653,35 +3638,15 @@ mod tests {
             assert!(
                 matches!(
                     (case, &error),
-                    ("text route", FeError::TextRoute(_))
-                        | ("no split size", FeError::PlainTextNeedsSplitSize(_))
-                        | ("split", FeError::Split(_))
+                    ("text route", FeError::TextRoute(_)) | ("split", FeError::Split(_))
                 ),
                 "{case}: mapped to {error:?}"
             );
-            let body = error.wire_body();
             assert_eq!(
                 error.into_response().status(),
                 StatusCode::BAD_REQUEST,
                 "{case}"
             );
-            if case == "no split size" {
-                assert_eq!(
-                    body["plain_text_needs_split_size"]["files"],
-                    serde_json::json!(["notes.txt"]),
-                    "{body}"
-                );
-                assert_eq!(
-                    body["plain_text_needs_split_size"]["why"], "no_embeddings",
-                    "{body}"
-                );
-                let text = body["error"].as_str().expect("the refusal text");
-                assert!(
-                    text.contains(": add them to this call's ignore list")
-                        && !text.contains("split_max_chars"),
-                    "{body}"
-                );
-            }
         }
     }
 

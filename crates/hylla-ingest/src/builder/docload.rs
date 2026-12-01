@@ -419,7 +419,7 @@ mod file_root_kind_lockstep_tests {
                 &crate::source::SourceTree::dir(root),
                 file,
                 None,
-                Some(size),
+                size,
                 hylla_model::Splitter::Lines,
             )
             .await

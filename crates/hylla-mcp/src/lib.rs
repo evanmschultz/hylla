@@ -508,8 +508,9 @@ pub struct HyllaServer {
     /// writes refuse by name rather than run unbounded.
     work_limits: Option<hylla_work::WorkLimits>,
     /// The resolved declarations a board embedding model is read from when the
-    /// board search setting turns embeddings on. `None` = vector and mixed
-    /// board search refuse by name.
+    /// board search setting turns embeddings on, and the split size a
+    /// structure-only ingest cuts at. `None` = vector and mixed board search
+    /// refuse by name, and that ingest cuts at the shipped size.
     board_cascade: Option<std::sync::Arc<hylla_config::Cascade>>,
     /// Why this serve's own try to make the board's vector index failed, so
     /// a meaning search says so rather than "getting ready" for ever: nothing

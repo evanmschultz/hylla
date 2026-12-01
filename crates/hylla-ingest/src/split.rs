@@ -124,10 +124,8 @@ pub enum SplitError {
 }
 
 impl SplitSize {
-    /// A declared size checked against the embedding model's input cap.
-    ///
-    /// The ONLY constructor: an unchecked one beside a `pub` transform is a
-    /// route on which an over-cap size walks past the cap check.
+    /// A declared size checked against the embedding model's input cap: the
+    /// constructor for every size an embedding model must take.
     ///
     /// # Errors
     /// [`SplitSizeError::AboveModelCap`] when the declared size is one no piece
@@ -145,6 +143,14 @@ impl SplitSize {
             chars: chars.get(),
             cap_tokens,
         })
+    }
+
+    /// A declared size no embedding model checked: the size of an ingest whose
+    /// embedding runtime carries none. A piece still over a model's cap meets
+    /// that model's declared fallback.
+    #[must_use]
+    pub fn declared(chars: NonZeroUsize) -> Self {
+        Self(chars)
     }
 
     /// The declared character count.
