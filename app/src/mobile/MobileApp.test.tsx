@@ -325,54 +325,57 @@ describe("mobile entry", () => {
     expect(screen.getByLabelText(/pairing link/i)).toBeTruthy();
   });
 
-  it("says in one line why a pairing did not land, and pins nothing", async () => {
-    const cases: [string | object, RegExp][] = [
-      [
-        { kind: "bad-link", message: "pairing link has no # fragment" },
-        /isn't a Hylla pairing code/,
-      ],
-      [
-        {
-          kind: "refused",
-          message: "x",
-          code: 4009,
-          reason: "pairing_declined",
-        },
-        /^Declined on the computer\.$/,
-      ],
-      [
-        { kind: "refused", message: "x", code: 4000, reason: "rejected" },
-        /no longer works/,
-      ],
-      [{ kind: "unreachable", message: "x" }, /Can't reach your computer/],
-      // iOS says "No route to host" for a LAN dial its Local Network setting
-      // blocks: the line names the fix and this app as Settings lists it.
-      [
-        {
-          kind: "unreachable",
-          message: "no desktop address answered: 192.168.1.81:4960: x",
-          hint: "local-network",
-        },
-        /^Can't reach your computer\. On this device, turn on Settings › Privacy & Security › Local Network › Hylla Test\. Then scan again\.$/,
-      ],
-    ];
-    const said: boolean[] = [];
-    for (const [refusal, want] of cases) {
-      cleanup();
-      clearMocks();
-      const link = new FakeNativeLink();
-      link.refusePair = refusal as typeof link.refusePair;
-      mockPhone({}, link);
-      const MobileApp = await freshMobileApp();
-      render(<MobileApp />);
-      await pairWith(LINK);
-      said.push(
-        want.test((await screen.findByRole("alert")).textContent ?? "") &&
-          link.paired === null,
-      );
-    }
-
-    expect(said).toEqual([true, true, true, true, true]);
+  // One case to a test, so each boot has a whole test's time: cases looped in
+  // one test overrun it under load, and the cases left render beside the next
+  // test's app.
+  it.each<[string, string | object, RegExp]>([
+    [
+      "a link that is not one",
+      { kind: "bad-link", message: "pairing link has no # fragment" },
+      /isn't a Hylla pairing code/,
+    ],
+    [
+      "declined",
+      {
+        kind: "refused",
+        message: "x",
+        code: 4009,
+        reason: "pairing_declined",
+      },
+      /^Declined on the computer\.$/,
+    ],
+    [
+      "refused",
+      { kind: "refused", message: "x", code: 4000, reason: "rejected" },
+      /no longer works/,
+    ],
+    [
+      "unreachable",
+      { kind: "unreachable", message: "x" },
+      /Can't reach your computer/,
+    ],
+    // iOS says "No route to host" for a LAN dial its Local Network setting
+    // blocks: the line names the fix and this app as Settings lists it.
+    [
+      "blocked by Local Network",
+      {
+        kind: "unreachable",
+        message: "no desktop address answered: 192.168.1.81:4960: x",
+        hint: "local-network",
+      },
+      /^Can't reach your computer\. On this device, turn on Settings › Privacy & Security › Local Network › Hylla Test\. Then scan again\.$/,
+    ],
+  ])("says in one line why a pairing did not land (%s), and pins nothing", async (_case, refusal, want) => {
+    const link = new FakeNativeLink();
+    link.refusePair = refusal as typeof link.refusePair;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    await pairWith(LINK);
+    expect([
+      (await screen.findByRole("alert")).textContent ?? "",
+      link.paired,
+    ]).toEqual([expect.stringMatching(want), null]);
   });
 
   it("on an iPad, the Local Network line says iPad and never iPhone", async () => {

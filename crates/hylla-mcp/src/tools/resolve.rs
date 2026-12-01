@@ -765,11 +765,10 @@ mod tests {
     }
 
     /// LEGACY-ROW compat: a corpus MIXES explicit-semver rows
-    /// with older auto-git rows that carry `version: None` + a `git_hash` —
-    /// the retired F1 `version=NULL` interim. VD3 REVERSED that (new auto-
-    /// git ingests now stamp a `GitOrdinal` version, git.rs `build_release_mapping`),
-    /// but rows written under the interim persist as null, so the resolver must
-    /// still tolerate them: a version-range resolves over ONLY the semver rows;
+    /// with older auto-git rows that carry `version: None` + a `git_hash`.
+    /// An auto-git ingest stamps a `GitOrdinal` version
+    /// (`hylla_ingest::release::build_release_mapping`), but older rows stay
+    /// null, so the resolver must still tolerate them: a version-range resolves over ONLY the semver rows;
     /// the null-version legacy rows are excluded — they can neither mis-order the
     /// result nor manufacture a false `EmptyWindow` — while the SAME rows stay
     /// resolvable by git-hash. This locks that forward-compat handling of legacy

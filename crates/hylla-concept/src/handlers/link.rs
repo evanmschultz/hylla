@@ -1,8 +1,8 @@
 //! Store-backed `link_corpus`: runs the embeddings-prefilter + LLM-judge
 //! analogy pipeline ([`crate::analogy`]) over a caller-supplied batch of
-//! [`LinkConcept`]s and mints `analogous-to` edges with full provenance
-//! (SPEC §4.3.2, §7). Edge endpoints are exact sense ids resolved from the
-//! live registry, never ids rebuilt from a slug.
+//! [`LinkConcept`]s and mints `analogous-to` edges with full provenance.
+//! Edge endpoints are exact sense ids resolved from the live registry, never
+//! ids rebuilt from a slug.
 //!
 //! `concepts` is caller-supplied rather than fetched from storage here: a
 //! concept's grounded `summary` has no durable storage column yet (the same
@@ -65,7 +65,7 @@ pub use crate::handlers::verdict::{ANALOGOUS_TO, ANALOGOUS_TO_CANDIDATE};
 /// Counts describing what [`link_corpus`] did.
 ///
 /// Not `Copy`: [`Self::fallback_events`] owns a `Vec`, since every over-cap
-/// concept the embeddings guard rejected must be REPORTED (§1.1.22), never
+/// concept the embeddings guard rejected must be REPORTED, never
 /// summarized to a bare count.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LinkCorpusOutcome {
@@ -80,12 +80,12 @@ pub struct LinkCorpusOutcome {
     /// instead of canonical.
     pub demoted: u64,
     /// How many cross-domain pairs cleared the embed threshold before the
-    /// prefilter's `budget` truncation (SPEC §1.1.22 no silent caps).
+    /// prefilter's `budget` truncation (no silent caps).
     pub prefilter_considered: usize,
     /// Whether `budget` actually cut candidates the embed threshold kept.
     pub prefilter_truncated: bool,
     /// Every over-cap concept the embeddings pre-flight guard rejected, as a
-    /// REPORTED [`FallbackEvent`] (§6.3.2, §1.1.22 NO SILENT CAPS): the summary
+    /// REPORTED [`FallbackEvent`] (no silent caps): the summary
     /// was excluded from prefilter ranking but never silently dropped.
     pub fallback_events: Vec<FallbackEvent>,
 }
@@ -134,9 +134,9 @@ pub enum LinkCorpusError {
 /// Runs prefilter + judge over `concepts`, then mints/persists
 /// `analogous-to` edges for every accepted pair, reconciling against any
 /// already-persisted edge via [`crate::mint::mint_or_resolve`] (human-
-/// curated-wins, SPEC §7).
+/// curated-wins).
 ///
-/// Per-model thresholds (SPEC §1.1.25) are looked up in `thresholds` by
+/// Per-model thresholds are looked up in `thresholds` by
 /// `embedder.model_id()`/`judge.model_id()` — never a hardcoded constant.
 ///
 /// Every card resolves to its exact live sense BEFORE any embedder call, and
@@ -193,8 +193,7 @@ pub async fn link_corpus(
         rejected: verdicts.rejected.len() as u64,
         prefilter_considered: prefilter.considered,
         prefilter_truncated: prefilter.truncated,
-        // Every over-cap concept the guard rejected is REPORTED, never silent
-        // (§1.1.22).
+        // Every over-cap concept the guard rejected is REPORTED, never silent.
         fallback_events: prefilter.fallback_events,
         ..Default::default()
     };
@@ -315,6 +314,8 @@ async fn lookup_existing_edge(
         from: Some(from.clone()),
         to: Some(to.clone()),
         snapshot: None,
+        version: None,
+        git: None,
     });
     match stream.next().await {
         Some(Ok(edge)) => Ok(Some(edge)),

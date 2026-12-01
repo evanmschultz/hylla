@@ -331,6 +331,17 @@ pub struct SpawnAuthority {
     pub artifact_id: String,
 }
 
+/// The destination declared by a typed step, never inferred from the running app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedStepTarget {
+    /// The project that owns the space.
+    pub project: String,
+    /// The declared space; `None` leaves the core to choose the project's default space.
+    pub space: Option<String>,
+    /// The declared start folder, if any.
+    pub start_folder: Option<String>,
+}
+
 /// The resolved request one agent step hands the spawner. Carries the run's
 /// PINNED `branch` + `snapshot` (lagom authority: the real impl mints a
 /// policy pinning these as fixed tool args, so the agent structurally cannot read
@@ -347,6 +358,8 @@ pub struct SpawnAuthority {
 ///     run_id: "r".into(),
 ///     step_key: "s".into(),
 ///     agent_type: "a".into(),
+///     name: None,
+///     target: None,
 ///     branch: "main".into(),
 ///     snapshot: 1,
 ///     authority: SpawnAuthority { workflow_id: "w".into(), artifact_id: "a".into() },
@@ -362,6 +375,8 @@ pub struct SpawnAuthority {
 ///     run_id: "r".into(),
 ///     step_key: "s".into(),
 ///     agent_type: "a".into(),
+///     name: None,
+///     target: None,
 ///     branch: "main".into(),
 ///     snapshot: 1,
 ///     authority: None,
@@ -379,6 +394,10 @@ pub struct AgentSpawnRequest {
     /// Typed agent kind (`enrichment`/`concept_map`/a role) — always a
     /// DECLARED string, never a kind the engine names for itself.
     pub agent_type: String,
+    /// Launch name declared by an `agent_of_type` step; route requests carry none.
+    pub name: Option<String>,
+    /// Present for typed starts; absent for routes.
+    pub target: Option<TypedStepTarget>,
     /// Pinned branch — lagom policy bound.
     pub branch: String,
     /// Pinned snapshot — lagom policy bound.
@@ -1885,10 +1904,19 @@ async fn run_node<S: AgentSpawner + 'static>(
         Node::AgentOfType {
             id,
             agent_type,
+            name,
+            project,
+            space,
+            start_folder,
             task,
             inputs,
         } => {
             let key = base_key.push(StepSeg::Step(id));
+            let target = project.map(|project| TypedStepTarget {
+                project,
+                space,
+                start_folder,
+            });
             let leaf = Leaf {
                 agent_type,
                 prompt: task,
@@ -1896,7 +1924,7 @@ async fn run_node<S: AgentSpawner + 'static>(
                 supplied: None,
                 step_def_hash,
                 for_each: None,
-                kind: LeafKind::OfType,
+                kind: LeafKind::OfType { name, target },
             };
             run_leaf(ctx, key, leaf, scopes, cause).await
         }
@@ -2214,12 +2242,14 @@ struct Leaf {
 }
 
 /// Which port call starts a leaf's agent.
-#[derive(Clone, Copy)]
 enum LeafKind {
     /// An `agent` step: [`AgentSpawner::spawn`] answers its route.
     Route,
     /// An `agent_of_type` step: [`AgentSpawner::start_of_type`] starts an agent of its type.
-    OfType,
+    OfType {
+        name: Option<String>,
+        target: Option<TypedStepTarget>,
+    },
 }
 
 /// A gated step that has completed, plus what settling its gate needs.
@@ -2479,8 +2509,13 @@ async fn run_leaf<S: AgentSpawner + 'static>(
     // One whose end this run logged with its result lost already ran its task, so the step fails
     // with the result-lost mark and starts nothing. A cache hit returned above, so a result
     // written before the end was logged replays instead.
-    if matches!(kind, LeafKind::OfType) {
+    if let LeafKind::OfType { target, .. } = &kind {
         let failure = match logged_end(ctx.emitter.settings(), &ctx.run_id, &key_str).await? {
+            LoggedEnd::Clear if target.as_ref().is_none_or(|t| t.project.trim().is_empty()) => {
+                let detail = "a typed agent start requires a nonblank project".to_string();
+                let failed = json!({ "attempts": 0, "error": detail });
+                Some((0, detail, failed))
+            }
             LoggedEnd::Clear => None,
             LoggedEnd::Open { attempt, spawned } => {
                 let attempts = u32::try_from(attempt.saturating_add(1)).unwrap_or(u32::MAX);
@@ -2524,7 +2559,9 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         }
         let started_payload = match kind {
             LeafKind::Route => json!({ ATTEMPT_KEY: attempt }),
-            LeafKind::OfType => json!({ ATTEMPT_KEY: attempt, KIND_KEY: AGENT_OF_TYPE_KIND }),
+            LeafKind::OfType { .. } => {
+                json!({ ATTEMPT_KEY: attempt, KIND_KEY: AGENT_OF_TYPE_KIND })
+            }
         };
         let started = ctx
             .emit_caused(
@@ -2558,7 +2595,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         // For an agent of a type this marks the attempt open: [`logged_end`] reads it.
         let spawned = match kind {
             LeafKind::Route => json!({ "agent_type": agent_type }),
-            LeafKind::OfType => json!({
+            LeafKind::OfType { .. } => json!({
                 "agent_type": agent_type,
                 KIND_KEY: AGENT_OF_TYPE_KIND,
                 ATTEMPT_KEY: attempt,
@@ -2576,6 +2613,14 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             run_id: ctx.run_id.clone(),
             step_key: key_str.clone(),
             agent_type: agent_type.clone(),
+            name: match &kind {
+                LeafKind::Route => None,
+                LeafKind::OfType { name, .. } => name.clone(),
+            },
+            target: match &kind {
+                LeafKind::Route => None,
+                LeafKind::OfType { target, .. } => target.clone(),
+            },
             branch: ctx.branch.clone(),
             snapshot: ctx.snapshot,
             // The SAME frozen authority for every spawn of this run (AC4): the
@@ -2590,7 +2635,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         };
         let res = match kind {
             LeafKind::Route => ctx.spawner.spawn(req, ctx.cancel.clone()).await,
-            LeafKind::OfType => ctx.spawner.start_of_type(req, ctx.cancel.clone()).await,
+            LeafKind::OfType { .. } => ctx.spawner.start_of_type(req, ctx.cancel.clone()).await,
         };
         drop(_permit);
 
@@ -2625,7 +2670,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                 }
                 let completed_payload = match kind {
                     LeafKind::Route => json!({}),
-                    LeafKind::OfType => json!({ ATTEMPT_KEY: attempt }),
+                    LeafKind::OfType { .. } => json!({ ATTEMPT_KEY: attempt }),
                 };
                 let completed = ctx
                     .emit(
@@ -2663,7 +2708,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                     // The port returned, so the agent's end is known. An agent of a type needs
                     // that end logged: [`logged_end`] holds a marked `agent_spawned` with
                     // no end open, and a later drive fails the step as an unknown end.
-                    if matches!(kind, LeafKind::OfType) {
+                    if matches!(kind, LeafKind::OfType { .. }) {
                         let error = e.to_string();
                         let failed =
                             json!({ "attempts": attempt + 1, "error": error, "cancelled": true });
@@ -2733,7 +2778,7 @@ async fn end_after_failed_write<S>(
     result_lost: bool,
     err: EngineError,
 ) -> StepOrEngine {
-    if matches!(kind, LeafKind::OfType) {
+    if matches!(kind, LeafKind::OfType { .. }) {
         let mut failed = json!({ "attempts": attempt + 1, "error": err.to_string() });
         if result_lost {
             failed[RESULT_LOST_KEY] = json!(true);
@@ -5316,6 +5361,10 @@ mod tests {
         Node::AgentOfType {
             id: id.into(),
             agent_type: ty.into(),
+            name: None,
+            project: Some("alpha".into()),
+            space: None,
+            start_folder: None,
             task: PromptKey::new("g", ty, "build"),
             inputs: Inputs::new(),
         }
@@ -5330,6 +5379,139 @@ mod tests {
                 edges: vec![],
             },
         )
+    }
+
+    fn typed_launch_definition(
+        name: Option<&str>,
+        project: Option<&str>,
+        space: Option<&str>,
+        folder: Option<&str>,
+    ) -> WorkflowDefinition {
+        let mut wire = json!({
+            "id": "wf-launch", "name": "Launch", "schema_version": 3,
+            "graph": {"nodes": [{
+                "kind": "agent_of_type", "id": "build", "agent_type": "researcher",
+                "task": {"group": "g", "node_type": "researcher", "action": "build"}
+            }], "edges": []}
+        });
+        for (field, value) in [
+            ("name", name),
+            ("project", project),
+            ("space", space),
+            ("start_folder", folder),
+        ] {
+            if let Some(value) = value {
+                wire["graph"]["nodes"][0][field] = json!(value);
+            }
+        }
+        crate::def::CompositeLibrary::new()
+            .resolve(&wire)
+            .expect("decode version 3 typed step")
+    }
+
+    #[tokio::test]
+    async fn a_typed_start_requires_a_nonblank_project_before_dispatch() {
+        let stores = SharedStores::new().await;
+        for (run_id, project, space, folder) in [
+            ("legacy", None, None, None),
+            ("space-only", None, Some("review"), None),
+            ("folder-only", None, None, Some("/work/partial")),
+            ("partial", None, Some("review"), Some("/work/partial")),
+            ("empty", Some(""), None, None),
+            ("whitespace", Some(" \t "), None, None),
+        ] {
+            let definition = typed_launch_definition(None, project, space, folder);
+            let counts = OfTypeCounts::default();
+            let report = stores
+                .engine(counts.spawner(false), 0)
+                .run(spec(run_id, definition), CancelToken::new())
+                .await
+                .expect("drive decoded definition");
+            assert_eq!(counts.starts(), 0, "{run_id} reached the typed spawner");
+            assert_eq!(counts.spawns(), 0, "{run_id} fell back to a route");
+            let rows = all_rows(&stores.db, run_id).await;
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| matches!(row.name.as_str(), "step_started" | "agent_spawned")),
+                "{run_id} recorded an attempt that never happened"
+            );
+            assert_eq!(
+                row_for(&rows, "step_failed", "build").payload["attempts"],
+                json!(0)
+            );
+            assert_eq!(report.status, RunStatus::Failed, "{run_id}: {report:?}");
+            let error = report.error.expect("target failure detail");
+            assert!(error.contains("project"), "{run_id}: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_of_type_request_carries_its_declared_name_and_target() {
+        let stores = SharedStores::new().await;
+        for (run_id, name, project, space, folder) in [
+            (
+                "atlas",
+                Some("atlas"),
+                Some("alpha"),
+                Some("review"),
+                Some("/work/a"),
+            ),
+            (
+                "nova",
+                Some("nova"),
+                Some("beta"),
+                Some("review"),
+                Some("/work/b"),
+            ),
+            ("build", None, Some("alpha"), Some("build"), Some("/work/a")),
+            ("alpha-default", None, Some("alpha"), None, None),
+            (
+                "alpha-named-default",
+                None,
+                Some("alpha"),
+                Some("default"),
+                None,
+            ),
+            ("beta-default", None, Some("beta"), None, Some("/work/beta")),
+        ] {
+            let definition = typed_launch_definition(name, project, space, folder);
+            let encoded = serde_json::to_value(&definition).expect("encode definition");
+            assert_eq!(
+                encoded["graph"]["nodes"][0].get("name"),
+                name.map(|s| json!(s)).as_ref()
+            );
+
+            let counts = OfTypeCounts::default();
+            let report = stores
+                .engine(counts.spawner(false), 0)
+                .run(spec(run_id, definition), CancelToken::new())
+                .await
+                .expect("drive decoded definition");
+            let started = counts.started.lock().expect("started");
+            let [request] = started.as_slice() else {
+                panic!("expected one typed start, got {started:?}");
+            };
+            assert_eq!(request.name.as_deref(), name);
+            assert_eq!(
+                request.target.as_ref().map(|target| (
+                    target.project.as_str(),
+                    target.space.as_deref(),
+                    target.start_folder.as_deref(),
+                )),
+                match run_id {
+                    "atlas" => Some(("alpha", Some("review"), Some("/work/a"))),
+                    "nova" => Some(("beta", Some("review"), Some("/work/b"))),
+                    "build" => Some(("alpha", Some("build"), Some("/work/a"))),
+                    // An omitted space stays omitted: the core alone names the default space.
+                    "alpha-default" => Some(("alpha", None, None)),
+                    "alpha-named-default" => Some(("alpha", Some("default"), None)),
+                    "beta-default" => Some(("beta", None, Some("/work/beta"))),
+                    _ => unreachable!(),
+                }
+            );
+            assert_eq!(report.output["build"], json!({ "built": true }));
+        }
     }
 
     /// An `agent_of_type` step starts one agent through `start_of_type`, and a second drive of
@@ -5510,6 +5692,7 @@ mod tests {
         counts: &OfTypeCounts,
         run_id: &str,
         attempts: u32,
+        definition: WorkflowDefinition,
     ) {
         let rows = all_rows(&stores.db, run_id).await;
         let marked: Vec<_> = rows
@@ -5520,7 +5703,10 @@ mod tests {
         assert_eq!(marked.len(), 1, "{rows:?}");
         let failed = marked[0].clone();
         assert_eq!(failed.payload["attempts"], json!(attempts), "{failed:?}");
-        let again = drive_of_type(stores, counts, run_id).await;
+        let again = stores
+            .engine(counts.spawner(false), 3)
+            .drive(spec(run_id, definition), CancelToken::new())
+            .await;
         assert_eq!(again.start, RunStart::NotStarted, "{:?}", again.result);
         assert!(
             matches!(
@@ -5542,11 +5728,79 @@ mod tests {
         let stores = SharedStores::new().await;
         let counts = OfTypeCounts::default();
         let run_id = "run-of-type-open";
+        let mut legacy = typed_launch_definition(None, None, None, None);
+        legacy.id = "wf-of-type".into();
         log_open_start(&stores, run_id, 0).await;
-        let driven = drive_of_type(&stores, &counts, run_id).await;
+        let driven = stores
+            .engine(counts.spawner(false), 3)
+            .drive(spec(run_id, legacy.clone()), CancelToken::new())
+            .await;
         assert_driven(&driven, RunStatus::Failed);
         assert_eq!(counts.starts(), 0);
-        assert_unknown_end_then_refused(&stores, &counts, run_id, 1).await;
+        assert_unknown_end_then_refused(&stores, &counts, run_id, 1, legacy).await;
+    }
+
+    #[tokio::test]
+    async fn recovery_after_an_interrupted_typed_start_reports_unknown_without_restarting() {
+        use tokio::sync::{mpsc, oneshot};
+        use tokio::time::timeout;
+
+        struct InterruptedStart {
+            counts: OfTypeCounts,
+            calls: mpsc::UnboundedSender<oneshot::Sender<AgentOutcome>>,
+        }
+
+        impl AgentSpawner for InterruptedStart {
+            async fn spawn(
+                &self,
+                _: AgentSpawnRequest,
+                _: CancelToken,
+            ) -> Result<AgentOutcome, AgentSpawnError> {
+                panic!("typed step called the route spawner")
+            }
+
+            async fn start_of_type(
+                &self,
+                _: AgentSpawnRequest,
+                _: CancelToken,
+            ) -> Result<AgentOutcome, AgentSpawnError> {
+                self.counts.starts.fetch_add(1, Ordering::SeqCst);
+                let (reply, result) = oneshot::channel();
+                self.calls.send(reply).expect("observer still present");
+                Ok(result.await.expect("no result before interruption"))
+            }
+        }
+
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-interrupted-typed-start";
+        let (calls, mut observed) = mpsc::unbounded_channel();
+        let limit = Duration::from_secs(10);
+        let mut reply = {
+            let spawner = InterruptedStart {
+                counts: counts.clone(),
+                calls,
+            };
+            let engine = stores.engine(spawner, 0);
+            let drive = engine.drive(spec(run_id, of_type_def("wf-of-type")), CancelToken::new());
+            tokio::select! {
+                driven = drive => panic!("first drive returned before interruption: {:?}", driven.result),
+                call = timeout(limit, observed.recv()) => call.expect("typed start timed out").expect("typed start"),
+            }
+        };
+        // Dropping the drive aborts its JoinSet. Wait for the leaf to drop its result receiver
+        // before recovery, so the first engine cannot still finish the step.
+        timeout(limit, reply.closed()).await.expect("leaf stopped");
+
+        let recovered = timeout(limit, drive_of_type(&stores, &counts, run_id))
+            .await
+            .expect("recovery returned");
+        assert_eq!(counts.starts(), 1, "recovery started a second agent");
+        assert_eq!(counts.spawns(), 0, "recovery called the route spawner");
+        assert_driven(&recovered, RunStatus::Failed);
+        let rows = all_rows(&stores.db, run_id).await;
+        let failed = row_for(&rows, "step_failed", "build");
+        assert_eq!(failed.payload[END_UNKNOWN_KEY], json!(true), "{failed:?}");
     }
 
     /// An open start whose result reached the cache (an engine stopped after the cache write and
@@ -5675,7 +5929,8 @@ mod tests {
         let driven = drive_of_type(&stores, &counts, run_id).await;
         assert_driven(&driven, RunStatus::Failed);
         assert_eq!(counts.starts(), 0);
-        assert_unknown_end_then_refused(&stores, &counts, run_id, 2).await;
+        assert_unknown_end_then_refused(&stores, &counts, run_id, 2, of_type_def("wf-of-type"))
+            .await;
     }
 
     /// Another step's events between this step's start and its end neither open nor end an
