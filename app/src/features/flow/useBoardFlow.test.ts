@@ -315,6 +315,60 @@ describe("useBoardFlow", () => {
     expect(f.asked).toEqual(["board"]);
   });
 
+  it("maps nothing again for a kept card the graph does not hold yet, and once when the graph that holds it lands", async () => {
+    const f = fakeReads();
+    const inputs: unknown[] = [];
+    const { result, rerender } = renderHook(
+      ({
+        version,
+        keep,
+        label,
+      }: {
+        version: number;
+        keep: ReadonlySet<string>;
+        label: (id: string) => string;
+      }) => {
+        const state = useBoardFlow(f.of("board"), BOARD_FLOW_WORDS, version, {
+          keep,
+          columnLabel: label,
+        });
+        if (state.state === "ready" && !inputs.includes(state.input))
+          inputs.push(state.input);
+        return state;
+      },
+      {
+        initialProps: {
+          version: 1,
+          keep: new Set(["a", "c"]) as ReadonlySet<string>,
+          label: (id: string) => id,
+        },
+      },
+    );
+    await f.answer("board", boardOf("a", "b", "c"));
+    const first = result.current;
+    if (first.state !== "ready") throw new Error(first.state);
+    expect(inputs).toHaveLength(1);
+
+    // The board read names a new card before the graph read answers.
+    rerender({ version: 2, keep: new Set(["a", "c", "n"]), label: (id) => id });
+    expect(result.current.state === "ready" && result.current.input).toBe(
+      first.input,
+    );
+    expect(inputs).toHaveLength(1);
+
+    // A new label function that says the kept cards' columns the same way.
+    rerender({
+      version: 2,
+      keep: new Set(["a", "c", "n"]),
+      label: (id) => `${id}`,
+    });
+    expect(inputs).toHaveLength(1);
+
+    await f.answer("board", boardOf("a", "b", "c", "n"));
+    expect(ids(result.current)).toEqual(["a", "c", "n"]);
+    expect(inputs).toHaveLength(2);
+  });
+
   it("keeps the same input when a read answers the same graph again", async () => {
     const f = fakeReads();
     const { result, rerender } = renderHook(

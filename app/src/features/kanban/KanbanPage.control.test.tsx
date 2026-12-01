@@ -12,6 +12,7 @@ import {
   type KanbanBoard,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { setLinkStatus } from "@/lib/remote/linkStatus";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -1021,6 +1022,45 @@ describe("the board's layout", () => {
     await waitFor(() => expect(laidOut).toHaveLength(2));
     await settle();
     expect(laidOut).toEqual(["4 boxes, 0 ties", "5 boxes, 0 ties"]);
+  });
+
+  it("lays the flow out once for a board read that adds a card the search finds", async () => {
+    kept.set("kanban.layout", "flow");
+    page();
+    await waitFor(() => expect(laidOut).toEqual(["4 boxes, 0 ties"]));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Search cards" }),
+    );
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "Card c " },
+    });
+    await waitFor(() =>
+      expect(laidOut).toEqual(["4 boxes, 0 ties", "1 boxes, 0 ties"]),
+    );
+    const settle = async () => {
+      for (let n = 0; n < 5; n += 1) await act(async () => {});
+    };
+
+    board.free_cards.push({
+      ...card("n", "backlog", 80, null),
+      title: "Card c too",
+    });
+    const graphReads = calls("hylla_kanban_board_graph").length;
+    // A link that comes back reads the board at once.
+    act(() => setLinkStatus("live"));
+    await waitFor(() =>
+      expect(calls("hylla_kanban_board_graph").length).toBeGreaterThan(
+        graphReads,
+      ),
+    );
+    await waitFor(() => expect(laidOut).toHaveLength(3));
+    await settle();
+    expect(laidOut).toEqual([
+      "4 boxes, 0 ties",
+      "1 boxes, 0 ties",
+      "2 boxes, 0 ties",
+    ]);
+    act(() => setLinkStatus("connecting"));
   });
 
   it("opens on the layout saved on this device", async () => {

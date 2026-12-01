@@ -124,6 +124,8 @@ interface Answer {
   readonly read: ReadFlowGraph;
   /** The last good answer; undefined while no read of it has succeeded. */
   readonly graph: FlowRead | null | undefined;
+  /** `graph` as JSON, so a later read compares with it serializing only itself. */
+  readonly text: string | undefined;
   readonly error: string | null;
 }
 
@@ -134,20 +136,31 @@ interface Wanted {
   readonly version: unknown;
 }
 
-const sameSet = (
-  a: ReadonlySet<string> | null,
-  b: ReadonlySet<string> | null,
-) =>
-  a === b ||
-  (a !== null &&
-    b !== null &&
-    a.size === b.size &&
-    [...a].every((id) => b.has(id)));
-
-/** A read answered again with the same cards and ties. */
-const sameAnswer = (a: FlowRead | null, b: FlowRead | null) =>
-  a === b ||
-  (a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
+/**
+ * What the caller's shape changes in the mapping of `graph`, as text: the
+ * kept ids the graph holds, or "*" when it keeps every card, and the words
+ * of each column those cards are in. Two shapes with the same text map the
+ * graph to the same content, so a kept id the graph does not hold yet, or a
+ * renamed column no shown card is in, maps and lays out nothing again. One
+ * pass over the cards.
+ */
+function shapeText(graph: FlowRead | null, shape: FlowShape): string {
+  if (graph === null) return "";
+  const { keep, columnLabel } = shape;
+  const held: string[] = [];
+  const labels = new Map<string, string>();
+  let all = true;
+  for (const card of graph.cards) {
+    if (keep !== null && !keep.has(card.id)) {
+      all = false;
+      continue;
+    }
+    held.push(card.id);
+    if (card.column !== null && !labels.has(card.column))
+      labels.set(card.column, columnLabel(card.column));
+  }
+  return JSON.stringify([all ? "*" : held, [...labels]]);
+}
 
 const sameWanted = (a: Wanted, b: Wanted) =>
   a.read === b.read && a.words === b.words && Object.is(a.version, b.version);
@@ -165,8 +178,9 @@ interface Shown {
  *   graph: the view says it is reading until its answer comes.
  * @param words the words of this read's states; a constant.
  * @param version the caller's live-update signal: each new value reads again.
- * @param shape what of the read to show; a new set holding the same cards
- *   maps nothing again. A new label function maps again: keep it stable.
+ * @param shape what of the read to show; a new set or label function that
+ *   leaves the shown cards and their column words the same maps nothing
+ *   again.
  * @param hidden true while the view is not on screen: it starts no read and
  *   maps nothing, and keeps what it showed. Shown again, it reads once if
  *   the version moved meanwhile.
@@ -211,21 +225,24 @@ export function useBoardFlow(
         running.current = false;
         if (!alive.current) return;
         const latest = wanted.current;
-        if (latest?.read === run)
+        if (latest?.read === run) {
+          const text = graph === undefined ? undefined : JSON.stringify(graph);
           setAnswer((prev) => {
-            const kept = prev?.read === run ? prev.graph : undefined;
+            const was = prev?.read === run ? prev : null;
             if (graph === undefined)
-              return kept !== undefined
-                ? { read: run, graph: kept, error }
-                : { read: run, graph: undefined, error };
+              return {
+                read: run,
+                graph: was?.graph,
+                text: was?.text,
+                error,
+              };
             // The same graph keeps its identity: nothing is mapped or laid
             // out again.
-            if (kept !== undefined && sameAnswer(kept, graph))
-              return prev !== null && prev.error === null
-                ? prev
-                : { read: run, graph: kept, error: null };
-            return { read: run, graph, error: null };
+            if (was !== null && was.text === text)
+              return was.error === null ? was : { ...was, error: null };
+            return { read: run, graph, text, error: null };
           });
+        }
         if (
           latest !== null &&
           latest !== ask &&
@@ -242,20 +259,18 @@ export function useBoardFlow(
     start(ask, ask.read);
   }, [read, words, version, hidden]);
 
-  const keepRef = useRef(shape.keep);
-  if (!sameSet(keepRef.current, shape.keep)) keepRef.current = shape.keep;
   // While hidden, what is shown stays as it was when the view went away.
   const shownRef = useRef<Shown>({
     read,
     answer,
-    keep: keepRef.current,
+    keep: shape.keep,
     columnLabel: shape.columnLabel,
   });
   if (!hidden)
     shownRef.current = {
       read,
       answer,
-      keep: keepRef.current,
+      keep: shape.keep,
       columnLabel: shape.columnLabel,
     };
   const { keep, columnLabel } = shownRef.current;
@@ -263,10 +278,17 @@ export function useBoardFlow(
   const held = shownRef.current.answer;
   const shown = held !== null && held.read === showing ? held : null;
   const graph = shown?.graph;
+  const shapeNow = useMemo(
+    () => (graph === undefined ? "" : shapeText(graph, { keep, columnLabel })),
+    [graph, keep, columnLabel],
+  );
+  // Mapped again only when the graph or what the shape changes in it moves:
+  // the layout starts for each new input.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `shapeNow` holds what `keep` and `columnLabel` change in the mapping.
   const mapped = useMemo(
     () =>
       graph === undefined ? null : boardFlowState(graph, { keep, columnLabel }),
-    [graph, keep, columnLabel],
+    [graph, shapeNow],
   );
 
   if (showing === null) return { state: "none", words: words.none };
