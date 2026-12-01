@@ -41,11 +41,15 @@ const GraphPage = lazyWithRetry(
         import.meta.env.DEV &&
           new URLSearchParams(window.location.search).has("flowbench")
         ? import("../flow/FlowBench")
-        : import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true" &&
-            new URLSearchParams(window.location.search).get("inspection") ===
-              "compare"
-          ? import("./NodeInspectionComparison")
-          : import("./GraphPage"),
+        : // `?flowboard=<card id>`: the board's flow view around that card, dev only.
+          import.meta.env.DEV &&
+            new URLSearchParams(window.location.search).has("flowboard")
+          ? import("../flow/BoardFlow")
+          : import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true" &&
+              new URLSearchParams(window.location.search).get("inspection") ===
+                "compare"
+            ? import("./NodeInspectionComparison")
+            : import("./GraphPage"),
   { what: "the graph" },
 );
 
