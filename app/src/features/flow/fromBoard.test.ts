@@ -1,0 +1,386 @@
+import type {
+  KanbanCardEdge,
+  KanbanCardGraph,
+  KanbanGraphCard,
+} from "@/lib/hylla";
+import { describe, expect, it, vi } from "vitest";
+import { fromBoard, leftOutWords, shownWords } from "./fromBoard";
+import { levelLayout } from "./layout/levelLayout";
+
+const NONE_LEFT = {
+  cards: 0,
+  not_shown: 0,
+  ties_unread: false,
+  links_elsewhere: 0,
+  waits_elsewhere: 0,
+  waits_out_of_sight: 0,
+  duties_unreadable: 0,
+};
+
+function card(
+  id: string,
+  over: Partial<KanbanGraphCard> = {},
+): KanbanGraphCard {
+  return {
+    id,
+    key: `key-${id}`,
+    title: `Card ${id}`,
+    column: "Ready",
+    archived: false,
+    ...over,
+  };
+}
+
+function read(
+  cards: KanbanGraphCard[],
+  edges: KanbanCardEdge[],
+): KanbanCardGraph {
+  return { cards, edges, waits_on_focus: "not_read", left_out: NONE_LEFT };
+}
+
+/** Each box's level after a real layout of the mapped graph, by card id. */
+function levels(g: KanbanCardGraph): Map<string, number> {
+  const input = fromBoard(g);
+  const laid = levelLayout(input.graph);
+  return new Map(input.nodes.map((n, i) => [n.id, laid.level[i]]));
+}
+
+describe("fromBoard", () => {
+  it("maps each board shape to boxes and edges with the goal up", () => {
+    const cases: {
+      name: string;
+      graph: KanbanCardGraph;
+      nodes: string[];
+      edges: {
+        id: string;
+        kind: "level" | "wait";
+        upper: string;
+        lower: string;
+      }[];
+      dropped: number;
+    }[] = [
+      {
+        name: "an empty board",
+        graph: read([], []),
+        nodes: [],
+        edges: [],
+        dropped: 0,
+      },
+      {
+        name: "a card with no links",
+        graph: read([card("a")], []),
+        nodes: ["a"],
+        edges: [],
+        dropped: 0,
+      },
+      {
+        name: "a parent and its sub-cards",
+        graph: read(
+          [card("p"), card("s1"), card("s2")],
+          [
+            { from: "s1", to: "p", kind: "parent" },
+            { from: "s2", to: "p", kind: "parent" },
+          ],
+        ),
+        nodes: ["p", "s1", "s2"],
+        edges: [
+          { id: "parent:s1->p", kind: "level", upper: "p", lower: "s1" },
+          { id: "parent:s2->p", kind: "level", upper: "p", lower: "s2" },
+        ],
+        dropped: 0,
+      },
+      {
+        name: "links in and out",
+        graph: read(
+          [card("f"), card("in"), card("out")],
+          [
+            { from: "in", to: "f", kind: "link", entry: "e1" },
+            { from: "f", to: "out", kind: "link" },
+          ],
+        ),
+        nodes: ["f", "in", "out"],
+        edges: [
+          { id: "link:in->f", kind: "level", upper: "in", lower: "f" },
+          { id: "link:f->out", kind: "level", upper: "f", lower: "out" },
+        ],
+        dropped: 0,
+      },
+      {
+        name: "a cycle of links",
+        graph: read(
+          [card("a"), card("b"), card("c")],
+          [
+            { from: "a", to: "b", kind: "link" },
+            { from: "b", to: "c", kind: "link" },
+            { from: "c", to: "a", kind: "link" },
+          ],
+        ),
+        nodes: ["a", "b", "c"],
+        edges: [
+          { id: "link:a->b", kind: "level", upper: "a", lower: "b" },
+          { id: "link:b->c", kind: "level", upper: "b", lower: "c" },
+          { id: "link:c->a", kind: "level", upper: "c", lower: "a" },
+        ],
+        dropped: 0,
+      },
+      {
+        name: "a blocked-by is a wait edge",
+        graph: read(
+          [card("w"), card("on")],
+          [{ from: "w", to: "on", kind: "wait" }],
+        ),
+        nodes: ["w", "on"],
+        edges: [{ id: "wait:w->on", kind: "wait", upper: "w", lower: "on" }],
+        dropped: 0,
+      },
+      {
+        name: "an edge to a card outside the read, and a repeat, are dropped",
+        graph: read(
+          [card("a"), card("b")],
+          [
+            { from: "a", to: "gone", kind: "link" },
+            { from: "a", to: "b", kind: "link" },
+            { from: "a", to: "b", kind: "link", entry: "e2" },
+          ],
+        ),
+        nodes: ["a", "b"],
+        edges: [{ id: "link:a->b", kind: "level", upper: "a", lower: "b" }],
+        dropped: 2,
+      },
+    ];
+    for (const c of cases) {
+      const out = fromBoard(c.graph);
+      const ids = out.nodes.map((n) => n.id);
+      expect(ids, c.name).toEqual(c.nodes);
+      expect(out.focus, c.name).toBe(c.nodes[0] ?? null);
+      expect(out.dropped, c.name).toBe(c.dropped);
+      expect(out.graph.width.length, c.name).toBe(c.nodes.length);
+      expect(out.width.length, c.name).toBe(c.nodes.length);
+      const got = out.edges.map((e, k) => ({
+        id: e.id,
+        kind: e.kind,
+        upper: ids[out.graph.upper[k]],
+        lower: ids[out.graph.lower[k]],
+      }));
+      expect(got, c.name).toEqual(c.edges);
+      expect(Array.from(out.graph.kind), c.name).toEqual(
+        c.edges.map((e) => (e.kind === "wait" ? 1 : 0)),
+      );
+    }
+  });
+
+  it("says each card's title, or its key, and its column", () => {
+    const out = fromBoard(
+      read(
+        [
+          card("a"),
+          card("b", { title: null, column: null }),
+          card("c", { archived: true, column: "Done" }),
+        ],
+        [],
+      ),
+    );
+    expect(out.nodes).toEqual([
+      { id: "a", title: "Card a", detail: "Ready" },
+      { id: "b", title: "key-b", detail: "No column" },
+      { id: "c", title: "Card c", detail: "Done · archived" },
+    ]);
+  });
+
+  it("lays a parent before its sub-cards", () => {
+    const at = levels(
+      read(
+        [card("s"), card("p"), card("g")],
+        [
+          { from: "s", to: "p", kind: "parent" },
+          { from: "p", to: "g", kind: "parent" },
+        ],
+      ),
+    );
+    expect(at.get("g")).toBe(0);
+    expect(at.get("p")).toBe(1);
+    expect(at.get("s")).toBe(2);
+  });
+
+  it("never moves a box for a blocked-by", () => {
+    const cards = [card("p"), card("s1"), card("s2"), card("x")];
+    const ties: KanbanCardEdge[] = [
+      { from: "s1", to: "p", kind: "parent" },
+      { from: "s2", to: "p", kind: "parent" },
+    ];
+    const without = levelLayout(fromBoard(read(cards, ties)).graph);
+    const waits: KanbanCardEdge[] = [
+      ...ties,
+      { from: "p", to: "s2", kind: "wait" },
+      { from: "s1", to: "x", kind: "wait" },
+      { from: "x", to: "p", kind: "wait" },
+    ];
+    const withWaits = levelLayout(fromBoard(read(cards, waits)).graph);
+    expect(Array.from(withWaits.level)).toEqual(Array.from(without.level));
+    expect(Array.from(withWaits.x)).toEqual(Array.from(without.x));
+    expect(Array.from(withWaits.y)).toEqual(Array.from(without.y));
+  });
+
+  it("lays out a cycle of links without throwing", () => {
+    const at = levels(
+      read(
+        [card("a"), card("b"), card("c")],
+        [
+          { from: "a", to: "b", kind: "link" },
+          { from: "b", to: "c", kind: "link" },
+          { from: "c", to: "a", kind: "link" },
+        ],
+      ),
+    );
+    expect(new Set(at.values()).size).toBe(3);
+  });
+
+  it("maps 1,000 cards and 2,997 edges with one lookup per card and three per edge", () => {
+    const n = 1000;
+    const cards = Array.from({ length: n }, (_, i) => card(`c${i}`));
+    const edges: KanbanCardEdge[] = [];
+    for (let i = 1; i < n; i += 1) {
+      edges.push({
+        from: `c${i}`,
+        to: `c${Math.floor(i / 4)}`,
+        kind: "parent",
+      });
+      edges.push({ from: `c${i}`, to: `c${(i * 7) % n}`, kind: "link" });
+      edges.push({ from: `c${i}`, to: `c${(i * 13) % n}`, kind: "wait" });
+    }
+    expect(edges.length).toBe(2997);
+    const big = read(cards, edges);
+    const lookups = [
+      vi.spyOn(Map.prototype, "get"),
+      vi.spyOn(Map.prototype, "has"),
+      vi.spyOn(Set.prototype, "has"),
+    ];
+    let out: ReturnType<typeof fromBoard>;
+    let calls: number;
+    try {
+      out = fromBoard(big);
+      calls = lookups.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+    } finally {
+      for (const spy of lookups) spy.mockRestore();
+    }
+    expect(calls).toBe(n + 3 * edges.length);
+    expect(out.nodes.map((node) => node.id)).toEqual(cards.map((c) => c.id));
+    expect(out.dropped).toBe(0);
+    expect(out.edges.length).toBe(edges.length);
+    const ids = out.nodes.map((node) => node.id);
+    edges.forEach((edge, k) => {
+      const upperIsFrom = edge.kind !== "parent";
+      expect(ids[out.graph.upper[k]]).toBe(upperIsFrom ? edge.from : edge.to);
+      expect(ids[out.graph.lower[k]]).toBe(upperIsFrom ? edge.to : edge.from);
+    });
+  });
+});
+
+describe("leftOutWords", () => {
+  it("names each part the read left out, in words", () => {
+    const cases: {
+      name: string;
+      left: Partial<typeof NONE_LEFT>;
+      words: string[];
+    }[] = [
+      { name: "nothing left out", left: {}, words: [] },
+      {
+        name: "one card",
+        left: { cards: 1 },
+        words: ["1 more card past the limit."],
+      },
+      {
+        name: "one card or entry not shown",
+        left: { not_shown: 1 },
+        words: ["1 card or entry near this card you are not shown."],
+      },
+      {
+        name: "every part",
+        left: {
+          cards: 3,
+          not_shown: 2,
+          ties_unread: true,
+          links_elsewhere: 1,
+          waits_elsewhere: 4,
+          waits_out_of_sight: 1,
+          duties_unreadable: 2,
+        },
+        words: [
+          "3 more cards past the limit.",
+          "2 cards or entries near this card you are not shown.",
+          "More ties exist than were read.",
+          "1 link to something that is not a card.",
+          "4 waits on a card outside this graph.",
+          "1 wait you may not be told of.",
+          "2 duties could not be read.",
+        ],
+      },
+    ];
+    const notRead =
+      "Cards that wait on this card show only when another tie brings them in.";
+    for (const c of cases) {
+      const g = read([card("a")], []);
+      expect(
+        leftOutWords({ ...g, left_out: { ...NONE_LEFT, ...c.left } }),
+        c.name,
+      ).toEqual([...c.words, notRead]);
+    }
+  });
+});
+
+describe("shownWords", () => {
+  it("counts boxes and ties in words, singular for one, and names what was not drawn", () => {
+    const cases: {
+      name: string;
+      graph: KanbanCardGraph;
+      words: string[];
+    }[] = [
+      {
+        name: "one card with no ties",
+        graph: read([card("a")], []),
+        words: ["1 card · 0 ties", "This card has no ties."],
+      },
+      {
+        name: "two cards and one tie",
+        graph: read(
+          [card("a"), card("b")],
+          [{ from: "a", to: "b", kind: "link" }],
+        ),
+        words: ["2 cards · 1 tie"],
+      },
+      {
+        name: "one tie not drawn",
+        graph: read(
+          [card("a"), card("b")],
+          [
+            { from: "a", to: "b", kind: "link" },
+            { from: "a", to: "gone", kind: "link" },
+          ],
+        ),
+        words: [
+          "2 cards · 1 tie",
+          "1 tie not drawn: an end is not a card here, or it repeats a tie.",
+        ],
+      },
+      {
+        name: "two ties not drawn",
+        graph: read(
+          [card("a"), card("b"), card("c")],
+          [
+            { from: "a", to: "b", kind: "link" },
+            { from: "b", to: "c", kind: "parent" },
+            { from: "a", to: "gone", kind: "link" },
+            { from: "a", to: "b", kind: "link", entry: "e1" },
+          ],
+        ),
+        words: [
+          "3 cards · 2 ties",
+          "2 ties not drawn: an end is not a card here, or it repeats a tie.",
+        ],
+      },
+    ];
+    for (const c of cases) {
+      expect(shownWords(fromBoard(c.graph)), c.name).toEqual(c.words);
+    }
+  });
+});
