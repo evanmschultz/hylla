@@ -4262,12 +4262,54 @@ GATE_FLAKES=/owned/flakes
         );
     }
 
-    /// The board specs' term.
-    fn board_specs_term(filter: &str) -> RealAppTerm<'_> {
+    /// The board specs' term, or what is wrong. A program's term must start with `binary(…)`:
+    /// a fuzzy `test(…)` matches by test name, so it is not the suite's term.
+    fn find_board_specs_term(filter: &str) -> Result<RealAppTerm<'_>, String> {
         real_app_terms(filter)
             .into_iter()
-            .find(|t| t.suites.iter().any(|s| s == "real_app_board_specs"))
-            .expect("the board suite's term")
+            .find(|t| {
+                let text = t.text.trim();
+                let text = text.strip_prefix("package(=hylla-app) & ").unwrap_or(text);
+                t.suites.iter().any(|s| s == "real_app_board_specs")
+                    && (t.layout == Layout::Module || text.starts_with("binary("))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "no `binary(real_app_board_specs)` or `it` module term for the board suite in {filter}"
+                )
+            })
+    }
+
+    /// The board specs' term.
+    fn board_specs_term(filter: &str) -> RealAppTerm<'_> {
+        find_board_specs_term(filter).unwrap_or_else(|p| panic!("{p}"))
+    }
+
+    /// The control on the board suite's term: a fuzzy `test(…)` naming the suite is not it.
+    #[test]
+    fn a_fuzzy_test_term_is_not_the_board_suite() {
+        let skipped = "real_app_quit_at_once_keeps_a_burst_of_stored_writes";
+        for filter in [
+            format!("test(real_app_board_specs) & not test(={skipped})"),
+            format!("package(=hylla-app) & test(=real_app_board_specs) & not test(={skipped})"),
+        ] {
+            let problem = find_board_specs_term(&filter).err();
+            assert!(
+                problem
+                    .as_deref()
+                    .is_some_and(|p| p.contains("no `binary(real_app_board_specs)`")),
+                "{filter}: {problem:?}"
+            );
+        }
+        for filter in [
+            format!("binary(real_app_board_specs) & not test(={skipped})"),
+            format!("package(=hylla-app) & binary(=real_app_board_specs) & not test(={skipped})"),
+            format!(
+                "binary(=it) & test(/^real_app_board_specs::/) & not test(=real_app_board_specs::{skipped})"
+            ),
+        ] {
+            assert!(find_board_specs_term(&filter).is_ok(), "{filter}");
+        }
     }
 
     #[test]
@@ -4332,13 +4374,33 @@ GATE_FLAKES=/owned/flakes
         ),
     ];
 
+    /// Whether `main`, the text of a `tests/it/main.rs`, declares the module `name`: a
+    /// `mod name;` line, after its attributes and a `pub`.
+    fn declares_module(main: &str, name: &str) -> bool {
+        main.lines().any(|line| {
+            let mut line = line.split("//").next().unwrap_or("").trim();
+            while line.starts_with("#[") {
+                match line.find(']') {
+                    Some(close) => line = line[close + 1..].trim_start(),
+                    None => return false,
+                }
+            }
+            let line = line.strip_prefix("pub ").unwrap_or(line);
+            line.strip_prefix("mod ")
+                .and_then(|rest| rest.trim().strip_suffix(';'))
+                .is_some_and(|m| m.trim() == name)
+        })
+    }
+
     /// The `real_app_*` suites under `tests`, each with where it sits: `tests/x.rs` a program,
-    /// `tests/it/x.rs` or `tests/it/x/mod.rs` a module of `it`. A suite in both is a half-done
-    /// move, named in the problems.
+    /// `tests/it/x.rs` or `tests/it/x/mod.rs` a module of `it` when `tests/it/main.rs`
+    /// declares it, as cargo compiles no other. A suite in both is a half-done move, named in the
+    /// problems.
     fn real_app_suites_found(tests: &Path) -> (BTreeMap<String, Layout>, Vec<String>) {
         let mut found = BTreeMap::new();
         let mut problems = Vec::new();
         let one = tests.join("it");
+        let main = std::fs::read_to_string(one.join("main.rs")).ok();
         for (dir, layout) in [(tests, Layout::Program), (one.as_path(), Layout::Module)] {
             if !dir.is_dir() {
                 continue;
@@ -4353,6 +4415,11 @@ GATE_FLAKES=/owned/flakes
                     _ => continue,
                 };
                 if !suite.starts_with("real_app_") {
+                    continue;
+                }
+                if layout == Layout::Module
+                    && !main.as_deref().is_some_and(|m| declares_module(m, &suite))
+                {
                     continue;
                 }
                 if found.insert(suite.clone(), layout).is_some() {
@@ -4429,20 +4496,32 @@ GATE_FLAKES=/owned/flakes
     }
 
     /// A suite moved into `it` while the filter keeps its program form is named, and so are a
-    /// module form for a program, a suite in both places, and a group naming a missing module.
+    /// module form for a program, a suite in both places, and a group naming a missing module. A
+    /// module `tests/it/main.rs` does not declare is no suite.
     #[test]
     fn a_real_app_term_in_the_wrong_layout_is_named() {
         let dir = tempfile::tempdir().unwrap();
         let tests = dir.path();
-        let put = |rel: &str| {
+        let write = |rel: &str, text: &str| {
             let path = tests.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "").unwrap();
+            std::fs::write(path, text).unwrap();
         };
+        let put = |rel: &str| write(rel, "");
         put("real_app_files.rs");
-        put("it/main.rs");
         put("it/real_app_card_text.rs");
         put("it/real_app_board_specs/mod.rs");
+        put("it/real_app_undeclared.rs");
+        // With no `main.rs`, cargo builds no `it`, so no module of it is a suite.
+        let (found, _) = real_app_suites_found(tests);
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["real_app_files"]);
+        write(
+            "it/main.rs",
+            "mod common;\n#[cfg(test)] pub mod real_app_card_text; // the card text\nmod real_app_board_specs;\n// mod real_app_undeclared;\n",
+        );
+        let (found, _) = real_app_suites_found(tests);
+        assert!(!found.contains_key("real_app_undeclared"), "{found:?}");
+        assert_eq!(found.get("real_app_card_text"), Some(&Layout::Module));
         let good =
             "binary(real_app_files) | binary(=it) & test(/^real_app_(card_text|board_specs)::/)";
         assert_eq!(
@@ -4471,6 +4550,11 @@ GATE_FLAKES=/owned/flakes
             );
         }
         put("it/real_app_files.rs");
+        assert!(real_app_suite_problems(good, tests, &[]).is_empty());
+        write(
+            "it/main.rs",
+            "mod real_app_card_text;\nmod real_app_board_specs;\nmod real_app_files;\n",
+        );
         let problems = real_app_suite_problems(good, tests, &[]);
         assert!(
             problems

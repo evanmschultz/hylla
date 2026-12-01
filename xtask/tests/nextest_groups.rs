@@ -71,12 +71,14 @@ const ONE_PROGRAM: &str = "it";
 
 /// What one filter selects by name: the programs it names, the test files it names (as programs,
 /// or as modules of [`ONE_PROGRAM`]; [`ONE_PROGRAM`] itself when it selects all of it), which of
-/// those are modules, its exact tests, and what it writes that this cannot read.
+/// those are modules, which it selects whole (a `binary(=x)` with no `test(…)` after it, or a
+/// `test(/^m::/)` of [`ONE_PROGRAM`]), its exact tests, and what it writes that this cannot read.
 #[derive(Debug, Default, PartialEq)]
 struct Selection {
     binaries: Vec<String>,
     suites: Vec<String>,
     modules: Vec<String>,
+    whole: Vec<String>,
     tests: Vec<Exact>,
     problems: Vec<String>,
 }
@@ -250,10 +252,10 @@ fn selection(filter: &str) -> Selection {
     let mut depth = 0usize;
     // The open scope: its depth, its program, and whether a `test(…)` selected inside it.
     let mut scope: Option<(usize, Scope, bool)> = None;
-    let end = |s: &mut Selection, scope: Option<(usize, Scope, bool)>| {
-        if let Some((_, Scope::One, false)) = scope {
-            suite(s, ONE_PROGRAM);
-        }
+    let end = |s: &mut Selection, scope: Option<(usize, Scope, bool)>| match scope {
+        Some((_, Scope::One, false)) => suite(s, ONE_PROGRAM),
+        Some((_, Scope::Program(Some(program)), false)) => s.whole.push(program),
+        _ => {}
     };
     for token in tokens(filter) {
         match token {
@@ -331,8 +333,15 @@ fn selection(filter: &str) -> Selection {
                     },
                     (Some(Scope::One), None) => match regex_modules(arg) {
                         Some(modules) => {
+                            // `^m::` holds all of `m`; `^m::inner::` only a part.
+                            let whole = arg
+                                .strip_suffix("::/")
+                                .is_some_and(|body| !body.contains("::"));
                             for m in modules {
                                 module(&mut s, &m);
+                                if whole {
+                                    s.whole.push(m);
+                                }
                             }
                         }
                         None => s.problems.push(format!(
@@ -636,6 +645,10 @@ fn deadline_split_problems(config: &toml::Value) -> Vec<String> {
             "the deadline group's whole targets: {whole:?}, want [{DEADLINE_BINARY:?}]"
         ));
     }
+    let deadline_packages: Vec<&str> = deadline
+        .iter()
+        .flat_map(|f| exact(f, "package(="))
+        .collect();
     let timing = members(config, "timing");
     for filter in &timing {
         let s = selection(filter);
@@ -657,6 +670,25 @@ fn deadline_split_problems(config: &toml::Value) -> Vec<String> {
         }
         if s.suites.iter().any(|s| s == DEADLINE_BINARY) {
             problems.push(format!("{DEADLINE_BINARY} is in timing: {filter}"));
+        }
+        // A whole test file, or a whole `it` of a package with deadline tests, takes them too.
+        for file in &s.whole {
+            if DEADLINE_TESTS
+                .iter()
+                .any(|(f, _)| *f == Some(file.as_str()))
+            {
+                problems.push(format!(
+                    "{file} holds a deadline test and is in timing: {filter}"
+                ));
+            }
+        }
+        if s.suites.iter().any(|s| s == ONE_PROGRAM) {
+            let packages = exact(filter, "package(=");
+            if packages.is_empty() || packages.iter().any(|p| deadline_packages.contains(p)) {
+                problems.push(format!(
+                    "the whole `{ONE_PROGRAM}` of {packages:?}, a package with deadline tests, is in timing: {filter}"
+                ));
+            }
         }
     }
     let timing_suites: Vec<String> = timing
@@ -784,7 +816,8 @@ fn with_timing(mut config: toml::Value, filter: &str) -> toml::Value {
 }
 
 /// A deadline test put in `timing` is named whatever the filter writes before it: no program, a
-/// loose program, `kind(…)`, the wrong program, or its whole name under [`ONE_PROGRAM`]. nextest
+/// loose program, `kind(…)`, the wrong program, or its whole name under [`ONE_PROGRAM`]; and so
+/// is a whole test file that holds one, or a whole [`ONE_PROGRAM`] of a package that has one. nextest
 /// gives a test the group of the first override that matches it, so any of these, written first,
 /// would take it out of every round.
 #[test]
@@ -815,12 +848,35 @@ fn a_deadline_test_in_timing_is_named_however_its_program_is_written() {
                 "package(=hylla-runtime) & binary(=it) & test(=agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process)",
                 "tests::a_deadline_ends_the_agent_and_leaves_no_process is in timing",
             ),
+            (
+                "package(=hylla-sessions) & binary(=it) & test(/^daemon::/)",
+                "daemon holds a deadline test and is in timing",
+            ),
+            (
+                "package(=hylla-sessions) & binary(=hardening)",
+                "hardening holds a deadline test and is in timing",
+            ),
+            (
+                "package(=hylla-sessions) & binary(=it)",
+                "a package with deadline tests, is in timing",
+            ),
+            ("binary(=it)", "a package with deadline tests, is in timing"),
         ] {
             let problems = deadline_split_problems(&with_timing(config.clone(), filter));
             assert!(
                 problems.iter().any(|p| p.contains(why)),
                 "{filter}: {problems:?}"
             );
+        }
+        // The controls: a part of a deadline test file, or the whole `it` of a package with no
+        // deadline test, holds none of them.
+        for filter in [
+            "package(=hylla-sessions) & binary(=it) & test(/^daemon::inner::/)",
+            "package(=hylla-sessions) & binary(=daemon) & test(=another_test)",
+            "package(=hylla-cli) & binary(=it)",
+        ] {
+            let problems = deadline_split_problems(&with_timing(config.clone(), filter));
+            assert!(problems.is_empty(), "{filter}: {problems:?}");
         }
     }
 }

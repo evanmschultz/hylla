@@ -1219,16 +1219,18 @@ pub fn read_junit(doc: &str, inner: &Path) -> Result<Report> {
             // A name two binaries share cannot say whose inner run was kept. A test that is a
             // module of the one program `it` (`real_app_x::t`) may have kept its run under its
             // own `t`, which counts only when no other test ends in that `t`. A test of any
-            // other program never reads a run kept under a shorter name.
+            // other program never reads a run kept under a shorter name, and a test with no
+            // module path reads its own name only when no module's test ends in it either.
             let short = short_name(test);
-            let kept = (names.get(test) == Some(&1))
-                .then(|| kept_inner(inner, test))
-                .flatten()
-                .or_else(|| {
-                    (binary.ends_with("::it") && short != test && shorts.get(short) == Some(&1))
-                        .then(|| kept_inner(inner, short))
-                        .flatten()
-                });
+            let kept = (names.get(test) == Some(&1)
+                && (short != test || shorts.get(test) == Some(&1)))
+            .then(|| kept_inner(inner, test))
+            .flatten()
+            .or_else(|| {
+                (binary.ends_with("::it") && short != test && shorts.get(short) == Some(&1))
+                    .then(|| kept_inner(inner, short))
+                    .flatten()
+            });
             let cause = if f.name == "error" {
                 Cause::Real(format!("nextest error {kind}"))
             } else {
@@ -5056,6 +5058,40 @@ exit "$CODE"
                 matches!(cause, Cause::Timeout(_)),
                 timeout,
                 "{binary}: {cause:?}"
+            );
+        }
+    }
+
+    /// A test with no module path never reads a run kept under its name when a module's test of
+    /// the one program ends in the same name: that file can be the module test's.
+    #[test]
+    fn a_test_without_a_module_reads_its_name_only_when_no_module_test_ends_in_it() {
+        let lead = panicked(BOARD_SPECS.1, "vitest exited exit status: 1");
+        let dir = tempfile::tempdir().unwrap();
+        for (file, key) in [
+            (format!("{}.json", BOARD_SPECS.1), "timeout-once-first"),
+            (
+                format!("{}.gate.json", BOARD_SPECS.1),
+                "timeout-once-first-extra",
+            ),
+        ] {
+            let v = probe(VITEST_PROBES, key);
+            std::fs::write(dir.path().join(file), serde_json::to_string(&v).unwrap()).unwrap();
+        }
+        let program = ("hylla-app::real_app_board_specs", BOARD_SPECS.1);
+        let full = format!("real_app_board_specs::{}", BOARD_SPECS.1);
+        let alone = junit(&[(program, Some((FAILED, &lead)))]);
+        let beside = junit(&[
+            (program, Some((FAILED, &lead))),
+            (("hylla-app::it", &full), None),
+        ]);
+        for (doc, timeout) in [(&alone, true), (&beside, false)] {
+            let r = read_junit(doc, dir.path()).unwrap();
+            let cause = &r.failures[0].cause;
+            assert_eq!(
+                matches!(cause, Cause::Timeout(_)),
+                timeout,
+                "{doc}: {cause:?}"
             );
         }
     }
