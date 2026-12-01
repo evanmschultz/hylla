@@ -130,6 +130,11 @@ pub trait Store: Send + Sync {
     /// Gives the lease up if the fence still holds it.
     async fn release(&self, fence: &Fence) -> Result<(), PortError>;
 
+    /// Gives the lease up if `owner` holds it, at any epoch: the lease a
+    /// claim wrote whose answer never reached its worker. Each worker has an
+    /// owner of its own, so no other worker's lease matches.
+    async fn release_owner(&self, owner: &str) -> Result<(), PortError>;
+
     async fn state(&self) -> Result<StoreState, PortError>;
 
     /// Sets the model. A different one starts the close.
