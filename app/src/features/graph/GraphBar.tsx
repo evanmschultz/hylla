@@ -47,6 +47,7 @@ import {
   graphState,
   type HeldFocus,
   HostSlot,
+  inFrameView,
   keyFromFrame as keyFromFrameIn,
   useGraphBar,
 } from "./graphLayout";
@@ -423,8 +424,9 @@ export function GraphShell({
   /** The focus inside a box whose canvas was taken out, until the box is
    * filled and in sight again. */
   const heldRef = React.useRef<{ box: BarBox; focus: HeldFocus } | null>(null);
-  /** The last press or focus in the page was inside the frame: a key with
-   * focus on the page's body is the graph's only then. */
+  /** The last press or focus in the page was inside the frame, or on the
+   * view's own surface around it ({@link inFrameView}): a key with focus on
+   * the page's body is the graph's only then. */
   const lastInFrameRef = React.useRef(false);
   const keyFromFrame = React.useCallback(
     (event: Event): boolean =>
@@ -436,9 +438,11 @@ export function GraphShell({
   React.useEffect(() => {
     const drop = (event: Event): void => {
       heldRef.current = null;
+      const frame = frameRef.current;
       lastInFrameRef.current =
         event.target instanceof Node &&
-        frameRef.current?.contains(event.target) === true;
+        frame !== null &&
+        inFrameView(event.target, frame);
     };
     document.addEventListener("focusin", drop, { capture: true });
     document.addEventListener("pointerdown", drop, { capture: true });

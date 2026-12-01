@@ -266,8 +266,9 @@ export function frameInSight(frame: Element): boolean {
  * own (on the window, or with focus on the page's body) comes from where focus
  * is, and from the body only when `lastInFrame`: the last press or focus in
  * the page was inside the frame, even if what it reached has gone since (a
- * rebuild takes the focused control out). Any other key is left to the rest
- * of the page.
+ * rebuild takes the focused control out). The view's own surface around the
+ * frame counts as inside it ({@link inFrameView}). Any other key is left to
+ * the rest of the page.
  */
 export function keyFromFrame(
   target: EventTarget | null,
@@ -282,7 +283,20 @@ export function keyFromFrame(
     from === document.documentElement
   )
     return lastInFrame;
-  return frame.contains(from);
+  return inFrameView(from, frame);
+}
+
+/**
+ * Whether `node` is inside the graph's frame `frame`, or is the view's own
+ * surface around it: the section FeatureSurface draws for the graph and
+ * focuses when the graph is opened. That surface holds the graph's page
+ * alone, so focus on it is the graph's. Other elements around the frame are
+ * shared with the rest of the page and are not.
+ */
+export function inFrameView(node: Node, frame: Element): boolean {
+  if (frame.contains(node)) return true;
+  const surface = frame.parentElement?.closest("[data-feature-surface]");
+  return surface != null && surface === node;
 }
 
 /** The boxes the canvas fills: empty while it is out of the page. */

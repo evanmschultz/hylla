@@ -1031,19 +1031,25 @@ describe("the node's info box is shown", () => {
 describe("the camera after a resize or a band change", () => {
   const at = { settled: true, last: "500x400:narrow", now: "800x400:wide" };
 
-  it("refits once when the person has not moved the camera since the last fit", () => {
-    expect(reframeFor({ ...at, userMoved: false })).toBe("fit");
+  it("refits once when nothing moved the camera since the last fit", () => {
+    expect(reframeFor({ ...at, placed: "fit" })).toBe("fit");
   });
 
-  it("keeps the person's view once they moved the camera, with the selection kept in view", () => {
-    expect(reframeFor({ ...at, userMoved: true })).toBe("keep");
+  it("keeps the view once the person, a key move or a pan from under the info box moved the camera, with the selection kept in view", () => {
+    expect(reframeFor({ ...at, placed: "moved" })).toBe("keep");
+  });
+
+  it("places a picked node again for the new size, never fitting the whole graph", () => {
+    expect(reframeFor({ ...at, placed: "pick" })).toBe("pick");
   });
 
   it("does nothing for the same size and band, or while a layout runs", () => {
-    expect(reframeFor({ ...at, now: at.last, userMoved: false })).toBe("none");
-    expect(reframeFor({ ...at, settled: false, userMoved: false })).toBe(
-      "none",
-    );
+    for (const placed of ["fit", "moved", "pick"] as const) {
+      expect(reframeFor({ ...at, now: at.last, placed }), placed).toBe("none");
+      expect(reframeFor({ ...at, settled: false, placed }), placed).toBe(
+        "none",
+      );
+    }
   });
 
   it("keys a frame by the canvas's size and the band", () => {

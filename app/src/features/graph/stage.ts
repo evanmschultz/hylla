@@ -418,8 +418,14 @@ export function fitTarget(scene: FitScene, view: FrameView): number[] {
   return frameBox(drawn, view);
 }
 
-/** What the camera does after the canvas changes size or band. */
-export type Reframe = "none" | "fit" | "keep";
+/** What the camera does after the canvas changes size or band: `pick`
+ * places the picked node again for the new size. */
+export type Reframe = "none" | "fit" | "keep" | "pick";
+
+/** What placed the camera last: a fit of what is drawn; a move that keeps
+ * the zoom (the person's, a key move's, a pan out from under the info box);
+ * or a pick, which chose its zoom for the canvas's size. */
+export type CameraPlaced = "fit" | "moved" | "pick";
 
 /** A canvas's size, in whole CSS pixels, and its band: the frame a fit was
  * made for. */
@@ -429,19 +435,21 @@ export function frameKey(width: number, height: number, band: string): string {
 
 /**
  * The camera once the canvas changed size or band (`now` is not `last`, the
- * frame of the last look at it). It refits once, at once, unless the person
- * has moved the camera since the last fit: then their view stays and only
- * the selection is kept in the part of the canvas left free. Nothing while a
- * layout runs, whose own settle fits.
+ * frame of the last look at it). It refits once, at once, while the camera
+ * is at a fit. After a pick the picked node is placed again for the new size,
+ * at the zoom a pick takes there. After any other move the view stays and
+ * only the selection is kept in the part of the canvas left free. Nothing
+ * while a layout runs, whose own settle fits.
  */
 export function reframeFor(at: {
   readonly settled: boolean;
   readonly last: string | null;
   readonly now: string;
-  readonly userMoved: boolean;
+  readonly placed: CameraPlaced;
 }): Reframe {
   if (!at.settled || at.last === at.now) return "none";
-  return at.userMoved ? "keep" : "fit";
+  if (at.placed === "pick") return "pick";
+  return at.placed === "moved" ? "keep" : "fit";
 }
 
 /** A share of a canvas from each of its edges. */

@@ -1135,7 +1135,11 @@ function Workspace({
         aria-hidden={hidden}
         className={hidden ? "invisible pointer-events-none" : undefined}
       >
-        <GraphShell layout={NARROW}>{children}</GraphShell>
+        {/* The view's own surface, as FeatureSurface draws it: opening the
+            graph focuses it. */}
+        <section tabIndex={-1} aria-label="Graph" data-feature-surface="graph">
+          <GraphShell layout={NARROW}>{children}</GraphShell>
+        </section>
       </div>
       <textarea aria-label="terminal" />
       <button type="button">board button</button>
@@ -1185,6 +1189,15 @@ describe("Escape and the bar's open box", () => {
     const { button, inside } = openLegend(false);
     inside.focus();
     const { event } = press(inside, "Escape");
+    expect(event.defaultPrevented).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes the box when Escape is pressed with focus on the view's own surface, as opening the graph leaves it", () => {
+    const { button } = openLegend(false);
+    const surface = screen.getByRole("region", { name: "Graph" });
+    surface.focus();
+    const { event } = press(surface, "Escape");
     expect(event.defaultPrevented).toBe(true);
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
@@ -1268,6 +1281,35 @@ describe("the graph's keys", () => {
         expect(acted, key).toEqual([key]);
         expect(event.defaultPrevented, key).toBe(true);
       }
+    }
+  });
+
+  it("act with focus on the view's own surface, where opening the graph puts it", () => {
+    const { acted } = renderKeys();
+    const surface = screen.getByRole("region", { name: "Graph" });
+    for (const key of KEYS) {
+      acted.length = 0;
+      surface.focus();
+      const { event } = press(surface, key);
+      expect(acted, key).toEqual([key]);
+      expect(event.defaultPrevented, key).toBe(true);
+    }
+    // The same focus with the key sent from the window, then from the body.
+    acted.length = 0;
+    surface.focus();
+    (document.activeElement as HTMLElement | null)?.blur();
+    press(document.body, "f");
+    expect(acted).toEqual(["f"]);
+  });
+
+  it("leave every key on the view's surface alone while the graph is hidden", () => {
+    const { acted } = renderKeys(true);
+    const surface = screen.getByRole("region", { name: "Graph", hidden: true });
+    for (const key of KEYS) {
+      const { event, reached } = press(surface, key);
+      expect(acted, key).toEqual([]);
+      expect(event.defaultPrevented, key).toBe(false);
+      expect(reached, key).toBe(true);
     }
   });
 

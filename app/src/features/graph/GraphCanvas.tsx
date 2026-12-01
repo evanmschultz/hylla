@@ -49,6 +49,7 @@ import {
 import { SearchPane } from "./SearchPane";
 import {
   aimedBox,
+  type CameraPlaced,
   clickBackground,
   clickNode,
   edgePoints,
@@ -722,6 +723,7 @@ function focusPoint(
  * Pans the camera, keeping the zoom, only when point `index` lies under the
  * info box or off screen ({@link sheetPan}). With no box to aim beside,
  * nothing pans unless `onScreen` asks that the point be kept on screen.
+ * Says whether it panned.
  */
 function panAboveSheet(
   cosmos: Graph,
@@ -731,17 +733,17 @@ function panAboveSheet(
   durationMs: number,
   layout: GraphLayout,
   onScreen = false,
-): void {
-  if (box === null && !onScreen) return;
+): boolean {
+  if (box === null && !onScreen) return false;
   const sheet = sheetViewOf(host, box, layout);
-  if (sheet === null) return;
+  if (sheet === null) return false;
   const positions = cosmos.getPointPositions();
   const [x, y] = cosmos.spaceToScreenPosition([
     positions[index * 2],
     positions[index * 2 + 1],
   ]);
   const pan = sheetPan({ x, y }, sheet, durationMs);
-  if (pan === null) return;
+  if (pan === null) return false;
   centreWithOffset(
     cosmos,
     index,
@@ -750,6 +752,7 @@ function panAboveSheet(
     y + pan.dy - sheet.height / 2,
     pan.ms,
   );
+  return true;
 }
 
 /** A tool button's look floating over the canvas, as a card of its own. */
@@ -865,8 +868,11 @@ export function GraphCanvas({
   const zoomGlideEndRef = useRef(0);
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
-  /** The person moved the camera since the canvas's last fit. */
-  const userMovedRef = useRef(false);
+  /** What placed the camera last ({@link CameraPlaced}), so a resize keeps
+   * that placement. */
+  const placedRef = useRef<CameraPlaced>("fit");
+  /** The node the last pick placed the camera on. */
+  const pickedRef = useRef<string | null>(null);
   /** The frame ({@link frameKey}) the camera last looked at. */
   const frameKeyRef = useRef<string | null>(null);
   /** The frame the canvas is in now. */
@@ -896,7 +902,7 @@ export function GraphCanvas({
         padding,
         layoutRef.current,
       );
-      userMovedRef.current = false;
+      placedRef.current = "fit";
       frameKeyRef.current = frameKeyNow();
     },
     [frameKeyNow],
@@ -1217,7 +1223,7 @@ export function GraphCanvas({
           probe.userDriven = true;
         },
         onZoom: (event, userDriven) => {
-          if (userDriven) userMovedRef.current = true;
+          if (userDriven) placedRef.current = "moved";
           cameraRef.current = {
             x: event.transform.x,
             y: event.transform.y,
@@ -1515,6 +1521,8 @@ export function GraphCanvas({
         { graph: graphRef.current, input },
       );
       zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
+      placedRef.current = "pick";
+      pickedRef.current = pending;
       moved = true;
     }
     // A key move keeps the zoom and pans only when the node is off screen or
@@ -1539,6 +1547,7 @@ export function GraphCanvas({
           motionMs(FOCUS_DURATION_MS),
           layoutRef.current,
         );
+        placedRef.current = "moved";
         moved = true;
       }
     }
@@ -1571,14 +1580,17 @@ export function GraphCanvas({
     }
     const wait = sheetCheckDelay(performance.now(), zoomGlideEndRef.current);
     if (wait === 0) {
-      panAboveSheet(
-        cosmos,
-        host,
-        aimed,
-        selectedIndex,
-        motionMs(FOCUS_DURATION_MS),
-        layoutRef.current,
-      );
+      if (
+        panAboveSheet(
+          cosmos,
+          host,
+          aimed,
+          selectedIndex,
+          motionMs(FOCUS_DURATION_MS),
+          layoutRef.current,
+        )
+      )
+        placedRef.current = "moved";
       return;
     }
     const waiting = selection;
@@ -1593,14 +1605,17 @@ export function GraphCanvas({
         return;
       const index = visiblePointIndex(current, waiting);
       if (index === undefined) return;
-      panAboveSheet(
-        cosmos,
-        host,
-        aimFor(),
-        index,
-        motionMs(FOCUS_DURATION_MS),
-        layoutRef.current,
-      );
+      if (
+        panAboveSheet(
+          cosmos,
+          host,
+          aimFor(),
+          index,
+          motionMs(FOCUS_DURATION_MS),
+          layoutRef.current,
+        )
+      )
+        placedRef.current = "moved";
     }, wait);
   }, [input, paintLabels, readyGeneration, selection, fitNow]);
 
@@ -1632,9 +1647,10 @@ export function GraphCanvas({
     zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
   }, [input, readyGeneration, selection, fitNow]);
 
-  // A resized canvas, or a band change, frames the graph again once, at once:
-  // a fit when the person has not moved the camera since the last fit, else
-  // their view with the selection kept in the part left free.
+  // A resized canvas, or a band change, frames the graph again once, at once,
+  // as the camera was last placed ({@link reframeFor}): a fit again, a pick
+  // placed again for the new size, or the view kept with the selection in the
+  // part left free.
   const reframe = useCallback(() => {
     const cosmos = cosmosRef.current;
     const host = hostRef.current;
@@ -1652,9 +1668,31 @@ export function GraphCanvas({
       settled: settledRef.current,
       last: frameKeyRef.current,
       now,
-      userMoved: userMovedRef.current,
+      placed: placedRef.current,
     });
     if (move === "none") return;
+    if (move === "pick") {
+      frameKeyRef.current = now;
+      const picked = pickedRef.current;
+      const index = visiblePointIndex(currentInput, picked);
+      if (picked === null || index === undefined) return;
+      focusPoint(
+        cosmos,
+        host,
+        aimedBox({
+          mounted: mountedBox(sheetRef.current),
+          shown: shownSelectionRef.current,
+          target: picked,
+          sheetGiven: sheetRef.current !== undefined,
+        }),
+        index,
+        pickScaleOf(host),
+        0,
+        layoutRef.current,
+        { graph: graphRef.current, input: currentInput },
+      );
+      return;
+    }
     if (move === "fit") {
       fitNow(
         cosmos,
@@ -1738,6 +1776,8 @@ export function GraphCanvas({
       { graph: graphRef.current, input: currentInput },
     );
     zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
+    placedRef.current = "pick";
+    pickedRef.current = id;
     pickFocusedRef.current = id;
     return true;
   }, []);
