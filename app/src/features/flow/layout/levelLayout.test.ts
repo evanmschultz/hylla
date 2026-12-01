@@ -846,6 +846,44 @@ describe("levelLayout blocks", () => {
     }
   });
 
+  it("puts each header against its own block's body, a block that starts at a later level too", () => {
+    // a-b-c from level 0; x, given level 2, and y below it: a block that
+    // starts two levels down.
+    const later = [
+      ...["a", "b", "c"].map((id) => node(id)),
+      node("x", { level: 2 }),
+      node("y"),
+    ];
+    const chains = [edge("a", "b"), edge("b", "c"), edge("x", "y")];
+    for (const direction of ["RIGHT", "DOWN"] as const) {
+      const r = levelLayout(later, chains, { blockHeader: 30, direction });
+      expect(r.blockStart.length - 1).toBe(2);
+      for (let b = 0; b < 2; b += 1) {
+        const head = rectOf(r.blockHeader, b);
+        const body = rectOf(r.blockBox, b);
+        // On screen the header is above its block: its bottom on the
+        // body's top, and its width over the body's.
+        expect(head.y1, `${direction} block ${b}`).toBeCloseTo(body.y0, 6);
+        expect(head.x0).toBeLessThanOrEqual(body.x0 + 1e-6);
+        expect(head.x1).toBeGreaterThanOrEqual(body.x1 - 1e-6);
+        expect(head.x0).toBeLessThan(body.x1);
+      }
+      // No header lies on a box.
+      later.forEach((_, i) => {
+        const box = boxOf(r, later, i);
+        for (let b = 0; b < 2; b += 1) {
+          const head = rectOf(r.blockHeader, b);
+          const apart =
+            head.x1 <= box.x0 + 1e-6 ||
+            box.x1 <= head.x0 + 1e-6 ||
+            head.y1 <= box.y0 + 1e-6 ||
+            box.y1 <= head.y0 + 1e-6;
+          expect(apart, `${direction} box ${i} header ${b}`).toBe(true);
+        }
+      });
+    }
+  });
+
   it("lets a wait edge join two blocks through the gaps, moving nothing", () => {
     const without = levelLayout(nodes, edges);
     const withWait = levelLayout(nodes, [...edges, edge("b", "e", "wait")]);

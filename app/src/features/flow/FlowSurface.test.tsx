@@ -20,6 +20,7 @@ import {
 } from "vitest";
 import { benchGraph } from "./benchGraph";
 import { FlowSurface, type FlowSurfaceProps } from "./FlowSurface";
+import { keyStyles } from "./flowDraw";
 import { blockLabelFor, fitCamera } from "./flowView";
 import { EdgeRoute, levelLayout } from "./layout/levelLayout";
 
@@ -99,6 +100,8 @@ function setup(
     onNodeClick: vi.fn(),
     onNodeDoubleClick: vi.fn(),
     onNodePin: vi.fn(),
+    onUnpin: vi.fn(),
+    onClearSelection: vi.fn(),
     onBackgroundClick: vi.fn(),
   };
   const view = render(
@@ -1046,5 +1049,143 @@ describe("FlowSurface", () => {
   it("says nothing when every edge is routed", () => {
     setup();
     expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("unpins on Esc and keeps the selection, clears the selection on the next, and leaves Esc alone with nothing to clear", () => {
+    const pinned = setup({ selected: "n0", pinned: "n0" });
+    const surface = () => screen.getByRole("region", { name: "Board flow" });
+    expect(fireEvent.keyDown(surface(), { key: "Escape" })).toBe(false);
+    expect(pinned.calls.onUnpin).toHaveBeenCalledTimes(1);
+    expect(pinned.calls.onClearSelection).not.toHaveBeenCalled();
+    cleanup();
+    const chosen = setup({ selected: "n0" });
+    const box = chosen.view.container.querySelector<HTMLElement>(
+      '[data-flow-node="0"]',
+    );
+    expect(fireEvent.keyDown(box as HTMLElement, { key: "Escape" })).toBe(
+      false,
+    );
+    expect(chosen.calls.onClearSelection).toHaveBeenCalledTimes(1);
+    expect(chosen.calls.onUnpin).not.toHaveBeenCalled();
+    cleanup();
+    const bare = setup();
+    expect(fireEvent.keyDown(surface(), { key: "Escape" })).toBe(true);
+    expect(bare.calls.onUnpin).not.toHaveBeenCalled();
+    expect(bare.calls.onClearSelection).not.toHaveBeenCalled();
+    // A chord with Esc belongs to the app.
+    cleanup();
+    const chord = setup({ selected: "n0", pinned: "n0" });
+    expect(fireEvent.keyDown(surface(), { key: "Escape", metaKey: true })).toBe(
+      true,
+    );
+    expect(chord.calls.onUnpin).not.toHaveBeenCalled();
+  });
+
+  it("keys every line style the graph draws, always in view, with nothing to press", () => {
+    const { bench, layout, view } = setup();
+    const key = view.container.querySelector(".flow-key");
+    expect(key).not.toBeNull();
+    const styles = () =>
+      [...view.container.querySelectorAll("[data-key-style]")].map((el) =>
+        el.getAttribute("data-key-style"),
+      );
+    expect(styles()).toEqual(keyStyles(layout, bench.edges));
+    expect(styles()).toContain("wait");
+    expect(
+      key?.querySelectorAll("button, a, input, [tabindex]") ?? [],
+    ).toHaveLength(0);
+    // Each sample is drawn in its edge's own class, so the key never drifts
+    // from the lines.
+    const sample = (style: string) =>
+      view.container.querySelector(`[data-key-style="${style}"] .flow-line`);
+    expect(sample("line")?.getAttribute("class")).toBe("flow-line");
+    expect(sample("wait")?.getAttribute("class")).toBe(
+      "flow-line flow-line--wait",
+    );
+    expect(
+      view.container.querySelector('[data-key-style="wait"]')?.textContent,
+    ).toMatch(/dotted/);
+    // What lit means is keyed only while something is lit.
+    expect(styles()).not.toContain("lit");
+    cleanup();
+    const lit = setup({
+      lit: new Set(["n0", "n1"]),
+      litEdges: new Set([bench.edges[0].id]),
+      selected: "n0",
+    });
+    const litEntry = lit.view.container.querySelector('[data-key-style="lit"]');
+    expect(litEntry?.textContent).toMatch(/selected/);
+    expect(
+      litEntry?.querySelector(".flow-line")?.hasAttribute("data-lit"),
+    ).toBe(true);
+  });
+
+  it("keys an edge within one level in long dashes, apart from the wait edge's dots", () => {
+    const bench = benchGraph(12, 3);
+    const base = levelLayout(bench.graph, { blockHeader: 24 });
+    const route = base.route.slice();
+    route[route.indexOf(EdgeRoute.routed)] = EdgeRoute.flat;
+    const { view } = setup({ layout: { ...base, route } });
+    const flat = view.container.querySelector('[data-key-style="flat"]');
+    expect(flat?.textContent).toMatch(/long dashes/);
+    expect(flat?.querySelector(".flow-line--flat")).not.toBeNull();
+    const dash = (cls: string) =>
+      new RegExp(`\\.${cls}\\s*\\{[^}]*stroke-dasharray:\\s*([^;]+);`).exec(
+        flowCss,
+      )?.[1];
+    expect(dash("flow-line--flat")).toBeDefined();
+    expect(dash("flow-line--flat")).not.toBe(dash("flow-line--wait"));
+  });
+
+  it("shows the selected box's whole title in the key, never on hover", () => {
+    const long =
+      "A title long enough that the box cuts it after two lines, so only here is it whole";
+    const bench = benchGraph(12, 3);
+    const nodes = bench.nodes.map((n) =>
+      n.id === "n0" ? { ...n, title: long } : n,
+    );
+    const { view } = setup({ nodes, selected: "n0" });
+    expect(view.container.querySelector(".flow-key-title")?.textContent).toBe(
+      `Selected: ${long}`,
+    );
+    cleanup();
+    const none = setup({ nodes });
+    expect(none.view.container.querySelector(".flow-key-title")).toBeNull();
+  });
+
+  it("tells the box with the keys, the selected box and the pinned box apart by shape", () => {
+    const rule = (selector: string) =>
+      new RegExp(
+        `${selector.replace(/[.[\]:-]/g, "\\$&")}\\s*\\{([^}]*)\\}`,
+      ).exec(flowCss)?.[1] ?? "";
+    // The keys: the app's focus-ring colour, dashed, outside every ring.
+    const focus = rule(".flow-box:focus-visible");
+    expect(focus).toMatch(
+      /outline:\s*[\d.]+rem dashed var\(--flow-focus, var\(--ring\)\)/,
+    );
+    // Selected: one thin solid ring; pinned: a ring twice as heavy, and a pin.
+    const ringOf = (body: string) =>
+      Number(/0 0 0 ([\d.]+)rem var\(--flow-ring/.exec(body)?.[1]);
+    const gapOf = (body: string) =>
+      Number(/0 0 0 ([\d.]+)rem var\(--background\)/.exec(body)?.[1]);
+    const selected = rule(".flow-box[data-selected]");
+    const pinned = rule(".flow-box[data-pinned]");
+    const selectedRing = ringOf(selected) - gapOf(selected);
+    const pinnedRing = ringOf(pinned) - gapOf(pinned);
+    expect(selectedRing).toBeGreaterThan(0);
+    expect(pinnedRing).toBeGreaterThanOrEqual(2 * selectedRing);
+    expect(selected).not.toMatch(/dashed/);
+    const offset = Number(/outline-offset:\s*([\d.]+)rem/.exec(focus)?.[1]);
+    expect(offset).toBeGreaterThan(ringOf(pinned));
+    const { bench, view } = setup({ selected: "n0", pinned: "n4" });
+    const box = (id: string) =>
+      view.container.querySelector(
+        `[data-flow-node="${bench.nodes.findIndex((n) => n.id === id)}"]`,
+      );
+    expect(box("n4")?.querySelector(".flow-box-pin")).not.toBeNull();
+    expect(box("n0")?.querySelector(".flow-box-pin")).toBeNull();
+    expect(
+      box("n4")?.querySelector(".flow-box-pin")?.getAttribute("aria-hidden"),
+    ).toBe("true");
   });
 });

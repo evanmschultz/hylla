@@ -3,7 +3,8 @@
  * that builds a seeded graph, lays it out on the worker and draws it, so a
  * person or an agent can look at the surface in a browser. Linked from no
  * menu. A first click lights the box's chain and dims the rest; a second
- * click on it, or P, pins it; a click on the background clears both.
+ * click on it, or P, pins it; Esc unpins it, and Esc again or a click on the
+ * background clears both.
  *
  * More of the query shapes the graph and the view: `dir=down`, `blocks=<n>`
  * separate chains, `waits=<n>` for a wait edge from one box in n,
@@ -337,6 +338,15 @@ export default function FlowBench(): ReactElement {
               setSelected(id);
               setPinned((p) => (p === id ? null : id));
               setSaid(`pin ${id}`);
+            }}
+            onUnpin={() => {
+              setPinned(null);
+              setSaid("unpinned");
+            }}
+            onClearSelection={() => {
+              setSelected(null);
+              setPinned(null);
+              setSaid("");
             }}
             onBackgroundClick={() => {
               setSelected(null);

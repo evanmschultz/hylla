@@ -7,8 +7,8 @@
  * Every edge the engine could not route well is drawn as such: a level edge
  * past the waypoint limit and a wait edge with no free route run straight
  * between their boxes, in a dash-dot of their own; an edge whose two ends
- * share a level runs straight between them, dotted, and may pass under the
- * boxes between them; an edge from a box to itself is a small loop on the
+ * share a level runs straight between them, in long dashes, and may pass
+ * under the boxes between them; an edge from a box to itself is a small loop on the
  * box's far side. The note says how many are straight, how many lie within one
  * level and how many name a box that is not there, so none is silent.
  *
@@ -162,9 +162,9 @@ export function straightEnds(index: FlowIndex): Map<number, Float64Array> {
 }
 
 /**
- * The edges the engine drew straight, those within one level (straight and
- * dotted, maybe under the boxes between their ends), and those it could not
- * draw.
+ * The edges the engine drew straight, those within one level (straight, in
+ * long dashes, maybe under the boxes between their ends), and those it could
+ * not draw.
  */
 export interface EdgeNotes {
   readonly straight: number;
@@ -185,7 +185,8 @@ export function edgeNotes(layout: FlowIndex["layout"]): EdgeNotes {
 
 /**
  * The note in plain words, its first count in edges: "3 edges drawn straight;
- * 2 within one level, dotted; 1 not drawn". Empty when there is nothing to say.
+ * 2 within one level, in long dashes; 1 not drawn". Empty when there is
+ * nothing to say.
  */
 export function edgeNotesText(notes: EdgeNotes): string {
   const parts: string[] = [];
@@ -195,9 +196,39 @@ export function edgeNotesText(notes: EdgeNotes): string {
     parts.push(`${count} ${words}`);
   };
   say(notes.straight, "drawn straight");
-  say(notes.flat, "within one level, dotted");
+  say(notes.flat, "within one level, in long dashes");
   say(notes.notDrawn, "not drawn");
   return parts.join("; ");
+}
+
+/** A line style the surface's key names. */
+export type KeyStyle = "line" | "wait" | "flat" | "straight";
+
+const KEY_ORDER: readonly KeyStyle[] = ["line", "wait", "flat", "straight"];
+
+/**
+ * The line styles the graph draws anywhere, in the key's order: the plain
+ * line (a routed edge, a loop or a trunk), the wait edge's, the long dashes
+ * of an edge within one level and the dash-dot of one drawn straight. An
+ * edge not drawn adds none.
+ */
+export function keyStyles(
+  layout: Pick<FlowIndex["layout"], "route" | "trunkStart">,
+  edges: readonly { readonly kind: "level" | "wait" }[],
+): KeyStyle[] {
+  const found = new Set<KeyStyle>();
+  if (layout.trunkStart.length > 1) found.add("line");
+  for (let k = 0; k < layout.route.length; k += 1) {
+    const route = layout.route[k];
+    if (route === EdgeRoute.dropped) continue;
+    const style = edgeStyle(route, edges[k]?.kind);
+    if (style === "waitStraight") {
+      found.add("wait");
+      found.add("straight");
+    } else found.add(style);
+    if (found.size === KEY_ORDER.length) break;
+  }
+  return KEY_ORDER.filter((s) => found.has(s));
 }
 
 /** A self edge's loop: one cubic from the box's far side back into it. */
@@ -319,9 +350,10 @@ export interface OverviewInput {
 
 /** The dash-dot of an edge drawn straight, in screen px. */
 export const STRAIGHT_DASH: readonly number[] = [6, 2, 1, 2];
-/** The dots of an edge within one level, in screen px. */
-export const FLAT_DASH: readonly number[] = [1, 3];
-const WAIT_DASH: readonly number[] = [2, 4];
+/** The long dashes of an edge within one level, in screen px. */
+export const FLAT_DASH: readonly number[] = [8, 3];
+/** The dots of a wait edge, in screen px. */
+export const WAIT_DASH: readonly number[] = [2, 4];
 
 const everything = new WeakMap<FlowIndex, Visible>();
 const ALL: Rect = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity };

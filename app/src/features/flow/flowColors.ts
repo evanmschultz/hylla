@@ -1,14 +1,21 @@
 /**
  * The colours the flow surface computes from the theme: the wait edge's, each
- * box tone's and the rings round the selected and the pinned box, each pushed
- * just enough to stand 3:1 from what it is drawn on (WCAG 1.4.11). Every other
- * colour is a theme variable used as it is, in flow.css. The values are
+ * box tone's, the keys' ring and the marks of the selected and the pinned
+ * box, each pushed just enough to stand 3:1 from everything it is drawn on
+ * (WCAG 1.4.11): the canvas, a block's fill over it, and for a mark that
+ * touches a box, the box's card. Every other colour is a theme variable used
+ * as it is, in flow.css. The values are
  * written as custom properties on the surface, so CSS reads them with a theme
  * variable behind each as its fallback. A colour this cannot read is drawn as
  * the theme wrote it, and said in the console.
  */
 import { resolveCanvasBackground } from "@/modules/theme/canvasBackground";
-import { NON_TEXT, nudged, parseRgb } from "@/modules/theme/readableAccent";
+import {
+  NON_TEXT,
+  nudged,
+  parseRgb,
+  type Rgb,
+} from "@/modules/theme/readableAccent";
 
 /** The tones a box's kind can take: the theme's terminal hues. */
 export const FLOW_TONES = [
@@ -24,6 +31,15 @@ export type FlowTone = (typeof FLOW_TONES)[number];
 /** The hue wait edges take. */
 const WAIT_HUE: FlowTone = "yellow";
 
+/**
+ * A block's fill: the theme's muted colour at this opacity over the canvas
+ * (flow.css draws it so). Lines and rings inside a block are drawn on it.
+ */
+export const BLOCK_FILL_OPACITY = 0.35;
+
+/** The plain edge's opacity over what it is drawn on (flow.css). */
+export const LINE_OPACITY = 0.75;
+
 type ColorMode = "light" | "dark";
 /** Reads one custom property; empty when the theme does not set it. */
 type ReadVar = (name: string) => string;
@@ -38,8 +54,10 @@ const SOURCE_VARS: readonly string[] = [
   "--background",
   "--card",
   "--foreground",
+  "--muted",
   "--muted-foreground",
   "--primary",
+  "--ring",
   ...FLOW_TONES.flatMap((h) => [
     `--terminal-ansi-${h}`,
     `--terminal-ansi-bright-${h}`,
@@ -55,34 +73,54 @@ function hueCss(read: ReadVar, mode: ColorMode, hue: FlowTone): string {
 
 const fromRgb = (css: string) => parseRgb(css);
 
+/** fill at opacity alpha over under, as the browser blends it: in sRGB. */
+export function over(fill: Rgb, under: Rgb, alpha: number): Rgb {
+  return [
+    fill[0] * alpha + under[0] * (1 - alpha),
+    fill[1] * alpha + under[1] * (1 - alpha),
+    fill[2] * alpha + under[2] * (1 - alpha),
+  ];
+}
+
 /**
- * fill, nudged toward black or white just enough to stand 3:1 from against;
- * as written when either cannot be read, which is said.
+ * fill, nudged toward black or white just enough to stand 3:1 from each
+ * colour in against; as written when any cannot be read, which is said. The
+ * colours a surface draws on lie on one side of the middle in each look, so
+ * one direction serves them all.
  */
 function readable(
   fill: string,
-  against: string,
+  against: readonly (Rgb | null)[],
   resolve: ResolveColor,
   what: string,
 ): string {
   const f = resolve(fill) ?? fromRgb(fill);
-  const a = resolve(against) ?? fromRgb(against);
-  if (f === null || a === null) {
+  if (f === null || against.some((a) => a === null)) {
     console.warn(
-      `flow: ${what} draws the theme's hue unadjusted, since its contrast cannot be measured: ${fill} on ${against}`,
+      `flow: ${what} draws the theme's hue unadjusted, since its contrast cannot be measured: ${fill}`,
     );
     return fill;
   }
-  return nudged(f, a, NON_TEXT);
+  let out = f;
+  // Each nudge moves the colour further from every under colour of its side;
+  // a second pass settles one that a rounding moved back.
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (const a of against as Rgb[]) {
+      out = fromRgb(nudged(out, a, NON_TEXT)) ?? out;
+    }
+  }
+  return nudged(out, against[0] as Rgb, NON_TEXT);
 }
 
 /**
- * The custom properties the surface sets: --flow-wait against the canvas,
- * --flow-tone-<hue> against a box's card, and against the canvas the rings:
- * --flow-ring in the text colour, round the selected box and inside the
- * pinned box's outer ring, and --flow-pin in the primary colour, that outer
- * ring. A colour the theme leaves empty is left out, so the stylesheet's
- * fallback draws it.
+ * The custom properties the surface sets: --flow-wait against the canvas and
+ * a block's fill; --flow-tone-<hue> against a box's card; and against the
+ * canvas, a block's fill and a card, the box marks: --flow-focus in the
+ * theme's focus-ring colour, the dashed ring of the box that has the keys;
+ * --flow-ring in the text colour, round the selected and the pinned box;
+ * and --flow-pin in the primary colour, the pin drawn in the pinned box's
+ * corner and its ring on the canvas. A colour the theme leaves empty is left
+ * out, so the stylesheet's fallback draws it.
  */
 export function flowThemeVars(
   read: ReadVar,
@@ -90,26 +128,41 @@ export function flowThemeVars(
   resolve: ResolveColor = fromRgb,
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  const canvas = read("--background");
-  const card = read("--card") || canvas;
+  const rgb = (css: string) => resolve(css) ?? fromRgb(css);
+  const canvasCss = read("--background");
+  const canvas = rgb(canvasCss);
+  const card = rgb(read("--card") || canvasCss);
+  const mutedCss = read("--muted");
+  const muted = mutedCss === "" ? canvas : rgb(mutedCss);
+  const block =
+    canvas === null || muted === null
+      ? null
+      : over(muted, canvas, BLOCK_FILL_OPACITY);
   const wait = hueCss(read, mode, WAIT_HUE);
   if (wait !== "") {
-    out["--flow-wait"] = readable(wait, canvas, resolve, "a wait edge");
+    out["--flow-wait"] = readable(
+      wait,
+      [canvas, block],
+      resolve,
+      "a wait edge",
+    );
   }
-  const ring = read("--foreground");
-  if (ring !== "") {
-    out["--flow-ring"] = readable(ring, canvas, resolve, "the selected ring");
-  }
-  const pin = read("--primary");
-  if (pin !== "") {
-    out["--flow-pin"] = readable(pin, canvas, resolve, "the pinned ring");
+  const marks: [name: string, css: string, what: string][] = [
+    ["--flow-focus", read("--ring"), "the ring of the box with the keys"],
+    ["--flow-ring", read("--foreground"), "the selected ring"],
+    ["--flow-pin", read("--primary"), "the pin"],
+  ];
+  for (const [name, css, what] of marks) {
+    if (css !== "") {
+      out[name] = readable(css, [canvas, block, card], resolve, what);
+    }
   }
   for (const hue of FLOW_TONES) {
     const css = hueCss(read, mode, hue);
     if (css !== "") {
       out[`--flow-tone-${hue}`] = readable(
         css,
-        card,
+        [card],
         resolve,
         `the ${hue} box tone`,
       );

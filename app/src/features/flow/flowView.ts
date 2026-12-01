@@ -139,6 +139,58 @@ export function homeCamera(
   return right ? { k, x: pad, y: across } : { k, x: across, y: pad };
 }
 
+/** A corner of the view the key sits in. */
+export type KeyCorner =
+  | "bottom-left"
+  | "bottom-right"
+  | "top-right"
+  | "top-left";
+
+const KEY_CORNERS: readonly KeyCorner[] = [
+  "bottom-left",
+  "bottom-right",
+  "top-right",
+  "top-left",
+];
+
+/**
+ * The corner of a view of viewWidth by viewHeight where a key of keyWidth by
+ * keyHeight, inset px from the edges, covers no box at camera cam; else the
+ * one that covers the fewest. Corners are tried bottom left first, then round
+ * the view clockwise from the bottom right. boxesIn counts the boxes that
+ * meet a rectangle in layout units.
+ */
+export function keyCorner(
+  boxesIn: (rect: Rect) => number,
+  cam: Camera,
+  viewWidth: number,
+  viewHeight: number,
+  keyWidth: number,
+  keyHeight: number,
+  inset: number,
+): KeyCorner {
+  let best: KeyCorner = KEY_CORNERS[0];
+  let fewest = Number.POSITIVE_INFINITY;
+  for (const corner of KEY_CORNERS) {
+    const left = corner.endsWith("left");
+    const top = corner.startsWith("top");
+    const sx = left ? inset : viewWidth - inset - keyWidth;
+    const sy = top ? inset : viewHeight - inset - keyHeight;
+    const count = boxesIn({
+      x0: (sx - cam.x) / cam.k,
+      y0: (sy - cam.y) / cam.k,
+      x1: (sx + keyWidth - cam.x) / cam.k,
+      y1: (sy + keyHeight - cam.y) / cam.k,
+    });
+    if (count === 0) return corner;
+    if (count < fewest) {
+      fewest = count;
+      best = corner;
+    }
+  }
+  return best;
+}
+
 interface ZoomLimits {
   readonly min: number;
   readonly max: number;

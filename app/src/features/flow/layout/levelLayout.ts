@@ -1743,7 +1743,8 @@ function layoutPacked(
     i < n ? (right ? widthOf[i] : heightOf[i]) : 0;
   const acrossSize = (i: number) =>
     i < n ? (right ? heightOf[i] : widthOf[i]) : 0;
-  // Top to bottom, the headers take one row before the first band.
+  // Top to bottom, a header takes a row before its block's first band: the
+  // blocks that start at level 0 need that row before it.
   const alongShift = !right && header > 0 && chainBlocks > 0 ? header : 0;
   const bandSize = new Float64Array(levels);
   for (let i = 0; i < n; i += 1) {
@@ -1880,12 +1881,13 @@ function layoutPacked(
     const headAcross = right ? header : 0;
     if (header > 0) {
       if (right) rect(blockHeader, b, along, stackEnd, alongLen, header);
-      else rect(blockHeader, b, 0, stackEnd, header, span);
+      else rect(blockHeader, b, along - header, stackEnd, header, span);
     }
     blockAcross0[b] = stackEnd;
     blockAcross1[b] = stackEnd + headAcross + span;
-    headAlong0[b] = right ? along : 0;
-    headAlong1[b] = right ? along + alongLen : header;
+    // For DOWN a header is the row right before its block's first level.
+    headAlong0[b] = right ? along : along - header;
+    headAlong1[b] = right ? along + alongLen : along;
     headAcross1[b] = stackEnd + (right ? header : span);
     shift[b] = stackEnd + headAcross - blockMin[b];
     rect(blockBox, b, along, stackEnd + headAcross, alongLen, span);
@@ -2058,11 +2060,11 @@ function layoutPacked(
     // Each chain block's header label: the header's first `label` units
     // along its text, which runs along the flow for RIGHT and across it for
     // DOWN. Lone headers are already whole obstacles (loneColumnMeets).
-    // Labels are grouped by where they start along the flow (by first level
-    // for RIGHT; all at 0 for DOWN); in a group, their across spans rise
-    // with the block's rank, starts and ends both.
+    // Labels are grouped by where they start along the flow, by their
+    // block's first level; in a group, their across spans rise with the
+    // block's rank, starts and ends both.
     const hasLabels = header > 0 && chainBlocks > 0 && label > 0;
-    const groups = hasLabels ? (right ? levels : 1) : 0;
+    const groups = hasLabels ? levels : 0;
     // How far past its group's start a label reaches along the flow.
     const labelReach = right ? label : header;
     const groupAlong = new Float64Array(groups);
@@ -2072,22 +2074,22 @@ function layoutPacked(
     const labelAcross1 = new Float64Array(hasLabels ? chainBlocks : 0);
     if (hasLabels) {
       for (let b = 0; b < chainBlocks; b += 1) {
-        const g = right ? blockLo[b] : 0;
+        const g = blockLo[b];
         groupStart[g + 1] += 1;
         labelAlong1[b] = right
           ? Math.min(headAlong1[b], headAlong0[b] + label)
-          : header;
+          : headAlong1[b];
         labelAcross1[b] = right
           ? blockAcross0[b] + header
           : Math.min(headAcross1[b], blockAcross0[b] + label);
       }
       for (let g = 0; g < groups; g += 1) {
         groupStart[g + 1] += groupStart[g];
-        groupAlong[g] = right ? bandStart[g] : 0;
+        groupAlong[g] = right ? bandStart[g] : bandStart[g] - header;
       }
       const fill = groupStart.slice(0, groups);
       for (let b = 0; b < chainBlocks; b += 1) {
-        const g = right ? blockLo[b] : 0;
+        const g = blockLo[b];
         groupBlocks[fill[g]] = b;
         fill[g] += 1;
       }

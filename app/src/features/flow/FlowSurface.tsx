@@ -17,9 +17,14 @@
  * the surface says how many there are (flowDraw.ts).
  *
  * The view state (what is lit, dimmed, selected and pinned) comes in as
- * props, and clicks go out as callbacks: the surface keeps no selection.
- * Nothing happens when a pointer passes over anything. A change of view is a
- * jump, never an animation.
+ * props, and clicks and keys go out as callbacks: the surface keeps no
+ * selection. Nothing happens when a pointer passes over anything. A change of
+ * view is a jump, never an animation.
+ *
+ * A key, always in view, names each line style the graph draws and what lit
+ * means while something is lit, and gives the selected box's whole title. It
+ * sits in the corner of the view that covers no box at the flow's start, and
+ * has nothing to press.
  */
 import "./flow.css";
 
@@ -47,6 +52,8 @@ import {
   edgeNotes,
   edgeNotesText,
   edgeStyle,
+  type KeyStyle,
+  keyStyles,
   type OverviewColors,
   type OverviewInput,
   selfLoops,
@@ -61,6 +68,7 @@ import {
   type FlowIndexParts,
   type FlowLayout,
   joinFlowIndex,
+  queryNodes,
   queryVisible,
   type Visible,
 } from "./flowIndex";
@@ -69,6 +77,8 @@ import {
   contains,
   fitCamera,
   homeCamera,
+  type KeyCorner,
+  keyCorner,
   type Rect,
   titleLines,
   visibleRect,
@@ -133,6 +143,10 @@ export interface FlowSurfaceProps {
    * to pin that never depends on how fast two clicks come.
    */
   readonly onNodePin: (id: string) => void;
+  /** Esc with a box pinned: the pin goes, the selection stays. */
+  readonly onUnpin: () => void;
+  /** Esc with a box selected and none pinned. */
+  readonly onClearSelection: () => void;
   readonly onBackgroundClick: () => void;
   /** The surface's accessible name. */
   readonly label: string;
@@ -158,6 +172,30 @@ const WHEEL_LINE_PX = 16;
 const ARROW = 11;
 /** Below this zoom a block header's words would be under 10 px: none are drawn. */
 const HEADER_MIN_K = 0.5;
+/** The key's room from the view's edges, in screen px. */
+const KEY_INSET = 8;
+
+/** What each key entry says. The words name the line's look, not only its colour. */
+const KEY_WORDS: Record<KeyStyle | "lit", string> = {
+  line: "Edge (solid)",
+  wait: "Wait (dotted)",
+  flat: "Within one level (long dashes)",
+  straight: "Not routed, drawn straight (dash-dot)",
+  lit: "Lit: the chain of the selected box",
+};
+
+/** The class of each key entry's sample line: its edge's own. */
+const KEY_LINE_CLASS: Record<KeyStyle | "lit", string> = {
+  line: "flow-line",
+  wait: "flow-line flow-line--wait",
+  flat: "flow-line flow-line--flat",
+  straight: "flow-line flow-line--straight",
+  lit: "flow-line",
+};
+
+/** The pin drawn in the pinned box's corner: a push pin, its point down left. */
+const PIN_PATH =
+  "M10 1 15 6 13.5 6.8 10.2 10.1 10.6 13.4 9.2 14.8 6.1 11.7 1.9 15.9 0.1 14.1 4.3 9.9 1.2 6.8 2.6 5.4 5.9 5.8 9.2 2.5Z";
 
 const NO_VISIBLE: Visible = { nodes: [], edges: [], trunks: [], blocks: [] };
 
@@ -325,10 +363,13 @@ export function FlowSurface({
   onNodeClick,
   onNodeDoubleClick,
   onNodePin,
+  onUnpin,
+  onClearSelection,
   onBackgroundClick,
   label,
 }: FlowSurfaceProps): ReactElement {
   const hostRef = useRef<HTMLElement>(null);
+  const keyRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const markerId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const helpId = `flow-help-${markerId}`;
@@ -361,6 +402,21 @@ export function FlowSurface({
   const loops = useMemo(() => selfLoops(index), [index]);
   const straight = useMemo(() => straightEnds(index), [index]);
   const note = useMemo(() => edgeNotesText(edgeNotes(layout)), [layout]);
+  const litShown =
+    (litEdges !== null && litEdges.size > 0) || (lit !== null && lit.size > 0);
+  const keyRows = useMemo(() => {
+    const rows: (KeyStyle | "lit")[] = keyStyles(layout, edges);
+    if (litShown) rows.push("lit");
+    return rows;
+  }, [layout, edges, litShown]);
+  const selectedTitle = useMemo(
+    () =>
+      selected === null
+        ? null
+        : (nodes.find((n) => n.id === selected)?.title ?? null),
+    [nodes, selected],
+  );
+  const [corner, setCorner] = useState<KeyCorner>("bottom-left");
   const litEdgeList = useMemo(() => {
     const out: number[] = [];
     if (litEdges !== null) {
@@ -410,29 +466,53 @@ export function FlowSurface({
     return () => observer.disconnect();
   }, []);
 
-  // The whole flow fitted, or its home: fitted while it reads, else its start.
+  // The flow's start: fitted while it reads, else its first level.
+  const startCamera = useCallback(
+    (w: number, h: number) =>
+      homeCamera(
+        layout.width,
+        layout.height,
+        w,
+        h,
+        FIT_PAD,
+        layout.direction,
+        firstLevel(index),
+      ),
+    [index, layout],
+  );
+
+  // The whole flow fitted, or its start.
   const jumpTo = useCallback(
     (whole: boolean) => {
       const s = sizeRef.current;
       if (s === null || s.w === 0 || s.h === 0) return;
       const fit = fitCamera(layout.width, layout.height, s.w, s.h, FIT_PAD);
-      const cam = whole
-        ? fit
-        : homeCamera(
-            layout.width,
-            layout.height,
-            s.w,
-            s.h,
-            FIT_PAD,
-            layout.direction,
-            firstLevel(index),
-          );
+      const cam = whole ? fit : startCamera(s.w, s.h);
       fitRef.current = { index, k: fit.k };
       camRef.current = cam;
       setView({ cam, win: nextWindow(null, cam, s.w, s.h) });
     },
-    [index, layout],
+    [index, layout, startCamera],
   );
+
+  // The key's corner: where it covers no box at the flow's start, chosen
+  // again only when the flow, the view's size or the key's entries change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyRows changes the key's size.
+  useLayoutEffect(() => {
+    const el = keyRef.current;
+    if (size === null || size.w === 0 || size.h === 0 || el === null) return;
+    setCorner(
+      keyCorner(
+        (rect) => queryNodes(index, rect).length,
+        startCamera(size.w, size.h),
+        size.w,
+        size.h,
+        el.offsetWidth,
+        el.offsetHeight,
+        KEY_INSET,
+      ),
+    );
+  }, [index, size, startCamera, keyRows]);
 
   // A new layout opens at its home, before the first paint.
   useLayoutEffect(() => {
@@ -704,6 +784,15 @@ export function FlowSurface({
                 <span className="flow-box-detail">{node.detail}</span>
               )}
             </span>
+          )}
+          {isPinned && (
+            <svg
+              className="flow-box-pin"
+              aria-hidden="true"
+              viewBox="0 0 16 16"
+            >
+              <path d={PIN_PATH} />
+            </svg>
           )}
         </button>
       );
@@ -1059,6 +1148,15 @@ export function FlowSurface({
         const pan = (dx: number, dy: number) =>
           move((cam) => ({ ...cam, x: cam.x + dx, y: cam.y + dy }), true);
         switch (e.key) {
+          case "Escape": {
+            // Esc unpins first and keeps the selection, then clears it;
+            // with nothing to clear it is the app's.
+            if (pinned === null && selected === null) return;
+            if (e.repeat) break;
+            if (pinned !== null) onUnpin();
+            else onClearSelection();
+            break;
+          }
           case "Enter": {
             // Enter opens a box, as a double click does; Space selects it.
             const id = keyedBox(e.target);
@@ -1177,12 +1275,49 @@ export function FlowSurface({
         goes back to its start.
         {overview ? " Zoomed far out: zoom in to reach the boxes." : ""}
         {
-          " Enter opens the box that has the keys, or the selected box; P pins it."
+          " Enter opens the box that has the keys, or the selected box; P pins it. Escape unpins, then clears the selection."
         }
       </p>
-      <p className="flow-note" role="status">
-        {note}
-      </p>
+      <div
+        ref={keyRef}
+        className="flow-key"
+        data-corner={corner}
+        data-empty={
+          keyRows.length === 0 && selectedTitle === null && note === ""
+            ? ""
+            : undefined
+        }
+      >
+        {keyRows.length > 0 && (
+          <ul className="flow-key-list" aria-label="Key">
+            {keyRows.map((style) => (
+              <li key={style} className="flow-key-row" data-key-style={style}>
+                <svg
+                  className="flow-key-sample"
+                  aria-hidden="true"
+                  viewBox="0 0 24 8"
+                >
+                  <line
+                    className={KEY_LINE_CLASS[style]}
+                    data-lit={style === "lit" ? "" : undefined}
+                    x1={1}
+                    y1={4}
+                    x2={23}
+                    y2={4}
+                  />
+                </svg>
+                <span>{KEY_WORDS[style]}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {selectedTitle !== null && (
+          <p className="flow-key-title">Selected: {selectedTitle}</p>
+        )}
+        <p className="flow-note" role="status">
+          {note}
+        </p>
+      </div>
       {overview ? (
         <canvas ref={canvasRef} className="flow-overview" />
       ) : (

@@ -6,8 +6,10 @@ import {
   fitCamera,
   HOME_MIN_K,
   homeCamera,
+  keyCorner,
   MAX_BLOCK_LABEL,
   pageRem,
+  type Rect,
   TITLE_PX,
   titleLines,
   visibleRect,
@@ -160,5 +162,48 @@ describe("the camera", () => {
     const m = visibleRect({ x: -100, y: 50, k: 2 }, 800, 600, 0.5);
     expect(m.x0).toBe(-150);
     expect(m.x1).toBe(650);
+  });
+});
+
+describe("keyCorner", () => {
+  // A view of 1000 by 600 at zoom 2, moved 100 px right: layout x is
+  // (screen x - 100) / 2.
+  const cam: Camera = { k: 2, x: 100, y: 0 };
+  const counter = (boxes: Rect[]) => (r: Rect) =>
+    boxes.filter(
+      (b) => b.x0 < r.x1 && r.x0 < b.x1 && b.y0 < r.y1 && r.y0 < b.y1,
+    ).length;
+  const at = (boxes: Rect[]) =>
+    keyCorner(counter(boxes), cam, 1000, 600, 200, 100, 8);
+
+  it("takes the bottom left when no box is under it", () => {
+    expect(at([])).toBe("bottom-left");
+  });
+
+  it("moves to the next free corner when a box would be under the key", () => {
+    // Screen x 50 to 150 near the bottom: the bottom-left corner's key.
+    const bottomLeft = { x0: -25, y0: 260, x1: 25, y1: 280 };
+    expect(at([bottomLeft])).toBe("bottom-right");
+    // Screen x 900 near the bottom.
+    const bottomRight = { x0: 400, y0: 260, x1: 420, y1: 280 };
+    expect(at([bottomLeft, bottomRight])).toBe("top-right");
+  });
+
+  it("measures the key in screen px through the camera", () => {
+    // Just past the key's top edge (screen y 492, layout 246): not under it.
+    expect(at([{ x0: -25, y0: 200, x1: 25, y1: 245 }])).toBe("bottom-left");
+    expect(at([{ x0: -25, y0: 200, x1: 25, y1: 247 }])).toBe("bottom-right");
+  });
+
+  it("takes the corner with the fewest boxes when none is free", () => {
+    const all: Rect = { x0: -1000, y0: -1000, x1: 1000, y1: 1000 };
+    const topLeft = { x0: -25, y0: 10, x1: 25, y1: 20 };
+    expect(at([all, topLeft])).toBe("bottom-left");
+    const bottoms = [
+      { x0: -25, y0: 260, x1: 25, y1: 280 },
+      { x0: 400, y0: 260, x1: 420, y1: 280 },
+      { x0: 400, y0: 10, x1: 420, y1: 20 },
+    ];
+    expect(at([all, ...bottoms])).toBe("top-left");
   });
 });

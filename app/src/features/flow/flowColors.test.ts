@@ -1,6 +1,61 @@
-import { contrastOf, parseRgb } from "@/modules/theme/readableAccent";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { contrastOf, parseRgb, type Rgb } from "@/modules/theme/readableAccent";
 import { describe, expect, it, vi } from "vitest";
-import { FLOW_TONES, flowThemeSignature, flowThemeVars } from "./flowColors";
+import {
+  BLOCK_FILL_OPACITY,
+  FLOW_TONES,
+  flowThemeSignature,
+  flowThemeVars,
+  LINE_OPACITY,
+  over,
+} from "./flowColors";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+/** A stylesheet without its comments, so only rules are matched. */
+const rules = (file: string) =>
+  readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const flowCss = rules(path.join(here, "flow.css"));
+const globalsCss = rules(path.join(here, "../../styles/globals.css"));
+
+/** The custom properties a block of globals.css sets, by its selector. */
+function varsOf(selector: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const head = new RegExp(
+    `(^|\\n)\\s*${selector.replace(".", "\\.")}\\s*\\{([^}]*)\\}`,
+    "g",
+  );
+  for (const block of globalsCss.matchAll(head)) {
+    for (const m of block[2].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) {
+      out[m[1]] = m[2].trim();
+    }
+  }
+  return out;
+}
+
+/** oklch(L C H) and the hex spellings, as 0-255 sRGB channels; null for any other. */
+function resolveColor(css: string): Rgb | null {
+  const m = /^oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)$/.exec(css.trim());
+  if (m === null) return parseRgb(css);
+  const [l0, c, hDeg] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const h = (hDeg * Math.PI) / 180;
+  const a = c * Math.cos(h);
+  const b = c * Math.sin(h);
+  const l = (l0 + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const mm = (l0 - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (l0 - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const linear = [
+    4.0767416621 * l - 3.3077115913 * mm + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * mm - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * mm + 1.707614701 * s,
+  ];
+  const encode = (v: number) => {
+    const x = Math.min(1, Math.max(0, v));
+    return 255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055);
+  };
+  return [encode(linear[0]), encode(linear[1]), encode(linear[2])];
+}
 
 const theme = (vars: Record<string, string>) => (name: string) =>
   vars[name] ?? "";
@@ -116,5 +171,56 @@ describe("flowThemeVars", () => {
     expect(
       flowThemeSignature(theme({ "--background": "#ffffff" }), "dark"),
     ).not.toBe(a);
+  });
+
+  it.each([
+    ["light", ":root"],
+    ["dark", ".dark"],
+  ] as const)("stands every line and mark 3:1 from the canvas, a block's fill and a card, in the app's %s look", (mode, selector) => {
+    const vars = { ...varsOf(":root"), ...varsOf(selector) };
+    const read = (name: string) => vars[name] ?? "";
+    const out = flowThemeVars(read, mode, resolveColor);
+    const rgb = (css: string) => {
+      const v = resolveColor(css);
+      expect(v, css).not.toBeNull();
+      return v as Rgb;
+    };
+    const canvas = rgb(read("--background"));
+    const card = rgb(read("--card"));
+    const block = over(rgb(read("--muted")), canvas, BLOCK_FILL_OPACITY);
+    const at3 = (fill: Rgb, under: Rgb, what: string) =>
+      expect(contrastOf(fill, under), what).toBeGreaterThanOrEqual(3);
+    at3(rgb(out["--flow-wait"]), canvas, "wait on the canvas");
+    at3(rgb(out["--flow-wait"]), block, "wait on a block");
+    for (const name of ["--flow-focus", "--flow-ring", "--flow-pin"]) {
+      for (const [under, on] of [
+        [canvas, "canvas"],
+        [block, "block"],
+        [card, "card"],
+      ] as const) {
+        at3(rgb(out[name]), under, `${name} on the ${on}`);
+      }
+    }
+    // The plain edge is the muted text colour at its opacity: counted blended.
+    const line = rgb(read("--muted-foreground"));
+    at3(over(line, block, LINE_OPACITY), block, "plain edge on a block");
+    at3(over(line, canvas, LINE_OPACITY), canvas, "plain edge on the canvas");
+  });
+
+  it("draws a block's fill and the plain edge at the opacities it counts", () => {
+    const block = /\.flow-block\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
+    expect(block).toMatch(
+      new RegExp(`fill-opacity:\\s*${BLOCK_FILL_OPACITY};`),
+    );
+    const line = /\.flow-line\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
+    expect(line).toMatch(new RegExp(`stroke-opacity:\\s*${LINE_OPACITY};`));
+  });
+
+  it("draws the focus ring in the theme's own focus-ring colour", () => {
+    const out = flowThemeVars(
+      theme({ "--background": "#ffffff", "--ring": "#202020" }),
+      "light",
+    );
+    expect(out["--flow-focus"]).toBe("#202020");
   });
 });

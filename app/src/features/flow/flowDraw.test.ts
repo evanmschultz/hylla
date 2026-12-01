@@ -6,10 +6,12 @@ import {
   edgeNotesText,
   edgeStyle,
   FLAT_DASH,
+  keyStyles,
   type OverviewInput,
   STRAIGHT_DASH,
   selfLoops,
   straightEnds,
+  WAIT_DASH,
 } from "./flowDraw";
 import { buildFlowIndex, type FlowLayout, queryVisible } from "./flowIndex";
 import { fitCamera } from "./flowView";
@@ -159,18 +161,18 @@ describe("edge notes", () => {
     expect(edgeNotesText({ straight: 0, flat: 0, notDrawn: 0 })).toBe("");
   });
 
-  it("names the edges within one level and their dotted line, so none is silent", () => {
+  it("names the edges within one level and their long dashes, so none is silent", () => {
     expect(edgeNotesText({ straight: 0, flat: 1, notDrawn: 0 })).toBe(
-      "1 edge within one level, dotted",
+      "1 edge within one level, in long dashes",
     );
     expect(edgeNotesText({ straight: 0, flat: 2, notDrawn: 0 })).toBe(
-      "2 edges within one level, dotted",
+      "2 edges within one level, in long dashes",
     );
     expect(edgeNotesText({ straight: 3, flat: 2, notDrawn: 1 })).toBe(
-      "3 edges drawn straight; 2 within one level, dotted; 1 not drawn",
+      "3 edges drawn straight; 2 within one level, in long dashes; 1 not drawn",
     );
     expect(edgeNotesText({ straight: 0, flat: 2, notDrawn: 1 })).toBe(
-      "2 edges within one level, dotted; 1 not drawn",
+      "2 edges within one level, in long dashes; 1 not drawn",
     );
   });
 
@@ -213,6 +215,41 @@ describe("edge notes", () => {
 
   it("styles an edge within one level as flat, a style of its own", () => {
     expect(edgeStyle(EdgeRoute.flat, "level")).toBe("flat");
+  });
+});
+
+describe("the key", () => {
+  const layoutOf = (routes: number[]) =>
+    ({
+      route: Int32Array.from(routes),
+      trunkStart: Uint32Array.of(0),
+    }) as never;
+
+  it("lists only the edge styles the graph draws, in a fixed order", () => {
+    expect(
+      keyStyles(layoutOf([EdgeRoute.routed]), [{ kind: "level" }]),
+    ).toEqual(["line"]);
+    expect(
+      keyStyles(layoutOf([EdgeRoute.flat, EdgeRoute.wait, EdgeRoute.routed]), [
+        { kind: "level" },
+        { kind: "wait" },
+        { kind: "level" },
+      ]),
+    ).toEqual(["line", "wait", "flat"]);
+    expect(
+      keyStyles(layoutOf([EdgeRoute.waitDirect]), [{ kind: "wait" }]),
+    ).toEqual(["wait", "straight"]);
+    expect(
+      keyStyles(layoutOf([EdgeRoute.dropped]), [{ kind: "level" }]),
+    ).toEqual([]);
+  });
+
+  it("counts a trunk as a plain line", () => {
+    const layout = {
+      route: Int32Array.of(EdgeRoute.wait),
+      trunkStart: Uint32Array.of(0, 4),
+    } as never;
+    expect(keyStyles(layout, [{ kind: "wait" }])).toEqual(["line", "wait"]);
   });
 });
 
@@ -489,7 +526,7 @@ describe("the far-out canvas", () => {
     expect(litStroke?.moves).toBe(1);
   });
 
-  it("draws an edge within one level straight, in its own dotted line", () => {
+  it("draws an edge within one level straight, in long dashes of its own", () => {
     const bench = benchGraph(400, 8);
     const base = levelLayout(bench.graph);
     const route = base.route.slice();
@@ -500,16 +537,19 @@ describe("the far-out canvas", () => {
     const near = { cam: { k: 1, x: 0, y: 0 }, width: 1e6, height: 1e6 };
     const rec = new Recorder();
     drawOverview(rec, input(layout, bench, near));
-    const dotted = rec.strokes.filter(
+    const dashed = rec.strokes.filter(
       (s) => s.color === "line" && s.dash.join() === FLAT_DASH.join(),
     );
-    expect(dotted).toHaveLength(1);
-    expect(dotted[0]).toMatchObject({
+    expect(dashed).toHaveLength(1);
+    expect(dashed[0]).toMatchObject({
       moves: 1,
       lines: points - 1,
       curves: 0,
     });
     expect(FLAT_DASH.join()).not.toBe(STRAIGHT_DASH.join());
+    // A wait edge is dotted: an edge within one level never looks like one.
+    expect(FLAT_DASH.join()).not.toBe(WAIT_DASH.join());
+    expect(FLAT_DASH[0]).toBeGreaterThan(2 * WAIT_DASH[0]);
   });
 
   it("draws a box under a third of a rem as one fill in its tone, a larger one as a card under it", () => {

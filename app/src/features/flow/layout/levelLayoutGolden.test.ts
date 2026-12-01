@@ -128,6 +128,6 @@ describe("levelLayout small graphs", () => {
       expect(r.dropped.length).toBeGreaterThan(0);
       return hashResult(r);
     });
-    expect(hashes).toEqual(["fa44f125", "1edbd786", "b8465b22"]);
+    expect(hashes).toEqual(["fa44f125", "d63ffaad", "b8465b22"]);
   });
 });
