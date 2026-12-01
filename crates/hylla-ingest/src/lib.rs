@@ -47,14 +47,13 @@ pub mod source;
 pub mod split;
 pub mod unchanged;
 pub mod surfaces {
-    //! Build-surface walkers: `.github/workflows` CI, `Dockerfile`s, and
-    //! dependency lockfiles — flat, whole-file nodes for build artifacts the
+    //! Build-surface walkers: `.github/workflows` CI and dependency
+    //! lockfiles — flat, whole-file nodes for build artifacts the
     //! cross-surface vulnerability JOIN needs, independent of the main
     //! structural ingest walk. See [`gh_actions::SurfaceWalker`] for the
     //! shared contract.
 
     pub(crate) mod classify;
-    pub mod dockerfile;
     pub mod gh_actions;
     mod locator;
     pub mod lockfile;
@@ -120,7 +119,6 @@ pub use split::{
     ClusterOverSize, SplitError, SplitIdCollision, SplitReport, SplitSize, SplitSizeError,
     SplitUnit, split_oversized_content, split_oversized_units,
 };
-pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,

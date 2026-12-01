@@ -23,8 +23,8 @@ pub enum NotReadReason {
     SkipList,
     /// A dot-named file or directory.
     Hidden,
-    /// Read by its build-surface reader (Dockerfile, CI workflow), not the
-    /// main walk, so the two never mint one node twice.
+    /// Read by its build-surface reader (a root CI workflow), not the main
+    /// walk, so the two never mint one node twice.
     BuildSurface,
     /// A lockfile, read by the lockfile surface as dependency data.
     DependencyData,
@@ -41,9 +41,8 @@ impl NotReadReason {
     /// Why `path` is left out of the main walk under the declared `skip`
     /// list, or `None` when the main walk reads it. Most specific reason
     /// first: `.env` and `.github/workflows` are dot paths too. Each reason
-    /// mirrors what its surface reader does: the Dockerfile and workflow
-    /// readers ignore the skip list, the Dockerfile reader skips dot paths
-    /// and the workflow reader reads `.github/workflows` by name; the lockfile
+    /// mirrors what its surface reader does: the workflow reader ignores the
+    /// skip list and reads `.github/workflows` by name; the lockfile
     /// reader honours the skip list and skips dot paths, so a lockfile either
     /// falls to the reason that reads nothing, or is dependency data.
     ///
@@ -60,10 +59,7 @@ impl NotReadReason {
         let lockfile = name.is_some_and(crate::surfaces::lockfile::is_lockfile_name);
         if hylla_model::is_never_ingested(path) {
             Some(Self::NeverIngested)
-        } else if !lockfile
-            && crate::surfaces::classify::is_surface_owned(path)
-            && !(hidden && name.is_some_and(crate::surfaces::dockerfile::is_dockerfile_name))
-        {
+        } else if !lockfile && crate::surfaces::classify::is_surface_owned(path) {
             Some(Self::BuildSurface)
         } else if skip.matching_rule(path).is_some() {
             Some(Self::SkipList)
@@ -266,7 +262,7 @@ mod tests {
             Some(NotReadReason::Hidden),
             "only the template's own name is exempt from the dot-path rule"
         );
-        assert_eq!(of("Dockerfile"), Some(NotReadReason::BuildSurface));
+        assert_eq!(of("Dockerfile"), None, "bage parses a Dockerfile");
         assert_eq!(
             of(".github/workflows/ci.yml"),
             Some(NotReadReason::BuildSurface)
@@ -315,8 +311,9 @@ mod tests {
         }
     }
 
-    /// The Dockerfile surface skips dot paths, so a hidden Dockerfile is not
-    /// read; the workflow surface reads `.github/workflows` by name.
+    /// The main walk skips dot paths and honours the skip list, so a hidden
+    /// or vendored Dockerfile is not read; the workflow surface reads
+    /// `.github/workflows` by name.
     #[test]
     fn a_hidden_dockerfile_is_not_read_but_a_workflow_is() {
         let of = |p: &str| NotReadReason::of(Utf8Path::new(p), &SkipList::shipped());
@@ -327,7 +324,7 @@ mod tests {
         ] {
             assert_eq!(of(path), Some(NotReadReason::Hidden), "{path}");
         }
-        assert_eq!(of("vendor/Dockerfile"), Some(NotReadReason::BuildSurface));
+        assert_eq!(of("vendor/Dockerfile"), Some(NotReadReason::SkipList));
         assert_eq!(
             of(".github/workflows/ci.yml"),
             Some(NotReadReason::BuildSurface)
@@ -373,7 +370,7 @@ mod tests {
     #[test]
     fn files_read_another_way_are_headed_apart() {
         let mut not_read = NotRead::default();
-        for p in ["Cargo.lock", "Dockerfile", ".env", "logo.png"] {
+        for p in ["Cargo.lock", ".github/workflows/ci.yml", ".env", "logo.png"] {
             let path = Utf8PathBuf::from(p);
             not_read.push(
                 NotReadReason::of(&path, &SkipList::shipped()).expect("left out"),
@@ -386,7 +383,7 @@ mod tests {
              - Never ingested (may hold secrets): 1 file: `.env`.\n\
              - On the skip list: 1 file: `logo.png`.\n\
              Read another way: 2 files.\n\
-             - As a build surface: 1 file: `Dockerfile`.\n\
+             - As a build surface: 1 file: `.github/workflows/ci.yml`.\n\
              - As dependency data: 1 file: `Cargo.lock`."
         );
 

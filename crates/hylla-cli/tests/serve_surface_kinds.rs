@@ -26,15 +26,8 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
 const WORKFLOW: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    \
 steps:\n      - uses: actions/checkout@v4\n      - run: cargo test\n";
 
-const DOCKERFILE: &str = "FROM rust:1.80\nRUN cargo build\n";
-
 /// Kinds the surface builders mint over the fixture above.
-const SURFACE_KINDS: [&str; 4] = [
-    "build.Lockfile.Cargo",
-    "deps.Package.cargo",
-    "ci.Workflow",
-    "build.Dockerfile",
-];
+const SURFACE_KINDS: [&str; 3] = ["build.Lockfile.Cargo", "deps.Package.cargo", "ci.Workflow"];
 
 /// Frontier passes before a non-emptying drain is called a stall. The fixture's chain is a
 /// handful of levels deep.
@@ -177,7 +170,6 @@ fn ingest_fixture(dir: &Path, config_path: &Path) {
     );
     std::fs::write(repo.join("Cargo.lock"), CARGO_LOCK).expect("write Cargo.lock");
     std::fs::write(repo.join(".github/workflows/ci.yml"), WORKFLOW).expect("write workflow");
-    std::fs::write(repo.join("Dockerfile"), DOCKERFILE).expect("write Dockerfile");
     let ingest = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config_path)
         .args([

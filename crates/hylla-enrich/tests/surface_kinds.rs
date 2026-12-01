@@ -1,6 +1,6 @@
-//! A repo carrying a lockfile, a CI workflow and a Dockerfile enriches to an
-//! empty frontier: the kinds ingest's surface builders mint are classed by the
-//! shipped enrichment kind rules, never refused, and never offered to an agent.
+//! A repo carrying a lockfile and a CI workflow enriches to an empty frontier:
+//! the kinds ingest's surface builders mint are classed by the shipped
+//! enrichment kind rules, never refused, and never offered to an agent.
 //! Without those rules the same corpus stops the frontier naming the kind.
 
 use std::collections::BTreeSet;
@@ -77,15 +77,8 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
 const WORKFLOW: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    \
 steps:\n      - uses: actions/checkout@v4\n      - run: cargo test\n";
 
-const DOCKERFILE: &str = "FROM rust:1.80\nRUN cargo build\n";
-
 /// Kinds the surface builders mint over the fixture above.
-const SURFACE_KINDS: [&str; 4] = [
-    "build.Lockfile.Cargo",
-    "deps.Package.cargo",
-    "ci.Workflow",
-    "build.Dockerfile",
-];
+const SURFACE_KINDS: [&str; 3] = ["build.Lockfile.Cargo", "deps.Package.cargo", "ci.Workflow"];
 
 fn artifact() -> ArtifactRef {
     ArtifactRef::new("github.com/hylla-io/enrich-surface-kinds", "main").expect("artifact ref")
@@ -107,7 +100,7 @@ fn embedder() -> hylla_enrich::SummaryEmbeddingRuntime {
     .expect("the shared test declaration is self-consistent")
 }
 
-/// The production pipeline over a repo holding code and all three surfaces.
+/// The production pipeline over a repo holding code and both surfaces.
 async fn ingested() -> (RealStore, TempDir) {
     let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage
@@ -126,7 +119,6 @@ async fn ingested() -> (RealStore, TempDir) {
     write("lib.rs", LIB_RS);
     write("Cargo.lock", CARGO_LOCK);
     write(".github/workflows/ci.yml", WORKFLOW);
-    write("Dockerfile", DOCKERFILE);
     let root = Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8");
     code_only_pipeline(
         storage.clone(),

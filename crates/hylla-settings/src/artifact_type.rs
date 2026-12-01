@@ -1040,6 +1040,110 @@ mod tests {
         assert_eq!(db.seed_default_artifact_types().await.expect("again"), 0);
     }
 
+    /// The covers `code` shipped with before the light grammars.
+    const LAST_CODE_COVERS: &[&str] = &[
+        "go",
+        "typescript",
+        "tsx",
+        "javascript",
+        "python",
+        "rust",
+        "json",
+        "html",
+        "css",
+        "yaml",
+        "toml",
+        "xml",
+        "makefile",
+        "bash",
+        "markdown",
+        "dockerfile",
+        "github-actions",
+        "lockfile",
+        "dotenv",
+        "jsonl",
+    ];
+
+    /// The light grammars this release adds to `code`.
+    const LIGHT_KINDS: [&str; 13] = [
+        "ruby",
+        "sql",
+        "ini",
+        "requirements",
+        "zsh",
+        "powershell",
+        "gomod",
+        "proto",
+        "rst",
+        "just",
+        "svelte",
+        "vue",
+        "astro",
+    ];
+
+    /// An unedited `code` type left by the release before the light grammars
+    /// takes them on the next seed, with no action of the user's: one whose
+    /// seed record holds that release's body, and one whose record holds no
+    /// hash and whose row has no split, as the oldest installs have.
+    #[tokio::test]
+    async fn an_unedited_code_type_takes_the_light_grammars() {
+        for recorded in [true, false] {
+            let db = seeded().await;
+            let before = db.artifact_type_get(&name("code")).await.expect("code");
+            let last: Vec<String> = LAST_CODE_COVERS.iter().map(|c| (*c).to_owned()).collect();
+            let last = checked_covers(&name("code"), &last).expect("covers");
+            let covers = Value::Text(serde_json::to_string(&last).expect("json"));
+            let seeded_hash = if recorded {
+                let split = before.split.expect("seeded split");
+                db.conn()
+                    .execute(
+                        "UPDATE artifact_types SET covers = ?1 WHERE name = 'code'",
+                        [covers],
+                    )
+                    .await
+                    .expect("the last covers");
+                Value::Text(
+                    canonical_hash(&type_body(&before.description, &last, Some(&split)))
+                        .expect("hash"),
+                )
+            } else {
+                db.conn()
+                    .execute(
+                        "UPDATE artifact_types SET covers = ?1, splitter = NULL,
+                         split_max_chars = NULL WHERE name = 'code'",
+                        [covers],
+                    )
+                    .await
+                    .expect("the last covers, no split");
+                Value::Null
+            };
+            db.conn()
+                .execute(
+                    "UPDATE shipped_seed_rows SET seeded_hash = ?1
+                     WHERE seed_set = 'artifact_types' AND seed_key = 'code'",
+                    [seeded_hash],
+                )
+                .await
+                .expect("the seed record");
+
+            assert_eq!(
+                db.seed_default_artifact_types().await.expect("re-seed"),
+                1,
+                "recorded={recorded}"
+            );
+            let after = db.artifact_type_get(&name("code")).await.expect("code");
+            for kind in LIGHT_KINDS {
+                assert!(
+                    after.covers.iter().any(|c| c == kind),
+                    "{kind}, recorded={recorded}"
+                );
+            }
+            assert_eq!(after.covers, before.covers);
+            assert_eq!(after.uuid, before.uuid);
+            assert_eq!(db.shipped_differences().await.expect("review"), []);
+        }
+    }
+
     /// A `code` type the user edited is kept, listed for review, and a reset
     /// takes the shipped covers.
     #[tokio::test]

@@ -44,7 +44,7 @@ fn ingest(data_dir: &Path, repo: &Path, embed_base_url: &str) {
             "code",
             "--prompt-profile",
             "default",
-            // `go.mod` has no parse route; gopls still reads it from the copy.
+            // The graph holds the code alone; gopls still reads `go.mod` from the copy.
             "--ignore",
             "go.mod",
         ])

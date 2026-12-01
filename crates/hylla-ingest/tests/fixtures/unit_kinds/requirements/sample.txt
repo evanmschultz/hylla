@@ -1,0 +1,4 @@
+# Declaration constructs a pip requirements file can carry.
+hylla-unitkinds-one>=1.0
+hylla-unitkinds-two[extra]==2.0 ; python_version >= "3.10"
+hylla-unitkinds-three

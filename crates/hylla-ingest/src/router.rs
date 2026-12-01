@@ -147,17 +147,13 @@ mod tests {
         assert_eq!(at("config.json"), Some(Route::Bage(Lang::Json)));
         assert_eq!(at("README.md"), Some(Route::Bage(Lang::Markdown)));
         assert_eq!(at("Makefile"), Some(Route::Bage(Lang::Makefile)));
+        assert_eq!(at("Justfile"), Some(Route::Bage(Lang::Just)));
+        assert_eq!(at("page.mdx"), Some(Route::Bage(Lang::Markdown)));
     }
 
     #[test]
     fn unrecognized_extension_has_no_route() {
-        for path in [
-            "solver.jl",
-            "page.mdx",
-            "styles.scss",
-            "LICENSE",
-            "Justfile",
-        ] {
+        for path in ["solver.jl", "page.adoc", "styles.scss", "LICENSE"] {
             assert_eq!(at(path), None, "{path} was given a route");
         }
     }
@@ -187,7 +183,7 @@ mod tests {
         #[test]
         fn the_opt_in_routes_only_files_with_no_parser() {
             let declared = |path: &str| route_declared(Utf8Path::new(path), true);
-            for path in ["notes.txt", "NOTICE", "solver.jl", "page.mdx", "book.epub"] {
+            for path in ["notes.txt", "NOTICE", "solver.jl", "page.adoc", "book.epub"] {
                 assert_eq!(declared(path), Some(Route::PlainText), "{path}");
                 assert_eq!(at(path), None, "{path} routes with no opt-in");
             }

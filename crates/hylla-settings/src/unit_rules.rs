@@ -998,23 +998,37 @@ mod tests {
     const FILE_IS_CONTAINER: [&str; 6] =
         ["go", "javascript", "python", "rust", "tsx", "typescript"];
 
-    const SEEDED_LANGUAGES: [&str; 16] = [
+    const SEEDED_LANGUAGES: [&str; 30] = [
+        "astro",
         "bash",
         "css",
+        "dockerfile",
         "go",
+        "gomod",
         "html",
+        "ini",
         "javascript",
         "json",
+        "just",
         "makefile",
         "markdown",
+        "powershell",
+        "proto",
         "python",
+        "requirements",
+        "rst",
+        "ruby",
         "rust",
+        "sql",
+        "svelte",
         "text",
         "toml",
         "tsx",
         "typescript",
+        "vue",
         "xml",
         "yaml",
+        "zsh",
     ];
 
     /// A language whose whole declaration the user removed comes back whole on

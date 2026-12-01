@@ -4041,9 +4041,10 @@ impl HyllaServer {
     /// itself takes no reserve).
     ///
     /// DOC + CONFIG TARGETS ARE EXEMPT ([`grammar_class`] ≠ [`GrammarClass::Code`]):
-    /// prose whole-file (`Markdown`/`Text` — `.txt`, `LICENSE`, `.env.example`,
-    /// `Dockerfile`, `Cargo.lock`, unregistered extensions) AND data/build-manifest
-    /// grammars (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`) parse+edit through bage with
+    /// prose whole-file (`Markdown`/`Rst`/`Text` — `.txt`, `LICENSE`,
+    /// `.env.example`, `Cargo.lock`, unregistered extensions) AND data and
+    /// build-manifest grammars (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`,
+    /// `Dockerfile` and the like) parse+edit through bage with
     /// NO language server, so they PASS unconditionally. LSP-gating config grammars
     /// would refuse every `Cargo.toml`/`*.yml`/`*.json`/`Makefile` write on a
     /// machine with no registered server (Makefile has no mainstream LSP at all —
@@ -6231,9 +6232,10 @@ fn file_node_kind(path: &str) -> &'static str {
 /// a `file.Source` structural node yet is LSP-EXEMPT here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GrammarClass {
-    /// Prose whole-file (`Markdown`/`Text`) — no structure, no server: EXEMPT.
+    /// Prose (`Markdown`/`Rst`/`Text`) — no server: EXEMPT.
     Doc,
-    /// Data/build-manifest grammar (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`) —
+    /// Data, build-manifest or schema grammar (`Json`/`Yaml`/`Toml`/`Xml`/`Ini`,
+    /// `Makefile`/`Just`/`Dockerfile`, `Requirements`/`GoMod`, `Proto`/`Sql`) —
     /// structural parse via bage, NO language server required: grammar-only,
     /// EXEMPT from [`HyllaServer::lsp_gate`].
     Config,
@@ -6246,13 +6248,24 @@ enum GrammarClass {
 /// [`Lang::for_path`]. `Config` is enumerated EXPLICITLY (not "everything
 /// non-code") so a NEW bage grammar defaults to `Code` — fail-closed: an
 /// unclassified language errs toward REQUIRING a server, never toward silently
-/// skipping the gate. `Json`/`Yaml`/`Toml`/`Xml` are data-serialization formats
-/// and `Makefile` a build manifest — all parse structurally through bage but have
-/// no de-facto editing language server, so they edit grammar-only.
+/// skipping the gate. The data formats, build manifests, dependency lists and
+/// schemas all parse structurally through bage but have no editing language
+/// server Hylla ships, so they edit grammar-only.
 fn grammar_class(path: &str) -> GrammarClass {
     match Lang::for_path(path) {
-        Lang::Markdown | Lang::Text => GrammarClass::Doc,
-        Lang::Json | Lang::Yaml | Lang::Toml | Lang::Xml | Lang::Makefile => GrammarClass::Config,
+        Lang::Markdown | Lang::Rst | Lang::Text => GrammarClass::Doc,
+        Lang::Json
+        | Lang::Yaml
+        | Lang::Toml
+        | Lang::Xml
+        | Lang::Ini
+        | Lang::Makefile
+        | Lang::Just
+        | Lang::Dockerfile
+        | Lang::Requirements
+        | Lang::GoMod
+        | Lang::Proto
+        | Lang::Sql => GrammarClass::Config,
         _ => GrammarClass::Code,
     }
 }
@@ -11130,8 +11143,9 @@ mod tests {
 
     /// L2 classification unit: the post-trust
     /// [`HyllaServer::lsp_gate`] EXEMPTS every doc-class target — the Text fallback
-    /// (`.txt`, `LICENSE`, `Dockerfile`, `.xyz`/unregistered) AND Markdown (`.md`) —
+    /// (`.txt`, `LICENSE`, `.xyz`/unregistered) AND Markdown (`.md`) —
     /// AND every CONFIG grammar (`.toml`/`.yml`/`.yaml`/`.json`/`.xml`/`Makefile`,
+    /// `Dockerfile`, `.ini`, `justfile`, `go.mod`, `.proto`, `.sql`,
     /// which parse structurally through bage but need no server), PASSES a code
     /// language with a registered server (`.go`), but REFUSES a code language whose
     /// L1 row is missing (`.py` → `python`) with a typed [`McpError::LspUnavailable`]
@@ -11146,9 +11160,9 @@ mod tests {
             // doc-class (Text fallback + Markdown)
             "/w/notes.txt",
             "/w/LICENSE",
-            "/w/Dockerfile",
             "/w/notes.xyz",
             "/w/README.md",
+            "/w/guide.rst",
             // config grammars — grammar-only, NO server registered (the BLOCKER fix)
             "/w/Cargo.toml",
             "/w/ci.yml",
@@ -11156,6 +11170,13 @@ mod tests {
             "/w/pkg.json",
             "/w/config.xml",
             "/w/Makefile",
+            "/w/Dockerfile",
+            "/w/setup.ini",
+            "/w/justfile",
+            "/w/go.mod",
+            "/w/requirements.txt",
+            "/w/api.proto",
+            "/w/schema.sql",
             // code language WITH a registered server
             "/w/main.go",
         ] {

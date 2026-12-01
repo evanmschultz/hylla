@@ -37,8 +37,8 @@ pub const BRANCH: &str = "main";
 pub const ARTIFACT_TYPE: &str = "code";
 pub const PROMPT_SET: &str = "default";
 
-/// `go.mod` has no parse route, so the ingest leaves it out; gopls still reads
-/// it from the materialized workspace.
+/// The ingest leaves `go.mod` out, so the graph holds the code alone; gopls
+/// still reads it from the materialized workspace.
 pub const FIXTURE_IGNORE: &[&str] = &["go.mod"];
 
 /// Checked-in fixture root; copied into a fresh git repo per test.

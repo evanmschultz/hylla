@@ -78,7 +78,6 @@ use crate::runner::{
 };
 use crate::skiplist::{SkipList, SkipListReport};
 use crate::source::SourceTree;
-use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 use crate::surfaces::lockfile::{LockfileError, LockfileWalker};
 use crate::unparseable::{ArtifactTypeCover, Unparseable, UnsupportedLanguage};
@@ -568,16 +567,6 @@ where
         #[source]
         source: GhActionsError,
     },
-    /// The Dockerfile build-surface walk failed (unreadable Dockerfile).
-    /// Fail-loud: a swallowed error would drop `build.Dockerfile` surface
-    /// nodes with no reported truncation.
-    #[error("dockerfile surface for {repo}: {source}")]
-    DockerfileSurface {
-        /// The repo root whose Dockerfile surface failed.
-        repo: Utf8PathBuf,
-        #[source]
-        source: DockerfileError,
-    },
 }
 
 /// Content-embedding failures, which occur before the candidate applies.
@@ -650,14 +639,11 @@ fn finish_trace_outcome<T, E: std::error::Error + Send + Sync + 'static>(
 pub const SURFACE_LOCKFILE: &str = "lockfile";
 /// The kind a root `.github/workflows` file counts as.
 pub const SURFACE_WORKFLOW: &str = "github-actions";
-/// The kind a Dockerfile counts as.
-pub const SURFACE_DOCKERFILE: &str = "dockerfile";
 
 /// The build-surface walks one ingest made, before any write.
 struct WalkedSurfaces {
     lockfile: crate::surfaces::lockfile::LockfileSurface,
     workflows: BuildOutput,
-    dockerfiles: BuildOutput,
     /// Each surviving surface FILE and the kind it counts as.
     kinds: Vec<(Utf8PathBuf, &'static str)>,
 }
@@ -990,7 +976,7 @@ where
             .map_or(hylla_model::Splitter::Lines, |cover| cover.split.splitter)
     }
 
-    /// The three build-surface walks, under the call's ignore list, and the
+    /// The two build-surface walks, under the call's ignore list, and the
     /// kind each surviving surface file counts as for the type check.
     fn walk_surfaces(
         &self,
@@ -1012,28 +998,19 @@ where
                 repo: repo.to_owned(),
                 source,
             })?;
-        let mut dockerfiles = DockerfileWalker
-            .walk_source(source, artifact, version)
-            .map_err(|source| IngestError::DockerfileSurface {
-                repo: repo.to_owned(),
-                source,
-            })?;
-        // One node per file and no edges on these two, so dropping an ignored
-        // file's node drops the file.
-        let kept = |node: &Node| {
+        // One node per file and no edges, so dropping an ignored file's node
+        // drops the file.
+        workflows.nodes.retain(|node: &Node| {
             node.core
                 .locator
                 .as_ref()
                 .is_none_or(|l| !ignore.ignores(&l.file_path))
-        };
-        workflows.nodes.retain(kept);
-        dockerfiles.nodes.retain(kept);
+        });
 
         let mut kinds = Vec::new();
         for (nodes, kind) in [
             (&lockfile.output.nodes, SURFACE_LOCKFILE),
             (&workflows.nodes, SURFACE_WORKFLOW),
-            (&dockerfiles.nodes, SURFACE_DOCKERFILE),
         ] {
             for node in nodes {
                 let is_file = match kind {
@@ -1048,7 +1025,6 @@ where
         Ok(WalkedSurfaces {
             lockfile,
             workflows,
-            dockerfiles,
             kinds,
         })
     }
@@ -2142,8 +2118,8 @@ where
         }
 
         // Build-surface walkers (S4): the main structural walk deliberately
-        // routes lockfiles/workflows/Dockerfiles AWAY from itself via
-        // `crate::surfaces::classify` (EXCLUSIVE routing) — so these three
+        // routes lockfiles and workflows AWAY from itself via
+        // `crate::surfaces::classify` (EXCLUSIVE routing) — so these two
         // narrow walkers are the ONE place a real ingest mints them, with no
         // colliding bage node at the same id. They run HERE in the read
         // phase (sync, no storage writes of their own) and fold straight into
@@ -2156,7 +2132,6 @@ where
         let WalkedSurfaces {
             lockfile,
             workflows,
-            dockerfiles,
             kinds: _,
         } = surfaces;
         nodes.extend(lockfile.output.nodes);
@@ -2164,8 +2139,6 @@ where
         let lockfile_dependencies = lockfile.dependency_reports;
         nodes.extend(workflows.nodes);
         edges.extend(workflows.edges);
-        nodes.extend(dockerfiles.nodes);
-        edges.extend(dockerfiles.edges);
 
         // Last, so the containers see every file node: a package groups the
         // files the language binds together, and the artifact node closes the
@@ -5206,7 +5179,7 @@ mod tests {
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
         // Go declared as needing no server: the one way its code ingests with
-        // none. `go.mod` has no parse route, so the call ignores it.
+        // none. Only Go is declared, so the call leaves `go.mod` out.
         let pl = embedding_pipeline(storage, blobs)
             .with_language_servers(
                 LanguageServers::default().with_language_requirements([("go".to_owned(), false)]),
@@ -10020,7 +9993,7 @@ while True:
         let artifact = ArtifactRef::new("github.com/me/unchanged-reingest", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        // Hylla reads no `go.mod`; the call leaves it out, as a user would.
+        // The call leaves `go.mod` out, so the graph holds the code alone.
         let pl = embedding_pipeline(storage.clone(), blobs)
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"));
         pl.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -10589,7 +10562,7 @@ while True:
     }
 
     #[tokio::test]
-    async fn a_surface_file_honours_the_call_ignore() {
+    async fn a_dockerfile_honours_the_call_ignore() {
         let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("Dockerfile", "FROM scratch\n")]);
         let run = |ignore: &[&str], id: &str| {
             let ignore = CallIgnore::new(ignore).expect("pattern");
@@ -10646,9 +10619,95 @@ while True:
             panic!("expected TypeDoesNotCover, got {err:?}");
         };
         let kinds: Vec<&str> = refusal.uncovered.iter().map(|k| k.kind.as_str()).collect();
-        assert_eq!(kinds, [SURFACE_DOCKERFILE, "markdown"]);
+        assert_eq!(kinds, ["dockerfile", "markdown"]);
         assert_eq!(refusal.uncovered[1].files, [Utf8PathBuf::from("README.md")]);
         assert_untouched(&observer, &artifact).await;
+    }
+
+    /// One file of every light grammar bage parses ingests under the shipped
+    /// `code` type with no opt-in, and each file holds blocks of its own
+    /// beside its one file node. A `Containerfile` takes the Dockerfile route,
+    /// and a `.cfg` that opens no section is the text fallback's lines under
+    /// the INI declaration.
+    #[tokio::test]
+    async fn every_light_grammar_ingests_with_no_opt_in_into_blocks() {
+        let files: [(&str, &str); 17] = [
+            ("app.rb", "class Greeter\n  def hi\n    1\n  end\nend\n"),
+            ("Dockerfile", "FROM alpine AS build\nRUN true\n"),
+            ("svc/Containerfile", "FROM alpine\nCMD [\"true\"]\n"),
+            ("schema.sql", "CREATE TABLE t (id INTEGER);\n"),
+            ("setup.cfg", "[metadata]\nname = light\n"),
+            ("haproxy.cfg", "global\n    maxconn 1\n"),
+            ("requirements.txt", "hylla-light-one>=1.0\n"),
+            ("env.zsh", "greet() {\n  print hi\n}\n"),
+            ("tool.ps1", "function Get-Hi {\n    'hi'\n}\n"),
+            ("go.mod", "module example.com/light\n\ngo 1.22\n"),
+            (
+                "api.proto",
+                "syntax = \"proto3\";\nmessage Hi {\n  string name = 1;\n}\n",
+            ),
+            ("guide.rst", "Title\n=====\n\nBody.\n"),
+            ("justfile", "build:\n    echo hi\n"),
+            (
+                "App.svelte",
+                "<script>\n  function hi() {\n    return 1;\n  }\n</script>\n",
+            ),
+            ("App.vue", "<template>\n  <p>hi</p>\n</template>\n"),
+            ("page.astro", "---\nconst hi = 1;\n---\n<p>{hi}</p>\n"),
+            ("lib.rs", "pub fn f() -> i32 {\n    1\n}\n"),
+        ];
+        let repo = repo_with(&files);
+        let (types, _) = hylla_settings::shipped_artifact_types().expect("shipped types");
+        let code = types
+            .into_iter()
+            .find(|t| t.name.as_str() == "code")
+            .expect("code ships");
+        let artifact = ArtifactRef::new("github.com/me/light-grammars", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        embedding_pipeline(storage, blobs)
+            .with_artifact_type(ArtifactTypeCover {
+                name: "code".into(),
+                covers: code.covers.iter().cloned().collect(),
+                split: code.split,
+            })
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("every light grammar ingests with no opt-in");
+        let nodes: Vec<Node> = observer
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|node| node.expect("node"))
+            .collect()
+            .await;
+        for (path, _) in files {
+            let kinds: Vec<&str> = nodes
+                .iter()
+                .filter(|n| n.core.locator.as_ref().is_some_and(|l| l.file_path == path))
+                .map(|n| n.core.kind.as_str())
+                .collect();
+            assert_eq!(
+                kinds
+                    .iter()
+                    .filter(|k| **k == hylla_model::node::SOURCE_FILE_KIND)
+                    .count(),
+                1,
+                "{path}: {kinds:?}"
+            );
+            assert!(
+                kinds
+                    .iter()
+                    .any(|k| k.starts_with("code.") && *k != "code.interstitial"),
+                "{path} holds no block: {kinds:?}"
+            );
+        }
     }
 
     /// The plain-text opt-in is its own declaration: a type that does not

@@ -542,9 +542,9 @@ mod tests {
     /// but no component prefix, which is what tells a component-wise
     /// restriction from a string one. Every path is relative to that root.
     ///
-    /// The build surfaces: a lockfile and a Dockerfile, both of which
-    /// [`crate::surfaces::classify::is_surface_owned`] drops, both
-    /// in `alpha`; and a `.yml` and a `.yaml` workflow at the root's own
+    /// The build surfaces: a lockfile, which
+    /// [`crate::surfaces::classify::is_surface_owned`] drops, in `alpha`;
+    /// and a `.yml` and a `.yaml` workflow at the root's own
     /// `.github/workflows`, the one directory the workflow walker scans. The
     /// two workflow spellings are both live, so a still-seen set composed from
     /// one spelling rather than from the predicate returns the other as
@@ -607,8 +607,6 @@ mod tests {
             "name: release\non: tag\n",
         )
         .expect("write yaml-spelled workflow build surface");
-        std::fs::write(alpha.join("Dockerfile"), "FROM scratch\n")
-            .expect("write dockerfile build surface");
         std::fs::write(
             alpha2.join("live.rs"),
             "/// A string-prefix sibling that stays.\npub fn l() -> u32 { 5 }\n",
@@ -655,7 +653,6 @@ mod tests {
         still_seen.push(alpha.join("Cargo.lock"));
         still_seen.push(Utf8PathBuf::from(".github/workflows/ci.yml"));
         still_seen.push(Utf8PathBuf::from(".github/workflows/release.yaml"));
-        still_seen.push(alpha.join("Dockerfile"));
 
         let scope = Scope::Artifact(artifact);
         let inventory = file_root_inventory(&storage, &scope, &declared_kinds())
@@ -682,7 +679,7 @@ mod tests {
     ///
     /// Red if `beta` or the string-prefix sibling `alpha2` leaks in, if the
     /// still-present `a.rs` or `README.md` is retired, if any live build
-    /// surface — either workflow spelling, the lockfile, the Dockerfile — is
+    /// surface — either workflow spelling or the lockfile — is
     /// retired, if a path both arms carry appears twice, or if the output
     /// order moves.
     #[tokio::test]

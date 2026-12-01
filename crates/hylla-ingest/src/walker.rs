@@ -364,9 +364,9 @@ mod tests {
 
         std::fs::write(root.join("lib.rs"), "fn main() {}\n").expect("write lib.rs");
 
-        // Build-surface files the surface walkers own EXCLUSIVELY — the main
-        // walk must NOT yield these (else a colliding bage node clobbers the
-        // surface node at the same id).
+        // A Dockerfile bage parses, and a build-surface file the workflow
+        // walker owns EXCLUSIVELY — the main walk must NOT yield that one
+        // (else a colliding bage node clobbers the surface node at the same id).
         std::fs::write(root.join("Dockerfile"), "FROM scratch\n").expect("write Dockerfile");
         std::fs::create_dir_all(root.join(".github/workflows")).expect("mkdir workflows");
         std::fs::write(root.join(".github/workflows/ci.yml"), "name: ci\n").expect("write ci.yml");
@@ -510,11 +510,12 @@ mod tests {
         );
     }
 
-    /// EXCLUSIVE routing (S4 seal): a Dockerfile and a root `.github/workflows`
-    /// YAML are surface-owned, so the main structural walk must skip both — no
-    /// bage node at the id the surface walker will mint, no silent clobber.
+    /// EXCLUSIVE routing (S4 seal): a root `.github/workflows` YAML is
+    /// surface-owned, so the main structural walk must skip it — no bage node
+    /// at the id the surface walker will mint, no silent clobber. A Dockerfile
+    /// is bage's to parse, so the main walk routes it.
     #[test]
-    fn walk_excludes_surface_owned_dockerfile_and_workflow() {
+    fn walk_excludes_the_surface_owned_workflow_and_routes_a_dockerfile() {
         let dir = fixture_repo();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
             .expect("temp dir path is valid UTF-8");
@@ -525,10 +526,11 @@ mod tests {
             .map(|f| f.path.file_name().expect("file has a name"))
             .collect();
 
-        assert!(
-            !names.contains(&"Dockerfile"),
-            "Dockerfile is surface-owned; the main walk must not route it: {names:?}"
-        );
+        let dockerfile = walked
+            .iter()
+            .find(|f| f.path == "Dockerfile")
+            .expect("the main walk routes a Dockerfile");
+        assert_eq!(dockerfile.route, Route::Bage(Lang::Dockerfile));
         assert!(
             !names.contains(&"ci.yml"),
             "root .github/workflows/ci.yml is surface-owned: {names:?}"
@@ -754,7 +756,7 @@ mod tests {
         }
 
         let on_disk = walk(&root).expect("walk");
-        assert_eq!(on_disk.files.len(), 1, "{on_disk:?}");
+        assert_eq!(on_disk.files.len(), 2, "{on_disk:?}");
         assert!(on_disk.unsupported.is_empty(), "{on_disk:?}");
         let named: Vec<(NotReadReason, &str)> = on_disk
             .not_read
@@ -775,7 +777,6 @@ mod tests {
                 (NotReadReason::Hidden, ".config/tool.jl"),
                 (NotReadReason::Hidden, ".devcontainer/Dockerfile"),
                 (NotReadReason::BuildSurface, ".github/workflows/ci.yml"),
-                (NotReadReason::BuildSurface, "Dockerfile"),
                 (NotReadReason::DependencyData, "Cargo.lock"),
             ]
         );
@@ -868,8 +869,9 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
         std::fs::write(root.join("lib.rs"), "fn f() {}\n").expect("rs");
         std::fs::write(root.join("Cargo.lock"), "version = 3\n").expect("lock");
-        std::fs::write(root.join("Dockerfile"), "FROM scratch\n").expect("docker");
-        let ignore = CallIgnore::new(&["Cargo.lock", "Dockerfile"]).expect("pattern");
+        std::fs::create_dir_all(root.join(".github/workflows")).expect("workflows");
+        std::fs::write(root.join(".github/workflows/ci.yml"), "on: push\n").expect("ci");
+        let ignore = CallIgnore::new(&["Cargo.lock", ".github/workflows/ci.yml"]).expect("pattern");
 
         let found = walk_declared(&root, &SkipList::shipped(), &ignore).expect("walk");
         assert!(found.not_read.is_empty(), "{found:?}");

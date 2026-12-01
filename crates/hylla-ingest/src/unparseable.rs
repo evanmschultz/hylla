@@ -491,12 +491,18 @@ fn is_code(language: &str) -> bool {
         Lang::from_name(&language.to_ascii_lowercase()),
         Some(
             Lang::Markdown
+                | Lang::Rst
                 | Lang::Text
                 | Lang::Json
                 | Lang::Yaml
                 | Lang::Toml
                 | Lang::Xml
+                | Lang::Ini
+                | Lang::Requirements
+                | Lang::GoMod
                 | Lang::Makefile
+                | Lang::Just
+                | Lang::Dockerfile
         )
     )
 }
