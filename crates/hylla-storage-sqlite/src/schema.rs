@@ -350,7 +350,7 @@ macro_rules! ingest_checkpoints_columns {
             AND publication_mapping_version IS NOT NULL
             AND publication_mapping_version >= 0
             AND publication_mapping_scheme IS NOT NULL
-            AND publication_mapping_scheme IN ('semver_bitpack', 'git_ordinal')
+            AND publication_mapping_scheme IN ('semver_decimal', 'git_ordinal')
         )
         OR
         (
@@ -381,10 +381,12 @@ macro_rules! ingest_checkpoints_columns {
 /// creation time, and every stored time the one form in [`hylla_sqlite::utc`].
 /// 2: every row of every other table carries a uuid too; the
 /// keyword index, an index over `nodes` rather than rows of its own, is the
-/// one table without. A file stamped higher was written by a newer build and
-/// is refused at open, because this build would read it through column
-/// assumptions it predates.
-pub const CORPUS_SCHEMA_VERSION: i64 = 2;
+/// one table without.
+/// 3: a semver release number is stored as the decimal number
+/// ([`hylla_model::VersionScheme::SemverDecimal`]), never bit-packed.
+/// A file stamped higher was written by a newer build and is refused at open,
+/// because this build would read it through column assumptions it predates.
+pub const CORPUS_SCHEMA_VERSION: i64 = 3;
 
 // A Compact board file must read as newer than every corpus version, so each
 // build that predates Compact refuses it before writing.
@@ -539,8 +541,7 @@ CREATE TABLE IF NOT EXISTS snapshot_versions "#,
     snapshot_versions_columns!(),
     r#";
 
--- INJECTIVE hash->ordinal INVARIANT (structural backstop, DL-82(3); sol
--- BLOCKER): a git commit hash maps to AT MOST ONE committed snapshot per
+-- INJECTIVE hash->ordinal INVARIANT (structural backstop): a git commit hash maps to AT MOST ONE committed snapshot per
 -- (artifact, branch). The `record_snapshot_version` + `promote_working` doors
 -- each pre-read for a duplicate hash and return a typed `DuplicateGitHash`, but
 -- a partial UNIQUE INDEX makes the invariant hold BY CONSTRUCTION — closing the
@@ -556,8 +557,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshot_versions_git_hash
 
 -- One row per snapshot any window names: when it was made, in the one stored
 -- time form. Node, edge and embedding rows carry no time of their own; each
--- dates itself through the snapshot at either end of its window (DL-595 item
--- 1). `backfilled` marks a snapshot older than this table, whose time is only
+-- dates itself through the snapshot at either end of its window.
+-- `backfilled` marks a snapshot older than this table, whose time is only
 -- when it was first seen here, an upper bound on when it was made.
 CREATE TABLE IF NOT EXISTS snapshots (
     scope_kind TEXT NOT NULL,
@@ -1262,7 +1263,10 @@ fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, Sqlite
 /// 1. every snapshot a window already names gets its `snapshots` row, marked
 ///    `backfilled` because when it was made was never recorded;
 /// 2. every table in [`UUID_TABLES`] still without a `uuid` column is rebuilt
-///    to its full shape, minting one per existing row and keeping each rowid.
+///    to its full shape, minting one per existing row and keeping each rowid;
+/// 3. every semver release number stored bit-packed becomes the decimal
+///    number ([`convert_semver_bitpack`]). It runs before step 2's rebuilds:
+///    the full shape of `ingest_checkpoints` refuses the bit-packed token.
 ///
 /// A file already at its version takes no lock. Otherwise the version is read
 /// again under the write lock, so two handles opening one legacy file cannot
@@ -1282,6 +1286,9 @@ fn stamp_schema_version(conn: &mut Connection, role: StoreRole) -> Result<(), Sq
     if found < 1 {
         backfill_snapshot_times(&tx, &hylla_sqlite::utc::now()?)?;
     }
+    if found < 3 {
+        convert_semver_bitpack(&tx)?;
+    }
     if found < 2 {
         for (table, scratch, columns_ddl) in UUID_TABLES {
             if !has_column(&tx, table, "uuid")? {
@@ -1293,6 +1300,149 @@ fn stamp_schema_version(conn: &mut Connection, role: StoreRole) -> Result<(), Sq
     // crate's own constant.
     tx.execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))?;
     Ok(tx.commit()?)
+}
+
+/// The scheme token a semver release number was stored under while it was
+/// bit-packed: `major << 42 | minor << 21 | patch`, 21 bits each.
+const SEMVER_BITPACK_TOKEN: &str = "semver_bitpack";
+
+/// The width of one bit-packed semver part.
+const BITPACK_FIELD_BITS: u32 = 21;
+
+/// The SQL that reads part `shift` (0 for the patch) of the bit-packed
+/// number in `column`.
+fn bitpack_part_sql(column: &str, shift: u32) -> String {
+    let mask = (1_i64 << BITPACK_FIELD_BITS) - 1;
+    format!("(({column} >> {}) & {mask})", shift * BITPACK_FIELD_BITS)
+}
+
+/// The SQL that turns the bit-packed number in `column` into the decimal
+/// number [`hylla_model::Version::from_semver`] makes.
+fn bitpack_to_decimal_sql(column: &str) -> String {
+    format!(
+        "({} * {} + {} * {} + {})",
+        bitpack_part_sql(column, 2),
+        hylla_model::Version::MAJOR_SCALE,
+        bitpack_part_sql(column, 1),
+        hylla_model::Version::MINOR_SCALE,
+        bitpack_part_sql(column, 0),
+    )
+}
+
+/// The SQL that is true when the bit-packed number in `column` has no
+/// decimal number: below zero, or a major or a minor over its limit. A
+/// bit-packed patch is always below its limit.
+fn bitpack_unconvertible_sql(column: &str) -> String {
+    format!(
+        "({column} IS NOT NULL AND ({column} < 0 OR {} > {} OR {} > {}))",
+        bitpack_part_sql(column, 2),
+        hylla_model::Version::MAX_MAJOR,
+        bitpack_part_sql(column, 1),
+        hylla_model::Version::MAX_MINOR,
+    )
+}
+
+/// Converts every bit-packed semver release number in `snapshot_versions`
+/// and `ingest_checkpoints` to the decimal number, inside the caller's
+/// transaction, and rebuilds `ingest_checkpoints` to the CHECK that names
+/// `semver_decimal` when its stored CHECK does not.
+///
+/// The conversion keeps every part, so nothing is lost. A number the decimal
+/// form cannot hold refuses the whole step before anything is converted.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] naming the artifact, branch and snapshot of
+/// the first number with no decimal form; otherwise as [`rebuild_table`].
+fn convert_semver_bitpack(tx: &Connection) -> Result<(), SqliteError> {
+    let sources = [
+        ("snapshot_versions", "snapshot", "version", "scheme"),
+        (
+            "ingest_checkpoints",
+            "candidate_snapshot",
+            "publication_mapping_version",
+            "publication_mapping_scheme",
+        ),
+    ];
+    for (table, snapshot, version, scheme) in sources {
+        let refused: Option<(String, String, i64, i64)> = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT artifact_id, branch, {snapshot}, {version} FROM {table}
+                 WHERE {scheme} = ?1 AND {} LIMIT 1",
+                bitpack_unconvertible_sql(version),
+            ))?;
+            let mut rows = stmt.query([SEMVER_BITPACK_TOKEN])?;
+            match rows.next()? {
+                Some(row) => Some((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                None => None,
+            }
+        };
+        if let Some((artifact, branch, at, packed)) = refused {
+            let mask = (1_i64 << BITPACK_FIELD_BITS) - 1;
+            let part = |shift: u32| (packed >> (shift * BITPACK_FIELD_BITS)) & mask;
+            return Err(SqliteError::CorruptRow(format!(
+                "{table} row of artifact {artifact} branch {branch} snapshot {at} holds the \
+                 bit-packed semver {packed} ({}.{}.{}), which has no decimal release number \
+                 (major at most {}, minor at most {}); nothing was converted",
+                part(2),
+                part(1),
+                part(0),
+                hylla_model::Version::MAX_MAJOR,
+                hylla_model::Version::MAX_MINOR,
+            )));
+        }
+    }
+    tx.execute(
+        &format!(
+            "UPDATE snapshot_versions SET version = {}, scheme = ?1 WHERE scheme = ?2",
+            bitpack_to_decimal_sql("version"),
+        ),
+        [
+            hylla_model::VersionScheme::SemverDecimal.as_str(),
+            SEMVER_BITPACK_TOKEN,
+        ],
+    )?;
+    let checks_decimal: bool = tx.query_row(
+        "SELECT instr(sql, ?1) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'ingest_checkpoints'",
+        [format!(
+            "'{}'",
+            hylla_model::VersionScheme::SemverDecimal.as_str()
+        )],
+        |row| row.get(0),
+    )?;
+    if checks_decimal {
+        tx.execute(
+            &format!(
+                "UPDATE ingest_checkpoints SET publication_mapping_version = {},
+                     publication_mapping_scheme = ?1
+                 WHERE publication_mapping_scheme = ?2",
+                bitpack_to_decimal_sql("publication_mapping_version"),
+            ),
+            [
+                hylla_model::VersionScheme::SemverDecimal.as_str(),
+                SEMVER_BITPACK_TOKEN,
+            ],
+        )?;
+        return Ok(());
+    }
+    let is_bitpack = format!("publication_mapping_scheme = '{SEMVER_BITPACK_TOKEN}'");
+    let version = format!(
+        "CASE WHEN {is_bitpack} THEN {} ELSE publication_mapping_version END",
+        bitpack_to_decimal_sql("publication_mapping_version"),
+    );
+    let scheme = format!(
+        "CASE WHEN {is_bitpack} THEN '{}' ELSE publication_mapping_scheme END",
+        hylla_model::VersionScheme::SemverDecimal.as_str(),
+    );
+    rebuild_table(
+        tx,
+        "ingest_checkpoints",
+        "ingest_checkpoints_semver_rebuild",
+        ingest_checkpoints_columns!(),
+        &[
+            ("publication_mapping_version", version.as_str()),
+            ("publication_mapping_scheme", scheme.as_str()),
+        ],
+    )
 }
 
 /// Dates every snapshot a window already names, as `backfilled`, at
@@ -2704,13 +2854,15 @@ mod tests {
             // Release value without its scheme (the NULL-accepted hole).
             ("h1", "1, 2000000, 42, NULL, NULL, NULL"),
             // Scheme without its release value (mirror hole).
-            ("h2", "1, 2000000, NULL, 'semver_bitpack', NULL, NULL"),
+            ("h2", "1, 2000000, NULL, 'semver_decimal', NULL, NULL"),
             // Present mapping carrying no snapshot at all.
             ("h3", "1, NULL, NULL, NULL, NULL, NULL"),
             ("h4", "1, NULL, 7, 'git_ordinal', NULL, NULL"),
             // Already-FALSE arms: negative release, unknown scheme.
-            ("h5", "1, 2000000, -1, 'semver_bitpack', NULL, NULL"),
+            ("h5", "1, 2000000, -1, 'semver_decimal', NULL, NULL"),
             ("h6", "1, 2000000, 42, 'bogus', NULL, NULL"),
+            // The bit-packed token is no scheme of this version.
+            ("h7", "1, 2000000, 42, 'semver_bitpack', NULL, NULL"),
         ];
         for (id, mapping) in rejected {
             let sql = row(id, mapping);
@@ -2724,7 +2876,7 @@ mod tests {
             // Truthful absence.
             ("k1", "0, NULL, NULL, NULL, NULL, NULL"),
             // Full release identity, both schemes, zero is a valid release.
-            ("k2", "1, 2000000, 0, 'semver_bitpack', NULL, NULL"),
+            ("k2", "1, 2000000, 0, 'semver_decimal', NULL, NULL"),
             ("k3", "1, 2000000, 99, 'git_ordinal', 'v1.2.3', 'deadbeef'"),
             // Release-less publication intent: label/hash provenance only.
             ("k4", "1, 2000000, NULL, NULL, 'wip', 'cafebabe'"),
@@ -4183,7 +4335,10 @@ mod tests {
             .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("dim"))
             .expect("configure");
         storage.ensure_schema().await.expect("upgrade");
-        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
         drop(storage);
 
         let conn = rusqlite::Connection::open(&path).expect("plain open");
@@ -4274,7 +4429,10 @@ mod tests {
 
         let storage = SqliteStorage::open_local(&path).await.expect("reopen");
         storage.ensure_schema().await.expect("next open completes");
-        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
         drop(storage);
         let (tables, rows) =
             every_row_has_its_own_uuid(&rusqlite::Connection::open(&path).expect("plain open"));
@@ -4323,6 +4481,199 @@ mod tests {
             1,
             "the refused row is still there"
         );
+    }
+
+    /// The bit-packed number `major << 42 | minor << 21 | patch` an older
+    /// build stored for a semver release.
+    fn bitpack(major: i64, minor: i64, patch: i64) -> i64 {
+        (major << 42) | (minor << 21) | patch
+    }
+
+    /// A file as version 2 left its two semver tables: `ingest_checkpoints`
+    /// under the CHECK that names `semver_bitpack`, and the semver numbers
+    /// `packed` stored bit-packed, with a git ordinal beside them. Stamped 2.
+    fn seed_version_2_bitpack_file(path: &std::path::Path, packed: [i64; 2]) {
+        let conn = rusqlite::Connection::open(path).expect("plain open");
+        conn.execute_batch(&format!(
+            "CREATE TABLE snapshot_versions {};
+             CREATE TABLE ingest_checkpoints {};",
+            snapshot_versions_columns!(),
+            ingest_checkpoints_columns!().replace("'semver_decimal'", "'semver_bitpack'"),
+        ))
+        .expect("version 2 tables");
+        conn.execute(
+            "INSERT INTO snapshot_versions (artifact_id, branch, snapshot, version, scheme)
+                 VALUES ('github.com/me/foo', 'main', 1000000, ?1, 'semver_bitpack'),
+                        ('github.com/me/foo', 'main', 2000000, ?2, 'semver_bitpack'),
+                        ('github.com/me/foo', 'main', 3000000, 7, 'git_ordinal')",
+            packed,
+        )
+        .expect("version 2 mappings");
+        conn.execute_batch(&naming_checkpoint_columns(&format!(
+            "INSERT INTO ingest_checkpoints VALUES (
+                'github.com/me/foo', 'main', 4000000, 3000000,
+                1, 4000000, {}, 'semver_bitpack', 'v1', NULL,
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+            )",
+            packed[0],
+        )))
+        .expect("version 2 checkpoint");
+        conn.execute_batch("PRAGMA user_version = 2")
+            .expect("stamp 2");
+    }
+
+    /// Each `(version, scheme)` of `table`, ordered by `order`.
+    fn stored_semver(
+        conn: &rusqlite::Connection,
+        table: &str,
+        version: &str,
+        scheme: &str,
+        order: &str,
+    ) -> Vec<(i64, String)> {
+        conn.prepare(&format!(
+            "SELECT {version}, {scheme} FROM {table} ORDER BY {order}"
+        ))
+        .expect("prepare")
+        .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("row")
+    }
+
+    /// A version 2 file's bit-packed semver numbers become the decimal number
+    /// without loss, the largest bit-packed minor and patch the decimal form
+    /// holds included; a git ordinal is left alone; `ingest_checkpoints` gets
+    /// the CHECK that names `semver_decimal`; the file is stamped 3.
+    #[tokio::test]
+    async fn a_version_2_file_converts_bitpacked_semver_to_the_decimal_number() {
+        use hylla_model::Version;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        seed_version_2_bitpack_file(&path, [bitpack(1, 2, 3), bitpack(9222, 999_999, 2_097_151)]);
+        let checkpoint_uuid: String = rusqlite::Connection::open(&path)
+            .expect("plain open")
+            .query_row("SELECT uuid FROM ingest_checkpoints", (), |row| row.get(0))
+            .expect("uuid");
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("upgrade");
+        assert_eq!(storage.schema_version().await.expect("version"), 3);
+        drop(storage);
+
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let decimal = |a, b, c| Version::from_semver(a, b, c).expect("semver").value();
+        assert_eq!(decimal(1, 2, 3), 1_000_002_000_000_003);
+        assert_eq!(
+            stored_semver(&conn, "snapshot_versions", "version", "scheme", "snapshot"),
+            vec![
+                (decimal(1, 2, 3), "semver_decimal".to_owned()),
+                (
+                    decimal(9222, 999_999, 2_097_151),
+                    "semver_decimal".to_owned()
+                ),
+                (7, "git_ordinal".to_owned()),
+            ]
+        );
+        assert_eq!(
+            stored_semver(
+                &conn,
+                "ingest_checkpoints",
+                "publication_mapping_version",
+                "publication_mapping_scheme",
+                "artifact_id",
+            ),
+            vec![(decimal(1, 2, 3), "semver_decimal".to_owned())]
+        );
+        let check: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'ingest_checkpoints'",
+                (),
+                |row| row.get(0),
+            )
+            .expect("checkpoint sql");
+        assert!(check.contains("'semver_decimal'"), "{check}");
+        assert!(!check.contains("'semver_bitpack'"), "{check}");
+        let kept: String = conn
+            .query_row("SELECT uuid FROM ingest_checkpoints", (), |row| row.get(0))
+            .expect("uuid");
+        assert_eq!(kept, checkpoint_uuid, "the rebuild keeps the row's uuid");
+        drop(conn);
+
+        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        reopened.ensure_schema().await.expect("reopen is a no-op");
+        drop(reopened);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        assert_eq!(
+            stored_semver(&conn, "snapshot_versions", "version", "scheme", "snapshot")[0],
+            (decimal(1, 2, 3), "semver_decimal".to_owned()),
+            "a second open converts nothing again"
+        );
+    }
+
+    /// A bit-packed semver number with a major over the decimal limit refuses
+    /// the whole step loudly, naming the artifact and the snapshot: nothing
+    /// converted, the CHECK not rebuilt, the file left at version 2.
+    #[tokio::test]
+    async fn a_bitpacked_major_over_the_decimal_limit_refuses_the_version_3_step() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let packed = [bitpack(1, 2, 3), bitpack(2_000_000, 0, 0)];
+        seed_version_2_bitpack_file(&path, packed);
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let error = storage
+            .ensure_schema()
+            .await
+            .expect_err("a major over 9222 refuses the step");
+        assert!(
+            matches!(&error, SqliteError::CorruptRow(detail)
+                if detail.contains("github.com/me/foo")
+                    && detail.contains("snapshot 2000000")
+                    && detail.contains("2000000.0.0")),
+            "{error:?}"
+        );
+        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        drop(storage);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        assert_eq!(
+            stored_semver(&conn, "snapshot_versions", "version", "scheme", "snapshot"),
+            vec![
+                (packed[0], "semver_bitpack".to_owned()),
+                (packed[1], "semver_bitpack".to_owned()),
+                (7, "git_ordinal".to_owned()),
+            ]
+        );
+        let check: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'ingest_checkpoints'",
+                (),
+                |row| row.get(0),
+            )
+            .expect("checkpoint sql");
+        assert!(check.contains("'semver_bitpack'"), "{check}");
+    }
+
+    /// A bit-packed minor above the decimal limit refuses too: the decimal form
+    /// never carries a minor into the major.
+    #[tokio::test]
+    async fn a_bitpacked_minor_over_the_decimal_limit_refuses_the_version_3_step() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        seed_version_2_bitpack_file(&path, [bitpack(1, 2, 3), bitpack(1, 1_000_000, 0)]);
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let error = storage
+            .ensure_schema()
+            .await
+            .expect_err("a minor over 999999 refuses the step");
+        assert!(
+            matches!(&error, SqliteError::CorruptRow(detail) if detail.contains("1.1000000.0")),
+            "{error:?}"
+        );
+        assert_eq!(storage.schema_version().await.expect("version"), 2);
     }
 
     /// A fresh store, written through each table's own write path, holds a

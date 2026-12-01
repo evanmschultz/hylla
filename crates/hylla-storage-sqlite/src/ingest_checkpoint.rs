@@ -1953,7 +1953,7 @@ mod tests {
         let candidate = Snapshot::committed(1).expect("c1");
         let mapping = SnapshotVersion {
             snapshot: candidate,
-            version: Some(ReleaseStamp::semver_bitpack(42)),
+            version: Some(ReleaseStamp::semver_decimal(42)),
             label: Some("v1.2.3-rc.1".into()),
             git_hash: Some("deadbeef".into()),
         };
@@ -2131,7 +2131,7 @@ mod tests {
         let candidate = Snapshot::committed(1).expect("c1");
         let mapping = SnapshotVersion {
             snapshot: candidate,
-            version: Some(ReleaseStamp::semver_bitpack(42)),
+            version: Some(ReleaseStamp::semver_decimal(42)),
             label: Some("expected".into()),
             git_hash: Some("expected-hash".into()),
         };
@@ -2155,7 +2155,7 @@ mod tests {
             .execute(
                 "INSERT INTO snapshot_versions
                     (artifact_id, branch, snapshot, version, scheme, label, git_hash)
-                 VALUES (?1, ?2, ?3, 99, 'semver_bitpack', 'different', 'other-hash')",
+                 VALUES (?1, ?2, ?3, 99, 'semver_decimal', 'different', 'other-hash')",
                 (
                     artifact().artifact_id.as_str(),
                     artifact().branch.as_str(),
@@ -2384,7 +2384,7 @@ mod tests {
         let request_digest = digest('b');
         let mapping = SnapshotVersion {
             snapshot: candidate,
-            version: Some(ReleaseStamp::semver_bitpack(42)),
+            version: Some(ReleaseStamp::semver_decimal(42)),
             label: Some("v1".into()),
             git_hash: Some("final-hash".into()),
         };
@@ -3421,7 +3421,7 @@ mod tests {
                     Value::Integer(1),
                     Value::Integer(2_000_000),
                     Value::Null,
-                    Value::Text("semver_bitpack".into()),
+                    Value::Text("semver_decimal".into()),
                     Value::Null,
                     Value::Null,
                 ],
@@ -3432,7 +3432,7 @@ mod tests {
                     Value::Integer(1),
                     Value::Integer(2_000_000),
                     Value::Integer(-1),
-                    Value::Text("semver_bitpack".into()),
+                    Value::Text("semver_decimal".into()),
                     Value::Null,
                     Value::Null,
                 ],
