@@ -1,6 +1,6 @@
 //! Per-model threshold lookup for the analogy pipeline.
 //!
-//! §1.1.25 PER-MODEL THRESHOLDS is a hard product invariant: a universal
+//! PER-MODEL THRESHOLDS are a hard product invariant: a universal
 //! threshold constant is explicitly disallowed, because different
 //! embedding/judge models have different score distributions. This module
 //! is the ONE seam the prefilter and verdict stages go through to obtain a

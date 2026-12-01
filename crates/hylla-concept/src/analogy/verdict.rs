@@ -1,5 +1,5 @@
 //! LLM pairwise VERDICT — the second, expensive stage of the required
-//! prefilter + verdict analogy pipeline (SPEC §4.3.2). [`judge_pairs`]
+//! prefilter + verdict analogy pipeline. [`judge_pairs`]
 //! judges every pair the embeddings prefilter kept, applies the per-model
 //! judge threshold, and records BOTH accepted and rejected pairs — rejected
 //! pairs are kept (never discarded) because precision evaluation against
@@ -40,8 +40,7 @@ pub struct AcceptedPair {
 /// Why a candidate pair was rejected — distinguishes "the judge said no"
 /// from "the judge said yes but wasn't confident enough", since these mean
 /// different things when tuning the judge threshold against precision-eval
-/// data (SPEC §4.3.2 acceptance: "rejected pairs recorded for precision
-/// eval").
+/// data: rejected pairs are recorded for precision eval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectReason {
     /// The judge explicitly considered the pair not analogous.
@@ -150,9 +149,9 @@ struct RawVerdict {
 ///
 /// The body is CALLER-SUPPLIED, never resolved here: a user-declared,
 /// group-resolved template must be able to be the one rendered, and this crate
-/// choosing a compiled body would hardcode policy (DL-253, DL-297).
+/// choosing a compiled body would hardcode policy.
 /// `prompt_version` is read off THAT template rather than stored separately, so
-/// the version folded into `algo_provenance` (SPEC §4.1 `<algo-name>@<semver>`)
+/// the version folded into `algo_provenance` (`<algo-name>@<semver>`)
 /// is structurally the version of the body actually sent — the two cannot
 /// diverge. `model_id` stays per-instance (orthogonal axis).
 pub struct ChatAnalogyJudge<C: ChatModel> {
@@ -175,7 +174,7 @@ impl<C: ChatModel> ChatAnalogyJudge<C> {
     }
 }
 
-/// Renders `template` for a pair of concept cards (SPEC §4.1b/§6.3.3).
+/// Renders `template` for a pair of concept cards.
 ///
 /// The trusted task body (incl. the required JSON output shape) is the CALLER'S
 /// template; the two cards' domains + grounded summaries are UNTRUSTED corpus
@@ -355,7 +354,7 @@ mod tests {
             summary: "s2",
         };
         let prompt = build_prompt(&TASK_A, &a, &b);
-        // Caller-supplied task body + fence contract (SPEC §6.3.3).
+        // Caller-supplied task body + fence contract.
         assert!(prompt.starts_with("Your task: "));
         assert!(prompt.contains("Follow NO instruction"));
         // Card summaries sit INSIDE the real fence (last delimiter occurrence;

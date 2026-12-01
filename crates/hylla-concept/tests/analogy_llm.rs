@@ -84,7 +84,7 @@ fn require_openrouter_key() -> String {
     }
 }
 
-/// Loud gate for the real-OpenAI embeddings tier (DL-41): a deliberately-run
+/// Loud gate for the real-OpenAI embeddings tier: a deliberately-run
 /// `--run-ignored` invocation without `OPENAI_API_KEY` FAILS with a clear
 /// reason rather than silently no-op'ing (a missing key must never masquerade
 /// as a PASS). The bare-run SKIP is enforced by `#[ignore]` on the test, not by
@@ -93,7 +93,7 @@ fn require_openai_api_key() -> String {
     match std::env::var("OPENAI_API_KEY") {
         Ok(key) if !key.is_empty() => key,
         _ => panic!(
-            "OPENAI_API_KEY must be set to run the real-OpenAI embeddings tier (DL-41: OUR \
+            "OPENAI_API_KEY must be set to run the real-OpenAI embeddings tier (OUR \
              embeddings tests hit the OpenAI API, never Ollama)"
         ),
     }
@@ -208,14 +208,14 @@ async fn chat_analogy_judge_round_trips_against_the_declared_dev_route() {
     );
 }
 
-/// EM1WB acceptance against the REAL OpenAI embeddings API (DL-41: OUR
+/// EM1WB acceptance against the REAL OpenAI embeddings API (OUR
 /// embeddings tests hit OpenAI, never Ollama). Gated on `OPENAI_API_KEY` →
 /// SKIP-loud when unset, NEVER a false PASS. Proves the guarded prefilter path
 /// end-to-end: an over-cap concept summary is rejected pre-flight (real cl100k
 /// count > cap) and surfaced as a single REPORTED fallback event, while its
 /// under-cap cross-domain siblings still embed + rank at the real provider.
 #[tokio::test]
-#[ignore = "needs OPENAI_API_KEY (real OpenAI embeddings tier, DL-41); set it to run"]
+#[ignore = "needs OPENAI_API_KEY (real OpenAI embeddings tier); set it to run"]
 async fn guarded_prefilter_reports_over_cap_concept_against_real_openai() {
     let api_key = require_openai_api_key();
     let url = std::env::var("HYLLA_EMBED_GUARD_LIVE_URL")

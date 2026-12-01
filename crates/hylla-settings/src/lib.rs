@@ -281,7 +281,7 @@ pub use unit_rules::{IngestSeedReport, shipped_language_requirements, shipped_un
 pub use unsent_uploads::{
     UNSENT_UPLOAD_KEEP_KEY, UnsentUpload, UnsentUploadKeep, is_send_key, shipped_unsent_upload_keep,
 };
-pub use util::Listing;
+pub use util::{Listing, rfc3339_instant};
 pub use vocab::{BoardColumnDecl, EventNameDecl};
 pub use workbench::{
     InvalidWorkbench, WORKBENCH_KEY, WORKBENCH_VERSION, WorkbenchActive, WorkbenchError,
