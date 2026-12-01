@@ -345,8 +345,10 @@ pub(crate) enum BoardSearchToolError {
         cause: hylla_work::IndexFailCause,
         reason: String,
     },
-    /// A storage refusal that lost a race on the board's own write. It holds no id
-    /// and no row text; the log has the detail.
+    /// A storage refusal that lost a race on the board's own write, or a search
+    /// whose every try had the person's columns change under it. It holds no id
+    /// and no row text; the log has a storage refusal's detail, or the tool and
+    /// its try count.
     #[error("`{TOOL}` failed: {}", DRIFT_TO_AN_AGENT)]
     LostRace,
     /// A storage refusal no read cures. It holds no id and no row text; the log
@@ -503,6 +505,10 @@ fn field_name(field: MatchField) -> &'static str {
         MatchField::Attachment => "attachment",
     }
 }
+
+/// How many times a search runs before it refuses, each one after the first
+/// because the person's columns changed during the one before.
+const COLUMN_TRIES: usize = 3;
 
 /// How many reasons a card carries when the caller does not ask for all.
 const REASONS_KEPT: usize = 3;
@@ -669,6 +675,41 @@ impl HyllaServer {
         &self,
         params: BoardSearchParams,
     ) -> Result<BoardSearchOutput, BoardSearchToolError> {
+        self.board_search_after_columns(params, || async {}).await
+    }
+
+    /// The columns whose cards are the person's alone, read now. A serve with
+    /// no `settings.db` declares no columns, so it knows of none.
+    async fn withheld_columns(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, BoardSearchToolError> {
+        let started = std::time::Instant::now();
+        let withheld = match self.settings_db().ok() {
+            Some(db) => hylla_work::board_columns(db)
+                .await
+                .map_err(BoardSearchRefusal::from)?
+                .private(),
+            None => std::collections::BTreeSet::new(),
+        };
+        let columns_took = started.elapsed();
+        if columns_took >= crate::SLOW_CALL {
+            tracing::warn!(took = ?columns_took, "a board search's column read was slow");
+        }
+        Ok(withheld)
+    }
+
+    /// [`run_board_search`](Self::run_board_search), with `between` run in each
+    /// try, after its read of the person's columns and before the search reads
+    /// the board: where a column can turn private unseen by that read.
+    async fn board_search_after_columns<F, Fut>(
+        &self,
+        params: BoardSearchParams,
+        between: F,
+    ) -> Result<BoardSearchOutput, BoardSearchToolError>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let work = self
             .work_graph()
             .ok_or(BoardSearchToolError::WorkNotConfigured)?;
@@ -687,58 +728,65 @@ impl HyllaServer {
         };
         // The person's own columns are not an agent's to search: their cards
         // are neither returned nor counted.
-        let started = std::time::Instant::now();
-        let withheld = match self.settings_db().ok() {
-            Some(db) => hylla_work::board_columns(db)
-                .await
-                .map_err(BoardSearchRefusal::from)?
-                .private(),
-            None => std::collections::BTreeSet::new(),
-        };
-        let columns_took = started.elapsed();
-        if columns_took >= crate::SLOW_CALL {
-            tracing::warn!(took = ?columns_took, "a board search's column read was slow");
+        let mut withheld = self.withheld_columns().await?;
+        for _ in 0..COLUMN_TRIES {
+            between().await;
+            let started = std::time::Instant::now();
+            let reads_before = work.reader_timing();
+            let retries_before = work.lock_retry_snapshot();
+            let page = hylla_work::search_board_withholding(
+                work,
+                self.settings_db().ok(),
+                self.board_cascade(),
+                request.clone(),
+                withheld.clone(),
+            )
+            .await
+            .map_err(|e| self.naming_unreadable(e))
+            .map_err(|e| self.naming_index_failure(e))
+            .map_err(sealing_raw_refusal)?;
+            let search_took = started.elapsed();
+            if search_took >= crate::SLOW_CALL {
+                // The work.db reader's gate, blocking-pool queue and operation
+                // time over the search say whether it waited on work.db or on
+                // something else.
+                let delta = match (reads_before, work.reader_timing()) {
+                    (Some((g0, q0, o0)), Some((g1, q1, o1))) => {
+                        let ns =
+                            |a: u64, b: u64| std::time::Duration::from_nanos(b.saturating_sub(a));
+                        format!(
+                            "gate {:?}, queue {:?}, operation {:?}",
+                            ns(g0, g1),
+                            ns(q0, q1),
+                            ns(o0, o1)
+                        )
+                    }
+                    other => format!("unobserved: {other:?}"),
+                };
+                tracing::warn!(
+                    took = ?search_took,
+                    work_reader = %delta,
+                    retries_before = ?retries_before,
+                    retries_after = ?work.lock_retry_snapshot(),
+                    "a board search was slow"
+                );
+            }
+            // The search read the board after `withheld` was read. Its answer
+            // goes out only when the columns read after it are the same: its
+            // rows are then judged by a list read after them, and a column
+            // turned private in between returns none of its cards.
+            let now = self.withheld_columns().await?;
+            if now == withheld {
+                return Ok(output(page, all_reasons));
+            }
+            withheld = now;
         }
-        let started = std::time::Instant::now();
-        let reads_before = work.reader_timing();
-        let retries_before = work.lock_retry_snapshot();
-        let page = hylla_work::search_board_withholding(
-            work,
-            self.settings_db().ok(),
-            self.board_cascade(),
-            request,
-            withheld,
-        )
-        .await
-        .map_err(|e| self.naming_unreadable(e))
-        .map_err(|e| self.naming_index_failure(e))
-        .map_err(sealing_raw_refusal)?;
-        let search_took = started.elapsed();
-        if search_took >= crate::SLOW_CALL {
-            // The work.db reader's gate, blocking-pool queue and operation
-            // time over the search say whether it waited on work.db or on
-            // something else.
-            let delta = match (reads_before, work.reader_timing()) {
-                (Some((g0, q0, o0)), Some((g1, q1, o1))) => {
-                    let ns = |a: u64, b: u64| std::time::Duration::from_nanos(b.saturating_sub(a));
-                    format!(
-                        "gate {:?}, queue {:?}, operation {:?}",
-                        ns(g0, g1),
-                        ns(q0, q1),
-                        ns(o0, o1)
-                    )
-                }
-                other => format!("unobserved: {other:?}"),
-            };
-            tracing::warn!(
-                took = ?search_took,
-                work_reader = %delta,
-                retries_before = ?retries_before,
-                retries_after = ?work.lock_retry_snapshot(),
-                "a board search was slow"
-            );
-        }
-        Ok(output(page, all_reasons))
+        tracing::warn!(
+            tool = TOOL,
+            tries = COLUMN_TRIES,
+            "a board search refused: the person's columns changed on every try"
+        );
+        Err(BoardSearchToolError::LostRace)
     }
 
     /// An index not made yet, on a serve whose own try to make it failed, is
@@ -1165,6 +1213,81 @@ mod tests {
         assert_eq!(out.cards[0].reasons[0].via, "keyword");
         assert_eq!(out.cards[0].reasons[0].field, "body");
         assert_eq!(out.modes, vec![BoardSearchMode::Keyword]);
+    }
+
+    /// A column turned private after a search read the person's columns, and
+    /// before it read the board, returns none of that column's cards: no key,
+    /// no title, no text. The same search with no change returns the card.
+    #[tokio::test]
+    async fn a_column_made_private_during_a_search_withholds_its_card() {
+        for hide in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let db = seeded().await;
+            hylla_work::board_columns(&db).await.expect("seed columns");
+            let server = server(&dir, Some(db.clone())).await;
+            let ran = std::cell::Cell::new(false);
+            let out = server
+                .board_search_after_columns(
+                    BoardSearchParams {
+                        query: Some("heron".to_owned()),
+                        ..BoardSearchParams::default()
+                    },
+                    || async {
+                        ran.set(true);
+                        if hide {
+                            db.board_column_set_private("done", true)
+                                .await
+                                .expect("private");
+                        }
+                    },
+                )
+                .await
+                .expect("search");
+            assert!(ran.get(), "hide {hide}: the search reached its board read");
+            let keys: Vec<&str> = out.cards.iter().map(|c| c.card_id.as_str()).collect();
+            let text = serde_json::to_string(&out).expect("json");
+            if hide {
+                assert_eq!(keys, vec!["a"], "a private card was returned: {text}");
+                for word in ["card b", "rests"] {
+                    assert!(!text.contains(word), "a private card's {word:?}: {text}");
+                }
+            } else {
+                assert!(keys.contains(&"b"), "the control: {text}");
+            }
+        }
+    }
+
+    /// A search whose every try has the person's columns change under it stops
+    /// after its declared number of tries and answers with a refusal, never
+    /// with rows judged by a list older than they are.
+    #[tokio::test]
+    async fn a_search_whose_columns_keep_changing_refuses_after_its_tries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = seeded().await;
+        hylla_work::board_columns(&db).await.expect("seed columns");
+        let server = server(&dir, Some(db.clone())).await;
+        let tries = std::cell::Cell::new(0_usize);
+        let private = std::cell::Cell::new(false);
+        let out = server
+            .board_search_after_columns(
+                BoardSearchParams {
+                    query: Some("heron".to_owned()),
+                    ..BoardSearchParams::default()
+                },
+                || async {
+                    tries.set(tries.get() + 1);
+                    private.set(!private.get());
+                    db.board_column_set_private("done", private.get())
+                        .await
+                        .expect("flip");
+                },
+            )
+            .await;
+        assert!(
+            matches!(out, Err(BoardSearchToolError::LostRace)),
+            "the search answered"
+        );
+        assert_eq!(tries.get(), super::COLUMN_TRIES, "the tries are bounded");
     }
 
     /// Adds card `key`, whose title and text do not say `word`, with

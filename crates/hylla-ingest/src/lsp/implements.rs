@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use bage::lsp::{Client, LspError};
+use bage::lsp::{Client, LspError, PositionQuery, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
@@ -32,11 +32,14 @@ use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
-use crate::lsp::symbols::{self, LanguageSymbols, Plan, SymbolError};
+use crate::lsp::symbols::{self, Ask, LanguageSymbols, OnRefusal, Plan, Query, SymbolError};
 use crate::report::{ImplementsGap, ImplementsGapReason};
 
 /// Provenance of every edge this pass builds.
 pub const LSP_IMPLEMENTS_PROVENANCE: &str = "lsp.implementation@0.1.0";
+
+/// The pass's name in its progress lines and failures.
+const PASS: &str = "implements";
 
 /// The implementation pass could not build its edges.
 #[derive(Debug, Error)]
@@ -140,7 +143,8 @@ struct Answered {
     unsupported: bool,
 }
 
-/// Asks every session what implements each of its language's declarations.
+/// Asks every session what implements each of its language's declarations,
+/// with up to `in_flight` questions outstanding on each server at once.
 ///
 /// `root` is the absolute directory the servers were opened at, holding the
 /// same bytes `documents` reads. Readiness is gated exactly as the call pass
@@ -154,6 +158,7 @@ pub async fn build(
     sessions: &mut LspSessions,
     root: &Utf8Path,
     parallelism: NonZeroUsize,
+    in_flight: NonZeroUsize,
     units: &EmbeddingUnits,
     documents: &Documents,
     ready: &Arc<ReadyGates>,
@@ -198,6 +203,7 @@ pub async fn build(
                     &plan.within(scope),
                     declared,
                     &ready,
+                    in_flight,
                 )
             })
             .await
@@ -298,7 +304,8 @@ fn unqueried(served: &HashSet<String>, queries: &BTreeMap<String, Plan>) -> Vec<
 }
 
 /// Runs on the blocking pool: gate, then every query of one language, each
-/// answer resolved back to a declaration by the same server.
+/// answer resolved back to a declaration by the same server, up to
+/// `in_flight` requests outstanding at once.
 fn implementors(
     client: &mut Client,
     root: &Utf8Path,
@@ -306,41 +313,152 @@ fn implementors(
     plan: &Plan,
     declared: &LanguageSymbols,
     ready: &ReadyGates,
+    in_flight: NonZeroUsize,
 ) -> Result<Answered, PassFailure> {
     let Some(first) = plan.queries.first() else {
         return Ok(Answered::default());
     };
     ready.wait(scope, client, root, Some(&first.probe()))?;
-    let mut found = Vec::new();
-    let mut progress = symbols::QueryProgress::new("implements", scope.label(), plan.queries.len());
-    for query in &plan.queries {
-        progress.tick();
-        let sites = match client.implementation(
-            root.join(&query.path).as_str(),
-            query.document.text(),
-            query.line,
-            query.character,
-        ) {
-            Ok(sites) => sites,
-            Err(LspError::Unsupported { .. }) => {
-                return Ok(Answered {
-                    found,
-                    unsupported: true,
-                });
-            }
-            // Asked at a declaration's own name in the project: a ready
-            // server's refusal there is a wrong position or a broken server,
-            // never "implemented by nothing", so it fails the pass, named.
+    let mut progress = symbols::QueryProgress::new(PASS, scope.label(), plan.queries.len());
+    answered(
+        root,
+        &plan.queries,
+        declared,
+        in_flight,
+        &mut progress,
+        |hop, asked| match hop {
+            Hop::Implementation => client.implementation_many(asked, in_flight),
+            Hop::Definition => client.definition_many(asked, in_flight),
+        },
+    )
+}
+
+/// The two requests the pass sends: what implements a queried declaration,
+/// then where the implementor named at a site is declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hop {
+    Implementation,
+    Definition,
+}
+
+/// One server answer per position asked, in the order asked.
+type Sent = Vec<Result<Vec<SymbolLocation>, LspError>>;
+
+/// Asks what implements every query, a chunk at a time through `send`; follows
+/// each implementor site a chunk's answers name to its declaration, in one
+/// request per site sent together; and pairs every declaration found with the
+/// query whose site led to it.
+///
+/// Each query is asked at a declaration's own name in the project, so a ready
+/// server's refusal there is a wrong position or a broken server, never
+/// "implemented by nothing": it fails the pass, named. A failure stops the
+/// pass at the first query, in plan order, whose asking or following failed,
+/// and no query of a later chunk is asked. A server that does not advertise
+/// implementations answers nothing at all.
+fn answered(
+    root: &Utf8Path,
+    queries: &[Query],
+    declared: &LanguageSymbols,
+    in_flight: NonZeroUsize,
+    progress: &mut symbols::QueryProgress<'_>,
+    mut send: impl FnMut(Hop, &[PositionQuery<'_>]) -> Sent,
+) -> Result<Answered, PassFailure> {
+    let asks: Vec<Ask<'_>> = queries.iter().map(Query::ask).collect();
+    // The chunks come in plan order, so each one's queries follow the last's.
+    let mut next = 0;
+    let mut unsupported = false;
+    // A failed chunk's first failure, when it is a refusal at a site: named
+    // where the site is, not where its query was asked.
+    let mut site_refusal = None;
+    let found =
+        symbols::ask_in_chunks(PASS, &asks, in_flight, OnRefusal::Fail, progress, |chunk| {
+            let chunk_queries = &queries[next..next + chunk.len()];
+            next += chunk.len();
+            let followed = follow(root, chunk, chunk_queries, declared, &mut send);
+            unsupported |= followed.unsupported;
+            site_refusal = followed.site_refusal;
+            followed.per_query
+        });
+    match found {
+        Ok(per_query) => Ok(Answered {
+            found: per_query.into_iter().flatten().collect(),
+            unsupported: false,
+        }),
+        Err(PassFailure::Server(LspError::Unsupported { .. })) if unsupported => Ok(Answered {
+            found: Vec::new(),
+            unsupported: true,
+        }),
+        Err(failure) => Err(site_refusal.unwrap_or(failure)),
+    }
+}
+
+/// One chunk's implementors, one answer per query.
+struct Followed {
+    per_query: Vec<Result<Vec<Implementor>, LspError>>,
+    /// The server does not advertise implementations.
+    unsupported: bool,
+    /// The chunk's first failure, when it is a refusal at a site.
+    site_refusal: Option<PassFailure>,
+}
+
+/// What one query's sites came to before they are followed.
+enum Step {
+    /// Follow the site at this index of the chunk's definition requests.
+    Follow(usize),
+    /// The server named a position outside the file's bytes.
+    Unplaceable(LspError),
+}
+
+/// A site to follow, as the server named it.
+struct Site<'d> {
+    path: String,
+    rel: Utf8PathBuf,
+    text: &'d str,
+    line: u32,
+    character: u32,
+}
+
+/// Both hops for one chunk: what implements each query, then each remaining
+/// site's declaration. No site of a query after the chunk's first failure is
+/// followed, since that failure is the one the chunk reports.
+fn follow<'d>(
+    root: &Utf8Path,
+    chunk: &[Ask<'_>],
+    queries: &[Query],
+    declared: &'d LanguageSymbols,
+    send: &mut impl FnMut(Hop, &[PositionQuery<'_>]) -> Sent,
+) -> Followed {
+    let paths: Vec<Utf8PathBuf> = chunk.iter().map(|ask| root.join(ask.path)).collect();
+    let asked: Vec<PositionQuery<'_>> = chunk
+        .iter()
+        .zip(&paths)
+        .map(|(ask, path)| PositionQuery {
+            path: path.as_str(),
+            content: ask.text,
+            line: ask.line,
+            character: ask.character,
+        })
+        .collect();
+    let mut unsupported = false;
+    let mut sites: Vec<Site<'d>> = Vec::new();
+    let mut steps: Vec<Result<Vec<Step>, LspError>> = Vec::with_capacity(queries.len());
+    let mut stopped = false;
+    for (query, answer) in queries.iter().zip(send(Hop::Implementation, &asked)) {
+        if stopped {
+            steps.push(Ok(Vec::new()));
+            continue;
+        }
+        let answer = match answer {
+            Ok(answer) => answer,
             Err(e) => {
-                return Err(PassFailure::asked_at(
-                    "implements",
-                    &query.path,
-                    query.line,
-                    query.character,
-                )(e));
+                unsupported |= matches!(e, LspError::Unsupported { .. });
+                stopped = true;
+                steps.push(Err(e));
+                continue;
             }
         };
-        for site in sites {
+        let mut own = Vec::new();
+        for site in answer {
             // The site is where the implementor NAMES what it implements, not
             // the implementor's own declaration; only the server can carry
             // that last step without guessing.
@@ -354,39 +472,110 @@ fn implementors(
             let Some((site_document, site_symbols)) = declared.files.get(&rel) else {
                 continue;
             };
-            let at = site_document.byte_offset(site.start_line, site.start_char)? as u64;
+            let at = match site_document.byte_offset(site.start_line, site.start_char) {
+                Ok(at) => at as u64,
+                Err(e) => {
+                    own.push(Step::Unplaceable(e));
+                    stopped = true;
+                    break;
+                }
+            };
             if names_its_own_obligation(site_symbols, at, &query.node) {
                 continue;
             }
-            // The site is a position the same server just named in the
-            // project, so its refusal to follow it is not a gap either.
-            for declaration in client
-                .definition(
-                    &site.path,
-                    site_document.text(),
-                    site.start_line,
-                    site.start_char,
-                )
-                .map_err(PassFailure::asked_at(
-                    "implements",
-                    &rel,
-                    site.start_line,
-                    site.start_char,
-                ))?
-            {
-                found.push(Implementor {
-                    of: query.node.clone(),
-                    path: declaration.path,
-                    line: declaration.start_line,
-                    character: declaration.start_char,
-                });
-            }
+            own.push(Step::Follow(sites.len()));
+            sites.push(Site {
+                path: site.path,
+                rel,
+                text: site_document.text(),
+                line: site.start_line,
+                character: site.start_char,
+            });
         }
+        steps.push(Ok(own));
     }
-    Ok(Answered {
-        found,
-        unsupported: false,
-    })
+
+    let followed: Vec<PositionQuery<'_>> = sites
+        .iter()
+        .map(|site| PositionQuery {
+            path: &site.path,
+            content: site.text,
+            line: site.line,
+            character: site.character,
+        })
+        .collect();
+    let mut declarations: Vec<Option<Result<Vec<SymbolLocation>, LspError>>> =
+        if followed.is_empty() {
+            Vec::new()
+        } else {
+            send(Hop::Definition, &followed)
+                .into_iter()
+                .map(Some)
+                .collect()
+        };
+
+    let mut refused_at = Vec::with_capacity(queries.len());
+    let per_query: Vec<Result<Vec<Implementor>, LspError>> = queries
+        .iter()
+        .zip(steps)
+        .map(|(query, steps)| {
+            let mut failed_site = None;
+            let answer = steps.and_then(|steps| {
+                let mut found = Vec::new();
+                for step in steps {
+                    let index = match step {
+                        Step::Follow(index) => index,
+                        Step::Unplaceable(e) => return Err(e),
+                    };
+                    let answer = declarations[index]
+                        .take()
+                        .expect("one definition answer per site followed");
+                    // The site is a position the same server just named in
+                    // the project, so its refusal to follow it is not a gap
+                    // either: it fails the pass, named at the site.
+                    let answer = answer.inspect_err(|_| failed_site = Some(index))?;
+                    found.extend(answer.into_iter().map(|declaration| Implementor {
+                        of: query.node.clone(),
+                        path: declaration.path,
+                        line: declaration.start_line,
+                        character: declaration.start_char,
+                    }));
+                }
+                Ok(found)
+            });
+            refused_at.push(failed_site);
+            answer
+        })
+        .collect();
+    let site_refusal = per_query
+        .iter()
+        .position(Result::is_err)
+        .and_then(|first| Some((refused_at[first]?, &per_query[first])))
+        .and_then(|(index, answer)| match answer {
+            Err(LspError::Refused {
+                method,
+                code,
+                message,
+            }) => {
+                let site = &sites[index];
+                Some(PassFailure::asked_at(
+                    PASS,
+                    &site.rel,
+                    site.line,
+                    site.character,
+                )(LspError::Refused {
+                    method: method.clone(),
+                    code: *code,
+                    message: message.clone(),
+                }))
+            }
+            _ => None,
+        });
+    Followed {
+        per_query,
+        unsupported,
+        site_refusal,
+    }
 }
 
 /// Whether the site at `at` is the queried declaration NAMING what it
@@ -436,6 +625,208 @@ mod tests {
             depth,
             queryable: true,
         }
+    }
+
+    const FOUR: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+
+    fn refused() -> LspError {
+        LspError::Refused {
+            method: "textDocument/definition".to_owned(),
+            code: Some(0),
+            message: "no identifier found".to_owned(),
+        }
+    }
+
+    /// Ten queries on lines 0 to 9 of one file. The server names query `n`'s
+    /// implementor at a site on line `10 + n` and declares it on line
+    /// `20 + n`. Query 3's site is inside its own declaration, so it is never
+    /// followed.
+    struct World {
+        queries: Vec<Query>,
+        declared: LanguageSymbols,
+    }
+
+    impl World {
+        fn new() -> Self {
+            // Two bytes a line, so line `n` starts at byte `2 * n`.
+            let document = Arc::new(crate::lsp::documents::Document::new("x\n".repeat(40)));
+            let queries: Vec<Query> = (0..10u32)
+                .map(|n| Query {
+                    node: symbol(&format!("T{n}"), u64::from(n) * 2, u64::from(n) * 2 + 1, 1).id,
+                    path: "src/lib.rs".into(),
+                    document: Arc::clone(&document),
+                    line: n,
+                    character: 0,
+                    start: u64::from(n) * 2,
+                    end: u64::from(n) * 2 + 1,
+                })
+                .collect();
+            let mut own = symbol("T3", 26, 28, 1);
+            own.id = queries[3].node.clone();
+            let mut declared = LanguageSymbols::default();
+            declared
+                .files
+                .insert("src/lib.rs".into(), (document, vec![own]));
+            Self { queries, declared }
+        }
+
+        fn answered(
+            &self,
+            send: impl FnMut(Hop, &[PositionQuery<'_>]) -> Sent,
+        ) -> Result<Answered, PassFailure> {
+            let mut progress = symbols::QueryProgress::new(PASS, "rust", self.queries.len());
+            answered(
+                Utf8Path::new("/root"),
+                &self.queries,
+                &self.declared,
+                FOUR,
+                &mut progress,
+                send,
+            )
+        }
+    }
+
+    /// The server's answer at a site or a declaration, `lines` below the asked
+    /// position.
+    fn below(asked: &PositionQuery<'_>, lines: u32) -> SymbolLocation {
+        SymbolLocation {
+            path: "/root/src/lib.rs".to_owned(),
+            start_line: asked.line + lines,
+            start_char: 0,
+            end_line: asked.line + lines,
+            end_char: 1,
+        }
+    }
+
+    /// Records every position asked, by hop, and answers as [`World`] says,
+    /// except a refusal planted at one hop and line.
+    fn server(
+        sent: &mut Vec<(Hop, u32)>,
+        refuse: Option<(Hop, u32)>,
+    ) -> impl FnMut(Hop, &[PositionQuery<'_>]) -> Sent + '_ {
+        move |hop, asked| {
+            asked
+                .iter()
+                .map(|q| {
+                    sent.push((hop, q.line));
+                    if refuse == Some((hop, q.line)) {
+                        return Err(refused());
+                    }
+                    Ok(vec![below(q, 10)])
+                })
+                .collect()
+        }
+    }
+
+    /// Each declaration a site leads to is paired with the query whose site it
+    /// is, across chunks; a site inside the query's own declaration is not
+    /// followed.
+    #[test]
+    fn site_definitions_are_attributed_to_their_query_after_the_regroup() {
+        let world = World::new();
+        let mut sent = Vec::new();
+        let answered = world
+            .answered(server(&mut sent, None))
+            .expect("every ask answered");
+        assert!(!answered.unsupported);
+        let found: Vec<(&NodeId, u32)> = answered.found.iter().map(|i| (&i.of, i.line)).collect();
+        let want: Vec<(&NodeId, u32)> = world
+            .queries
+            .iter()
+            .zip(0u32..)
+            .filter(|(_, n)| *n != 3)
+            .map(|(q, n)| (&q.node, 20 + n))
+            .collect();
+        assert_eq!(found, want);
+        assert!(
+            answered.found.iter().all(|i| i.path == "/root/src/lib.rs"),
+            "the path is the server's own"
+        );
+        let followed: Vec<u32> = sent
+            .iter()
+            .filter(|(hop, _)| *hop == Hop::Definition)
+            .map(|(_, line)| *line)
+            .collect();
+        assert_eq!(followed, [10, 11, 12, 14, 15, 16, 17, 18, 19]);
+    }
+
+    /// A server that advertises no implementations is asked nothing more and
+    /// answers nothing, which the pass names as unsupported.
+    #[test]
+    fn an_unsupported_server_answers_nothing_and_is_named() {
+        let world = World::new();
+        let mut followed = 0;
+        let answered = world
+            .answered(|hop, asked| {
+                assert_eq!(hop, Hop::Implementation, "nothing is followed");
+                followed += 1;
+                asked
+                    .iter()
+                    .map(|_| {
+                        Err(LspError::Unsupported {
+                            method: "textDocument/implementation".to_owned(),
+                            capability: "implementationProvider".to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .expect("unsupported is an answer");
+        assert!(answered.unsupported);
+        assert!(answered.found.is_empty());
+        assert_eq!(followed, 1, "no chunk after the first is sent");
+    }
+
+    /// The stop rule: a refusal at query 5's implementation ask fails the pass
+    /// naming query 5; a refusal at query 2's site fails it naming the site.
+    /// Either way, no ask of a later chunk is sent.
+    #[test]
+    fn a_refusal_stops_the_pass_before_the_next_chunk() {
+        let world = World::new();
+        let mut sent = Vec::new();
+        let failure = world
+            .answered(server(&mut sent, Some((Hop::Implementation, 5))))
+            .err()
+            .expect("the refusal fails the pass");
+        assert!(
+            matches!(
+                &failure,
+                PassFailure::Refused {
+                    pass: PASS,
+                    line: 5,
+                    ..
+                }
+            ),
+            "{failure:?}"
+        );
+        let asked: Vec<u32> = sent
+            .iter()
+            .filter(|(hop, _)| *hop == Hop::Implementation)
+            .map(|(_, line)| *line)
+            .collect();
+        assert_eq!(
+            asked,
+            (0..8).collect::<Vec<_>>(),
+            "chunk three is never sent"
+        );
+
+        let mut sent = Vec::new();
+        let failure = world
+            .answered(server(&mut sent, Some((Hop::Definition, 12))))
+            .err()
+            .expect("the site's refusal fails the pass");
+        assert!(
+            matches!(
+                &failure,
+                PassFailure::Refused { pass: PASS, line: 12, method, .. }
+                    if method == "textDocument/definition"
+            ),
+            "named at the site: {failure:?}"
+        );
+        assert!(
+            sent.iter()
+                .all(|(_, line)| !(4..10).contains(line) && *line < 20),
+            "chunk two is never sent: {sent:?}"
+        );
     }
 
     #[test]

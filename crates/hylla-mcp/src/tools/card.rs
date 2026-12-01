@@ -302,8 +302,9 @@ pub(crate) enum CardToolError {
     /// No work graph is wired; answering would invent an empty board.
     #[error("`{tool}` unavailable: no work.db configured on this server")]
     WorkNotConfigured { tool: &'static str },
-    /// Mixed settings inputs cannot certify a pending page.
-    #[error("delivery settings changed during this read; ask again")]
+    /// Mixed settings inputs cannot certify a pending page, and a queue read
+    /// whose columns kept changing has no rows judged by a sight read after them.
+    #[error("delivery settings or private columns changed during this read; ask again")]
     DeliverySettingsChanged,
     /// The serve carries no card pin, so no call can prove which card it owns.
     #[error("`{tool}` refused: this serve is not pinned to a card")]
@@ -1141,6 +1142,22 @@ impl CardToolError {
             },
         }
     }
+}
+
+/// How many times a queue read is made before it refuses, each one after the
+/// first because the person's columns changed during the one before.
+pub(crate) const SIGHT_TRIES: usize = 3;
+
+/// The refusal of a read whose every one of its [`SIGHT_TRIES`] had the person's
+/// columns change under it, logged with the tool and the try count only: no card
+/// key or text.
+pub(crate) fn sight_kept_changing(tool: &'static str) -> CardToolError {
+    tracing::warn!(
+        tool,
+        tries = SIGHT_TRIES,
+        "a read refused: the person's columns changed on every try"
+    );
+    CardToolError::DeliverySettingsChanged
 }
 
 /// What one queue call goes by, read once so a read or write and its answer
@@ -5018,9 +5035,8 @@ impl HyllaServer {
         self.card_get_after_view(params, || async {}).await
     }
 
-    /// [`run_card_get`](Self::run_card_get), with `between` run once the
-    /// card's view is taken and before anything is read from it: where a
-    /// read from a second view would see a change the first did not.
+    /// `hylla_card_get` for `key` read the broad way, the whole head first, so
+    /// a test can measure it beside the read a serve makes.
     #[cfg(test)]
     pub(crate) async fn card_get_broad_measurement(
         &self,
@@ -5091,6 +5107,9 @@ impl HyllaServer {
         Ok(view)
     }
 
+    /// [`run_card_get`](Self::run_card_get), with `between` run once the
+    /// card's view is taken and before anything is read from it: where a
+    /// read from a second view would see a change the first did not.
     async fn card_get_after_view<F, Fut>(
         &self,
         params: CardGetParams,
@@ -7532,17 +7551,51 @@ impl HyllaServer {
             .to_owned())
     }
 
+    /// Whether `declared`'s sight is still what the board declares, read now. A
+    /// queue read takes its sight before the rows it judges, so it asks this after
+    /// its last read of rows and answers only on a yes: its rows are then judged by
+    /// a sight read after them, and a column turned private in between hands
+    /// nothing over.
+    async fn sight_stands(
+        &self,
+        tool: &'static str,
+        declared: &QueueDeclared,
+    ) -> Result<bool, CardToolError> {
+        Ok(self.sight(tool).await? == declared.sight)
+    }
+
     /// What this serve's agent does next. Reserves nothing.
     pub(crate) async fn run_board_next(&self) -> Result<BoardNextOutput, CardToolError> {
+        self.board_next_after_sight(|| async {}).await
+    }
+
+    /// [`run_board_next`](Self::run_board_next), with `between` run in each try,
+    /// after its read of the caller's sight and before the rows it judges are
+    /// read: where a column can turn private unseen by that sight.
+    async fn board_next_after_sight<F, Fut>(
+        &self,
+        between: F,
+    ) -> Result<BoardNextOutput, CardToolError>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         const TOOL: &str = "hylla_board_next";
         let who = self.queue_author(TOOL)?;
         let work = self.work_for(TOOL)?;
-        let declared = self.queue_declared(TOOL).await?;
-        let next = work
-            .queue_next(&who, declared.rules())
-            .await
-            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
-        next_answer(work, &declared, TOOL, &who, next).await
+        for _ in 0..SIGHT_TRIES {
+            let declared = self.queue_declared(TOOL).await?;
+            between().await;
+            let next = work
+                .queue_next(&who, declared.rules())
+                .await
+                .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+            let answer = next_answer(work, &declared, TOOL, &who, next).await?;
+            if self.sight_stands(TOOL, &declared).await? {
+                return Ok(answer);
+            }
+        }
+        Err(sight_kept_changing(TOOL))
     }
 
     /// Every queue defect the orchestrator can see, without a cap. Writes nothing
@@ -7550,56 +7603,76 @@ impl HyllaServer {
     /// projection refresh. It reads no channel, so a plain serve can answer it, though
     /// only a serve holding the queue's holder's name is told of hidden rows.
     pub(crate) async fn run_board_holes(&self) -> Result<BoardHolesOutput, CardToolError> {
+        self.board_holes_after_sight(|| async {}).await
+    }
+
+    /// [`run_board_holes`](Self::run_board_holes), with `between` run in each try,
+    /// after its read of the caller's sight and before the rows it judges are
+    /// read: where a column can turn private unseen by that sight.
+    async fn board_holes_after_sight<F, Fut>(
+        &self,
+        between: F,
+    ) -> Result<BoardHolesOutput, CardToolError>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         const TOOL: &str = "hylla_board_holes";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
-        let declared = self.queue_declared(TOOL).await?;
-        let developer = Author::new(hylla_work::DEVELOPER)
-            .map_err(|source| CardToolError::work(TOOL, source))?;
         let dir = self.board_sessions_dir.as_deref();
-        // What delivery skips can never be received, so no session reads as quiet over it.
-        let delivery = self
-            .settings_db()
-            .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?
-            .require_board_delivery()
-            .await
-            .map_err(|source| {
-                CardToolError::settings(TOOL, "reading board delivery exclusions", source)
-            })?;
-        // One read gives one answer per session, however many duties it holds.
-        let mut read: HashMap<String, hylla_work::HoleEvidence> = HashMap::new();
-        let holes = work
-            .board_holes(
-                Some(declared.rules()),
-                &developer,
-                time::OffsetDateTime::now_utc,
-                |assignment, head, now| {
-                    let Some(assignee) = assignment.record.assignee.as_deref() else {
-                        return Ok(hylla_work::HoleEvidence::default());
-                    };
-                    let current = declared.names.current(assignee);
-                    if let Some(known) = read.get(current) {
-                        return Ok(known.clone());
-                    }
-                    let evidence = hole_evidence(head, current, dir, &declared, &delivery, now);
-                    read.insert(current.to_owned(), evidence.clone());
-                    Ok(evidence)
-                },
-            )
-            .await
-            .map_err(|source| CardToolError::queue_read(TOOL, source))?;
-        let holder_reads = self.serve_is_holder(&declared);
-        Ok(BoardHolesOutput {
-            snapshot: write_number(holes.snapshot),
-            rows: holes.rows.into_iter().map(Into::into).collect(),
-            unknown_evidence: holes.unknown_evidence.into_iter().map(Into::into).collect(),
-            hidden_rows: if holder_reads {
-                holes.hidden.into_iter().map(Into::into).collect()
-            } else {
-                Vec::new()
-            },
-            hidden_rows_withheld: !holder_reads,
-        })
+        for _ in 0..SIGHT_TRIES {
+            let declared = self.queue_declared(TOOL).await?;
+            between().await;
+            let developer = Author::new(hylla_work::DEVELOPER)
+                .map_err(|source| CardToolError::work(TOOL, source))?;
+            // What delivery skips can never be received, so no session reads as quiet over it.
+            let delivery = self
+                .settings_db()
+                .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?
+                .require_board_delivery()
+                .await
+                .map_err(|source| {
+                    CardToolError::settings(TOOL, "reading board delivery exclusions", source)
+                })?;
+            // One read gives one answer per session, however many duties it holds.
+            let mut read: HashMap<String, hylla_work::HoleEvidence> = HashMap::new();
+            let holes = work
+                .board_holes(
+                    Some(declared.rules()),
+                    &developer,
+                    time::OffsetDateTime::now_utc,
+                    |assignment, head, now| {
+                        let Some(assignee) = assignment.record.assignee.as_deref() else {
+                            return Ok(hylla_work::HoleEvidence::default());
+                        };
+                        let current = declared.names.current(assignee);
+                        if let Some(known) = read.get(current) {
+                            return Ok(known.clone());
+                        }
+                        let evidence = hole_evidence(head, current, dir, &declared, &delivery, now);
+                        read.insert(current.to_owned(), evidence.clone());
+                        Ok(evidence)
+                    },
+                )
+                .await
+                .map_err(|source| CardToolError::queue_read(TOOL, source))?;
+            if self.sight_stands(TOOL, &declared).await? {
+                let holder_reads = self.serve_is_holder(&declared);
+                return Ok(BoardHolesOutput {
+                    snapshot: write_number(holes.snapshot),
+                    rows: holes.rows.into_iter().map(Into::into).collect(),
+                    unknown_evidence: holes.unknown_evidence.into_iter().map(Into::into).collect(),
+                    hidden_rows: if holder_reads {
+                        holes.hidden.into_iter().map(Into::into).collect()
+                    } else {
+                        Vec::new()
+                    },
+                    hidden_rows_withheld: !holder_reads,
+                });
+            }
+        }
+        Err(sight_kept_changing(TOOL))
     }
 
     /// The whole queue as the orchestrator can see it, a row per duty. Writes
@@ -7608,27 +7681,53 @@ impl HyllaServer {
         &self,
         params: BoardQueueParams,
     ) -> Result<BoardQueueOutput, CardToolError> {
+        self.board_queue_after_sight(params, || async {}).await
+    }
+
+    /// [`run_board_queue`](Self::run_board_queue), with `between` run in each try,
+    /// after its read of the caller's sight and before the rows it judges are
+    /// read: where a column can turn private unseen by that sight.
+    async fn board_queue_after_sight<F, Fut>(
+        &self,
+        params: BoardQueueParams,
+        between: F,
+    ) -> Result<BoardQueueOutput, CardToolError>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         const TOOL: &str = "hylla_board_queue";
         self.refuse_pinned(TOOL)?;
         if params.limit == Some(0) {
             return Err(CardToolError::ZeroLimit { tool: TOOL });
         }
         let work = self.work_for(TOOL)?;
-        let declared = self.queue_declared(TOOL).await?;
-        let cursor = params
-            .cursor
-            .as_deref()
-            .map(hylla_work::QueueCursor::parse)
-            .transpose()
-            .map_err(|source| CardToolError::queue_read(TOOL, source))?;
-        let page = work
-            .queue_rows(
-                Some(declared.rules()),
-                cursor.as_ref(),
-                params.limit.map(|limit| limit as usize),
-            )
-            .await
-            .map_err(|source| CardToolError::queue_read(TOOL, source))?;
+        let mut read = None;
+        for _ in 0..SIGHT_TRIES {
+            let declared = self.queue_declared(TOOL).await?;
+            between().await;
+            let cursor = params
+                .cursor
+                .as_deref()
+                .map(hylla_work::QueueCursor::parse)
+                .transpose()
+                .map_err(|source| CardToolError::queue_read(TOOL, source))?;
+            let page = work
+                .queue_rows(
+                    Some(declared.rules()),
+                    cursor.as_ref(),
+                    params.limit.map(|limit| limit as usize),
+                )
+                .await
+                .map_err(|source| CardToolError::queue_read(TOOL, source))?;
+            if self.sight_stands(TOOL, &declared).await? {
+                read = Some((declared, page));
+                break;
+            }
+        }
+        let Some((declared, page)) = read else {
+            return Err(sight_kept_changing(TOOL));
+        };
         let current =
             |name: Option<String>| name.map(|name| declared.names.current(&name).to_owned());
         let rows: Vec<BoardQueueRowDto> = page
@@ -7666,15 +7765,39 @@ impl HyllaServer {
 
     /// This serve's agent says it is free: what it does next, handed over.
     pub(crate) async fn run_board_available(&self) -> Result<BoardNextOutput, CardToolError> {
+        self.board_available_after_sight(|| async {}).await
+    }
+
+    /// [`run_board_available`](Self::run_board_available), with `between` run
+    /// in each try, after its read of the caller's sight and before the rows it
+    /// judges are read: where a column can turn private unseen by that sight.
+    ///
+    /// Asking again answers the same and hands nothing over twice, so a sight
+    /// that moved is answered by asking again under the new one.
+    async fn board_available_after_sight<F, Fut>(
+        &self,
+        between: F,
+    ) -> Result<BoardNextOutput, CardToolError>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         const TOOL: &str = "hylla_board_available";
         let who = self.queue_author(TOOL)?;
         let work = self.work_for(TOOL)?;
-        let declared = self.queue_declared(TOOL).await?;
-        let next = work
-            .queue_available(&who, declared.rules())
-            .await
-            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
-        next_answer(work, &declared, TOOL, &who, next).await
+        for _ in 0..SIGHT_TRIES {
+            let declared = self.queue_declared(TOOL).await?;
+            between().await;
+            let next = work
+                .queue_available(&who, declared.rules())
+                .await
+                .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+            let answer = next_answer(work, &declared, TOOL, &who, next).await?;
+            if self.sight_stands(TOOL, &declared).await? {
+                return Ok(answer);
+            }
+        }
+        Err(sight_kept_changing(TOOL))
     }
 
     /// This serve's agent says where its assignment stands.
@@ -9675,6 +9798,26 @@ impl HyllaServer {
         wire: Vec<LinkWire>,
         planned: Option<(&BoardPlan, usize)>,
     ) -> Result<WireLinks, CardToolError> {
+        self.wire_links_in_plan_between(tool, work, card, wire, planned, || async {})
+            .await
+    }
+
+    /// [`wire_links_in_plan`](Self::wire_links_in_plan), with `between` run once, after the
+    /// access check takes its pin and before it reads the caller's sight: where a column can
+    /// turn private unseen by the rows read at that pin.
+    async fn wire_links_in_plan_between<F, Fut>(
+        &self,
+        tool: &'static str,
+        work: &WorkGraph,
+        card: Option<&NodeId>,
+        wire: Vec<LinkWire>,
+        planned: Option<(&BoardPlan, usize)>,
+        between: F,
+    ) -> Result<WireLinks, CardToolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         if wire.is_empty() {
             return Ok(WireLinks::default());
         }
@@ -9698,7 +9841,7 @@ impl HyllaServer {
             copies: Vec::new(),
         };
         match self
-            .resolve_wire(tool, work, card, wire, &mut done, planned)
+            .resolve_wire(tool, work, card, wire, &mut done, planned, between)
             .await
         {
             Ok(()) => Ok(done),
@@ -9709,8 +9852,10 @@ impl HyllaServer {
         }
     }
 
-    /// [`wire_links`](Self::wire_links), noting each copy in `done` as it is made.
-    async fn resolve_wire(
+    /// [`wire_links`](Self::wire_links), noting each copy in `done` as it is made, with
+    /// `between` run between the pin and the read of the caller's sight.
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_wire<F, Fut>(
         &self,
         tool: &'static str,
         work: &WorkGraph,
@@ -9718,7 +9863,12 @@ impl HyllaServer {
         wire: Vec<LinkWire>,
         done: &mut WireLinks,
         planned: Option<(&BoardPlan, usize)>,
-    ) -> Result<(), CardToolError> {
+        between: F,
+    ) -> Result<(), CardToolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let settings = self
             .settings_db()
             .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
@@ -9741,8 +9891,11 @@ impl HyllaServer {
         // Every target passes the one access check, keyed on the caller,
         // before it is read. Each is looked up alone at one pin,
         // so the check costs a row or two per link, never a read of the board.
-        let sight = self.sight(tool).await?;
+        // The pin is taken before the caller's sight, so each row read at it
+        // is judged by columns read after it.
         let at = work.high_water().await.map_err(work_err)?;
+        between().await;
+        let sight = self.sight(tool).await?;
         let ahead = DecisionsAhead::default();
         for LinkWire { key, target } in wire {
             let bad = |reason: String| CardToolError::BadLink {
@@ -11160,6 +11313,119 @@ mod tests {
         .await
         .expect("card");
         work
+    }
+
+    #[tokio::test]
+    async fn card_read_bounds_the_encoded_reply_and_keeps_serving() {
+        use serde_json::{Value, json};
+
+        const BUDGET: usize = 4096;
+        const LARGE: &str = "quote-card";
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        // The body alone fits. Escaping it in even one JSON string does not.
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Card,
+                key: LARGE.into(),
+                author: Author::new("orchestrator").expect("author"),
+                body: "\"".repeat(2100),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("quote card");
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .setting_set(
+                hylla_settings::BOARD_REPLY_KEY,
+                &json!({"max_wire_bytes": BUDGET}),
+            )
+            .await
+            .expect("reply settings");
+        let bound = server(Some(work), None)
+            .await
+            .with_settings(settings.clone());
+        let (running, mut client) = crate::tests_session_end::serve_fixture(bound, 64 * 1024).await;
+        let read = |id: &str, key: &str| {
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": "hylla_card_get", "arguments": {"card_id": key}}
+            })
+        };
+        let mut card_frame = 0;
+        for (id, key) in [("before", CARD), ("oversize", LARGE), ("after", CARD)] {
+            client.send(&read(id, key)).await;
+            let (bytes, reply) = client.frame().await.expect("card read answered");
+            assert_eq!(reply["id"], id);
+            assert!(bytes <= BUDGET, "{id}: {bytes} bytes exceeds {BUDGET}");
+            if key == LARGE {
+                let error = &reply["error"];
+                assert!(reply.get("result").is_none() && error["code"].is_i64());
+                let details = &error["data"];
+                assert_eq!(details["hylla_error"], "board-reply-item-too-large");
+                assert_eq!(details["card_id"], LARGE);
+                assert_eq!(details["field"], "body");
+                assert_eq!(details["max_wire_bytes"], BUDGET);
+            } else {
+                let text = reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("card result");
+                let card: Value = serde_json::from_str(text).expect("card JSON");
+                assert_eq!(card["card_id"], CARD);
+                assert_eq!(card["body"], "card");
+                card_frame = bytes;
+            }
+        }
+
+        // The counted length is the frame's real length: a budget of exactly that many
+        // bytes serves it, and one byte less refuses it with that count.
+        for (id, budget, served) in [
+            ("exact", card_frame, true),
+            ("under", card_frame - 1, false),
+        ] {
+            settings
+                .setting_set(
+                    hylla_settings::BOARD_REPLY_KEY,
+                    &json!({"max_wire_bytes": budget}),
+                )
+                .await
+                .expect("reply settings");
+            client.send(&read(id, CARD)).await;
+            let (bytes, reply) = client.frame().await.expect("card read answered");
+            assert_eq!(reply["id"], id);
+            if served {
+                assert_eq!(bytes, budget, "{reply}");
+                assert!(reply.get("result").is_some(), "{reply}");
+            } else {
+                assert_eq!(
+                    reply["error"]["data"]["hylla_error"],
+                    "board-reply-too-large"
+                );
+                assert_eq!(reply["error"]["data"]["wire_bytes"], card_frame);
+            }
+        }
+
+        // A malformed row refuses the read and names the row.
+        settings
+            .setting_set(
+                hylla_settings::BOARD_REPLY_KEY,
+                &json!({"max_wire_byte": BUDGET}),
+            )
+            .await
+            .expect("raw write");
+        client.send(&read("malformed", CARD)).await;
+        let (_, reply) = client.frame().await.expect("card read answered");
+        let message = reply["error"]["message"].as_str().expect("error message");
+        assert!(
+            message.contains(hylla_settings::BOARD_REPLY_KEY),
+            "{message}"
+        );
+        drop(client);
+        running.waiting().await.expect("serve joined");
     }
 
     #[tokio::test]

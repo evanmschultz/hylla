@@ -346,6 +346,210 @@ async fn queue_tools_hide_private_assignments_beside_visible_controls() {
     assert!(!text.contains("PRIVATE-"), "hylla_board_holes: {text}");
 }
 
+/// A column turned private after a queue tool read its sight, and before it read
+/// the rows, hands that column's row to no one: no key, title, duty, scope or row
+/// id leaves the reply. The same call with no change returns the row, or for
+/// `hylla_board_holes` the card beside it that no one was given.
+#[tokio::test]
+async fn a_column_made_private_during_a_queue_read_hides_its_row() {
+    // Every route is tried before the test fails, so a failure names each one that leaked.
+    let mut leaks = Vec::new();
+    for route in [
+        "hylla_board_next",
+        "hylla_board_available",
+        "hylla_board_queue",
+        "hylla_board_holes",
+    ] {
+        for hide in [false, true] {
+            let board = Board::new().await;
+            let on = board.card("HUSH-card", "ready").await;
+            let row = board
+                .assign(&on, Some("HUSH-duty"), "b-x", Vec::new(), None)
+                .await;
+            // A card no one was given is a hole whatever its row says.
+            let control = if route == "hylla_board_holes" {
+                board.card("HUSH-bare", "ready").await;
+                "HUSH-bare"
+            } else {
+                row.id.as_str()
+            };
+            let serve = board.serve_as("b-x", None).await;
+            let settings = board.settings().await;
+            let ran = std::cell::Cell::new(false);
+            let between = || async {
+                ran.set(true);
+                if hide {
+                    settings
+                        .board_column_set_private("ready", true)
+                        .await
+                        .expect("private");
+                }
+            };
+            let text = match route {
+                "hylla_board_next" => serde_json::to_string(
+                    &serve.board_next_after_sight(between).await.expect("next"),
+                ),
+                "hylla_board_available" => serde_json::to_string(
+                    &serve
+                        .board_available_after_sight(between)
+                        .await
+                        .expect("available"),
+                ),
+                "hylla_board_holes" => serde_json::to_string(
+                    &serve.board_holes_after_sight(between).await.expect("holes"),
+                ),
+                _ => serde_json::to_string(
+                    &serve
+                        .board_queue_after_sight(BoardQueueParams::default(), between)
+                        .await
+                        .expect("queue"),
+                ),
+            }
+            .expect("json");
+            assert!(ran.get(), "{route}: the read reached its rows");
+            if hide {
+                for word in ["HUSH-", "SECRET-scope", row.id.as_str()] {
+                    if text.contains(word) {
+                        leaks.push(format!("{route} gave {word}: {text}"));
+                    }
+                }
+            } else {
+                assert!(text.contains(control), "{route}, the control: {text}");
+                // The row's scope is in these two replies, so its absence above is a real check.
+                if matches!(route, "hylla_board_next" | "hylla_board_available") {
+                    assert!(
+                        text.contains("SECRET-scope"),
+                        "{route}, the control: {text}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+/// A column turned private after `hylla_board_agents` read its sight, and before it
+/// read the rows, names no card of that column: the agent on it is listed, and nothing
+/// of its card leaves the reply. The same call with no change names the card.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_column_made_private_during_an_agents_read_hides_its_card() {
+    for hide in [false, true] {
+        let board = Board::new().await;
+        let on = board.card("HUSH-card", "ready").await;
+        let row = board
+            .assign(&on, Some("HUSH-duty"), "b-x", Vec::new(), None)
+            .await;
+        // The list names only the row an agent is on now: one it started.
+        let queue = shipped_board_queue().expect("the seed");
+        let sight = Sight::new(Reader::Agent, BTreeSet::new());
+        let names = no_aliases();
+        let started = queue
+            .states
+            .iter()
+            .find(|state| state.means == QueueStateMeans::Active)
+            .expect("declared")
+            .name
+            .clone();
+        let rules = QueueRules {
+            queue: &queue,
+            sight: &sight,
+            names: &names,
+        };
+        board
+            .work()
+            .await
+            .assignment_report(
+                "b-x",
+                &row.id,
+                row.version,
+                &started,
+                None,
+                rules,
+                &limits(),
+            )
+            .await
+            .expect("started");
+        let settings = board.settings().await;
+        settings
+            .board_identity_bind("b-x", "u-b-x")
+            .await
+            .expect("bound");
+        let serve = board
+            .serve_as("b-x", Some("b-x"))
+            .await
+            .with_board_sessions_dir(board.dir.path().to_owned());
+        let ran = std::cell::Cell::new(false);
+        let listed = serve
+            .board_agents_after_sight(|| async {
+                ran.set(true);
+                if hide {
+                    settings
+                        .board_column_set_private("ready", true)
+                        .await
+                        .expect("private");
+                }
+            })
+            .await
+            .expect("listed");
+        assert!(ran.get(), "hide {hide}: the read reached its rows");
+        let text = serde_json::to_string(&listed).expect("json");
+        let names: Vec<&str> = listed.running.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["b-x"], "hide {hide}, the control: {text}");
+        if hide {
+            assert!(!text.contains("HUSH-"), "a private card was named: {text}");
+        } else {
+            assert!(text.contains("HUSH-card"), "the control: {text}");
+        }
+    }
+}
+
+/// A queue read whose every try has the person's columns change under it stops
+/// after its declared number of tries and refuses, so the caller asks again; it
+/// never answers with rows judged by a sight older than they are.
+#[tokio::test]
+async fn a_queue_read_whose_columns_keep_changing_refuses_after_its_tries() {
+    // Every route is tried before the test fails, so a failure names each one that answered.
+    let mut answered = Vec::new();
+    for route in [
+        "hylla_board_next",
+        "hylla_board_available",
+        "hylla_board_queue",
+        "hylla_board_holes",
+    ] {
+        let board = Board::new().await;
+        let serve = board.serve_as("b-x", None).await;
+        let settings = board.settings().await;
+        let tries = std::cell::Cell::new(0_usize);
+        // `vault` starts as the person's alone, so each try finds it changed.
+        let private = std::cell::Cell::new(true);
+        let between = || async {
+            tries.set(tries.get() + 1);
+            private.set(!private.get());
+            settings
+                .board_column_set_private("vault", private.get())
+                .await
+                .expect("flip");
+        };
+        let refused = match route {
+            "hylla_board_next" => serve.board_next_after_sight(between).await.map(|_| ()),
+            "hylla_board_available" => serve.board_available_after_sight(between).await.map(|_| ()),
+            "hylla_board_holes" => serve.board_holes_after_sight(between).await.map(|_| ()),
+            _ => serve
+                .board_queue_after_sight(BoardQueueParams::default(), between)
+                .await
+                .map(|_| ()),
+        };
+        if !matches!(refused, Err(CardToolError::DeliverySettingsChanged)) {
+            answered.push(format!("{route}: {refused:?}"));
+        }
+        if tries.get() != SIGHT_TRIES {
+            answered.push(format!("{route}: {} tries, not {SIGHT_TRIES}", tries.get()));
+        }
+    }
+    assert!(answered.is_empty(), "{answered:#?}");
+}
+
 async fn next_write(work: &WorkGraph) -> Snapshot {
     Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
         .expect("next")

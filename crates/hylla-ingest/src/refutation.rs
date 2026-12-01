@@ -275,6 +275,8 @@ where
             from: None,
             to: Some(current.clone()),
             snapshot: None,
+            version: None,
+            git: None,
         });
 
         while let Some(edge) = incoming.next().await {

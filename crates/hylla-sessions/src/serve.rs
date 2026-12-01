@@ -162,6 +162,13 @@ pub const KEPT_DROP_BOUND: Duration = Duration::from_secs(1);
 /// hook still running past its bound must not hold that lock: every session
 /// open and every handover waits on it.
 ///
+/// A hook, and any thread it starts, must not set SIGCHLD to be ignored, set
+/// `SA_NOCLDWAIT`, or reap with a wildcard wait (`waitpid(-1)` or a
+/// process-group wait). A handler for SIGCHLD that reaps only its own
+/// children by pid is allowed. The daemon sets SIGCHLD to its default so that
+/// a shell stays unreaped until its own waiter reaps it, and a close trusts a
+/// shell's pid only while it does.
+///
 /// What it returns is kept for as long as the daemon serves. It is dropped
 /// when [`crate::Daemon::serve`] returns, before the entry returns. A daemon
 /// serving its own socket never returns from `serve`: it serves until a
@@ -514,6 +521,13 @@ fn become_own_program(args: &[OsString]) -> anyhow::Error {
     anyhow::anyhow!("{} did not start: {e}", program.display())
 }
 
+/// What a daemon process does first on either way in, a fresh serve or an
+/// import, before it can start or take over a single shell.
+fn become_daemon() -> Result<(), crate::DaemonError> {
+    crate::leave_launcher_session()?;
+    crate::daemon::keep_children_for_the_waiter()
+}
+
 fn run(
     cli: Cli,
     relaunch: Option<Vec<OsString>>,
@@ -522,7 +536,7 @@ fn run(
 ) -> anyhow::Result<()> {
     match cli.command {
         Command::Serve { socket, bounds } => {
-            crate::leave_launcher_session()?;
+            become_daemon()?;
             #[cfg(debug_assertions)]
             crate::fixture::adopt()?;
             let daemon = crate::Daemon::bind(crate::Config {
@@ -551,7 +565,7 @@ fn run(
             }
             #[cfg(debug_assertions)]
             crate::fixture::adopt()?;
-            crate::leave_launcher_session()?;
+            become_daemon()?;
             // SAFETY: the old daemon placed the channel on this descriptor
             // for this process alone, and nothing else here opened it.
             let channel = unsafe { OwnedFd::from_raw_fd(channel_fd) };
