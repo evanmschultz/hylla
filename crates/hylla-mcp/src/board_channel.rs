@@ -1233,6 +1233,24 @@ impl Watcher {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        self.poll_between(after_sample, |_| std::future::ready(()))
+            .await
+    }
+
+    // As `poll_after_sample`, with the scan's own boundaries explicit too:
+    // `at_stage` runs at each stage of the scan where the person's columns can
+    // change unseen by what the scan has read.
+    async fn poll_between<F, Fut, G, Gut>(
+        &mut self,
+        after_sample: F,
+        at_stage: G,
+    ) -> Result<Vec<ChannelEvent>, BoardChannelError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+        G: Fn(recipient_read::ScanStage) -> Gut,
+        Gut: std::future::Future<Output = ()>,
+    {
         // Sample before reading. A commit during any read then invalidates the
         // next tick, rather than being mistaken for state already processed.
         // The whole-file sample is the cheap test. Only when it moved does the
@@ -1282,7 +1300,10 @@ impl Watcher {
             self.read_calls.head += 1;
         }
         let poll = (poll_started, high_water_us);
-        let scan = match self.scan_owed(settings_token, settings_same, poll).await {
+        let scan = match self
+            .scan_owed(settings_token, settings_same, poll, at_stage)
+            .await
+        {
             Ok(scan) => scan,
             Err(error) => {
                 // What the cursor folded in was never handed over.
@@ -2350,6 +2371,117 @@ mod tests {
         let stable = watcher.read_calls;
         assert!(watcher.poll().await.expect("stable").is_empty());
         assert_eq!(watcher.read_calls, stable);
+    }
+
+    /// A column turned private after a scan read the board's rows hides its
+    /// card from that scan: no key, no title, no text is handed over, then or
+    /// on the next tick. The same scan with no change hands the card over.
+    #[tokio::test]
+    async fn polling_gate_a_column_made_private_after_the_rows_were_read_hides_its_card() {
+        for hide in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let rival = hylla_settings::SettingsDb::open(&path)
+                .await
+                .expect("external settings");
+            let on = card(&work, "hush", "developer", &["orchestrator"]).await;
+            let mut watcher =
+                Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+            let ran = std::cell::Cell::new(false);
+            let (ran_at, rival_at) = (&ran, &rival);
+            let events = watcher
+                .poll_between(
+                    || std::future::ready(()),
+                    |stage| async move {
+                        if stage != recipient_read::ScanStage::PlacesRead {
+                            return;
+                        }
+                        ran_at.set(true);
+                        if hide {
+                            rival_at
+                                .board_column_set_private("todo", true)
+                                .await
+                                .expect("hide");
+                        }
+                    },
+                )
+                .await
+                .expect("interleaved poll");
+            assert!(ran.get(), "hide {hide}: the scan reached its second read");
+            let names_it = |events: &[ChannelEvent]| {
+                events.iter().any(|e| {
+                    e.item == on.id || e.meta["card_id"] == "hush" || e.content.contains("hush")
+                })
+            };
+            if hide {
+                assert!(!names_it(&events), "a private card was sent: {events:?}");
+                let next = take(&mut watcher).await;
+                assert!(!names_it(&next), "a private card was sent: {next:?}");
+            } else {
+                assert_eq!(events.len(), 1, "the control: {events:?}");
+                assert_eq!(events[0].item, on.id);
+                assert_eq!(events[0].meta["card_id"], "hush");
+                assert!(events[0].content.contains("hush"), "{events:?}");
+            }
+        }
+    }
+
+    /// A column changed after a scan read the person's columns, and before it
+    /// handed anything over, makes the scan hand over nothing. The next tick
+    /// reads again under the new columns: a card whose column turned private
+    /// never goes, and a card in a column that stayed open goes then, so the
+    /// round held back loses nothing.
+    #[tokio::test]
+    async fn polling_gate_columns_changed_after_they_were_read_hold_the_round_back() {
+        for (column, hidden) in [("todo", true), ("done", false)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let rival = hylla_settings::SettingsDb::open(&path)
+                .await
+                .expect("external settings");
+            let on = card(&work, "hush", "developer", &["orchestrator"]).await;
+            let mut watcher =
+                Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+            let ran = std::cell::Cell::new(false);
+            let (ran_at, rival_at) = (&ran, &rival);
+            let events = watcher
+                .poll_between(
+                    || std::future::ready(()),
+                    |stage| async move {
+                        if stage != recipient_read::ScanStage::ColumnsRead {
+                            return;
+                        }
+                        ran_at.set(true);
+                        rival_at
+                            .board_column_set_private(column, true)
+                            .await
+                            .expect("private");
+                    },
+                )
+                .await
+                .expect("interleaved poll");
+            assert!(ran.get(), "{column}: the scan read its columns");
+            assert!(
+                events.is_empty(),
+                "{column}: the round went out: {events:?}"
+            );
+            let next = take(&mut watcher).await;
+            if hidden {
+                assert!(
+                    next.iter().all(|e| e.item != on.id
+                        && e.meta["card_id"] != "hush"
+                        && !e.content.contains("hush")),
+                    "a private card was sent: {next:?}"
+                );
+            } else {
+                assert_eq!(next.len(), 1, "the round is picked up: {next:?}");
+                assert_eq!(next[0].item, on.id);
+            }
+        }
     }
 
     #[tokio::test]
@@ -4159,6 +4291,62 @@ mod tests {
             !head.receipts_of(&kept.id).expect("receipts").is_empty(),
             "the control: what went says so"
         );
+    }
+
+    /// A card a recorded decision puts in a column is judged by the columns read
+    /// after that decision: the column turned private once the scan has read the
+    /// decisions hides what waits on the card, then and on the next tick. The same
+    /// scan with no change sends it.
+    #[tokio::test]
+    async fn a_decided_column_made_private_after_the_decisions_were_read_hides_its_card() {
+        for hide in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let rival = hylla_settings::SettingsDb::open(&path)
+                .await
+                .expect("external settings");
+            let hush = card(&work, "hush", "developer", &[]).await;
+            let said = comment(&work, &hush, "hush-words", "writer", &["orchestrator"]).await;
+            decided_ahead(&work, &settings, &hush).await;
+            let mut watcher =
+                Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+            let ran = std::cell::Cell::new(false);
+            let (ran_at, rival_at) = (&ran, &rival);
+            let events = watcher
+                .poll_between(
+                    || std::future::ready(()),
+                    |stage| async move {
+                        if stage != recipient_read::ScanStage::PlacesRead {
+                            return;
+                        }
+                        ran_at.set(true);
+                        if hide {
+                            rival_at
+                                .board_column_set_private("done", true)
+                                .await
+                                .expect("private");
+                        }
+                    },
+                )
+                .await
+                .expect("interleaved poll");
+            assert!(ran.get(), "hide {hide}: the scan read its decisions");
+            let names_it = |events: &[ChannelEvent]| {
+                events.iter().any(|e| {
+                    e.item == said.id || e.meta["card_id"] == "hush" || e.content.contains("hush")
+                })
+            };
+            if hide {
+                assert!(!names_it(&events), "a private card was sent: {events:?}");
+                let next = take(&mut watcher).await;
+                assert!(!names_it(&next), "a private card was sent: {next:?}");
+            } else {
+                let items: Vec<&NodeId> = events.iter().map(|e| &e.item).collect();
+                assert_eq!(items, vec![&said.id], "the control: {events:?}");
+            }
+        }
     }
 
     /// A decision is written to `settings.db` alone, so the board's mark does not move.
