@@ -21,10 +21,11 @@
 //!
 //! `--hosted` asks no receipt: it reads, with `gh`, the check runs GitHub holds for the exact commit
 //! and takes only a `gate` check of the hosted gate's own workflow run (`HOSTED_WORKFLOW`) for that
-//! commit that completed with success. The same base rule as the receipt path applies: the run merged
-//! the commit with the main of its time, so origin/main may since have moved from the commit's merge
-//! base by docs or rules alone. A commit that changes the hosted gate's workflow lands on its own
-//! passing `gate` check like any other.
+//! commit that completed with success. A green `gate` on the exact head commit is the whole proof:
+//! origin/main may since have moved by any change, code too, and that is no reason to refuse. Main's
+//! own run after the merge sees two changes that break together, and GitHub still refuses a merge
+//! that conflicts. A commit that changes the hosted gate's workflow lands on its own passing `gate`
+//! check like any other.
 //!
 //! The three path modes ask no receipt: each takes a commit whose every path that differs from
 //! origin/main is in its own set, which AGENTS.md lands with no gate round.
@@ -392,10 +393,9 @@ fn hosted(root: &Path, repo: &str, head: &str) -> Result<Hosted> {
     read_hosted(head, &runs, &checks)
 }
 
-/// The rules `--hosted` checks in git alone: the commit is here, and origin/main moved from its
-/// merge base by docs or rules alone.
+/// The rule `--hosted` checks in git alone: the commit is here.
 fn hosted_local(root: &Path, head: &str) -> Result<Option<String>> {
-    if ci_job::git(
+    Ok(ci_job::git(
         root,
         &[
             "rev-parse",
@@ -405,21 +405,7 @@ fn hosted_local(root: &Path, head: &str) -> Result<Option<String>> {
         ],
     )?
     .is_none()
-    {
-        return Ok(Some(
-            "no such commit in this repository; fetch it first".into(),
-        ));
-    }
-    let origin = ci_job::git(root, &["rev-parse", "--verify", "origin/main^{commit}"])?
-        .context("gate-proof: origin/main does not resolve")?;
-    let base = ci_job::git(root, &["merge-base", &origin, head])?
-        .context("gate-proof: the commit and origin/main share no history")?;
-    if !gate_stamp::tested_base_holds(root, &base, &origin, head)? {
-        return Ok(Some(format!(
-            "origin/main moved from the commit's base {base} to {origin} by more than docs or rules, or by rules beside a change to rules or their checker; merge origin/main, push, and let the hosted gate run again"
-        )));
-    }
-    Ok(None)
+    .then(|| "no such commit in this repository; fetch it first".into()))
 }
 
 /// Every page of one GitHub API read, as `gh api --paginate --slurp` gives them.
@@ -1244,7 +1230,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hosted_route_takes_a_base_that_moved_by_docs_alone_and_refuses_code() {
+    fn the_hosted_route_takes_a_head_whose_base_main_moved_past_by_docs_or_by_code() {
         let (d, base) = repo();
         let root = d.path();
         let head = code_change(root);
@@ -1255,8 +1241,7 @@ mod tests {
         assert_eq!(hosted_local(root, &head).unwrap(), None);
         let code = commit(root, "src/more.rs", "pub fn d() {}\n");
         git(root, &["update-ref", "refs/remotes/origin/main", &code]);
-        let why = hosted_local(root, &head).unwrap().expect("refused");
-        assert!(why.contains("more than docs or rules"), "{why}");
+        assert_eq!(hosted_local(root, &head).unwrap(), None);
         assert!(
             hosted_local(root, &"b".repeat(40))
                 .unwrap()
