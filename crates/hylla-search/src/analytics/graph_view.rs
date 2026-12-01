@@ -659,12 +659,35 @@ mod tests {
         assert!(!child_view.has_children);
     }
 
-    /// A whole-scope drawing reads no node row body: the four fields it keeps
-    /// come from a narrow read, so a large scope costs its ids and names, not
-    /// its source.
+    /// A scratch folder for one test's database file, removed when the test
+    /// ends, pass or fail.
+    struct ScratchDir(std::path::PathBuf);
+
+    impl ScratchDir {
+        fn new(test: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("{test}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("scratch folder");
+            Self(dir)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A whole-scope drawing reads only the columns it draws. Every node row
+    /// of the scope is broken in its locator and the contains edge in its
+    /// confidence tier, columns the narrow reads never take: the full row
+    /// reads refuse them, so a drawing that fell back to either full read
+    /// would fail here. The concept-group overlay reads its concept row in
+    /// full, and only that row.
     #[tokio::test]
-    async fn graph_view_reads_no_node_payload_row() {
-        let sqlite = SqliteStorage::open_in_memory().await.expect("open");
+    async fn graph_view_reads_only_the_columns_it_draws() {
+        let scratch = ScratchDir::new("graph-view-reads-only-the-columns-it-draws");
+        let path = scratch.0.join("graph.db");
+        let sqlite = SqliteStorage::open_local(&path).await.expect("open");
         Storage::ensure_schema(&sqlite)
             .await
             .expect("ensure_schema");
@@ -673,6 +696,14 @@ mod tests {
         let parent = node(&artifact, "file.rs", "file.Source", "file.rs");
         let child = node(&artifact, "file.rs#fn", "code.Function", "fn");
         let anchor = node(&artifact, "anchor-1", "registry.SlotAnchor", "a");
+        let mut concept = node(
+            &hylla_concept::handlers::corpus_concept_namespace(),
+            "binary-search",
+            "concept.Concept",
+            "binary-search",
+        );
+        concept.core.scope = Scope::Corpus;
+        concept.core.content = Some("what every binary search has in common".into());
         let contains = edge(
             &scope,
             &parent,
@@ -681,27 +712,93 @@ mod tests {
             None,
             1,
         );
+        let expresses = edge(
+            &scope,
+            &child,
+            &concept,
+            hylla_model::EdgeFamily::DependsOn,
+            Some("expresses"),
+            1,
+        );
+        sqlite
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("concept apply");
         sqlite
             .apply(ChangeSet {
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
-                nodes: vec![parent, child, anchor],
-                edges: vec![contains],
+                nodes: vec![parent, child.clone(), anchor],
+                edges: vec![contains, expresses],
             })
             .await
             .expect("apply");
+
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &path,
+                "UPDATE nodes SET locator_json = '{' WHERE kind != 'concept.Concept'",
+            ),
+            3,
+            "every node row of the scope is broken"
+        );
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &path,
+                "UPDATE edges SET confidence_tier = 'NOT_A_TIER' WHERE edge_family = 'contains'",
+            ),
+            1,
+            "the contains edge is broken"
+        );
+        {
+            use futures::TryStreamExt;
+            let rows: Result<Vec<Node>, _> = Storage::nodes(
+                &sqlite,
+                NodeQuery {
+                    scope: Some(scope.clone()),
+                    ..Default::default()
+                },
+            )
+            .try_collect()
+            .await;
+            assert!(rows.is_err(), "the full node read must refuse: {rows:?}");
+            let edges: Result<Vec<hylla_model::Edge>, _> = Storage::edges(
+                &sqlite,
+                EdgeQuery {
+                    scope: Some(scope.clone()),
+                    ..Default::default()
+                },
+            )
+            .try_collect()
+            .await;
+            assert!(edges.is_err(), "the full edge read must refuse: {edges:?}");
+        }
 
         for include_concept_groups in [false, true] {
             let before = sqlite.reader_payload_row_count();
             let view = graph_view(&sqlite, &scope, &[], include_concept_groups)
                 .await
-                .expect("graph_view");
+                .expect("graph_view reads no broken column");
             assert_eq!(view.node_total, 2);
-            assert_eq!(view.edge_total, 1);
+            assert_eq!(view.edge_total, 2);
+            let concept_rows = if include_concept_groups {
+                assert_eq!(view.concept_groups.len(), 1, "the overlay is real");
+                assert_eq!(view.concept_groups[0].concept_id, concept.core.id);
+                assert_eq!(view.concept_groups[0].members, vec![child.core.id.clone()]);
+                1
+            } else {
+                assert!(view.concept_groups.is_empty());
+                0
+            };
             assert_eq!(
                 sqlite.reader_payload_row_count() - before,
-                0,
-                "graph_view read node payload rows (concept groups: {include_concept_groups})"
+                concept_rows,
+                "graph_view read payload rows beyond the concept row (concept groups: {include_concept_groups})"
             );
         }
     }
@@ -746,8 +843,7 @@ mod tests {
         }
     }
 
-    /// The parity oracle: the view as the full node and edge rows give it,
-    /// which is how `graph_view` read before its reads were narrowed.
+    /// The parity oracle: the view computed from the full node and edge rows.
     async fn full_row_view(
         storage: &dyn Storage,
         scope: &Scope,
