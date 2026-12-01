@@ -3,16 +3,18 @@
 > Detail tier of the constitution, same authority. "this file" below means the constitution. Read this before running the gate or any
 > Cargo command.
 
-> **Hosted CI holds no merge.** `.github/workflows/ci.yml` runs
+> **The hosted gate is the merge gate.** `.github/workflows/ci.yml` runs
 > `format` (`cargo fmt --check` for the three cargo workspaces) and `dependencies`
 > (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each pull request
 > to main, on demand, and the dependencies job once a day. `.github/workflows/nightly.yml` runs
 > the nightly jobs once a night and on demand, never on a push or a pull request (see "Local entry
 > points" below). `.github/workflows/hosted-gate.yml` runs the hosted gate on each pull request to main,
-> on each push to main and on demand (same section); until the developer makes its `gate` check
-> required, it holds no merge and a red hosted run is a card. Composite actions, Dependabot
-> configuration and the upstream-advisory configuration are removed. The `ci-job changed` receipt
-> on the exact commit is the one merge proof. It is not a hosted check.
+> on each push to main and on demand (same section). Its check `gate`, green on the pull request's
+> exact head commit, is the one merge proof; no gate round runs on this Mac
+> (card a62797e3-da9f-46eb-b543-914352be7c02). The parts below that describe a local gate round, the
+> gate's checkout, a batch or a `ci-job changed` receipt describe xtask's local recipe; no merge needs
+> it, and they are being cut (card ec2ebe12-81a3-436d-996d-5ab3549ffa5e). Composite actions, Dependabot
+> configuration and the upstream-advisory configuration are removed.
 > The other hosted, security and advisory duties remain owed; their replacement must be built and
 > proven. [Release step](hylla://card/release-turn-github-ci-back-on) tracks the hosted rebuild.
 
@@ -485,47 +487,35 @@ and runs only what it selects.
   `fs` read, which `vitest related` does not follow. The rules route the ones in the tree today.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
-**Before a ready call, a builder runs `cargo xtask ci-job lint` and the tests of the code it
-touched**, in its own checkout. That lint builds the workspace docs, which a gate round leaves out. `cargo xtask gate-plan --base main` alone prints what the lane
-owes without running it.
+**Before a ready call, a builder runs the format check, lint and the tests of the crates it
+changed**, in its own checkout, as AGENTS.md "Heavy runs: which route" says. The hosted gate runs
+the whole-workspace lint and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
+`cargo xtask gate-plan --base main` alone prints what the lane owes without running it.
 
-**LAND THROUGH A PULL REQUEST.** The one proof is `cargo xtask ci-job changed --base origin/main`
-on a clean, committed tree. The run service's `gate` job runs it.
-- `ci-job changed` writes its completion receipt. The recipe's PASS stamp does not replace it.
-- The receipt must name the exact HEAD and tree. It must cover the current resolved `origin/main`
-  base and the selected scope, on a still, clean tree.
-- The changed-job receipt also names every selected job, the run that passed each one on this
-  tree, and a clean tree before and after.
-- A selected SKIP, any set shard variable (even empty), or a package environment override is no
-  merge proof. A tier-cache stamp never stands in for changed-job completion.
-- These are cooperative records for a trusted local user, not anti-forgery attestations.
+**LAND THROUGH A PULL REQUEST.** The one proof is the hosted gate's check `gate`, green on the pull
+request's exact head commit (card a62797e3-da9f-46eb-b543-914352be7c02).
 
-**Only after `ci-job changed` passes, orch lands the pull request**, with `lane land`
+**Only after `gate` passes, orch lands the pull request**, with `lane land --hosted`
 (AGENTS.md, "Git and worktrees"), or by hand with git and `gh` for a change `lane land` does not
 take:
-- Check the receipt first. Missing, stale or narrow proof means no push and no `gh` call.
-- Push the branch and open one pull request at the exact proven head SHA.
-  Hosted checks hold no merge; their green or an empty checks list is not proof. If branch
-  protection still requires a deleted check, stop and report the blocker; never bypass it.
+- Check the `gate` result on the exact head SHA first. A red, pending or missing check means no
+  merge. If branch protection still requires a deleted check, stop and report the blocker; never
+  bypass it.
 - Merge with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` or `--admin`.
 - Confirm the pull request is MERGED with no auto-merge left on, and that the remote holds the
   head, before main moves locally.
 - Nothing pushes main directly.
 
-Hosted CI supplies no merge evidence until it is rebuilt and proven.
-The owed rebuild is tracked at [release step](hylla://card/release-turn-github-ci-back-on).
+**AFTER A FIX:** push again; the hosted gate runs on the new exact head, and a newer push cancels
+the older run.
 
-**AFTER A FIX:** run `ci-job changed` again on the new exact head. A gate-run chain or an old
-e2e waiver cannot replace its receipt. Reusable tier stamps still apply only to their
-exact tested tree and scope.
-
-**THE LOCAL GATE IS LIGHT; UNTIL RELEASE, THE SELECTED CI JOBS ALSO RUN LOCALLY.** One change
+**THE LOCAL RUN IS LIGHT; THE HOSTED GATE RUNS THE SELECTED JOBS.** One change
 map serves both commands. The recipe keeps its existing `gate-plan --record` contract and tier
 reuse. `ci-job changed --base origin/main` executes the selected job set, including foundation,
 native Tauri suites and mapped browser tests when reached. It publishes its separate receipt
 only after every selected job actually passes; console PASS text alone is not evidence.
-GitHub runs only the format check and the dependency scans, the scans also once a day; neither
-holds a merge. Scheduled advisory review and coverage duties remain owed, as does the hosted rebuild at
+The hosted gate runs the same selected jobs on each pull request and is the merge proof
+(card a62797e3-da9f-46eb-b543-914352be7c02). Scheduled advisory review and coverage duties remain owed, as does the hosted rebuild at
 [release step](hylla://card/release-turn-github-ci-back-on).
 A lock change still selects only the crates whose resolved dependencies changed.
 
@@ -897,10 +887,10 @@ rule), so the devserver cannot start undeclared and no compiled fallback may be 
 
 ## Local check ownership and owed automation
 
-**Hosted CI holds no merge.** It runs the `format` and `dependencies` jobs (`ci.yml`) and the
-nightly jobs (`nightly.yml`); a red one is a
+**Only the hosted gate's check `gate` holds a merge.** The `format` and `dependencies` jobs
+(`ci.yml`) and the nightly jobs (`nightly.yml`) hold none; a red one is a
 card. Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
-Hosted results, workflow YAML, workflow drift checks, hosted cache keys and hosted shard
+Other hosted results, workflow YAML, workflow drift checks, hosted cache keys and hosted shard
 matrices are not merge evidence. The local producers are being rewired; a reference to deleted
 configuration is a tooling defect, not permission to drop a local check or call it passed.
 
@@ -917,7 +907,7 @@ The following duties lost their hosted implementation and remain owed:
 
 A local security job is not a replacement schedule. A local maintainer run is not independent
 pull-request dependency authorization. Rebuild these duties explicitly; no deletion proves them
-complete. Local checks remain required as selected by the map and the `ci-job changed` receipt.
+complete. The hosted gate runs the checks the map selects.
 
 Local properties that need care:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
@@ -935,9 +925,8 @@ Local properties that need care:
     gate round; a builder's lint and the nightly run build them`, and the summary names the step NOT SELECTED.
     The check took 12 min 38 s in a cold round. `changed_selection` and `steps_not_selected` in
     `xtask/src/ci_job.rs` decide it.
-  - A plain `ci-job lint` keeps the step in every checkout, the gate's too. So a builder's lint
-    before a ready call builds the docs, and so does the proof of a tooling landing: plain
-    `ci-job lint` on the exact commit. `all` and `release-check` keep it, and `changed` in a
+  - A plain `ci-job lint` keeps the step in every checkout, the gate's too. So the proof of a tooling
+    landing builds the docs: plain `ci-job lint` on the exact commit. `all` and `release-check` keep it, and `changed` in a
     lane keeps it.
   - The `docs` job runs that one step, by name and in `ci-job nightly`. A doc link that only
     the merge of two branches broke is found that night.
@@ -1020,8 +1009,9 @@ without the pinned CPython fails `hook-suites` and still runs `real-app`, `timin
   lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
   side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
   a Mac runner. Its job `gate` is the one check to require. A newer run of a pull request cancels
-  the older one. Build caches are restored in every run and saved only by a push to main. Until the
-  developer makes `gate` required, it holds no merge and the local gate stays the merge proof.
+  the older one. Build caches are restored in every run and saved only by a push to main. Its check
+  `gate`, green on the pull request's exact head commit, is the merge proof
+  (card a62797e3-da9f-46eb-b543-914352be7c02).
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
   it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer
@@ -1114,9 +1104,9 @@ without the pinned CPython fails `hook-suites` and still runs `real-app`, `timin
 **THERE IS NO PRE-PUSH HOOK:** `.githooks/` holds only `pre-commit`. Main is reached only by
 merging a pull request.
 Process records live on the board, not in the tree; do not add a records tier.
-**Local proof must cover doctests, `owned-pins` and the real-app tier when selected.** The size
-report is not push proof: `cargo xtask size` runs it at release time.
-No hosted result covers them. Coverage remains in `cargo xtask ci`, outside the push recipe.
+**The hosted gate covers doctests and `owned-pins`; the real-app tier runs nightly and by hand, not
+per merge.** The size report is not push proof: `cargo xtask size` runs it at release time.
+Coverage remains in `cargo xtask ci`, outside the push recipe.
 **PDFIUM MUST BE REQUIRED WHERE REAL-PDFIUM TESTS SUPPLY PROOF.** The recipe exports
 `PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.
 The deleted composite action supplies nothing. Check the distinct local job's environment too.
@@ -1155,8 +1145,8 @@ a pipeline INSIDE this script; it does NOT protect `bash gate.sh | tail`, becaus
 setting belongs to the shell that owns the pipeline, and there the outer shell owns it.
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
-affected non-Rust gates; orchestrator commits; brings the board up to date; then pushes (standing-authorized)
-and binds the `ci-job changed` receipt to the exact SHA. The
+orch commits, brings the board up to date and pushes (standing-authorized); the hosted check `gate`
+on the exact head SHA is the merge proof. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage**.
 
 Sandbox note: loopback-bind tests fail under sandbox solely because local port binding is denied —
