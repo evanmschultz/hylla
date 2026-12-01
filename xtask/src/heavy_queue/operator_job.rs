@@ -54,9 +54,12 @@
 //!   cannot be read. With neither set, no free space is checked before the start.
 //! - `requesters`: the operators who may start the job.
 //! - `beside`: optional, false unless set. A job with `beside = true` lets ordinary runs go on
-//!   beside it, and holds new admissions only while its marker stands (below). It needs a
-//!   `marker`: with none it would never hold an ordinary run, so the config refuses it. The marker
-//!   never stops runs already live, and a run admitted just before it appears starts anyway.
+//!   beside it, and holds new admissions only while its marker stands (below). While it is live
+//!   ([`Active::beside_live`]), at most the config's `max_runs_beside_job` runs are admitted
+//!   beside it, counted as `max_runs` counts them; a run already live is never stopped. It needs
+//!   a `marker`: with none it would never hold an ordinary run, so the config refuses it. The
+//!   marker never stops runs already live, and a run admitted just before it appears starts
+//!   anyway.
 //!
 //! Operator jobs exist only under `run_env = "operator"`. A sealed config refuses both tables by
 //! name.
@@ -338,6 +341,18 @@ pub const JOB_MARKER_HOLDS: &str =
 /// to end before it starts; the number of those runs follows it.
 pub const JOB_DRAINS: &str =
     "it waits to start while the live runs drain, and nothing new is admitted; live runs left:";
+
+/// What starts every session's hold while a beside operator job is live and the runs beside it
+/// already reach the config's `max_runs_beside_job`; [`beside_job_hold`] adds the number.
+pub const BESIDE_JOB_RUNS: &str = "an operator job runs: at most";
+
+/// Every session's hold while a beside operator job is live and `cap` runs, the config's
+/// `max_runs_beside_job`, already go on beside it. It names no job, as no answer to a session
+/// tells which jobs exist; the audit's `held` line does.
+pub fn beside_job_hold(cap: u32) -> String {
+    let runs = if cap == 1 { "run goes" } else { "runs go" };
+    format!("{BESIDE_JOB_RUNS} {cap} ordinary {runs} on beside it")
+}
 
 /// Every session's hold while a strict job waits on `live` live ordinary runs to end. It names no
 /// run, as no answer to a session names another session's runs; the console's `held` does.
@@ -1010,6 +1025,23 @@ impl Held {
 
 #[cfg(unix)]
 impl Active {
+    /// Whether this is a beside job that may still run, so the config's `max_runs_beside_job`
+    /// bounds the runs admitted beside it: from its start (live) until its program's end is
+    /// recorded reaped. A kept hold whose process group must still read empty, as after a restart
+    /// that found the job live or an end whose output could not be watched, counts as live, since
+    /// nothing shows its work ended. A job that waits to start is not live, and a hold its limit
+    /// lifted bounds nothing.
+    pub fn beside_live(&self) -> bool {
+        if !matches!(self.form, Form::Beside(_)) || self.phase.lifted_at_limit() {
+            return false;
+        }
+        match &self.phase {
+            Phase::Live { .. } => true,
+            Phase::Held(held) => held.group != Group::Reaped,
+            Phase::Pending { .. } => false,
+        }
+    }
+
     /// What only the operator's audit keeps of this job's hold.
     pub fn detail(&self) -> String {
         let (job, id) = (&self.job, self.id);
@@ -2968,5 +3000,82 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             }
             assert!(running.kills.try_recv().is_err(), "no SIGKILL was tried");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_beside_job_is_live_from_its_start_until_its_end_is_reaped() {
+        let marker = PathBuf::from("/Volumes/HyllaGate/gate-e2e-running");
+        let held = |group: Group, expired: bool| {
+            Phase::Held(Held {
+                marker: Some(marker.clone()),
+                marker_unknown: false,
+                group,
+                output_open: false,
+                since: 0,
+                limit_secs: DEFAULT_HELD_LIMIT_SECS,
+                expired,
+            })
+        };
+        let live = |expired: bool| Phase::Live {
+            since: Some(0),
+            limit_secs: DEFAULT_HELD_LIMIT_SECS,
+            expired,
+        };
+        let now = std::time::Instant::now();
+        let pending = Phase::Pending {
+            waits: None,
+            accepted: now,
+            drains: Vec::new(),
+            looked: now,
+            paused: std::time::Duration::ZERO,
+        };
+        let active = |form: Form, phase: Phase| Active {
+            id: RunId(7),
+            job: "gate".into(),
+            phase,
+            form,
+        };
+        let beside = Form::Beside(marker.clone());
+        for (phase, want, what) in [
+            (pending, false, "waiting to start"),
+            (live(false), true, "live"),
+            (live(true), false, "live past its limit"),
+            (held(Group::Reaped, false), false, "ended and reaped"),
+            (
+                held(Group::Empty(42), false),
+                true,
+                "its group not yet read empty",
+            ),
+            (held(Group::Unknown, false), true, "no group recorded"),
+            (
+                held(Group::Empty(42), true),
+                false,
+                "a kept hold past its limit",
+            ),
+        ] {
+            assert_eq!(
+                active(beside.clone(), phase.clone()).beside_live(),
+                want,
+                "beside, {what}"
+            );
+            assert!(
+                !active(Form::Strict, phase).beside_live(),
+                "a strict job is never beside, {what}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_beside_hold_names_no_job_and_counts_its_runs() {
+        assert_eq!(
+            beside_job_hold(2),
+            "an operator job runs: at most 2 ordinary runs go on beside it"
+        );
+        assert_eq!(
+            beside_job_hold(1),
+            "an operator job runs: at most 1 ordinary run goes on beside it"
+        );
+        assert!(beside_job_hold(3).starts_with(BESIDE_JOB_RUNS));
     }
 }

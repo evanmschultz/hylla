@@ -993,6 +993,46 @@ impl Shared {
             .then(|| Hold::with_detail(reason, active.detail()))
     }
 
+    /// The run limit while a beside operator job is live ([`Active::beside_live`]): the config's
+    /// `max_runs_beside_job`; `None` while none is. Asked after [`Shared::operator_hold`], which
+    /// brings the job's phase up to date.
+    pub(super) fn beside_cap(&self, inner: &Inner) -> Option<u32> {
+        inner
+            .operator
+            .as_ref()
+            .filter(|active| active.beside_live())
+            .map(|_| self.config.max_runs_beside_job())
+    }
+
+    /// The hold on every session's admission while a beside operator job is live and the slots
+    /// count [`Shared::beside_cap`] runs or more, with [`operator_job::beside_job_hold`]. A count
+    /// that cannot be read holds too, so doubt never admits a run; slots that do not count hold
+    /// nothing here. Only new admissions wait: no live run is stopped. Asked after
+    /// [`Shared::operator_hold`]. A count that panics is an error, as the slots' hold check's is.
+    pub(super) fn beside_hold(&self, inner: &Inner) -> std::result::Result<Option<Hold>, String> {
+        let Some(cap) = self.beside_cap(inner) else {
+            return Ok(None);
+        };
+        let live = panic::catch_unwind(AssertUnwindSafe(|| self.slots.live()))
+            .map_err(|_| "the slots' live count panicked".to_string())?;
+        let detail = |what: String| match inner.operator.as_ref() {
+            Some(active) => format!("{what}; {}", active.detail()),
+            None => what,
+        };
+        Ok(match live {
+            None => None,
+            Some(Ok(live)) if live < cap => None,
+            Some(Ok(live)) => Some(Hold::with_detail(
+                operator_job::beside_job_hold(cap),
+                detail(format!("live={live}/{cap} max_runs_beside_job={cap}")),
+            )),
+            Some(Err(e)) => Some(Hold::with_detail(
+                operator_job::beside_job_hold(cap),
+                detail(format!("the live runs cannot be counted: {e}")),
+            )),
+        })
+    }
+
     /// The hold on queued run `id` when it is a run on a Tauri crate and a job of
     /// [`operator_job::GATE_JOBS`] waits, runs or keeps its hold, with
     /// [`operator_job::TAURI_WAITS_FOR_GATE`]: its test apps and the job's would share ids. A hold
