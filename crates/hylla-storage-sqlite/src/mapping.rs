@@ -1,8 +1,8 @@
 //! Snapshot↔version mapping — the `snapshot_versions` table (F4 ruling).
 //!
 //! Persists the durable link from a committed [`Snapshot`] to the release
-//! identity it corresponds to: an optional release `version` (packed release
-//! `i64`, `NULL` when the artifact has no release notion), an
+//! identity it corresponds to: an optional release `version` (the release
+//! number as an `i64`, `NULL` when the artifact has no release notion), an
 //! optional display `label`, and the optional source `git_hash`. Written
 //! first-owner-wins atomically with ingest finalization and by
 //! `hylla_gdd_commit` (V3); read back by the MCP temporal-range resolver (V4)
@@ -90,6 +90,9 @@ impl SqliteStorage {
     ///   non-NULL `version` but a NULL `scheme` — a STALE pre-discriminator row
     ///   whose encoding is unknowable; fails LOUD naming re-ingest, NEVER a
     ///   silent scheme default.
+    /// - [`SqliteError::CorruptRow`] naming the artifact, branch, snapshot and
+    ///   release of a row that keeps the bit-packed token because the decimal
+    ///   form cannot hold its number; it refuses only a read that reaches it.
     /// - [`SqliteError::CorruptRow`] if `scheme` holds an unknown token, or if
     ///   `version` is NULL while `scheme` is non-NULL (a pairing this API cannot
     ///   write — a hand-corrupted row).
@@ -297,6 +300,16 @@ fn hydrate_snapshot_version(
     let version = match (version, scheme) {
         (None, None) => None,
         (Some(value), Some(scheme)) => {
+            if scheme == crate::schema::SEMVER_BITPACK_TOKEN {
+                return Err(SqliteError::CorruptRow(
+                    crate::schema::unreadable_bitpack_detail(
+                        "snapshot_versions",
+                        artifact,
+                        snapshot,
+                        value,
+                    ),
+                ));
+            }
             let scheme = VersionScheme::from_str(&scheme).map_err(|e| {
                 SqliteError::CorruptRow(format!(
                     "snapshot_versions row for {artifact} at snapshot {snapshot}: {e}"
@@ -381,10 +394,10 @@ mod tests {
         let storage = store().await;
         let r = artifact();
 
-        // A SemverBitpack row at committed band 2.
+        // A SemverDecimal row at committed band 2.
         let full = SnapshotVersion {
             snapshot: Snapshot::committed(2).expect("committed(2)"),
-            version: Some(ReleaseStamp::semver_bitpack(42)),
+            version: Some(ReleaseStamp::semver_decimal(42)),
             label: Some("v1.2.3".into()),
             git_hash: Some("deadbeef".into()),
         };
@@ -394,7 +407,7 @@ mod tests {
             .expect("record full row");
 
         // A GitOrdinal row at band 3 — proves the scheme round-trips distinctly
-        // from SemverBitpack (a small ordinal value, differently interpreted).
+        // from SemverDecimal (a small ordinal value, differently interpreted).
         let ordinal = SnapshotVersion {
             snapshot: Snapshot::committed(3).expect("committed(3)"),
             version: Some(ReleaseStamp::git_ordinal(3)),
@@ -431,7 +444,7 @@ mod tests {
         let r = artifact();
         let original = SnapshotVersion {
             snapshot: Snapshot::committed(2).expect("committed(2)"),
-            version: Some(ReleaseStamp::semver_bitpack(42)),
+            version: Some(ReleaseStamp::semver_decimal(42)),
             label: Some("v1.2.3".into()),
             git_hash: Some("deadbeef".into()),
         };
@@ -524,7 +537,7 @@ mod tests {
         storage
             .record_snapshot_version(&r, &raw_band_zero)
             .await
-            .expect("DL-71 raw band-0 mapping remains valid");
+            .expect("raw band-0 mapping remains valid");
         storage
             .record_snapshot_version(&r, &committed_boundary)
             .await
@@ -576,7 +589,7 @@ mod tests {
         let r = artifact();
         let original = SnapshotVersion {
             snapshot: Snapshot::committed(2).expect("committed(2)"),
-            version: Some(ReleaseStamp::semver_bitpack(42)),
+            version: Some(ReleaseStamp::semver_decimal(42)),
             label: Some("v1.2.3".into()),
             git_hash: Some("deadbeef".into()),
         };
@@ -587,7 +600,7 @@ mod tests {
 
         let differing = [
             SnapshotVersion {
-                version: Some(ReleaseStamp::semver_bitpack(99)),
+                version: Some(ReleaseStamp::semver_decimal(99)),
                 ..original.clone()
             },
             SnapshotVersion {
@@ -636,7 +649,7 @@ mod tests {
         let r = artifact();
         let offered = SnapshotVersion {
             snapshot: Snapshot::committed(2).expect("committed(2)"),
-            version: Some(ReleaseStamp::semver_bitpack(42)),
+            version: Some(ReleaseStamp::semver_decimal(42)),
             label: Some("v1.2.3".into()),
             git_hash: Some("deadbeef".into()),
         };
@@ -673,7 +686,7 @@ mod tests {
         let r = artifact();
         let first_offer = SnapshotVersion {
             snapshot: Snapshot::committed(2).expect("committed(2)"),
-            version: Some(ReleaseStamp::semver_bitpack(42)),
+            version: Some(ReleaseStamp::semver_decimal(42)),
             label: Some("first".into()),
             git_hash: Some("deadbeef".into()),
         };
@@ -823,7 +836,7 @@ mod tests {
         let dev = ArtifactRef::new("github.com/me/foo", "dev").unwrap();
         let rec = SnapshotVersion {
             snapshot: Snapshot::committed(1).expect("committed(1)"),
-            version: Some(ReleaseStamp::semver_bitpack(1)),
+            version: Some(ReleaseStamp::semver_decimal(1)),
             label: None,
             git_hash: None,
         };
@@ -954,7 +967,7 @@ mod tests {
 
         let offered = SnapshotVersion {
             snapshot: Snapshot::committed(2).unwrap(),
-            version: Some(ReleaseStamp::semver_bitpack(42)),
+            version: Some(ReleaseStamp::semver_decimal(42)),
             label: None,
             git_hash: None,
         };
