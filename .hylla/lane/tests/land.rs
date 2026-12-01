@@ -1565,6 +1565,20 @@ fn push_head_pushes_and_judges_the_lanes_head_when_the_pushed_head_is_refused() 
         1
     );
     assert_eq!(l.last_log()["target"], "hosted push-head");
+    // The lane's head is what landed, not a head with clean merges over it.
+    assert!(
+        stdout(&out).contains(&format!(
+            "{} kept at the commit that landed; lane cut --slot starts its next branch",
+            l.lane
+        )),
+        "{}",
+        stdout(&out)
+    );
+    assert!(
+        !stdout(&out).contains("adds only clean merges"),
+        "{}",
+        stdout(&out)
+    );
 }
 
 impl Land {
@@ -1744,11 +1758,87 @@ fn a_lane_ahead_of_a_pushed_head_with_no_open_pull_request_pushes_its_head_with_
     assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &local); 2]);
     assert!(
         l.gh_calls().contains(&format!(
-            "pr list --head=feat-l --state=open --json={FIELDS}"
+            "pr list --head=feat-l --state=all --json={FIELDS}"
         )),
         "{:?}",
         l.gh_calls()
     );
+}
+
+#[test]
+fn an_open_pull_request_that_still_shows_an_older_head_guards_the_pushed_head() {
+    let l = Land::new();
+    let r = l.head.clone();
+    let older = l.fx.git_text(&l.lane, &["rev-parse", &format!("{r}^")]);
+    let local = l.commit_over_pushed_head();
+    // GitHub still shows the head before R on the open pull request.
+    l.pr(1, "OPEN", older.trim(), "main");
+    l.pin(1);
+    l.proof(
+        &format!("gate-proof: hosted-pending {r}: the gate check is in_progress; run {RUN}"),
+        3,
+    );
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_refused(
+        &out,
+        &format!("the lane's head {local} holds commits newer than the pushed head {r}"),
+    );
+    assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &r)]);
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(r.as_str()));
+    assert_eq!(l.ref_updates("feat-l"), 1, "only the push by hand");
+}
+
+#[test]
+fn a_closed_pull_request_for_a_pushed_head_the_lane_is_ahead_of_refuses_unless_push_head() {
+    let l = Land::new();
+    let r = l.head.clone();
+    l.push_by_hand(&r);
+    l.pr(1, "CLOSED", &r, "main");
+    let local = l.fx.commit_in(&l.lane, "e.txt", "e\n");
+    l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_refused(
+        &out,
+        &format!(
+            "pull request #1 for the pushed head {r} was closed; nothing was pushed: reopen it on GitHub if it should land, or push the lane's head to a new pull request with lane land --hosted --push-head."
+        ),
+    );
+    assert_eq!(l.last_log()["refusal"]["kind"], "PushedHeadClosed");
+    assert_eq!(l.ref_updates("feat-l"), 1, "only the push by hand");
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
+    assert!(
+        !l.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        "{:?}",
+        l.gh_calls()
+    );
+
+    let out = l.land(&["--as", "orch", "--hosted", "--push-head"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert_eq!(l.pr_state(1), "CLOSED");
+    let m = l.merged(2);
+    let second =
+        l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
+    assert_eq!(second.trim(), local);
+}
+
+#[test]
+fn pushed_head_on_a_diverged_remote_branch_refuses_as_diverged() {
+    let l = Land::new();
+    let r = l.head.clone();
+    // Origin's branch holds a commit the lane lacks.
+    l.fx.git(&l.lane, &["switch", "-q", "--detach", &format!("{r}^")]);
+    let other = l.fx.commit_in(&l.lane, "o.txt", "o\n");
+    l.push_by_hand(&other);
+    l.fx.git(&l.lane, &["switch", "-q", "feat-l"]);
+    let out = l.land(&["--as", "orch", "--hosted", "--pushed-head"]);
+    assert_refused(
+        &out,
+        "origin's feat-l holds commits this lane does not; bring them in or pick a new branch, and never force a push.",
+    );
+    assert_eq!(l.last_log()["refusal"]["kind"], "RemoteDiverged");
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(other.as_str()));
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
 }
 
 #[test]

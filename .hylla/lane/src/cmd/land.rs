@@ -11,9 +11,10 @@
 //! HEAD then and judges it. When HEAD holds real commits over that tip and the tip's open pull
 //! request has a run that passes or has no verdict yet, nothing is pushed either: `--pushed-head`
 //! lands the tip and leaves the newer commits unpushed in the lane, `--push-head` pushes HEAD and
-//! cancels the tip's run, and with neither the landing refuses. A tip whose run was refused is
-//! worth nothing, so HEAD is pushed in its place with no flag. Every wait of one run shares the
-//! one `--wait` budget. The proof
+//! cancels the tip's run, and with neither the landing refuses; any open pull request of the
+//! branch counts, whatever head GitHub shows on it yet, and a closed one for the tip refuses as
+//! above. A tip whose run was refused is worth nothing, so HEAD is pushed in its place with no
+//! flag. Every wait of one run shares the one `--wait` budget, counted from its first wait. The proof
 //! is asked again right before the merge. A local proof judges H on origin/main, so origin/main
 //! is read before and after it, and a base that moved in between, or one GitHub shows other than
 //! it, refuses; a merge that then sits on another base fails. The hosted proof judges H alone:
@@ -22,6 +23,7 @@
 //! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
 //! never picks another remote.
 
+use std::cell::OnceCell;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -145,8 +147,9 @@ pub fn run(
     wait: Wait,
     pick: Pick,
 ) -> Result<(Done, Landed)> {
-    // One budget for every wait of this run, so a second judged head never waits anew.
-    let started = Instant::now();
+    // One budget for every wait of this run, so a second judged head never waits anew; its clock
+    // starts at the first wait, so the reads before it spend none of it.
+    let clock = OnceCell::new();
     let push_head = pick == Pick::PushHead;
     let name = SessionName::parse(name)?;
     decide(&name, Cmd::Land, None)?;
@@ -183,13 +186,14 @@ pub fn run(
     };
 
     main_git.run(&["fetch", "--quiet", REMOTE])?;
-    // Origin's tip of the branch when the lane's HEAD is strictly ahead of it.
-    let under = if mode == Mode::Hosted {
-        let remote = remote_tip(git, &branch)?;
-        tip_under(git, remote.as_deref(), &local)?
+    // Origin's tip of the branch, read once, and that tip when the lane's HEAD is strictly ahead
+    // of it.
+    let remote = if mode == Mode::Hosted {
+        remote_tip(git, &branch)?
     } else {
         None
     };
+    let under = tip_under(git, remote.as_deref(), &local)?;
     let pushed = match &under {
         Some(r) if only_merges_over(git, r, &local, &base)? => Some(r.clone()),
         _ => None,
@@ -215,26 +219,24 @@ pub fn run(
         }
         _ => None,
     };
-    if pick == Pick::PushedHead
-        && picked.is_none()
-        && remote_tip(git, &branch)?.as_deref() != Some(local.as_str())
-    {
-        return Err(Refusal::NoPushedHead { branch }.into());
+    if pick == Pick::PushedHead && picked.is_none() {
+        match remote.as_deref() {
+            Some(r) if r == local => {}
+            // tip_under found it unknown here or not below HEAD: a push would refuse the same way.
+            Some(_) => return Err(Refusal::RemoteDiverged { branch }.into()),
+            None => return Err(Refusal::NoPushedHead { branch }.into()),
+        }
     }
+    // Where the lane's HEAD stands once `landed` has landed; read only after the head that lands
+    // is known, since --push-head may land HEAD in place of the head picked first.
+    let kept = |landed: &str| Kept::of(landed, &local, pushed.is_some());
     let head = picked.clone().unwrap_or_else(|| local.clone());
-    let kept = if head == local {
-        Kept::Landed
-    } else if pushed.is_some() {
-        Kept::CleanMerges(&local)
-    } else {
-        Kept::Unlanded(&local)
-    };
     if git.is_ancestor(&head, &base)? {
         let (done, landed) = already_landed(&gh, &branch, &head)?;
         // A run whose reply was lost may have ended before the work after the merge; it is
         // repeated, and finds done what was done.
         let done = match &landed.merge {
-            Some(merge) => after_merge(&here, &main, merge, &head, kept),
+            Some(merge) => after_merge(&here, &main, merge, &head, kept(&head)),
             None => done,
         };
         return Ok((done, landed));
@@ -245,7 +247,7 @@ pub fn run(
         prove(&main, mode, &head, &repo)?;
     }
     let open = |head: &str| open_pr(git, &gh, &branch, head, mode);
-    let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo, started);
+    let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo, &clock);
     // A head pushed by --push-head that the proof refuses says so in its refusal.
     let judge_pushed = |pr: &Pr, head: &str| {
         judge(pr, head).map_err(|e| match e {
@@ -294,22 +296,40 @@ pub fn run(
                     println!(
                         "pushing the lane's head {local} over the pushed head {r}, as --push-head asks; the push cancels the pushed head's hosted run"
                     );
-                } else if gh.open_for(&branch, r)? {
+                } else {
+                    let any_open = match gh.branch_prs(&branch, r)? {
+                        BranchPrs::Open => true,
+                        BranchPrs::ClosedFor(number) => {
+                            // A push would open a new pull request beside the one a person
+                            // closed: only --push-head does that.
+                            return Err(Refusal::PushedHeadClosed {
+                                head: r.clone(),
+                                number,
+                            }
+                            .into());
+                        }
+                        BranchPrs::None => false,
+                    };
                     // A run that passes or has no verdict yet may still land the pushed head, and
                     // a push would cancel it; a refused run is worth nothing, so the lane's head
-                    // goes up in its place.
-                    let state = match prove(&main, mode, r, &repo) {
-                        Ok(()) => Some("passed".to_owned()),
-                        Err(Error::Pending { state, .. }) => {
-                            Some(format!("has no verdict yet ({state})"))
+                    // goes up in its place. Any open pull request of the branch counts, since
+                    // GitHub may still show an older head on it right after a push.
+                    let state = if any_open {
+                        match prove(&main, mode, r, &repo) {
+                            Ok(()) => Some("passed".to_owned()),
+                            Err(Error::Pending { state, .. }) => {
+                                Some(format!("has no verdict yet ({state})"))
+                            }
+                            Err(Error::Refused(Refusal::NotHosted { reason, .. })) => {
+                                println!(
+                                    "the pushed head {r} has no passing hosted gate ({reason}); pushing the lane's head {local}, which holds newer commits"
+                                );
+                                None
+                            }
+                            Err(e) => return Err(e),
                         }
-                        Err(Error::Refused(Refusal::NotHosted { reason, .. })) => {
-                            println!(
-                                "the pushed head {r} has no passing hosted gate ({reason}); pushing the lane's head {local}, which holds newer commits"
-                            );
-                            None
-                        }
-                        Err(e) => return Err(e),
+                    } else {
+                        None
                     };
                     if let Some(state) = state {
                         return Err(Refusal::AheadOfPushedHead {
@@ -371,7 +391,7 @@ pub fn run(
 
     let merge = verify(&gh, &main_git, git, number, &head, &base, proven.as_deref())?;
     println!("landed {head} as {merge} (#{number})");
-    let done = after_merge(&here, &main, &merge, &head, kept);
+    let done = after_merge(&here, &main, &merge, &head, kept(&head));
     Ok((
         done,
         Landed {
@@ -402,7 +422,7 @@ fn judge_open(
     mode: Mode,
     wait: Wait,
     repo: &str,
-    started: Instant,
+    clock: &OnceCell<Instant>,
 ) -> Result<()> {
     if pr.state != "MERGED" && pr.state != "CLOSED" {
         check_open(pr, head)?;
@@ -412,7 +432,7 @@ fn judge_open(
                 wait,
                 || prove(main, mode, head, repo),
                 std::thread::sleep,
-                move || started.elapsed(),
+                || waited(clock, Instant::now()),
             )?;
         }
     }
@@ -511,6 +531,20 @@ enum Kept<'a> {
     /// At this head, which holds commits newer than the one that landed: `--pushed-head` left them
     /// unpushed, and the lane's branch keeps them.
     Unlanded(&'a str),
+}
+
+impl<'a> Kept<'a> {
+    /// Where HEAD `local` stands once `landed` landed; `clean` when HEAD adds only clean merges
+    /// of origin/main to the head picked first.
+    fn of(landed: &str, local: &'a str, clean: bool) -> Self {
+        if landed == local {
+            Self::Landed
+        } else if clean {
+            Self::CleanMerges(local)
+        } else {
+            Self::Unlanded(local)
+        }
+    }
 }
 
 /// The rules document; a landing that changes it is followed by the rules install.
@@ -834,6 +868,40 @@ pub fn github_repo(url: &str) -> Option<String> {
     ok.then(|| parts.join("/"))
 }
 
+/// How long this run has waited by `now`; the first call starts its clock.
+fn waited(clock: &OnceCell<Instant>, now: Instant) -> Duration {
+    now.saturating_duration_since(*clock.get_or_init(|| now))
+}
+
+/// The line a wait starts with: how often it looks and how much of the run's budget is left.
+fn wait_line(head: &str, left: Duration) -> String {
+    let minutes = left.as_secs().div_ceil(60);
+    if minutes == 0 {
+        format!(
+            "waiting for the hosted gate on {head}: one look now, as this run's --wait budget is spent"
+        )
+    } else {
+        format!(
+            "waiting for the hosted gate on {head}: one look every {} s, at most {minutes} min",
+            POLL.as_secs()
+        )
+    }
+}
+
+/// The state of a wait that ran out: what this run waited in all, and what `--wait` allows.
+fn out_of_wait(waited: Duration, limit: Duration, state: &str) -> String {
+    let secs = waited.as_secs();
+    let spent = if secs < 60 {
+        format!("{secs} s")
+    } else {
+        format!("{} min", secs / 60)
+    };
+    format!(
+        "still after {spent} of waiting in this run, of the {} min --wait allows: {state}",
+        limit.as_secs() / 60
+    )
+}
+
 /// Asks for the hosted proof until it is no longer pending. Without a wait, a pending verdict
 /// ends the landing at once; with one, it asks every `POLL` until the wait is spent, printing
 /// each new state.
@@ -847,22 +915,16 @@ fn await_hosted(
     let Some(limit) = wait else {
         return prove();
     };
-    println!(
-        "waiting for the hosted gate on {head}: one look every {} s, at most {} min",
-        POLL.as_secs(),
-        limit.saturating_sub(elapsed()).as_secs().div_ceil(60)
-    );
+    println!("{}", wait_line(head, limit.saturating_sub(elapsed())));
     let mut last = String::new();
     loop {
         match prove() {
             Err(Error::Pending { state, .. }) => {
-                if elapsed() + POLL > limit {
+                let spent = elapsed();
+                if spent + POLL > limit {
                     return Err(Error::Pending {
                         head: head.to_owned(),
-                        state: format!(
-                            "still after the {} min --wait allows: {state}",
-                            limit.as_secs() / 60
-                        ),
+                        state: out_of_wait(spent, limit, &state),
                     });
                 }
                 if state != last {
@@ -1211,6 +1273,17 @@ fn verify(
     Ok(merge)
 }
 
+/// What the pull requests of the lane's branch say about a pushed head the lane is ahead of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BranchPrs {
+    /// An open one exists, so the pushed head's run may still be what lands.
+    Open,
+    /// None is open, and this closed one shows the pushed head.
+    ClosedFor(u64),
+    /// Neither.
+    None,
+}
+
 /// gh in the lane on origin's repository; never a prompt and never an update check.
 struct Gh<'a> {
     dir: &'a Utf8Path,
@@ -1243,12 +1316,21 @@ impl Gh<'_> {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// True when an open pull request from `branch` in this repository shows `head`.
-    fn open_for(&self, branch: &str, head: &str) -> Result<bool> {
-        Ok(self
-            .list(branch, "open")?
+    /// What pull requests from `branch` in this repository say about the pushed head `head`:
+    /// any open one, whatever head GitHub shows on it yet, comes first.
+    fn branch_prs(&self, branch: &str, head: &str) -> Result<BranchPrs> {
+        let ours: Vec<Pr> = self
+            .list(branch, "all")?
+            .into_iter()
+            .filter(|p| !p.is_cross_repository)
+            .collect();
+        if ours.iter().any(|p| p.state == "OPEN") {
+            return Ok(BranchPrs::Open);
+        }
+        Ok(ours
             .iter()
-            .any(|p| !p.is_cross_repository && p.state == "OPEN" && p.head_ref_oid == head))
+            .find(|p| p.state == "CLOSED" && p.head_ref_oid == head)
+            .map_or(BranchPrs::None, |p| BranchPrs::ClosedFor(p.number)))
     }
 
     fn list(&self, branch: &str, state: &str) -> Result<Vec<Pr>> {
@@ -1612,6 +1694,52 @@ mod tests {
         assert!(matches!(got, Err(Error::Pending { .. })), "{got:?}");
         assert_eq!(asked, 11);
         assert!(slept.get() <= Duration::from_secs(600), "{:?}", slept.get());
+    }
+
+    #[test]
+    fn the_wait_clock_starts_at_the_first_wait_of_the_run() {
+        let clock = OnceCell::new();
+        let start = Instant::now();
+        // Reads before the first wait spend nothing: the first look starts the clock.
+        let later = start + Duration::from_secs(400);
+        assert_eq!(waited(&clock, later), Duration::ZERO);
+        assert_eq!(
+            waited(&clock, later + Duration::from_secs(90)),
+            Duration::from_secs(90)
+        );
+    }
+
+    #[test]
+    fn the_wait_words_name_what_is_left_and_what_was_waited() {
+        for (left, want) in [
+            (0, "one look now, as this run's --wait budget is spent"),
+            (1, "one look every 30 s, at most 1 min"),
+            (60, "one look every 30 s, at most 1 min"),
+            (61, "one look every 30 s, at most 2 min"),
+        ] {
+            let line = wait_line(H, Duration::from_secs(left));
+            assert!(line.ends_with(want), "{left}: {line}");
+        }
+        for (waited, limit, want) in [
+            (
+                0,
+                600,
+                "still after 0 s of waiting in this run, of the 10 min --wait allows: q",
+            ),
+            (
+                45,
+                60,
+                "still after 45 s of waiting in this run, of the 1 min --wait allows: q",
+            ),
+            (
+                330,
+                600,
+                "still after 5 min of waiting in this run, of the 10 min --wait allows: q",
+            ),
+        ] {
+            let got = out_of_wait(Duration::from_secs(waited), Duration::from_secs(limit), "q");
+            assert_eq!(got, want, "{waited} {limit}");
+        }
     }
 
     #[test]

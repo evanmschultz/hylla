@@ -176,7 +176,8 @@ Nobody commits on `main` or in the main checkout.
   `skipped` gate (the jobs run only while the repository is public), any other conclusion, or a
   finished run with no gate check refuses; the reason names every failed job (failure, cancelled,
   timed out, action required, startup failure, stale) and the run's URL, and `lane land` exits 77
-  with nothing merged. No run yet, or a gate check queued or running, is pending (xtask exit 3,
+  with nothing merged. No run yet, a gate check queued or running, or a run still in flight (queued
+or running again, as after a re-run, whatever its older gate check says) is pending (xtask exit 3,
   `gate-proof: hosted-pending H: <state>`): without `--wait`, `lane land` prints the state and
   exits 75 with the pull request open and nothing merged, and a later run reuses that pull request.
   With `--wait` it asks again every 30 s, prints each new state and gives up, exit 75, after
@@ -209,8 +210,9 @@ Nobody commits on `main` or in the main checkout.
   passes, `--push-head` changes nothing: R lands and nothing is pushed.
 
   When HEAD holds real commits over R (a commit that is not a clean merge of main on top, as when
-  the builder committed a fix while R's run was going) and an open pull request of the lane shows
-  R, `--hosted` with neither flag asks R's hosted proof once, with no wait. A proof that passes or
+  the builder committed a fix while R's run was going) and the lane's branch has any open pull
+  request (right after a push GitHub may still show an older head on it), `--hosted` with neither
+  flag asks R's hosted proof once, with no wait. A proof that passes or
   has no verdict yet (no run, or its gate check queued or running) means R's run may still land, and
   a push would cancel it: nothing is pushed and the landing exits 77 with `the lane's head L holds
   commits newer than the pushed head R, whose hosted gate passed` (or `has no verdict yet
@@ -219,8 +221,9 @@ Nobody commits on `main` or in the main checkout.
   head, which cancels the pushed head's run.` A refused proof (a red, cancelled or skipped gate, or a
   finished run with no gate check) is worth nothing: it prints `the pushed head R has no passing
   hosted gate (<reason>); pushing the lane's head L, which holds newer commits` and goes on with
-  HEAD as H, as a builder's fix of a red run needs. With no open pull request for R, HEAD is pushed
-  as before. `--push-head` pushes HEAD with no look at R and prints `pushing the lane's head L over
+  HEAD as H, as a builder's fix of a red run needs. With no open pull request but a closed one for
+  R, it refuses with the closed words above (77, nothing pushed); `--push-head` pushes HEAD to a new
+  pull request. With neither, HEAD is pushed as before. `--push-head` pushes HEAD with no look at R and prints `pushing the lane's head L over
   the pushed head R, as --push-head asks; the push cancels the pushed head's hosted run`.
   `--pushed-head` (only with `--hosted`, never with `--push-head`) prints `judging the pushed head R,
   not the lane's head L, as --pushed-head asks; the lane's newer commits stay unpushed` and judges,
@@ -228,14 +231,18 @@ Nobody commits on `main` or in the main checkout.
   request for it refuses as above. The lane keeps its HEAD: step 7 prints `<lane> kept at its head
   L, which holds commits newer than R that are not landed and not pushed`, the sync of step 7 leaves
   the lane out, and `lane cut --slot` reports its old branch as `keeps commits not in origin/main`.
-  With HEAD and origin's tip the same, `--pushed-head` changes nothing; with no remote branch, or one
-  HEAD is not ahead of, it refuses (77): `origin's <branch> holds no commit the lane's head is ahead
-  of, so --pushed-head has nothing to land; run lane land --hosted without it.`
+  With HEAD and origin's tip the same, `--pushed-head` changes nothing; with no remote branch it
+  refuses (77): `origin's <branch> holds no commit the lane's head is ahead of, so --pushed-head has
+  nothing to land; run lane land --hosted without it.` With a remote branch that holds commits HEAD
+  lacks, it refuses (77) as a push would: `origin's <branch> holds commits this lane does not; ...`.
 
   After `--push-head` pushed HEAD, a refused proof of HEAD says so: `the lane's head L, pushed as
   --push-head asked, has no passing hosted gate (<reason>); do what the reason names, then run lane
-  land --hosted again.` Every wait of one run shares the one `--wait-minutes` budget, so a run that
-  waits on R and then on HEAD waits at most that long in all.
+  land --hosted again.` Every wait of one run shares the one `--wait-minutes` budget, counted from
+  its first wait, so a run that waits on R and then on HEAD waits at most that long in all. A wait
+  prints `at most N min` of what is left, or `one look now` when the budget is spent; a wait that
+  runs out says `still after <what this run waited> of waiting in this run, of the N min --wait
+  allows`.
 
   In every other case (no remote branch, a diverged remote branch) H is HEAD, as above. Right after a push GitHub may still show the old head on the pull request: the
   landing then refuses (77, the pull request shows another head) and the next run goes on. After

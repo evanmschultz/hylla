@@ -30,8 +30,9 @@ exact head commit, which xtask reads with gh. When the lane's head adds only cle
 origin/main to the head origin holds, that pushed head is judged and nothing is pushed; if its \
 proof refuses or its pull request was closed, it refuses too and pushes nothing, unless \
 --push-head asks it to push the lane's head and judge that. When the lane's head holds real \
-commits over the pushed head and that head's open pull request has a hosted run that passed or \
-has no verdict yet, it refuses and pushes nothing: --pushed-head lands the pushed head and leaves \
+commits over the pushed head, the branch has an open pull request and the pushed head's hosted \
+run passed or has no verdict yet, it refuses and pushes nothing, as it does when the pushed \
+head's pull request was closed: --pushed-head lands the pushed head and leaves \
 the newer commits unpushed in the lane, --push-head pushes the lane's head and so cancels that \
 run; a refused run is worth nothing, so then the lane's head is pushed with no flag. It never deletes \
 a branch, never forces a push and never passes --admin or --auto. After the merge it syncs every \
@@ -42,7 +43,8 @@ the main checkout and each lane it merged into.
 
 Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped, aborted or kept a conflict in a lane, or \
 land's sync or rules install after its merge left work, which it prints; 75 land --hosted found \
-no hosted gate verdict yet (no run, or its gate check queued or running) or --wait ran out, and \
+no hosted gate verdict yet (no run, its gate check queued or running, or its run in flight \
+again) or --wait ran out, and \
 merged nothing; 77 refused by a rule, land --hosted's refused pushed head and a lane ahead of a \
 pushed head whose run may still land included, with nothing pushed.";
 
@@ -193,7 +195,8 @@ enum Command {
         push_head: bool,
         /// With --hosted: judge and land origin's tip of the branch as it is and push nothing,
         /// also when the lane holds newer commits; they stay in the lane, unlanded and unpushed.
-        /// Refuses (77) when origin holds no commit the lane's head is at or ahead of.
+        /// Refuses (77) when origin has no branch the lane's head is at or ahead of, and as
+        /// diverged when origin's branch holds commits the lane lacks.
         #[arg(
             long,
             requires = "hosted",
@@ -201,7 +204,7 @@ enum Command {
         )]
         pushed_head: bool,
         /// With --hosted: wait for a verdict that is not there yet, one look every 30 s. Every
-        /// wait of one run shares the one budget of --wait-minutes.
+        /// wait of one run shares the one budget of --wait-minutes, counted from its first wait.
         // clap drops a requirement that conflicts with a flag given, so the conflicts are named.
         #[arg(
             long,
