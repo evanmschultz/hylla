@@ -2,23 +2,36 @@
 //! and that link it, and what its duties wait on, as one bounded read. A wait
 //! is its own kind of edge; a card the reader may not see is counted, never
 //! named.
+//!
+//! A board graph: every card of the board the reader may see and the same
+//! edges between them, in a number of store reads the board's size does not
+//! change.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use camino::Utf8PathBuf;
+use futures::stream::BoxStream;
+use futures::{StreamExt, TryStreamExt};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeId, NodeIdBuilder, Scope,
+    ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily,
+    EdgeQuery, Node, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, SearchHit, SearchQuery,
     Snapshot, SnapshotWindow,
 };
 use hylla_settings::{BoardNames, BoardQueue, QueueStateMeans, shipped_board_queue};
+use hylla_storage::{
+    ArtifactMeta, CasExpectation, GraphHead, Storage, StorageError, VectorIndex, WorkCardFacts,
+};
 use hylla_storage_sqlite::SqliteStorage;
 use hylla_work::{
-    Assignment, AssignmentSet, Author, CardEdge, CardEdgeKind, CardGraph, CardGraphBounds,
-    CardGraphLeftOut, DeclaredColumns, EntryMeta, NewCard, NewWorkNode, QueueRules, Reader, Sight,
-    WaitsOnFocus, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    Assignment, AssignmentSet, Author, BoardGraph, BoardGraphBounds, CardEdge, CardEdgeKind,
+    CardGraph, CardGraphBounds, CardGraphLeftOut, DeclaredColumns, EntryMeta, NewCard, NewWorkNode,
+    QueueRules, Reader, Sight, WaitsOnFocus, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode,
+    WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -650,6 +663,42 @@ fn duty_key(card: &NodeId, duty: Option<&str>) -> String {
     )
 }
 
+/// `duty` on `card` as a build older than the duty's edge to its card wrote
+/// it, opened at `at`: the row alone, copied from `template`, with no
+/// `duty_of` edge.
+fn duty_row(
+    template: &Node,
+    card: &NodeId,
+    duty: Option<&str>,
+    blockers: &[NodeId],
+    serial: usize,
+    at: Snapshot,
+) -> Node {
+    let mut row = template.clone();
+    let key = duty_key(card, duty);
+    row.core.id = NodeIdBuilder::new(&work_artifact())
+        .segment("assignment")
+        .segment(key.clone())
+        .build();
+    row.core.name = key.into();
+    row.version = SnapshotWindow::open(at);
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().expect("template")).expect("json");
+    payload["uuid"] = serde_json::json!(format!("00000000-0000-4000-8000-{serial:012x}"));
+    let record = &mut payload["assignment"];
+    record["card"] = serde_json::json!(card.as_str());
+    match duty {
+        Some(duty) => record["duty"] = serde_json::json!(duty),
+        None => {
+            record.as_object_mut().expect("a record").remove("duty");
+        }
+    }
+    record["blocked_by"] =
+        serde_json::json!(blockers.iter().map(NodeId::as_str).collect::<Vec<_>>());
+    row.core.content = Some(payload.to_string());
+    row
+}
+
 /// Writes `duty` on `card` as a build older than the duty's edge to its card
 /// wrote it: the row alone, copied from `template`, with no `duty_of` edge.
 async fn duty_with_no_edge(
@@ -660,34 +709,20 @@ async fn duty_with_no_edge(
     blockers: &[NodeId],
     serial: usize,
 ) {
-    let artifact = work_artifact();
-    let scope = Scope::Artifact(artifact.clone());
-    let mut row = work
+    let scope = Scope::Artifact(work_artifact());
+    let template = work
         .storage()
         .get_node(&scope, template)
         .await
         .expect("template duty");
-    let key = duty_key(&card.id, duty);
-    row.core.id = NodeIdBuilder::new(&artifact)
-        .segment("assignment")
-        .segment(key.clone())
-        .build();
-    row.core.name = key.into();
-    row.version = SnapshotWindow::open(next_pin(work).await);
-    let mut payload: serde_json::Value =
-        serde_json::from_str(row.core.content.as_deref().expect("template")).expect("json");
-    payload["uuid"] = serde_json::json!(format!("00000000-0000-4000-8000-{serial:012x}"));
-    let record = &mut payload["assignment"];
-    record["card"] = serde_json::json!(card.id.as_str());
-    match duty {
-        Some(duty) => record["duty"] = serde_json::json!(duty),
-        None => {
-            record.as_object_mut().expect("a record").remove("duty");
-        }
-    }
-    record["blocked_by"] =
-        serde_json::json!(blockers.iter().map(NodeId::as_str).collect::<Vec<_>>());
-    row.core.content = Some(payload.to_string());
+    let row = duty_row(
+        &template,
+        &card.id,
+        duty,
+        blockers,
+        serial,
+        next_pin(work).await,
+    );
     work.storage()
         .apply(ChangeSet {
             scope,
@@ -975,4 +1010,954 @@ async fn card_graph_links_into_the_focus_comments_keep_to_the_tie_bound() {
         .filter(|key| ["talker", "other"].contains(key))
         .count();
     assert_eq!(linkers, 1, "{:?}", keys(&short));
+}
+
+fn board_bounds(max_cards: u32, max_ties: u32, include_archived: bool) -> BoardGraphBounds {
+    BoardGraphBounds {
+        max_cards: NonZeroU32::new(max_cards).unwrap(),
+        max_ties: NonZeroU32::new(max_ties).unwrap(),
+        include_archived,
+    }
+}
+
+async fn board(work: &WorkGraph, sight: &Sight, bounds: &BoardGraphBounds) -> BoardGraph {
+    let at = work.high_water().await.expect("pin");
+    work.board_graph_at(at, sight, &BoardNames::default(), bounds)
+        .await
+        .expect("board graph")
+}
+
+fn board_keys(graph: &BoardGraph) -> Vec<&str> {
+    graph.cards.iter().map(|c| c.key.as_str()).collect()
+}
+
+/// Each edge as its two cards' keys and its kind, in the graph's order.
+fn board_edges(graph: &BoardGraph) -> Vec<(&str, &str, CardEdgeKind)> {
+    let keys: HashMap<&NodeId, &str> = graph
+        .cards
+        .iter()
+        .map(|c| (&c.id, c.key.as_str()))
+        .collect();
+    graph
+        .edges
+        .iter()
+        .map(|e| (keys[&e.from], keys[&e.to], e.kind))
+        .collect()
+}
+
+/// What a case's board holds.
+#[derive(Debug, Clone, Copy)]
+enum Shape {
+    Empty,
+    NoTies,
+    Parents,
+    LinksBothWays,
+    DuplicateLink,
+    LinkCycle,
+    WaitInside,
+    WaitOnADuty,
+    WaitOnAnotherBoard,
+    WaitOnNoCard,
+    PrivateWithTies,
+    Archived,
+    ArchivedParent,
+    Chain,
+    ParentsAndLinks,
+}
+
+/// A card id on a board of another branch. A blocker must name a card, a
+/// duty or a question of this board, so a duty row that names this is one no
+/// write makes, and it reads as a row that cannot be read.
+fn card_on_another_board() -> NodeId {
+    NodeIdBuilder::new(&ArtifactRef::new("hylla.work", "other").expect("artifact"))
+        .segment("card")
+        .segment("away")
+        .build()
+}
+
+/// A card id of this board that holds no card.
+fn no_card() -> NodeId {
+    NodeIdBuilder::new(&work_artifact())
+        .segment("card")
+        .segment("never-made")
+        .build()
+}
+
+/// Writes on `a` a duty with no edge, waiting on `on`, from a template duty
+/// that waits on nothing.
+async fn waits_on(work: &WorkGraph, a: &WorkNode, on: NodeId) {
+    let template = duty(work, a, Some("template"), vec![]).await;
+    duty_with_no_edge(work, &template.id, a, Some("away"), &[on], 1).await;
+}
+
+async fn seed(work: &WorkGraph, shape: Shape) {
+    let ready = |key: &'static str| card(work, key, "ready", &[], None);
+    match shape {
+        Shape::Empty => {}
+        Shape::NoTies => {
+            ready("a").await;
+            ready("b").await;
+        }
+        Shape::Parents => {
+            let goal = ready("goal").await;
+            let plan = card(work, "plan", "ready", &[], Some(&goal.id)).await;
+            card(work, "first", "ready", &[], Some(&plan.id)).await;
+            card(work, "second", "ready", &[], Some(&plan.id)).await;
+        }
+        Shape::LinksBothWays => {
+            let a = ready("a").await;
+            let b = card(work, "b", "ready", std::slice::from_ref(&a.id), None).await;
+            note_on(work, "a-note", &a, Some(&b.id)).await;
+        }
+        Shape::DuplicateLink => {
+            let a = ready("a").await;
+            let b = card(work, "b", "ready", std::slice::from_ref(&a.id), None).await;
+            note_on(work, "b-note", &b, Some(&a.id)).await;
+        }
+        Shape::LinkCycle => {
+            let a = ready("a").await;
+            let b = card(work, "b", "ready", std::slice::from_ref(&a.id), None).await;
+            let c = card(work, "c", "ready", std::slice::from_ref(&b.id), None).await;
+            note_on(work, "a-note", &a, Some(&c.id)).await;
+        }
+        Shape::WaitInside => {
+            let a = ready("a").await;
+            let b = ready("b").await;
+            blocked_by(work, &b, vec![a.id.clone()]).await;
+        }
+        Shape::WaitOnADuty => {
+            let a = ready("a").await;
+            let b = ready("b").await;
+            let ship = duty(work, &a, Some("ship"), vec![]).await;
+            blocked_by(work, &b, vec![ship.id.clone()]).await;
+        }
+        Shape::WaitOnAnotherBoard => {
+            let a = ready("a").await;
+            waits_on(work, &a, card_on_another_board()).await;
+        }
+        Shape::WaitOnNoCard => {
+            let a = ready("a").await;
+            waits_on(work, &a, no_card()).await;
+        }
+        Shape::PrivateWithTies => {
+            let hidden = card(work, "hidden", "vault", &[], None).await;
+            card(work, "a", "ready", std::slice::from_ref(&hidden.id), None).await;
+            card(work, "sub", "ready", &[], Some(&hidden.id)).await;
+        }
+        Shape::Archived => {
+            let a = ready("a").await;
+            let c = card(work, "c", "ready", std::slice::from_ref(&a.id), None).await;
+            waits_on(work, &a, c.id.clone()).await;
+            work.archive_card(&c, Author::new("orch").expect("author"))
+                .await
+                .expect("archived");
+        }
+        Shape::ArchivedParent => {
+            let parent = ready("parent").await;
+            card(work, "sub", "ready", &[], Some(&parent.id)).await;
+            card(work, "a", "ready", std::slice::from_ref(&parent.id), None).await;
+            work.archive_card(&parent, Author::new("orch").expect("author"))
+                .await
+                .expect("archived");
+        }
+        Shape::Chain => {
+            let a = ready("a").await;
+            let b = card(work, "b", "ready", std::slice::from_ref(&a.id), None).await;
+            card(work, "c", "ready", std::slice::from_ref(&b.id), None).await;
+        }
+        Shape::ParentsAndLinks => {
+            let goal = ready("goal").await;
+            let plan = card(
+                work,
+                "plan",
+                "ready",
+                std::slice::from_ref(&goal.id),
+                Some(&goal.id),
+            )
+            .await;
+            card(work, "sub", "ready", &[], Some(&plan.id)).await;
+        }
+    }
+}
+
+struct BoardCase {
+    name: &'static str,
+    shape: Shape,
+    bounds: BoardGraphBounds,
+    cards: &'static [&'static str],
+    edges: &'static [(&'static str, &'static str, CardEdgeKind)],
+    left_out: CardGraphLeftOut,
+}
+
+/// Every case on its own board, read by an agent for whom `vault` is the
+/// person's alone.
+#[tokio::test]
+async fn board_graph_cases() {
+    use CardEdgeKind::{Link, Parent, Wait};
+    let none = CardGraphLeftOut::default;
+    let all = BoardGraphBounds::default;
+    let cases = [
+        BoardCase {
+            name: "an empty board",
+            shape: Shape::Empty,
+            bounds: all(),
+            cards: &[],
+            edges: &[],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "cards with no ties",
+            shape: Shape::NoTies,
+            bounds: all(),
+            cards: &["a", "b"],
+            edges: &[],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "a parent and its sub-cards",
+            shape: Shape::Parents,
+            bounds: all(),
+            cards: &["first", "goal", "plan", "second"],
+            edges: &[
+                ("first", "plan", Parent),
+                ("plan", "goal", Parent),
+                ("second", "plan", Parent),
+            ],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "links both ways, one from a card's text and one from a comment",
+            shape: Shape::LinksBothWays,
+            bounds: all(),
+            cards: &["a", "b"],
+            edges: &[("a", "b", Link), ("b", "a", Link)],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "a link made twice is one edge",
+            shape: Shape::DuplicateLink,
+            bounds: all(),
+            cards: &["a", "b"],
+            edges: &[("b", "a", Link)],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "a cycle of links",
+            shape: Shape::LinkCycle,
+            bounds: all(),
+            cards: &["a", "b", "c"],
+            edges: &[("a", "c", Link), ("b", "a", Link), ("c", "b", Link)],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "a wait on a card of the board",
+            shape: Shape::WaitInside,
+            bounds: all(),
+            cards: &["a", "b"],
+            edges: &[("b", "a", Wait)],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "a wait on another card's duty is a wait on that card",
+            shape: Shape::WaitOnADuty,
+            bounds: all(),
+            cards: &["a", "b"],
+            edges: &[("b", "a", Wait)],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "a duty that waits on a card of another board is counted, never named",
+            shape: Shape::WaitOnAnotherBoard,
+            bounds: all(),
+            cards: &["a"],
+            edges: &[],
+            left_out: CardGraphLeftOut {
+                duties_unreadable: 1,
+                ..none()
+            },
+        },
+        BoardCase {
+            name: "a wait on a card id that holds no card is counted, never named",
+            shape: Shape::WaitOnNoCard,
+            bounds: all(),
+            cards: &["a"],
+            edges: &[],
+            left_out: CardGraphLeftOut {
+                waits_out_of_sight: 1,
+                ..none()
+            },
+        },
+        BoardCase {
+            name: "a private card with ties is no count, and its ties draw nothing",
+            shape: Shape::PrivateWithTies,
+            bounds: all(),
+            cards: &["a", "sub"],
+            edges: &[],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "an archived card is left out by default",
+            shape: Shape::Archived,
+            bounds: all(),
+            cards: &["a"],
+            edges: &[],
+            left_out: CardGraphLeftOut {
+                archived: 1,
+                waits_elsewhere: 1,
+                ..none()
+            },
+        },
+        BoardCase {
+            name: "an archived card is taken in when asked",
+            shape: Shape::Archived,
+            bounds: BoardGraphBounds {
+                include_archived: true,
+                ..all()
+            },
+            cards: &["a", "c"],
+            edges: &[("c", "a", Link), ("a", "c", Wait)],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "a tie into an archived card left out is counted, so its sub-card is no top card",
+            shape: Shape::ArchivedParent,
+            bounds: all(),
+            cards: &["a", "sub"],
+            edges: &[],
+            left_out: CardGraphLeftOut {
+                archived: 1,
+                ties: 2,
+                ..none()
+            },
+        },
+        BoardCase {
+            name: "the ties into an archived parent are drawn when it is taken in",
+            shape: Shape::ArchivedParent,
+            bounds: BoardGraphBounds {
+                include_archived: true,
+                ..all()
+            },
+            cards: &["a", "parent", "sub"],
+            edges: &[("sub", "parent", Parent), ("a", "parent", Link)],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "a tie into a card past max_cards is counted",
+            shape: Shape::Parents,
+            bounds: board_bounds(2, 100, false),
+            cards: &["first", "goal"],
+            edges: &[],
+            left_out: CardGraphLeftOut {
+                cards: 2,
+                ties: 1,
+                ..none()
+            },
+        },
+        BoardCase {
+            name: "max_cards keeps the first cards in id order",
+            shape: Shape::Chain,
+            bounds: board_bounds(2, 100, false),
+            cards: &["a", "b"],
+            edges: &[("b", "a", Link)],
+            left_out: CardGraphLeftOut { cards: 1, ..none() },
+        },
+        BoardCase {
+            name: "max_ties stops the parent read first, by from and to",
+            shape: Shape::ParentsAndLinks,
+            bounds: board_bounds(100, 1, false),
+            cards: &["goal", "plan", "sub"],
+            edges: &[("plan", "goal", Parent)],
+            left_out: CardGraphLeftOut {
+                ties_unread: true,
+                ..none()
+            },
+        },
+        BoardCase {
+            name: "max_ties keeps every parent before a link",
+            shape: Shape::ParentsAndLinks,
+            bounds: board_bounds(100, 2, false),
+            cards: &["goal", "plan", "sub"],
+            edges: &[("plan", "goal", Parent), ("sub", "plan", Parent)],
+            left_out: CardGraphLeftOut {
+                ties_unread: true,
+                ..none()
+            },
+        },
+    ];
+    for case in cases {
+        let (_store, work) = memory().await;
+        seed(&work, case.shape).await;
+        let graph = board(&work, &agent(), &case.bounds).await;
+        assert_eq!(board_keys(&graph), case.cards, "{}", case.name);
+        assert_eq!(board_edges(&graph), case.edges, "{}", case.name);
+        assert_eq!(graph.left_out, case.left_out, "{}", case.name);
+        assert!(
+            graph.edges.iter().all(|e| e.entry.is_none()),
+            "{}: no board edge names an entry",
+            case.name
+        );
+        let shown = format!("{graph:?}");
+        for hidden in ["hidden", "away", "never-made"] {
+            assert!(!shown.contains(hidden), "{}: {shown}", case.name);
+        }
+    }
+}
+
+/// A store that counts every read asked of it, and hands each to the real
+/// store beneath.
+struct Counting {
+    inner: Arc<dyn Storage>,
+    reads: AtomicUsize,
+    /// Edge rows the store handed out.
+    edge_rows: AtomicUsize,
+}
+
+impl Counting {
+    fn read(&self) {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl Storage for Counting {
+    async fn ensure_schema(&self) -> Result<(), StorageError> {
+        self.inner.ensure_schema().await
+    }
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        self.inner.ensure_work_receipt_schema().await
+    }
+    fn board_format(&self) -> Option<hylla_storage::BoardFormat> {
+        self.inner.board_format()
+    }
+    async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
+        self.inner.upsert_artifact(r, m).await
+    }
+    async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+        self.inner.get_artifact(r).await
+    }
+    async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
+        self.inner.delete_artifact(r).await
+    }
+    async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+        self.inner.list_artifacts().await
+    }
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &hylla_storage::SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        self.inner.record_snapshot_version(r, mapping).await
+    }
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SnapshotVersion>, StorageError> {
+        self.inner.snapshot_versions(r).await
+    }
+    async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        self.inner.apply(cs).await
+    }
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        self.inner.apply_cas(cs, expect).await
+    }
+    async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+        self.read();
+        self.inner.get_node(scope, id).await
+    }
+    async fn get_node_at(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Node, StorageError> {
+        self.read();
+        self.inner.get_node_at(scope, id, at).await
+    }
+    async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        self.read();
+        self.inner.get_node_pairs(scope, pairs).await
+    }
+    async fn work_card_facts_of(
+        &self,
+        scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
+        at: Snapshot,
+    ) -> Result<Vec<WorkCardFacts>, StorageError> {
+        self.read();
+        self.inner.work_card_facts_of(scope, cards, at).await
+    }
+    async fn work_card_places(
+        &self,
+        scope: &Scope,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+        self.read();
+        self.inner.work_card_places(scope, at).await
+    }
+    fn nodes_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.read();
+        self.inner.nodes_by_ids_at(scope, ids, at)
+    }
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.read();
+        self.inner.node_versions_by_ids_at(scope, ids, at)
+    }
+    fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.read();
+        self.inner.work_validation_nodes_at(scope, ids, at)
+    }
+    fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.read();
+        let rows = &self.edge_rows;
+        Box::pin(
+            self.inner
+                .edges_by_ids_at(scope, ids, incoming, kinds, at)
+                .inspect(move |_| {
+                    rows.fetch_add(1, Ordering::SeqCst);
+                }),
+        )
+    }
+    fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.read();
+        self.inner.nodes(q)
+    }
+    fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.read();
+        self.inner.node_ids(q)
+    }
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.read();
+        self.inner.open_nodes_with_id_prefix(scope, prefix)
+    }
+    async fn nodes_page(
+        &self,
+        q: NodeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Node>, StorageError> {
+        self.read();
+        self.inner.nodes_page(q, limit, after).await
+    }
+    fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.read();
+        self.inner.edges(q)
+    }
+    async fn edges_page(
+        &self,
+        q: EdgeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Edge>, StorageError> {
+        self.read();
+        self.inner.edges_page(q, limit, after).await
+    }
+    async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+        self.inner.dep_drift(r).await
+    }
+    async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+        self.inner.graph_head(scope).await
+    }
+    async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
+        self.inner.high_water(scope).await
+    }
+    async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+        self.read();
+        self.inner.search(q).await
+    }
+    fn vector(&self) -> Option<&dyn VectorIndex> {
+        self.inner.vector()
+    }
+}
+
+/// The edges a seeded board holds, by kind, as pairs of card indexes.
+#[derive(Debug, Default)]
+struct Seeded {
+    parents: BTreeSet<(usize, usize)>,
+    links: BTreeSet<(usize, usize)>,
+    waits: BTreeSet<(usize, usize)>,
+}
+
+fn seeded_key(index: usize) -> String {
+    format!("g{index:05}")
+}
+
+/// Seeds `cards` cards in one write, beside three template cards and a
+/// comment: card `i` sits under card `(i - 1) / 10`, `links` links run from
+/// card `j % cards` to the card `37` places on per round, and `duties`
+/// duties each wait on the card three places on. Rows are copied from real
+/// writes, so each reads as one.
+async fn seed_board(work: &WorkGraph, cards: usize, links: usize, duties: usize) -> Seeded {
+    let parent = card(work, "t-parent", "ready", &[], None).await;
+    let child = card(work, "t-child", "ready", &[], Some(&parent.id)).await;
+    let linker = card(
+        work,
+        "t-linker",
+        "ready",
+        std::slice::from_ref(&parent.id),
+        None,
+    )
+    .await;
+    note_on(work, "t-note", &linker, Some(&child.id)).await;
+    let template_duty = duty(work, &parent, Some("template"), vec![]).await;
+    let scope = Scope::Artifact(work_artifact());
+    let store = work.storage();
+    let card_row = store.get_node(&scope, &parent.id).await.expect("card row");
+    let duty_template = store
+        .get_node(&scope, &template_duty.id)
+        .await
+        .expect("duty row");
+    let at = work.high_water().await.expect("pin");
+    let edge_of = async |from: &NodeId, kind: WorkEdgeKind| -> Edge {
+        let edges: Vec<Edge> = store
+            .edges_by_ids_at(
+                &scope,
+                std::slice::from_ref(from),
+                false,
+                &[kind.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await
+            .expect("edges");
+        edges.into_iter().next().expect("a template edge")
+    };
+    let child_of = edge_of(&child.id, WorkEdgeKind::ChildOf).await;
+    let refers_to = edge_of(&linker.id, WorkEdgeKind::RefersTo).await;
+
+    let open = SnapshotWindow::open(next_pin(work).await);
+    let ids: Vec<NodeId> = (0..cards)
+        .map(|i| work.id_for(WorkNodeKind::Card, &seeded_key(i)).expect("id"))
+        .collect();
+    let mut nodes = Vec::with_capacity(cards + duties);
+    for (i, id) in ids.iter().enumerate() {
+        let mut row = card_row.clone();
+        row.core.id = id.clone();
+        row.core.name = seeded_key(i).into();
+        let mut payload: serde_json::Value =
+            serde_json::from_str(row.core.content.as_deref().expect("card")).expect("json");
+        payload["uuid"] = serde_json::json!(format!("00000000-0000-4000-8000-{:012x}", 0x1000 + i));
+        payload["title"] = serde_json::json!(format!("Title of {}", seeded_key(i)));
+        row.core.content = Some(payload.to_string());
+        row.version = open;
+        nodes.push(row);
+    }
+    let mut seeded = Seeded::default();
+    let mut edges = Vec::new();
+    let mut tie = |template: &Edge, from: usize, to: usize| {
+        let mut edge = template.clone();
+        edge.from = ids[from].clone();
+        edge.to = ids[to].clone();
+        edge.version = open;
+        edges.push(edge);
+    };
+    for i in 1..cards {
+        seeded.parents.insert((i, (i - 1) / 10));
+        tie(&child_of, i, (i - 1) / 10);
+    }
+    for j in 0..links {
+        let from = j % cards;
+        let to = (from + 37 * (j / cards + 1)) % cards;
+        assert!(from != to && seeded.links.insert((from, to)), "link {j}");
+        tie(&refers_to, from, to);
+    }
+    for k in 0..duties {
+        let on = (k * 6) % cards;
+        let blocker = (on + 3) % cards;
+        seeded.waits.insert((on, blocker));
+        nodes.push(duty_row(
+            &duty_template,
+            &ids[on],
+            Some(format!("d{k}").as_str()),
+            &[ids[blocker].clone()],
+            0x10_0000 + k,
+            open.version_start,
+        ));
+    }
+    store
+        .apply(ChangeSet {
+            scope,
+            nodes,
+            edges,
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("seeded board");
+    seeded
+}
+
+/// What one board graph read asked of the store.
+struct Counted {
+    /// Store reads.
+    reads: usize,
+    /// Edge rows the store handed out.
+    edge_rows: usize,
+    graph: BoardGraph,
+    seeded: Seeded,
+}
+
+/// The store reads and edge rows one board graph within `bounds` asks for,
+/// on a board seeded with `cards`, `links` and `duties`, and the graph
+/// read.
+async fn counted_read(
+    cards: usize,
+    links: usize,
+    duties: usize,
+    bounds: &BoardGraphBounds,
+) -> Counted {
+    let (_store, work) = memory().await;
+    let seeded = seed_board(&work, cards, links, duties).await;
+    let counting = Arc::new(Counting {
+        inner: Arc::clone(work.storage()),
+        reads: AtomicUsize::new(0),
+        edge_rows: AtomicUsize::new(0),
+    });
+    let reader = WorkGraph::from_storage(Arc::clone(&counting) as Arc<dyn Storage>)
+        .await
+        .expect("reader");
+    let at = reader.high_water().await.expect("pin");
+    let before = counting.reads.load(Ordering::SeqCst);
+    let rows_before = counting.edge_rows.load(Ordering::SeqCst);
+    let graph = reader
+        .board_graph_at(at, &writer_sight(), &BoardNames::default(), bounds)
+        .await
+        .expect("board graph");
+    Counted {
+        reads: counting.reads.load(Ordering::SeqCst) - before,
+        edge_rows: counting.edge_rows.load(Ordering::SeqCst) - rows_before,
+        graph,
+        seeded,
+    }
+}
+
+/// Fifteen store reads at most, whatever the board holds: the card rows, the
+/// run cards' step rows, the parents, the links, three for the entries'
+/// links, the duties, five to judge the duties' blockers and two for the
+/// entries' cards.
+const BOARD_GRAPH_READS: usize = 15;
+
+/// A board of 2,000 cards under their parents, 3,000 links and 300 duties is
+/// read in the same number of store reads as one of 20 cards, and every edge
+/// it holds is drawn once.
+#[tokio::test]
+async fn board_graph_reads_the_same_on_twenty_cards_and_two_thousand() {
+    let all = BoardGraphBounds::default();
+    let few = counted_read(20, 30, 3, &all).await.reads;
+    let Counted {
+        reads: many,
+        graph,
+        seeded,
+        ..
+    } = counted_read(2_000, 3_000, 300, &all).await;
+    assert_eq!(few, many, "store reads on 20 cards and on 2,000");
+    assert!(many <= BOARD_GRAPH_READS, "{many} store reads");
+    assert_eq!(
+        many, 11,
+        "the cards, the parents, the links, the entries' `on` and link rows, the duties \
+         and the five reads that judge their blockers: this board has no run card, no \
+         question and no link or blocker into an entry"
+    );
+
+    assert_eq!(
+        graph.cards.len(),
+        2_000 + 3,
+        "the seeded cards and the templates"
+    );
+    assert_eq!(graph.left_out, CardGraphLeftOut::default());
+    let mut drawn: [BTreeSet<(String, String)>; 3] = Default::default();
+    let keys: HashMap<&NodeId, &str> = graph
+        .cards
+        .iter()
+        .map(|c| (&c.id, c.key.as_str()))
+        .collect();
+    for edge in &graph.edges {
+        let slot = match edge.kind {
+            CardEdgeKind::Parent => 0,
+            CardEdgeKind::Link => 1,
+            CardEdgeKind::Wait => 2,
+        };
+        assert!(
+            drawn[slot].insert((keys[&edge.from].to_owned(), keys[&edge.to].to_owned())),
+            "one edge each: {edge:?}"
+        );
+    }
+    let expected = |pairs: &BTreeSet<(usize, usize)>, extra: (&str, &str)| {
+        let mut all: BTreeSet<(String, String)> = pairs
+            .iter()
+            .map(|(from, to)| (seeded_key(*from), seeded_key(*to)))
+            .collect();
+        all.insert((extra.0.to_owned(), extra.1.to_owned()));
+        all
+    };
+    assert_eq!(drawn[0], expected(&seeded.parents, ("t-child", "t-parent")));
+    let mut links = expected(&seeded.links, ("t-linker", "t-parent"));
+    links.insert(("t-linker".to_owned(), "t-child".to_owned()));
+    assert_eq!(drawn[1], links);
+    let waits: BTreeSet<(String, String)> = seeded
+        .waits
+        .iter()
+        .map(|(from, to)| (seeded_key(*from), seeded_key(*to)))
+        .collect();
+    assert_eq!(drawn[2], waits);
+}
+
+/// A board whose ties far outnumber `max_ties` hands out the tie rows up to
+/// the bound and one more a read, never every tie, and keeps the parents
+/// first, by `from`.
+#[tokio::test]
+async fn board_graph_tie_reads_stop_at_max_ties() {
+    let whole = counted_read(2_000, 3_000, 0, &BoardGraphBounds::default()).await;
+    assert!(
+        whole.edge_rows > 2_000 + 3_000,
+        "control: a read within the default bound takes every tie: {}",
+        whole.edge_rows
+    );
+    let tight = counted_read(2_000, 3_000, 0, &board_bounds(5_000, 50, false)).await;
+    assert!(
+        tight.edge_rows <= 4 * (50 + 1),
+        "{} edge rows for a bound of 50",
+        tight.edge_rows
+    );
+    assert!(
+        tight.reads <= whole.reads,
+        "a cut skips the reads after it: {} and {}",
+        tight.reads,
+        whole.reads
+    );
+    assert!(
+        tight.graph.left_out.ties_unread,
+        "{:?}",
+        tight.graph.left_out
+    );
+    assert_eq!(tight.graph.left_out.ties, 0, "{:?}", tight.graph.left_out);
+    assert_eq!(tight.graph.cards.len(), 2_000 + 3);
+    let drawn: Vec<(String, String, CardEdgeKind)> = board_edges(&tight.graph)
+        .into_iter()
+        .map(|(from, to, kind)| (from.to_owned(), to.to_owned(), kind))
+        .collect();
+    let first: Vec<(String, String, CardEdgeKind)> = (1..=50)
+        .map(|i| {
+            (
+                seeded_key(i),
+                seeded_key((i - 1) / 10),
+                CardEdgeKind::Parent,
+            )
+        })
+        .collect();
+    assert_eq!(drawn, first, "the first parents by `from`");
+    assert!(tight.seeded.parents.len() > 50);
+}
+
+/// Writes the shown cards of one board, and with `hidden` the cards in
+/// `vault` beside them: a hidden parent over a shown card, a hidden sub-card
+/// of a shown one, links both ways through text and comments, a duty on a
+/// hidden card waiting on a shown one, a shown card's duty waiting on a hidden
+/// one, and an archived hidden card. Without `hidden`, the shown card's duty
+/// waits on an id that holds no card, which its duties count the same.
+async fn seed_beside_hidden(work: &WorkGraph, hidden: bool) {
+    let top = if hidden {
+        Some(card(work, "h-top", "vault", &[], None).await)
+    } else {
+        None
+    };
+    let goal = card(work, "goal", "ready", &[], None).await;
+    let mut plan_links = vec![goal.id.clone()];
+    plan_links.extend(top.iter().map(|t| t.id.clone()));
+    let plan = card(work, "plan", "ready", &plan_links, Some(&goal.id)).await;
+    card(work, "under", "ready", &[], top.as_ref().map(|t| &t.id)).await;
+    note_on(work, "plan-note", &plan, top.as_ref().map(|t| &t.id)).await;
+    let old = card(work, "old", "ready", std::slice::from_ref(&plan.id), None).await;
+    work.archive_card(&old, Author::new("orch").expect("author"))
+        .await
+        .expect("archived");
+    blocked_by(work, &plan, vec![goal.id.clone()]).await;
+    let waited = if hidden {
+        let sub = card(
+            work,
+            "h-sub",
+            "vault",
+            std::slice::from_ref(&plan.id),
+            Some(&goal.id),
+        )
+        .await;
+        note_on(work, "h-note", &sub, Some(&goal.id)).await;
+        blocked_by(work, &sub, vec![goal.id.clone()]).await;
+        let gone = card(
+            work,
+            "h-old",
+            "vault",
+            std::slice::from_ref(&goal.id),
+            Some(&plan.id),
+        )
+        .await;
+        work.archive_card(&gone, Author::new("orch").expect("author"))
+            .await
+            .expect("archived");
+        sub.id
+    } else {
+        no_card()
+    };
+    waits_on(work, &goal, waited).await;
+}
+
+/// Two boards equal but for hidden cards and their parents, links and
+/// blockers read the same to the agent, whole, within each bound.
+#[tokio::test]
+async fn board_graph_hidden_cards_and_their_ties_change_nothing() {
+    let (_alone_store, alone) = memory().await;
+    seed_beside_hidden(&alone, false).await;
+    let (_beside_store, beside) = memory().await;
+    seed_beside_hidden(&beside, true).await;
+    let all = BoardGraphBounds::default;
+    for bounds in [
+        all(),
+        BoardGraphBounds {
+            include_archived: true,
+            ..all()
+        },
+        board_bounds(2, 20_000, false),
+    ] {
+        let read = board(&alone, &agent(), &bounds).await;
+        assert!(!read.cards.is_empty(), "{bounds:?}");
+        assert_eq!(read, board(&beside, &agent(), &bounds).await, "{bounds:?}");
+    }
+    let seen_whole = board(&beside, &writer_sight(), &all()).await;
+    assert!(
+        board_keys(&seen_whole).contains(&"h-top"),
+        "control: a reader who sees the vault sees them: {:?}",
+        board_keys(&seen_whole)
+    );
 }
