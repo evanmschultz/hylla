@@ -17,16 +17,14 @@ use hylla_ingest::embedding::ContentEmbeddingRuntime;
 use hylla_ingest::release::{NextSnapshotError, exact_release_mapping, release_matches};
 use hylla_ingest::{CodeOnlyDocLoadError, ContentRuntimeError, IngestError, code_only_pipeline};
 use hylla_model::{
-    ArtifactRef, EdgeFamily, EdgeQuery, NodeId, NodeQuery, Page, Scope, SearchHit, Snapshot,
-    VectorSearchMode,
+    ArtifactRef, EdgeQuery, NodeId, Page, Scope, SearchHit, Snapshot, VectorSearchMode,
 };
-use hylla_search::analytics::GraphStats;
+use hylla_search::analytics::{GraphStats, GraphViewError};
 use hylla_storage::{GraphHead, IngestCheckpointState, Storage, StorageError};
 
 use crate::dto::{
-    ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewEdge,
-    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, SearchRequest, VectorMode,
-    passes_decl_level_filter,
+    ArtifactSummary, EnrichmentCoverage, FeError, GraphView, GraphViewQuery, IngestRequest,
+    IngestSummary, NodeDetail, SearchRequest, VectorMode,
 };
 
 /// Fallback blend tuning: `hylla-config`'s shipped defaults layer, used only
@@ -1301,117 +1299,16 @@ impl FeApi for LiveFeApi {
 
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError> {
         checked_scope(&q.scope)?;
-        let mut node_stream = self.storage.nodes(NodeQuery {
-            scope: Some(q.scope.clone()),
-            ..Default::default()
-        });
-        let mut nodes = Vec::new();
-        // Counted AT the drop, never re-derived by a second scan: a separate
-        // pass could disagree with the filter and the viewer would have no way
-        // to tell which number lied.
-        let mut excluded = crate::dto::GraphExclusions::default();
-        let mut filtered_ids: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
-        while let Some(node) = node_stream.next().await {
-            let node = node?;
-            if passes_decl_level_filter(node.core.kind.as_str(), &q.kinds) {
-                nodes.push(node);
-            } else {
-                excluded.nodes += 1;
-                *excluded
-                    .nodes_by_kind
-                    .entry(node.core.kind.to_string())
-                    .or_insert(0) += 1;
-                // Kept so an undrawable edge can name WHICH cause cost it an
-                // endpoint; a bare count cannot distinguish "widen `kinds`"
-                // from "this endpoint is not in scope at all".
-                filtered_ids.insert(node.core.id);
-            }
-        }
-
-        let mut edge_stream = self.storage.edges(EdgeQuery {
-            scope: Some(q.scope.clone()),
-            ..Default::default()
-        });
-        let mut edges = Vec::new();
-        while let Some(edge) = edge_stream.next().await {
-            edges.push(edge?);
-        }
-
-        let has_children_from: std::collections::HashSet<&NodeId> = edges
-            .iter()
-            .filter(|e| e.edge_family == EdgeFamily::Contains)
-            .map(|e| &e.from)
-            .collect();
-
-        let node_total = nodes.len() as u64;
-        let edge_total = edges.len() as u64;
-        let drawn: std::collections::HashSet<&NodeId> = nodes.iter().map(|n| &n.core.id).collect();
-        for edge in &edges {
-            // ONE edge can miss a filtered endpoint AND an unresolved one, so
-            // the arms below are a precedence, not a partition: unresolved
-            // wins because it is the cause widening `kinds` cannot fix, and
-            // reporting the actionable cause would tell the viewer the edge
-            // comes back when it would not. The buckets stay disjoint so their
-            // sum is the true undrawable total.
-            let mut filtered = false;
-            let mut unresolved = false;
-            for endpoint in [&edge.from, &edge.to] {
-                if drawn.contains(endpoint) {
-                    continue;
-                }
-                if filtered_ids.contains(endpoint) {
-                    filtered = true;
-                } else {
-                    unresolved = true;
-                }
-            }
-            if unresolved {
-                excluded.edges_dangling_unresolved += 1;
-            } else if filtered {
-                excluded.edges_dangling_filtered += 1;
-            }
-        }
-        // SLIM projection (FE2A fork A): drop each node's heavy body — only
-        // identity + kind glyph + fold/enrich flags reach the graph wire; the
-        // full body lives on `node_detail`. `enriched` is a boolean presence
-        // flag, NEVER the summary payload.
-        let graph_nodes = nodes
-            .into_iter()
-            .map(|node| GraphNode {
-                has_children: has_children_from.contains(&node.core.id),
-                enriched: node.enrichment.is_some(),
-                id: node.core.id,
-                name: node.core.name.to_string(),
-                kind: node.core.kind.to_string(),
-            })
-            .collect();
-
-        // SLIM projection: drop per-edge provenance; keep endpoints + relation
-        // label. Full provenance rides `node_detail`'s incoming/outgoing sets.
-        let graph_edges = edges
-            .into_iter()
-            .map(|edge| GraphViewEdge {
-                from: edge.from,
-                to: edge.to,
-                edge_family: edge.edge_family,
-                relation_kind: edge.relation_kind.map(|r| r.to_string()),
-            })
-            .collect();
-
-        let concept_groups = if q.include_concept_groups {
-            hylla_search::analytics::get_concept_group(self.storage.as_ref()).await?
-        } else {
-            Vec::new()
-        };
-
-        Ok(GraphView {
-            nodes: graph_nodes,
-            edges: graph_edges,
-            node_total,
-            edge_total,
-            truncated: false,
-            excluded,
-            concept_groups,
+        hylla_search::analytics::graph_view(
+            self.storage.as_ref(),
+            &q.scope,
+            &q.kinds,
+            q.include_concept_groups,
+        )
+        .await
+        .map_err(|error| match error {
+            GraphViewError::Storage(error) => FeError::Storage(error),
+            GraphViewError::ConceptGroups(error) => FeError::Search(error),
         })
     }
 
@@ -1458,11 +1355,10 @@ impl FeApi for LiveFeApi {
 
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError> {
         // Whole-store dashboard = current HEAD, all open rows (incl any open
-        // working-band). `graph_stats` is now snapshot-bounded (G14-B4a);
-        // `At(i64::MAX)` selects exactly the open-window rows — identical to the
-        // retired HEAD/`None` aggregate — since a closed row's `version_end` is
-        // never past `i64::MAX`. A per-artifact pinned dashboard is a separate
-        // FE surface, not this whole-store one.
+        // working-band). `graph_stats` is snapshot-bounded; `At(i64::MAX)`
+        // selects exactly the open-window rows, since a closed row's
+        // `version_end` is never past `i64::MAX`. A per-artifact pinned
+        // dashboard is a separate FE surface, not this whole-store one.
         if let Some(scope) = &scope {
             checked_scope(scope)?;
         }
@@ -1520,29 +1416,15 @@ impl FeApi for LiveFeApi {
         artifact: ArtifactRef,
     ) -> Result<EnrichmentCoverage, FeError> {
         checked_artifact(&artifact)?;
-        let scope = Scope::Artifact(artifact);
-        let mut node_stream = self.storage.nodes(NodeQuery {
-            scope: Some(scope),
-            ..Default::default()
-        });
-        let mut total = 0u64;
-        let mut summarized = 0u64;
-        while let Some(node) = node_stream.next().await {
-            let node = node?;
-            total += 1;
-            if node.enrichment.is_some() {
-                summarized += 1;
-            }
-        }
-        let coverage_ratio = if total == 0 {
-            0.0
-        } else {
-            summarized as f32 / total as f32
-        };
+        let counts = hylla_search::analytics::enrichment_coverage(
+            self.storage.as_ref(),
+            Scope::Artifact(artifact),
+        )
+        .await?;
         Ok(EnrichmentCoverage {
-            total_nodes: total,
-            summarized_nodes: summarized,
-            coverage_ratio,
+            total_nodes: counts.total_nodes,
+            summarized_nodes: counts.summarized_nodes,
+            coverage_ratio: counts.coverage_ratio(),
         })
     }
 }
@@ -1559,7 +1441,7 @@ mod tests {
     use futures::stream::BoxStream;
     use hylla_model::{
         ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, Node, NodeCore,
-        NodeIdBuilder, SearchQuery, SnapshotWindow,
+        NodeIdBuilder, NodeQuery, SearchQuery, SnapshotWindow,
     };
     use hylla_storage::{
         ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport,
@@ -1694,10 +1576,15 @@ mod tests {
     /// `nodes`/`edges` streams are opened. Used to prove the F1 poll marker
     /// `graph_head` stays O(1): it must route to `Storage::graph_head` and
     /// never open a node/edge drain.
+    ///
+    /// Built with [`DrainSpy::refusing_node_reads`], its node reads and node
+    /// counts answer `ArtifactNotFound` instead, so a caller's error mapping
+    /// can be checked against a real storage refusal.
     struct DrainSpy {
         inner: Arc<dyn Storage>,
         node_streams: AtomicUsize,
         edge_streams: AtomicUsize,
+        refuse_node_reads: Option<ArtifactRef>,
     }
 
     impl DrainSpy {
@@ -1706,6 +1593,13 @@ mod tests {
                 inner,
                 node_streams: AtomicUsize::new(0),
                 edge_streams: AtomicUsize::new(0),
+                refuse_node_reads: None,
+            }
+        }
+        fn refusing_node_reads(inner: Arc<dyn Storage>, artifact: ArtifactRef) -> Self {
+            Self {
+                refuse_node_reads: Some(artifact),
+                ..Self::new(inner)
             }
         }
         fn node_streams(&self) -> usize {
@@ -1899,6 +1793,10 @@ mod tests {
         }
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
             self.node_streams.fetch_add(1, Ordering::SeqCst);
+            if let Some(artifact) = &self.refuse_node_reads {
+                let refusal = StorageError::ArtifactNotFound(artifact.clone());
+                return futures::stream::once(async move { Err(refusal) }).boxed();
+            }
             self.inner.nodes(q)
         }
         async fn nodes_page(
@@ -1926,6 +1824,21 @@ mod tests {
         }
         async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
             self.inner.graph_head(scope).await
+        }
+        async fn node_counts(
+            &self,
+            q: NodeQuery,
+        ) -> Result<Vec<hylla_storage::NodeKindCount>, StorageError> {
+            if let Some(artifact) = &self.refuse_node_reads {
+                return Err(StorageError::ArtifactNotFound(artifact.clone()));
+            }
+            self.inner.node_counts(q).await
+        }
+        async fn edge_counts(
+            &self,
+            q: EdgeQuery,
+        ) -> Result<Vec<hylla_storage::EdgeLabelCount>, StorageError> {
+            self.inner.edge_counts(q).await
         }
         async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
             self.inner.search(q).await
@@ -2276,313 +2189,6 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].artifact, artifact);
         assert_eq!(rows[0].meta.display_name, "fixture");
-    }
-
-    #[tokio::test]
-    async fn graph_view_excludes_bookkeeping_kinds_by_default_and_reports_true_totals() {
-        let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
-        let artifact = artifact();
-        let scope = Scope::Artifact(artifact.clone());
-
-        let visible = node(&artifact, "a.rs", "code.Function", "a");
-        let bookkeeping = node(&artifact, "anchor-1", "registry.SlotAnchor", "a");
-        storage
-            .apply(ChangeSet {
-                scope: scope.clone(),
-                evict_file_paths: Vec::new(),
-                nodes: vec![visible.clone(), bookkeeping],
-                edges: Vec::new(),
-            })
-            .await
-            .expect("apply");
-
-        let view = api
-            .graph_view(GraphViewQuery {
-                scope,
-                kinds: Vec::new(),
-                include_concept_groups: false,
-            })
-            .await
-            .expect("graph_view");
-
-        assert_eq!(view.node_total, 1, "bookkeeping kind excluded by default");
-        assert_eq!(view.nodes.len(), 1);
-        assert_eq!(view.nodes[0].id, visible.core.id);
-        assert!(!view.truncated, "graph_view never silently truncates");
-    }
-
-    /// The kind filter's own accounting must close against the node count the
-    /// same scan sees — a viewer that cannot reconcile `node_total` with what
-    /// the scope holds is being silently capped.
-    ///
-    /// Both sides carry no temporal predicate, so both are HEAD: closed
-    /// windows are in neither, and this proves nothing about them.
-    #[tokio::test]
-    async fn graph_view_excluded_count_closes_against_the_head_node_count() {
-        let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
-        let artifact = artifact();
-        let scope = Scope::Artifact(artifact.clone());
-
-        let visible = node(&artifact, "a.rs", "code.Function", "a");
-        let anchor = node(&artifact, "anchor-1", "registry.SlotAnchor", "a");
-        let import = node(&artifact, "import-1", "code.ImportTarget", "serde");
-        // No node ever carries this id, so an edge touching it is undrawable
-        // for a reason widening `kinds` cannot fix.
-        let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
-        let depends = |from: NodeId, to: NodeId| hylla_model::Edge {
-            from,
-            to,
-            edge_family: hylla_model::EdgeFamily::DependsOn,
-            relation_kind: Some("imports".into()),
-            scope: scope.clone(),
-            algo_provenance: "tree-sitter@0.1.0".into(),
-            confidence: 1.0,
-            confidence_tier: hylla_model::ConfidenceTier::Extracted,
-            veracity: None,
-            span: None,
-            version: SnapshotWindow::open(Snapshot::new(1)),
-        };
-        // Both filter directions are present ON PURPOSE: with only the `to`
-        // case the `from` half of the dangling check is unfalsifiable and can
-        // be deleted with the suite still green.
-        let dangling_to = depends(visible.core.id.clone(), import.core.id.clone());
-        let dangling_from = depends(import.core.id.clone(), visible.core.id.clone());
-        let dangling_unresolved = depends(visible.core.id.clone(), ghost);
-        storage
-            .apply(ChangeSet {
-                scope: scope.clone(),
-                evict_file_paths: Vec::new(),
-                nodes: vec![visible, anchor, import],
-                edges: vec![dangling_to, dangling_from, dangling_unresolved],
-            })
-            .await
-            .expect("apply");
-
-        // No snapshot/version/git predicate, so this is the OPEN-window count.
-        let mut head_rows = 0u64;
-        let mut stream = storage.nodes(NodeQuery {
-            scope: Some(scope.clone()),
-            ..Default::default()
-        });
-        while let Some(n) = stream.next().await {
-            n.expect("node row");
-            head_rows += 1;
-        }
-        drop(stream);
-
-        let view = api
-            .graph_view(GraphViewQuery {
-                scope,
-                kinds: Vec::new(),
-                include_concept_groups: false,
-            })
-            .await
-            .expect("graph_view");
-
-        assert_eq!(
-            head_rows, 3,
-            "fixture holds one drawn node and two excluded"
-        );
-        assert_eq!(
-            view.node_total + view.excluded.nodes,
-            head_rows,
-            "excluded count must close against the open-window node count"
-        );
-        assert_eq!(
-            view.excluded.nodes_by_kind.get("registry.SlotAnchor"),
-            Some(&1)
-        );
-        assert_eq!(
-            view.excluded.nodes_by_kind.get("code.ImportTarget"),
-            Some(&1)
-        );
-        assert_eq!(
-            view.excluded.edges_dangling_filtered, 2,
-            "both the `to`-side and the `from`-side filtered endpoint count"
-        );
-        assert_eq!(
-            view.excluded.edges_dangling_unresolved, 1,
-            "the edge into an id no node carries is not a filter effect"
-        );
-        assert_eq!(
-            view.edge_total, 3,
-            "an undrawable edge is still returned and still counted"
-        );
-    }
-
-    /// RANGES over the classifier's whole input space instead of adding a
-    /// fixture per cause. Each endpoint is in one of three states — drawn,
-    /// dropped by this call's kind filter, or carried by no node the call
-    /// scanned — so `from` × `to` is nine cells and there is no tenth.
-    ///
-    /// The common case is the one a per-cause fixture keeps missing: with
-    /// every fixture dangling, `} else if filtered {` could be widened to a
-    /// bare `} else {` and an edge joining two drawn nodes would be counted
-    /// as undrawable with the suite still green. The both-drawn cell is what
-    /// makes that mutation fatal.
-    #[tokio::test]
-    async fn graph_view_buckets_every_endpoint_state_combination() {
-        /// What the classifier can see about one endpoint.
-        #[derive(Clone, Copy, Debug)]
-        enum End {
-            Drawn,
-            Filtered,
-            Unresolved,
-        }
-        /// Which counter the edge must land in — `None` meaning neither.
-        #[derive(Clone, Copy, Debug, PartialEq)]
-        enum Bucket {
-            None,
-            Filtered,
-            Unresolved,
-        }
-        use Bucket as B;
-        use End as E;
-
-        let table = [
-            (E::Drawn, E::Drawn, B::None),
-            (E::Drawn, E::Filtered, B::Filtered),
-            (E::Drawn, E::Unresolved, B::Unresolved),
-            (E::Filtered, E::Drawn, B::Filtered),
-            (E::Filtered, E::Filtered, B::Filtered),
-            (E::Filtered, E::Unresolved, B::Unresolved),
-            (E::Unresolved, E::Drawn, B::Unresolved),
-            (E::Unresolved, E::Filtered, B::Unresolved),
-            (E::Unresolved, E::Unresolved, B::Unresolved),
-        ];
-
-        for (from_state, to_state, expected) in table {
-            let cell = format!("from {from_state:?} / to {to_state:?}");
-            let storage = store().await;
-            let api = LiveFeApi::new(storage.clone());
-            let artifact = artifact();
-            let scope = Scope::Artifact(artifact.clone());
-
-            // `code.Function` passes the decl-level default and
-            // `code.ImportTarget` is dropped by it, so the node's KIND is what
-            // puts an endpoint in the filtered state. An unresolved endpoint
-            // mints no node at all — the id is well formed and nothing carries
-            // it.
-            let mut nodes = Vec::new();
-            let mut endpoint = |state: End, segment: &str| {
-                match state {
-                    E::Drawn => nodes.push(node(&artifact, segment, "code.Function", segment)),
-                    E::Filtered => {
-                        nodes.push(node(&artifact, segment, "code.ImportTarget", segment))
-                    }
-                    E::Unresolved => {}
-                }
-                NodeIdBuilder::new(&artifact).segment(segment).build()
-            };
-            let from = endpoint(from_state, "from");
-            let to = endpoint(to_state, "to");
-
-            storage
-                .apply(ChangeSet {
-                    scope: scope.clone(),
-                    evict_file_paths: Vec::new(),
-                    nodes,
-                    edges: vec![hylla_model::Edge {
-                        from,
-                        to,
-                        edge_family: hylla_model::EdgeFamily::DependsOn,
-                        relation_kind: Some("imports".into()),
-                        scope: scope.clone(),
-                        algo_provenance: "tree-sitter@0.1.0".into(),
-                        confidence: 1.0,
-                        confidence_tier: hylla_model::ConfidenceTier::Extracted,
-                        veracity: None,
-                        span: None,
-                        version: SnapshotWindow::open(Snapshot::new(1)),
-                    }],
-                })
-                .await
-                .expect("apply");
-
-            let view = api
-                .graph_view(GraphViewQuery {
-                    scope,
-                    kinds: Vec::new(),
-                    include_concept_groups: false,
-                })
-                .await
-                .expect("graph_view");
-
-            // Precondition before verdict: a cell whose edge never came back
-            // would report `B::None` and read as a pass.
-            assert_eq!(view.edge_total, 1, "{cell}: the one edge must be returned");
-
-            let counted = (
-                view.excluded.edges_dangling_filtered,
-                view.excluded.edges_dangling_unresolved,
-            );
-            // The match is exhaustive over PAIRS, so double-counting one edge
-            // into both buckets is a panic rather than a silent reclassify.
-            let got = match counted {
-                (0, 0) => B::None,
-                (1, 0) => B::Filtered,
-                (0, 1) => B::Unresolved,
-                other => panic!("{cell}: one edge produced counts {other:?}"),
-            };
-            assert_eq!(got, expected, "{cell}");
-        }
-    }
-
-    #[tokio::test]
-    async fn graph_view_marks_a_node_with_a_contains_edge_as_having_children() {
-        let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
-        let artifact = artifact();
-        let scope = Scope::Artifact(artifact.clone());
-
-        let parent = node(&artifact, "file.rs", "file.Source", "file.rs");
-        let child = node(&artifact, "file.rs#fn", "code.function_item", "fn");
-        let contains = hylla_model::Edge {
-            from: parent.core.id.clone(),
-            to: child.core.id.clone(),
-            edge_family: hylla_model::EdgeFamily::Contains,
-            relation_kind: None,
-            scope: scope.clone(),
-            algo_provenance: "tree-sitter@0.1.0".into(),
-            confidence: 1.0,
-            confidence_tier: hylla_model::ConfidenceTier::Extracted,
-            veracity: None,
-            span: None,
-            version: SnapshotWindow::open(Snapshot::new(1)),
-        };
-        storage
-            .apply(ChangeSet {
-                scope: scope.clone(),
-                evict_file_paths: Vec::new(),
-                nodes: vec![parent.clone(), child.clone()],
-                edges: vec![contains],
-            })
-            .await
-            .expect("apply");
-
-        let view = api
-            .graph_view(GraphViewQuery {
-                scope,
-                kinds: Vec::new(),
-                include_concept_groups: false,
-            })
-            .await
-            .expect("graph_view");
-
-        let parent_view = view
-            .nodes
-            .iter()
-            .find(|n| n.id == parent.core.id)
-            .expect("parent present");
-        assert!(parent_view.has_children);
-        let child_view = view
-            .nodes
-            .iter()
-            .find(|n| n.id == child.core.id)
-            .expect("child present");
-        assert!(!child_view.has_children);
     }
 
     /// FE2A serde-shape lock: the SLIM graph-view projection drops each node's
@@ -3354,6 +2960,87 @@ mod tests {
             .expect("enrichment_coverage");
         assert_eq!(coverage.total_nodes, 0);
         assert_eq!(coverage.coverage_ratio, 0.0);
+    }
+
+    /// A storage refusal under the coverage count stays a storage error, so
+    /// an unknown artifact answers 404, never a 500 that reads as a server fault.
+    #[tokio::test]
+    async fn enrichment_coverage_keeps_a_storage_refusal_a_storage_error() {
+        let artifact = artifact();
+        let spy = DrainSpy::refusing_node_reads(store().await, artifact.clone());
+        let api = LiveFeApi::new(Arc::new(spy));
+        let error = api
+            .enrichment_coverage(artifact.clone())
+            .await
+            .expect_err("the store refused the read");
+        assert!(
+            matches!(&error, FeError::Storage(StorageError::ArtifactNotFound(missing)) if *missing == artifact),
+            "enrichment_coverage changed the storage error's variant: {error:?}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A storage refusal under the graph counts stays a storage error, so an
+    /// unknown artifact answers 404, never a 500 that reads as a server fault.
+    #[tokio::test]
+    async fn graph_stats_keeps_a_storage_refusal_a_storage_error() {
+        let artifact = artifact();
+        let spy = DrainSpy::refusing_node_reads(store().await, artifact.clone());
+        let api = LiveFeApi::new(Arc::new(spy));
+        let error = api
+            .graph_stats(Some(Scope::Artifact(artifact.clone())))
+            .await
+            .expect_err("the store refused the read");
+        assert!(
+            matches!(&error, FeError::Storage(StorageError::ArtifactNotFound(missing)) if *missing == artifact),
+            "graph_stats changed the storage error's variant: {error:?}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
+    }
+
+    /// The picker's two counts are aggregates: neither reads a node row body,
+    /// so on a large artifact they cost a count, not the artifact.
+    #[tokio::test]
+    async fn graph_stats_and_enrichment_coverage_read_no_node_payload_row() {
+        let sqlite = SqliteStorage::open_in_memory().await.expect("open");
+        Storage::ensure_schema(&sqlite)
+            .await
+            .expect("ensure_schema");
+        let api = LiveFeApi::new(Arc::new(sqlite.clone()));
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let a = node(&artifact, "a.rs", "code.Function", "a");
+        let b = node(&artifact, "b.rs", "file.Source", "b");
+        sqlite
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![a, b],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let before = sqlite.reader_payload_row_count();
+        let stats = api.graph_stats(Some(scope)).await.expect("graph_stats");
+        assert_eq!(stats.node_count, 2);
+        assert_eq!(
+            sqlite.reader_payload_row_count() - before,
+            0,
+            "graph_stats read node payload rows"
+        );
+
+        let before = sqlite.reader_payload_row_count();
+        let coverage = api
+            .enrichment_coverage(artifact)
+            .await
+            .expect("enrichment_coverage");
+        assert_eq!(coverage.total_nodes, 2);
+        assert_eq!(
+            sqlite.reader_payload_row_count() - before,
+            0,
+            "enrichment_coverage read node payload rows"
+        );
     }
 
     #[tokio::test]

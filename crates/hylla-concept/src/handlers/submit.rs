@@ -41,7 +41,7 @@ use crate::{
 /// open `version_start` observed by the caller, so healing a later lineage is
 /// an in-place update rather than a backward write or history remint.
 ///
-/// **BC1 (DL-18/DL-25): committed-band, never a raw band-0 value.** The old
+/// **Committed-band, never a raw band-0 value.** The old
 /// `Snapshot(1)` was WORKING-looking (`1 % SCALE != 0`, `is_working() == true`),
 /// so a GDD-edit / reconcile residue sweep could destroy this co-written concept
 /// node as stranded working state. `Snapshot::SCALE` is committed-by-construction
