@@ -1203,7 +1203,7 @@ impl LiveFeApi {
         let declared = declarations
             .ingest_declaration(&req.artifact_type, &req.prompt_profile)
             .await?;
-        // Bit-pack the release identity FIRST — before ANY ingest write —
+        // Encode the release number FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path CLI/MCP
         // use). A malformed string fails HERE, stranding no rows; a well-formed
         // one records byte-identically, so the `snapshot_versions.version` column
@@ -5078,12 +5078,12 @@ mod tests {
         );
     }
 
-    /// G-encoding: a fe-api-recorded release version is bit-packed through the
+    /// G-encoding: a fe-api-recorded release version is encoded through the
     /// SAME shared encoding CLI/MCP use, so the stored `snapshot_versions.
-    /// version` equals `Version::from_semver(..)` byte-for-byte. Pre-fix the raw
-    /// caller `i64` was stored un-packed, mixing encodings in one column.
+    /// version` equals `Version::from_semver(..)` byte-for-byte, so one
+    /// column never mixes encodings.
     #[tokio::test]
-    async fn fe_api_release_version_bitpacks_identically_to_cli() {
+    async fn fe_api_release_version_decimal_identically_to_cli() {
         use hylla_model::ReleaseStamp;
         use hylla_model::release::Version;
         let storage = embedding_store().await;

@@ -4548,7 +4548,7 @@ mod tests {
         // A scheme-bearing row: the paired ReleaseStamp must survive the
         // JSON round-trip so scheme never decouples from its value.
         for stamp in [
-            ReleaseStamp::semver_bitpack(42),
+            ReleaseStamp::semver_decimal(42),
             ReleaseStamp::git_ordinal(3),
         ] {
             let rec = SnapshotVersion {

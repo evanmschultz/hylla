@@ -3894,7 +3894,7 @@ mod tests {
         let mapping = SnapshotVersion {
             snapshot: candidate,
             version: Some(ReleaseStamp {
-                scheme: VersionScheme::SemverBitpack,
+                scheme: VersionScheme::SemverDecimal,
                 value: 42,
             }),
             label: Some("v0.0.42".to_owned()),

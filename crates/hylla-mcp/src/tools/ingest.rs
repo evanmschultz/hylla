@@ -99,7 +99,7 @@ pub(crate) enum IngestToolError {
     /// silent `i64` wrap.
     #[error(transparent)]
     SnapshotDerive(hylla_model::ModelError),
-    /// The caller's `version` release string was not a bit-packable
+    /// The caller's `version` release string was not a decimal-encodable
     /// `major.minor.patch`. Parsed UP-FRONT (before any ingest write) via the
     /// shared [`Version::parse_semver`] — the exact encoding `hylla-cli` uses —
     /// so a malformed identity leaves NO committed band and NO mapping row, and
@@ -1237,7 +1237,7 @@ pub struct IngestParams {
     pub branch: String,
     /// Caller-supplied RELEASE identity for this ingest as a bare
     /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
-    /// UX), bit-packed via the shared [`Version::parse_semver`] and recorded
+    /// UX), encoded as a decimal number via the shared [`Version::parse_semver`] and recorded
     /// write-once in the snapshot↔version mapping (NOT the snapshot axis). The
     /// snapshot itself is auto-derived by ingest-count (next committed band), so
     /// this value never determines where the graph rows land. Taking
@@ -2119,7 +2119,7 @@ impl HyllaServer {
 
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
 
-        // Bit-pack the release identity FIRST — before ANY ingest write —
+        // Encode the release identity FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path
         // `hylla-cli` uses). A malformed string fails HERE, leaving no committed
         // band and no mapping row (disk/graph mutation must never precede a
@@ -4672,12 +4672,12 @@ mod tests {
         );
     }
 
-    /// G-encoding: an MCP-recorded release version is bit-packed through the
+    /// G-encoding: an MCP-recorded release version is encoded as a decimal number through the
     /// SAME shared encoding the CLI uses, so the stored `snapshot_versions.
     /// version` equals `Version::from_semver(..)` byte-for-byte (round-trip vs
-    /// CLI's bit-pack). Pre-fix the raw caller `i64` was stored un-packed.
+    /// CLI's decimal encoding). Pre-fix the raw caller `i64` was stored unencoded.
     #[tokio::test]
-    async fn mcp_release_version_bitpacks_identically_to_cli() {
+    async fn mcp_release_version_decimal_identically_to_cli() {
         let (server, blob_dir) = server().await;
         let repo = fixture_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
@@ -4712,12 +4712,12 @@ mod tests {
             .await
             .expect("snapshot_versions");
         // CLI records `parse_release_version -> Version::from_semver(..).value()`
-        // — the MCP surface must land the IDENTICAL packed integer.
+        // — the MCP surface must land the IDENTICAL decimal integer.
         assert_eq!(rows.len(), 1, "one mapping row recorded");
         assert_eq!(
             rows[0].version,
             Some(ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap())),
-            "MCP-recorded version == CLI SemverBitpack stamp"
+            "MCP-recorded version == CLI SemverDecimal stamp"
         );
     }
 
