@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use common::{git_available, FsFixture, GitRepoFixture};
 use hylla_app_lib::modules::fs::grep::{fs_glob, fs_grep};

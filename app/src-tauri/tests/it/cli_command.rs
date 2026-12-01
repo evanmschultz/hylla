@@ -1,4 +1,4 @@
-//! The app carries the CLI (DL-403 item 3): the app binary linked onto PATH as `hylla` is the
+//! The app carries the CLI: the app binary linked onto PATH as `hylla` is the
 //! whole `hylla` command, and opens no window. Driven through a real link to the real binary, as
 //! "Install hylla command" makes it.
 #![cfg(unix)]

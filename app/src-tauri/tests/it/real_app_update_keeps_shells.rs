@@ -14,7 +14,7 @@
 
 #![cfg(target_os = "macos")]
 
-mod real_app;
+use crate::real_app;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;

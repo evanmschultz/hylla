@@ -10,7 +10,7 @@
 
 #![cfg(target_os = "macos")]
 
-mod real_app;
+use crate::real_app;
 
 use real_app::RealApp;
 use std::path::{Path, PathBuf};

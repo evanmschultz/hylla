@@ -21,7 +21,7 @@
 //! SKIPPED; asked for with `--run-ignored`, it must run, so a missing binary
 //! fails it as NOT RUN. A spec's own SKIP fails it: it saw no app.
 
-mod real_app;
+use crate::real_app;
 
 use std::path::Path;
 

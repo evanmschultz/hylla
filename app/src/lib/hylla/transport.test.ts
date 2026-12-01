@@ -23,11 +23,11 @@ import {
  * demand: a hung or dropped IPC reply, a torn or malformed HTTP body.
  *
  * The IPC side goes through Tauri's documented boundary mock (`mockIPC`), the
- * one stand-in DL-435 names for front-end tests; the HTTP side through a
+ * one stand-in front-end tests use; the HTTP side through a
  * plain server on a real socket, so the real `fetch` reads real bytes. What
  * each Hylla route and command answers is proven against the real devserver
  * (`tests/e2e/client-routes.spec.ts`) and the real app
- * (`src-tauri/tests/real_app_board_control.rs`).
+ * (`src-tauri/tests/it/real_app_board_control.rs`).
  */
 
 afterEach(() => {
@@ -312,7 +312,7 @@ describe("httpRequest transport primitive", () => {
 });
 
 /**
- * The `invoke` leg's hard deadline (DL-27 F1): a hung command rejects as a
+ * The `invoke` leg's hard deadline: a hung command rejects as a
  * typed `tauri` error rather than pending forever and latching a poller.
  */
 describe("tauriInvoke deadline and refusals", () => {

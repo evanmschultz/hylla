@@ -1,7 +1,7 @@
 //! A home-like temp tree with an injected protected set stands in for the real
 //! ~/Pictures: the real one must never be touched to prove the guard.
 
-mod common;
+use crate::common;
 
 use std::fs::{File, FileTimes};
 use std::path::{Path, PathBuf};

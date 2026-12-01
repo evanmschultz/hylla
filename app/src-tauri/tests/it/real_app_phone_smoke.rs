@@ -11,7 +11,7 @@
 
 #![cfg(target_os = "macos")]
 
-mod real_app;
+use crate::real_app;
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};

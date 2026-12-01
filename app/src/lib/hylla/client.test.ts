@@ -25,7 +25,7 @@ import {
  * backend sends, so their refusals can be seen. What each backend does send,
  * and the request each arm makes, is proven against the real devserver
  * (`tests/e2e/client-routes.spec.ts`, `board-control-client.spec.ts`) and the
- * real app (`src-tauri/tests/real_app_board_control.rs`).
+ * real app (`src-tauri/tests/it/real_app_board_control.rs`).
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -106,7 +106,7 @@ describe("serde wire-shape fidelity", () => {
 
 /**
  * A trust decision outside the known set is a typed `decode` error, never
- * cast into a bogus union member (DL-27 F2); a stored row is never "unknown".
+ * cast into a bogus union member; a stored row is never "unknown".
  */
 describe("trust decision check", () => {
   it.each(["trusted", "denied", "unknown"])("takes %j", (token) => {

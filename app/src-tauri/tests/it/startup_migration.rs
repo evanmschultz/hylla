@@ -12,7 +12,7 @@
 //! (`background::launch`), never exec'd from the test.
 #![cfg(unix)]
 
-mod background;
+use crate::background;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

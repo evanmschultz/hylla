@@ -1,6 +1,6 @@
 //! A settings change an agent asked for survives the REAL desktop app quitting
 //! and starting again, and the person's Approve in the restarted app applies it
-//! exactly once (DL-631 item 2).
+//! exactly once.
 //!
 //! The orchestrator asks through `hylla serve` on the app's own data dir, as
 //! an agent does. The app quits through its own exit (`app_quit`, the path
@@ -17,7 +17,7 @@
 //! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
 //! it SKIPPED; asked for, a missing `HYLLA_REALAPP_BIN` fails it as NOT RUN.
 
-mod real_app;
+use crate::real_app;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -63,7 +63,7 @@ impl HeldLock {
 }
 
 /// The column the board declares for completed work, where a decided request
-/// goes (DL-561), read beside the app.
+/// goes, read beside the app.
 fn decided_column(data: &Path) -> String {
     let conn = rusqlite::Connection::open_with_flags(
         data.join("settings.db"),
@@ -467,7 +467,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         json!(["Approved. 1 change applied."]),
         "{board}"
     );
-    // Decided, it no longer waits on the person (DL-561), and the card says
+    // Decided, it no longer waits on the person, and the card says
     // what was decided rather than the ask.
     let done = decided_column(data.path());
     assert_eq!(

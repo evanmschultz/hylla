@@ -17,7 +17,7 @@ import { workWrite } from "./work-writes";
  * real route on the real stores; what the client sent is read off the
  * browser's own requests, and what the stores hold is read back through the
  * routes the screens read. The Tauri arm of the same calls runs on the real
- * app (`src-tauri/tests/real_app_board_control.rs`).
+ * app (`src-tauri/tests/it/real_app_board_control.rs`).
  *
  * The board, settings and folders are shared with every other spec, so each
  * test makes its own cards, rows, names and folders.
@@ -534,8 +534,8 @@ test.describe("the client's HTTP arm against the real backend", () => {
         const bytes = new TextDecoder().decode(
           await client.attachmentRead(file.attachment_id, file.size),
         );
-        // "Trusted" trusts the folder, on the one trusted-folders list
-        // (DL-677 item 3, DL-680 item 1); no per-file row is kept for it.
+        // "Trusted" trusts the folder, on the one trusted-folders list;
+        // no per-file row is kept for it.
         const decisions = await client.fileTrustList();
         const folders = await client.trustList();
         const revoked = await client.trustRevoke(trusted.trusted_folder);
@@ -638,7 +638,7 @@ test.describe("the client's HTTP arm against the real backend", () => {
     expect(got.trusted.state).toBe("trusted");
     expect(got.bytes).toBe(readFileSync(linked, "utf8"));
     // The answer trusts the file's folder, on the one trusted-folders list,
-    // and leaves no per-file row (DL-677 item 3, DL-680 item 1).
+    // and leaves no per-file row.
     expect(got.facts.folder).toBe(repo);
     expect(got.trusted.trusted_folder).toBe(repo);
     expect(got.folderRow).toMatchObject({
