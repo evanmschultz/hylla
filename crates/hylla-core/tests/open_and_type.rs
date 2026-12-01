@@ -60,6 +60,11 @@ const SECRET: &str = "word-7f3a9c1e-secret";
 const SESSION: &str = "agent-1";
 /// The space a session made for an agent belongs to.
 const SPACE: &str = "space-7";
+/// The terminal type a launch tells its shell.
+const LAUNCH_TERM: &str = "xterm-256color";
+/// How long a stand-in listens, after it answered the open, to hear that the call types nothing
+/// before the shell's first output. A call that typed at once is heard far sooner.
+const QUIET: Duration = Duration::from_millis(200);
 /// The variable that names the test faults a debug daemon plays.
 const FAULT_VAR: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
 
@@ -201,7 +206,11 @@ fn says_nothing_secret(outcome: Outcome, line: &[u8]) {
         format!("{outcome:#?}"),
         outcome.to_string(),
     ];
-    if let Outcome::NotTried(why) | Outcome::NotCreated(why) | Outcome::Unknown(why) = outcome {
+    if let Outcome::NotTried(why)
+    | Outcome::NotCreated(why)
+    | Outcome::NotTyped(why)
+    | Outcome::Unknown(why) = outcome
+    {
         texts.extend([format!("{why:?}"), why.to_string()]);
     }
     for text in texts {
@@ -641,6 +650,13 @@ fn created_answer() -> Vec<u8> {
     attached_answer(true)
 }
 
+/// [`created_answer`], then the new shell's first output, its prompt, so the call types.
+fn prompted_answer() -> Vec<u8> {
+    let mut answer = created_answer();
+    proto::write_frame(&mut answer, Tag::Output, b"$ ").expect("frame the prompt");
+    answer
+}
+
 /// The answer of a daemon that attached the call, which says whether it `created` the session,
 /// with an empty replay.
 fn attached_answer(created: bool) -> Vec<u8> {
@@ -778,8 +794,8 @@ fn a_line_the_daemon_speaks_against_is_unknown_and_is_written_once() {
     let socket = dir.path().join("s.sock");
     let line = b"echo typed";
     let seen = stand_in(&socket, |mut stream| {
-        // One write, so the word against the line waits before the call can type.
-        let mut answer = created_answer();
+        // One write, so the word against the line waits before the call's line is read.
+        let mut answer = prompted_answer();
         proto::write_frame(&mut answer, Tag::TakenOver, &[]).expect("frame the take-over");
         stream.write_all(&answer).expect("answer the open");
         frames_until_closed(&mut stream)
@@ -834,16 +850,16 @@ fn a_daemon_gone_before_its_answer_is_unknown() {
     recorded(&seen);
 }
 
-/// It fails when a shell that ended at once is reported as typed, or when the line is written
-/// more than once.
+/// It fails when a shell that ended at once after its prompt is reported as typed, or when the
+/// line is written more than once.
 #[test]
 fn a_shell_that_ends_at_once_is_unknown_and_is_written_once() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
     let line = b"echo typed";
     let seen = stand_in(&socket, |mut stream| {
-        // One write, so the exit waits before the call can type.
-        let mut answer = created_answer();
+        // One write, so the exit waits before the call's line is read.
+        let mut answer = prompted_answer();
         let exit = Exited {
             code: Some(0),
             signal: None,
@@ -863,6 +879,176 @@ fn a_shell_that_ends_at_once_is_unknown_and_is_written_once() {
     );
 }
 
+/// The answer of a daemon that created the session, whose replay holds `replay`: what the shell
+/// printed before the call was attached.
+fn replayed_answer(replay: &[u8]) -> Vec<u8> {
+    let attached = Attached {
+        pid: 1,
+        created: true,
+        truncated: false,
+        replay_bytes: replay.len() as u64,
+        cols: 80,
+        rows: 24,
+        offset: 0,
+        resumed: false,
+        sizes: Vec::new(),
+        input_timeout_ms: None,
+        space: None,
+    };
+    let mut answer = Vec::new();
+    proto::write_json(&mut answer, Tag::Attached, &attached).expect("frame the answer");
+    proto::write_frame(&mut answer, Tag::Replay, replay).expect("frame the replay");
+    answer
+}
+
+/// Fails the test when the call writes anything on `stream` within [`QUIET`].
+fn nothing_written_yet(stream: &mut UnixStream, case: &str) {
+    stream
+        .set_read_timeout(Some(QUIET))
+        .expect("listen for a while");
+    match proto::read_frame(stream) {
+        Err(ProtoError::Io(e))
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) => {}
+        other => panic!("{case}: the call wrote before the shell showed anything: {other:?}"),
+    }
+    stream
+        .set_read_timeout(Some(BOUND))
+        .expect("bound the stand-in's reads");
+}
+
+/// It fails when the call types before the new shell has shown output, or does not type once it
+/// has: output the daemon's answer replays, output that comes late but inside the bound, and
+/// output that comes in pieces after an empty frame. The stand-in shows the line back once it
+/// has read it, after the rest of the shell's output.
+#[test]
+fn the_line_is_typed_only_after_the_shell_s_first_output() {
+    #[derive(Clone, Copy)]
+    struct Case {
+        name: &'static str,
+        replay: &'static [u8],
+        late: bool,
+        pieces: &'static [&'static [u8]],
+        after: &'static [u8],
+    }
+    let cases = [
+        Case {
+            name: "in the replay",
+            replay: b"$ ",
+            late: false,
+            pieces: &[],
+            after: b"",
+        },
+        Case {
+            name: "late, inside the bound",
+            replay: b"",
+            late: true,
+            pieces: &[b"welcome
+$ "],
+            after: b"",
+        },
+        Case {
+            name: "in pieces after an empty frame",
+            replay: b"",
+            late: true,
+            pieces: &[b"", b"$"],
+            after: b" ",
+        },
+    ];
+    let line = b"echo typed";
+    for case in cases {
+        let dir = socket_dir();
+        let socket = dir.path().join("s.sock");
+        let seen = stand_in(&socket, move |mut stream| {
+            stream
+                .write_all(&replayed_answer(case.replay))
+                .expect("answer the open");
+            if case.late {
+                nothing_written_yet(&mut stream, case.name);
+            }
+            for piece in case.pieces {
+                proto::write_frame(&mut stream, Tag::Output, piece).expect("show a piece");
+            }
+            let input = proto::read_frame(&mut stream).expect("read the line");
+            let mut shown = case.after.to_vec();
+            shown.extend_from_slice(b"echo typed\r\n");
+            proto::write_frame(&mut stream, Tag::Output, &shown).expect("show the line");
+            (input, frames_until_closed(&mut stream))
+        });
+
+        let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+        assert_eq!(outcome, Outcome::Typed, "{}", case.name);
+        let (input, rest) = recorded(&seen);
+        assert_eq!(
+            input,
+            Some((Tag::Input, b"echo typed\r".to_vec())),
+            "{}",
+            case.name
+        );
+        assert!(
+            rest.is_empty(),
+            "{}: frames after the line: {rest:?}",
+            case.name
+        );
+    }
+}
+
+/// It fails when a shell that shows nothing within the bound gets the line, when the call
+/// outruns its bound or tells it as anything but not typed for that reason, or when the call
+/// does not ask the daemon to close that terminal on its own connection.
+#[test]
+fn a_shell_that_shows_nothing_gets_no_line_and_its_terminal_is_closed() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        frames_until_closed(&mut stream)
+    });
+    let line = b"echo typed";
+
+    let (outcome, took) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
+    assert_eq!(outcome, Outcome::NotTyped(Reason::ShellSilent));
+    waited_the_bound_out(took);
+    says_nothing_secret(outcome, line);
+    assert_eq!(
+        recorded(&seen),
+        vec![(Tag::Close, Vec::new())],
+        "frames after the open request"
+    );
+}
+
+/// It fails when a shell that ends before it shows anything gets the line, or is told as
+/// anything but not typed because the shell ended.
+#[test]
+fn a_shell_that_ends_before_it_shows_anything_gets_no_line() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let seen = stand_in(&socket, |mut stream| {
+        let mut answer = created_answer();
+        let exit = Exited {
+            code: Some(1),
+            signal: None,
+        };
+        proto::write_json(&mut answer, Tag::Exit, &exit).expect("frame the exit");
+        stream.write_all(&answer).expect("answer the open");
+        frames_until_closed(&mut stream)
+    });
+    let line = b"echo typed";
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::NotTyped(Reason::ShellEnded));
+    says_nothing_secret(outcome, line);
+    let frames = recorded(&seen);
+    assert!(
+        frames.is_empty(),
+        "frames after the open request: {frames:?}"
+    );
+}
+
 /// It fails when a failed write of the line is reported as typed or as anything but a write
 /// that failed, or when the line is written again on a new connection. The line is far longer
 /// than a socket holds, so its write is still under way when the stand-in reads its start and
@@ -875,7 +1061,7 @@ fn a_line_whose_write_fails_is_unknown_and_is_not_written_again() {
     let (returned, go) = mpsc::channel::<()>();
     let seen = stand_in(&socket, move |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         let mut head = [0_u8; 5];
         stream
@@ -920,7 +1106,7 @@ fn a_bound_that_ends_after_the_line_was_written_is_unfinished_and_nothing_is_wri
     let line = b"echo typed";
     let seen = stand_in(&socket, |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         frames_until_closed(&mut stream)
     });
@@ -945,7 +1131,7 @@ fn the_line_s_bytes_with_others_between_them_do_not_prove_it() {
     let line = b"echo typed";
     let seen = stand_in(&socket, |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         let input = proto::read_frame(&mut stream).expect("read the line");
         proto::write_frame(&mut stream, Tag::Output, b"$ e-c-h-o- -t-y-p-e-d\r\n")
@@ -969,7 +1155,7 @@ fn the_line_s_end_in_one_run_across_frames_proves_it() {
     let line = b"echo typed";
     let seen = stand_in(&socket, |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         let input = proto::read_frame(&mut stream).expect("read the line");
         for part in [&b"$ echo t"[..], &b"yped\r\n"[..]] {
@@ -995,7 +1181,7 @@ fn the_line_s_end_shown_in_colour_proves_it() {
     let line = b"echo typed";
     let seen = stand_in(&socket, |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         let input = proto::read_frame(&mut stream).expect("read the line");
         let shown = b"$ \x1b[31me\x1b[0mcho ty\x1b]0;title\x07ped\x1b[K\r\n";
@@ -1023,7 +1209,7 @@ fn a_long_line_wrapped_inside_its_end_proves_it() {
     let shown = line.clone();
     let seen = stand_in(&socket, move |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         let input = proto::read_frame(&mut stream).expect("read the line");
         let mut head = b"$ ".to_vec();
@@ -1056,7 +1242,7 @@ fn shown_wrapped_at(line: &[u8], ats: &'static [usize], cols: u16, within: Durat
     let shown = line.to_vec();
     let seen = stand_in(&socket, move |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         let input = proto::read_frame(&mut stream).expect("read the line");
         let mut out = b"$ ".to_vec();
@@ -1109,7 +1295,7 @@ fn the_line_s_bytes_each_on_its_own_line_do_not_prove_it() {
     let line = b"true";
     let seen = stand_in(&socket, |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         let input = proto::read_frame(&mut stream).expect("read the line");
         proto::write_frame(&mut stream, Tag::Output, b"t\r\nr\r\nu\r\ne\r\n")
@@ -1157,7 +1343,7 @@ fn a_bound_that_ends_inside_a_frame_is_unfinished_and_the_caller_ends_the_connec
     let line = b"echo typed";
     let seen = stand_in(&socket, |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         let input = proto::read_frame(&mut stream).expect("read the line");
         let header = [Tag::Output as u8, 0, 0, 0, 16];
@@ -1231,7 +1417,7 @@ fn a_connection_lost_after_the_line_is_unchecked_and_the_line_is_not_written_aga
     let line = b"echo typed";
     let seen = stand_in(&socket, |mut stream| {
         stream
-            .write_all(&created_answer())
+            .write_all(&prompted_answer())
             .expect("answer the open");
         // Leaving once the line is read ends the connection before the line is shown.
         proto::read_frame(&mut stream).expect("read the line")
@@ -1267,7 +1453,9 @@ fn a_line_the_shell_never_took_is_dropped_and_not_written_again() {
             let frame = proto::read_frame(&mut first).expect("read a frame");
             assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
         }
-        first.write_all(&created_answer()).expect("answer the open");
+        first
+            .write_all(&prompted_answer())
+            .expect("answer the open");
         let input = proto::read_frame(&mut first).expect("read the line");
         let stalled = InputStalled {
             undelivered: 11,
@@ -1354,7 +1542,9 @@ fn a_line_dropped_and_then_shown_on_the_joined_connection_is_still_dropped() {
             let frame = proto::read_frame(&mut first).expect("read a frame");
             assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
         }
-        first.write_all(&created_answer()).expect("answer the open");
+        first
+            .write_all(&prompted_answer())
+            .expect("answer the open");
         let input = proto::read_frame(&mut first).expect("read the line");
         let stalled = InputStalled {
             undelivered: 11,
@@ -1409,15 +1599,9 @@ fn a_line_dropped_and_then_shown_on_the_joined_connection_is_still_dropped() {
 /// twice. The program is `/bin/sh` itself: its script word appends each word after its name to a
 /// file, on a line of its own. Each `!!` follows a lone quote, so a history scanner that took an
 /// escaped quote as opening a quoted run would find it outside quotes and expand it.
-///
-/// On Linux the kernel can put the new shell's first prompt inside the echo of a line typed before
-/// that prompt, and the proof of a typed line then misses. The test is off there until the proof
-/// holds; card 6991a645-b072-4f49-86eb-875c6471f169.
+/// The terminal type is the one a launch tells its shell, whose line editor wraps a long line
+/// where the proof can read it; the line is typed once the shell has shown its prompt.
 #[test]
-#[cfg_attr(
-    target_os = "linux",
-    ignore = "turn back on and fix once the feature is built; card 6991a645-b072-4f49-86eb-875c6471f169"
-)]
 fn a_launch_line_of_hundreds_of_bytes_is_typed_narrow_and_runs_once_with_its_words() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
@@ -1465,6 +1649,11 @@ fn a_launch_line_of_hundreds_of_bytes_is_typed_narrow_and_runs_once_with_its_wor
     );
     let mut open = shell(SESSION, &folder);
     open.cols = 40;
+    for (key, value) in &mut open.env {
+        if key == "TERM" {
+            *value = LAUNCH_TERM.into();
+        }
+    }
 
     let (outcome, _) = call(&socket, open, &line, CALL);
     assert_eq!(

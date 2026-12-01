@@ -2,9 +2,13 @@
 //!
 //! This is a client of the daemon over its socket. It sends one request that only creates: a
 //! session of that name that is already there is left as it is, and its client keeps it. Only
-//! when the daemon answers that it created the session does it write the line, once, on that
-//! same connection. Once the terminal shows the line back and starts a new line, it lets go of
-//! the connection, and the shell runs on.
+//! when the daemon answers that it created the session, and only once the new shell has shown
+//! its first output, does it write the line, once, on that same connection. Any output counts,
+//! a banner too, and so does output the daemon's answer replays. So nothing is typed ahead of the
+//! shell, and its first prompt cannot land inside the line's echo. A shell that shows nothing
+//! within the call's bound gets no line: the call asks the daemon to close that terminal. Once
+//! the terminal shows the line back and starts a new line, it lets go of the connection, and the
+//! shell runs on.
 //!
 //! The open request's environment can hold a secret word. Nothing here formats the request, its
 //! environment or the line. Every reason an outcome carries is fixed words. The daemon's own
@@ -41,6 +45,10 @@ const WAITING: u8 = 0;
 const WRITING: u8 = 1;
 /// The caller stopped waiting before the line was written. The line is never written.
 const GIVEN_UP: u8 = 2;
+/// The daemon created the session, and the shell has shown no output yet. The caller still
+/// waits, and the line is not written. A caller whose bound ends here answers that the shell
+/// showed nothing, and the talking thread then closes the terminal.
+const HEARING: u8 = 3;
 
 /// How one call of [`open_and_type()`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +77,12 @@ pub enum Outcome {
     /// The daemon already held a session of that name. Nothing was typed into it, nothing was
     /// attached to it, and its client was not taken over.
     Existing,
+    /// The daemon created the session, and nothing was typed into it. With
+    /// [`Reason::ShellSilent`] the shell showed no output within the bound, and the call asks the
+    /// daemon, on its own connection to that session, to close the terminal; that close is sent
+    /// by the talking thread, can come just after the call returns, and is not confirmed. With
+    /// [`Reason::ShellEnded`] the shell ended before it showed any output.
+    NotTyped(Reason),
     /// The open request may have been written, so the shell may exist and may hold the
     /// environment. The line was written at most once. Nothing more is written. A connection
     /// the daemon answered is let go of, at the latest when the talking thread ends, so a
@@ -84,6 +98,9 @@ impl fmt::Display for Outcome {
             Self::NotCreated(why) => write!(f, "no terminal was opened: {why}"),
             Self::Existing => {
                 f.write_str("a terminal of that name was already there; nothing was typed")
+            }
+            Self::NotTyped(why) => {
+                write!(f, "the terminal was opened and nothing was typed: {why}")
             }
             Self::Unknown(why) => write!(f, "the terminal may be open and the line lost: {why}"),
         }
@@ -155,6 +172,14 @@ pub enum Reason {
     /// The shell ended.
     #[error("the shell ended")]
     ShellEnded,
+    /// The shell showed no output within the bound, so the line was not written. The daemon was
+    /// asked to close the terminal.
+    #[error("the shell showed nothing within the bound; the terminal was asked to close")]
+    ShellSilent,
+    /// The connection failed after the daemon created the session and before the shell showed any
+    /// output. The line was not written.
+    #[error("the connection failed before the shell showed any output; nothing was typed")]
+    Unheard,
     /// The connection failed after the line was written.
     #[error("the connection failed after the line was written")]
     Unchecked,
@@ -216,9 +241,18 @@ pub(crate) fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
 }
 
 /// Asks the session daemon on `socket` to open `open` and, only if the daemon says it created
-/// the session, types `line` into it once, followed by a carriage return. It waits until the
-/// terminal shows the line's end back and starts a new line. Then it lets go of the connection:
-/// the shell runs on, and another client can attach to it.
+/// the session, waits for the shell's first output and then types `line` into it once, followed
+/// by a carriage return. It waits until the terminal shows the line's end back and starts a new
+/// line. Then it lets go of the connection: the shell runs on, and another client can attach to
+/// it.
+///
+/// Any output of the new session is its first output: what the daemon's answer replays, or a
+/// frame of output after it. Output read before the line is written is never read as the line's
+/// echo: the proof reads only frames read after the write, and a frame is read whole on one side
+/// of the write. A shell that shows nothing before the bound ends gets no line, and the call is
+/// [`Outcome::NotTyped`] with [`Reason::ShellSilent`]: the talking thread sends the daemon's
+/// close for that session on its own connection, which hangs the shell up. A shell that ends
+/// before it shows anything is [`Outcome::NotTyped`] with [`Reason::ShellEnded`].
 ///
 /// `line` is one line of plain bytes with a character other than a space: one that holds a line
 /// end or another control byte, or only spaces, is not sent, and the call is
@@ -238,7 +272,9 @@ pub(crate) fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
 /// - Until the line's write ends, each of its reads and writes waits at most the time the bound
 ///   had left when it connected. So it ends at most that long after the daemon last moved a
 ///   byte. A daemon that moves a byte within each such wait keeps it for as long as it goes on
-///   sending its answer or taking the line.
+///   sending its answer or taking the line. The wait for the shell's first output is such a read,
+///   so the thread hears that the shell stayed silent, and sends the close, at most that long
+///   after the call began.
 /// - Once the line is written, the thread hands the caller the connection before it reads.
 ///   The caller ends the connection at its bound, which ends any read the thread is in, a frame
 ///   that stops part way among them. A thread that hands the connection over only after the
@@ -283,6 +319,13 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
         .is_ok()
     {
         return Outcome::Unknown(Reason::Unanswered);
+    }
+    // The session was made and its shell has shown nothing: the talking thread closes it.
+    if state
+        .compare_exchange(HEARING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        return Outcome::NotTyped(Reason::ShellSilent);
     }
     // The write began. The talking thread may have ended as the bound did.
     loop {
@@ -329,11 +372,29 @@ fn talk(
     }
     // The caller's bound ended first: it has answered already, and no line is written.
     if state
-        .compare_exchange(WAITING, WRITING, Ordering::SeqCst, Ordering::SeqCst)
+        .compare_exchange(WAITING, HEARING, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
         let_go(client);
         return Outcome::Unknown(Reason::Unanswered);
+    }
+    let ended = first_output(&mut client, deadline, state).err();
+    let next = if ended.is_some() { GIVEN_UP } else { WRITING };
+    // A caller whose bound ended while the shell had shown nothing has answered that it stayed
+    // silent, so its terminal is closed, whatever came after.
+    if state
+        .compare_exchange(HEARING, next, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return silent(client);
+    }
+    match ended {
+        None => {}
+        Some(Outcome::NotTyped(Reason::ShellSilent)) => return silent(client),
+        Some(outcome) => {
+            let_go(client);
+            return outcome;
+        }
     }
     // The one write of the line. A failure drops the client, which closes its connection.
     if client.send(&typing.typed).is_err() {
@@ -390,6 +451,45 @@ fn not_started(words: &str) -> bool {
     NOT_STARTED_WORDS
         .iter()
         .any(|start| words.starts_with(start))
+}
+
+/// Waits on `client`, a connection to a session the daemon has just created, until the shell
+/// has shown its first output, and gives `Ok` then. The replay the daemon's answer carried
+/// counts. The bytes read here are dropped: they come before the line, so they are never its
+/// echo. Each read waits at most the time the bound had left when the call connected, and none
+/// starts once `deadline` has passed or the caller has stopped waiting. The `Err` is how the
+/// call ends instead, with nothing typed.
+fn first_output(client: &mut Client, deadline: Instant, state: &AtomicU8) -> Result<(), Outcome> {
+    if !client.replay().is_empty() {
+        return Ok(());
+    }
+    loop {
+        if Instant::now() >= deadline || state.load(Ordering::SeqCst) != HEARING {
+            return Err(Outcome::NotTyped(Reason::ShellSilent));
+        }
+        match client.next_event() {
+            Ok(Event::Output(bytes)) if !bytes.is_empty() => return Ok(()),
+            Ok(Event::Output(_)) => {}
+            Ok(Event::Exit(_)) => return Err(Outcome::NotTyped(Reason::ShellEnded)),
+            Err(ClientError::NoReply { .. }) => {
+                return Err(Outcome::NotTyped(Reason::ShellSilent));
+            }
+            Err(ClientError::TakenOver) => return Err(Outcome::Unknown(Reason::TakenOver)),
+            Ok(Event::InputDropped { .. }) | Err(_) => {
+                return Err(Outcome::Unknown(Reason::Unheard));
+            }
+        }
+    }
+}
+
+/// Ends the terminal of a shell that showed nothing, through the daemon's close for the session
+/// `client` is attached to, and lets go of the connection. The daemon hangs the shell up; it
+/// reads the close before the connection's end, as frames come in order. A close that cannot be
+/// sent is not tried again.
+fn silent(mut client: Client) -> Outcome {
+    let _ = client.close();
+    let_go(client);
+    Outcome::NotTyped(Reason::ShellSilent)
 }
 
 /// Lets go of a connection on which nothing was typed. The session keeps running.
@@ -738,6 +838,60 @@ mod tests {
             "the call wrote {} bytes after the answer",
             rest.len()
         );
+    }
+
+    /// It fails when the talking thread writes the line after the caller gave up while the shell
+    /// had shown nothing, or does not then close the terminal. The stand-in shows output only
+    /// once the caller has given up.
+    #[test]
+    fn output_after_the_caller_gave_up_on_a_silent_shell_gets_no_line() {
+        let (_dir, socket, listener) = listener();
+        let state = Arc::new(AtomicU8::new(WAITING));
+        let caller = Arc::clone(&state);
+        let stand_in = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept the call");
+            stream
+                .set_read_timeout(Some(BOUND))
+                .expect("bound the stand-in's reads");
+            for wanted in [Tag::Hello, Tag::Create] {
+                let frame = proto::read_frame(&mut stream).expect("read a frame");
+                assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
+            }
+            stream
+                .write_all(&created_answer())
+                .expect("answer the open");
+            // The caller's bound ends while the call waits for the shell's first output.
+            let deadline = Instant::now() + BOUND;
+            while caller
+                .compare_exchange(HEARING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "the call did not wait for output within {BOUND:?}"
+                );
+                thread::yield_now();
+            }
+            proto::write_frame(&mut stream, Tag::Output, b"$ ").expect("show the prompt");
+            let mut frames = Vec::new();
+            while let Ok(Some((tag, body))) = proto::read_frame(&mut stream) {
+                frames.push((tag, body));
+            }
+            frames
+        });
+        let (tx, _rx) = mpsc::channel();
+        let typing = Typing::new(b"echo typed");
+        let outcome = talk(
+            &socket,
+            shell(),
+            &typing,
+            Instant::now() + BOUND,
+            &state,
+            &tx,
+        );
+        assert_eq!(outcome, Outcome::NotTyped(Reason::ShellSilent));
+        let frames = stand_in.join().expect("the stand-in ran");
+        assert_eq!(frames, vec![(Tag::Close, Vec::new())]);
     }
 
     /// It fails when the talking thread connects once the caller has given up.
