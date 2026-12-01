@@ -9,6 +9,7 @@ describe("quiet calls", () => {
     expect([...QUIET_CALLS.keys()]).toEqual([
       "hylla_kanban_board_mark",
       "hylla_kanban_board_since",
+      "hylla_kanban_board_graph",
       "hylla_workflow_events",
       "pty_pause",
       "pty_resume",
@@ -21,6 +22,7 @@ describe("quiet calls", () => {
 
   it("calls a listed command quiet and leaves every other unmarked", () => {
     expect(paceOf("hylla_kanban_board_mark")).toBe("quiet");
+    expect(paceOf("hylla_kanban_board_graph")).toBe("quiet");
     expect(paceOf("pty_write")).toBeUndefined();
     expect(paceOf("hylla_draft_save")).toBeUndefined();
   });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { benchGraph } from "./benchGraph";
-import { benchAdjacency, chainOf, parseBenchQuery } from "./FlowBench";
+import { parseBenchQuery } from "./FlowBench";
+import { chainOf, flowAdjacency } from "./flowChain";
 import { EdgeKind, levelLayout } from "./layout/levelLayout";
 
 describe("benchGraph", () => {
@@ -65,7 +66,7 @@ describe("parseBenchQuery", () => {
 
   it("finds a box's chain from an index built once, at the size of a large bench", () => {
     const small = benchGraph(300, 6, { waitEvery: 7 });
-    const links = benchAdjacency(small);
+    const links = flowAdjacency(small);
     // Every box and level edge above and below box 40, found by looking at every edge.
     const reach = (from: Int32Array, to: Int32Array) => {
       const nodes = new Set([40]);
@@ -92,7 +93,7 @@ describe("parseBenchQuery", () => {
     );
 
     const large = benchGraph(200_000, 100);
-    const all = benchAdjacency(large);
+    const all = flowAdjacency(large);
     // Every read of the index is counted: the walk reads each box and edge
     // of the chain a few times, never every edge for every box.
     let reads = 0;

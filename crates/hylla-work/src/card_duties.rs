@@ -6,6 +6,8 @@
 //! the card gets no duty and no count. A blocker the reader may not be told of
 //! is counted, never named.
 
+use std::collections::HashMap;
+
 use futures::TryStreamExt;
 use hylla_model::{Edge, Node, NodeId, Snapshot};
 use hylla_settings::BoardNames;
@@ -14,6 +16,28 @@ use crate::assignment::{HolderEnded, assignment_of, card_and_duty_of, is_duty_ed
 use crate::queue::sees_blocker_past_unreadable;
 use crate::sight::Subject;
 use crate::{Sight, WorkEdgeKind, WorkError, WorkGraph, decode};
+
+/// Each card of `cards`, in that order, with the duty rows among `rows` that
+/// sit on it. A row on no card of `cards` is dropped; a card named twice gets
+/// its rows at its first place.
+fn duties_by_card(cards: &[NodeId], rows: Vec<Node>) -> Vec<(NodeId, Vec<Node>)> {
+    let mut place: HashMap<&NodeId, usize> = HashMap::with_capacity(cards.len());
+    for (index, card) in cards.iter().enumerate() {
+        place.entry(card).or_insert(index);
+    }
+    let mut groups: Vec<(NodeId, Vec<Node>)> = cards
+        .iter()
+        .map(|card| (card.clone(), Vec::new()))
+        .collect();
+    for row in rows {
+        if let Some((card, _)) = card_and_duty_of(&row.core.id)
+            && let Some(&index) = place.get(&card)
+        {
+            groups[index].1.push(row);
+        }
+    }
+    groups
+}
 
 /// One duty on a card, as a card read shows it. Its blockers and their count
 /// mirror the queue's row for the same duty.
@@ -157,19 +181,33 @@ impl WorkGraph {
                     .await?
             }
         };
-        let mut groups: Vec<(NodeId, Vec<Node>)> = cards
-            .iter()
-            .map(|card| (card.clone(), Vec::new()))
-            .collect();
-        for row in rows {
-            let Some((card, _)) = card_and_duty_of(&row.core.id) else {
-                continue;
-            };
-            if let Some((_, group)) = groups.iter_mut().find(|(on, _)| *on == card) {
-                group.push(row);
-            }
+        self.duties_seen(duties_by_card(cards, rows), at, sight, names)
+            .await
+    }
+
+    /// The duties on each of `cards` at `at`, in the order given, each as
+    /// [`card_duties_at`](Self::card_duties_at) reads it for one card.
+    ///
+    /// It reads every duty row open at `at` in one scan and keeps those on
+    /// `cards`, so a read of most of the board's cards pays one read for the
+    /// duties, never one seek a card. A duty an older build wrote with no
+    /// edge to its card is found by its id, as the scan finds every row.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn board_duties_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+        sight: &Sight,
+        names: &BoardNames,
+    ) -> Result<Vec<CardDuties>, WorkError> {
+        if cards.is_empty() {
+            return Ok(Vec::new());
         }
-        self.duties_seen(groups, at, sight, names).await
+        let rows = self.assignment_nodes_at(at).await?;
+        self.duties_seen(duties_by_card(cards, rows), at, sight, names)
+            .await
     }
 
     /// The duties each card's rows hold, as `sight` may see them, in the order
