@@ -583,7 +583,7 @@ impl Watching {
             }
             assert!(
                 Instant::now() < deadline,
-                "never {what}; saw {:?}",
+                "never {what}{note}; saw {:?}",
                 tail(&text)
             );
             thread::sleep(Duration::from_millis(10));
