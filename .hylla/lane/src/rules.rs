@@ -156,6 +156,22 @@ pub enum Refusal {
     )]
     PushedHeadClosed { head: String, number: u64 },
     #[error(
+        "the lane's head {local} holds commits newer than the pushed head {head}, whose hosted gate {state}; nothing was pushed: lane land --hosted --pushed-head lands the pushed head as it is and leaves the lane's newer commits unpushed, and lane land --hosted --push-head pushes the lane's head, which cancels the pushed head's run."
+    )]
+    AheadOfPushedHead {
+        head: String,
+        local: String,
+        state: String,
+    },
+    #[error(
+        "the lane's head {head}, pushed as --push-head asked, has no passing hosted gate ({reason}); do what the reason names, then run lane land --hosted again."
+    )]
+    PushedLaneHeadNotHosted { head: String, reason: String },
+    #[error(
+        "origin's {branch} holds no commit the lane's head is ahead of, so --pushed-head has nothing to land; run lane land --hosted without it."
+    )]
+    NoPushedHead { branch: String },
+    #[error(
         "origin's {branch} holds commits this lane does not; bring them in or pick a new branch, and never force a push."
     )]
     RemoteDiverged { branch: String },
@@ -228,6 +244,9 @@ impl Refusal {
             Self::NotHosted { .. } => "NotHosted",
             Self::PushedHeadNotHosted { .. } => "PushedHeadNotHosted",
             Self::PushedHeadClosed { .. } => "PushedHeadClosed",
+            Self::AheadOfPushedHead { .. } => "AheadOfPushedHead",
+            Self::PushedLaneHeadNotHosted { .. } => "PushedLaneHeadNotHosted",
+            Self::NoPushedHead { .. } => "NoPushedHead",
             Self::RemoteDiverged { .. } => "RemoteDiverged",
             Self::PrNotMain { .. } => "PrNotMain",
             Self::PrHeadMoved { .. } => "PrHeadMoved",
@@ -383,6 +402,16 @@ mod tests {
                 head: "h".into(),
                 number: 1,
             },
+            Refusal::AheadOfPushedHead {
+                head: "h".into(),
+                local: "l".into(),
+                state: "passed".into(),
+            },
+            Refusal::PushedLaneHeadNotHosted {
+                head: "h".into(),
+                reason: "r".into(),
+            },
+            Refusal::NoPushedHead { branch: "a".into() },
             Refusal::RemoteDiverged { branch: "a".into() },
             Refusal::PrNotMain {
                 number: 1,
