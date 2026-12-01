@@ -1472,7 +1472,7 @@ mod tests {
             (("build.Lockfile.Pdm", None, None), LOCK_FILE, "nothing"),
             (("deps.Package.npm", None, None), NO_CONTENT, "package"),
             (("build.LockfileX", None, Some((0, 10))), ELIGIBLE, "no dot"),
-            (("build.Dockerfile", None, Some((0, 10))), ELIGIBLE, "other"),
+            (("ci.Workflow", None, Some((0, 10))), ELIGIBLE, "other"),
             (
                 ("Build.Lockfile.Cargo", None, Some((0, 10))),
                 ELIGIBLE,

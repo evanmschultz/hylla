@@ -607,7 +607,7 @@ mod tests {
             Ok(Eligibility::Summarizable)
         );
         assert!(matches!(
-            policy.classify(&node_with_kind("build.Dockerfile")),
+            policy.classify(&node_with_kind("build.Lockfile.Npm")),
             Err(EligibilityError::UnknownKind { .. })
         ));
     }
