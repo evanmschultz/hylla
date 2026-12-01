@@ -346,8 +346,8 @@ dependencies = [
 
 [[package]]
 name = "bage"
-version = "0.21.0"
-source = "git+https://github.com/hylla-io/bage?tag=v0.21.0#599a7f3554cb7974c59ba65229c247a8dcdeda12"
+version = "0.22.0"
+source = "git+https://github.com/hylla-io/bage?tag=v0.22.0#f3d7787a0007075a09ed8be71592c246415898ce"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-agent-launch"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "camino",
@@ -2504,11 +2504,11 @@ dependencies = [
 
 [[package]]
 name = "hylla-agent-skill"
-version = "0.0.15"
+version = "0.0.16"
 
 [[package]]
 name = "hylla-audit"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "camino",
  "hylla-sqlite",
@@ -2522,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-blob-fs"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "camino",
@@ -2537,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-board-embed"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "hylla-model",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-build-clean"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "camino",
@@ -2561,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-chat-client"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "hylla-config",
  "hylla-llm",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-checks"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "futures",
@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-cli"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "camino",
@@ -2641,7 +2641,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-concept"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "futures",
@@ -2666,7 +2666,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-config"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "camino",
  "dirs",
@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-core"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "hylla-config",
  "hylla-runtime",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-deps"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bage",
  "camino",
@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-doc"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "camino",
  "hylla-blob-fs",
@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-enrich"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "camino",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-fe-api"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "axum",
@@ -2792,7 +2792,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-findings"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "camino",
  "pretty_assertions",
@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-foundation"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2833,7 +2833,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-gdd"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bage",
  "camino",
@@ -2850,7 +2850,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-harness"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "camino",
  "hylla-agent-skill",
@@ -2879,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-ingest"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "bage",
@@ -2916,7 +2916,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-lane"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "camino",
  "clap",
@@ -2928,7 +2928,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-llm"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "hylla-llm",
@@ -2944,7 +2944,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-log"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "hylla-config",
  "log",
@@ -2955,7 +2955,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-mcp"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "camino",
@@ -3004,7 +3004,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-model"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "camino",
  "pretty_assertions",
@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-prompt"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "camino",
  "futures",
@@ -3066,7 +3066,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-runtime"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "futures",
  "hylla-agent-skill",
@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-search"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "futures",
  "hylla-checks",
@@ -3116,7 +3116,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-sessions"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "clap",
@@ -3133,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-settings"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bage",
  "camino",
@@ -3158,7 +3158,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-skill"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "futures",
  "hylla-model",
@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-sqlite"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -3185,7 +3185,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-storage"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "futures",
@@ -3200,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-storage-sqlite"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "futures",
@@ -3220,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-test-support"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "futures",
  "h2",
@@ -3241,7 +3241,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-work"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "async-trait",
  "camino",
@@ -3270,7 +3270,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-workflow"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "camino",
  "hylla-llm",

@@ -69,7 +69,7 @@ const COLS: u16 = 80;
 const ROWS: u16 = 24;
 
 /// The terminal type the tab's shell is told.
-const TERM: &str = "xterm-256color";
+pub(crate) const TERM: &str = "xterm-256color";
 
 /// The space a tab opens in when the ask names none.
 const DEFAULT_SPACE: &str = "default";

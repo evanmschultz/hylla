@@ -273,7 +273,7 @@ where
     /// stale meta can never let a same-band re-ingest rewrite graph content in
     /// place.
     #[error(
-        "ingest rejected: snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; working-band or negative snapshots carry no committed identity at the ingest entry, M-D1b)"
+        "ingest rejected: snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; working-band or negative snapshots carry no committed identity at the ingest entry)"
     )]
     NonCommittedSnapshot {
         /// The non-committed snapshot value the call attempted to ingest at.
@@ -2499,6 +2499,7 @@ where
                 lease.sessions(),
                 &root,
                 parallelism,
+                in_flight,
                 &self.embedding_units,
                 &documents,
                 &ready,
@@ -2548,6 +2549,7 @@ where
                 lease.sessions(),
                 &root,
                 parallelism,
+                in_flight,
                 &self.embedding_units,
                 &documents,
                 &ready,
@@ -2594,6 +2596,7 @@ where
                 lease.sessions(),
                 &root,
                 parallelism,
+                in_flight,
                 &self.embedding_units,
                 &documents,
                 &ready,
@@ -2634,6 +2637,7 @@ where
                 lease.sessions(),
                 &root,
                 parallelism,
+                in_flight,
                 &self.embedding_units,
                 &documents,
                 &ready,

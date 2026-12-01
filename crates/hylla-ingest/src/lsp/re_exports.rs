@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use bage::lsp::{Client, SymbolLocation};
+use bage::lsp::{Client, LspError, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, RE_EXPORTS_VERB, Scope, Snapshot,
@@ -31,12 +31,15 @@ use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
-use crate::lsp::symbols::{self, ContainmentDepth, Symbol, SymbolError};
+use crate::lsp::symbols::{self, Ask, ContainmentDepth, OnRefusal, Symbol, SymbolError};
 use crate::parser::FileFacts;
 use crate::report::{ReExportGap, ReExportGapReason};
 
 /// Provenance of every edge this pass builds: the server's go-to-definition.
 pub const LSP_RE_EXPORTS_PROVENANCE: &str = "lsp.definition@0.1.0";
+
+/// The pass's name in its progress lines and failures.
+const PASS: &str = "re-exports";
 
 /// The re-export pass could not build its edges.
 #[derive(Debug, Error)]
@@ -131,6 +134,7 @@ impl Plan {
 
 /// Asks each session where every name its language's re-exporting statements
 /// forward is defined, and links each statement's holder to what it exposes.
+/// Up to `in_flight` questions are outstanding on each server at once.
 ///
 /// `root` is the absolute directory the servers were opened at, holding the
 /// same bytes `documents` reads. Each server first passes its readiness gate
@@ -144,6 +148,7 @@ pub async fn build(
     sessions: &mut LspSessions,
     root: &Utf8Path,
     parallelism: NonZeroUsize,
+    in_flight: NonZeroUsize,
     units: &EmbeddingUnits,
     documents: &Documents,
     ready: &Arc<ReadyGates>,
@@ -244,7 +249,8 @@ pub async fn build(
                 // The sites this session was asked about travel with their
                 // answers: a language may be split across project sessions.
                 let plan = plan.within(scope);
-                definitions(client, &absolute, scope, &plan, &ready).map(|found| (plan, found))
+                definitions(client, &absolute, scope, &plan, &ready, in_flight)
+                    .map(|found| (plan, found))
             })
             .await
     };
@@ -347,14 +353,15 @@ pub async fn build(
     })
 }
 
-/// Runs on the blocking pool: gate, then one definition query per name; per
-/// site, one answer list per name, in plan order.
+/// Runs on the blocking pool: gate, then every name's definition, up to
+/// `in_flight` at once; per site, one answer list per name, in plan order.
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
     scope: &SessionScope,
     plan: &Plan,
     ready: &ReadyGates,
+    in_flight: NonZeroUsize,
 ) -> Result<Vec<Vec<Vec<SymbolLocation>>>, PassFailure> {
     if plan.sites.iter().all(|site| site.names.is_empty()) {
         return Ok(Vec::new());
@@ -363,36 +370,54 @@ fn definitions(
     // server answers nothing there for a package it cannot find, however
     // loaded it is. A scope declaring anything has a planned gate.
     ready.wait(scope, client, root, None)?;
-    let mut per_site = Vec::with_capacity(plan.sites.len());
-    let mut progress = symbols::QueryProgress::new("re-exports", scope.label(), plan.sites.len());
-    for site in &plan.sites {
-        progress.tick();
-        let absolute = root.join(&site.path);
-        let mut per_name = Vec::with_capacity(site.names.len());
-        for name in &site.names {
-            // A ready server's refusal here fails the pass, named: rust-analyzer
-            // answers an exposed name it cannot place empty (a gap), and no
-            // shipped language whose server refuses declares re-exports, so a
-            // refusal means the position asked at is wrong, not the code.
-            per_name.push(
-                client
-                    .definition(
-                        absolute.as_str(),
-                        site.document.text(),
-                        name.line,
-                        name.character,
-                    )
-                    .map_err(PassFailure::asked_at(
-                        "re-exports",
-                        &site.path,
-                        name.line,
-                        name.character,
-                    ))?,
-            );
-        }
-        per_site.push(per_name);
-    }
-    Ok(per_site)
+    let asks = asks(&plan.sites);
+    let mut progress = symbols::QueryProgress::new(PASS, scope.label(), asks.len());
+    answers(&plan.sites, &asks, in_flight, &mut progress, |chunk| {
+        symbols::definition_many(client, root, chunk, in_flight)
+    })
+}
+
+/// Every name of every site, flattened in site and name order.
+fn asks(sites: &[Site]) -> Vec<Ask<'_>> {
+    sites
+        .iter()
+        .flat_map(|site| {
+            site.names.iter().map(|name| Ask {
+                path: &site.path,
+                text: site.document.text(),
+                line: name.line,
+                character: name.character,
+            })
+        })
+        .collect()
+}
+
+/// Asks about every name through `send`, in chunks, and regroups the answers
+/// per site, one list per name.
+///
+/// A ready server's refusal here fails the pass, named: rust-analyzer answers
+/// an exposed name it cannot place empty (a gap), and no shipped language
+/// whose server refuses declares re-exports, so a refusal means the position
+/// asked at is wrong, not the code.
+fn answers<T>(
+    sites: &[Site],
+    asks: &[Ask<'_>],
+    in_flight: NonZeroUsize,
+    progress: &mut symbols::QueryProgress<'_>,
+    send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<T>, LspError>>,
+) -> Result<Vec<Vec<Vec<T>>>, PassFailure> {
+    let found = symbols::ask_in_chunks(PASS, asks, in_flight, OnRefusal::Fail, progress, send)?;
+    Ok(regroup(sites, found))
+}
+
+/// Splits answers given in the order of [`asks`] back into one list per site,
+/// each holding one answer per name of that site.
+fn regroup<T>(sites: &[Site], flat: Vec<T>) -> Vec<Vec<T>> {
+    let mut flat = flat.into_iter();
+    sites
+        .iter()
+        .map(|site| flat.by_ref().take(site.names.len()).collect())
+        .collect()
 }
 
 /// The node an answer names: the file when the range covers the file or is
@@ -523,6 +548,125 @@ mod tests {
             resolve(&artifact(), path, text, &symbols, 4, 9),
             first.id,
             "a range on the name is the declaration"
+        );
+    }
+
+    /// Sites of the given name counts, each in its own file; name `n` of the
+    /// whole plan sits on line `n`.
+    fn sites(counts: &[usize]) -> Vec<Site> {
+        let document = Arc::new(Document::new("x\n".repeat(16)));
+        let mut line = 0;
+        counts
+            .iter()
+            .enumerate()
+            .map(|(s, &count)| Site {
+                from: id(&format!("site{s}")),
+                path: format!("src/s{s}.rs").into(),
+                document: Arc::clone(&document),
+                span: (0, 1),
+                names: (0..count)
+                    .map(|_| {
+                        line += 1;
+                        Name {
+                            line: line - 1,
+                            character: 4,
+                            text: format!("n{}", line - 1),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    const FOUR: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+
+    /// One answer per ask: its file and line.
+    type Echoed = Vec<Result<Vec<(String, u32)>, LspError>>;
+
+    /// Answers each ask with its own file and line, and records each line sent.
+    fn echo(sent: &mut Vec<u32>) -> impl FnMut(&[Ask<'_>]) -> Echoed + '_ {
+        move |chunk| {
+            chunk
+                .iter()
+                .map(|ask| {
+                    sent.push(ask.line);
+                    Ok(vec![(ask.path.to_string(), ask.line)])
+                })
+                .collect()
+        }
+    }
+
+    /// Sites times names are asked flat, across chunk edges, and each answer
+    /// comes back to its own site and name.
+    #[test]
+    fn the_flatten_and_regroup_keep_site_and_name_order() {
+        let sites = sites(&[2, 1, 3]);
+        let asks = asks(&sites);
+        assert_eq!(
+            asks.iter()
+                .map(|a| (a.path.as_str(), a.line))
+                .collect::<Vec<_>>(),
+            [
+                ("src/s0.rs", 0),
+                ("src/s0.rs", 1),
+                ("src/s1.rs", 2),
+                ("src/s2.rs", 3),
+                ("src/s2.rs", 4),
+                ("src/s2.rs", 5),
+            ]
+        );
+        let mut sent = Vec::new();
+        let mut progress = symbols::QueryProgress::new(PASS, "rust", asks.len());
+        let found = answers(&sites, &asks, FOUR, &mut progress, echo(&mut sent))
+            .expect("every ask answered");
+        assert_eq!(found.len(), sites.len());
+        for (site, per_name) in sites.iter().zip(&found) {
+            assert_eq!(per_name.len(), site.names.len());
+            for (name, answer) in site.names.iter().zip(per_name) {
+                assert_eq!(answer, &[(site.path.to_string(), name.line)]);
+            }
+        }
+        assert_eq!(sent, (0..6).collect::<Vec<_>>());
+    }
+
+    /// A refusal at the sixth name fails the pass naming that name's site and
+    /// line, and no name of the chunk after it is asked.
+    #[test]
+    fn a_refusal_stops_the_pass_before_the_next_chunk() {
+        let sites = sites(&[4, 3, 3]);
+        let asks = asks(&sites);
+        let mut sent = Vec::new();
+        let mut progress = symbols::QueryProgress::new(PASS, "rust", asks.len());
+        let failure = answers(&sites, &asks, FOUR, &mut progress, |chunk| {
+            chunk
+                .iter()
+                .map(|ask| {
+                    sent.push(ask.line);
+                    if ask.line == 5 {
+                        Err(LspError::Refused {
+                            method: "textDocument/definition".to_owned(),
+                            code: Some(0),
+                            message: "no identifier found".to_owned(),
+                        })
+                    } else {
+                        Ok(vec![ask.line])
+                    }
+                })
+                .collect()
+        })
+        .expect_err("the refusal fails the pass");
+        match &failure {
+            PassFailure::Refused {
+                pass, path, line, ..
+            } => {
+                assert_eq!((*pass, path.as_str(), *line), (PASS, "src/s1.rs", 5));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            sent,
+            (0..8).collect::<Vec<_>>(),
+            "chunk three is never sent"
         );
     }
 
