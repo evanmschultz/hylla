@@ -94,10 +94,7 @@ impl DriftChecker {
                 versions.push(pin.version.as_str());
             }
         }
-        let lock_by_name: std::collections::BTreeMap<&str, Vec<&str>> = pins_by_name
-            .into_iter()
-            .map(|(name, versions)| (name, compared_pins(versions)))
-            .collect();
+        let lock_by_name = pins_by_name;
 
         let all_names: BTreeSet<&str> = manifest_by_name
             .keys()
@@ -172,61 +169,6 @@ impl DriftChecker {
         }
         drifts
     }
-}
-
-/// The pins of one name the manifest is compared with. A lock may pin a name
-/// at several versions; when every one is a plain release (dot-separated
-/// numbers, an optional leading `v`), the newest, compared number by number,
-/// stands for the name, whatever order the lock wrote them in. When one is not
-/// (a pre-release, a local or git source), no order is assumed: every pin
-/// is kept, and each finding names the pin it is about.
-fn compared_pins(versions: Vec<&str>) -> Vec<&str> {
-    if versions.len() < 2 {
-        return versions;
-    }
-    let releases: Option<Vec<(Vec<u64>, &str)>> = versions
-        .iter()
-        .map(|v| release_numbers(v).map(|numbers| (numbers, *v)))
-        .collect();
-    match releases {
-        Some(releases) => releases
-            .into_iter()
-            .max_by(|(a, _), (b, _)| compare_releases(a, b))
-            .map(|(_, v)| vec![v])
-            .unwrap_or_default(),
-        None => versions,
-    }
-}
-
-/// The numbers of a plain release version, or `None` for any other text.
-fn release_numbers(version: &str) -> Option<Vec<u64>> {
-    let version = version.trim();
-    let version = version.strip_prefix('v').unwrap_or(version);
-    version
-        .split('.')
-        .map(|part| {
-            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-                None
-            } else {
-                part.parse().ok()
-            }
-        })
-        .collect()
-}
-
-/// Release numbers compared one by one, a missing number counting as zero
-/// (`1.0` equals `1.0.0`).
-fn compare_releases(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
-    let len = a.len().max(b.len());
-    (0..len)
-        .map(|i| {
-            a.get(i)
-                .copied()
-                .unwrap_or(0)
-                .cmp(&b.get(i).copied().unwrap_or(0))
-        })
-        .find(|o| o.is_ne())
-        .unwrap_or(std::cmp::Ordering::Equal)
 }
 
 /// Checks whether a manifest requirement is satisfied by a locked version.
@@ -408,39 +350,41 @@ mod tests {
         );
     }
 
-    /// Two pins of one name: the newer, compared as numbers, is the locked
-    /// version, whichever order the lock wrote them in.
+    /// Two pins of one name, in either lock order: a requirement any pin
+    /// meets is met, and a finding names every pin.
     #[test]
-    fn of_two_pinned_releases_the_newer_by_number_is_compared() {
+    fn a_requirement_any_pin_meets_is_met_and_a_miss_names_every_pin() {
         for ecosystem in ["npm", "pypi"] {
             for lock in [
                 vec![locked("a", "9.0.0"), locked("a", "10.0.0")],
                 vec![locked("a", "10.0.0"), locked("a", "9.0.0")],
             ] {
-                let manifest = vec![declared("a", "10.0.0")];
+                let met = vec![declared("a", "9.0.0")];
                 assert!(
-                    DriftChecker::check(ecosystem, &manifest, &lock).is_empty(),
+                    DriftChecker::check(ecosystem, &met, &lock).is_empty(),
                     "{ecosystem} {lock:?}"
                 );
-                let manifest = vec![declared("a", "9.0.0")];
-                let drifts = DriftChecker::check(ecosystem, &manifest, &lock);
-                let found: Vec<_> = drifts
-                    .iter()
-                    .map(|d| (d.kind, d.locked_version.as_deref()))
+                let unmet = vec![declared("a", "8.0.0")];
+                let mut found: Vec<_> = DriftChecker::check(ecosystem, &unmet, &lock)
+                    .into_iter()
+                    .map(|d| (d.kind, d.locked_version.unwrap()))
                     .collect();
+                found.sort();
                 assert_eq!(
                     found,
-                    [(DriftKind::VersionMismatch, Some("10.0.0"))],
+                    [
+                        (DriftKind::VersionMismatch, "10.0.0".to_string()),
+                        (DriftKind::VersionMismatch, "9.0.0".to_string()),
+                    ],
                     "{ecosystem} {lock:?}"
                 );
             }
         }
     }
 
-    /// Pins that are not all plain releases are not ordered: every one is
-    /// kept, a requirement one meets is met, and a finding names each pin.
+    /// Pins that are not plain releases are kept the same way.
     #[test]
-    fn pins_that_cannot_be_ordered_are_all_kept_and_named() {
+    fn pins_that_are_not_plain_releases_are_all_kept_and_named() {
         let lock = vec![locked("a", "2.0.0-beta.1"), locked("a", "1.0.0")];
         let met = vec![declared("a", "1.0.0")];
         assert!(DriftChecker::check("npm", &met, &lock).is_empty());

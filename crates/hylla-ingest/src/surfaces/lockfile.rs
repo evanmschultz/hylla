@@ -174,7 +174,6 @@ pub enum LockfileError {
 /// per-file counts the ingest run report surfaces (unresolved children
 /// REPORTED, never silently dropped).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(from = "LockfileDependencyReportWire")]
 pub struct LockfileDependencyReport {
     /// The lockfile this graph was read from.
     pub path: Utf8PathBuf,
@@ -204,59 +203,6 @@ pub struct LockfileNotRead {
     /// the plain report leaves it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shadowed: bool,
-}
-
-/// The stored shape of [`LockfileDependencyReport`]. A checkpoint written
-/// before `not_read` existed holds the reason as one `warning` text; it is
-/// read into `not_read` so a resume keeps the refusal.
-#[derive(serde::Deserialize)]
-struct LockfileDependencyReportWire {
-    path: Utf8PathBuf,
-    ecosystem: String,
-    graph: DepGraphReport,
-    #[serde(default)]
-    not_read: Option<LockfileNotRead>,
-    #[serde(default)]
-    warning: Option<String>,
-}
-
-impl From<LockfileDependencyReportWire> for LockfileDependencyReport {
-    fn from(wire: LockfileDependencyReportWire) -> Self {
-        let not_read = wire.not_read.or_else(|| {
-            wire.warning
-                .map(|warning| not_read_from_warning(&warning, &wire.ecosystem))
-        });
-        LockfileDependencyReport {
-            path: wire.path,
-            ecosystem: wire.ecosystem,
-            graph: wire.graph,
-            not_read,
-        }
-    }
-}
-
-/// A `warning` text an older binary wrote, as a [`LockfileNotRead`]: `not
-/// read: the <reader> reader refused it: <reason>`, or the shrinkwrap text.
-/// A text in neither shape is kept whole as the reason, under the report's
-/// ecosystem.
-fn not_read_from_warning(warning: &str, ecosystem: &str) -> LockfileNotRead {
-    let text = warning.strip_prefix("not read: ").unwrap_or(warning);
-    if let Some((reader, reason)) = text
-        .strip_prefix("the ")
-        .and_then(|rest| rest.split_once(" reader refused it: "))
-    {
-        return LockfileNotRead {
-            reader: reader.to_owned(),
-            reason: reason.to_owned(),
-            shadowed: false,
-        };
-    }
-    let shadowed = text.starts_with(&format!("npm reads {NPM_SHRINKWRAP}"));
-    LockfileNotRead {
-        reader: if shadowed { "Npm" } else { ecosystem }.to_owned(),
-        reason: text.to_owned(),
-        shadowed,
-    }
 }
 
 /// [`LockfileWalker::walk_surface`] output: the flat `build.Lockfile` nodes
@@ -1278,56 +1224,6 @@ mod tests {
         }
         fn enter(&self, _: &tracing::span::Id) {}
         fn exit(&self, _: &tracing::span::Id) {}
-    }
-
-    /// A checkpoint an older binary wrote holds a refusal as one `warning`
-    /// text; it reads back as `not_read` with its reader and reason, so a
-    /// resume keeps the refusal. A report with neither reads as read.
-    #[test]
-    fn a_checkpointed_warning_reads_back_as_not_read() {
-        let graph = serde_json::json!({
-            "packages_written": 0, "edges_written": 0,
-            "edges_unresolved": 0, "edges_self_referential": 0
-        });
-        let read = |warning: Option<&str>| -> LockfileDependencyReport {
-            let mut wire = serde_json::json!({
-                "path": "a/pnpm-lock.yaml", "ecosystem": "npm", "graph": graph
-            });
-            if let Some(warning) = warning {
-                wire["warning"] = warning.into();
-            }
-            serde_json::from_value(wire).expect("an older report reads")
-        };
-        let refused = read(Some(
-            "not read: the Pnpm reader refused it: lockfileVersion 5.4 is not read",
-        ));
-        assert_eq!(
-            refused.not_read,
-            Some(LockfileNotRead {
-                reader: "Pnpm".into(),
-                reason: "lockfileVersion 5.4 is not read".into(),
-                shadowed: false,
-            })
-        );
-        let shadowed = read(Some(
-            "not read: npm reads npm-shrinkwrap.json in this folder and ignores this file",
-        ));
-        assert_eq!(
-            shadowed.not_read,
-            Some(LockfileNotRead {
-                reader: "Npm".into(),
-                reason: "npm reads npm-shrinkwrap.json in this folder and ignores this file".into(),
-                shadowed: true,
-            })
-        );
-        assert_eq!(read(None).not_read, None);
-        assert_eq!(refused.graph.optional_not_locked, 0, "an older graph reads");
-        let round = serde_json::to_value(&refused).expect("serializes");
-        assert!(round.get("warning").is_none(), "{round}");
-        assert_eq!(
-            serde_json::from_value::<LockfileDependencyReport>(round).expect("reads back"),
-            refused
-        );
     }
 
     /// A lockfile that is not UTF-8 is refused, never read lossily into
