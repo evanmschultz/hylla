@@ -1393,7 +1393,7 @@ fn work_db_version(data_dir: &Path) -> i64 {
 }
 
 /// The stamp an ordinary start gives a new `work.db`: a Legacy board file.
-const LEGACY_WORK_DB_VERSION: i64 = 2;
+const LEGACY_WORK_DB_VERSION: i64 = hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION;
 
 /// A `work.db` below its schema stamp makes the next `hylla serve` start
 /// write to it. Another process holds its write lock for a moment as that
