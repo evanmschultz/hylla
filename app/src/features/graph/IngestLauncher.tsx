@@ -11,6 +11,7 @@ import {
   type NotRead,
   type NotReadGroup,
   type NotReadReason,
+  type PlainTextReport,
   type PromptSetChoice,
   type ServerWithoutReadySignal,
   type WireErrorBody,
@@ -142,8 +143,10 @@ const DETAIL_LINES_SHOWN = 3;
 
 const NOT_READ_LABEL: Record<NotReadReason, string> = {
   never_ingested: "Never ingested (may hold secrets)",
+  key_or_certificate: "Private key or certificate, never read",
   skip_list: "On the skip list",
   hidden: "Dot paths",
+  not_text: "Not text",
   build_surface: "As a build surface",
   dependency_data: "As dependency data",
 };
@@ -231,13 +234,13 @@ function ignoreFixes(body: WireErrorBody | undefined): boolean {
 }
 
 /**
- * The ingest form (DL-383 item 3). A path, the artifact TYPE and the PROMPT
+ * The ingest form. A path, the artifact TYPE and the PROMPT
  * SET — both required, both start empty, the set filled only from the user's
  * saved choice for the chosen type — and an optional ignore list for this
  * call.
  *
  * No trust gate: ingest assumes its input is trusted, and the form SAYS so,
- * because the warning is the only control at the point of use (DL-250). A
+ * because the warning is the only control at the point of use. A
  * refusal renders as a short alert: its first line, then the detail lines,
  * folded when long.
  */
@@ -260,6 +263,9 @@ export function IngestLauncher({
   const [error, setError] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<string | null>(null);
   const [notRead, setNotRead] = React.useState<NotRead | null>(null);
+  const [plainText, setPlainText] = React.useState<PlainTextReport | null>(
+    null,
+  );
   const [unsignalled, setUnsignalled] = React.useState<
     ServerWithoutReadySignal[]
   >([]);
@@ -331,6 +337,7 @@ export function IngestLauncher({
       setError(null);
       setStatus(null);
       setNotRead(null);
+      setPlainText(null);
       setUnsignalled([]);
       setGaveUpAfter(null);
       const patterns = ignore
@@ -355,6 +362,7 @@ export function IngestLauncher({
         );
         setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
         setNotRead(summary.not_read);
+        setPlainText(summary.plain_text ?? null);
         setUnsignalled(summary.servers_without_ready_signal ?? []);
       } catch (err) {
         if (err instanceof HyllaClientError && err.timeoutMs !== undefined) {
@@ -404,7 +412,7 @@ export function IngestLauncher({
         <Fold
           title="Do not ingest untrusted code."
           className="text-body text-amber-700 dark:text-amber-400"
-          // A warning to heed: bold, at its role's size (DL-598).
+          // A warning to heed: bold, at its role's size.
           labelClassName="font-bold"
           testId="ingest-untrusted-warning"
         >
@@ -574,6 +582,24 @@ export function IngestLauncher({
             </>
           )}
         </div>
+      )}
+      {plainText && plainText.files.length > 0 && (
+        <Alert data-tone="warning" data-testid="ingest-plain-text">
+          <AlertDescription>
+            <p>{plainText.warning}</p>
+            <Fold
+              title={`Split as plain text, no parser: ${files(plainText.files.length)}`}
+              className="mt-1"
+              testId="ingest-plain-text-files"
+            >
+              <ul className="mt-1 list-disc pl-4">
+                {plainText.files.map((file) => (
+                  <li key={file}>{file}</li>
+                ))}
+              </ul>
+            </Fold>
+          </AlertDescription>
+        </Alert>
       )}
       {unsignalled.length > 0 && (
         <Alert data-tone="warning" data-testid="ingest-no-ready-signal">
