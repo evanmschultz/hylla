@@ -54,6 +54,9 @@ pub struct Unit {
     pub bytes: u64,
     /// The latest time any file of the unit was read or written.
     pub newest: SystemTime,
+    /// The latest time any file of the unit was written. A file's read time on the build volume
+    /// moves only once after a write, so this, not `newest`, ranks units by how recent they are.
+    pub written: SystemTime,
     /// An entry could not be read; such a unit is never stale, so it is always kept.
     pub unreadable: bool,
 }
@@ -210,12 +213,14 @@ fn add_entry(units: &mut BTreeMap<String, Unit>, out: &mut Plan, path: PathBuf) 
         entries: Vec::new(),
         bytes: 0,
         newest: SystemTime::UNIX_EPOCH,
+        written: SystemTime::UNIX_EPOCH,
         unreadable: false,
     });
     match scan_entry(&path, &meta) {
         Ok(scan) => {
             unit.bytes += scan.bytes;
             unit.newest = unit.newest.max(scan.newest);
+            unit.written = unit.written.max(scan.written);
             out.skipped.extend(scan.links);
         }
         Err(e) => {
@@ -231,6 +236,8 @@ struct Scan {
     bytes: u64,
     /// The latest read or write of any file in it; the epoch when it holds no file.
     newest: SystemTime,
+    /// The latest write of any file in it; the epoch when it holds no file.
+    written: SystemTime,
     /// Symlinks inside it, neither followed nor counted.
     links: Vec<PathBuf>,
 }
@@ -242,11 +249,13 @@ fn scan_entry(path: &Path, meta: &fs::Metadata) -> std::io::Result<Scan> {
     let mut scan = Scan {
         bytes: 0,
         newest: SystemTime::UNIX_EPOCH,
+        written: SystemTime::UNIX_EPOCH,
         links: Vec::new(),
     };
     if !meta.file_type().is_dir() {
         scan.bytes = meta.len();
         scan.newest = last_use(meta)?;
+        scan.written = meta.modified()?;
         return Ok(scan);
     }
     let mut stack = vec![path.to_path_buf()];
@@ -262,6 +271,7 @@ fn scan_entry(path: &Path, meta: &fs::Metadata) -> std::io::Result<Scan> {
             } else {
                 scan.bytes += m.len();
                 scan.newest = scan.newest.max(last_use(&m)?);
+                scan.written = scan.written.max(m.modified()?);
             }
         }
     }
@@ -308,11 +318,16 @@ pub fn report(plan: &Plan) -> Report {
     }
 }
 
-/// Removes every entry of each stale unit in `plan`, in the order its entries hold. A unit whose
-/// delete fails stops there, so a fingerprint that could not go keeps its outputs too.
+/// Removes every entry of each stale unit in `plan`, in the order its entries hold.
 pub fn delete(plan: &Plan) -> Pruned {
+    delete_units(plan.stale())
+}
+
+/// Removes every entry of each of `units`, in the order its entries hold. A unit whose delete
+/// fails stops there, so a fingerprint that could not go keeps its outputs too.
+pub(crate) fn delete_units<'a>(units: impl IntoIterator<Item = &'a Unit>) -> Pruned {
     let mut out = Pruned::default();
-    for unit in plan.stale() {
+    for unit in units {
         let mut ok = true;
         for entry in &unit.entries {
             if let Err(e) = remove_entry(entry) {
@@ -466,16 +481,32 @@ fn parse_args(args: &[String]) -> Result<Args> {
     })
 }
 
-/// Takes every cargo lock file in `profile` that exists, so no build starts while units go. A
-/// lock another process holds means a build is running: that refuses the whole run. The locks
-/// last as long as the returned files.
-fn hold_cargo_locks(profile: &Path) -> Result<Vec<fs::File>> {
+/// Takes every cargo lock file in `profile`. With `create`, the ones that do not exist yet are
+/// made, so no build starts while units go, even one that would make its lock file first; a dry
+/// run, which removes nothing, passes `false` and holds only the lock files that exist, so it
+/// leaves no file behind. A lock another process holds means a build is running: that refuses
+/// the whole run. A lock path that is a symlink refuses the run too: opening it would follow the
+/// link, and with `create` make a file wherever it points. The locks last as long as the
+/// returned files.
+pub(crate) fn hold_cargo_locks(profile: &Path, create: bool) -> Result<Vec<fs::File>> {
     let mut held = Vec::new();
     for name in LOCK_FILES {
         let path = profile.join(name);
-        let file = match fs::File::open(&path) {
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!(
+                "{} is a symlink, never cargo's lock file; nothing in this folder is touched",
+                path.display()
+            );
+        }
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(false)
+            .open(&path);
+        let file = match opened {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => bail!("{}", failed("open", &path, e)),
         };
         match file.try_lock() {
@@ -491,7 +522,7 @@ fn hold_cargo_locks(profile: &Path) -> Result<Vec<fs::File>> {
 }
 
 /// Whether `path` is a directory itself, not a symlink to one.
-fn is_real_dir(path: &Path) -> bool {
+pub(crate) fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
 }
 
@@ -521,7 +552,7 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("object files: prune off (age limit 0)");
         return Ok(());
     };
-    let _locks = hold_cargo_locks(&profile)?;
+    let _locks = hold_cargo_locks(&profile, args.delete)?;
     let max_age = Duration::from_secs(hours.saturating_mul(3600));
     let plan = plan(&profile, max_age, SystemTime::now());
     for line in lines(&plan, hours) {
