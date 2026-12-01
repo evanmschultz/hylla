@@ -202,7 +202,8 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   the last through `cargo xtask ci-job real-app`.
 - `ci-job changed` never runs `real-app` or `e2e`: those run by name and in `ci-job nightly`,
   and a red one is a card, never a held merge (`OFF_ROUND_JOBS` in `xtask/src/ci_job.rs` holds
-  `e2e`). `tauri-suites` stays in the round.
+  `e2e`). `tauri-suites` stays in the round, less the Tauri crates' rustdoc check, which runs in
+  the nightly's `docs` job.
 - The recipe's default plan can defer `tauri-test`, `mobile-test` and `foundation` to the
   `ci-job changed` run, and `e2e` to `ci-job nightly`. A skip naming pull-request CI is stale
   wording, not evidence that a hosted job will run.
@@ -933,7 +934,7 @@ Local properties that need care:
   - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
     plan reaches no workspace package and the map calls every changed path prose or front end
     (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
-    whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace, and `tauri-suites` checks their own.
+    whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace: `tauri-suites` runs their clippy and tests, and the nightly's `docs` job their rustdoc check.
     `ci-job lint` and `all` keep both builds.
   - **A gate round leaves the docs build out of `lint`.** In `ci-job changed` in the gate's
     checkout, `lint` drops its whole-workspace rustdoc check (`cargo doc --locked --workspace
@@ -945,7 +946,10 @@ Local properties that need care:
     before a ready call builds the docs, and so does the proof of a tooling landing: plain
     `ci-job lint` on the exact commit. `all` and `release-check` keep it, and `changed` in a
     lane keeps it.
-  - The `docs` job runs that one step, by name and in `ci-job nightly`. A doc link that only
+  - The `docs` job runs that step, then the same check on each Tauri crate (`cargo doc --locked
+    --manifest-path <crate> --no-deps` under `RUSTDOC_FLAGS`, each in its sibling build folder), by
+    name and in `ci-job nightly`. On a host other than macOS it runs the workspace step and one
+    step that says the run does not cover the Tauri crates. A doc link that only
     the merge of two branches broke is found that night.
   - The ledger keys every job's pass by its scope, and that scope (not the recipe's) holds `lint_workspace_doc`. A round's
     lint pass never stands for a lane's full one, nor the reverse (`mark_lint_docs`).
@@ -1004,7 +1008,7 @@ host is a NAMED SKIP. In `nightly` a missing tool fails only the jobs that need 
 without the pinned CPython fails `hook-suites` and still runs every other nightly job.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
   `real-app` (the whole `REAL_APP_FILTER`), `timing`, `hook-suites` (every hook suite),
-  `docs` (lint's whole-workspace rustdoc check) and `e2e`, by name, with `--keep-going`. It runs no first steps. It
+  `docs` (lint's whole-workspace rustdoc check and each Tauri crate's) and `e2e`, by name, with `--keep-going`. It runs no first steps. It
   takes no argument and switches no branch. Its first line, `NIGHTLY_HEAD: <commit>; branch:
   <name>|detached; tree: clean|dirty; files differing from origin/main: <count>|unknown`, says
   exactly what it tested (the count is `git diff --name-only origin/main HEAD`'s). Its verdict is
