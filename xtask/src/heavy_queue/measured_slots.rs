@@ -19,13 +19,14 @@
 //! them, so they do not defend against a hostile one.
 //!
 //! Admission needs every check to pass: the gate's marker is absent or past its time limit, the
-//! build volume is mounted with the lock root on it and free space at or above the floor (the
-//! fixed slots' own checks), fewer runs live than the config's `max_runs_beside_job` while the
-//! service says a beside operator job is live ([`Slots::take_within`]), a slot is free, no run
-//! was admitted within the settle time, the
-//! 1-minute load average is under `max_load_1m`, and the kernel's memory pressure level is not
-//! critical. A take runs every check again just before its first folder creation. A reading that cannot be taken holds admission: doubt
-//! never admits a run.
+//! config's `disk` is mounted with the lock root on it, the run's own build volume is mounted,
+//! `disk` and the run's own build volume each have free space at or above the floor, the same
+//! floor on each volume (the fixed slots' own checks, [`Slots::hold_on`]), fewer runs live than
+//! the config's `max_runs_beside_job` while the service says a beside operator job is live (the
+//! cap the service passes to [`Slots::take_on`]), a slot is free, no run was admitted within the
+//! settle time, the 1-minute load average is under `max_load_1m`, and the kernel's memory
+//! pressure level is not critical. A take runs every check again just before its first folder
+//! creation. A reading that cannot be taken holds admission: doubt never admits a run.
 //!
 //! The settle time exists because the 1-minute load is a moving average and a run adds load only
 //! once its children spawn. Without it, every run queued behind the first would read the same calm
@@ -36,8 +37,11 @@
 //! one fixed form, [`MeasuredSlots::readings_line`], its fields split by one space:
 //! `load1=<x.xx> load5=<x.xx> pressure=<normal|warn|critical|unknown>`
 //! `free_gib=<n.n> live=<k>/<max>`, as one line.
-//! A reading that failed shows `unknown`. Free space is truncated to one decimal, so a value just
-//! under the floor never shows as the floor. When the check has its own detail (a system error, the
+//! A reading that failed shows `unknown`. In a hold's detail, free space is read on the run's own
+//! build volume, or on `disk` where no run is named; in [`MeasuredSlots::readings_line`] it is
+//! read on each build volume, in the config's order, the values split by `,`. It is truncated to
+//! one decimal, so a value just under the floor
+//! never shows as the floor. When the check has its own detail (a system error, the
 //! free space the floor read, the seconds since the last admission), it follows after `; `. The
 //! floor check reads free space once more for itself, so the two values can differ by what changed
 //! in between. The audit is what a retro reads to find a run that failed under load and passed
@@ -251,6 +255,8 @@ pub struct MeasuredSlots {
     base: LockSlots,
     lock_root: PathBuf,
     disk: PathBuf,
+    /// Every build volume a lane's own build folder may lie on, for the readings line.
+    volumes: Vec<PathBuf>,
     limits: Limits,
     probe: Probe,
     ops: LockOps,
@@ -277,6 +283,11 @@ struct Snapshot {
 
 impl Snapshot {
     fn line(&self, max_runs: u32) -> String {
+        self.line_with_free(max_runs, &free_shown(&self.free))
+    }
+
+    /// The line with `free` as its `free_gib` value.
+    fn line_with_free(&self, max_runs: u32, free: &str) -> String {
         let unknown = || "unknown".to_string();
         let (load1, load5) = match &self.load {
             Ok(load) => (format!("{:.2}", load.one), format!("{:.2}", load.five)),
@@ -286,10 +297,6 @@ impl Snapshot {
             Ok(pressure) => pressure.word(),
             Err(_) => "unknown",
         };
-        let free = match &self.free {
-            Ok(free) => tenths_of_gib(*free),
-            Err(_) => unknown(),
-        };
         let live = match &self.live {
             Ok(live) => live.to_string(),
             Err(_) => unknown(),
@@ -297,6 +304,15 @@ impl Snapshot {
         format!(
             "load1={load1} load5={load5} pressure={pressure} free_gib={free} live={live}/{max_runs}"
         )
+    }
+}
+
+/// Free space as the readings line shows it: [`tenths_of_gib`], or `unknown` when it could not
+/// be read.
+fn free_shown(free: &io::Result<u64>) -> String {
+    match free {
+        Ok(free) => tenths_of_gib(*free),
+        Err(_) => "unknown".to_string(),
     }
 }
 
@@ -321,6 +337,7 @@ impl MeasuredSlots {
             base: LockSlots::new(config, lock_root.clone()),
             lock_root,
             disk: config.disk.clone(),
+            volumes: config.build_volumes().to_vec(),
             limits,
             probe: Probe::SYSTEM,
             ops: LockOps::SYSTEM,
@@ -385,9 +402,22 @@ impl MeasuredSlots {
             .collect()
     }
 
-    /// Every reading now, in the fixed form the module docs give, for the service's audit.
+    /// Every reading now, in the fixed form the module docs give, for the service's audit: free
+    /// space read on each build volume, in the config's order.
     pub fn readings_line(&self) -> String {
-        self.snapshot().line(self.limits.max_runs)
+        let mut reads: Vec<io::Result<u64>> = self
+            .volumes
+            .iter()
+            .map(|volume| (self.probe.free_bytes)(volume))
+            .collect();
+        let free: Vec<String> = reads.iter().map(free_shown).collect();
+        // `disk` is among the volumes, so its free space is the one read above.
+        let disk = match self.volumes.iter().position(|volume| *volume == self.disk) {
+            Some(at) => reads.swap_remove(at),
+            None => (self.probe.free_bytes)(&self.disk),
+        };
+        self.snapshot_with(disk)
+            .line_with_free(self.limits.max_runs, &free.join(","))
     }
 
     /// The readings line the decision of the take that wrote `lock_line` read, if that take is
@@ -399,11 +429,17 @@ impl MeasuredSlots {
             .map(|admitted| admitted.readings.clone())
     }
 
-    fn snapshot(&self) -> Snapshot {
+    /// Every reading now, free space read on the build volume `volume`.
+    fn snapshot(&self, volume: &Path) -> Snapshot {
+        self.snapshot_with((self.probe.free_bytes)(volume))
+    }
+
+    /// Every other reading now, beside the free space `free` already read.
+    fn snapshot_with(&self, free: io::Result<u64>) -> Snapshot {
         Snapshot {
             load: self.readings.load(),
             pressure: self.readings.pressure(),
-            free: (self.probe.free_bytes)(&self.disk),
+            free,
             live: self.live(),
         }
     }
@@ -446,11 +482,12 @@ impl MeasuredSlots {
     }
 
     /// Takes a free slot for `holder` while every check of [`MeasuredSlots::admission`] with
-    /// `cap` passes, read again just before the take.
+    /// `cap` on `volume` passes, read again just before the take.
     fn take_capped(
         &self,
         holder: &str,
         cap: Option<u32>,
+        volume: &Path,
     ) -> Result<Option<(PathBuf, String)>, TakeError> {
         if !heavy_run::valid_name(holder) {
             return Err(TakeError::Refused(format!(
@@ -459,7 +496,7 @@ impl MeasuredSlots {
         }
         // The service reads the hold again and shows it, so a hold that set since its check
         // takes nothing here.
-        let Ok(readings) = self.admission(cap) else {
+        let Ok(readings) = self.admission(cap, volume) else {
             return Ok(None);
         };
         let taken = lock_slots::take_from(&self.dirs(), holder, &self.ops)?;
@@ -480,11 +517,12 @@ impl MeasuredSlots {
         (since < self.settle).then_some(since.as_secs())
     }
 
-    /// The readings line when admission is open, or why it is held: the fixed slots' checks
-    /// first, then, with `cap`, the run limit beside a live beside operator job, then a free
-    /// slot, the settle time, the load and the memory pressure. Every hold's detail starts with
-    /// the readings line.
-    fn admission(&self, cap: Option<u32>) -> Result<String, Hold> {
+    /// The readings line when admission is open for a run whose own build folder lies on
+    /// `volume`, or why it is held: the fixed slots' checks on that volume first, then, with
+    /// `cap`, the run limit beside a live beside operator job, then a free slot, the settle time,
+    /// the load and the memory pressure. Every hold's detail starts with the readings line, its
+    /// free space read on `volume`.
+    fn admission(&self, cap: Option<u32>, volume: &Path) -> Result<String, Hold> {
         let with_line = |hold: Hold, line: &str| {
             let detail = match hold.detail {
                 Some(own) => format!("{line}; {own}"),
@@ -492,8 +530,8 @@ impl MeasuredSlots {
             };
             Hold::with_detail(hold.reason, detail)
         };
-        let base = self.base.admission_hold();
-        let snapshot = self.snapshot();
+        let base = self.base.admission_hold_on(volume);
+        let snapshot = self.snapshot(volume);
         let line = snapshot.line(self.limits.max_runs);
         if let Some(hold) = base {
             return Err(with_line(hold, &line));
@@ -553,15 +591,32 @@ impl Slots for MeasuredSlots {
     }
 
     fn hold(&self) -> Option<Hold> {
-        self.admission(None).err()
+        self.admission(None, &self.disk).err()
+    }
+
+    fn hold_on(&self, volume: &Path) -> Option<Hold> {
+        self.admission(None, volume).err()
+    }
+
+    fn every_slot_busy(&self) -> bool {
+        MeasuredSlots::live(self).is_ok_and(|live| live >= self.limits.max_runs)
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
-        self.take_capped(holder, None)
+        self.take_capped(holder, None, &self.disk)
     }
 
     fn take_within(&self, holder: &str, cap: u32) -> Result<Option<(PathBuf, String)>, TakeError> {
-        self.take_capped(holder, Some(cap))
+        self.take_capped(holder, Some(cap), &self.disk)
+    }
+
+    fn take_on(
+        &self,
+        holder: &str,
+        cap: Option<u32>,
+        volume: &Path,
+    ) -> Result<Option<(PathBuf, String)>, TakeError> {
+        self.take_capped(holder, cap, volume)
     }
 
     fn live(&self) -> Option<Result<u32, String>> {
@@ -924,6 +979,85 @@ mod tests {
         assert_eq!(made(&p), 0, "nothing was made");
     }
 
+    /// The second build volume `gate` one byte short of the floor, every other volume 100 GiB.
+    fn gate_scarce(path: &Path) -> io::Result<u64> {
+        if path.ends_with("gate") {
+            scarce(path)
+        } else {
+            hundred(path)
+        }
+    }
+
+    /// `gate` reads as a mounted volume of its own, the rest as [`mounted`] reads them.
+    fn two_mounted(path: &Path) -> io::Result<u64> {
+        if path.ends_with("gate") {
+            Ok(3)
+        } else {
+            mounted(path)
+        }
+    }
+
+    #[test]
+    fn the_floor_holds_only_the_runs_on_the_volume_under_it() {
+        let mut p = place();
+        let gate = p.root.join("gate");
+        fs::create_dir(&gate).unwrap();
+        p.config.build_volumes = Some(vec![p.config.disk.clone(), gate.clone()]);
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake).with_probe(Probe {
+            free_bytes: gate_scarce,
+            device: two_mounted,
+        });
+        let hold = s.hold_on(&gate).unwrap();
+        assert_eq!(
+            hold.reason,
+            "free space on the build volume gate is below the service's floor"
+        );
+        let detail = hold.detail.unwrap();
+        assert!(
+            detail.contains("free_gib=24.9"),
+            "the volume judged: {detail}"
+        );
+        assert_eq!(s.take_on("ada run=r1", None, &gate), Ok(None));
+        assert_eq!(made(&p), 0, "nothing was made");
+        assert!(s.hold_on(&p.config.disk).is_none());
+        assert!(reason_of(&p, &s).is_none(), "the plain hold judges disk");
+        let (slot, line) = s
+            .take_on("bo run=r2", None, &p.config.disk)
+            .unwrap()
+            .unwrap();
+        let readings = s.admitted_readings(&line).unwrap();
+        assert!(readings.contains("free_gib=100.0 "), "{readings}");
+        s.release(&slot, &line).unwrap();
+        // The audit's readings line shows each build volume's free space, in the config's order.
+        assert_eq!(
+            s.readings_line(),
+            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0,24.9 live=0/2"
+        );
+    }
+
+    #[test]
+    fn every_slot_busy_is_counted_apart_from_a_floor_that_holds_first() {
+        let p = place();
+        let fake = Fake::calm();
+        let free = slots(&p, 2, &fake);
+        let taken: Vec<(PathBuf, String)> = ["ada run=r1", "bo run=r2"]
+            .into_iter()
+            .map(|holder| free.take(holder).unwrap().unwrap())
+            .collect();
+        let s = slots(&p, 2, &fake).with_probe(probe(scarce));
+        let hold = s.hold().unwrap();
+        assert!(
+            !lock_slots::is_all_busy(&hold),
+            "the floor is read first: {}",
+            hold.reason
+        );
+        assert!(s.every_slot_busy(), "every slot is busy beneath the floor");
+        free.release(&taken[0].0, &taken[0].1).unwrap();
+        assert!(!s.every_slot_busy());
+        free.release(&taken[1].0, &taken[1].1).unwrap();
+    }
+
     #[test]
     fn the_floor_and_the_gate_marker_still_hold() {
         let p = place();
@@ -932,7 +1066,7 @@ mod tests {
         let hold = hold_of(&p, &s).unwrap();
         assert_eq!(
             hold.reason,
-            "free space on the build volume is below the service's floor"
+            "free space on the build volume disk is below the service's floor"
         );
         let detail = hold.detail.unwrap();
         assert!(detail.contains("free_gib=24.9"), "{detail}");
@@ -977,6 +1111,24 @@ mod tests {
         assert!(p.marker.exists(), "the marker stays");
         let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
         s.release(&slot, &line).unwrap();
+    }
+
+    #[test]
+    fn the_readings_line_reads_each_build_volume_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        fn counted(_: &Path) -> io::Result<u64> {
+            READS.fetch_add(1, Ordering::SeqCst);
+            Ok(100 * GIB)
+        }
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake).with_probe(probe(counted));
+        assert_eq!(
+            s.readings_line(),
+            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=0/2"
+        );
+        assert_eq!(READS.load(Ordering::SeqCst), 1, "`disk` is read once");
     }
 
     #[test]
@@ -1230,7 +1382,7 @@ mod tests {
             "the cap is reached"
         );
         assert_eq!(made(&p), 2, "nothing more was made");
-        let hold = s.admission(Some(2)).unwrap_err();
+        let hold = s.admission(Some(2), &p.config.disk).unwrap_err();
         assert_eq!(hold.reason, operator_job::beside_job_hold(2));
         let detail = hold.detail.unwrap();
         assert!(detail.starts_with("load1="), "{detail}");
@@ -1258,7 +1410,7 @@ mod tests {
             .into_iter()
             .map(|holder| full.take_within(holder, 2).unwrap().unwrap())
             .collect();
-        let hold = full.admission(Some(2)).unwrap_err();
+        let hold = full.admission(Some(2), &p.config.disk).unwrap_err();
         assert_eq!(hold.reason, lock_slots::all_busy(2).reason);
         for (slot, line) in taken {
             full.release(&slot, &line).unwrap();

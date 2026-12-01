@@ -1,0 +1,441 @@
+/*
+ * The flow surface. Every colour is a theme variable; the wait edge and the
+ * box tones read the surface's computed --flow-* properties first, each with
+ * its theme variable behind it. Nothing changes when a pointer passes over
+ * anything, and nothing moves by animation: a change of view is a jump.
+ * Every size is in rem, so it follows the reader's text size and zoom; at
+ * the default text size one rem is 16 layout px, the size flowView.ts
+ * reckons its zoom bands in.
+ */
+
+.flow-surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  /* Clip, not hidden: a hidden overflow still scrolls when Tab reaches a box
+     past the edge, and the pan and the canvas's clicks do not count a scroll. */
+  overflow: clip;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  background: var(--background);
+  color: var(--foreground);
+  outline: none;
+}
+
+.flow-surface:focus-visible {
+  box-shadow: inset 0 0 0 0.125rem var(--ring);
+}
+
+/* The drawing: the surface less the title strip, when one shows, so the
+   strip never covers a box. */
+.flow-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: clip;
+}
+
+.flow-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+.flow-overview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.flow-edges {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Edges and trunks. */
+
+.flow-line {
+  fill: none;
+  stroke: var(--muted-foreground);
+  stroke-opacity: 0.75;
+  stroke-width: 0.09375rem;
+  vector-effect: non-scaling-stroke;
+}
+
+.flow-line[data-lit] {
+  stroke: var(--primary);
+  stroke-opacity: 1;
+  stroke-width: 0.140625rem;
+}
+
+.flow-line[data-dim] {
+  stroke-opacity: 0.14;
+}
+
+/* Each edge's dashes come from EDGE_DASH in flowDraw.ts, set on the line
+   itself, so the page, the key and the canvas draw one table. Butt caps keep
+   every dash its table length. */
+.flow-line--wait {
+  stroke: var(--flow-wait, var(--terminal-ansi-yellow));
+  stroke-opacity: 1;
+  stroke-width: 0.125rem;
+}
+
+.flow-line--wait[data-dim] {
+  stroke-opacity: 0.3;
+}
+
+/* An edge that runs against the flow: short dashes, named in the key. */
+.flow-line--reversed {
+  stroke-opacity: 1;
+}
+
+.flow-line--reversed[data-dim] {
+  stroke-opacity: 0.3;
+}
+
+/* An edge the engine could not route: straight between its boxes, in a
+   dash-dot no routed edge has, so it reads as what it is. */
+.flow-line--straight {
+  stroke-opacity: 1;
+}
+
+.flow-line--straight[data-dim] {
+  stroke-opacity: 0.3;
+}
+
+/* An edge whose two ends share a level: straight between its boxes, in long
+   dashes, so a part under the boxes between them reads as one of these and
+   never as a wait edge's dots. The key and the note name the style. */
+.flow-line--flat {
+  stroke-opacity: 1;
+}
+
+.flow-line--flat[data-dim] {
+  stroke-opacity: 0.3;
+}
+
+/* An edge from a box to itself: a small loop on the box's far side. */
+.flow-line--loop {
+  stroke-opacity: 1;
+}
+
+.flow-arrow {
+  fill: var(--muted-foreground);
+}
+
+.flow-arrow--lit {
+  fill: var(--primary);
+}
+
+.flow-arrow--wait {
+  fill: var(--flow-wait, var(--terminal-ansi-yellow));
+}
+
+/* Blocks: one per separate chain. */
+
+.flow-block {
+  fill: var(--muted);
+  fill-opacity: 0.35;
+  stroke: var(--border);
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.flow-block-header {
+  position: absolute;
+  display: flex;
+  align-items: flex-end;
+  padding: 0 0.25rem 0.25rem;
+  box-sizing: border-box;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-weight: var(--weight-bold, 700);
+  font-size: min(var(--fs-page, 1.125rem), max(var(--fs-section, 0.875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1))));
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* A label stops at the reach the layout keeps wait edges off: past it, its
+   words end in an ellipsis. Its whole text stays in the page for a reader. */
+.flow-block-header > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Boxes. */
+
+.flow-box {
+  --tone: var(--muted-foreground);
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.375rem 0.625rem 0.375rem 0.875rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: 0 0.0625rem 0.125rem color-mix(in oklab, var(--foreground) 14%, transparent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.flow-box::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0.3125rem;
+  background: var(--tone);
+}
+
+.flow-box[data-tone="blue"] { --tone: var(--flow-tone-blue, var(--terminal-ansi-blue)); }
+.flow-box[data-tone="magenta"] { --tone: var(--flow-tone-magenta, var(--terminal-ansi-magenta)); }
+.flow-box[data-tone="yellow"] { --tone: var(--flow-tone-yellow, var(--terminal-ansi-yellow)); }
+.flow-box[data-tone="green"] { --tone: var(--flow-tone-green, var(--terminal-ansi-green)); }
+.flow-box[data-tone="cyan"] { --tone: var(--flow-tone-cyan, var(--terminal-ansi-cyan)); }
+.flow-box[data-tone="red"] { --tone: var(--flow-tone-red, var(--terminal-ansi-red)); }
+
+/* The box that has the keys: a dashed ring in the theme's focus-ring colour,
+   outside the selected and the pinned rings, so it shows on either. */
+.flow-box:focus-visible {
+  outline: 0.125rem dashed var(--flow-focus, var(--ring));
+  outline-offset: 0.5rem;
+}
+
+.flow-box[data-lit] {
+  border: 0.125rem solid var(--primary);
+}
+
+/* The selected box: one solid ring in the text colour, off the box. The
+   pinned box: that ring, a gap of the canvas, a second ring in the pin's
+   colour, and a pin in its corner, so it reads apart from a selected box in
+   any look, by shape. The ring and pin colours stand 3:1 from the canvas, a
+   block's fill and a card (flowColors.ts). */
+.flow-box[data-selected] {
+  border: 0.125rem solid var(--primary);
+  box-shadow:
+    0 0 0 0.125rem var(--background),
+    0 0 0 0.25rem var(--flow-ring, var(--foreground));
+}
+
+.flow-box[data-pinned] {
+  border: 0.125rem solid var(--primary);
+  padding-right: 1.125rem;
+  box-shadow:
+    0 0 0 0.125rem var(--background),
+    0 0 0 0.25rem var(--flow-ring, var(--foreground)),
+    0 0 0 0.3125rem var(--background),
+    0 0 0 0.4375rem var(--flow-pin, var(--primary));
+}
+
+.flow-box-pin {
+  position: absolute;
+  top: 0.1875rem;
+  right: 0.1875rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  fill: var(--flow-pin, var(--primary));
+}
+
+/* A dimmed box can still be clicked, so its words stay at full strength in
+   the muted text colour; only its card fades into the canvas. */
+.flow-box[data-dim] {
+  background: color-mix(in oklab, var(--card) 45%, var(--background));
+  border-color: color-mix(in oklab, var(--border) 45%, var(--background));
+  color: var(--muted-foreground);
+  box-shadow: none;
+}
+
+.flow-box-mark {
+  flex: none;
+  padding: 0.125rem 0.375rem;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--tone) 22%, transparent);
+  color: var(--card-foreground);
+  font-size: var(--fs-label, 0.75rem);
+  font-weight: var(--weight-bold, 700);
+  line-height: 1.2;
+}
+
+.flow-box[data-dim] .flow-box-mark {
+  color: var(--muted-foreground);
+}
+
+.flow-box-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 0.125rem;
+}
+
+.flow-box-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: var(--fs-section, 0.875rem);
+  font-weight: var(--weight-normal, 400);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.flow-box-detail {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+  font-size: var(--fs-body, 0.75rem);
+  line-height: 1.25;
+}
+
+/* Title band: the mark and the title, never under 0.75rem on screen, on as
+   many lines as the box holds. */
+.flow-box[data-band="title"] .flow-box-title {
+  -webkit-line-clamp: 1;
+  font-size: max(var(--fs-section, 0.875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1)));
+}
+
+.flow-box[data-band="title"][data-lines="2"] .flow-box-title {
+  -webkit-line-clamp: 2;
+}
+
+.flow-box[data-band="title"] .flow-box-mark {
+  font-size: max(var(--fs-body, 0.75rem), calc(var(--fs-small, 0.6875rem) / var(--flow-k, 1)));
+}
+
+/* Mark band: no text; the box itself is the mark, in its tone. */
+.flow-box[data-band="mark"] {
+  padding: 0;
+  background: color-mix(in oklab, var(--tone) 45%, var(--card));
+}
+
+.flow-box[data-band="mark"][data-dim] {
+  background: color-mix(in oklab, var(--tone) 18%, var(--background));
+}
+
+/* The key: always in view, in the corner the surface picks so it covers no
+   box at the flow's start. On a wide surface it has nothing to press, so a
+   press on it reaches the surface; on a narrow one it folds to one button
+   that opens it. */
+.flow-key {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: min(20rem, calc(100% - 1rem));
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--card-foreground);
+  font-size: var(--fs-body, 0.75rem);
+  line-height: 1.25;
+  pointer-events: none;
+}
+
+.flow-key[data-empty] {
+  padding: 0;
+  border: 0;
+}
+
+.flow-key[data-corner="bottom-left"] { left: 0.5rem; bottom: 0.5rem; }
+.flow-key[data-corner="bottom-right"] { right: 0.5rem; bottom: 0.5rem; }
+.flow-key[data-corner="top-right"] { right: 0.5rem; top: 0.5rem; }
+.flow-key[data-corner="top-left"] { left: 0.5rem; top: 0.5rem; }
+
+.flow-key[data-folded] {
+  padding: 0.25rem;
+}
+
+.flow-key-toggle {
+  align-self: flex-start;
+  min-height: 1.5rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: inherit;
+  font: inherit;
+  font-weight: var(--weight-bold, 700);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.flow-key-toggle:focus-visible {
+  outline: 0.125rem solid var(--ring);
+  outline-offset: 0.125rem;
+}
+
+.flow-key-list[hidden] {
+  display: none;
+}
+
+.flow-key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flow-key-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* Its width follows its line, set beside it from the dash table. */
+.flow-key-sample {
+  flex: none;
+  height: 0.5rem;
+  overflow: visible;
+}
+
+/* The selected box's whole title: the box itself cuts it after two lines. */
+.flow-key-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The selected box's title on a narrow surface: one line under the drawing,
+   cut with an ellipsis only when it cannot fit; its whole text stays in the
+   page for a reader. */
+.flow-strip {
+  flex: none;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  color: var(--card-foreground);
+  font-size: var(--fs-body, 0.75rem);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Edges drawn straight or not drawn, gone when there is nothing to say. */
+.flow-note {
+  margin: 0;
+}
+
+.flow-note:empty {
+  display: none;
+}
