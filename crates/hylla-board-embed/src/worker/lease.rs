@@ -55,12 +55,10 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
 
     /// Claims the lease. The caller has readied the model first.
     async fn claim(&mut self) -> Step<Fence> {
-        let claimed = self
-            .store
-            .claim(&self.owner, self.settings.lease_ms)
-            .await
-            .map_err(port)?;
-        let Some(fence) = claimed else {
+        self.claim_unanswered = true;
+        let claimed = self.store.claim(&self.owner, self.settings.lease_ms).await;
+        self.claim_unanswered = false;
+        let Some(fence) = claimed.map_err(port)? else {
             return Err(Turn::NoLease);
         };
         self.fence = Some(fence.clone());
