@@ -1,7 +1,7 @@
 //! `lane`: the one route for git writes in this repository's worktrees.
 
 use std::process::ExitCode;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Parser, Subcommand};
@@ -24,7 +24,9 @@ never changes the result. The call that makes a day's file removes the day files
 
 lane land runs the main checkout's xtask (cargo run --locked --quiet --package xtask -- \
 gate-proof) for \
-the proof, then pushes, opens or reuses the pull request and merges it with gh. It never deletes \
+the proof, then pushes, opens or reuses the pull request and merges it with gh. With --hosted it \
+pushes and opens the pull request first, and the proof is the hosted gate's gate check on its \
+exact head commit, which xtask reads with gh. It never deletes \
 a branch, never forces a push and never passes --admin or --auto. After the merge it syncs every \
 other lane as lane sync --all does and, when the merge changed .hylla/constitutions.json, runs the rules \
 install (cargo run --locked --quiet --package xtask -- constitution install --root <checkout>, \
@@ -32,7 +34,9 @@ answered yes unless its list names a generated file a person changed) from the m
 the main checkout and each lane it merged into.
 
 Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped, aborted or kept a conflict in a lane, or \
-land's sync or rules install after its merge left work, which it prints; 77 refused by a rule.";
+land's sync or rules install after its merge left work, which it prints; 75 land --hosted found \
+no hosted gate verdict yet (no run, or its gate check queued or running) or --wait ran out, and \
+merged nothing; 77 refused by a rule.";
 
 #[derive(Parser)]
 #[command(name = TOOL, version = version(), about = ABOUT)]
@@ -135,7 +139,8 @@ enum Command {
     ///
     /// The main checkout's xtask judges the proof: a changed-job receipt for the exact commit, or
     /// with --docs-only, only docs or rules paths changed; with --install-script, only the install
-    /// script and its test file; with --tooling, only tooling paths. The lane must be clean. A second run
+    /// script and its test file; with --tooling, only tooling paths; with --hosted, the hosted
+    /// gate's gate check passed on the pull request's exact head commit. The lane must be clean. A second run
     /// after a lost reply repeats no write and does the work after the merge again. After it, the main checkout fast-forwards and
     /// every other lane is synced as lane sync --all does; when the merge changed
     /// .hylla/constitutions.json, the rules install runs in the main checkout and in each lane the
@@ -145,17 +150,35 @@ enum Command {
         #[arg(long = "as", value_name = "NAME")]
         name: String,
         /// Land a docs or rules change with no gate round.
-        #[arg(long, conflicts_with_all = ["install_script", "tooling"])]
+        #[arg(long, conflicts_with_all = ["install_script", "tooling", "hosted"])]
         docs_only: bool,
         /// Land a change to the install script alone with no gate round, once its own tests ran
         /// and a verifier read it; refused while a gate round runs.
-        #[arg(long, conflicts_with = "tooling")]
+        #[arg(long, conflicts_with_all = ["tooling", "hosted"])]
         install_script: bool,
         /// Land a tooling change with no gate round, once lint and the tool's own tests pass on
         /// the exact commit. Tooling is xtask/, .claude/hooks/, .hylla/lane/, .hylla/build-clean/,
         /// .hylla/launcher/ and scripts/ other than the install script.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "hosted")]
         tooling: bool,
+        /// Land on the hosted gate: push, open the pull request, then land only when the hosted
+        /// gate's gate check (its fan-in job) completed with success on the exact head commit. No
+        /// local receipt is asked. A failed check prints its failed jobs and run and refuses (77);
+        /// no verdict yet exits 75 and merges nothing.
+        #[arg(long)]
+        hosted: bool,
+        /// With --hosted: wait for a verdict that is not there yet, one look every 30 s.
+        #[arg(long, requires = "hosted")]
+        wait: bool,
+        /// With --wait: the longest wait, in minutes.
+        #[arg(
+            long,
+            requires = "wait",
+            value_name = "MINUTES",
+            default_value_t = land::DEFAULT_WAIT_MINUTES,
+            value_parser = clap::value_parser!(u64).range(1..=1440)
+        )]
+        wait_minutes: u64,
     },
 }
 
@@ -221,12 +244,22 @@ impl Command {
                 docs_only,
                 install_script,
                 tooling,
+                hosted,
+                wait,
+                ..
             } => (
                 Some(name),
                 "land",
-                land_mode(*docs_only, *install_script, *tooling)
+                land_mode(*docs_only, *install_script, *tooling, *hosted)
                     .flag()
-                    .map(|f| f.trim_start_matches('-').to_owned()),
+                    .map(|f| {
+                        let word = f.trim_start_matches('-');
+                        if *wait {
+                            format!("{word} wait")
+                        } else {
+                            word.to_owned()
+                        }
+                    }),
             ),
         };
         log::Call {
@@ -238,8 +271,10 @@ impl Command {
 }
 
 /// The proof `lane land` asks for; clap lets at most one of the flags through.
-fn land_mode(docs_only: bool, install_script: bool, tooling: bool) -> land::Mode {
-    if docs_only {
+fn land_mode(docs_only: bool, install_script: bool, tooling: bool, hosted: bool) -> land::Mode {
+    if hosted {
+        land::Mode::Hosted
+    } else if docs_only {
         land::Mode::DocsOnly
     } else if install_script {
         land::Mode::InstallScript
@@ -338,9 +373,13 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
             docs_only,
             install_script,
             tooling,
+            hosted,
+            wait,
+            wait_minutes,
         } => {
-            let mode = land_mode(docs_only, install_script, tooling);
-            return match land::run(cwd, &name, mode) {
+            let mode = land_mode(docs_only, install_script, tooling, hosted);
+            let wait = wait.then(|| Duration::from_secs(wait_minutes * 60));
+            return match land::run(cwd, &name, mode, wait) {
                 Ok((done, landed)) => (
                     Ok(done),
                     Made {

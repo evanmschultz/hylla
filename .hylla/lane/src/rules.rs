@@ -144,6 +144,10 @@ pub enum Refusal {
     )]
     NotTooling { head: String, reason: String },
     #[error(
+        "{head} has no passing hosted gate ({reason}); do what it names, then run lane land again."
+    )]
+    NotHosted { head: String, reason: String },
+    #[error(
         "origin's {branch} holds commits this lane does not; bring them in or pick a new branch, and never force a push."
     )]
     RemoteDiverged { branch: String },
@@ -213,6 +217,7 @@ impl Refusal {
             Self::NotDocsOnly { .. } => "NotDocsOnly",
             Self::NotInstallScript { .. } => "NotInstallScript",
             Self::NotTooling { .. } => "NotTooling",
+            Self::NotHosted { .. } => "NotHosted",
             Self::RemoteDiverged { .. } => "RemoteDiverged",
             Self::PrNotMain { .. } => "PrNotMain",
             Self::PrHeadMoved { .. } => "PrHeadMoved",
@@ -353,6 +358,10 @@ mod tests {
                 reason: "r".into(),
             },
             Refusal::NotTooling {
+                head: "h".into(),
+                reason: "r".into(),
+            },
+            Refusal::NotHosted {
                 head: "h".into(),
                 reason: "r".into(),
             },
