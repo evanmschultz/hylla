@@ -14,12 +14,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
+use hylla_ingest::release::{NextSnapshotError, exact_release_mapping, release_matches};
 use hylla_ingest::{CodeOnlyDocLoadError, ContentRuntimeError, IngestError, code_only_pipeline};
 use hylla_model::{
     ArtifactRef, EdgeQuery, NodeId, Page, Scope, SearchHit, Snapshot, VectorSearchMode,
 };
 use hylla_search::analytics::{GraphStats, GraphViewError};
-use hylla_storage::{GraphHead, IngestCheckpointState, SnapshotVersion, Storage, StorageError};
+use hylla_storage::{GraphHead, IngestCheckpointState, Storage, StorageError};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, GraphView, GraphViewQuery, IngestRequest,
@@ -280,42 +281,18 @@ fn checked_scope(scope: &Scope) -> Result<(), FeError> {
     }
 }
 
-/// Next COMMITTED ingest snapshot for `artifact` — band `N+1` where `N` is the
-/// current max committed band, or `committed(1)` for a first ingest. MIRRORS
-/// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
-/// count semantics so no fe-api ingest writes the raw sub-`SCALE` band-0
-/// snapshot a GDD edit / reconcile sweep would treat as working-band residue.
-/// Fail-loud on any storage read error or band overflow.
+/// Next COMMITTED ingest snapshot for `artifact`, from
+/// [`hylla_ingest::release::next_committed_snapshot`], as an [`FeError`].
 async fn next_committed_snapshot(
     storage: &dyn Storage,
     artifact: &ArtifactRef,
 ) -> Result<Snapshot, FeError> {
-    let next_band = match storage.get_artifact(artifact).await {
-        Ok(meta) => {
-            let band = meta.latest_version.band();
-            band.checked_add(1)
-                .ok_or(hylla_model::ModelError::SnapshotBandOverflow { band })?
-        }
-        Err(StorageError::ArtifactNotFound(_)) => 1,
-        Err(other) => return Err(FeError::Storage(other)),
-    };
-    Ok(Snapshot::committed(next_band)?)
-}
-
-fn exact_release_mapping(
-    snapshot: Snapshot,
-    release: hylla_model::ReleaseStamp,
-) -> SnapshotVersion {
-    SnapshotVersion {
-        snapshot,
-        version: Some(release),
-        label: None,
-        git_hash: None,
-    }
-}
-
-fn release_matches(mapping: &SnapshotVersion, release: hylla_model::ReleaseStamp) -> bool {
-    mapping.version == Some(release) && mapping.label.is_none() && mapping.git_hash.is_none()
+    hylla_ingest::release::next_committed_snapshot(storage, artifact)
+        .await
+        .map_err(|err| match err {
+            NextSnapshotError::Storage(other) => FeError::Storage(other),
+            NextSnapshotError::Snapshot(model) => FeError::from(model),
+        })
 }
 
 fn mapping_conflict(artifact: &ArtifactRef, snapshot: Snapshot) -> FeError {
@@ -1467,8 +1444,8 @@ mod tests {
         NodeIdBuilder, NodeQuery, SearchQuery, SnapshotWindow,
     };
     use hylla_storage::{
-        ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, VectorIndex,
-        WorkingAdvance, WorkingAdvanceReport, WorkingSetOp,
+        ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport,
+        SnapshotVersion, VectorIndex, WorkingAdvance, WorkingAdvanceReport, WorkingSetOp,
     };
     use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;

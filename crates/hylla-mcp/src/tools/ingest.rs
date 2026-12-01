@@ -38,6 +38,7 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::embedding::{ContentFallback, EmbeddingLowerError};
 use hylla_ingest::pipeline::EmbeddingExecutionError;
+use hylla_ingest::release::{NextSnapshotError, exact_release_mapping};
 use hylla_ingest::skiplist::{SkipList, SkipListReport};
 use hylla_ingest::{
     CallIgnore, CallIgnoreError, EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline,
@@ -48,7 +49,7 @@ use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, DriftFinding, Edge, EdgeQuery, Node, NodeId, NodeQuery,
     Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
-use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError, VectorIndex};
+use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -2131,12 +2132,11 @@ impl HyllaServer {
         let storage = self.storage_arc();
 
         // Snapshot = auto ingest-count committed band (next band after the
-        // artifact's current max; first ingest = committed(1)). MIRRORS
-        // `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference).
-        // This KILLS the raw sub-SCALE band-0 `Snapshot::new(params.version)` a
-        // later GDD edit / reconcile sweep would treat as working-band residue
-        // and destroy — a reachable data-loss path. The caller's
-        // `version` is a release identity, recorded in the mapping below.
+        // artifact's current max; first ingest = committed(1)), the same band
+        // every host takes. The caller's `version` is a release identity,
+        // recorded in the mapping below, never the snapshot: a raw sub-SCALE
+        // band-0 snapshot is what a later GDD edit or reconcile sweep treats
+        // as working-band residue and destroys.
         let snapshot = next_committed_snapshot(storage.as_ref(), &artifact).await?;
 
         let repo = Utf8PathBuf::from(params.repo);
@@ -2192,12 +2192,7 @@ impl HyllaServer {
         // The caller's release identity publishes in the SAME transaction as
         // the graph head, so a refused mapping leaves no graph behind. Explicit
         // semver only (this surface has no auto-git path).
-        let mapping = SnapshotVersion {
-            snapshot,
-            version: Some(ReleaseStamp::semver(version)),
-            label: None,
-            git_hash: None,
-        };
+        let mapping = exact_release_mapping(snapshot, ReleaseStamp::semver(version));
         let report = pipeline
             .ingest_with_publication_and_trace(
                 &repo,
@@ -2264,23 +2259,19 @@ impl HyllaServer {
     }
 }
 
-/// Next COMMITTED ingest snapshot for `artifact` — band `N+1` where `N` is the
-/// current max committed band, or `committed(1)` for a first ingest. MIRRORS
-/// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
-/// count semantics so no MCP ingest ever writes the raw sub-`SCALE` band-0
-/// snapshot a GDD edit / reconcile sweep would treat as working-band residue.
-/// Fail-loud on any storage read error or band overflow — never a
-/// coerced snapshot.
+/// Next COMMITTED ingest snapshot for `artifact`, from
+/// [`hylla_ingest::release::next_committed_snapshot`], as an
+/// [`IngestToolError`].
 async fn next_committed_snapshot(
     storage: &dyn Storage,
     artifact: &ArtifactRef,
 ) -> Result<Snapshot, IngestToolError> {
-    let next = match storage.get_artifact(artifact).await {
-        Ok(meta) => meta.latest_version.next_committed(),
-        Err(StorageError::ArtifactNotFound(_)) => Snapshot::committed(1),
-        Err(other) => return Err(IngestToolError::Storage(other)),
-    };
-    next.map_err(IngestToolError::SnapshotDerive)
+    hylla_ingest::release::next_committed_snapshot(storage, artifact)
+        .await
+        .map_err(|err| match err {
+            NextSnapshotError::Storage(other) => IngestToolError::Storage(other),
+            NextSnapshotError::Snapshot(model) => IngestToolError::SnapshotDerive(model),
+        })
 }
 
 /// The cascade the PDF loader is built from: shipped definition < the `rows`

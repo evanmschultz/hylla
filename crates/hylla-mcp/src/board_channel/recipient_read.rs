@@ -116,38 +116,53 @@ pub(super) struct Scan {
     pub(super) settled: bool,
 }
 
+/// A point in a scan where the person can change a column unseen by what the
+/// scan has read so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScanStage {
+    /// Where each card is has been read: the board's rows and the person's
+    /// decisions. The person's columns have not.
+    PlacesRead,
+    /// The person's columns have been read. Nothing is handed over yet.
+    ColumnsRead,
+}
+
 impl Watcher {
     /// Reads what the session is owed and works out what is due from it.
     /// `settings_token` is the settings sample taken before the read, and
     /// `poll` when the poll started and how long its mark read took.
+    /// `at_stage` runs at each [`ScanStage`] of a scan that has a head to
+    /// judge.
+    ///
+    /// Where a card is, by its row and by the person's decision, is read
+    /// before the person's columns, so a column turned private since hides its
+    /// cards from this scan. A scan the settings moved under hands over
+    /// nothing when the columns read after it are not the ones it judged by;
+    /// nothing is marked as sent, and the next tick reads the board whole.
     ///
     /// # Errors
     /// A failed read of `work.db` or `settings.db`, or a malformed row. The
     /// caller then drops the cursor: what it folded in was never handed over.
-    pub(super) async fn scan_owed(
+    pub(super) async fn scan_owed<F, Fut>(
         &mut self,
         settings_token: Option<hylla_settings::SettingsChangeToken>,
         settings_same: bool,
         poll: (std::time::Instant, u128),
-    ) -> Result<Scan, BoardChannelError> {
+        at_stage: F,
+    ) -> Result<Scan, BoardChannelError>
+    where
+        F: Fn(ScanStage) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let (poll_started, high_water_us) = poll;
         let head_started = std::time::Instant::now();
         let initial = self.read.view().is_none();
-        #[cfg(test)]
-        if self.settings.is_some() {
-            self.read_calls.columns += 1;
-        }
-        let (private, names) = match &self.settings {
-            Some(db) => (
-                hylla_work::board_columns(db).await?.private(),
-                db.board_names()
-                    .await?
-                    .all_names_of(self.channel.author.as_str()),
-            ),
-            None => (
-                BTreeSet::new(),
-                vec![self.channel.author.as_str().to_owned()],
-            ),
+        let names = match &self.settings {
+            Some(db) => db
+                .board_names()
+                .await?
+                .all_names_of(self.channel.author.as_str()),
+            None => vec![self.channel.author.as_str().to_owned()],
         };
         let policy = match &self.settings {
             Some(db) => Some(db.require_board_delivery().await?),
@@ -173,18 +188,21 @@ impl Watcher {
         tracing::info!(?advance, head_us, "board recipient read");
         #[cfg(test)]
         let started = std::time::Instant::now();
-        let (events, at, rows_read) = match head {
+        let (events, judged_by, at, rows_read) = match head {
             Some(head) => {
                 #[cfg(test)]
                 {
                     self.read.scans += 1;
+                    if self.settings.is_some() {
+                        self.read_calls.columns += 1;
+                    }
                 }
                 let rows_read = head.rows_read();
                 let at = head.at();
-                let events = self.due(head, &names, &private, policy.as_ref()).await?;
-                (events, Some(at), rows_read)
+                let (events, private) = self.due(head, &names, policy.as_ref(), &at_stage).await?;
+                (events, Some(private), Some(at), rows_read)
             }
-            None => (Vec::new(), None, self.rows_read),
+            None => (Vec::new(), None, None, self.rows_read),
         };
         // The rows are compared by content, so a write that changed them and
         // changed them back during the scan would compare equal while the scan
@@ -193,6 +211,23 @@ impl Watcher {
         let settled = match &self.settings {
             Some(settings) => Some(settings.change_token().await?) == settings_token,
             None => true,
+        };
+        // A moved sample may be a column turned private after this scan read
+        // the columns. The columns are compared, not the sample, which every
+        // session's heartbeat moves.
+        let events = match judged_by {
+            Some(judged_by) if !settled && !events.is_empty() => {
+                #[cfg(test)]
+                {
+                    self.read_calls.columns += 1;
+                }
+                if self.private_columns().await? == judged_by {
+                    events
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => events,
         };
         #[cfg(test)]
         {
@@ -216,24 +251,44 @@ impl Watcher {
         })
     }
 
-    /// The events due from `head` under the settings read for this poll.
-    async fn due(
+    /// The columns whose cards are the person's alone, read now. A serve with
+    /// no `settings.db` declares no columns, so it knows of none.
+    async fn private_columns(&self) -> Result<BTreeSet<String>, BoardChannelError> {
+        match &self.settings {
+            Some(db) => Ok(hylla_work::board_columns(db).await?.private()),
+            None => Ok(BTreeSet::new()),
+        }
+    }
+
+    /// The events due from `head` under the settings read for this poll, and
+    /// the private columns they were judged by.
+    async fn due<F, Fut>(
         &self,
         mut head: WorkHead,
         names: &[String],
-        private: &BTreeSet<String>,
         policy: Option<&hylla_settings::BoardDeliverySettings>,
-    ) -> Result<Vec<ChannelEvent>, BoardChannelError> {
-        let sent: &HashSet<NodeId> = &self.sent;
+        at_stage: &F,
+    ) -> Result<(Vec<ChannelEvent>, BTreeSet<String>), BoardChannelError>
+    where
+        F: Fn(ScanStage) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let decided = match &self.settings {
             Some(db) => {
-                let scan = (&self.channel, names, sent);
+                let scan = (&self.channel, names, &self.sent);
                 decisions_a_scan_needs(&self.work, &head, scan, db).await?
             }
             None => DecisionsAhead::default(),
         };
-        let events = due_events(&mut head, &self.channel, names, sent, private, &decided).await?;
-        Ok(declared_due_events(
+        at_stage(ScanStage::PlacesRead).await;
+        // The person's columns are read after the rows and the decisions,
+        // never before: a card's place is then judged by a list at least as
+        // new as it.
+        let private = self.private_columns().await?;
+        at_stage(ScanStage::ColumnsRead).await;
+        let sent: &HashSet<NodeId> = &self.sent;
+        let events = due_events(&mut head, &self.channel, names, sent, &private, &decided).await?;
+        let events = declared_due_events(
             &self.work,
             &head,
             events,
@@ -241,6 +296,7 @@ impl Watcher {
             policy,
             &mut Default::default(),
         )
-        .await?)
+        .await?;
+        Ok((events, private))
     }
 }

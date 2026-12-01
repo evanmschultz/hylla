@@ -830,7 +830,7 @@ where
 
 /// Persists the run's band advance into `target`'s
 /// [`hylla_storage::ArtifactMeta::latest_version`] — the SAME meta
-/// `cmd::ingest::next_committed_snapshot` reads to pick the NEXT committed band,
+/// [`crate::release::next_committed_snapshot`] reads to pick the NEXT committed band,
 /// mirroring [`crate::IngestPipeline`]'s post-apply advance (`pipeline.rs`). It raises
 /// the meta FLOOR so a later lifecycle event derives past this run without
 /// re-reading history.
@@ -2554,8 +2554,8 @@ mod tests {
 
     // ---- L1-L10 wire-fix probes ------------------------------------------
 
-    /// Derives the next committed band the SAME way the CLI's
-    /// `next_committed_snapshot` does — band `latest_version+1`, or band 1 with
+    /// Derives the next committed band the SAME way
+    /// `crate::release::next_committed_snapshot` does — band `latest_version+1`, or band 1 with
     /// no artifact row — so a lifecycle test proves the P4 deadlock is killed by
     /// deriving (never hardcoding) the band each run.
     async fn derive_band(store: &SqliteStorage, art: &ArtifactRef) -> Snapshot {

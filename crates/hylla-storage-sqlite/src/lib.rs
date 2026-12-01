@@ -384,9 +384,8 @@ pub enum SqliteError {
     /// are legitimate ONLY through `advance_working`/`promote_working` (the GDD
     /// edit leg); RAW sub-`SCALE` band-0 snapshots (`Snapshot::new(1..)`) are
     /// committed content, are NOT working-band, and pass — matching what
-    /// `reconcile` spares. Those band-0 raws were an old MCP/fe-api ingest
-    /// bug (now fixed: both paths mint committed bands via ingest-count, matching
-    /// the CLI), so a fresh ingest no longer produces them.
+    /// `reconcile` spares. The MCP and fe-api ingests mint committed bands by
+    /// ingest count, as the CLI does, so a fresh ingest never produces them.
     #[error(
         "apply rejected: version_start {version_start} is a GDD working band (>= SCALE, off a committed boundary); ChangeSet writes must land committed — working-band writes go through advance_working/promote_working"
     )]
@@ -629,7 +628,7 @@ pub enum SqliteError {
 
     /// A snapshot↔version mapping write or hydration observed a negative or
     /// actual GDD working-band snapshot. Mappings name committed identity;
-    /// Legacy nonnegative raw band-0 values remain valid.
+    /// legacy nonnegative raw band-0 values remain valid.
     #[error(
         "snapshot-version mapping for {artifact} requires a committed snapshot, got {snapshot}"
     )]
@@ -809,7 +808,7 @@ pub enum SqliteError {
     /// (`1..SCALE`), band `< 0` is nonsense. Promoting either would re-stamp
     /// committed rows through the `(N*SCALE, (N+1)*SCALE)` interval as if they
     /// were working edits (executed band-0/band=-1 probes). LOUD zero-write
-    /// reject, reusing the single-source predicate. Mirrors
+    /// reject, reusing the single-source working-band predicate. Mirrors
     /// [`hylla_storage::StorageError::PromoteBandInvalid`].
     #[error(
         "promote_working rejected: band {band} is not a GDD working band (working bands start at N >= 1)"
@@ -820,8 +819,8 @@ pub enum SqliteError {
     },
 
     /// `promote_working` was asked to promote a band AHEAD of the artifact's
-    /// current session band `max(head_committed_band, 1)` (the session-band
-    /// authority, extended to the promote door). A promote commits
+    /// current session band `max(head_committed_band, 1)` (the session band is
+    /// the authority, at the promote door too). A promote commits
     /// EXACTLY the session band; a band above it (`promote(100)` over head `1`)
     /// re-stamps ZERO working rows yet records a phantom `committed(N+1)` mapping
     /// that BRICKS the artifact (all later `max(head,1)+1` promotes fall below
@@ -1196,6 +1195,16 @@ pub enum SqliteError {
     UnsupportedLanguageFilter {
         /// The language facet the caller requested.
         language: String,
+    },
+
+    /// A node or edge read set [`hylla_model::NodeQuery::version`] or
+    /// [`hylla_model::NodeQuery::git`] (or the same field on an
+    /// `EdgeQuery`), and this store does not filter by that axis yet. Nothing
+    /// was read: an unfiltered answer would pass for a filtered one.
+    #[error("this store does not filter by the {axis} axis yet; nothing was read")]
+    AxisFilterUnsupported {
+        /// The axis the query asked to filter by.
+        axis: hylla_model::Axis,
     },
 
     /// A bell notice's key already holds a row on this Compact board file.

@@ -252,6 +252,8 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
         run_id: "wf-run-live".into(),
         step_key: "root/solo".into(),
         agent_type: AGENT_TYPE.into(),
+        name: None,
+        target: None,
         branch: "main".into(),
         snapshot: 5,
         authority: SpawnAuthority {
