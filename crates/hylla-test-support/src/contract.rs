@@ -6177,7 +6177,7 @@ where
     };
     let mapping = SnapshotVersion {
         snapshot: Snapshot::committed(1).expect("committed(1)"),
-        version: Some(ReleaseStamp::semver_bitpack(1)),
+        version: Some(ReleaseStamp::semver_decimal(1)),
         label: None,
         git_hash: None,
     };
@@ -6961,21 +6961,21 @@ where
     store.ensure_schema().await.expect("ensure_schema");
     let artifact = test_artifact();
 
-    // A SemverBitpack row at committed band 2.
+    // A SemverDecimal row at committed band 2.
     let full = SnapshotVersion {
         snapshot: Snapshot::committed(2).expect("committed(2)"),
-        version: Some(ReleaseStamp::semver_bitpack(42)),
+        version: Some(ReleaseStamp::semver_decimal(42)),
         label: Some("v1.2.3".into()),
         git_hash: Some("deadbeef".into()),
     };
     store
         .record_snapshot_version(&artifact, &full)
         .await
-        .expect("record SemverBitpack mapping row");
+        .expect("record SemverDecimal mapping row");
 
     // A GitOrdinal row at band 3 — proves the scheme discriminator round-trips
     // distinctly: a small ordinal value carries its own scheme, never
-    // silently read back as SemverBitpack.
+    // silently read back as SemverDecimal.
     let ordinal = SnapshotVersion {
         snapshot: Snapshot::committed(3).expect("committed(3)"),
         version: Some(ReleaseStamp::git_ordinal(3)),
@@ -7006,7 +7006,7 @@ where
         .expect("read back mapping rows");
     assert!(
         rows.contains(&full) && rows.contains(&ordinal) && rows.contains(&null_version),
-        "all three recorded rows must read back exactly (SemverBitpack, GitOrdinal, None)"
+        "all three recorded rows must read back exactly (SemverDecimal, GitOrdinal, None)"
     );
     assert_eq!(
         rows.len(),
@@ -7016,7 +7016,7 @@ where
 
     // Re-recording the SAME key fails LOUD and overwrites nothing.
     let clobber = SnapshotVersion {
-        version: Some(ReleaseStamp::semver_bitpack(99)),
+        version: Some(ReleaseStamp::semver_decimal(99)),
         label: Some("WRONG".into()),
         git_hash: Some("f00dcafe".into()),
         ..full.clone()
