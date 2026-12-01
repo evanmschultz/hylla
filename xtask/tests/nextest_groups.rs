@@ -402,7 +402,14 @@ fn declares(main: &str, name: &str) -> bool {
 /// The module one line declares, `mod x;`, after its attributes and its visibility and before a
 /// trailing comment.
 fn declared_module(line: &str) -> Option<&str> {
+    module_item(line).and_then(|(_, name, inline)| (!inline).then_some(name))
+}
+
+/// One line before its trailing comment: the insides of the attributes it starts with, and what
+/// follows them. `None` when an attribute is not closed on the line.
+fn attributes(line: &str) -> Option<(Vec<&str>, &str)> {
     let mut line = line.split("//").next()?.trim();
+    let mut attrs = Vec::new();
     while let Some(rest) = line.strip_prefix("#[") {
         let mut depth = 1usize;
         let close = rest.char_indices().find_map(|(at, c)| {
@@ -413,8 +420,16 @@ fn declared_module(line: &str) -> Option<&str> {
             }
             (depth == 0).then_some(at)
         })?;
+        attrs.push(&rest[..close]);
         line = rest[close + 1..].trim_start();
     }
+    Some((attrs, line))
+}
+
+/// The module one line declares, with the attributes on that line and whether its body is inline:
+/// `mod x;` or `mod x {`, after attributes and a visibility.
+fn module_item(line: &str) -> Option<(Vec<&str>, &str, bool)> {
+    let (attrs, mut line) = attributes(line)?;
     if let Some(rest) = line.strip_prefix("pub") {
         line = match rest.strip_prefix('(') {
             Some(scoped) => scoped[scoped.find(')')? + 1..].trim_start(),
@@ -426,8 +441,118 @@ fn declared_module(line: &str) -> Option<&str> {
     if !rest.starts_with(char::is_whitespace) {
         return None;
     }
-    let name = rest.trim().strip_suffix(';')?.trim_end();
-    plain(name).then_some(name)
+    let rest = rest.trim();
+    let (name, inline) = match rest.split_once('{') {
+        Some((name, _)) => (name.trim_end(), true),
+        None => (rest.strip_suffix(';')?.trim_end(), false),
+    };
+    plain(name).then_some((attrs, name, inline))
+}
+
+/// Where a module is declared: inline in its parent's file, or in a file of its own, at the path
+/// its `#[path = "…"]` names when it has one.
+enum Declared {
+    Inline,
+    File(Option<String>),
+}
+
+/// How `text`, a Rust file, declares its child module `name`: attributes on the lines before
+/// the `mod` line count as its own. `None` when it does not declare it.
+fn declaration(text: &str, name: &str) -> Option<Declared> {
+    let mut pending: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let Some((attrs, rest)) = attributes(line) else {
+            pending.clear();
+            continue;
+        };
+        if rest.is_empty() {
+            pending.extend(attrs);
+            continue;
+        }
+        if let Some((attrs, found, inline)) = module_item(line)
+            && unraw(found) == unraw(name)
+        {
+            if inline {
+                return Some(Declared::Inline);
+            }
+            pending.extend(attrs);
+            let path = pending.iter().find_map(|a| {
+                let value = a
+                    .trim()
+                    .strip_prefix("path")?
+                    .trim_start()
+                    .strip_prefix('=')?;
+                Some(
+                    value
+                        .trim()
+                        .strip_prefix('"')?
+                        .strip_suffix('"')?
+                        .to_owned(),
+                )
+            });
+            return Some(Declared::File(path));
+        }
+        pending.clear();
+    }
+    None
+}
+
+/// The text of the module that holds the test `name` (`b::c::t` is `t` in module `c` of
+/// module `b`) inside the module `top` of [`ONE_PROGRAM`] at `one`, found as rustc finds each
+/// file: `mod b;` in `a.rs` is `a/b.rs` or `a/b/mod.rs`; in a `mod.rs`, `main.rs` or a file a
+/// `#[path]` loaded it is beside that file; a `#[path = "…"]` is from the declaring file's folder.
+/// An inline `mod b { … }` keeps the file it is in. The error names the first module not
+/// declared or not there.
+fn nested_module_text(one: &Path, top: &str, name: &str) -> Result<String, String> {
+    let (mut file, mut children) = if one.join(format!("{top}.rs")).is_file() {
+        (one.join(format!("{top}.rs")), one.join(top))
+    } else {
+        (one.join(top).join("mod.rs"), one.join(top))
+    };
+    let mut text =
+        std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut label = top.to_owned();
+    let mut parts: Vec<&str> = name.split("::").collect();
+    parts.pop();
+    for part in parts {
+        let plain_part = unraw(part);
+        label = format!("{label}::{plain_part}");
+        let next = match declaration(&text, part) {
+            None => {
+                return Err(format!(
+                    "module `{label}` is not declared in {}: no `mod {plain_part};`",
+                    file.display()
+                ));
+            }
+            Some(Declared::Inline) => {
+                children = children.join(plain_part);
+                continue;
+            }
+            Some(Declared::File(Some(path))) => {
+                let at = file.parent().unwrap().join(&path);
+                children = at.parent().unwrap().to_path_buf();
+                at
+            }
+            Some(Declared::File(None)) => {
+                let flat = children.join(format!("{plain_part}.rs"));
+                children = children.join(plain_part);
+                if flat.is_file() {
+                    flat
+                } else {
+                    children.join("mod.rs")
+                }
+            }
+        };
+        text = std::fs::read_to_string(&next).map_err(|e| {
+            format!(
+                "no file for module `{label}` declared in {}: {}: {e}",
+                file.display(),
+                next.display()
+            )
+        })?;
+        file = next;
+    }
+    Ok(text)
 }
 
 /// The test files directly in `one`, a crate's `tests/it`, that its `main.rs` does not
@@ -498,8 +623,17 @@ fn missing_names(dir: &Path, filter: &str) -> Vec<String> {
         let name = test.name.rsplit("::").next().unwrap();
         let declared = format!("fn {name}(");
         let module = test.file.as_ref().filter(|_| test.module);
-        let found = match module {
-            Some(module) => {
+        // A test in a module nested inside a module of the one program: `m::inner::t`.
+        let nested = test.name.rsplit_once("::").map(|(path, _)| path);
+        let found = match (module, nested) {
+            (Some(module), Some(_)) => match nested_module_text(&one, module, &test.name) {
+                Ok(text) => text.contains(&declared),
+                Err(problem) => {
+                    problems.push(problem);
+                    continue;
+                }
+            },
+            (Some(module), None) => {
                 let mut files = Vec::new();
                 if one.join(module).is_dir() {
                     sources(&one.join(module), &mut files);
@@ -508,12 +642,15 @@ fn missing_names(dir: &Path, filter: &str) -> Vec<String> {
                 files.retain(|f| f.is_file());
                 read(&files).iter().any(|t| t.contains(&declared))
             }
-            None => text.iter().any(|t| t.contains(&declared)),
+            (None, _) => text.iter().any(|t| t.contains(&declared)),
         };
         if !found {
             let place = module.map_or_else(
                 || dir.display().to_string(),
-                |m| format!("test module `{m}` of {}", one.display()),
+                |m| {
+                    let path = nested.map_or_else(|| m.clone(), |n| format!("{m}::{n}"));
+                    format!("test module `{path}` of {}", one.display())
+                },
             );
             problems.push(format!("no `{declared}` in {place}"));
         }
@@ -713,54 +850,173 @@ fn the_deadline_tests_are_their_own_group_and_the_measures_are_timing() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// The workspace config's text with `hylla-cli`, `hylla-sessions` and `hylla-work`'s test files
-/// written as modules of [`ONE_PROGRAM`], as their moves write them. Each rewrite must find its
-/// text, so a changed config fails here rather than proving nothing.
-fn moved_config() -> String {
-    let path = repo().join(".config/nextest.toml");
-    let mut text =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    for (from, to) in [
-        (
+/// The test files each crate's move writes as modules of [`ONE_PROGRAM`]: the crate, then each
+/// text of the workspace config in the program form and what it reads in the module form.
+const MOVES: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "hylla-cli",
+        &[(
             "binary(=ingest_mcp_measure) | binary(=ingest_row_measure) | binary(=serve_start_measure)",
             "binary(=it) & (test(/^ingest_mcp_measure::/) | test(/^ingest_row_measure::/) \
              | test(/^serve_start_measure::/))",
-        ),
-        ("binary(=hardening) & (", "binary(=it) & ("),
-        (
-            "test(=a_connection_that_never_sends",
-            "test(=hardening::a_connection_that_never_sends",
-        ),
-        (
-            "test(=a_first_frame_trickled",
-            "test(=hardening::a_first_frame_trickled",
-        ),
-        (
-            "binary(=daemon) & test(=a_dead_daemon",
-            "binary(=it) & test(=daemon::a_dead_daemon",
-        ),
-        (
+        )],
+    ),
+    (
+        "hylla-sessions",
+        &[
+            ("binary(=hardening) & (", "binary(=it) & ("),
+            (
+                "test(=a_connection_that_never_sends",
+                "test(=hardening::a_connection_that_never_sends",
+            ),
+            (
+                "test(=a_first_frame_trickled",
+                "test(=hardening::a_first_frame_trickled",
+            ),
+            (
+                "binary(=daemon) & test(=a_dead_daemon",
+                "binary(=it) & test(=daemon::a_dead_daemon",
+            ),
+            ("| binary(=break)", "| (binary(=it) & test(/^r#break::/))"),
+        ],
+    ),
+    (
+        "hylla-work",
+        &[(
             "binary(=board_search_held_lock)",
             "binary(=it) & test(/^board_search_held_lock::/)",
-        ),
-    ] {
-        assert_eq!(
-            text.matches(from).count(),
-            1,
-            "{from} in {}",
-            path.display()
-        );
-        text = text.replacen(from, to, 1);
+        )],
+    ),
+];
+
+/// `text` with every crate of [`MOVES`] in the module form. A crate whose override already
+/// names `package(=<crate>) & binary(=it)` has moved and must hold none of its program-form texts;
+/// any other must hold each exactly once. So a changed config fails here rather than proving
+/// nothing, whichever crates have moved.
+fn moved(text: &str) -> String {
+    let mut text = text.to_owned();
+    for (krate, rewrites) in MOVES {
+        let done = text.contains(&format!("package(={krate}) & binary(=it)"));
+        for (from, to) in rewrites {
+            assert_eq!(
+                text.matches(from).count(),
+                usize::from(!done),
+                "{from}: {krate} has moved: {done}"
+            );
+            text = text.replacen(from, to, 1);
+        }
     }
     text
 }
 
-/// The same split reads the same after the crates' test files become modules of one program, and
-/// a deadline test or target moved into `timing` in that form still fails it.
-#[test]
-fn the_deadline_split_reads_the_same_after_the_move() {
-    let moved = moved_config();
-    let config: toml::Value = toml::from_str(&moved).unwrap();
+fn workspace_config_text() -> String {
+    let path = repo().join(".config/nextest.toml");
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The deadline overrides no crate move rewrites, and the groups.
+const SPLIT_COMMON: &str = r#"
+[test-groups]
+timing = { max-threads = 1 }
+deadline = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = '''package(=xtask) & binary(=heavy_queue_service) & (
+    test(=a_child_that_writes_nothing_before_the_deadline_fails_as_no_output_before_deadline)
+    | test(=a_child_that_writes_and_then_hangs_fails_as_client_did_not_finish)
+)'''
+test-group = 'deadline'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & kind(lib) & test(=tests::land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared)'
+test-group = 'deadline'
+
+[[profile.default.overrides]]
+filter = '''package(=hylla-runtime) & kind(lib) & (
+    test(=agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process)
+    | test(=agent_start::tests::a_stop_through_the_handle_ends_the_agent_and_leaves_no_process)
+)'''
+test-group = 'deadline'
+"#;
+
+/// The overrides each crate's move rewrites: the crate, then the block in the program form and in
+/// the module form its move writes.
+const SPLIT_BLOCKS: [(&str, &str, &str); 3] = [
+    (
+        "hylla-cli",
+        r#"
+[[profile.default.overrides]]
+filter = '''package(=hylla-cli) & (
+    binary(=ingest_mcp_measure) | binary(=ingest_row_measure) | binary(=serve_start_measure)
+)'''
+test-group = 'timing'
+"#,
+        r#"
+[[profile.default.overrides]]
+filter = '''package(=hylla-cli) & binary(=it) & (
+    test(/^ingest_mcp_measure::/) | test(/^ingest_row_measure::/) | test(/^serve_start_measure::/)
+)'''
+test-group = 'timing'
+"#,
+    ),
+    (
+        "hylla-sessions",
+        r#"
+[[profile.default.overrides]]
+filter = '''package(=hylla-sessions) & (
+    (binary(=hardening) & (
+        test(=a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout)
+        | test(=a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
+    ))
+    | (binary(=daemon) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang))
+    | binary(=break)
+)'''
+test-group = 'deadline'
+"#,
+        r#"
+[[profile.default.overrides]]
+filter = '''package(=hylla-sessions) & binary(=it) & (
+    test(=hardening::a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout)
+    | test(=hardening::a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
+    | test(=daemon::a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang)
+    | test(/^r#break::/)
+)'''
+test-group = 'deadline'
+"#,
+    ),
+    (
+        "hylla-work",
+        r#"
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & binary(=board_search_held_lock)'
+test-group = 'deadline'
+"#,
+        r#"
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & binary(=it) & test(/^board_search_held_lock::/)'
+test-group = 'deadline'
+"#,
+    ),
+];
+
+/// [`SPLIT_COMMON`] with each crate's block in the module form when `moved` names the crate.
+fn split_text(moved: &[&str]) -> String {
+    let mut text = SPLIT_COMMON.to_owned();
+    for (krate, program, module) in SPLIT_BLOCKS {
+        let block = if moved.contains(&krate) {
+            module
+        } else {
+            program
+        };
+        text.push_str(block);
+    }
+    text
+}
+
+/// `text`, in the module form, holds the split, and a deadline test or target moved into `timing` in
+/// that form still fails it. Each mutation must find its text, so none proves nothing.
+fn the_split_and_its_controls_hold(text: &str) {
+    let config: toml::Value = toml::from_str(text).unwrap();
     let problems = deadline_split_problems(&config);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     for (from, to, why) in [
@@ -790,13 +1046,56 @@ fn the_deadline_split_reads_the_same_after_the_move() {
             "the deadline group's whole targets",
         ),
     ] {
-        assert_eq!(moved.matches(from).count(), 1, "{from}");
-        let config: toml::Value = toml::from_str(&moved.replacen(from, to, 1)).unwrap();
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        let config: toml::Value = toml::from_str(&text.replacen(from, to, 1)).unwrap();
         let problems = deadline_split_problems(&config);
         assert!(
             problems.iter().any(|p| p.contains(why)),
             "{to}: {problems:?}"
         );
+    }
+}
+
+/// The workspace config holds the split once every crate's test files are modules of
+/// [`ONE_PROGRAM`], and the controls fail the split in the fully moved form.
+#[test]
+fn the_deadline_split_reads_the_same_after_the_move() {
+    let config: toml::Value = toml::from_str(&moved(&workspace_config_text())).unwrap();
+    let problems = deadline_split_problems(&config);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    the_split_and_its_controls_hold(&split_text(&["hylla-cli", "hylla-sessions", "hylla-work"]));
+}
+
+/// The crates move one at a time in any order, so the config passes through every mix of program
+/// and module forms: each holds the split as it is and once `moved` has written the rest, and the
+/// controls still fail it. A crate's block that is neither form fails `moved` loudly.
+#[test]
+fn every_mix_of_moved_crates_holds_the_split() {
+    let crates = SPLIT_BLOCKS.map(|(krate, _, _)| krate);
+    for mask in 0..1_u8 << crates.len() {
+        let done: Vec<&str> = (0..crates.len())
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|i| crates[i])
+            .collect();
+        let text = split_text(&done);
+        let config: toml::Value = toml::from_str(&text).unwrap();
+        let problems = deadline_split_problems(&config);
+        assert!(
+            problems.is_empty(),
+            "moved {done:?}: {}",
+            problems.join("\n")
+        );
+        the_split_and_its_controls_hold(&moved(&text));
+    }
+    for (case, text) in [
+        ("a block missing", SPLIT_COMMON.to_owned()),
+        (
+            "a moved block beside its program form",
+            split_text(&["hylla-work"]) + SPLIT_BLOCKS[2].1,
+        ),
+    ] {
+        let result = std::panic::catch_unwind(|| moved(&text));
+        assert!(result.is_err(), "{case}: moved read it");
     }
 }
 
@@ -822,10 +1121,8 @@ fn with_timing(mut config: toml::Value, filter: &str) -> toml::Value {
 /// would take it out of every round.
 #[test]
 fn a_deadline_test_in_timing_is_named_however_its_program_is_written() {
-    let path = repo().join(".config/nextest.toml");
-    let plain =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    for text in [plain, moved_config()] {
+    let plain = workspace_config_text();
+    for text in [moved(&plain), plain] {
         let config: toml::Value = toml::from_str(&text).unwrap();
         for (filter, why) in [
             (
@@ -995,21 +1292,98 @@ fn default_is_capped_and_gate_takes_the_whole_machine_in_every_config() {
     }
 }
 
-/// The name check on a filter whose names are gone: the control on the two checks above.
+/// A crate at a new temporary folder with `files`, each a path under it and its text.
+fn test_crate(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+/// The name check on a filter whose names are gone, in both layouts: the control on the two
+/// checks above. A nested module the program form names is read in any file, as before.
 #[test]
 fn a_filter_naming_a_missing_binary_or_test_is_named() {
-    let dir = repo().join("crates/hylla-work");
-    let problems = missing_names(
-        &dir,
-        "binary(=no_such_binary) & test(=module::no_such_test_anywhere)",
+    let budget = "#[path = \"support/timed.rs\"]\nmod timed;\n#[test]\nfn a_budget() {}\n";
+    let timed = "#[test]\nfn a_timed_budget() {}\n";
+    let program = test_crate(&[
+        ("tests/budget.rs", budget),
+        ("tests/support/timed.rs", timed),
+    ]);
+    let module = test_crate(&[
+        ("tests/it/main.rs", "mod budget;\n"),
+        (
+            "tests/it/budget.rs",
+            &budget.replace("support/", "../support/"),
+        ),
+        ("tests/support/timed.rs", timed),
+    ]);
+    let (program, module) = (program.path(), module.path());
+    let cases: [(&Path, &str, &[&str]); 10] = [
+        (program, "binary(=budget)", &[]),
+        (program, "binary(=budget) & test(=a_budget)", &[]),
+        (
+            program,
+            "binary(=budget) & test(=timed::a_timed_budget)",
+            &[],
+        ),
+        (
+            program,
+            "binary(=no_such_binary) & test(=module::no_such_test_anywhere)",
+            &[
+                "no test target `no_such_binary`",
+                "fn no_such_test_anywhere(",
+            ],
+        ),
+        (
+            program,
+            "binary(=it) & test(/^budget::/)",
+            &["no test target `it`", "no test module `budget`"],
+        ),
+        (module, "binary(=it) & test(/^budget::/)", &[]),
+        (module, "binary(=it) & test(=budget::a_budget)", &[]),
+        (
+            module,
+            "binary(=it) & test(=budget::timed::a_timed_budget)",
+            &[],
+        ),
+        (
+            module,
+            "binary(=no_such_binary) | binary(=it) & test(=budget::no_such_test_anywhere)",
+            &[
+                "no test target `no_such_binary`",
+                "no `fn no_such_test_anywhere(` in test module `budget`",
+            ],
+        ),
+        (module, "binary(=budget)", &["no test target `budget`"]),
+    ];
+    for (dir, filter, want) in cases {
+        let problems = missing_names(dir, filter);
+        assert_eq!(problems.len(), want.len(), "{filter}: {problems:?}");
+        for (problem, want) in problems.iter().zip(want) {
+            assert!(problem.contains(want), "{filter}: {problems:?}");
+        }
+    }
+    // A real crate's own names, in the layout it has today; a layout this does not know fails.
+    let work = repo().join("crates/hylla-work/tests");
+    let filter = if work.join("it/board_size_budget.rs").is_file() {
+        "binary(=it) & test(/^board_size_budget::/)"
+    } else if work.join("board_size_budget.rs").is_file() {
+        "binary(=board_size_budget)"
+    } else {
+        panic!(
+            "board_size_budget is neither a program nor a module in {}",
+            work.display()
+        )
+    };
+    assert_eq!(
+        missing_names(work.parent().unwrap(), filter),
+        Vec::<String>::new(),
+        "{filter}"
     );
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(problems[0].contains("no_such_binary"), "{problems:?}");
-    assert!(
-        problems[1].contains("fn no_such_test_anywhere("),
-        "{problems:?}"
-    );
-    assert!(missing_names(&dir, "binary(=board_size_budget)").is_empty());
 }
 
 /// Both forms of a filter name the same suite and the same tests; a test under `kind(lib)` or a
@@ -1053,17 +1427,40 @@ fn a_filter_naming_a_missing_module_of_the_one_program_is_named() {
     let one = crate_dir.path().join("tests/it");
     std::fs::create_dir_all(one.join("nested")).unwrap();
     std::fs::write(one.join("main.rs"), "mod flat;\nmod nested;\n").unwrap();
-    std::fs::write(one.join("flat.rs"), "#[test]\nfn a_flat_test() {}\n").unwrap();
     std::fs::write(
-        one.join("nested/mod.rs"),
-        "#[test]\nfn a_nested_test() {}\n",
+        one.join("flat.rs"),
+        "#[path = \"../support/flat_timing.rs\"]\nmod flat_timing;\nmod inner;\nmod gone;\n\
+         mod tests {\n    #[test]\n    fn an_inline_test() {}\n}\n#[test]\nfn a_flat_test() {}\n",
     )
     .unwrap();
+    std::fs::write(
+        one.join("nested/mod.rs"),
+        "mod deeper;\n#[test]\nfn a_nested_test() {}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(one.join("flat")).unwrap();
+    std::fs::create_dir_all(crate_dir.path().join("tests/support")).unwrap();
+    for (file, test) in [
+        ("tests/support/flat_timing.rs", "a_timed_test"),
+        ("tests/it/flat/inner.rs", "an_inner_test"),
+        ("tests/it/nested/deeper.rs", "a_deeper_test"),
+    ] {
+        std::fs::write(
+            crate_dir.path().join(file),
+            format!("#[test]\nfn {test}() {{}}\n"),
+        )
+        .unwrap();
+    }
     let dir = crate_dir.path();
     for good in [
         "package(=p) & binary(=it) & test(/^flat::/)",
         "package(=p) & binary(=it) & test(/^nested::/)",
         "package(=p) & binary(=it) & (test(=flat::a_flat_test) | test(=nested::a_nested_test))",
+        // A nested module: by `#[path]`, beside a file that is no `mod.rs`, in a `mod.rs`, inline.
+        "package(=p) & binary(=it) & test(=flat::flat_timing::a_timed_test)",
+        "package(=p) & binary(=it) & test(=flat::inner::an_inner_test)",
+        "package(=p) & binary(=it) & test(=nested::deeper::a_deeper_test)",
+        "package(=p) & binary(=it) & test(=flat::tests::an_inline_test)",
     ] {
         assert_eq!(missing_names(dir, good), Vec::<String>::new(), "{good}");
     }
@@ -1081,6 +1478,26 @@ fn a_filter_naming_a_missing_module_of_the_one_program_is_named() {
             "no `fn a_nested_test(` in test module `flat`",
         ),
         ("package(=p) & binary(=flat)", "no test target `flat`"),
+        (
+            "package(=p) & binary(=it) & test(=flat::undeclared::a_timed_test)",
+            "module `flat::undeclared` is not declared",
+        ),
+        (
+            "package(=p) & binary(=it) & test(=nested::flat_timing::a_timed_test)",
+            "module `nested::flat_timing` is not declared",
+        ),
+        (
+            "package(=p) & binary(=it) & test(=flat::gone::a_timed_test)",
+            "no file for module `flat::gone`",
+        ),
+        (
+            "package(=p) & binary(=it) & test(=flat::flat_timing::a_flat_test)",
+            "no `fn a_flat_test(` in test module `flat::flat_timing`",
+        ),
+        (
+            "package(=p) & binary(=it) & test(=flat::inner::a_timed_test)",
+            "no `fn a_timed_test(` in test module `flat::inner`",
+        ),
     ] {
         let problems = missing_names(dir, bad);
         assert!(
@@ -1089,10 +1506,8 @@ fn a_filter_naming_a_missing_module_of_the_one_program_is_named() {
         );
     }
     // A crate with no one program refuses a filter that names it.
-    let problems = missing_names(
-        &repo().join("crates/hylla-work"),
-        "binary(=it) & test(/^board_size_budget::/)",
-    );
+    let program = test_crate(&[("tests/flat.rs", "#[test]\nfn a_flat_test() {}\n")]);
+    let problems = missing_names(program.path(), "binary(=it) & test(/^flat::/)");
     assert!(
         problems.iter().any(|p| p.contains("no test target `it`")),
         "{problems:?}"
