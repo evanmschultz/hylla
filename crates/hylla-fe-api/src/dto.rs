@@ -1614,6 +1614,96 @@ pub struct KanbanHolderEnded {
     pub at: String,
 }
 
+/// One card and the cards around it, as the person sees them now: the read
+/// the board's flow view draws. The core read decides what is in it and what
+/// is left out; this carries it as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCardGraph {
+    /// The focus first, then the cards around it: its parent, its sub-cards,
+    /// the cards it links, the cards that link it and the cards it waits on.
+    pub cards: Vec<KanbanGraphCard>,
+    /// The edges between those cards, by kind, then `from`, then `to`.
+    pub edges: Vec<KanbanCardEdge>,
+    /// Whether the cards that wait on the focus were read.
+    pub waits_on_focus: KanbanWaitsOnFocus,
+    /// What the read left out.
+    pub left_out: KanbanCardGraphLeftOut,
+}
+
+/// One card of a [`KanbanCardGraph`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanGraphCard {
+    /// Work-graph node id of the card, as [`KanbanCard::id`].
+    pub id: String,
+    /// The card's key.
+    pub key: String,
+    /// The card's title.
+    pub title: Option<String>,
+    /// The column it sits in.
+    pub column: Option<String>,
+    /// Whether it is archived.
+    pub archived: bool,
+}
+
+/// What an edge between two cards means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanCardEdgeKind {
+    /// `from` is a sub-card of `to`.
+    Parent,
+    /// `from`'s text, or an entry on it, links `to`.
+    Link,
+    /// A duty on `from` waits on `to`. A wait never decides a level or a
+    /// column.
+    Wait,
+}
+
+/// One edge of a [`KanbanCardGraph`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCardEdge {
+    /// The sub-card, the linking card, or the waiting card, by node id.
+    pub from: String,
+    /// The parent, the linked card, or the card waited on, by node id.
+    pub to: String,
+    /// What the edge means.
+    pub kind: KanbanCardEdgeKind,
+    /// The thread entry on the focus that a link from another card names,
+    /// by node id. Absent for every other edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+}
+
+/// Whether the cards that wait on the focus were read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanWaitsOnFocus {
+    /// Not read. A card that waits on the focus shows only when it is in the
+    /// graph for another reason, so no such card is no proof that none waits.
+    NotRead,
+}
+
+/// What a [`KanbanCardGraph`] left out. All zero and `false` means the graph
+/// is complete.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCardGraphLeftOut {
+    /// Cards the reader may see past the read's bound.
+    pub cards: usize,
+    /// Ids around the focus the reader is not shown, as one count: a card the
+    /// reader may not see, a gone one, or one that cannot be read.
+    pub not_shown: usize,
+    /// A tie read stopped at its bound, so more parents, sub-cards and links
+    /// exist.
+    pub ties_unread: bool,
+    /// Links to or from something that is neither a card nor an entry on one.
+    pub links_elsewhere: usize,
+    /// Waits on a card outside the graph, or on something that is no card.
+    pub waits_elsewhere: usize,
+    /// Waits the reader may not be told of.
+    pub waits_out_of_sight: usize,
+    /// Duty rows that could not be read.
+    pub duties_unreadable: usize,
+}
+
 /// The fingerprints of the board's declarations a reader holds. Each one that
 /// differs from the desktop's comes back whole; one the reader does not hold
 /// (`None`, or a column it has no order for) differs from every value.

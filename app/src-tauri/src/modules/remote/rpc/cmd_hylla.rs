@@ -204,6 +204,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_board(),
         settings_cmds::hylla_kanban_board_mark(),
         settings_cmds::hylla_kanban_card("cardId"),
+        settings_cmds::hylla_kanban_card_graph("cardId"),
         // The lazy board: the light list then only changes, the Archived lane
         // when it is opened, and how often to ask. Nothing heavier crosses.
         settings_cmds::hylla_kanban_board_since("request"),
@@ -220,7 +221,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_card_move("request"),
         settings_cmds::hylla_card_archive("request"),
         // The person's board control reaches the phone as it reaches the
-        // desktop: the phone uses the board fully (DL-570 item 1).
+        // desktop: the phone uses the board fully.
         settings_cmds::hylla_card_restore("request"),
         settings_cmds::hylla_card_pin("request"),
         settings_cmds::hylla_card_style("request"),
@@ -232,7 +233,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_board_session_remove("request"),
         settings_cmds::hylla_board_tag("request"),
         // The person's drafts, so the phone and the iPad open what the Mac
-        // or each other started (DL-738).
+        // or each other started.
         settings_cmds::hylla_draft_get("request"),
         settings_cmds::hylla_draft_save("request"),
         settings_cmds::hylla_draft_clear("request"),
@@ -821,7 +822,7 @@ mod tests {
         json!({"thresholds": thresholds, "budget": 4_294_967_295_u32})
     }
 
-    /// DL-628 on the thresholds row over the phone link's bounded frames, at
+    /// The thresholds row over the phone link's bounded frames, at
     /// the shipped bounds: a realistic row (a few dozen models) fits one
     /// answer part and comes back as stored; a row larger than one part, far
     /// past what anyone declares, still crosses whole in parts both ways.
@@ -1146,7 +1147,7 @@ mod tests {
             assert!(r.is_err(), "only yes or no is an answer: {r:?}");
             pairs.push(("hylla_attachment_trust_set(not an answer)", r, d));
             // The yes is one trusted-folders row on the computer, the file's own
-            // folder (DL-428 item 1), and no per-file row; the phone has no
+            // folder, and no per-file row; the phone has no
             // command that lists or removes a file's answer.
             let folders = st().settings().trust_list(None).await.expect("folders");
             assert_eq!(
@@ -1626,6 +1627,15 @@ mod tests {
                 "a card not on the board reads empty: {r:?}"
             );
             pairs.push(("hylla_kanban_card", r, d));
+            let r = p
+                .call("hylla_kanban_card_graph", json!({"cardId": never}))
+                .await;
+            let d = seen(settings_cmds::hylla_kanban_card_graph(st(), never.to_owned()).await);
+            assert!(
+                matches!(&r, Ok(Value::Null)),
+                "no card holds the id, so no graph: {r:?}"
+            );
+            pairs.push(("hylla_kanban_card_graph", r, d));
             // The lazy board's reads: the light list, the Archived lane on
             // opening, and how often to ask; the phone's answers are the desktop's.
             let whole = json!({"since": 0});
@@ -3108,7 +3118,7 @@ mod tests {
         }
     }
 
-    /// DL-628 on the attachment pin, which every board read carries for each linked file: a
+    /// The attachment pin, which every board read carries for each linked file: a
     /// card whose comments each link several committed files, at a working card's size and a
     /// long agent thread's, reaches the phone in the card read and the whole board equal to
     /// the desktop's own answer, with every pin, in parts past one part's size and inside the
@@ -3380,7 +3390,7 @@ mod tests {
     }
 
     /// The phone approves and denies an agent's settings request through the
-    /// desktop's own command (DL-631 item 2): an approval applies the change,
+    /// desktop's own command: an approval applies the change,
     /// a denial applies nothing and keeps the person's words, a written reply
     /// is refused, and the desktop's own command answers each alike.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3458,7 +3468,7 @@ mod tests {
             matches!(&again, Err(m) if m.contains("already answered")),
             "{again:?}"
         );
-        // Decided, it waits on the person no more (DL-561).
+        // Decided, it waits on the person no more.
         let done = hylla_work::settings_request::decided_column(&settings)
             .await
             .expect("the board declares where decided work goes");
@@ -3931,7 +3941,7 @@ mod tests {
     /// Save draft needs no recipient; a save over a change the other device
     /// made is refused and writes nothing; leaving Drafts while it names no
     /// one is refused, naming why; once someone is picked it goes to them and
-    /// no default rides along (DL-720). A card someone else made keeps its
+    /// no default rides along. A card someone else made keeps its
     /// maker's words. Every refusal reads the same on both.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_draft_for_no_one_is_saved_continued_and_sent_from_the_phone() {
@@ -4125,7 +4135,7 @@ mod tests {
     /// A comment draft the desktop saved with no one picked opens on the
     /// phone, is written further there over the version it read, and a save
     /// over a version the other device replaced is answered stale with that
-    /// text, alike on both; the phone then removes it once sent (DL-738).
+    /// text, alike on both; the phone then removes it once sent.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_comment_draft_opens_and_continues_on_the_phone() {
         let _fresh = testing::fresh();

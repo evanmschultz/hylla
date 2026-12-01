@@ -13,15 +13,16 @@ use hylla_model::{ModelError, NodeId, Snapshot};
 use hylla_settings::{FileTrust, SettingsDb, SettingsError, TrustDecision};
 use hylla_storage::StorageError;
 use hylla_work::{
-    Author, Sight, Subject, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind,
-    WorkNodeVersion,
+    Author, CardEdgeKind, CardGraph, CardGraphBounds, Sight, Subject, WaitsOnFocus, WorkEdgeKind,
+    WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind, WorkNodeVersion,
 };
 
 use crate::dto::{
     CardChangeOutcome, CardDeleteOutcome, CardMoveOutcome, KanbanAttachment, KanbanAttachmentPin,
-    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardDuty, KanbanCardRead, KanbanColumn,
-    KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanHolderEnded, KanbanQuestion, KanbanReceipt,
-    KanbanRun, KanbanTag,
+    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardDuty, KanbanCardEdge, KanbanCardEdgeKind,
+    KanbanCardGraph, KanbanCardGraphLeftOut, KanbanCardRead, KanbanColumn, KanbanCopyOf,
+    KanbanEntry, KanbanFreeCard, KanbanGraphCard, KanbanHolderEnded, KanbanQuestion, KanbanReceipt,
+    KanbanRun, KanbanTag, KanbanWaitsOnFocus,
 };
 use hylla_work::BoardOrder;
 use hylla_work::settings_request::{DecidedAhead, DecisionsAhead};
@@ -624,6 +625,91 @@ fn card_duty(duty: hylla_work::CardDuty) -> KanbanCardDuty {
             orphaned: mark.orphaned,
             at: mark.at,
         }),
+    }
+}
+
+/// Card `card_id` and the cards around it as the person sees them at the
+/// latest write: [`WorkGraph::card_graph_at`], within the core's
+/// [`CardGraphBounds::default`]. `None` when the id names no node, no card
+/// holds it, or the person may not see the card.
+///
+/// # Errors
+/// [`KanbanBoardError::NotACard`] for the id of a node that is not a card, as
+/// [`kanban_card`] refuses it; a settings read failure; or as
+/// [`WorkGraph::card_graph_at`].
+pub async fn kanban_card_graph(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card_id: &str,
+) -> Result<Option<KanbanCardGraph>, KanbanBoardError> {
+    let not_a_card = || KanbanBoardError::NotACard {
+        id: card_id.to_owned(),
+    };
+    let id = crate::parse_node_id(card_id).map_err(|_| not_a_card())?;
+    let names = settings.board_names().await?;
+    let at = work.high_water().await?;
+    let graph = work
+        .card_graph_at(
+            &id,
+            at,
+            &Sight::person(),
+            &names,
+            &CardGraphBounds::default(),
+        )
+        .await?;
+    if let Some(graph) = graph {
+        return Ok(Some(card_graph(graph)));
+    }
+    // No graph: the id of a node that is not a card is refused, as
+    // [`kanban_card`] refuses it; an id that names no node, or a card, is none.
+    match work.node(&id).await {
+        Ok(node) if node.kind != WorkNodeKind::Card => Err(not_a_card()),
+        Ok(_) | Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+        Err(other) => Err(other.into()),
+    }
+}
+
+/// One card graph as the app reads it.
+fn card_graph(graph: CardGraph) -> KanbanCardGraph {
+    let left_out = graph.left_out;
+    KanbanCardGraph {
+        cards: graph
+            .cards
+            .into_iter()
+            .map(|card| KanbanGraphCard {
+                id: card.id.as_str().to_owned(),
+                key: card.key,
+                title: card.title,
+                column: card.column,
+                archived: card.archived,
+            })
+            .collect(),
+        edges: graph
+            .edges
+            .into_iter()
+            .map(|edge| KanbanCardEdge {
+                from: edge.from.as_str().to_owned(),
+                to: edge.to.as_str().to_owned(),
+                kind: match edge.kind {
+                    CardEdgeKind::Parent => KanbanCardEdgeKind::Parent,
+                    CardEdgeKind::Link => KanbanCardEdgeKind::Link,
+                    CardEdgeKind::Wait => KanbanCardEdgeKind::Wait,
+                },
+                entry: edge.entry.map(|entry| entry.as_str().to_owned()),
+            })
+            .collect(),
+        waits_on_focus: match graph.waits_on_focus {
+            WaitsOnFocus::NotRead => KanbanWaitsOnFocus::NotRead,
+        },
+        left_out: KanbanCardGraphLeftOut {
+            cards: left_out.cards,
+            not_shown: left_out.not_shown,
+            ties_unread: left_out.ties_unread,
+            links_elsewhere: left_out.links_elsewhere,
+            waits_elsewhere: left_out.waits_elsewhere,
+            waits_out_of_sight: left_out.waits_out_of_sight,
+            duties_unreadable: left_out.duties_unreadable,
+        },
     }
 }
 

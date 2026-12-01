@@ -39,13 +39,14 @@ use hylla_fe_api::board_control;
 use hylla_fe_api::board_search::BoardSearchRefusalWire;
 use hylla_fe_api::work_board::{
     kanban_board, kanban_board_mark, kanban_card_archive, kanban_card_delete_settled,
-    kanban_card_move, kanban_card_now,
+    kanban_card_graph, kanban_card_move, kanban_card_now,
 };
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
     CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveOutcome,
     CardMoveRequest, CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark,
-    KanbanCardRead, KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
+    KanbanCardGraph, KanbanCardRead, KanbanCardVersion, KanbanColumn, WorkflowEvent,
+    WorkflowEventPage,
 };
 use hylla_settings::{
     model_setting_key, strip_model_setting_prefix, AgentRouteRow, ApiAuthMode,
@@ -596,6 +597,19 @@ pub async fn hylla_kanban_card(
     #[cfg(feature = "wdio")]
     crate::wdio_fault::hold_comment_read(&card_id).await;
     kanban_card_now(state.work(), state.settings(), &card_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `GET /kanban_card_graph`: one card and
+/// the cards around it, as the person sees them; `None` when no card the
+/// person sees holds the id. The id of a node that is not a card is refused.
+#[tauri::command]
+pub async fn hylla_kanban_card_graph(
+    state: State<'_, HyllaState>,
+    card_id: String,
+) -> Result<Option<KanbanCardGraph>, String> {
+    kanban_card_graph(state.work(), state.settings(), &card_id)
         .await
         .map_err(|e| e.to_string())
 }

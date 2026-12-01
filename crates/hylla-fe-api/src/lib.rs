@@ -110,13 +110,15 @@ pub use dto::{
     IngestTypeDefaultRequest, KanbanArchivedPage, KanbanArchivedRequest, KanbanAttachment,
     KanbanAttachmentPin, KanbanBoard, KanbanBoardChanges, KanbanBoardHeld, KanbanBoardLooks,
     KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard, KanbanCardDuty,
-    KanbanCardRead, KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
+    KanbanCardEdge, KanbanCardEdgeKind, KanbanCardGraph, KanbanCardGraphLeftOut, KanbanCardRead,
+    KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanGraphCard,
     KanbanHolderEnded, KanbanLink, KanbanLinkTarget, KanbanQuestion, KanbanReceipt, KanbanRun,
     KanbanSettingChange, KanbanSettingWords, KanbanSettingsDecision, KanbanSettingsRequest,
-    KanbanTag, LinkLines, LinkProbeRequest, LinkRequest, LinkRequestTarget, MarkupCopy,
-    MarkupOriginal, NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal,
-    SubCardsRequest, UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage,
-    WorkflowStartOutcome, WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
+    KanbanTag, KanbanWaitsOnFocus, LinkLines, LinkProbeRequest, LinkRequest, LinkRequestTarget,
+    MarkupCopy, MarkupOriginal, NodeDetail, PromptSetChoice, SearchRequest,
+    ServerWithoutReadySignal, SubCardsRequest, UnservedLanguage, VectorMode, VectorRefusal,
+    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
+    passes_decl_level_filter,
 };
 /// The ONE path by which `app/src-tauri` reaches the shared content-embedding
 /// resolver.

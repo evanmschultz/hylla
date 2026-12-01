@@ -413,6 +413,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board", get(kanban_board_route))
         .route("/kanban_board_mark", get(kanban_board_mark_route))
         .route("/kanban_card", get(kanban_card_route))
+        .route("/kanban_card_graph", get(kanban_card_graph_route))
         .route("/kanban_board_since", post(kanban_board_since_route))
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
@@ -841,6 +842,18 @@ async fn kanban_card_route(
 ) -> Result<Json<crate::dto::KanbanCardRead>, SettingsHttpError> {
     Ok(Json(
         crate::work_board::kanban_card_now(&state.work, &state.settings, &q.id).await?,
+    ))
+}
+
+/// `GET /kanban_card_graph?id=`: one card and the cards around it, as the
+/// person sees them; `null` when no card the person sees holds the id. The id
+/// of a node that is not a card is a 400, as `/kanban_card` answers it.
+async fn kanban_card_graph_route(
+    State(state): State<RouterState>,
+    Query(q): Query<CardQuery>,
+) -> Result<Json<Option<crate::dto::KanbanCardGraph>>, SettingsHttpError> {
+    Ok(Json(
+        crate::work_board::kanban_card_graph(&state.work, &state.settings, &q.id).await?,
     ))
 }
 
@@ -5631,6 +5644,208 @@ mod tests {
         ))
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// `GET /kanban_card_graph` carries the core's card graph as it is: the
+    /// focus first, its parent, its sub-card, the card it links and the card
+    /// it waits on, each edge with its kind; `null` for an id no card holds,
+    /// and a 400 for the id of a node that is not a card.
+    #[tokio::test]
+    async fn card_graph_route_carries_the_core_read() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let work = empty_work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("cols");
+        let cascade = {
+            let mut c = hylla_config::Cascade::new();
+            c.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                    .expect("limits"),
+            );
+            c
+        };
+        let limits = hylla_work::WorkLimits::resolve(&cascade).expect("limits");
+        let new = |key: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: hylla_work::Author::new("dev").expect("author"),
+            title: key.into(),
+            column: "todo".into(),
+            body: "b".into(),
+            to: Vec::new(),
+        };
+        let parent = work.create_card(new("parent"), &cols).await.expect("card");
+        let linked = work.create_card(new("linked"), &cols).await.expect("card");
+        let blocker = work.create_card(new("blocker"), &cols).await.expect("card");
+        let focus = work
+            .create_card_referencing(
+                new("focus"),
+                &cols,
+                &limits,
+                Vec::new(),
+                std::slice::from_ref(&linked.id),
+                Some(&parent.id),
+            )
+            .await
+            .expect("focus");
+        let queue = {
+            let mut q = hylla_settings::shipped_board_queue().expect("queue");
+            q.triggers.clear();
+            q
+        };
+        let waiting = queue
+            .states
+            .iter()
+            .find(|s| s.means == hylla_settings::QueueStateMeans::Waiting)
+            .expect("a waiting state")
+            .name
+            .clone();
+        let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+        let names = hylla_settings::BoardNames::default();
+        work.assignment_set(
+            hylla_work::AssignmentSet {
+                card: focus.id.clone(),
+                duty: None,
+                owner: Some("orch".to_owned()),
+                assignee: Some("b-an1".to_owned()),
+                rank: Some(1),
+                state: waiting,
+                blocked_by: vec![blocker.id.clone()],
+                scope: "the scope".to_owned(),
+                author: hylla_work::Author::new("orch").expect("author"),
+            },
+            None,
+            hylla_work::QueueRules {
+                queue: &queue,
+                sight: &sight,
+                names: &names,
+            },
+            &["b-an1".to_owned()],
+            &limits,
+        )
+        .await
+        .expect("assigned");
+        let never = work
+            .id_for(hylla_work::WorkNodeKind::Card, "never")
+            .expect("id");
+        let remark = work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: hylla_work::WorkNodeKind::Comment,
+                    key: "remark".into(),
+                    author: hylla_work::Author::new("dev").expect("author"),
+                    body: "a remark".into(),
+                    to: Vec::new(),
+                },
+                &[(hylla_work::WorkEdgeKind::On, blocker.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(RouterState::new(api, settings, work).await.expect("state"));
+        let get = |uri: String| {
+            let app = app.clone();
+            async move {
+                let request = axum::http::Request::get(uri)
+                    .body(Body::empty())
+                    .expect("request");
+                let response = oneshot(app, request).await.expect("infallible");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body");
+                (status, bytes)
+            }
+        };
+
+        let (status, bytes) = get(format!(
+            "/kanban_card_graph?id={}",
+            query_value(focus.id.as_str())
+        ))
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let graph: Option<crate::dto::KanbanCardGraph> =
+            serde_json::from_slice(&bytes).expect("graph json");
+        let graph = graph.expect("the focus is a card the person sees");
+        let keys: Vec<&str> = graph.cards.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(keys.first(), Some(&"focus"), "the focus comes first");
+        let mut around: Vec<&str> = keys[1..].to_vec();
+        around.sort_unstable();
+        assert_eq!(around, ["blocker", "linked", "parent"]);
+        let key_of = |id: &str| {
+            graph
+                .cards
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.key.clone())
+                .expect("an edge joins shown cards")
+        };
+        let mut edges: Vec<(String, String, crate::dto::KanbanCardEdgeKind)> = graph
+            .edges
+            .iter()
+            .map(|e| (key_of(&e.from), key_of(&e.to), e.kind))
+            .collect();
+        edges.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        use crate::dto::KanbanCardEdgeKind as K;
+        assert_eq!(
+            edges,
+            [
+                ("focus".to_owned(), "blocker".to_owned(), K::Wait),
+                ("focus".to_owned(), "linked".to_owned(), K::Link),
+                ("focus".to_owned(), "parent".to_owned(), K::Parent),
+            ]
+        );
+        assert_eq!(
+            graph.waits_on_focus,
+            crate::dto::KanbanWaitsOnFocus::NotRead
+        );
+        assert_eq!(
+            graph.left_out,
+            crate::dto::KanbanCardGraphLeftOut::default()
+        );
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(wire["waits_on_focus"], "not_read");
+        assert!(
+            wire["edges"]
+                .as_array()
+                .expect("edges")
+                .iter()
+                .any(|e| e["kind"] == "wait" && e.get("entry").is_none()),
+            "{wire}"
+        );
+
+        let (status, bytes) = get(format!(
+            "/kanban_card_graph?id={}",
+            query_value(never.as_str())
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(&bytes[..], b"null", "no card holds the id");
+        // As `/kanban_card` answers: an id that names no node holds no card,
+        // and the id of a node that is not a card is a 400.
+        let (status, bytes) = get("/kanban_card_graph?id=not%20a%20card".to_owned()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(&bytes[..], b"null", "an id that names no node");
+        let (status, bytes) = get(format!(
+            "/kanban_card_graph?id={}",
+            query_value(remark.id.as_str())
+        ))
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "a comment is no card: {}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     /// The lazy board's routes: the light list then only changes, the Archived
