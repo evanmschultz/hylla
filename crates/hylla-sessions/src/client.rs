@@ -142,8 +142,9 @@ impl Conn {
                 source,
             })?;
         let io = |e: io::Error| ClientError::Proto(e.into());
-        stream.set_read_timeout(Some(timeout)).map_err(io)?;
-        stream.set_write_timeout(Some(timeout)).map_err(io)?;
+        // A daemon that refused and closed first leaves its `Refused` to read.
+        proto::unless_peer_closed(stream.set_read_timeout(Some(timeout))).map_err(io)?;
+        proto::unless_peer_closed(stream.set_write_timeout(Some(timeout))).map_err(io)?;
         Ok(Self { stream, timeout })
     }
 
@@ -298,12 +299,10 @@ fn move_read_words(
 /// Whether a failed first read after a move is worth its log line: an end or
 /// a protocol fault. A quiet shell's time-out says nothing of the move.
 fn says_of_the_move(e: &ClientError) -> bool {
-    matches!(e, ClientError::DaemonGone(_) | ClientError::Proto(_))
-}
-
-/// A read that ran out of time: a quiet peer, not an end.
-fn timed_out(e: &ProtoError) -> bool {
-    matches!(e, ProtoError::Io(io) if is_time_out(io.kind()))
+    matches!(
+        e,
+        ClientError::DaemonGone(_) | ClientError::Proto(_) | ClientError::ProtocolMismatch { .. }
+    )
 }
 
 /// A timed-out read on a unix socket surfaces as either kind.
@@ -870,17 +869,16 @@ impl Reader {
                 ));
             }
             Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            // Nothing more was due, so even a time-out here is a fault.
             Err(e) => {
-                if !timed_out(&e) {
-                    crate::daemon::log_line(&move_read_words(
-                        &self.session,
-                        "old",
-                        reason,
-                        self.stream.as_raw_fd(),
-                        arrived,
-                        &e,
-                    ));
-                }
+                crate::daemon::log_line(&move_read_words(
+                    &self.session,
+                    "old",
+                    reason,
+                    self.stream.as_raw_fd(),
+                    arrived,
+                    &e,
+                ));
                 return Err(format!("closing the old connection: {e}"));
             }
         }
@@ -937,9 +935,9 @@ impl Reader {
         if wait.is_zero() {
             return Err("it did not answer in time".to_owned());
         }
-        stream
-            .set_read_timeout(Some(wait))
-            .and_then(|()| stream.set_write_timeout(Some(wait)))
+        // A daemon that refused and closed first leaves its `Refused` to read.
+        proto::unless_peer_closed(stream.set_read_timeout(Some(wait)))
+            .and_then(|()| proto::unless_peer_closed(stream.set_write_timeout(Some(wait))))
             .map_err(|e| e.to_string())?;
         let mut conn = Conn {
             stream,
@@ -1426,9 +1424,10 @@ mod tests {
         }
     }
 
-    /// Only an end or a protocol fault on the first read after a move is
-    /// logged; a quiet shell's time-out is not, on either connection.
-    /// Catches: a move line for a shell that only printed nothing.
+    /// Only an end, a protocol fault or a protocol mismatch on the new
+    /// connection's first read after a move is logged; a quiet shell's
+    /// time-out is not. Catches: a move line for a shell that only printed
+    /// nothing, or a mismatch that goes unlogged.
     #[test]
     fn a_move_line_is_written_only_for_an_end_or_a_fault() {
         let waited = Duration::from_secs(1);
@@ -1437,6 +1436,15 @@ mod tests {
             (
                 "a fault",
                 ClientError::Proto(ProtoError::UnknownTag(200)),
+                true,
+            ),
+            (
+                "a protocol mismatch",
+                ClientError::ProtocolMismatch {
+                    daemon: 2,
+                    client: 1,
+                    pid: 7,
+                },
                 true,
             ),
             ("a quiet shell", ClientError::NoReply { waited }, false),
@@ -1450,7 +1458,7 @@ mod tests {
             ("reset", io::ErrorKind::ConnectionReset, false),
         ];
         for (case, kind, quiet) in reads {
-            assert_eq!(timed_out(&ProtoError::Io(kind.into())), quiet, "{case}");
+            assert_eq!(is_time_out(kind), quiet, "{case}");
         }
     }
 

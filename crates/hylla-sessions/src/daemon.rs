@@ -778,7 +778,7 @@ fn accept(core: &Arc<Core>) -> Result<(), DaemonError> {
             |job| builder.spawn(job).map(drop),
             move |stream| {
                 if let Err(e) = serve_client(id, stream, &for_client) {
-                    log!("hylla-sessions: client {id}: {e}");
+                    log!("hylla-sessions: client {id}: {}", error_words(&e));
                 }
             },
         );
@@ -2025,16 +2025,23 @@ impl Ending {
         }
         match e {
             ProtoError::Io(io) => Self::ReadFailed(format!("{:?}", io.kind())),
-            // serde's own words can quote the client's bytes.
-            ProtoError::Json { tag, source } => Self::ReadFailed(format!(
-                "{tag:?} frame is not valid JSON: {:?} error at line {}, column {}",
-                source.classify(),
-                source.line(),
-                source.column()
-            )),
-            // The rest carry tags and counts only.
-            other => Self::ReadFailed(other.to_string()),
+            other => Self::ReadFailed(error_words(other)),
         }
+    }
+}
+
+/// A protocol error as a log line may carry it: never what the client sent.
+fn error_words(e: &ProtoError) -> String {
+    match e {
+        // serde's own words can quote the client's bytes.
+        ProtoError::Json { tag, source } => format!(
+            "{tag:?} frame is not valid JSON: {:?} error at line {}, column {}",
+            source.classify(),
+            source.line(),
+            source.column()
+        ),
+        // The rest carry tags, counts and the system's words only.
+        other => other.to_string(),
     }
 }
 
@@ -3832,8 +3839,9 @@ mod tests {
     }
 
     /// A body that is not valid JSON is logged by where its parse stopped,
-    /// never by serde's words, which can quote what the client sent. Catches:
-    /// a log line that carries a client's bytes.
+    /// never by serde's words, which can quote what the client sent: on the
+    /// end line, and on the accept loop's line for a handshake that failed.
+    /// Catches: a log line that carries a client's bytes.
     #[test]
     fn an_unreadable_body_is_logged_without_what_the_client_sent() {
         let cases: [(&str, &[u8]); 3] = [
@@ -3853,6 +3861,21 @@ mod tests {
             );
             assert!(said.contains("at line 1, column "), "{case}: {said}");
         }
+        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+        proto::write_frame(
+            &mut client_end,
+            Tag::Hello,
+            br#"{"protocol":"secret words"}"#,
+        )
+        .unwrap();
+        let core = Arc::new(Core::new(second(), None));
+        let e = serve_client(1, daemon_end, &core).unwrap_err();
+        let said = error_words(&e);
+        assert!(!said.contains("secret"), "a handshake: {said}");
+        assert!(
+            said.starts_with("Hello frame is not valid JSON: "),
+            "a handshake: {said}"
+        );
     }
 
     /// The attach and end lines name the daemon's pid and the connection's
