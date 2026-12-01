@@ -820,7 +820,7 @@ export interface HyllaClient {
    * + fully drained.
    *
    * Deliberately UN-SCOPED. Both backend legs accept a group filter and both are
-   * tested there (`crates/hylla-fe-api/tests/prompt_group_http.rs`,
+   * tested there (`crates/hylla-fe-api/tests/it/prompt_group_http.rs`,
    * `app/src-tauri/src/settings_cmds.rs`), but the registry editor is the only
    * FE consumer and it enumerates the whole registry — a filter parameter here
    * would be a branch no caller takes and no test reaches.

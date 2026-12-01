@@ -2,8 +2,6 @@
 //! no MCP, so asked to `serve` it must exit at once naming the fix — never start its HTTP server
 //! under an MCP client that then waits for a handshake that never comes.
 
-#![cfg(feature = "devserver")]
-
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 

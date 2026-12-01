@@ -3,9 +3,7 @@
 //! agent reaching the real `hylla serve`, and returns each refusal at its own status. With no
 //! declared data dir it refuses answers naming the key to declare.
 
-#![cfg(feature = "devserver")]
-
-#[path = "../../hylla-cli/tests/support/card_run.rs"]
+#[path = "../../../hylla-cli/tests/support/card_run.rs"]
 mod card_run;
 
 use std::io::{Read, Write};

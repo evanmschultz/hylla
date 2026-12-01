@@ -8,8 +8,6 @@
 //! makes this run in the ordinary cargo suite with no browser and no port
 //! conflict (the narrowest instrument that can see the property).
 
-#![cfg(feature = "devserver")]
-
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};

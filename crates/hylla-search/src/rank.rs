@@ -1532,7 +1532,7 @@ mod tests {
     /// every relevance one number — at and above a measured ratio.
     #[test]
     fn the_squash_saturates_far_above_any_measured_relevance_and_inverts_nowhere() {
-        // Real bm25 spans ~2e-6 to ~10.2 (tests/bm25_range_probe.rs); at the
+        // Real bm25 spans ~2e-6 to ~10.2 (tests/it/bm25_range_probe.rs); at the
         // shipped `half_saturation` that is ratio ~2e-7 to ~1. Four decades of
         // headroom above it are still strictly increasing.
         let mut previous = squashed_at(1e-9);
@@ -1619,7 +1619,7 @@ mod tests {
     /// the declaration — so it is measured and stated instead.
     #[test]
     fn a_small_declared_half_saturation_collapses_the_measured_bm25_range() {
-        // Sample the measured span (tests/bm25_range_probe.rs) log-uniformly and
+        // Sample the measured span (tests/it/bm25_range_probe.rs) log-uniformly and
         // count how many distinct served scores survive.
         let distinct = |half_saturation: f64| {
             let half_saturation = PositiveWeight::new(half_saturation).unwrap();
