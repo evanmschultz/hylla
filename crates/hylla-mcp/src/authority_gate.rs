@@ -255,7 +255,7 @@ async fn resolve_pin(
             let mappings = fetch_mappings(artifact, storage).await?;
             let bounds = resolve_version_range(
                 &mappings,
-                Some(VersionScheme::SemverBitpack),
+                Some(VersionScheme::SemverDecimal),
                 Some(ReleaseBound::Semver(*v)),
                 Some(ReleaseBound::Semver(*v)),
             )
@@ -340,7 +340,7 @@ async fn resolve_range(
             let mappings = fetch_mappings(artifact, storage).await?;
             resolve_version_range(
                 &mappings,
-                Some(VersionScheme::SemverBitpack),
+                Some(VersionScheme::SemverDecimal),
                 range.lower.as_ref().map(as_release_bound),
                 range.upper.as_ref().map(as_release_bound),
             )
