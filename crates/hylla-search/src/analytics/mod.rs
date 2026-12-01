@@ -1,6 +1,8 @@
 //! Graphify-parity analytics: global degree/centrality ranking
 //! ([`god_nodes()`]), [`shortest_path()`] lookup, one-call multi-hop
-//! [`neighbourhood()`] subgraphs, whole-scope [`graph_stats`], concept groups
+//! [`neighbourhood()`] subgraphs, whole-scope [`graph_stats`] and
+//! [`enrichment_coverage`] counts, one scope's drawable [`graph_view()`],
+//! concept groups
 //! ([`get_concept_group`] — a concept plus its `expresses` members, NOT
 //! topological detection), the weighted graph projection
 //! ([`community_projection()`]) and the topological detection run over it
@@ -9,10 +11,13 @@
 //! The board reads ([`board()`], [`folder_groups`]) read named ids only: the
 //! rows of a list of ids, or the edges incident to them, at one pin. Every
 //! other submodule is a thin function over [`hylla_storage::Storage`]'s
-//! cursor-drained `nodes`/`edges` streams. None keeps a separate analytics
-//! index, cache, or graph-database round-trip beyond what `Storage` already
-//! exposes, consistent with this crate's "thin projection" design documented
-//! at the crate root.
+//! cursor-drained `nodes`/`edges` streams; [`graph_stats`] and
+//! [`enrichment_coverage`] read its row counts
+//! ([`hylla_storage::Storage::node_counts`],
+//! [`hylla_storage::Storage::edge_counts`]) instead. None keeps a separate
+//! analytics index, cache, or graph-database round-trip beyond what `Storage`
+//! already exposes, consistent with this crate's "thin projection" design
+//! documented at the crate root.
 
 pub mod board;
 pub mod communities;
@@ -21,6 +26,7 @@ pub mod concept_group;
 pub(crate) mod endpoint;
 pub mod folders;
 pub mod god_nodes;
+pub mod graph_view;
 pub mod neighbourhood;
 pub mod shortest_path;
 pub mod stats;
@@ -39,8 +45,12 @@ pub use folders::{
     FOLDER_CHIP_THRESHOLD, FilePlace, FolderChip, FolderGroups, chips, folder_groups, folder_level,
 };
 pub use god_nodes::{GodNodesResult, KindFilter, NodeRank, god_nodes, is_behavior_carrier};
+pub use graph_view::{
+    DECL_LEVEL_EXCLUDED_KINDS, GraphExclusions, GraphNode, GraphView, GraphViewEdge,
+    GraphViewError, graph_view, passes_decl_level_filter,
+};
 pub use neighbourhood::{
     Direction, Subgraph, SubgraphNode, TraversalBounds, Truncation, neighbourhood,
 };
 pub use shortest_path::shortest_path;
-pub use stats::{GraphStats, graph_stats};
+pub use stats::{EnrichmentCounts, GraphStats, enrichment_coverage, graph_stats};
