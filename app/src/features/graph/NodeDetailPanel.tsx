@@ -5,19 +5,40 @@
  * peer (`select(peerId)`), letting the panel double as a graph-nav surface
  * without a second round trip through `GraphCanvas`.
  *
- * Responsive shape (CSS-first, no JS breakpoint branching): `fixed inset-0`
- * full-screen overlay + backdrop below `md`, `md:static md:w-80` inside
- * GraphPage's absolute right-side wrapper at `md`+. The mobile panel exposes
- * the shared selected-node fold action because it occludes GraphCanvas; the
- * duplicate canvas action is display-none below `md`.
+ * Shape, by the graph's layout band (`graphLayout.ts`): in the wide band a
+ * box 20rem wide at the right edge, as tall as the graph; elsewhere a sheet
+ * over the bottom of the graph, full width and at most 45% of its height,
+ * with no backdrop. Its header (title, Close, Pin) stays put and only the
+ * detail under it scrolls, so the box is never taller than the graph. On the
+ * phone the header is one name and one row, and the body keeps at least 60%
+ * of the sheet. Where
+ * it is a sheet the graph above it stays visible and takes taps: a node under
+ * the sheet is panned just above it, so a second tap on the node lands on the
+ * canvas and pins it, and a tap on empty canvas clears the selection. Focus
+ * is never trapped in the sheet. The sheet exposes the shared selected-node
+ * fold action; the canvas shows its own copy in the wide band's docked column. On
+ * the phone its buttons are at least 44 px.
+ *
+ * Pin: a second click on the node pins it, and the panel also carries a Pin
+ * button. A node a filter left out of the graph has no chain to show, so its
+ * Pin button is off and the panel says why. While pinned the sheet takes the
+ * lower half: the canvas frames the pinned chain into the upper half, so the
+ * box and the chain are both in view. The wide box already sits at the right
+ * from the top.
+ *
+ * The list of next steps (several nodes one edge away, see `stage.ts`) opens
+ * at the top of the panel. Esc, Enter and the arrows belong to the canvas's
+ * one window-level key handler; a row of the list takes only Space, as a click.
  *
  * Lifecycle mirrors {@link useGraphData}: an `AbortController` per selection
  * gates post-await store writes (StrictMode double-mount safe — an aborted
- * fetch from a throwaway mount can never land). `scope === null` (pre-
- * bootstrap) or `selection === null` (nothing picked) both render nothing.
+ * fetch from a throwaway mount can never land). `selection === null`
+ * (nothing picked) renders nothing; `scope === null` (pre-bootstrap) with a
+ * selection renders an error box.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import {
   createHyllaClient,
@@ -27,6 +48,13 @@ import {
   type NodeId,
 } from "@/lib/hylla";
 import * as React from "react";
+import { useGraphLayout } from "./graphLayout";
+import {
+  chooseFromList,
+  detailPanelShown,
+  type StepList,
+  togglePin,
+} from "./stage";
 import { useGraphStore } from "./store";
 import { type SelectedFoldControl, selectedFoldLabel } from "./useFold";
 
@@ -35,28 +63,115 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** The classes that give a control a finger's size on the phone. */
+function touchClass(touch: boolean): string {
+  return touch ? "min-h-11 min-w-11" : "";
+}
+
 interface EdgeRowProps {
   edge: Edge;
+  /** Rows a finger presses: at least 44 px high. */
+  touch: boolean;
   /** The panel's current node — used to pick the OTHER endpoint to display. */
   self: NodeId;
   onSelect: (id: NodeId) => void;
 }
 
-/** One incoming/outgoing edge: shows the peer id + relation, click re-selects it. */
-function EdgeRow({ edge, self, onSelect }: EdgeRowProps): React.ReactElement {
+/** One incoming/outgoing edge: shows the peer id + relation, click re-selects
+ * it. A long id wraps, so all of it is in sight. */
+function EdgeRow({
+  edge,
+  touch,
+  self,
+  onSelect,
+}: EdgeRowProps): React.ReactElement {
   const peer = edge.from === self ? edge.to : edge.from;
   const label = edge.relation_kind ?? edge.edge_family;
   return (
     <li>
       <button
         type="button"
-        className="w-full truncate rounded-sm px-2 py-1 text-left text-body hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className={`${touch ? "min-h-11" : ""} w-full break-words rounded-sm px-2 py-1 text-left text-body hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`}
         onClick={() => onSelect(peer)}
-        title={peer}
+        data-node-id={peer}
       >
         <span className="text-muted-foreground">{label}</span> {peer}
       </button>
     </li>
+  );
+}
+
+/** A button's key, in sight beside its label. Its name already says the key
+ * (`aria-keyshortcuts`), so a screen reader does not read it twice. */
+function KeyHint({ children }: { children: string }): React.ReactElement {
+  return (
+    <Kbd aria-hidden="true" className="ml-1.5">
+      {children}
+    </Kbd>
+  );
+}
+
+/** `code.function_item` → `function item`. */
+function shortKind(kind: string): string {
+  return kind.replace(/^[^.]+\./, "").replace(/_/g, " ");
+}
+
+interface StepListBoxProps {
+  list: StepList;
+  touch: boolean;
+  onChoose: (index: number) => void;
+}
+
+/**
+ * The nodes one edge up or down when there are several. The active row has
+ * focus, so a screen reader reads it as the arrows move; the canvas's key
+ * handler moves it, picks it with Enter and closes the list with Esc.
+ */
+function StepListBox({
+  list,
+  touch,
+  onChoose,
+}: StepListBoxProps): React.ReactElement {
+  const baseId = React.useId();
+  const rows = React.useRef<(HTMLDivElement | null)[]>([]);
+  React.useEffect(() => {
+    rows.current[list.active]?.focus();
+  }, [list.active]);
+  return (
+    <div
+      role="listbox"
+      aria-label={`${list.items.length} nodes one edge ${list.dir}. Up and down arrows move, Enter picks, Escape closes.`}
+      data-stage-list=""
+      data-testid="stage-step-list"
+      className="flex max-h-60 flex-col overflow-y-auto rounded-md border"
+    >
+      {list.items.map((item, index) => (
+        <div
+          key={item.id}
+          id={`${baseId}-${index}`}
+          ref={(el) => {
+            rows.current[index] = el;
+          }}
+          role="option"
+          tabIndex={-1}
+          aria-selected={index === list.active}
+          onClick={() => onChoose(index)}
+          // Enter and the arrows belong to the graph's one key handler; Space
+          // picks the row as a click does.
+          onKeyDown={(event) => {
+            if (event.key !== " ") return;
+            event.preventDefault();
+            onChoose(index);
+          }}
+          className={`${touch ? "min-h-11" : ""} flex cursor-pointer flex-col px-2 py-1 text-left hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-accent`}
+        >
+          <span className="break-words">{item.name}</span>
+          <span className="break-words text-small text-muted-foreground">
+            {shortKind(item.kind)} · {item.families.join(", ")}
+          </span>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -65,6 +180,34 @@ export interface NodeDetailPanelProps {
   client?: HyllaClient;
   /** GraphPage-owned action shared with GraphCanvas's mutually exclusive control. */
   selectedFold: SelectedFoldControl;
+  /** Takes the panel's element while it is mounted: the canvas keeps the
+   * selection clear of it. */
+  sheetRef?: React.Ref<HTMLElement>;
+  /** The element focus goes to when the panel closes with focus inside it:
+   * the canvas, so the keys keep working where the reader was. */
+  returnFocusTo?: () => HTMLElement | null;
+}
+
+/** The name a node is titled by: `name`, or with no name the last part of
+ * its id, so a title is never empty. */
+export function nodeTitle(name: string | undefined, id: string): string {
+  if (name !== undefined && name.trim() !== "") return name;
+  return (
+    id
+      .split("/")
+      .filter((part) => part !== "")
+      .pop() ?? id
+  );
+}
+
+/** Sets `ref` to `element`, whichever kind of ref it is. */
+function setRef(
+  ref: React.Ref<HTMLElement> | undefined,
+  element: HTMLElement | null,
+): void {
+  if (typeof ref === "function") ref(element);
+  else if (ref != null)
+    (ref as React.RefObject<HTMLElement | null>).current = element;
 }
 
 /**
@@ -76,12 +219,42 @@ export interface NodeDetailPanelProps {
 export function NodeDetailPanel({
   client,
   selectedFold,
+  sheetRef,
+  returnFocusTo,
 }: NodeDetailPanelProps): React.ReactElement | null {
   const selection = useGraphStore((s) => s.selection);
   const scope = useGraphStore((s) => s.scope);
   const select = useGraphStore((s) => s.select);
+  const pinned = useGraphStore((s) => s.pinned);
+  const list = useGraphStore((s) => s.list);
+  const setStage = useGraphStore((s) => s.setStage);
+  const pinReach = useGraphStore((s) => s.pinReach);
+  const layout = useGraphLayout();
+  const touch = layout.band === "phone";
+  const returnFocusRef = React.useRef(returnFocusTo);
+  returnFocusRef.current = returnFocusTo;
+  const elementRef = React.useRef<HTMLElement | null>(null);
+  // React lets go of the panel's ref before it takes the panel out of the
+  // page, so focus inside it can still be handed on, not dropped to the body.
+  const panelRef = React.useCallback(
+    (element: HTMLElement | null) => {
+      const was = elementRef.current;
+      if (element === null && was?.contains(document.activeElement))
+        returnFocusRef.current?.()?.focus({ preventScroll: true });
+      elementRef.current = element;
+      setRef(sheetRef, element);
+    },
+    [sheetRef],
+  );
+  const pinToggle = React.useCallback(() => {
+    const { selection, pinned, list, pinReach } = useGraphStore.getState();
+    if (selection === null) return;
+    setStage(togglePin({ selection, pinned, list }, pinReach(selection)));
+  }, [setStage]);
 
   const [detail, setDetail] = React.useState<NodeDetail | null>(null);
+  /** The selection `detail` was read for. */
+  const [detailFor, setDetailFor] = React.useState<NodeId | null>(null);
   const [status, setStatus] = React.useState<"loading" | "ready" | "error">(
     "loading",
   );
@@ -107,6 +280,7 @@ export function NodeDetailPanel({
       .then((d) => {
         if (ac.signal.aborted) return;
         setDetail(d);
+        setDetailFor(selection);
         setStatus("ready");
       })
       .catch((err: unknown) => {
@@ -116,57 +290,184 @@ export function NodeDetailPanel({
       });
     return () => ac.abort();
   }, [selection, scope, client]);
+  // The graph's own name for the selection, so the title is the selected
+  // node's from the first frame, before its detail arrives.
+  const view = useGraphStore((s) => s.view);
+  const listedName = React.useMemo(
+    () =>
+      selection === null
+        ? undefined
+        : view?.nodes.find((node) => node.id === selection)?.name,
+    [view, selection],
+  );
 
-  // Esc closes — only while a selection (i.e. the panel) is actually open.
-  React.useEffect(() => {
-    if (selection === null) return;
-    function onKeyDown(e: KeyboardEvent): void {
-      if (e.key === "Escape") select(null);
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selection, select]);
+  if (!detailPanelShown(selection)) return null;
+  const pinRefused = !pinned && pinReach(selection) === "filtered";
 
-  if (selection === null) return null;
+  // A box opened from the bar lies over the sheet, as the thing just asked
+  // for.
+  // The phone's sheet has a set height, so its body's floor (60% of it) holds.
+  const place = !layout.sheet
+    ? "inset-y-0 right-0 z-30 w-80 border-l"
+    : pinned
+      ? "inset-x-0 top-1/2 bottom-0 z-30 border-t shadow-xl"
+      : touch
+        ? "inset-x-0 bottom-0 z-30 h-[45%] max-h-[45%] border-t shadow-xl"
+        : "inset-x-0 bottom-0 z-30 max-h-[45%] border-t shadow-xl";
+
+  const controlClass = `${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`;
+  const closeButton = (
+    <button
+      type="button"
+      onClick={() => select(null)}
+      aria-label="Close node detail"
+      className={`${controlClass} shrink-0`}
+    >
+      Close
+    </button>
+  );
+  const pinButton = (
+    <button
+      type="button"
+      onClick={pinToggle}
+      disabled={pinRefused}
+      aria-keyshortcuts="P"
+      className={`${controlClass} shrink-0 disabled:opacity-60`}
+      data-testid="node-detail-pin"
+    >
+      {pinned ? "Unpin" : "Pin"}
+      <KeyHint>P</KeyHint>
+    </button>
+  );
+  const foldButton = layout.sheet && (
+    <button
+      type="button"
+      onClick={selectedFold.toggle}
+      disabled={!selectedFold.canFold}
+      aria-pressed={selectedFold.isFolded}
+      aria-label={selectedFoldLabel(selectedFold.isFolded)}
+      aria-keyshortcuts="F"
+      className={`${controlClass} disabled:opacity-60`}
+      data-testid="node-detail-fold-selected"
+    >
+      {selectedFoldLabel(selectedFold.isFolded)}
+      <KeyHint>F</KeyHint>
+    </button>
+  );
+  const notes = (
+    <>
+      {pinned && (
+        <p
+          className="text-small text-muted-foreground"
+          data-testid="node-detail-pinned"
+        >
+          Pinned: the graph shows only this chain. Esc or Unpin shows the rest.
+        </p>
+      )}
+      {pinRefused && (
+        <p
+          className="text-small text-muted-foreground"
+          data-testid="node-detail-pin-refused"
+        >
+          Can't pin: this node is filtered out of the graph, so it has no chain
+          to show.
+        </p>
+      )}
+    </>
+  );
+  // Only the detail read for this selection: the last node's never shows.
+  const shown = status === "ready" && detailFor === selection ? detail : null;
+  const title = nodeTitle(shown?.node.core.name || listedName, selection);
 
   return (
-    <>
-      {/* Backdrop: overlay-only (mobile). Docked (`md`+) has none — canvas
-          stays visible + clickable beside the panel. */}
-      <div
-        className="fixed inset-0 z-40 bg-black/30 md:hidden"
-        aria-hidden="true"
-        onClick={() => select(null)}
-      />
-      <section
-        aria-label="Node detail"
-        data-testid="node-detail-panel"
-        className="fixed inset-y-0 right-0 z-50 flex w-full flex-col gap-3 overflow-y-auto border-l bg-popover p-4 text-body shadow-xl md:static md:z-auto md:w-80 md:shrink-0 md:shadow-none"
-      >
-        <div className="flex items-center justify-between">
-          <h2 data-panel-title="" className="text-panel">
-            Node detail
-          </h2>
-          <button
-            type="button"
-            onClick={() => select(null)}
-            aria-label="Close node detail"
-            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            Close
-          </button>
-        </div>
-        <button
-          type="button"
-          onClick={selectedFold.toggle}
-          disabled={!selectedFold.canFold}
-          aria-pressed={selectedFold.isFolded}
-          aria-label={selectedFoldLabel(selectedFold.isFolded)}
-          className="self-start rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:hidden"
-          data-testid="node-detail-fold-selected"
+    <section
+      ref={panelRef}
+      aria-label="Node detail"
+      data-testid="node-detail-panel"
+      data-pinned={pinned}
+      data-sheet={layout.sheet}
+      className={`absolute flex flex-col bg-popover text-body ${place}`}
+    >
+      {/* The header stays put while the detail under it scrolls: the title,
+          Close and Pin are always in view. On the phone it is compact, so the
+          body keeps most of the sheet: the name (two lines at most; the whole
+          name is in the body), then the kind, Pin and Close on one row. */}
+      {touch ? (
+        <div
+          className="flex shrink-0 flex-col gap-1 px-4 pt-3 pb-2"
+          data-testid="node-detail-header"
         >
-          {selectedFoldLabel(selectedFold.isFolded)}
-        </button>
+          <h2
+            data-panel-title=""
+            className="line-clamp-2 break-words text-panel"
+            data-testid="node-detail-title"
+          >
+            {title}
+          </h2>
+          <div className="flex items-center gap-2">
+            <span
+              className="min-w-0 flex-1 break-words text-small text-muted-foreground"
+              data-testid="node-detail-header-kind"
+            >
+              {shown ? shortKind(shown.node.core.kind) : ""}
+            </span>
+            {pinButton}
+            {closeButton}
+          </div>
+        </div>
+      ) : (
+        <div
+          className="flex shrink-0 flex-col gap-3 px-4 pt-4 pb-2"
+          data-testid="node-detail-header"
+        >
+          <div className="flex items-center justify-between gap-2">
+            {/* A sheet is titled by its node, as on the phone; the box at the
+                right edge keeps its fixed title. The panel's label says what
+                the box is either way. */}
+            <h2
+              data-panel-title=""
+              className={
+                layout.sheet
+                  ? "line-clamp-2 min-w-0 break-words text-panel"
+                  : "text-panel"
+              }
+              data-testid={layout.sheet ? "node-detail-title" : undefined}
+            >
+              {layout.sheet ? title : "Node detail"}
+            </h2>
+            {closeButton}
+          </div>
+          {notes}
+          <div className="flex flex-wrap gap-2">
+            {pinButton}
+            {foldButton}
+          </div>
+        </div>
+      )}
+      <div
+        className={`flex flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4 ${
+          touch ? "min-h-[60%]" : "min-h-0"
+        }`}
+        data-testid="node-detail-body"
+      >
+        {touch && (
+          <>
+            {notes}
+            {foldButton && (
+              <div className="flex flex-wrap gap-2">{foldButton}</div>
+            )}
+          </>
+        )}
+        {list !== null && (
+          <StepListBox
+            list={list}
+            touch={touch}
+            onChoose={(index) => {
+              const { selection, pinned, list } = useGraphStore.getState();
+              setStage(chooseFromList({ selection, pinned, list }, index));
+            }}
+          />
+        )}
 
         {status === "loading" && (
           <div
@@ -187,7 +488,7 @@ export function NodeDetailPanel({
           </Alert>
         )}
 
-        {status === "ready" && detail && (
+        {shown && (
           <>
             <div>
               <p className="text-small text-muted-foreground">id</p>
@@ -195,37 +496,38 @@ export function NodeDetailPanel({
                 className="break-all font-mono text-body"
                 data-testid="node-detail-id"
               >
-                {detail.node.core.id}
+                {shown.node.core.id}
               </p>
             </div>
             <div>
               <p className="text-small text-muted-foreground">kind</p>
-              <p data-testid="node-detail-kind">{detail.node.core.kind}</p>
+              <p data-testid="node-detail-kind">{shown.node.core.kind}</p>
             </div>
             <div>
               <p className="text-small text-muted-foreground">name</p>
-              <p>{detail.node.core.name}</p>
+              <p>{shown.node.core.name}</p>
             </div>
             <div>
               <p className="text-small text-muted-foreground">summary</p>
               <p data-testid="node-detail-summary-state">
-                {detail.node.enrichment?.summary
-                  ? detail.node.enrichment.summary
-                  : detail.node.core.structural_only
+                {shown.node.enrichment?.summary
+                  ? shown.node.enrichment.summary
+                  : shown.node.core.structural_only
                     ? "Structure only: no summary, no embedding"
                     : "not yet enriched"}
               </p>
             </div>
             <div>
               <h3 className="mb-1 text-section text-muted-foreground">
-                Incoming ({detail.incoming.length})
+                Incoming ({shown.incoming.length})
               </h3>
               <ul data-testid="node-detail-incoming">
-                {detail.incoming.map((e) => (
+                {shown.incoming.map((e) => (
                   <EdgeRow
+                    touch={touch}
                     key={`in:${e.from}->${e.to}:${e.edge_family}:${e.relation_kind ?? ""}`}
                     edge={e}
-                    self={detail.node.core.id}
+                    self={shown.node.core.id}
                     onSelect={select}
                   />
                 ))}
@@ -233,14 +535,15 @@ export function NodeDetailPanel({
             </div>
             <div>
               <h3 className="mb-1 text-section text-muted-foreground">
-                Outgoing ({detail.outgoing.length})
+                Outgoing ({shown.outgoing.length})
               </h3>
               <ul data-testid="node-detail-outgoing">
-                {detail.outgoing.map((e) => (
+                {shown.outgoing.map((e) => (
                   <EdgeRow
+                    touch={touch}
                     key={`out:${e.from}->${e.to}:${e.edge_family}:${e.relation_kind ?? ""}`}
                     edge={e}
-                    self={detail.node.core.id}
+                    self={shown.node.core.id}
                     onSelect={select}
                   />
                 ))}
@@ -248,7 +551,7 @@ export function NodeDetailPanel({
             </div>
           </>
         )}
-      </section>
-    </>
+      </div>
+    </section>
   );
 }
