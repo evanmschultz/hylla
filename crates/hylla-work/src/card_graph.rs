@@ -128,6 +128,13 @@ pub struct CardGraphLeftOut {
     pub waits_out_of_sight: usize,
     /// Duty rows that could not be read, as each card's duties count them.
     pub duties_unreadable: usize,
+    /// Archived cards the reader may see, left out of a board graph that does
+    /// not take them in. A card graph never leaves a card out for this.
+    pub archived: usize,
+    /// Parent and link edges between shown cards past `max_ties` in a board
+    /// graph, which reads every tie and then cuts. A card graph's tie reads
+    /// stop at their bound instead, and say so in `ties_unread`.
+    pub ties: usize,
 }
 
 /// One card and the cards around it.
@@ -151,7 +158,19 @@ const TIES: [WorkEdgeKind; 2] = [WorkEdgeKind::ChildOf, WorkEdgeKind::RefersTo];
 
 /// One edge as the read gathers it: kind, `from`, `to` and the entry on the
 /// focus a link into it names.
-type Around = (CardEdgeKind, NodeId, NodeId, Option<NodeId>);
+pub(crate) type Around = (CardEdgeKind, NodeId, NodeId, Option<NodeId>);
+
+/// The cards a read of the ties among shown cards starts from, and what it
+/// may draw.
+pub(crate) struct Among<'a> {
+    /// The cards whose ties, entry links and duties are read.
+    pub(crate) from: &'a [NodeId],
+    /// Every card shown: an edge is drawn only between two of them.
+    pub(crate) shown: &'a HashSet<&'a NodeId>,
+    /// The card whose entries a link into one of them names, when the graph
+    /// has a focus.
+    pub(crate) focus: Option<&'a NodeId>,
+}
 
 /// A tie read whose next row can be looked at before it is taken.
 type Ties<'a> = Peekable<BoxStream<'a, Result<Edge, StorageError>>>;
@@ -270,9 +289,10 @@ impl WorkGraph {
         // duties, draws nothing.
         around.retain(|(_, from, to, _)| from != to);
         let mut candidates: Vec<NodeId> = Vec::new();
+        let mut met: HashSet<&NodeId> = HashSet::new();
         for (_, from, to, _) in &around {
             let other = if from == focus { to } else { from };
-            if !candidates.contains(other) {
+            if met.insert(other) {
                 candidates.push(other.clone());
             }
         }
@@ -301,15 +321,61 @@ impl WorkGraph {
             .into_iter()
             .filter(|(_, from, to, _)| shown.contains(from) && shown.contains(to))
             .collect();
+        let duties = self.card_duties_of_at(&seen, at, sight, names).await?;
+        let among = Among {
+            from: &seen,
+            shown: &shown,
+            focus: Some(focus),
+        };
+        self.edges_among(&among, duties, max_ties, at, &mut edges, &mut left_out)
+            .await?;
+        left_out.waits_elsewhere += focus_waits
+            .iter()
+            .filter(|on| *on != focus && !shown.contains(on))
+            .count();
+        let edges = edges
+            .into_iter()
+            .map(|(kind, from, to, entry)| CardEdge {
+                from,
+                to,
+                kind,
+                entry,
+            })
+            .collect();
+        Ok(Some(CardGraph {
+            cards,
+            edges,
+            waits_on_focus: WaitsOnFocus::NotRead,
+            left_out,
+        }))
+    }
+
+    /// Draws into `edges` the parent, link and wait edges out of
+    /// `among.from` whose far end is a card of `among.shown`, and counts in
+    /// `left_out` what it cannot draw. `duties` holds the duties of each card
+    /// of `among.from`, in that order.
+    ///
+    /// It reads the parent and link rows out of those cards, up to `max_ties`
+    /// rows, then the links their thread entries make with what is left, then
+    /// the cards of the entries those links and the duties' blockers name, in
+    /// one batch. A link into an entry on the focus names the entry.
+    pub(crate) async fn edges_among(
+        &self,
+        among: &Among<'_>,
+        duties: Vec<CardDuties>,
+        max_ties: usize,
+        at: Snapshot,
+        edges: &mut BTreeSet<Around>,
+        left_out: &mut CardGraphLeftOut,
+    ) -> Result<(), WorkError> {
         let mut budget = max_ties;
         let mut tie_edges = Vec::new();
-        let mut among = self.ties_from(&seen, at).peekable();
-        let ties_whole = take(&mut among, budget, &mut tie_edges).await?;
-        drop(among);
+        let mut ties = self.ties_from(among.from, at).peekable();
+        let ties_whole = take(&mut ties, budget, &mut tie_edges).await?;
+        drop(ties);
         budget -= tie_edges.len();
-        let (links, _, links_whole) = self.entry_links(&seen, &mut budget, at).await?;
+        let (links, _, links_whole) = self.entry_links(among.from, &mut budget, at).await?;
         left_out.ties_unread |= !(ties_whole && links_whole);
-        let duties = self.card_duties_of_at(&seen, at, sight, names).await?;
         let ends: Vec<NodeId> = tie_edges
             .iter()
             .map(|e| e.to.clone())
@@ -344,46 +410,31 @@ impl WorkGraph {
                     continue;
                 }
             };
-            if to == from || !shown.contains(&to) {
+            if to == from || !among.shown.contains(&to) {
                 continue;
             }
             // A link into an entry on the focus names the entry, as the read
             // around the focus names it, so the row both reads take is one
             // edge.
-            let entry = (kind == CardEdgeKind::Link && to == *focus && end != to).then_some(end);
+            let entry = (kind == CardEdgeKind::Link
+                && among.focus.is_some_and(|focus| to == *focus)
+                && end != to)
+                .then_some(end);
             edges.insert((kind, from, to, entry));
         }
-        for (id, duties) in seen.iter().zip(duties) {
-            for on in waits_of(&duties, &entry_cards, &mut left_out) {
+        for (id, duties) in among.from.iter().zip(duties) {
+            for on in waits_of(&duties, &entry_cards, left_out) {
                 if on == *id {
                     continue;
                 }
-                if shown.contains(&on) {
+                if among.shown.contains(&on) {
                     edges.insert((CardEdgeKind::Wait, id.clone(), on, None));
                 } else {
                     left_out.waits_elsewhere += 1;
                 }
             }
         }
-        left_out.waits_elsewhere += focus_waits
-            .iter()
-            .filter(|on| *on != focus && !shown.contains(on))
-            .count();
-        let edges = edges
-            .into_iter()
-            .map(|(kind, from, to, entry)| CardEdge {
-                from,
-                to,
-                kind,
-                entry,
-            })
-            .collect();
-        Ok(Some(CardGraph {
-            cards,
-            edges,
-            waits_on_focus: WaitsOnFocus::NotRead,
-            left_out,
-        }))
+        Ok(())
     }
 
     /// The parent and link rows out of and into `focus`, `budget` rows in
@@ -624,6 +675,18 @@ impl WorkGraph {
             .nodes_by_ids_at(&self.scope, ids, at)
             .try_collect()
             .await?;
+        self.cards_of_rows(rows, at).await
+    }
+
+    /// The cards `rows`, read at `at`, hold, each as
+    /// [`card_at`](Self::card_at) reads it: a run's card takes its column from
+    /// its body, which one read of the runs' step rows finds. A row that is no
+    /// card, or cannot be read, is absent.
+    pub(crate) async fn cards_of_rows(
+        &self,
+        rows: Vec<Node>,
+        at: Snapshot,
+    ) -> Result<HashMap<NodeId, CardAt>, WorkError> {
         let mut cards = HashMap::new();
         let mut runs = Vec::new();
         for row in rows {
@@ -758,7 +821,7 @@ fn edge_kind(kind: WorkEdgeKind) -> CardEdgeKind {
     }
 }
 
-fn graph_card(id: NodeId, row: CardAt) -> GraphCard {
+pub(crate) fn graph_card(id: NodeId, row: CardAt) -> GraphCard {
     GraphCard {
         id,
         key: row.key,
@@ -772,6 +835,6 @@ fn is(edge: &Edge, kind: WorkEdgeKind) -> bool {
     edge.relation_kind.as_deref() == Some(kind.as_str())
 }
 
-fn sees(sight: &Sight, column: Option<&str>) -> bool {
+pub(crate) fn sees(sight: &Sight, column: Option<&str>) -> bool {
     sight.sees_place(Place::Card { column })
 }
