@@ -7,7 +7,7 @@
 //! materialises build state there (rust-analyzer lands `Cargo.lock` and a
 //! whole `target/` tree), and the next ingest of that repository is refused.
 
-mod support;
+use crate::support;
 
 use support::*;
 

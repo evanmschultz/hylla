@@ -1,12 +1,12 @@
 //! A container declared by name alone takes its body from the file the language
 //! server names, so its summary is grounded in that file's summary and the chain
-//! above it reaches the artifact (DL-348 items 1-3).
+//! above it reaches the artifact.
 //!
 //! Measured on the `fixtures/e2e-seed` crate: `pub mod report;` held 18 bytes and
 //! no edge, an agent refused to summarise it, and `src/lib.rs` and the artifact
 //! waited on it forever.
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 

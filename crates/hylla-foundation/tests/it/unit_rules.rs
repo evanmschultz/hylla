@@ -1,6 +1,6 @@
 //! Every node kind the parser emits for the fixture is classified exactly once
 //! (unit, container or graph-only) by the per-language declaration a fresh
-//! data dir carries (DL-348 item 6).
+//! data dir carries.
 //!
 //! Contract later units must meet, because this test reads it: the declaration
 //! lives in settings.db table `unit_kind_rules(language, kind, class, ...)`, one
@@ -8,14 +8,14 @@
 //! as bage's block kinds plus its tier-2 family spellings; a data dir opened
 //! through the production settings path already holds the shipped rows.
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use support::*;
 
 /// The fixture's code languages. Config formats (the fixture's `Cargo.toml`,
-/// `package.json`, ...) get their rule sets after these (DL-348 item 6), so
+/// `package.json`, ...) get their rule sets after these, so
 /// they are not asserted here yet.
 const CODE_LANGUAGES: [&str; 5] = ["rust", "python", "typescript", "javascript", "go"];
 

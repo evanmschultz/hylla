@@ -1,5 +1,5 @@
 //! LEVEL means dependency level: 0 relies on no code defined inside the
-//! artifact; the top level is always the artifact itself (DL-348 item 2).
+//! artifact; the top level is always the artifact itself.
 //! Levels are read where production exposes them: the ready frontier, drained
 //! to exhaustion through the real submit handler.
 //!
@@ -10,7 +10,7 @@
 //! - a container is the node holding `contains` edges to units of both
 //!   `go/geometry/*.go` files.
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,7 +89,7 @@ async fn artifact_node_is_highest_level() {
     );
 }
 
-/// A container's level is 1 + the highest level it contains (DL-351 item 1).
+/// A container's level is 1 + the highest level it contains.
 #[tokio::test(flavor = "multi_thread")]
 async fn container_level_follows_ruled_rule() {
     let (nodes, edges, levels) = drained().await;

@@ -1,7 +1,7 @@
 //! Ids are relative to the artifact root; code nodes are language units and
-//! the containers above them, never files (DL-348 items 2 and 4).
+//! the containers above them, never files.
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeSet;
 

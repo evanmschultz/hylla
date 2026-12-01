@@ -1,6 +1,6 @@
 //! Vector search is EXACT by default and never silently under-returns; the
 //! approximate index is a declared mode that says so; the keyword index holds
-//! no second copy of content (DL-348 item 8, DL-345 (6)).
+//! no second copy of content.
 //!
 //! Contract later units must meet, because these tests read it:
 //! - `VectorIndex::top_k` with no mode argument is the exact path, returning the
@@ -10,7 +10,7 @@
 //! - the keyword index is the FTS5 table `nodes_fts` and no `nodes_fts_content`
 //!   shadow table exists.
 
-mod support;
+use crate::support;
 
 use hylla_storage::Storage;
 use hylla_storage_sqlite::SqliteStorage;

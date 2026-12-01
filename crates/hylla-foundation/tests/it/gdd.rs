@@ -1,6 +1,6 @@
 //! A GDD session over the fixture artifact obeys the same foundation as ingest:
 //! it records only artifact-relative paths, and an edit to a callee re-marks
-//! everything above it for summary (DL-348 items 3 and 4).
+//! everything above it for summary.
 //!
 //! Contract later units must meet, because these tests read it:
 //! - the edit is `hylla_graph_edit` over MCP, `leg = "edit_region"`, addressed by
@@ -12,7 +12,7 @@
 //! - the artifact node's id is `NodeIdBuilder::new(<artifact>).build()`,
 //!   i.e. `<artifact_id>@<branch>` with no path segment.
 
-mod support;
+use crate::support;
 
 use hylla_model::Node;
 use serde_json::json;

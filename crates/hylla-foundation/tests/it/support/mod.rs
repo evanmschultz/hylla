@@ -5,7 +5,7 @@
 //! Every helper panics on a SETUP failure with a message naming the step, so a
 //! red test is never mistaken for one whose precondition broke.
 
-// Each test target compiles its own copy of this module and uses a subset.
+// Each test module uses a subset of this harness.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};

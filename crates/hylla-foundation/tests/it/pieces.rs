@@ -1,9 +1,9 @@
 //! Every byte of every fixture file lives in exactly one leaf piece, reached
 //! from the file's per-file holder over spanned `contains` edges in ordinal
-//! order (DL-351 item 4).
+//! order.
 //! Interstitial pieces keep their ids when their file's bytes do not change.
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 

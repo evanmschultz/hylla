@@ -1,5 +1,5 @@
 //! Content is stored once, at the leaves, and the FULL raw bytes of the
-//! artifact reproduce from the graph alone (DL-348 item 7).
+//! artifact reproduce from the graph alone.
 //!
 //! Contract later units must meet, because these tests read it:
 //! - a serialized `contains` edge has unsigned integer fields whose names
@@ -8,7 +8,7 @@
 //! - leaf segments are located nodes with no `contains` child, and their
 //!   `content` concatenated in `start_byte` order is the file's exact bytes.
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 

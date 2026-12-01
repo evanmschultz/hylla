@@ -1,9 +1,9 @@
-//! An import its server cannot resolve is a named gap, never a refusal
-//! (DL-567): the ingest publishes and reports the use per file, whatever form
+//! An import its server cannot resolve is a named gap, never a refusal:
+//! the ingest publishes and reports the use per file, whatever form
 //! the server's "cannot resolve" takes — an empty answer, an answer inside the
 //! file, or a JSON-RPC error.
 
-mod support;
+use crate::support;
 
 use support::*;
 

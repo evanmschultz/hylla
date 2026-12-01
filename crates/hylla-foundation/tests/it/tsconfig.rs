@@ -8,7 +8,7 @@
 //! surfaces as a stated limitation: a future path that starts surfacing the
 //! complaint makes that documentation false, and this test is what says so.
 
-mod support;
+use crate::support;
 
 use support::*;
 
