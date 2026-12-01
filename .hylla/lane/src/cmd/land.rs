@@ -1,5 +1,6 @@
 //! `lane land`: lands the lane's HEAD on main through a pull request, once the main checkout's
-//! xtask says the commit carries its proof.
+//! xtask says the commit carries its proof. With `--hosted` the proof is the hosted gate's check on
+//! the pull request, so the push and the pull request come before it and the proof waits on GitHub.
 //!
 //! The commit H is read once and every later step names it by hash: the push, the pull
 //! request's head, `gh pr merge --match-head-commit`, and the check that the merge commit's second
@@ -11,6 +12,7 @@
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
@@ -41,6 +43,8 @@ pub enum Mode {
     /// Only tooling paths changed, which AGENTS.md lands with no gate round once lint and the
     /// tool's own tests pass on the exact commit.
     Tooling,
+    /// The hosted gate's `gate` check passed on the pull request's exact head commit.
+    Hosted,
 }
 
 impl Mode {
@@ -51,6 +55,7 @@ impl Mode {
             Self::DocsOnly => Some("--docs-only"),
             Self::InstallScript => Some("--install-script"),
             Self::Tooling => Some("--tooling"),
+            Self::Hosted => Some("--hosted"),
         }
     }
 
@@ -62,9 +67,22 @@ impl Mode {
             Self::DocsOnly => ("docs-only", "not-docs-only"),
             Self::InstallScript => ("install-script", "not-install-script"),
             Self::Tooling => ("tooling", "not-tooling"),
+            Self::Hosted => ("hosted", "not-hosted"),
         }
     }
 }
+
+/// How long `--hosted` waits for the hosted gate's verdict; `None` does not wait.
+pub type Wait = Option<Duration>;
+
+/// What `--wait` waits at most, unless `--wait-minutes` says otherwise.
+pub const DEFAULT_WAIT_MINUTES: u64 = 120;
+
+/// How often `--wait` asks for the verdict again.
+const POLL: Duration = Duration::from_secs(30);
+
+/// gate-proof's exit while the hosted gate has no verdict yet.
+const PROOF_PENDING: i32 = 3;
 
 /// What a landing made or found, for the log.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -91,7 +109,7 @@ pub struct Oid {
     pub oid: String,
 }
 
-pub fn run(cwd: &Utf8Path, name: &str, mode: Mode) -> Result<(Done, Landed)> {
+pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, Landed)> {
     let name = SessionName::parse(name)?;
     decide(&name, Cmd::Land, None)?;
     let here = Here::find(cwd)?;
@@ -142,7 +160,10 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode) -> Result<(Done, Landed)> {
         return Ok((done, landed));
     }
     main_ready(&main_git, &base)?;
-    prove(&main, mode, &head)?;
+    // The hosted gate runs on the pull request, so its proof can only be read after step 4.
+    if mode != Mode::Hosted {
+        prove(&main, mode, &head, &repo)?;
+    }
     push(git, &branch, &head)?;
     let number = pull_request(&gh, &branch, &head, &subject, mode)?;
 
@@ -152,6 +173,18 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode) -> Result<(Done, Landed)> {
         "CLOSED" => return Err(Refusal::PrClosed { number }.into()),
         _ => {
             check_open(&pr, &head)?;
+            if mode == Mode::Hosted {
+                await_hosted(
+                    &head,
+                    wait,
+                    || prove(&main, mode, &head, &repo),
+                    std::thread::sleep,
+                    {
+                        let started = Instant::now();
+                        move || started.elapsed()
+                    },
+                )?;
+            }
             // The base may have moved since the first proof: ask again on today's origin/main.
             main_git.run(&["fetch", "--quiet", REMOTE])?;
             main_ready(&main_git, &base)?;
@@ -159,7 +192,7 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode) -> Result<(Done, Landed)> {
             // move it meanwhile: the base it judged is the one read before it, and only while
             // the one read after it is the same.
             let origin = tip(git, &base)?;
-            prove(&main, mode, &head)?;
+            prove(&main, mode, &head, &repo)?;
             if tip(git, &base)? != origin {
                 return Err(Refusal::BaseMoved.into());
             }
@@ -506,8 +539,50 @@ pub fn github_repo(url: &str) -> Option<String> {
     ok.then(|| parts.join("/"))
 }
 
+/// Asks for the hosted proof until it is no longer pending. Without a wait, a pending verdict
+/// ends the landing at once; with one, it asks every `POLL` until the wait is spent, printing
+/// each new state.
+fn await_hosted(
+    head: &str,
+    wait: Wait,
+    mut prove: impl FnMut() -> Result<()>,
+    mut sleep: impl FnMut(Duration),
+    mut elapsed: impl FnMut() -> Duration,
+) -> Result<()> {
+    let Some(limit) = wait else {
+        return prove();
+    };
+    println!(
+        "waiting for the hosted gate on {head}: one look every {} s, at most {} min",
+        POLL.as_secs(),
+        limit.as_secs() / 60
+    );
+    let mut last = String::new();
+    loop {
+        match prove() {
+            Err(Error::Pending { state, .. }) => {
+                if elapsed() + POLL > limit {
+                    return Err(Error::Pending {
+                        head: head.to_owned(),
+                        state: format!(
+                            "still after the {} min --wait allows: {state}",
+                            limit.as_secs() / 60
+                        ),
+                    });
+                }
+                if state != last {
+                    println!("hosted gate: {state}");
+                    last = state;
+                }
+                sleep(POLL);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Runs the main checkout's xtask on H; anything but its landable line stops the landing.
-fn prove(main: &Utf8Path, mode: Mode, head: &str) -> Result<()> {
+fn prove(main: &Utf8Path, mode: Mode, head: &str, repo: &str) -> Result<()> {
     waits_for_round(mode, gate_round_runs)?;
     let mut args = vec![
         "run",
@@ -520,6 +595,9 @@ fn prove(main: &Utf8Path, mode: Mode, head: &str) -> Result<()> {
     ];
     if let Some(flag) = mode.flag() {
         args.push(flag);
+    }
+    if mode == Mode::Hosted {
+        args.push(repo);
     }
     args.push(head);
     let out = proof_command(main, &args)
@@ -570,7 +648,8 @@ fn proof_command(main: &Utf8Path, args: &[&str]) -> Command {
 }
 
 /// Reads gate-proof's verdict. Only its exit 0 with exactly one landable line for this H lets
-/// the landing go on; its exit 1 with one line for this H is a refusal; anything else fails.
+/// the landing go on; its exit 1 with one line for this H is a refusal; in the hosted mode its
+/// exit 3 with one pending line for this H is `Error::Pending`; anything else fails.
 pub fn read_proof(mode: Mode, head: &str, code: Option<i32>, stdout: &str) -> Result<()> {
     let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
     let bad = || {
@@ -592,6 +671,7 @@ pub fn read_proof(mode: Mode, head: &str, code: Option<i32>, stdout: &str) -> Re
             Mode::DocsOnly => Refusal::NotDocsOnly { head, reason }.into(),
             Mode::InstallScript => Refusal::NotInstallScript { head, reason }.into(),
             Mode::Tooling => Refusal::NotTooling { head, reason }.into(),
+            Mode::Hosted => Refusal::NotHosted { head, reason }.into(),
         }
     };
     match code {
@@ -599,7 +679,14 @@ pub fn read_proof(mode: Mode, head: &str, code: Option<i32>, stdout: &str) -> Re
             let rest = line
                 .strip_prefix(&format!("gate-proof: {yes} {head} "))
                 .ok_or_else(bad)?;
-            if mode != Mode::Gate {
+            if mode == Mode::Hosted {
+                if rest
+                    .strip_prefix("run ")
+                    .is_none_or(|url| url.trim().is_empty())
+                {
+                    return Err(bad());
+                }
+            } else if mode != Mode::Gate {
                 let count = rest
                     .strip_suffix(" path(s)")
                     .and_then(|n| n.parse::<u64>().ok())
@@ -615,6 +702,15 @@ pub fn read_proof(mode: Mode, head: &str, code: Option<i32>, stdout: &str) -> Re
                 .strip_prefix(&format!("gate-proof: {no} {head}: "))
                 .ok_or_else(bad)?;
             Err(refuse(reason))
+        }
+        Some(PROOF_PENDING) if mode == Mode::Hosted => {
+            let state = line
+                .strip_prefix(&format!("gate-proof: hosted-pending {head}: "))
+                .ok_or_else(bad)?;
+            Err(Error::Pending {
+                head: head.to_owned(),
+                state: one_sentence(state),
+            })
         }
         _ => Err(bad()),
     }
@@ -714,6 +810,9 @@ fn pull_request(gh: &Gh<'_>, branch: &str, head: &str, subject: &str, mode: Mode
         ),
         Mode::Tooling => format!(
             "Lands {head}: tooling only, with no gate round; lane land checked only that every changed path is a tooling path. Lint and the tool's own tests on this commit are the lander's duty, named on the card."
+        ),
+        Mode::Hosted => format!(
+            "Lands {head}: the hosted gate's gate check on this exact commit, checked by lane land before the merge."
         ),
     };
     gh.run(&[
@@ -890,7 +989,7 @@ mod tests {
             Err(Error::Refused(Refusal::InstallScriptWaits))
         ));
         assert!(waits_for_round(Mode::InstallScript, || false).is_ok());
-        for mode in [Mode::Gate, Mode::DocsOnly, Mode::Tooling] {
+        for mode in [Mode::Gate, Mode::DocsOnly, Mode::Tooling, Mode::Hosted] {
             assert!(
                 waits_for_round(mode, || panic!("{mode:?} asks no round")).is_ok(),
                 "{mode:?}"
@@ -1045,5 +1144,155 @@ mod tests {
                 "{mode:?}: {got:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_hosted_proof_lands_only_on_its_line_and_is_pending_only_on_exit_3() {
+        let url = "https://github.com/o/r/actions/runs/7";
+        assert!(
+            landable(
+                Mode::Hosted,
+                0,
+                &format!("gate-proof: hosted {H} run {url}\n")
+            )
+            .is_ok()
+        );
+        for (code, out) in [
+            (0, format!("gate-proof: hosted {H} run ")),
+            (0, format!("gate-proof: hosted {H} 3 path(s)")),
+            (0, format!("gate-proof: landable {H} receipt /r base /b")),
+            (
+                0,
+                format!("gate-proof: hosted {} run {url}", "2".repeat(40)),
+            ),
+            (3, format!("gate-proof: hosted {H} run {url}")),
+            (
+                2,
+                format!("gate-proof: hosted-pending {H}: the gate check is queued"),
+            ),
+        ] {
+            let got = landable(Mode::Hosted, code, &out);
+            assert!(
+                matches!(got, Err(Error::Failed(_))),
+                "{code} {out:?}: {got:?}"
+            );
+        }
+        let got = landable(
+            Mode::Hosted,
+            1,
+            &format!(
+                "gate-proof: not-hosted {H}: the gate check concluded failure; failed jobs: lint; run {url}"
+            ),
+        );
+        let Err(Error::Refused(r)) = got else {
+            panic!("{got:?}")
+        };
+        assert_eq!(r.kind(), "NotHosted");
+        assert!(
+            r.to_string()
+                .contains(&format!("failed jobs: lint; run {url}")),
+            "{r}"
+        );
+        let got = landable(
+            Mode::Hosted,
+            3,
+            &format!("gate-proof: hosted-pending {H}: the gate check is in_progress; run {url}"),
+        );
+        let Err(e @ Error::Pending { .. }) = got else {
+            panic!("{got:?}")
+        };
+        assert_eq!(e.exit_code(), crate::EXIT_PENDING);
+        assert!(
+            e.to_string().contains("the gate check is in_progress"),
+            "{e}"
+        );
+        // Exit 3 is a pending verdict only in the hosted mode.
+        let got = landable(Mode::Gate, 3, &format!("gate-proof: hosted-pending {H}: x"));
+        assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
+    }
+
+    fn pending(state: &str) -> Result<()> {
+        Err(Error::Pending {
+            head: H.into(),
+            state: state.into(),
+        })
+    }
+
+    #[test]
+    fn without_a_wait_a_pending_hosted_proof_ends_the_landing_at_once() {
+        let mut asked = 0;
+        let got = await_hosted(
+            H,
+            None,
+            || {
+                asked += 1;
+                pending("queued")
+            },
+            |_| panic!("no sleep without --wait"),
+            || Duration::ZERO,
+        );
+        assert!(
+            matches!(got, Err(Error::Pending { ref state, .. }) if state == "queued"),
+            "{got:?}"
+        );
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_wait_asks_every_30_s_until_a_verdict() {
+        let slept = std::cell::Cell::new(Duration::ZERO);
+        let mut answers = vec![Ok(()), pending("in_progress"), pending("queued")];
+        let got = await_hosted(
+            H,
+            Some(Duration::from_secs(600)),
+            || answers.pop().expect("asked too often"),
+            |d| slept.set(slept.get() + d),
+            || slept.get(),
+        );
+        assert!(got.is_ok(), "{got:?}");
+        assert!(answers.is_empty());
+        assert_eq!(slept.get(), Duration::from_secs(60));
+
+        let mut refusals = vec![
+            Err(Refusal::NotHosted {
+                head: H.into(),
+                reason: "failed".into(),
+            }
+            .into()),
+            pending("queued"),
+        ];
+        let got = await_hosted(
+            H,
+            Some(Duration::from_secs(600)),
+            || refusals.pop().expect("asked too often"),
+            |d| slept.set(slept.get() + d),
+            || slept.get(),
+        );
+        assert!(
+            matches!(got, Err(Error::Refused(Refusal::NotHosted { .. }))),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_wait_that_runs_out_is_pending_and_names_its_limit() {
+        let slept = std::cell::Cell::new(Duration::ZERO);
+        let mut asked = 0;
+        let got = await_hosted(
+            H,
+            Some(Duration::from_secs(120 * 60)),
+            || {
+                asked += 1;
+                pending("in_progress")
+            },
+            |d| slept.set(slept.get() + d),
+            || slept.get(),
+        );
+        let Err(Error::Pending { state, .. }) = got else {
+            panic!("{got:?}")
+        };
+        assert!(state.contains("120 min"), "{state}");
+        assert_eq!(asked, 241);
+        assert!(slept.get() <= Duration::from_secs(120 * 60));
     }
 }
