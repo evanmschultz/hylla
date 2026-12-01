@@ -4,7 +4,9 @@
 //!
 //! The commit H is read once and every later step names it by hash: the push, the pull
 //! request's head, `gh pr merge --match-head-commit`, and the check that the merge commit's second
-//! parent is H. The proof is asked again right before the merge, and origin/main is read before
+//! parent is H. With `--hosted`, H is origin's branch tip rather than the lane's HEAD when HEAD
+//! adds only clean merges of origin/main to it, so a sync after another landing never restarts
+//! the hosted run; if that tip's gate check does not pass, the lane's HEAD is pushed and judged. The proof is asked again right before the merge, and origin/main is read before
 //! and after it, so a base that moved in between refuses. Each step reads the state first and skips a write already done, so a second run
 //! after a lost reply repeats none. It never deletes a branch, never forces a push, and never
 //! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
@@ -129,11 +131,7 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
         }
         .into());
     }
-    let head = git.head()?;
-    let subject = git
-        .run(&["log", "-1", "--format=%s", &head])?
-        .trim()
-        .to_owned();
+    let local = git.head()?;
     let main_git = Git::at(&main);
     let base = format!("{REMOTE}/{DEFAULT_BRANCH}");
     let url = git.run(&["config", "--get", &format!("remote.{REMOTE}.url")])?;
@@ -149,6 +147,17 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
     };
 
     main_git.run(&["fetch", "--quiet", REMOTE])?;
+    let pushed = if mode == Mode::Hosted {
+        pushed_head(git, &branch, &local, &base)?
+    } else {
+        None
+    };
+    if let Some(r) = &pushed {
+        println!(
+            "judging the pushed head {r}, not the lane's head {local}: every commit between them is a merge of {base} that git redoes to the same tree, so nothing is pushed"
+        );
+    }
+    let head = pushed.clone().unwrap_or_else(|| local.clone());
     if git.is_ancestor(&head, &base)? {
         let (done, landed) = already_landed(&gh, &branch, &head)?;
         // A run whose reply was lost may have ended before the work after the merge; it is
@@ -164,27 +173,25 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
     if mode != Mode::Hosted {
         prove(&main, mode, &head, &repo)?;
     }
-    push(git, &branch, &head)?;
-    let number = pull_request(&gh, &branch, &head, &subject, mode)?;
-
-    let pr = gh.view(number)?;
+    let open = |head: &str| open_and_judge(git, &gh, &main, &branch, head, mode, wait, &repo);
+    let (head, (number, pr)) = match pushed {
+        // The pushed head's own check did not pass: what lands then is the lane's head, pushed
+        // and judged as when nothing was pushed before.
+        Some(r) => match open(&r) {
+            Err(Error::Refused(Refusal::NotHosted { reason, .. })) => {
+                println!(
+                    "the pushed head {r} has no passing hosted gate ({reason}); pushing the lane's head {local}"
+                );
+                (local.clone(), open(&local)?)
+            }
+            other => (r, other?),
+        },
+        None => (local.clone(), open(&local)?),
+    };
     let proven = match pr.state.as_str() {
         "MERGED" => None,
         "CLOSED" => return Err(Refusal::PrClosed { number }.into()),
         _ => {
-            check_open(&pr, &head)?;
-            if mode == Mode::Hosted {
-                await_hosted(
-                    &head,
-                    wait,
-                    || prove(&main, mode, &head, &repo),
-                    std::thread::sleep,
-                    {
-                        let started = Instant::now();
-                        move || started.elapsed()
-                    },
-                )?;
-            }
             // The base may have moved since the first proof: ask again on today's origin/main.
             main_git.run(&["fetch", "--quiet", REMOTE])?;
             main_ready(&main_git, &base)?;
@@ -223,6 +230,98 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
             pr: Some(number),
         },
     ))
+}
+
+/// Pushes H, opens or reuses its pull request and reads it. While it is open, checks that it
+/// targets main and shows H, and in the hosted mode waits for H's hosted proof as `wait` says.
+#[allow(clippy::too_many_arguments)]
+fn open_and_judge(
+    git: &Git,
+    gh: &Gh<'_>,
+    main: &Utf8Path,
+    branch: &str,
+    head: &str,
+    mode: Mode,
+    wait: Wait,
+    repo: &str,
+) -> Result<(u64, Pr)> {
+    let subject = git
+        .run(&["log", "-1", "--format=%s", head])?
+        .trim()
+        .to_owned();
+    push(git, branch, head)?;
+    let number = pull_request(gh, branch, head, &subject, mode)?;
+    let pr = gh.view(number)?;
+    if pr.state != "MERGED" && pr.state != "CLOSED" {
+        check_open(&pr, head)?;
+        if mode == Mode::Hosted {
+            await_hosted(
+                head,
+                wait,
+                || prove(main, mode, head, repo),
+                std::thread::sleep,
+                {
+                    let started = Instant::now();
+                    move || started.elapsed()
+                },
+            )?;
+        }
+    }
+    Ok((number, pr))
+}
+
+/// Origin's tip of `branch` when `local` adds only clean merges of `base` to it, as `lane sync`
+/// makes them; else `None`. Each commit on `local`'s first-parent chain down to that tip must be
+/// a merge of two parents whose second parent `base` holds, and `git merge-tree --write-tree` of
+/// its two parents must give a clean merge with the commit's own tree, so a merge that kept a
+/// hand-resolved conflict or a hand-made change does not count. Last, no commit that is not a
+/// merge may be reachable from `local` but from neither the tip nor `base`.
+fn pushed_head(git: &Git, branch: &str, local: &str, base: &str) -> Result<Option<String>> {
+    let Some(remote) = remote_tip(git, branch)? else {
+        return Ok(None);
+    };
+    if remote == local
+        || !git.test(&["cat-file", "-e", &format!("{remote}^{{commit}}")])?
+        || !git.is_ancestor(&remote, local)?
+    {
+        return Ok(None);
+    }
+    let chain = git.run(&[
+        "rev-list",
+        "--first-parent",
+        "--parents",
+        &format!("{remote}..{local}"),
+    ])?;
+    let mut bottom = None;
+    for line in chain.lines() {
+        let parts: Vec<&str> = line.split(' ').collect();
+        let [commit, first, second] = parts[..] else {
+            return Ok(None);
+        };
+        if !git.is_ancestor(second, base)? || !redone_alike(git, commit, first, second)? {
+            return Ok(None);
+        }
+        bottom = Some(first);
+    }
+    if bottom != Some(remote.as_str()) {
+        return Ok(None);
+    }
+    let own = git.run(&["rev-list", "--no-merges", local, "--not", &remote, base])?;
+    Ok(own.trim().is_empty().then_some(remote))
+}
+
+/// True when git merges `first` and `second` with no conflict into `commit`'s tree.
+fn redone_alike(git: &Git, commit: &str, first: &str, second: &str) -> Result<bool> {
+    let args = ["merge-tree", "--write-tree", "--no-messages", first, second];
+    let out = git.output(&args)?;
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(false),
+        _ => return Err(failure(crate::machine::GIT, git.dir(), &args, &out)),
+    }
+    let redone = String::from_utf8_lossy(&out.stdout);
+    let tree = git.run(&["rev-parse", "--verify", &format!("{commit}^{{tree}}")])?;
+    Ok(redone.lines().next().map(str::trim) == Some(tree.trim()))
 }
 
 /// The rules document; a landing that changes it is followed by the rules install.

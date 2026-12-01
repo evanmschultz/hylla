@@ -9,9 +9,10 @@
  * reserved. The pane's own footer says so in plain words,
  * because a reader who assumes "linked together" reads every row wrong.
  *
- * THE ROW IS LABELLED FROM THE SLUG. `ConceptGroup.summary` is the concept's
- * grounded summary, a sentence; this pane does not show it yet. It renders the
- * SLUG as a label; the raw slug is on the row only as `data-slug`.
+ * THE ROW IS LABELLED FROM THE SLUG; the raw slug is on the row only as
+ * `data-slug`. `ConceptGroup.summary`, the concept's grounded sentence, shows
+ * as plain text under the label while the row is open, and not at all when it
+ * is empty.
  *
  * WHERE IT SITS, by the graph's layout band (`graphLayout.ts`): a box in the
  * wide band's docked column, stacked under the artifact picker and never
@@ -163,6 +164,14 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
                       {group.members.length}
                     </span>
                   </FoldBar>
+                  {expanded && group.summary.trim() !== "" && (
+                    <p
+                      className="break-words pl-2 text-muted-foreground"
+                      data-testid="concept-summary"
+                    >
+                      {group.summary}
+                    </p>
+                  )}
                   {/* ALWAYS rendered, hidden when collapsed: `aria-controls` must
                     name an element that exists, and a conditionally mounted
                     body leaves it dangling — the exact defect a prior attempt
