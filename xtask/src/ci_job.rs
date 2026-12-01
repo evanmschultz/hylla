@@ -74,8 +74,8 @@ pub struct Tool {
 pub struct Job {
     pub name: &'static str,
     pub host: Host,
-    /// Part of `all` and `changed`. Coverage is by name only because instrumentation needs a
-    /// separate artifact tree.
+    /// Part of `all` and `release-check`, and of `changed` unless [`OFF_ROUND_JOBS`] names it.
+    /// Coverage is by name only because instrumentation needs a separate artifact tree.
     pub per_push: bool,
     pub tools: &'static [Tool],
 }
@@ -509,9 +509,18 @@ pub const DOCS: &str = "docs";
 /// The mode that runs [`NIGHTLY_JOBS`] on the checkout's head.
 const NIGHTLY: &str = "nightly";
 /// What `ci-job nightly` runs, every job whatever the others' verdicts: the whole real-app tier,
-/// the timing group, every hook suite and the workspace rustdoc check, which no gate round runs
-/// in full. The rustdoc check there finds a doc link that only the merge of two branches broke.
-const NIGHTLY_JOBS: [&str; 4] = [REAL_APP, TIMING, HOOK_SUITES, DOCS];
+/// the timing group, every hook suite, the workspace rustdoc check and [`OFF_ROUND_JOBS`], which
+/// no gate round runs in full. The rustdoc check there finds a doc link that only the merge of two
+/// branches broke.
+/// In [`JOBS`] order, the order a run takes them in.
+const NIGHTLY_JOBS: [&str; 5] = [E2E, REAL_APP, TIMING, HOOK_SUITES, DOCS];
+/// The per-push jobs `changed` never runs, whatever the map selects: the browser suite. It runs by
+/// name and in `ci-job nightly`, and a red one is a card, never a held merge. `all` and
+/// `release-check` still run it.
+pub const OFF_ROUND_JOBS: [&str; 1] = [E2E];
+/// Why `changed` leaves out each of [`OFF_ROUND_JOBS`].
+const OFF_ROUND_WHY: &str =
+    "no gate round runs it: it runs by name and in `ci-job nightly`, and a red one holds no merge";
 /// The jobs that start and close test apps or seed big boards in the gate's checkout. Run by name
 /// there, each holds the checkout ([`gate_checkout::hold_checkout`]), as `all`, `changed`,
 /// `release-check` and `nightly` do for their whole run, so no two of them meet on one app id or one build folder.
@@ -2401,7 +2410,13 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
                     "{:<16} {:?}{}",
                     j.name,
                     j.host,
-                    if j.per_push { "" } else { "  (by name only)" }
+                    if !j.per_push {
+                        "  (by name only)"
+                    } else if OFF_ROUND_JOBS.contains(&j.name) {
+                        "  (not in changed)"
+                    } else {
+                        ""
+                    }
                 );
             }
             Ok(())
@@ -3923,12 +3938,16 @@ fn release_check(root: &Path, keep_going: bool) -> Result<()> {
 type Partition = (Vec<&'static Job>, Vec<(&'static Job, String)>);
 
 /// The per-push jobs the gate map's plan runs, and the rest with why. A per-push job the map does
-/// not select ([`gate_map::NOT_MAPPED`]) always runs.
+/// not select ([`gate_map::NOT_MAPPED`]) always runs; one of [`OFF_ROUND_JOBS`] never does.
 fn partition(plan: &gate_map::Plan) -> Partition {
     let hosted = gate_map::job_selection(plan);
     let mut run = Vec::new();
     let mut skip = Vec::new();
     for j in per_push_jobs() {
+        if OFF_ROUND_JOBS.contains(&j.name) {
+            skip.push((j, OFF_ROUND_WHY.to_owned()));
+            continue;
+        }
         match hosted.iter().find(|(name, _)| *name == j.name) {
             Some((_, Err(why))) => skip.push((j, why.clone())),
             _ => run.push(j),
@@ -6103,12 +6122,46 @@ pub(crate) mod tests {
         }
     }
 
+    /// A change that selects everything still runs the foundation's test job and the Tauri suites
+    /// in `changed`, and never the browser suite, which the map still selects: it is left to the
+    /// nightly, and the skip says so.
     #[test]
-    fn changed_selection_keeps_foundation_native_and_browser_jobs() {
+    fn changed_selection_keeps_foundation_and_native_jobs_and_leaves_the_browser_job_out() {
         let jobs = names(&["xtask/src/ci_job.rs"]);
-        for name in ["test", "tauri-suites", "e2e"] {
+        for name in ["test", "tauri-suites"] {
             assert!(jobs.contains(&name), "{name}: {jobs:?}");
         }
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let plan = gate_map::plan(&pkgs, &["xtask/src/ci_job.rs".to_owned()]);
+        let (_, skip) = partition(&plan);
+        for name in OFF_ROUND_JOBS {
+            assert!(!jobs.contains(&name), "{name}: {jobs:?}");
+            assert!(
+                gate_map::job_selection(&plan)
+                    .iter()
+                    .any(|(j, r)| *j == name && r.is_ok()),
+                "the map still selects {name}"
+            );
+            assert!(
+                skip.iter()
+                    .any(|(j, why)| j.name == name && why == OFF_ROUND_WHY),
+                "{name}: {:?}",
+                skip.iter()
+                    .map(|(j, why)| (j.name, why))
+                    .collect::<Vec<_>>()
+            );
+        }
+        for name in OFF_ROUND_JOBS {
+            assert!(
+                job(name).unwrap().per_push,
+                "{name} stays in all and release-check"
+            );
+            assert!(NIGHTLY_JOBS.contains(&name), "{name} runs each night");
+        }
+        assert!(
+            !NIGHTLY_JOBS.contains(&"tauri-suites"),
+            "tauri-suites runs in the round"
+        );
     }
 
     /// The per-push jobs the gate map runs for `files`, with no base to compare a root lock
@@ -8303,15 +8356,18 @@ pub(crate) mod tests {
     }
 
     /// `nightly` is a mode, not a job: it runs the real-app, timing, hook-suites and docs jobs,
-    /// each by name only, and the usage names it.
+    /// each by name only, and the jobs no round runs, and the usage names it.
     #[test]
     fn nightly_is_a_mode_that_runs_the_real_app_timing_hook_suites_and_docs_jobs_by_name() {
         assert!(MODES.contains(&NIGHTLY));
         assert!(job(NIGHTLY).is_none());
-        assert_eq!(NIGHTLY_JOBS, [REAL_APP, TIMING, HOOK_SUITES, DOCS]);
+        assert_eq!(NIGHTLY_JOBS, [E2E, REAL_APP, TIMING, HOOK_SUITES, DOCS]);
         for name in NIGHTLY_JOBS {
             let j = job(name).unwrap_or_else(|| panic!("{name} is registered"));
-            assert!(!j.per_push, "{name} runs by name only");
+            assert!(
+                !j.per_push || OFF_ROUND_JOBS.contains(&name),
+                "{name} runs by name only or in no round"
+            );
             // The hook suites start no app and seed no board, so they need no hold of their
             // own; the docs build holds the checkout's build folder.
             assert_eq!(
@@ -8382,7 +8438,8 @@ pub(crate) mod tests {
         let root = dir.path();
         let bin = root.join("app/node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for tool in ["tsc", "vite"] {
+        // The real-app job's tools, and the browser suite's.
+        for tool in ["tsc", "vite", "playwright"] {
             std::fs::write(bin.join(tool), "").unwrap();
         }
         let mut ran: Vec<(bool, String)> = Vec::new();
@@ -8428,8 +8485,10 @@ pub(crate) mod tests {
             .position(|(_, line)| line.contains(&group))
             .unwrap_or_else(|| panic!("the timing job never ran its group: {ran:?}"));
         assert!(
+            // The jobs before it are the browser suite, which the red `tsc` ends, and the
+            // real-app job, with each job's tool probes.
             ran[..timing].iter().all(|(real_app, line)| *real_app
-                || line.ends_with("nextest --version")
+                || line.ends_with(" --version")
                 || line.contains("--no-run")),
             "{ran:?}"
         );
@@ -8445,7 +8504,8 @@ pub(crate) mod tests {
         let root = dir.path();
         let bin = root.join("app/node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for tool in ["tsc", "vite"] {
+        // The real-app job's tools, and the browser suite's.
+        for tool in ["tsc", "vite", "playwright"] {
             std::fs::write(bin.join(tool), "").unwrap();
         }
         let ran = std::cell::RefCell::new(Vec::<String>::new());
@@ -8527,7 +8587,8 @@ pub(crate) mod tests {
         let root = dir.path();
         let bin = root.join("app/node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for tool in ["tsc", "vite"] {
+        // The real-app job's tools, and the browser suite's.
+        for tool in ["tsc", "vite", "playwright"] {
             std::fs::write(bin.join(tool), "").unwrap();
         }
         let mut status = |command: &mut Command| {

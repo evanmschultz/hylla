@@ -200,10 +200,12 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
 - Both commands select work from `xtask/src/gate_map.rs`. There is no second map.
 - The recipe runs format, clippy, reached Rust and front-end unit tests, typecheck and real-app,
   the last through `cargo xtask ci-job real-app`.
-- `ci-job changed` never runs `real-app`: that job runs by name and in `ci-job nightly`.
-- The recipe's default plan can defer `tauri-test`, `mobile-test`, `foundation` and `e2e` to the
-  `ci-job changed` run. A skip naming pull-request CI is stale wording,
-  not evidence that a hosted job will run.
+- `ci-job changed` never runs `real-app` or `e2e`: those run by name and in `ci-job nightly`,
+  and a red one is a card, never a held merge (`OFF_ROUND_JOBS` in `xtask/src/ci_job.rs` holds
+  `e2e`). `tauri-suites` stays in the round.
+- The recipe's default plan can defer `tauri-test`, `mobile-test` and `foundation` to the
+  `ci-job changed` run, and `e2e` to `ci-job nightly`. A skip naming pull-request CI is stale
+  wording, not evidence that a hosted job will run.
 - `real-app` stays in the recipe because it drives the macOS desktop app. Its steps and its
   filter (`REAL_APP_FILTER` in `xtask/src/gate_map.rs`) have one home, `ci-job real-app`; the
   recipe and `ci-job nightly` both call it.
@@ -225,9 +227,10 @@ passes a thread or job count, and the recipe sets none.
   run it starts or plans. Without it, a run keeps its config's cap, so a builder who runs this
   recipe in its own worktree stays capped.
 - **The gate marks its end-to-end job:** in the marked checkout, `ci-job e2e` (alone or under
-  `ci-job changed`) writes the file `gate-e2e-running`, holding its process id, in the folder that
+  `ci-job nightly`) writes the file `gate-e2e-running`, holding its process id, in the folder that
   holds the gate's build folder, and removes it when the job ends, on pass or fail. A job reused
   from an earlier pass writes nothing. While the file exists, other sessions start no heavy run.
+  No landing waits on it: no round runs the e2e job.
 - **Every `ci-job` run applies two limits to its build folders at its start and at its end**, on
   a pass and on a failure (`xtask/src/build_trim.rs`). The saved-state size limit applies only at
   the end: at the start it would remove the least recently used variants, often the ones the run
@@ -387,7 +390,8 @@ passes a thread or job count, and the recipe sets none.
     A wrong value after a stall is real: no report can tell it from a bug, so such a test is fixed
     to wait on what it checks.
 - The map narrows a spec-only change. When every e2e cause is a top-level
-  `app/tests/e2e/*.spec.ts`, `ci-job changed` runs those specs and the settled-summary ledger spec.
+  `app/tests/e2e/*.spec.ts`, a mapped e2e run takes those specs and the settled-summary ledger
+  spec. Only `ci-job changed` maps a run, and it leaves e2e out, so no run narrows today.
   The ledger spec lists every spec file, so it always joins.
   - The specs run at desktop width, on both the WebKit and the Chromium desktop projects.
   - `board-poll` runs in the quiet config. `board-send` also runs in the stale config.
@@ -456,7 +460,8 @@ and runs only what it selects.
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
   `the_push_gate_runs_the_rust_tests_once` holds the map to the no-repeat rule.
-- **A front-end-only change runs e2e, and real-app only when it reaches native code.** The map
+- **A front-end-only change selects e2e, and real-app only when it reaches native code.** No
+  round runs either: `ci-job nightly` does. The map
   selects real-app for a changed front-end file whose text reaches native code (Tauri, the
   bridge, a window, the clipboard, drag and drop) now or at the base, or that a real-app spec
   imports (`ts_imports::real_app_reads`). Every other front-end file is judged by vitest and
@@ -521,8 +526,8 @@ exact tested tree and scope.
 
 **THE LOCAL GATE IS LIGHT; UNTIL RELEASE, THE SELECTED CI JOBS ALSO RUN LOCALLY.** One change
 map serves both commands. The recipe keeps its existing `gate-plan --record` contract and tier
-reuse. `ci-job changed --base origin/main` executes the selected job set, including foundation,
-native Tauri suites and mapped browser tests when reached. It publishes its separate receipt
+reuse. `ci-job changed --base origin/main` executes the selected job set, including foundation
+and native Tauri suites when reached, less the browser tests, which `ci-job nightly` runs. It publishes its separate receipt
 only after every selected job actually passes; console PASS text alone is not evidence.
 GitHub runs only the format check and the dependency scans, the scans also once a day; neither
 holds a merge. Scheduled advisory review and coverage duties remain owed, as does the hosted rebuild at
@@ -613,7 +618,7 @@ step() { echo "=== $1 ==="; local s=$1; shift; "$GATE_XTASK" gate-flakes load "$
 # THE GATE MAP decides every tier below (`cargo xtask gate-plan`, above). It prints each
 # changed path, what it selects, and every tier as RUN or SKIP with the reason. A plan that fails
 # or stops short fails the gate before anything runs.
-# Deferred heavy tiers run in the distinct local ci-job changed checkpoint;
+# Deferred heavy tiers run in ci-job changed, or in ci-job nightly for e2e;
 # GATE_HEAVY=<tier,...|all> runs them here as well. A tier a passing gate already
 # ran on this exact clean tree is skipped and names its stamp; GATE_NO_STAMPS=1 runs
 # it anyway.
@@ -856,7 +861,8 @@ from every crate it depends on, so the gate itself covers this.
 `app/src-tauri`; a devserver that refuses to start without a declaration breaks Playwright — and
 `--workspace --all-features` reports neither.
 **The recipe reaches all three by the map:** a change reaching either Tauri crate through its path
-dependencies runs that crate's clippy and suite, and one reaching hylla-fe-api runs `e2e`.
+dependencies runs that crate's clippy and suite, and one reaching hylla-fe-api selects `e2e`,
+which `ci-job nightly` runs.
 
 **`step e2e` SUPPLIES ITS OWN BACKEND — NOT ITS OWN CORPUS.** `test:e2e` type-checks the e2e project
 and then runs `playwright test`, `playwright test -c playwright.quiet.config.ts`, and
@@ -974,8 +980,9 @@ Local properties that need care:
   each run regardless of the others' results, from `app/node_modules/.bin`.
   With no shard or narrowing override it runs every Chromium and WebKit project.
 - `e2e`: the same type-check, then the exact `webkit-1280x800` project (`E2E_PR_PROJECT`).
+  No round runs it: it runs by name, in `all`, `release-check` and `ci-job nightly`.
   Check `app/playwright.config.ts` and `xtask/src/ci_job.rs` together before changing its name.
-  - Under `ci-job changed` with narrowed specs, the main line runs on two desktop-width
+  - With narrowed specs (no run narrows today: see above), the main line runs on two desktop-width
     projects: `webkit-1280x800` and `desktop-1280x800` (Chromium). It adds one file filter per
     listed spec, the settled-summary ledger spec included. Each project runs only the listed
     files its own `testMatch` admits. If neither project admits any, Playwright fails with "No
@@ -991,13 +998,13 @@ Local properties that need care:
   approves nothing. A local maintainer verdict does
   not prove independent authorization of a pull request.
 **Local entry points:** `cargo xtask ci-job <job>` · `all` (every registered per-push job) ·
-`changed [--base <rev>] [--keep-going] [--no-reuse]` (only the jobs the gate map selects) · `nightly` · `list`. The verdict is the
+`changed [--base <rev>] [--keep-going] [--no-reuse]` (the jobs the gate map selects, less `e2e`) · `nightly` · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP. In `nightly` a missing tool fails only the jobs that need it: a night
-without the pinned CPython fails `hook-suites` and still runs `real-app`, `timing` and `docs`.
+without the pinned CPython fails `hook-suites` and still runs every other nightly job.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
-  `real-app` (the whole `REAL_APP_FILTER`), `timing`, `hook-suites` (every hook suite) and
-  `docs` (lint's whole-workspace rustdoc check), by name, with `--keep-going`. It runs no first steps. It
+  `real-app` (the whole `REAL_APP_FILTER`), `timing`, `hook-suites` (every hook suite),
+  `docs` (lint's whole-workspace rustdoc check) and `e2e`, by name, with `--keep-going`. It runs no first steps. It
   takes no argument and switches no branch. Its first line, `NIGHTLY_HEAD: <commit>; branch:
   <name>|detached; tree: clean|dirty; files differing from origin/main: <count>|unknown`, says
   exactly what it tested (the count is `git diff --name-only origin/main HEAD`'s). Its verdict is
