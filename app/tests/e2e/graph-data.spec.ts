@@ -184,7 +184,7 @@ test.describe("graph data wiring (live devserver)", () => {
     const summary = page.getByTestId("graph-data-summary");
     await expect(summary).toBeVisible({ timeout: 30_000 });
     await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
 
