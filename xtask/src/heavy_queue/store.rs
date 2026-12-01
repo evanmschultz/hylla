@@ -41,7 +41,7 @@ pub const OUTPUT_FILE: &str = "output.log";
 const OUTPUT_ID_SUFFIX: &str = ".id";
 /// The run's hold file beside its output: an empty file whose read-only open the run's child
 /// inherits under a shared lock, so a later process can ask whether any copy of it still holds
-/// that lock ([`super::command_runner::hold_free_at`]).
+/// that lock (`super::command_runner::hold_free_at`).
 pub const HOLD_FILE: &str = "held.lock";
 /// The folder of run folders, inside the state folder.
 const RUNS_DIR: &str = "runs";

@@ -49,9 +49,9 @@
 //!              Needs the declared language servers on PATH, so it is not part of `ci`.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
 //!   ci-job     <job|all|changed|nightly|release-check|list>: local check groups (ci_job.rs);
-//!              `changed` runs the groups the gate map selects for the change set;
-//!              `nightly` runs `real-app`, `timing`, `hook-suites` and `docs` on HEAD whatever
-//!              changed;
+//!              `changed` runs the groups the gate map selects for the change set, less
+//!              `e2e`; `nightly` runs `e2e`, `real-app`, `timing`, `hook-suites` and `docs` on
+//!              HEAD whatever changed;
 //!              `release-check` runs all per-push groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
 //!   object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]
@@ -91,10 +91,12 @@
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from .hylla/constitutions.json; `install` writes only on a typed `yes`, and
 //!              `hook` loads the role HYLLA_AGENT_TYPE names (XTASK_ROLE only when absent)
-//!   gate-proof [--docs-only] <commit>: one line on whether the commit may land: a changed-job
-//!              receipt for its exact tree on a base it holds, or with `--docs-only` only docs or
-//!              rules paths changed; exit 0 lands, 1 does not; the receipt path refuses while
-//!              the gate's e2e job holds its mark (gate_proof.rs)
+//!   gate-proof [--docs-only | --install-script | --tooling] <commit> | --hosted <host/owner/name>
+//!              <commit>: one line on whether the commit may land: a changed-job receipt for its
+//!              exact tree on a base it holds, only the paths of the named set changed, or with
+//!              `--hosted` a passing `gate` check of the hosted gate's pull request run on the
+//!              exact commit; exit 0 lands, 1 does not, 3 the hosted gate has no verdict yet
+//!              (gate_proof.rs)
 //!   heavy-run  --holder <name> [--wait] -- <program> [args...] | --status: run one heavy command
 //!              under the first free of the builders' two turn locks in the folder
 //!              `.hylla/heavy-run.toml` declares; refuses when that file or its `lock_root` is
@@ -276,7 +278,7 @@ fn main() -> Result<()> {
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
                  [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
                  [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
-                 |gate-proof [--docs-only] <commit>\
+                 |gate-proof [--docs-only|--install-script|--tooling] <commit> | gate-proof --hosted <host/owner/name> <commit>\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\
                  |nightly-timer <install [--holder <operator>]|remove|status>>",
                 other.unwrap_or("<none>")

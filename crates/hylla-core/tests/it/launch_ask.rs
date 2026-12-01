@@ -11,31 +11,40 @@
 //! Each check dismisses the tabs its daemon holds, which ends their shells, before its folder is
 //! removed. Every wait is bounded and names what it waited for.
 
+#[cfg(target_os = "macos")]
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "macos")]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use hylla_config::TERMINAL_IDENTITY_VAR;
 use hylla_config::{
-    Account, AccountError, HYLLA_COMMAND, HYLLA_LINK_DIR, TERMINAL_IDENTITY_VAR,
-    TERMINAL_SESSIONS_SOCKET,
+    Account, AccountError, HYLLA_COMMAND, HYLLA_LINK_DIR, TERMINAL_SESSIONS_SOCKET,
 };
-use hylla_core::{AccountFn, PROMPT_FOLDER, core_hook_with_account};
+#[cfg(target_os = "macos")]
+use hylla_core::PROMPT_FOLDER;
+use hylla_core::{AccountFn, core_hook_with_account};
 use hylla_runtime::core_host::{
     CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, SystemClock,
 };
+#[cfg(target_os = "macos")]
 use hylla_sessions::proto::{self, Hello, Tag};
 use hylla_sessions::serve::{Start, serve_with};
 use hylla_sessions::{
-    AgentLaunchAnswer, AgentLaunchAsk, Config, Daemon, LAUNCH_EDIT_REFUSED_CODE,
-    LAUNCH_EDIT_REFUSED_WORDS, NOT_HOSTED_CODE, PROTOCOL, agent_launch, dismiss, list,
+    AgentLaunchAnswer, AgentLaunchAsk, Config, Daemon, NOT_HOSTED_CODE, agent_launch, dismiss, list,
 };
-use hylla_settings::{AgentRecord, SettingsDb, ShortId};
+#[cfg(target_os = "macos")]
+use hylla_sessions::{LAUNCH_EDIT_REFUSED_CODE, LAUNCH_EDIT_REFUSED_WORDS, PROTOCOL};
+use hylla_settings::SettingsDb;
+#[cfg(target_os = "macos")]
+use hylla_settings::{AgentRecord, ShortId};
 
 /// The failure bound of every wait. A passing test never waits this long.
 const BOUND: Duration = Duration::from_secs(10);
@@ -74,8 +83,10 @@ const ZPROFILE_MARK: &str = "HYLLA_ZPROFILE_MARK=from-zprofile";
 /// What the made-up home's `.zshrc` sets and does not export, which must not reach it.
 const UNEXPORTED: &str = "HYLLA_UNEXPORTED";
 /// The variables a shell running a script sets and exports by itself.
+#[cfg(target_os = "macos")]
 const SHELLS_OWN: [&str; 4] = ["PWD", "SHLVL", "_", "OLDPWD"];
 /// Every variable the launch gives the tab, and no other.
+#[cfg(target_os = "macos")]
 const LAUNCH_KEYS: [&str; 7] = [
     "HOME",
     "USER",
@@ -99,6 +110,8 @@ enum Shell {
     /// The stand-in shell in the root.
     StandIn,
     /// The real `/bin/zsh`, which reads the startup files in the made-up home.
+    // Only the tests gated for the name-lock read build it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Zsh,
 }
 
@@ -301,6 +314,7 @@ impl Rig {
     }
 
     /// The text of `file` in the root, once it is there.
+    #[cfg(target_os = "macos")]
     fn wait_for(&self, file: &str) -> String {
         let path = self.root().join(file);
         let deadline = Instant::now() + BOUND;
@@ -312,6 +326,7 @@ impl Rig {
     }
 
     /// The space the tab of `session` is listed in, once the daemon lists it.
+    #[cfg(target_os = "macos")]
     fn space_of(&self, session: &str) -> Option<String> {
         let deadline = Instant::now() + BOUND;
         loop {
@@ -328,6 +343,7 @@ impl Rig {
     }
 
     /// The id of the type named `name`.
+    #[cfg(target_os = "macos")]
     fn type_id(&self, name: &str) -> String {
         let settings = self.settings.clone().expect("a seeded database");
         let name = name.to_owned();
@@ -338,6 +354,7 @@ impl Rig {
     }
 
     /// The record with `short_id`, if there is one.
+    #[cfg(target_os = "macos")]
     fn record(&self, short_id: &str) -> Option<AgentRecord> {
         let settings = self.settings.clone().expect("a seeded database");
         let short_id = ShortId::parse(short_id).expect("a short id");
@@ -346,6 +363,7 @@ impl Rig {
     }
 
     /// The names of the files in the private prompt folder.
+    #[cfg(target_os = "macos")]
     fn prompt_files(&self) -> BTreeSet<String> {
         match fs::read_dir(self.root().join(PROMPT_FOLDER)) {
             Ok(entries) => entries
@@ -388,10 +406,12 @@ fn code_of(answer: &AgentLaunchAnswer) -> Option<&str> {
     }
 }
 
+// The name-lock read exists only on macOS: the tests gated for it start or draw an agent.
 /// It fails when the type's shown name is saved where its id belongs, when the prompt is typed
 /// into the tab's line, or when the prompt file can be read by others. The ask comes from a plain
 /// client of the socket with no board server in between, and is served: the daemon trusts its
 /// own user. A later check by name on the daemon's side must change this test.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_plain_client_launches_by_the_type_name_and_no_prompt_reaches_the_line() {
     let rig = Rig::new(true);
@@ -437,6 +457,7 @@ fn a_plain_client_launches_by_the_type_name_and_no_prompt_reaches_the_line() {
 
 /// It fails when the tab gets a variable the launch did not name, such as one of this process's
 /// own, or misses one it did, or when its data root is not the socket's folder.
+#[cfg(target_os = "macos")]
 #[test]
 fn the_tab_holds_only_the_launch_environment() {
     let rig = Rig::new(true);
@@ -477,6 +498,7 @@ fn a_missing_settings_database_is_refused_and_not_made() {
 
 /// It fails when a name another agent holds opens a tab or leaves a prompt file before the save
 /// refuses it, or when the refusal is not `name-taken`.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_taken_name_opens_no_tab_and_leaves_no_prompt_file() {
     let rig = Rig::new(true);
@@ -504,6 +526,7 @@ fn a_taken_name_opens_no_tab_and_leaves_no_prompt_file() {
 /// It fails when the start profile a board ask names does not reach the launched line, or when
 /// a profile no row has opens a tab, saves a record, uses a terminal id, or is refused with
 /// words that do not name it. The type's own profile asked for by name is the control: its program is the stand-in's.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_board_ask_carries_its_start_profile_and_an_unknown_one_saves_nothing() {
     let rig = Rig::new(true);
@@ -553,6 +576,7 @@ fn a_board_ask_carries_its_start_profile_and_an_unknown_one_saves_nothing() {
 /// variable of the start line (a set, an unset, a use, a word, an add or a drop) starts
 /// anything, uses a terminal id, saves a record, or is refused without the words of the rule.
 /// A board launch may pick a start profile and a model only.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_board_ask_picks_a_profile_and_a_model_and_a_start_line_edit_starts_nothing() {
     let rig = Rig::new(true);
@@ -640,6 +664,7 @@ fn a_board_ask_picks_a_profile_and_a_model_and_a_start_line_edit_starts_nothing(
 
 /// Sends `body` as a launch ask on a connection of its own, as no client of this workspace
 /// sends it, and reads the one answer frame.
+#[cfg(target_os = "macos")]
 fn raw_ask(socket: &Path, body: &[u8]) -> AgentLaunchAnswer {
     let mut stream = UnixStream::connect(socket).expect("connect");
     stream.set_read_timeout(Some(CALL)).expect("a read timeout");
@@ -672,6 +697,7 @@ fn an_unknown_type_is_refused_before_a_terminal_id_is_used() {
 
 /// It fails when the tab opens in another space than the one the ask names, or in another space
 /// than `default` when the ask names none.
+#[cfg(target_os = "macos")]
 #[test]
 fn the_tab_opens_in_the_asked_space_or_in_default() {
     let rig = Rig::new(true);
@@ -698,6 +724,7 @@ fn the_tab_opens_in_the_asked_space_or_in_default() {
 /// the agent's program inherits it is checked in `hylla-runtime`'s launch tests.
 ///
 /// Red: drop `"-l"` from the tab's argv in `Asks`, and the `.zprofile` mark is missing.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_board_launch_gets_what_the_users_zshrc_exports_as_a_zsh_tab_does() {
     if !Path::new(ZSH).is_file() {

@@ -9,17 +9,17 @@
 //!
 //! An operator is known by its credential: `submit-job`, `run-job` and `operator`, and the other
 //! commands without `--checkout`, send the credential read from the file `HEAVY_CREDENTIAL_FILE`
-//! names ([`xtask::heavy_queue::file_issuer::read_credential_file`]). The client refuses a path
+//! names (`xtask::heavy_queue::file_issuer::read_credential_file`). The client refuses a path
 //! that is not absolute, a link, anything but a regular file, a file another user owns or one group
 //! or other may open, and a file over 256 bytes; it never prints the credential. The file's mode
 //! keeps other users out, not this user's own processes: any of them can read it. This keeps
 //! honest agents in order; it is no defence against a hostile process of the same user.
 //!
-//! `serve` starts the service real sessions submit to ([`xtask::heavy_queue::serve`]), from the
+//! `serve` starts the service real sessions submit to (`xtask::heavy_queue::serve`), from the
 //! main checkout, and prints what it does not prove each time it starts.
 //!
 //! `submit-job` and `run-job` start an operator job the service's config declares whole, by its
-//! name, as an operator named in that config ([`xtask::heavy_queue::operator_job`]). They send
+//! name, as an operator named in that config (`xtask::heavy_queue::operator_job`). They send
 //! only the job's name, the requester and a key; the wait, result, list, notices, dedup by key and
 //! reconnect are an ordinary run's.
 //!
@@ -73,12 +73,12 @@
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
 //! one process it runs a private service with no socket, one in-process lane and the fixture
 //! runner's fixed offline job twice, one run after the other, then stops it
-//! ([`xtask::heavy_queue::demo`]). Its exit codes are its own: 0 for two passed runs and a
+//! (`xtask::heavy_queue::demo`). Its exit codes are its own: 0 for two passed runs and a
 //! confirmed stop, 64 for a config refused, 1 for anything else.
 //!
 //! `accept --reservation <slot folder> --line <holder line> --install-root <absolute path>` is the
 //! operator's live acceptance of `serve-fixture` under orch's reservation
-//! ([`xtask::heavy_queue::acceptance::run_accept`]): orch prints the full command, the install
+//! (`xtask::heavy_queue::acceptance::run_accept`): orch prints the full command, the install
 //! root among it; it runs only as the pinned install orch made in that root, takes its pins from
 //! that install, only reads the reservation and prints one final line. Its exit codes are its
 //! own: 0 for COMPLETED, 1 for UNRESOLVED, 64 for REFUSED.
