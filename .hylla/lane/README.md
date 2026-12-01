@@ -177,7 +177,7 @@ Nobody commits on `main` or in the main checkout.
   finished run with no gate check refuses; the reason names every failed job (failure, cancelled,
   timed out, action required, startup failure, stale) and the run's URL, and `lane land` exits 77
   with nothing merged. No run yet, a gate check queued or running, or a run still in flight (queued
-or running again, as after a re-run, whatever its older gate check says) is pending (xtask exit 3,
+  or running again, as after a re-run, whatever its older gate check says) is pending (xtask exit 3,
   `gate-proof: hosted-pending H: <state>`): without `--wait`, `lane land` prints the state and
   exits 75 with the pull request open and nothing merged, and a later run reuses that pull request.
   With `--wait` it asks again every 30 s, prints each new state and gives up, exit 75, after
@@ -301,8 +301,8 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 2: a usage error.
 - 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named. For
   `land`, its merge landed but the sync or rules install after it left work; each is named.
-- 75: `land --hosted` found no hosted gate verdict yet (no run, or its `gate` check queued or
-  running), or `--wait` ran out; the branch is pushed and the pull request open, and nothing is
+- 75: `land --hosted` found no hosted gate verdict yet (no run, its `gate` check queued or
+  running, or its run not yet completed), or `--wait` ran out; the branch is pushed and the pull request open, and nothing is
   merged. Run it again later.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
   includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a lane ahead of a pushed head whose run passed or has no verdict yet (nothing is pushed; `--pushed-head` lands that head, `--push-head` pushes the lane's), `--pushed-head` with no pushed head to land, a main checkout not ready to run the

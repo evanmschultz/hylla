@@ -1339,6 +1339,7 @@ impl Gh<'_> {
             "list",
             &format!("--head={branch}"),
             &format!("--state={state}"),
+            "--limit=200",
             &format!("--json={PR_FIELDS}"),
         ];
         let text = self.run(&args)?;

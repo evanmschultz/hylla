@@ -16,7 +16,7 @@
 //!   `gate-proof: not-tooling <H>: <reason>`, exit 1;
 //! - with `--hosted`: `gate-proof: hosted <H> run <url>`, exit 0,
 //!   `gate-proof: not-hosted <H>: <reason>`, exit 1, or, while the hosted gate has no verdict yet
-//!   (no run, or its fan-in check queued or running), `gate-proof: hosted-pending <H>: <state>`,
+//!   (no run, its fan-in check queued or running, or its run not yet completed), `gate-proof: hosted-pending <H>: <state>`,
 //!   exit 3.
 //!
 //! `--hosted` asks no receipt: it reads, with `gh`, the check runs GitHub holds for the exact commit

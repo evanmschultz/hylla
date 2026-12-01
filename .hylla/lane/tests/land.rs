@@ -419,7 +419,7 @@ fn the_proven_commit_is_pushed_opened_merged_and_checked() {
         l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
     assert_eq!(second.trim(), h);
 
-    let list = format!("pr list --head=feat-l --state=all --json={FIELDS}");
+    let list = format!("pr list --head=feat-l --state=all --limit=200 --json={FIELDS}");
     let view = format!("pr view 1 --json={FIELDS}");
     assert_eq!(
         l.gh_calls(),
@@ -479,7 +479,7 @@ fn a_second_run_after_success_writes_nothing() {
     assert_eq!(calls.len(), gh + 1);
     assert_eq!(
         calls.last().map(String::as_str),
-        Some(format!("pr list --head=feat-l --state=merged --json={FIELDS}").as_str())
+        Some(format!("pr list --head=feat-l --state=merged --limit=200 --json={FIELDS}").as_str())
     );
     assert_eq!(l.cargo_calls().len(), cargo);
     assert_eq!(l.ref_updates("main"), main_updates);
@@ -1758,7 +1758,7 @@ fn a_lane_ahead_of_a_pushed_head_with_no_open_pull_request_pushes_its_head_with_
     assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &local); 2]);
     assert!(
         l.gh_calls().contains(&format!(
-            "pr list --head=feat-l --state=all --json={FIELDS}"
+            "pr list --head=feat-l --state=all --limit=200 --json={FIELDS}"
         )),
         "{:?}",
         l.gh_calls()
