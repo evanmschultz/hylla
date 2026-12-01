@@ -566,6 +566,12 @@ impl Watching {
     }
 
     fn wait_for(&self, what: &str, ready: impl Fn(&str) -> bool) {
+        self.wait_for_noting(what, "", ready);
+    }
+
+    /// [`Self::wait_for`], with `note` in the message of an end that came
+    /// first.
+    fn wait_for_noting(&self, what: &str, note: &str, ready: impl Fn(&str) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let text = self.text();
@@ -573,7 +579,7 @@ impl Watching {
                 return;
             }
             if let Some(end) = &*self.ended.lock().unwrap() {
-                panic!("ended ({end:?}) before {what}; saw {:?}", tail(&text));
+                panic!("ended ({end:?}) before {what}{note}; saw {:?}", tail(&text));
             }
             assert!(
                 Instant::now() < deadline,
@@ -1471,7 +1477,15 @@ fn the_new_daemon_serves_everything_whichever_step_the_old_one_dies_after() {
         let third = served_by_other_than(&socket, new_pid);
         let _third = Adopted::new(third);
         let at = last_tick(&count.text());
-        count.wait_for("ticks after the next handover", |t| last_tick(t) > at + 50);
+        // The daemons share this test's stderr, and each names its pid on
+        // every attach and every attached connection's end.
+        let daemons = format!(
+            " (daemons by pid: first {}, second {new_pid}, serving now {third})",
+            old.pid()
+        );
+        count.wait_for_noting("ticks after the next handover", &daemons, |t| {
+            last_tick(t) > at + 50
+        });
         assert_unbroken(&count.text());
         assert_eq!(
             carried(list(&socket, TIMEOUT).expect("list")),
