@@ -317,6 +317,35 @@ describe("useGraphData polling lifecycle over HTTP", () => {
     expect(useGraphStore.getState()).toBe(recovered);
   });
 
+  it("shows a view read that ran past its deadline as the error, and reads again only on Retry", async () => {
+    await mount();
+    server.change();
+    server.hold("view");
+    await advance(POLL_INTERVAL_MS);
+    expect(server.count("view")).toBe(2);
+
+    await advance(10_000);
+    expect(useGraphStore.getState()).toMatchObject({
+      view: VIEW,
+      status: "error",
+      error: "request to /graph_view timed out after 10000ms",
+      failedRead: true,
+      read: null,
+    });
+    await advance(POLL_INTERVAL_MS * 10);
+    expect(server.count("view")).toBe(2);
+
+    server.release();
+    act(() => useGraphStore.getState().retry());
+    await advance(0);
+    expect(server.count("view")).toBe(3);
+    expect(useGraphStore.getState()).toMatchObject({
+      view: CHANGED_VIEW,
+      status: "ready",
+      error: null,
+    });
+  });
+
   it("discards a held poll rejection after unmount without a store write", async () => {
     const hook = await mount();
     server.hold("head");
