@@ -148,6 +148,14 @@ pub enum Refusal {
     )]
     NotHosted { head: String, reason: String },
     #[error(
+        "the pushed head {head} is refused by the hosted proof ({reason}); nothing was pushed, so its hosted run stands: if its gate is green and only main moved, merge by hand with the head match (gh pr merge {number} --merge --match-head-commit {head}), and to test again on the newest main, push the lane's head yourself with lane land --hosted --push-head."
+    )]
+    PushedHeadNotHosted {
+        head: String,
+        number: u64,
+        reason: String,
+    },
+    #[error(
         "origin's {branch} holds commits this lane does not; bring them in or pick a new branch, and never force a push."
     )]
     RemoteDiverged { branch: String },
@@ -218,6 +226,7 @@ impl Refusal {
             Self::NotInstallScript { .. } => "NotInstallScript",
             Self::NotTooling { .. } => "NotTooling",
             Self::NotHosted { .. } => "NotHosted",
+            Self::PushedHeadNotHosted { .. } => "PushedHeadNotHosted",
             Self::RemoteDiverged { .. } => "RemoteDiverged",
             Self::PrNotMain { .. } => "PrNotMain",
             Self::PrHeadMoved { .. } => "PrHeadMoved",
@@ -363,6 +372,11 @@ mod tests {
             },
             Refusal::NotHosted {
                 head: "h".into(),
+                reason: "r".into(),
+            },
+            Refusal::PushedHeadNotHosted {
+                head: "h".into(),
+                number: 1,
                 reason: "r".into(),
             },
             Refusal::RemoteDiverged { branch: "a".into() },

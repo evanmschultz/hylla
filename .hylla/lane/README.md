@@ -83,7 +83,7 @@ Nobody commits on `main` or in the main checkout.
   checkout, the gate's checkout, a lane with any change (untracked files too), a HEAD no branch
   reaches, and a lane where `lsof` finds a file open in it or in its build folders. Worktrunk
   keeps an unmerged branch; its owner record stays with it.
-- `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]]]`:
+- `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]] [--push-head]]`:
   lands the lane's HEAD (H; with `--hosted`, at times origin's tip of the branch, as below) on
   `main` through a pull request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
   files included, have a branch that is not `main`, and not be the main checkout. The steps:
@@ -187,9 +187,17 @@ Nobody commits on `main` or in the main checkout.
   change, does not count. This way the sync after another landing, which merges main into every
   lane, never pushes a new head that cancels the hosted run in flight. A pending verdict on R
   exits 75 with nothing pushed. If R's proof refuses (`not-hosted`: its gate failed, or
-  `origin/main` moved from R's base by more than docs or rules), it prints
-  `the pushed head R has no passing hosted gate (<reason>); pushing the lane's head L` and goes
-  on with HEAD as H, as when nothing was pushed before. In every other case (no remote branch, a
+  `origin/main` moved from R's base by more than docs or rules), it pushes nothing and exits 77
+  with one sentence: `the pushed head R is refused by the hosted proof (<reason>); nothing was
+  pushed, so its hosted run stands: if its gate is green and only main moved, merge by hand with
+  the head match (gh pr merge N --merge --match-head-commit R), and to test again on the newest
+  main, push the lane's head yourself with lane land --hosted --push-head.` A push there would
+  start a new hosted run and cancel R's, which may be green: when `origin/main` moved by code,
+  gate-proof refuses before it reads GitHub, so its reason does not say whether R's `gate` check
+  passed, and `lane land` does not guess. With `--push-head` (only with `--hosted`) it prints
+  `the pushed head R has no passing hosted gate (<reason>); pushing the lane's head L, as
+  --push-head asks` and goes on with HEAD as H, as when nothing was pushed before. In every other
+  case (no remote branch, a
   commit that is not a merge of main on top, a diverged remote branch) H is HEAD, as above. After
   R lands, the lane keeps its HEAD, which holds R.
 
@@ -215,7 +223,8 @@ repository is it the worktree on `main` (`git worktree list`). `.gitignore` igno
 A line holds: `schema` (1), `at` (the start, UTC), `as` (the `--as` name, or null for `status`),
 `command`, `lane` and `branch` (where it ran), `target` (what else it acts on: a path, a branch
 and builder, `all`, `<path> keep-conflict` for a sync that keeps a conflict, `conclude-merge`
-for a commit that concludes a merge, or `docs-only`, `install-script`, `tooling`, `hosted` or `hosted wait` for a land), `result` (`done`, `partial`, `refused`, `pending` for `land --hosted` with no hosted verdict yet, or `failed`), `refusal` (its
+for a commit that concludes a merge, or `docs-only`, `install-script`, `tooling`, `hosted` or `hosted wait` for a land, with
+` push-head` added when that flag is passed), `result` (`done`, `partial`, `refused`, `pending` for `land --hosted` with no hosted verdict yet, or `failed`), `refusal` (its
 variant name as `kind`, and its `sentence`), `error` (a failure's first line, at most 400
 characters), `commit` (the commit `lane commit` made or found, the merge commit `--conclude-merge` made, or the merge commit `lane land` made or found),
 `pr` (the pull request `lane land` merged or found) and `ms`.
@@ -246,7 +255,7 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
   running), or `--wait` ran out; the branch is pushed and the pull request open, and nothing is
   merged. Run it again later.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
-  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a main checkout not ready to run the
+  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused (nothing is pushed; `--push-head` pushes the lane's head instead), a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
   head, several open pull requests from the branch, an `origin/main` that moved during the proof,
   and a GitHub `main` other than the one just proven. The message is one

@@ -6,7 +6,9 @@
 //! request's head, `gh pr merge --match-head-commit`, and the check that the merge commit's second
 //! parent is H. With `--hosted`, H is origin's branch tip rather than the lane's HEAD when HEAD
 //! adds only clean merges of origin/main to it, so a sync after another landing never restarts
-//! the hosted run; if that tip's gate check does not pass, the lane's HEAD is pushed and judged. The proof is asked again right before the merge, and origin/main is read before
+//! the hosted run. If that tip's proof refuses, nothing is pushed and the landing refuses, so the
+//! tip's hosted run stands; only `push_head` pushes the lane's HEAD then and judges it. The proof
+//! is asked again right before the merge, and origin/main is read before
 //! and after it, so a base that moved in between refuses. Each step reads the state first and skips a write already done, so a second run
 //! after a lost reply repeats none. It never deletes a branch, never forces a push, and never
 //! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
@@ -111,7 +113,16 @@ pub struct Oid {
     pub oid: String,
 }
 
-pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, Landed)> {
+/// Runs `lane land`. `push_head` matters only in the hosted mode, when origin's tip of the
+/// branch was picked and its proof refuses: then it pushes the lane's HEAD and judges that,
+/// instead of refusing.
+pub fn run(
+    cwd: &Utf8Path,
+    name: &str,
+    mode: Mode,
+    wait: Wait,
+    push_head: bool,
+) -> Result<(Done, Landed)> {
     let name = SessionName::parse(name)?;
     decide(&name, Cmd::Land, None)?;
     let here = Here::find(cwd)?;
@@ -173,20 +184,40 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
     if mode != Mode::Hosted {
         prove(&main, mode, &head, &repo)?;
     }
-    let open = |head: &str| open_and_judge(git, &gh, &main, &branch, head, mode, wait, &repo);
+    let open = |head: &str| open_pr(git, &gh, &branch, head, mode);
+    let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo);
     let (head, (number, pr)) = match pushed {
-        // The pushed head's own check did not pass: what lands then is the lane's head, pushed
-        // and judged as when nothing was pushed before.
-        Some(r) => match open(&r) {
-            Err(Error::Refused(Refusal::NotHosted { reason, .. })) => {
-                println!(
-                    "the pushed head {r} has no passing hosted gate ({reason}); pushing the lane's head {local}"
-                );
-                (local.clone(), open(&local)?)
+        Some(r) => {
+            let (number, pr) = open(&r)?;
+            match judge(&pr, &r) {
+                Ok(()) => (r, (number, pr)),
+                // The pushed head's proof refused, maybe only because main moved by code since its
+                // base while its own hosted run is green: a push would cancel that run, so only
+                // --push-head pushes the lane's HEAD and judges it.
+                Err(Error::Refused(Refusal::NotHosted { reason, .. })) if push_head => {
+                    println!(
+                        "the pushed head {r} has no passing hosted gate ({reason}); pushing the lane's head {local}, as --push-head asks"
+                    );
+                    let opened = open(&local)?;
+                    judge(&opened.1, &local)?;
+                    (local.clone(), opened)
+                }
+                Err(Error::Refused(Refusal::NotHosted { reason, .. })) => {
+                    return Err(Refusal::PushedHeadNotHosted {
+                        head: r,
+                        number,
+                        reason,
+                    }
+                    .into());
+                }
+                Err(e) => return Err(e),
             }
-            other => (r, other?),
-        },
-        None => (local.clone(), open(&local)?),
+        }
+        None => {
+            let opened = open(&local)?;
+            judge(&opened.1, &local)?;
+            (local.clone(), opened)
+        }
     };
     let proven = match pr.state.as_str() {
         "MERGED" => None,
@@ -232,19 +263,8 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
     ))
 }
 
-/// Pushes H, opens or reuses its pull request and reads it. While it is open, checks that it
-/// targets main and shows H, and in the hosted mode waits for H's hosted proof as `wait` says.
-#[allow(clippy::too_many_arguments)]
-fn open_and_judge(
-    git: &Git,
-    gh: &Gh<'_>,
-    main: &Utf8Path,
-    branch: &str,
-    head: &str,
-    mode: Mode,
-    wait: Wait,
-    repo: &str,
-) -> Result<(u64, Pr)> {
+/// Pushes H, opens or reuses its pull request and reads it.
+fn open_pr(git: &Git, gh: &Gh<'_>, branch: &str, head: &str, mode: Mode) -> Result<(u64, Pr)> {
     let subject = git
         .run(&["log", "-1", "--format=%s", head])?
         .trim()
@@ -252,8 +272,21 @@ fn open_and_judge(
     push(git, branch, head)?;
     let number = pull_request(gh, branch, head, &subject, mode)?;
     let pr = gh.view(number)?;
+    Ok((number, pr))
+}
+
+/// While the pull request is open, checks that it targets main and shows H, and in the hosted
+/// mode waits for H's hosted proof as `wait` says.
+fn judge_open(
+    main: &Utf8Path,
+    pr: &Pr,
+    head: &str,
+    mode: Mode,
+    wait: Wait,
+    repo: &str,
+) -> Result<()> {
     if pr.state != "MERGED" && pr.state != "CLOSED" {
-        check_open(&pr, head)?;
+        check_open(pr, head)?;
         if mode == Mode::Hosted {
             await_hosted(
                 head,
@@ -267,7 +300,7 @@ fn open_and_judge(
             )?;
         }
     }
-    Ok((number, pr))
+    Ok(())
 }
 
 /// Origin's tip of `branch` when `local` adds only clean merges of `base` to it, as `lane sync`
