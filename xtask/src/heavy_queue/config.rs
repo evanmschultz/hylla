@@ -34,7 +34,7 @@ pub const CONFIG_FILE: &str = ".hylla/heavy-queue.toml";
 /// `changed`, `release-check` and `nightly` reach many jobs; the rest start and close test apps
 /// under fixed ids, seed big boards or need a scratch root the service does not give, so a lane's
 /// run of one would meet a gate round.
-pub const EXCLUDED_CI_JOBS: [&str; 9] = [
+pub const EXCLUDED_CI_JOBS: [&str; 10] = [
     "all",
     "changed",
     "release-check",
@@ -44,6 +44,7 @@ pub const EXCLUDED_CI_JOBS: [&str; 9] = [
     "e2e",
     "e2e-full",
     "tauri-suites",
+    "docs",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

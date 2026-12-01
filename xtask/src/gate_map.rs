@@ -1148,6 +1148,10 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
          `.claude/` or one of `xtask/src/ci_job.rs`, `xtask/src/gate_map.rs` and \
          `xtask/src/pinned_python.rs` changed, or the plan runs everything",
     ),
+    (
+        "docs",
+        "no hosted job: by name, and in `ci-job nightly`; `lint` builds the workspace docs in every run but a gate round (`ci-job changed` in the gate's checkout)",
+    ),
 ];
 
 /// The jobs hosted CI runs on GitHub, each with the local `ci-job` job it mirrors and how much of
