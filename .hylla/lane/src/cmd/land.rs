@@ -7,8 +7,13 @@
 //! parent is H. With `--hosted`, H is origin's branch tip rather than the lane's HEAD when HEAD
 //! adds only clean merges of origin/main to it, so a sync after another landing never restarts
 //! the hosted run. If that tip's proof refuses, or its pull request was closed, nothing is pushed
-//! and the landing refuses, so the tip's hosted run stands; only `push_head` pushes the lane's
-//! HEAD then and judges it. The proof
+//! and the landing refuses, so the tip's hosted run stands; only `--push-head` pushes the lane's
+//! HEAD then and judges it. When HEAD holds real commits over that tip and the tip's open pull
+//! request has a run that passes or has no verdict yet, nothing is pushed either: `--pushed-head`
+//! lands the tip and leaves the newer commits unpushed in the lane, `--push-head` pushes HEAD and
+//! cancels the tip's run, and with neither the landing refuses. A tip whose run was refused is
+//! worth nothing, so HEAD is pushed in its place with no flag. Every wait of one run shares the
+//! one `--wait` budget. The proof
 //! is asked again right before the merge. A local proof judges H on origin/main, so origin/main
 //! is read before and after it, and a base that moved in between, or one GitHub shows other than
 //! it, refuses; a merge that then sits on another base fails. The hosted proof judges H alone:
@@ -116,17 +121,33 @@ pub struct Oid {
     pub oid: String,
 }
 
-/// Runs `lane land`. `push_head` matters only in the hosted mode, when origin's tip of the
-/// branch was picked and its proof refuses or its pull request was closed: then it pushes the
-/// lane's HEAD and judges that, instead of refusing. When the tip passes, it lands the tip and
-/// pushes nothing, flag or not.
+/// Which head `--hosted` lands when origin's tip of the branch differs from the lane's HEAD;
+/// the flags matter only in the hosted mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pick {
+    /// Pushes nothing over a pushed head whose run may still land, and refuses instead.
+    #[default]
+    Plain,
+    /// `--push-head`: pushes the lane's HEAD and judges it in place of a pushed head that was
+    /// refused, closed, or is behind real commits of the lane. A pushed head that passes and is
+    /// behind only clean merges of main still lands with nothing pushed.
+    PushHead,
+    /// `--pushed-head`: lands origin's tip of the branch as it is and pushes nothing, also when
+    /// the lane holds newer commits; they stay in the lane, unlanded.
+    PushedHead,
+}
+
+/// Runs `lane land`.
 pub fn run(
     cwd: &Utf8Path,
     name: &str,
     mode: Mode,
     wait: Wait,
-    push_head: bool,
+    pick: Pick,
 ) -> Result<(Done, Landed)> {
+    // One budget for every wait of this run, so a second judged head never waits anew.
+    let started = Instant::now();
+    let push_head = pick == Pick::PushHead;
     let name = SessionName::parse(name)?;
     decide(&name, Cmd::Land, None)?;
     let here = Here::find(cwd)?;
@@ -162,8 +183,20 @@ pub fn run(
     };
 
     main_git.run(&["fetch", "--quiet", REMOTE])?;
-    let pushed = if mode == Mode::Hosted {
-        pushed_head(git, &branch, &local, &base)?
+    // Origin's tip of the branch when the lane's HEAD is strictly ahead of it.
+    let under = if mode == Mode::Hosted {
+        let remote = remote_tip(git, &branch)?;
+        tip_under(git, remote.as_deref(), &local)?
+    } else {
+        None
+    };
+    let pushed = match &under {
+        Some(r) if only_merges_over(git, r, &local, &base)? => Some(r.clone()),
+        _ => None,
+    };
+    // The lane's HEAD holds real commits over origin's tip.
+    let ahead = if pushed.is_none() {
+        under.clone()
     } else {
         None
     };
@@ -172,13 +205,36 @@ pub fn run(
             "judging the pushed head {r}, not the lane's head {local}: every commit between them is a merge of {base} that git redoes to the same tree, so nothing is pushed"
         );
     }
-    let head = pushed.clone().unwrap_or_else(|| local.clone());
+    let picked = match (&pushed, &ahead) {
+        (Some(r), _) => Some(r.clone()),
+        (None, Some(r)) if pick == Pick::PushedHead => {
+            println!(
+                "judging the pushed head {r}, not the lane's head {local}, as --pushed-head asks; the lane's newer commits stay unpushed"
+            );
+            Some(r.clone())
+        }
+        _ => None,
+    };
+    if pick == Pick::PushedHead
+        && picked.is_none()
+        && remote_tip(git, &branch)?.as_deref() != Some(local.as_str())
+    {
+        return Err(Refusal::NoPushedHead { branch }.into());
+    }
+    let head = picked.clone().unwrap_or_else(|| local.clone());
+    let kept = if head == local {
+        Kept::Landed
+    } else if pushed.is_some() {
+        Kept::CleanMerges(&local)
+    } else {
+        Kept::Unlanded(&local)
+    };
     if git.is_ancestor(&head, &base)? {
         let (done, landed) = already_landed(&gh, &branch, &head)?;
         // A run whose reply was lost may have ended before the work after the merge; it is
         // repeated, and finds done what was done.
         let done = match &landed.merge {
-            Some(merge) => after_merge(&here, &main, merge, &head, &local),
+            Some(merge) => after_merge(&here, &main, merge, &head, kept),
             None => done,
         };
         return Ok((done, landed));
@@ -189,8 +245,17 @@ pub fn run(
         prove(&main, mode, &head, &repo)?;
     }
     let open = |head: &str| open_pr(git, &gh, &branch, head, mode);
-    let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo);
-    let (head, (number, pr)) = match pushed {
+    let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo, started);
+    // A head pushed by --push-head that the proof refuses says so in its refusal.
+    let judge_pushed = |pr: &Pr, head: &str| {
+        judge(pr, head).map_err(|e| match e {
+            Error::Refused(Refusal::NotHosted { head, reason }) => {
+                Refusal::PushedLaneHeadNotHosted { head, reason }.into()
+            }
+            other => other,
+        })
+    };
+    let (head, (number, pr)) = match picked {
         Some(r) => 'picked: {
             // A push would start a new hosted run and cancel the pushed head's, or would open a
             // new pull request beside one a person closed: only --push-head does either.
@@ -220,12 +285,48 @@ pub fn run(
             }
             println!("{why}; pushing the lane's head {local}, as --push-head asks");
             let opened = open(&local)?;
-            judge(&opened.1, &local)?;
+            judge_pushed(&opened.1, &local)?;
             (local.clone(), opened)
         }
         None => {
+            if let Some(r) = &ahead {
+                if push_head {
+                    println!(
+                        "pushing the lane's head {local} over the pushed head {r}, as --push-head asks; the push cancels the pushed head's hosted run"
+                    );
+                } else if gh.open_for(&branch, r)? {
+                    // A run that passes or has no verdict yet may still land the pushed head, and
+                    // a push would cancel it; a refused run is worth nothing, so the lane's head
+                    // goes up in its place.
+                    let state = match prove(&main, mode, r, &repo) {
+                        Ok(()) => Some("passed".to_owned()),
+                        Err(Error::Pending { state, .. }) => {
+                            Some(format!("has no verdict yet ({state})"))
+                        }
+                        Err(Error::Refused(Refusal::NotHosted { reason, .. })) => {
+                            println!(
+                                "the pushed head {r} has no passing hosted gate ({reason}); pushing the lane's head {local}, which holds newer commits"
+                            );
+                            None
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    if let Some(state) = state {
+                        return Err(Refusal::AheadOfPushedHead {
+                            head: r.clone(),
+                            local: local.clone(),
+                            state,
+                        }
+                        .into());
+                    }
+                }
+            }
             let opened = open(&local)?;
-            judge(&opened.1, &local)?;
+            if push_head && ahead.is_some() {
+                judge_pushed(&opened.1, &local)?;
+            } else {
+                judge(&opened.1, &local)?;
+            }
             (local.clone(), opened)
         }
     };
@@ -270,7 +371,7 @@ pub fn run(
 
     let merge = verify(&gh, &main_git, git, number, &head, &base, proven.as_deref())?;
     println!("landed {head} as {merge} (#{number})");
-    let done = after_merge(&here, &main, &merge, &head, &local);
+    let done = after_merge(&here, &main, &merge, &head, kept);
     Ok((
         done,
         Landed {
@@ -301,6 +402,7 @@ fn judge_open(
     mode: Mode,
     wait: Wait,
     repo: &str,
+    started: Instant,
 ) -> Result<()> {
     if pr.state != "MERGED" && pr.state != "CLOSED" {
         check_open(pr, head)?;
@@ -310,32 +412,35 @@ fn judge_open(
                 wait,
                 || prove(main, mode, head, repo),
                 std::thread::sleep,
-                {
-                    let started = Instant::now();
-                    move || started.elapsed()
-                },
+                move || started.elapsed(),
             )?;
         }
     }
     Ok(())
 }
 
-/// Origin's tip of `branch` when `local` adds only clean merges of `base` to it, as `lane sync`
-/// makes them; else `None`. Each commit on `local`'s first-parent chain down to that tip must be
-/// a merge of two parents whose second parent `base` holds, and `git merge-tree --write-tree` of
-/// its two parents must give a clean merge with the commit's own tree, so a merge that kept a
-/// hand-resolved conflict or a hand-made change does not count. Last, no commit that is not a
-/// merge may be reachable from `local` but from neither the tip nor `base`.
-fn pushed_head(git: &Git, branch: &str, local: &str, base: &str) -> Result<Option<String>> {
-    let Some(remote) = remote_tip(git, branch)? else {
+/// `remote`, origin's tip of the branch, when it is a commit this repository holds and
+/// `local` is strictly ahead of it; else `None`.
+fn tip_under(git: &Git, remote: Option<&str>, local: &str) -> Result<Option<String>> {
+    let Some(remote) = remote else {
         return Ok(None);
     };
     if remote == local
         || !git.test(&["cat-file", "-e", &format!("{remote}^{{commit}}")])?
-        || !git.is_ancestor(&remote, local)?
+        || !git.is_ancestor(remote, local)?
     {
         return Ok(None);
     }
+    Ok(Some(remote.to_owned()))
+}
+
+/// True when `local` adds only clean merges of `base` to `remote`, its ancestor, as `lane sync`
+/// makes them. Each commit on `local`'s first-parent chain down to `remote` must be a merge of
+/// two parents whose second parent `base` holds, and `git merge-tree --write-tree` of its two
+/// parents must give a clean merge with the commit's own tree, so a merge that kept a
+/// hand-resolved conflict or a hand-made change does not count. Last, no commit that is not a
+/// merge may be reachable from `local` but from neither `remote` nor `base`.
+fn only_merges_over(git: &Git, remote: &str, local: &str, base: &str) -> Result<bool> {
     let chain = git.run(&[
         "rev-list",
         "--first-parent",
@@ -346,18 +451,18 @@ fn pushed_head(git: &Git, branch: &str, local: &str, base: &str) -> Result<Optio
     for line in chain.lines() {
         let parts: Vec<&str> = line.split(' ').collect();
         let [commit, first, second] = parts[..] else {
-            return Ok(None);
+            return Ok(false);
         };
         if !git.is_ancestor(second, base)? || !redone_alike(git, commit, first, second)? {
-            return Ok(None);
+            return Ok(false);
         }
         bottom = Some(first);
     }
-    if bottom != Some(remote.as_str()) {
-        return Ok(None);
+    if bottom != Some(remote) {
+        return Ok(false);
     }
-    let own = git.run(&["rev-list", "--no-merges", local, "--not", &remote, base])?;
-    Ok(own.trim().is_empty().then_some(remote))
+    let own = git.run(&["rev-list", "--no-merges", local, "--not", remote, base])?;
+    Ok(own.trim().is_empty())
 }
 
 /// True when git merges `first` and `second` with no conflict into `commit`'s tree.
@@ -396,6 +501,18 @@ pub(crate) fn only_clean_merges(git: &Git, rev: &str, base: &str) -> Result<bool
     Ok(true)
 }
 
+/// Where the lane's HEAD stands after its landing; the lane is never moved by it.
+#[derive(Debug, Clone, Copy)]
+enum Kept<'a> {
+    /// At the commit that landed.
+    Landed,
+    /// At this head, which adds only clean merges of origin/main to the commit that landed.
+    CleanMerges(&'a str),
+    /// At this head, which holds commits newer than the one that landed: `--pushed-head` left them
+    /// unpushed, and the lane's branch keeps them.
+    Unlanded(&'a str),
+}
+
 /// The rules document; a landing that changes it is followed by the rules install.
 pub const RULES_DOCUMENT: &str = ".hylla/constitutions.json";
 
@@ -403,9 +520,8 @@ pub const RULES_DOCUMENT: &str = ".hylla/constitutions.json";
 /// gate's checkout skipped while its round runs, then, when
 /// the merge changed the rules document, the rules install in the main checkout and in each lane
 /// the sync merged into. A failure here never undoes the landing: it prints what is left to do
-/// and the landing ends `Partial`. `landed` is H and `kept` the lane's HEAD, which is H or adds
-/// only clean merges of origin/main to it.
-fn after_merge(here: &Here, main: &Utf8Path, merge: &str, landed: &str, kept: &str) -> Done {
+/// and the landing ends `Partial`. `landed` is H and `kept` says where the lane's HEAD stands.
+fn after_merge(here: &Here, main: &Utf8Path, merge: &str, landed: &str, kept: Kept<'_>) -> Done {
     // The lane that landed is left out and keeps its HEAD, so a second run picks the same H and
     // finds its pull request by head.
     let synced = Repo::load(here).and_then(|repo| {
@@ -419,12 +535,14 @@ fn after_merge(here: &Here, main: &Utf8Path, merge: &str, landed: &str, kept: &s
             return Done::Partial;
         }
     };
-    let at = if kept == landed {
-        "kept at the commit that landed".to_owned()
-    } else {
-        format!(
-            "kept at its head {kept}, which adds only clean merges of origin/main to the commit that landed"
-        )
+    let at = match kept {
+        Kept::Landed => "kept at the commit that landed".to_owned(),
+        Kept::CleanMerges(head) => format!(
+            "kept at its head {head}, which adds only clean merges of origin/main to the commit that landed"
+        ),
+        Kept::Unlanded(head) => format!(
+            "kept at its head {head}, which holds commits newer than {landed} that are not landed and not pushed"
+        ),
     };
     // lane cut --slot refuses the gate's checkout, so only another lane gets that advice.
     if crate::lanes::is_gate(&here.top) {
@@ -732,7 +850,7 @@ fn await_hosted(
     println!(
         "waiting for the hosted gate on {head}: one look every {} s, at most {} min",
         POLL.as_secs(),
-        limit.as_secs() / 60
+        limit.saturating_sub(elapsed()).as_secs().div_ceil(60)
     );
     let mut last = String::new();
     loop {
@@ -1125,6 +1243,14 @@ impl Gh<'_> {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    /// True when an open pull request from `branch` in this repository shows `head`.
+    fn open_for(&self, branch: &str, head: &str) -> Result<bool> {
+        Ok(self
+            .list(branch, "open")?
+            .iter()
+            .any(|p| !p.is_cross_repository && p.state == "OPEN" && p.head_ref_oid == head))
+    }
+
     fn list(&self, branch: &str, state: &str) -> Result<Vec<Pr>> {
         let args = [
             "pr",
@@ -1450,6 +1576,42 @@ mod tests {
             matches!(got, Err(Error::Refused(Refusal::NotHosted { .. }))),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn a_second_wait_of_one_run_gets_only_what_the_first_left() {
+        // One clock for both waits, as one landing gives every wait it makes.
+        let slept = std::cell::Cell::new(Duration::ZERO);
+        let limit = Some(Duration::from_secs(600));
+        let mut first = vec![Err(Refusal::NotHosted {
+            head: H.into(),
+            reason: "failed".into(),
+        }
+        .into())];
+        first.extend((0..10).map(|_| pending("in_progress")));
+        let got = await_hosted(
+            H,
+            limit,
+            || first.pop().expect("asked too often"),
+            |d| slept.set(slept.get() + d),
+            || slept.get(),
+        );
+        assert!(matches!(got, Err(Error::Refused(_))), "{got:?}");
+        assert_eq!(slept.get(), Duration::from_secs(300));
+        let mut asked = 0;
+        let got = await_hosted(
+            H,
+            limit,
+            || {
+                asked += 1;
+                pending("queued")
+            },
+            |d| slept.set(slept.get() + d),
+            || slept.get(),
+        );
+        assert!(matches!(got, Err(Error::Pending { .. })), "{got:?}");
+        assert_eq!(asked, 11);
+        assert!(slept.get() <= Duration::from_secs(600), "{:?}", slept.get());
     }
 
     #[test]

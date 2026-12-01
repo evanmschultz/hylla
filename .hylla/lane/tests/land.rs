@@ -298,15 +298,17 @@ impl Land {
         self.fx.git(&self.lane, &["push", "-q", "origin", &spec]);
     }
 
-    /// The last line of the main checkout's lane log.
+    /// The last line of the main checkout's lane log, in its newest day's file: the file names
+    /// are dates, so the greatest name is the newest day.
     fn last_log(&self) -> serde_json::Value {
         let logs = self.fx.main.join(".hylla/logs/lane");
         let day = fs::read_dir(&logs)
             .expect("log")
-            .next()
-            .expect("day")
-            .expect("entry");
-        let text = fs::read_to_string(day.path()).expect("read");
+            .map(|e| e.expect("entry").path())
+            .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+            .max()
+            .expect("day");
+        let text = fs::read_to_string(day).expect("read");
         serde_json::from_str(text.lines().last().expect("line")).expect("json")
     }
 
@@ -448,15 +450,7 @@ fn the_proven_commit_is_pushed_opened_merged_and_checked() {
         "the branch stays"
     );
 
-    let logs = l.fx.main.join(".hylla/logs/lane");
-    let day = fs::read_dir(&logs)
-        .expect("log")
-        .next()
-        .expect("day")
-        .expect("entry");
-    let text = fs::read_to_string(day.path()).expect("read");
-    let last: serde_json::Value =
-        serde_json::from_str(text.lines().last().expect("line")).expect("json");
+    let last = l.last_log();
     assert_eq!(last["command"], "land");
     assert_eq!(last["result"], "done");
     assert_eq!(last["commit"], m.as_str());
@@ -1247,6 +1241,11 @@ fn wait_needs_hosted_and_hosted_takes_no_other_proof() {
         vec!["--as", "orch", "--hosted", "--tooling", "--wait"],
         vec!["--as", "orch", "--tooling", "--wait-minutes", "5"],
         vec!["--as", "orch", "--docs-only", "--wait-minutes", "5"],
+        vec!["--as", "orch", "--pushed-head"],
+        vec!["--as", "orch", "--tooling", "--pushed-head"],
+        vec!["--as", "orch", "--docs-only", "--pushed-head"],
+        vec!["--as", "orch", "--install-script", "--pushed-head"],
+        vec!["--as", "orch", "--hosted", "--push-head", "--pushed-head"],
     ] {
         let out = l.land(&args);
         assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
@@ -1566,4 +1565,227 @@ fn push_head_pushes_and_judges_the_lanes_head_when_the_pushed_head_is_refused() 
         1
     );
     assert_eq!(l.last_log()["target"], "hosted push-head");
+}
+
+impl Land {
+    /// Pushes the lane's commit R with an open pull request for it, then commits a newer change
+    /// in the lane, as a builder's fix while R's run goes; returns the lane's new head.
+    fn commit_over_pushed_head(&self) -> String {
+        self.push_by_hand(&self.head);
+        self.pr(1, "OPEN", &self.head, "main");
+        self.fx.commit_in(&self.lane, "e.txt", "e\n")
+    }
+}
+
+/// What R's hosted gate says in a case of the table below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Green,
+    Pending,
+    Red,
+}
+
+/// Which head a case of the table below expects to land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lands {
+    Nothing,
+    PushedHead,
+    LanesHead,
+}
+
+#[test]
+fn a_lane_ahead_of_its_pushed_head_pushes_only_over_a_refused_run_or_when_a_flag_says() {
+    // (R's gate, flag, R's proofs asked, exit, pushes after the push by hand, what lands, words)
+    #[rustfmt::skip]
+    let cases = [
+        (Gate::Green, None, 1, REFUSED, 0, Lands::Nothing, "whose hosted gate passed; nothing was pushed"),
+        (Gate::Pending, None, 1, REFUSED, 0, Lands::Nothing, "whose hosted gate has no verdict yet (the gate check is in_progress; run"),
+        (Gate::Red, None, 1, 0, 1, Lands::LanesHead, "has no passing hosted gate"),
+        (Gate::Green, Some("--pushed-head"), 2, 0, 0, Lands::PushedHead, "as --pushed-head asks; the lane's newer commits stay unpushed"),
+        (Gate::Pending, Some("--pushed-head"), 1, 75, 0, Lands::Nothing, "the gate check is in_progress"),
+        (Gate::Red, Some("--pushed-head"), 1, REFUSED, 0, Lands::Nothing, "is refused by the hosted proof"),
+        (Gate::Green, Some("--push-head"), 0, 0, 1, Lands::LanesHead, "as --push-head asks; the push cancels the pushed head's hosted run"),
+        (Gate::Pending, Some("--push-head"), 0, 0, 1, Lands::LanesHead, "as --push-head asks; the push cancels the pushed head's hosted run"),
+        (Gate::Red, Some("--push-head"), 0, 0, 1, Lands::LanesHead, "as --push-head asks; the push cancels the pushed head's hosted run"),
+    ];
+    for (gate, flag, r_proofs, exit, pushes, lands, words) in cases {
+        let case = format!("{gate:?} {flag:?}");
+        let l = Land::new();
+        let r = l.head.clone();
+        let local = l.commit_over_pushed_head();
+        let r_line = match gate {
+            Gate::Green => (format!("gate-proof: hosted {r} run {RUN}"), 0),
+            Gate::Pending => (
+                format!("gate-proof: hosted-pending {r}: the gate check is in_progress; run {RUN}"),
+                3,
+            ),
+            Gate::Red => (format!("gate-proof: not-hosted {r}: {}", failed(&r)), 1),
+        };
+        for n in 1..=r_proofs {
+            l.proof_at(n, &r_line.0, r_line.1);
+        }
+        l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
+        let mut args = vec!["--as", "orch", "--hosted"];
+        args.extend(flag);
+        let out = l.land(&args);
+        let text = format!("{}{}", stdout(&out), stderr(&out));
+        assert_eq!(code(&out), exit, "{case}: {text}");
+        assert!(text.contains(words), "{case}: {text}");
+        assert_eq!(l.ref_updates("feat-l"), 1 + pushes, "{case}");
+        let mut proofs = vec![hosted_proof(&l, &r); r_proofs as usize];
+        if lands == Lands::LanesHead {
+            proofs.extend(vec![hosted_proof(&l, &local); 2]);
+        }
+        assert_eq!(l.cargo_calls(), proofs, "{case}");
+        assert_eq!(l.fx.head(&l.lane), local, "{case}: the lane keeps its head");
+        match lands {
+            Lands::Nothing => {
+                assert_eq!(
+                    l.origin_ref("feat-l").as_deref(),
+                    Some(r.as_str()),
+                    "{case}"
+                );
+                assert_eq!(l.pr_state(1), "OPEN", "{case}");
+                assert!(!l.in_origin_main(&r), "{case}");
+            }
+            Lands::PushedHead | Lands::LanesHead => {
+                let want = if lands == Lands::PushedHead {
+                    &r
+                } else {
+                    &local
+                };
+                let m = l.merged(1);
+                let second =
+                    l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
+                assert_eq!(second.trim(), want, "{case}");
+                assert!(
+                    l.gh_calls()
+                        .contains(&format!("pr merge 1 --merge --match-head-commit={want}")),
+                    "{case}: {:?}",
+                    l.gh_calls()
+                );
+            }
+        }
+        if exit == REFUSED && flag.is_none() {
+            assert!(
+                stderr(&out).contains(&format!(
+                    "the lane's head {local} holds commits newer than the pushed head {r}, whose hosted gate "
+                )),
+                "{case}: {text}"
+            );
+            assert!(
+                stderr(&out).ends_with(
+                    "; nothing was pushed: lane land --hosted --pushed-head lands the pushed head as it is and leaves the lane's newer commits unpushed, and lane land --hosted --push-head pushes the lane's head, which cancels the pushed head's run.\n"
+                ),
+                "{case}: {text}"
+            );
+        }
+        if gate == Gate::Red && flag.is_none() {
+            assert!(
+                stdout(&out).contains(&format!(
+                    "the pushed head {r} has no passing hosted gate ({}); pushing the lane's head {local}, which holds newer commits",
+                    failed(&r)
+                )),
+                "{case}: {text}"
+            );
+        }
+        if lands == Lands::PushedHead {
+            assert!(
+                stdout(&out).contains(&format!(
+                    "{} kept at its head {local}, which holds commits newer than {r} that are not landed and not pushed; lane cut --slot starts its next branch",
+                    l.lane
+                )),
+                "{case}: {text}"
+            );
+            assert_eq!(l.last_log()["target"], "hosted pushed-head", "{case}");
+            assert_eq!(
+                l.fx.head(&l.fx.main),
+                l.merged(1),
+                "{case}: main was synced"
+            );
+            let cut = l.fx.lane(
+                &l.fx.main,
+                &[
+                    "cut",
+                    "--as",
+                    "orch",
+                    "--for",
+                    "astra5c",
+                    "next-b",
+                    "--slot",
+                    l.lane.as_str(),
+                ],
+            );
+            assert_eq!(code(&cut), 0, "{case}: {}", stderr(&cut));
+            assert!(
+                stdout(&cut).contains("old branch feat-l keeps commits not in origin/main"),
+                "{case}: {}",
+                stdout(&cut)
+            );
+            assert_eq!(
+                l.fx.git_text(&l.fx.main, &["rev-parse", "refs/heads/feat-l"])
+                    .trim(),
+                local,
+                "{case}: the old branch keeps the newer commit"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lane_ahead_of_a_pushed_head_with_no_open_pull_request_pushes_its_head_with_no_proof_of_it() {
+    let l = Land::new();
+    l.push_by_hand(&l.head);
+    let local = l.fx.commit_in(&l.lane, "e.txt", "e\n");
+    l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert_eq!(l.ref_updates("feat-l"), 2);
+    assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &local); 2]);
+    assert!(
+        l.gh_calls().contains(&format!(
+            "pr list --head=feat-l --state=open --json={FIELDS}"
+        )),
+        "{:?}",
+        l.gh_calls()
+    );
+}
+
+#[test]
+fn a_refused_proof_of_the_head_push_head_pushed_says_it_was_pushed() {
+    let l = Land::new();
+    let local = l.commit_over_pushed_head();
+    l.proof(
+        &format!("gate-proof: not-hosted {local}: {}", failed(&local)),
+        1,
+    );
+    let out = l.land(&["--as", "orch", "--hosted", "--push-head"]);
+    assert_refused(
+        &out,
+        &format!(
+            "the lane's head {local}, pushed as --push-head asked, has no passing hosted gate ({}); do what the reason names, then run lane land --hosted again.",
+            failed(&local)
+        ),
+    );
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(local.as_str()));
+    assert_eq!(l.last_log()["refusal"]["kind"], "PushedLaneHeadNotHosted");
+}
+
+#[test]
+fn pushed_head_with_no_pushed_head_below_the_lane_refuses_and_with_the_same_head_lands_it() {
+    let l = Land::new();
+    l.proof(&format!("gate-proof: hosted {} run {RUN}", l.head), 0);
+    assert_refused(
+        &l.land(&["--as", "orch", "--hosted", "--pushed-head"]),
+        "origin's feat-l holds no commit the lane's head is ahead of, so --pushed-head has nothing to land; run lane land --hosted without it.",
+    );
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
+    assert_eq!(l.origin_ref("feat-l"), None);
+
+    l.push_by_hand(&l.head);
+    let out = l.land(&["--as", "orch", "--hosted", "--pushed-head"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(l.in_origin_main(&l.head));
+    assert_eq!(l.ref_updates("feat-l"), 1);
 }

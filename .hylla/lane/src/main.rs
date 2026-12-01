@@ -29,7 +29,11 @@ pushes and opens the pull request first, and the proof is the hosted gate's gate
 exact head commit, which xtask reads with gh. When the lane's head adds only clean merges of \
 origin/main to the head origin holds, that pushed head is judged and nothing is pushed; if its \
 proof refuses or its pull request was closed, it refuses too and pushes nothing, unless \
---push-head asks it to push the lane's head and judge that. It never deletes \
+--push-head asks it to push the lane's head and judge that. When the lane's head holds real \
+commits over the pushed head and that head's open pull request has a hosted run that passed or \
+has no verdict yet, it refuses and pushes nothing: --pushed-head lands the pushed head and leaves \
+the newer commits unpushed in the lane, --push-head pushes the lane's head and so cancels that \
+run; a refused run is worth nothing, so then the lane's head is pushed with no flag. It never deletes \
 a branch, never forces a push and never passes --admin or --auto. After the merge it syncs every \
 other lane as lane sync --all does and, when the merge changed .hylla/constitutions.json, runs the rules \
 install (cargo run --locked --quiet --package xtask -- constitution install --root <checkout>, \
@@ -39,8 +43,8 @@ the main checkout and each lane it merged into.
 Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped, aborted or kept a conflict in a lane, or \
 land's sync or rules install after its merge left work, which it prints; 75 land --hosted found \
 no hosted gate verdict yet (no run, or its gate check queued or running) or --wait ran out, and \
-merged nothing; 77 refused by a rule, land --hosted's refused pushed head included, with nothing \
-pushed.";
+merged nothing; 77 refused by a rule, land --hosted's refused pushed head and a lane ahead of a \
+pushed head whose run may still land included, with nothing pushed.";
 
 #[derive(Parser)]
 #[command(name = TOOL, version = version(), about = ABOUT)]
@@ -171,20 +175,33 @@ enum Command {
         /// no verdict yet exits 75 and merges nothing. When the lane's head adds only clean
         /// merges of origin/main to the branch origin holds, nothing is pushed and origin's tip is
         /// judged and merged; if its proof refuses or its pull request was closed, nothing is
-        /// pushed and the landing refuses (77), so that tip's hosted run stands.
+        /// pushed and the landing refuses (77), so that tip's hosted run stands. When the lane's
+        /// head holds real commits over origin's tip and the tip's open pull request has a run
+        /// that passed or has no verdict yet, nothing is pushed and the landing refuses (77); a
+        /// tip whose run was refused is replaced by a push of the lane's head.
         #[arg(long)]
         hosted: bool,
-        /// With --hosted: when origin's tip was picked and its proof refuses or its pull request
-        /// was closed, push the lane's head and judge it instead of refusing. The push starts a
-        /// new hosted run, which cancels the tip's run. A tip whose proof passes still lands with
-        /// nothing pushed.
+        /// With --hosted: push the lane's head and judge it in place of origin's tip when the tip
+        /// was refused, its pull request was closed, or the lane holds real commits over it. The
+        /// push starts a new hosted run, which cancels the tip's run. A tip that passes and is
+        /// behind only clean merges of main still lands with nothing pushed.
+        #[arg(
+            long,
+            requires = "hosted",
+            conflicts_with_all = ["docs_only", "install_script", "tooling", "pushed_head"]
+        )]
+        push_head: bool,
+        /// With --hosted: judge and land origin's tip of the branch as it is and push nothing,
+        /// also when the lane holds newer commits; they stay in the lane, unlanded and unpushed.
+        /// Refuses (77) when origin holds no commit the lane's head is at or ahead of.
         #[arg(
             long,
             requires = "hosted",
             conflicts_with_all = ["docs_only", "install_script", "tooling"]
         )]
-        push_head: bool,
-        /// With --hosted: wait for a verdict that is not there yet, one look every 30 s.
+        pushed_head: bool,
+        /// With --hosted: wait for a verdict that is not there yet, one look every 30 s. Every
+        /// wait of one run shares the one budget of --wait-minutes.
         // clap drops a requirement that conflicts with a flag given, so the conflicts are named.
         #[arg(
             long,
@@ -270,6 +287,7 @@ impl Command {
                 hosted,
                 wait,
                 push_head,
+                pushed_head,
                 ..
             } => (
                 Some(name),
@@ -283,6 +301,9 @@ impl Command {
                         }
                         if *push_head {
                             words.push("push-head");
+                        }
+                        if *pushed_head {
+                            words.push("pushed-head");
                         }
                         words.join(" ")
                     }),
@@ -403,10 +424,16 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
             wait,
             wait_minutes,
             push_head,
+            pushed_head,
         } => {
             let mode = land_mode(docs_only, install_script, tooling, hosted);
             let wait = wait.then(|| Duration::from_secs(wait_minutes * 60));
-            return match land::run(cwd, &name, mode, wait, push_head) {
+            let pick = match (push_head, pushed_head) {
+                (true, _) => land::Pick::PushHead,
+                (false, true) => land::Pick::PushedHead,
+                (false, false) => land::Pick::Plain,
+            };
+            return match land::run(cwd, &name, mode, wait, pick) {
                 Ok((done, landed)) => (
                     Ok(done),
                     Made {
