@@ -164,7 +164,9 @@ enum Command {
         /// Land on the hosted gate: push, open the pull request, then land only when the hosted
         /// gate's gate check (its fan-in job) completed with success on the exact head commit. No
         /// local receipt is asked. A failed check prints its failed jobs and run and refuses (77);
-        /// no verdict yet exits 75 and merges nothing.
+        /// no verdict yet exits 75 and merges nothing. When the lane's head adds only clean
+        /// merges of origin/main to the branch origin holds, nothing is pushed and origin's tip is
+        /// judged and merged; if its check did not pass, the lane's head is pushed and judged.
         #[arg(long)]
         hosted: bool,
         /// With --hosted: wait for a verdict that is not there yet, one look every 30 s.
