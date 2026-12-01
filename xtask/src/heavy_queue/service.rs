@@ -116,7 +116,9 @@
 //! and audit as a run. A strict job starts once no ordinary run is live, and while it waits to
 //! start, runs, or its marker still stands, every session's admission is held with one fixed
 //! reason. A beside job starts with ordinary runs live, and holds their admission, with another
-//! fixed reason, only while its marker stands. While the gate's job waits, runs or keeps its hold,
+//! fixed reason, only while its marker stands. While a beside job is live, at most the config's
+//! `max_runs_beside_job` runs are admitted beside it, counted as the slots count `max_runs`, with
+//! a third fixed reason; runs already live go on. While the gate's job waits, runs or keeps its hold,
 //! a run on a Tauri crate at the queue's head is held with one more fixed reason, since its test
 //! apps would share ids with the gate's, and the first queued run behind it that is no Tauri run
 //! goes ahead of it. A second job is refused, never queued.
@@ -551,6 +553,27 @@ pub trait Slots: Send + Sync {
     /// with its reason; a [`TakeError::Uncertain`] may have left a lock in place, so the run's
     /// claim is kept.
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError>;
+    /// As [`Slots::take`] while an operator job declared beside is live: also takes nothing while
+    /// [`Slots::live`] reads `cap` or more. Slots that do not count their runs take as
+    /// [`Slots::take`] does; the service's own check of [`Slots::live`] holds before it.
+    fn take_within(
+        &self,
+        holder: &str,
+        _cap: u32,
+    ) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
+        self.take(holder)
+    }
+    /// How many runs the slots count as live now, whoever holds them, as their run limit counts
+    /// them, or why that cannot be read; `None` from slots that do not count, which a beside
+    /// operator job's run limit then never holds. By default, the folders [`Slots::standing`]
+    /// lists.
+    fn live(&self) -> Option<std::result::Result<u32, String>> {
+        let read = self.standing()?;
+        Some(
+            read.whole
+                .map(|()| u32::try_from(read.folders.len()).unwrap_or(u32::MAX)),
+        )
+    }
     /// Frees `slot` only if its lock still carries `line`.
     fn release(&self, slot: &Path, line: &str) -> std::result::Result<(), String>;
     /// Whether the lock of `slot` still carries exactly `line`. False when the lock is free or
@@ -2952,9 +2975,11 @@ impl Shared {
         }))
     }
 
-    /// Whether an operator job, the gate's job for a Tauri run, or the slots' hold keeps head `id`
-    /// waiting. The job's hold is asked first, so its text is the one shown when both hold. A hold
-    /// check that panics stops the scheduler, which holds the head too.
+    /// Whether an operator job, the gate's job for a Tauri run, a beside job's run limit or the
+    /// slots' hold keeps head `id` waiting. The job's hold is asked first, so its text is the one
+    /// shown when both hold; the run limit's text is shown over the slots' unless every slot is
+    /// busy, and either goes through [`Shared::with_slots_wait_at`]. A hold check that panics
+    /// stops the scheduler, which holds the head too.
     fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
         self.head_held_at(inner, id, unix_now())
     }
@@ -2968,6 +2993,28 @@ impl Shared {
         if let Some(hold) = self.tauri_hold(inner, id) {
             self.set_hold(inner, id, hold);
             return true;
+        }
+        match self.beside_hold(inner) {
+            Ok(Some(hold)) => {
+                // Every slot busy keeps the slots' own hold, so lost slots and other holders'
+                // locks past the waiting limit are judged as they are with no job live.
+                let hold = match self.slots_hold() {
+                    Ok(Some(slots)) if lock_slots::is_all_busy(&slots) => slots,
+                    Ok(_) => hold,
+                    Err(why) => {
+                        self.scheduler_stopped(inner, why);
+                        return true;
+                    }
+                };
+                let hold = self.with_slots_wait_at(inner, hold, now);
+                self.set_hold(inner, id, hold);
+                return true;
+            }
+            Ok(None) => {}
+            Err(why) => {
+                self.scheduler_stopped(inner, why);
+                return true;
+            }
         }
         match self.slots_hold() {
             Ok(Some(hold)) => {
@@ -3051,7 +3098,14 @@ impl Shared {
             }
         };
         let holder = id.service_lock_holder(&meta.holder, inner.store.service_id());
-        let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(|| self.slots.take(&holder))) else {
+        // Under the lock that just asked [`Shared::head_held`], so the take counts against the same
+        // limit the hold check read.
+        let cap = self.beside_cap(inner);
+        let take = || match cap {
+            Some(cap) => self.slots.take_within(&holder, cap),
+            None => self.slots.take(&holder),
+        };
+        let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(take)) else {
             // The take may have left its lock in place, so the claim is kept; a slot set that
             // panics is not trusted with the next run.
             let why = "taking a slot panicked";
@@ -3404,7 +3458,7 @@ impl Shared {
     }
 
     /// Puts the head `id`, whose take left no lock, back in the queue and holds it with `reason`,
-    /// or with the slots' own hold when none is given.
+    /// or, when none is given, with a beside job's run limit or else the slots' own hold.
     fn hold_head(
         &self,
         inner: &mut Inner,
@@ -3423,9 +3477,12 @@ impl Shared {
         }
         let hold = match reason {
             Some(reason) => Hold::new(reason),
-            None => match self.slots_hold() {
+            None => match self.beside_hold(inner) {
                 Ok(Some(hold)) => hold,
-                _ => Hold::new("no free slot"),
+                _ => match self.slots_hold() {
+                    Ok(Some(hold)) => hold,
+                    _ => Hold::new("no free slot"),
+                },
             },
         };
         self.set_hold(inner, id, hold);
@@ -4302,9 +4359,13 @@ impl Shared {
         } else if inner.queue.is_empty() {
             match operator_hold {
                 Some(hold) => Some(hold),
-                None => match self.slots_hold() {
-                    Ok(hold) => hold.map(|hold| self.with_slots_wait(&mut inner, hold).reason),
+                None => match self.beside_hold(&inner) {
+                    Ok(Some(hold)) => Some(hold.reason),
                     Err(why) => Some(why),
+                    Ok(None) => match self.slots_hold() {
+                        Ok(hold) => hold.map(|hold| self.with_slots_wait(&mut inner, hold).reason),
+                        Err(why) => Some(why),
+                    },
                 },
             }
         } else {
@@ -5472,6 +5533,11 @@ mod restart_state_tests;
 // setups.
 #[cfg(test)]
 mod quit_tests;
+
+// The run limit beside a live beside operator job, over the admission tests' harness and the
+// operator job tests' setups.
+#[cfg(test)]
+mod beside_limit_tests;
 
 #[cfg(test)]
 mod tests {
