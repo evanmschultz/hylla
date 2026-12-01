@@ -629,7 +629,7 @@ jobs:
                   set -euo pipefail
                   dir="$RUNNER_TEMP/pdfium"
                   mkdir -p "$dir"
-                  curl --fail --location --silent --show-error --output "$dir/pdfium.tgz" \
+                  curl --fail --location --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors --output "$dir/pdfium.tgz" \
                       https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7934/pdfium-linux-x64.tgz
                   echo "60975aea26c0c6e2f0e0ca3e3c55d184085362f78ac689e4cba2d7d7997920bb  $dir/pdfium.tgz" | shasum -a 256 --check -
                   tar -xzf "$dir/pdfium.tgz" -C "$dir"
@@ -844,7 +844,7 @@ jobs:
                   set -euo pipefail
                   dir="$RUNNER_TEMP/pdfium"
                   mkdir -p "$dir"
-                  curl --fail --location --silent --show-error --output "$dir/pdfium.tgz" \
+                  curl --fail --location --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors --output "$dir/pdfium.tgz" \
                       https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7934/pdfium-mac-arm64.tgz
                   echo "24815e8986a85e1ce5553027fc2e038c21d61310665ffdf849625994cc43819c  $dir/pdfium.tgz" | shasum -a 256 --check -
                   tar -xzf "$dir/pdfium.tgz" -C "$dir"
