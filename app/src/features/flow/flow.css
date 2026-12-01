@@ -66,27 +66,32 @@
   stroke-opacity: 0.14;
 }
 
+/* Each edge's dashes come from EDGE_DASH in flowDraw.ts, set on the line
+   itself, so the page, the key and the canvas draw one table. Butt caps keep
+   every dash its table length. */
 .flow-line--wait {
   stroke: var(--flow-wait, var(--terminal-ansi-yellow));
   stroke-opacity: 1;
   stroke-width: 0.125rem;
-  stroke-dasharray: 2 5;
-  stroke-linecap: round;
 }
 
 .flow-line--wait[data-dim] {
   stroke-opacity: 0.3;
 }
 
+/* An edge that runs against the flow: short dashes, named in the key. */
 .flow-line--reversed {
-  stroke-dasharray: 9 4;
+  stroke-opacity: 1;
+}
+
+.flow-line--reversed[data-dim] {
+  stroke-opacity: 0.3;
 }
 
 /* An edge the engine could not route: straight between its boxes, in a
    dash-dot no routed edge has, so it reads as what it is. */
 .flow-line--straight {
   stroke-opacity: 1;
-  stroke-dasharray: 6 2 1 2;
 }
 
 .flow-line--straight[data-dim] {
@@ -98,7 +103,6 @@
    never as a wait edge's dots. The key and the note name the style. */
 .flow-line--flat {
   stroke-opacity: 1;
-  stroke-dasharray: 8 3;
 }
 
 .flow-line--flat[data-dim] {

@@ -908,6 +908,37 @@ describe("levelLayout blocks", () => {
     expect([r.x[2], r.x[3], r.x[4]]).toEqual([...alone.x]);
     expect([r.y[2], r.y[3], r.y[4]]).toEqual([...alone.y].map((v) => v + dy));
   });
+
+  it("gives a header its row before level 0, top to bottom, only when a block starts there", () => {
+    const down = { direction: "DOWN" as const };
+    // Two chains, from given levels 1 and 2: no block starts at level 0, and
+    // each header fits in the gap before its block.
+    const later = [
+      node("a", { level: 1 }),
+      node("b"),
+      node("c", { level: 2 }),
+      node("d"),
+    ];
+    const chains = [edge("a", "b"), edge("c", "d")];
+    const plain = levelLayout(later, chains, down);
+    const headed = levelLayout(later, chains, { ...down, blockHeader: 24 });
+    expect([...headed.y]).toEqual([...plain.y]);
+    expect(headed.height).toBe(plain.height);
+    // A header taller than the gap before its block still starts in view.
+    const tall = levelLayout(later, chains, { ...down, blockHeader: 100 });
+    for (let b = 0; b + 1 < tall.blockStart.length; b += 1) {
+      expect(tall.blockHeader[4 * b + 1]).toBeGreaterThanOrEqual(0);
+    }
+    expect(Math.min(...[0, 1].map((b) => tall.blockHeader[4 * b + 1]))).toBe(0);
+    // A block at level 0 needs the row before it.
+    const first = [node("a"), node("b"), node("c", { level: 2 }), node("d")];
+    const zeroPlain = levelLayout(first, chains, down);
+    const zeroHeaded = levelLayout(first, chains, { ...down, blockHeader: 24 });
+    expect([...zeroHeaded.y]).toEqual([...zeroPlain.y].map((y) => y + 24));
+    expect(
+      Math.min(...[0, 1].map((b) => zeroHeaded.blockHeader[4 * b + 1])),
+    ).toBe(0);
+  });
 });
 
 describe("levelLayout wait edges", () => {
@@ -915,7 +946,7 @@ describe("levelLayout wait edges", () => {
    * Separate chains, lone boxes and wait edges between any two boxes, either
    * way along the flow: inside a chain, between chains, to and from a lone box.
    */
-  function blockedGraph(seed: number) {
+  function blockedGraph(seed: number, start?: (chain: number) => number) {
     const next = random(seed);
     const nodes: LevelNode[] = [];
     const edges: LevelEdge[] = [];
@@ -926,7 +957,7 @@ describe("levelLayout wait edges", () => {
         nodes.push(
           node(
             `c${c}n${i}`,
-            {},
+            i === 0 && start !== undefined ? { level: start(c) } : {},
             60 + Math.floor(next() * 120),
             20 + Math.floor(next() * 40),
           ),
@@ -1040,63 +1071,83 @@ describe("levelLayout wait edges", () => {
       ["DOWN", 16, 48],
     ] as const) {
       const along = direction === "RIGHT" ? 0 : 1;
-      for (const seed of [1, 2, 3, 4]) {
-        const { nodes, edges } = blockedGraph(seed);
-        const r = levelLayout(nodes, edges, {
-          direction,
-          blockHeader: head,
-          blockLabel: label,
-        });
-        const blockOf = new Int32Array(nodes.length);
-        for (let b = 0; b + 1 < r.blockStart.length; b += 1) {
-          for (let p = r.blockStart[b]; p < r.blockStart[b + 1]; p += 1)
-            blockOf[r.blockMembers[p]] = b;
-        }
-        const index = new Map(nodes.map((n, i) => [n.id, i]));
-        const h = r.blockHeader;
-        const rows: Box[] = [];
-        const labels: Box[] = [];
-        for (let b = 0; b + 1 < r.blockStart.length; b += 1) {
-          const row = {
-            x0: h[4 * b],
-            y0: h[4 * b + 1],
-            x1: h[4 * b] + h[4 * b + 2],
-            y1: h[4 * b + 1] + h[4 * b + 3],
-          };
-          rows.push(row);
-          labels.push({ ...row, x1: Math.min(row.x1, row.x0 + label) });
-        }
-        expect(h.length).toBe(4 * rows.length);
-        edges.forEach((e, k) => {
-          if (e.kind !== "wait" || r.route[k] !== EdgeRoute.wait) return;
-          const pts = pointsOf(r, k);
-          const own = blockOf[index.get(e.lower) ?? 0];
-          const lastLane = pts[pts.length - 2][along];
-          const endAcross = pts[pts.length - 1][1 - along];
-          const drawn = sampled(
-            r,
-            r.points,
-            r.pointStart[k],
-            r.pointStart[k + 1],
-          );
-          for (const line of [pts, drawn]) {
-            for (let s = 0; s + 1 < line.length; s += 1) {
-              const entry =
-                Math.abs(line[s][1 - along] - endAcross) <= r.bend.corner &&
-                Math.abs(line[s + 1][1 - along] - endAcross) <= r.bend.corner &&
-                line[s][along] >= lastLane - 1e-9 &&
-                line[s + 1][along] >= lastLane - 1e-9;
-              labels.forEach((box, b) => {
-                if (b === own && entry) return;
-                if (segmentEntersBox(line[s], line[s + 1], box))
-                  over.push(
-                    `${direction} ${label} ${head} ${seed} ${e.id} block ${b}`,
-                  );
-              });
+      // Blocks at level 0 only; blocks that start at later levels too, so
+      // labels lie in the gaps between levels; and none at level 0.
+      const starts = [
+        ["all at 0", undefined],
+        ["staggered", (c: number) => c],
+        ["none at 0", (c: number) => 1 + 2 * c],
+      ] as const;
+      for (const [startName, start] of starts)
+        for (const seed of [1, 2, 3, 4]) {
+          const { nodes, edges } = blockedGraph(seed, start);
+          const r = levelLayout(nodes, edges, {
+            direction,
+            blockHeader: head,
+            blockLabel: label,
+          });
+          if (start !== undefined) {
+            // The seeds reach what they are for: blocks past level 0.
+            const firsts = new Set<number>();
+            for (let b = 0; b + 1 < r.blockStart.length; b += 1) {
+              let lo = Number.POSITIVE_INFINITY;
+              for (let p = r.blockStart[b]; p < r.blockStart[b + 1]; p += 1)
+                lo = Math.min(lo, r.level[r.blockMembers[p]]);
+              firsts.add(lo);
             }
+            expect([...firsts].some((l) => l > 0)).toBe(true);
           }
-        });
-      }
+          const blockOf = new Int32Array(nodes.length);
+          for (let b = 0; b + 1 < r.blockStart.length; b += 1) {
+            for (let p = r.blockStart[b]; p < r.blockStart[b + 1]; p += 1)
+              blockOf[r.blockMembers[p]] = b;
+          }
+          const index = new Map(nodes.map((n, i) => [n.id, i]));
+          const h = r.blockHeader;
+          const rows: Box[] = [];
+          const labels: Box[] = [];
+          for (let b = 0; b + 1 < r.blockStart.length; b += 1) {
+            const row = {
+              x0: h[4 * b],
+              y0: h[4 * b + 1],
+              x1: h[4 * b] + h[4 * b + 2],
+              y1: h[4 * b + 1] + h[4 * b + 3],
+            };
+            rows.push(row);
+            labels.push({ ...row, x1: Math.min(row.x1, row.x0 + label) });
+          }
+          expect(h.length).toBe(4 * rows.length);
+          edges.forEach((e, k) => {
+            if (e.kind !== "wait" || r.route[k] !== EdgeRoute.wait) return;
+            const pts = pointsOf(r, k);
+            const own = blockOf[index.get(e.lower) ?? 0];
+            const lastLane = pts[pts.length - 2][along];
+            const endAcross = pts[pts.length - 1][1 - along];
+            const drawn = sampled(
+              r,
+              r.points,
+              r.pointStart[k],
+              r.pointStart[k + 1],
+            );
+            for (const line of [pts, drawn]) {
+              for (let s = 0; s + 1 < line.length; s += 1) {
+                const entry =
+                  Math.abs(line[s][1 - along] - endAcross) <= r.bend.corner &&
+                  Math.abs(line[s + 1][1 - along] - endAcross) <=
+                    r.bend.corner &&
+                  line[s][along] >= lastLane - 1e-9 &&
+                  line[s + 1][along] >= lastLane - 1e-9;
+                labels.forEach((box, b) => {
+                  if (b === own && entry) return;
+                  if (segmentEntersBox(line[s], line[s + 1], box))
+                    over.push(
+                      `${direction} ${label} ${head} ${startName} ${seed} ${e.id} block ${b}`,
+                    );
+                });
+              }
+            }
+          });
+        }
     }
     expect([...new Set(over)]).toEqual([]);
   });

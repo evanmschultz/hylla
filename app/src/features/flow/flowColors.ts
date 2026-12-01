@@ -11,8 +11,8 @@
  */
 import { resolveCanvasBackground } from "@/modules/theme/canvasBackground";
 import {
+  contrastOf,
   NON_TEXT,
-  nudged,
   parseRgb,
   type Rgb,
 } from "@/modules/theme/readableAccent";
@@ -82,11 +82,28 @@ export function over(fill: Rgb, under: Rgb, alpha: number): Rgb {
   ];
 }
 
+const toHex = (c: Rgb) =>
+  `#${c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+
+/** c mixed toward end by t, in whole sRGB channels. */
+const mixed = (c: Rgb, end: Rgb, t: number): Rgb => [
+  Math.round(c[0] + (end[0] - c[0]) * t),
+  Math.round(c[1] + (end[1] - c[1]) * t),
+  Math.round(c[2] + (end[2] - c[2]) * t),
+];
+
+const BLACK: Rgb = [0, 0, 0];
+const WHITE: Rgb = [255, 255, 255];
+
+/** The steps a fill is mixed toward black or white in: one channel unit each. */
+const MIX_STEPS = 255;
+
 /**
- * fill, nudged toward black or white just enough to stand 3:1 from each
- * colour in against; as written when any cannot be read, which is said. The
- * colours a surface draws on lie on one side of the middle in each look, so
- * one direction serves them all.
+ * fill, mixed toward black or white by the least amount that stands it 3:1
+ * from every colour in against; as written when any cannot be read, which is
+ * said. Colours on both sides of mid-tone can leave only a middle band, or
+ * none: then the fill that stands furthest from the nearest of them is drawn,
+ * and that is said too.
  */
 function readable(
   fill: string,
@@ -101,15 +118,29 @@ function readable(
     );
     return fill;
   }
-  let out = f;
-  // Each nudge moves the colour further from every under colour of its side;
-  // a second pass settles one that a rounding moved back.
-  for (let pass = 0; pass < 2; pass += 1) {
-    for (const a of against as Rgb[]) {
-      out = fromRgb(nudged(out, a, NON_TEXT)) ?? out;
+  const unders = against as Rgb[];
+  const least = (c: Rgb) =>
+    unders.reduce((m, a) => Math.min(m, contrastOf(c, a)), Infinity);
+  // Contrast against one colour need not grow steadily along a mix when
+  // others lie on its far side, so every step is tried, nearest first.
+  let best = f;
+  let bestLeast = least(f);
+  if (bestLeast >= NON_TEXT) return toHex(f);
+  for (let s = 1; s <= MIX_STEPS; s += 1) {
+    for (const end of [BLACK, WHITE]) {
+      const c = mixed(f, end, s / MIX_STEPS);
+      const l = least(c);
+      if (l >= NON_TEXT) return toHex(c);
+      if (l > bestLeast) {
+        best = c;
+        bestLeast = l;
+      }
     }
   }
-  return nudged(out, against[0] as Rgb, NON_TEXT);
+  console.warn(
+    `flow: ${what} stands only ${bestLeast.toFixed(2)}:1 from what it is drawn on; no colour stands 3:1 from all of it, so the one that stands furthest is drawn: ${toHex(best)}`,
+  );
+  return toHex(best);
 }
 
 /**

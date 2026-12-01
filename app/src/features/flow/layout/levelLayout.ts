@@ -1743,19 +1743,25 @@ function layoutPacked(
     i < n ? (right ? widthOf[i] : heightOf[i]) : 0;
   const acrossSize = (i: number) =>
     i < n ? (right ? heightOf[i] : widthOf[i]) : 0;
-  // Top to bottom, a header takes a row before its block's first band: the
-  // blocks that start at level 0 need that row before it.
-  const alongShift = !right && header > 0 && chainBlocks > 0 ? header : 0;
   const bandSize = new Float64Array(levels);
+  let firstChainLevel = levels;
   for (let i = 0; i < n; i += 1) {
     if (isLone(i)) continue;
     bandSize[level[i]] = Math.max(bandSize[level[i]], alongSize(i));
+    firstChainLevel = Math.min(firstChainLevel, level[i]);
   }
   const bandStart = new Float64Array(levels);
-  bandStart[0] = alongShift;
   for (let l = 1; l < levels; l += 1) {
     bandStart[l] = bandStart[l - 1] + bandSize[l - 1] + levelGap;
   }
+  // Top to bottom, a header takes a row before its block's first band. Only
+  // the first chain level's headers can start above the drawing: the bands
+  // move down by what they lack, a whole row when a block starts at level 0.
+  const alongShift =
+    !right && header > 0 && chainBlocks > 0 && firstChainLevel < levels
+      ? Math.max(0, header - bandStart[firstChainLevel])
+      : 0;
+  for (let l = 0; l < levels; l += 1) bandStart[l] += alongShift;
   const bandEnd = (l: number) => bandStart[l] + bandSize[l];
   // Each item's distance from the first of its block in its level when
   // packed tight; every block is packed and pulled on its own.

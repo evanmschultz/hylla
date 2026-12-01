@@ -20,7 +20,7 @@ import {
 } from "vitest";
 import { benchGraph } from "./benchGraph";
 import { FlowSurface, type FlowSurfaceProps } from "./FlowSurface";
-import { keyStyles } from "./flowDraw";
+import { EDGE_DASH, keyStyles } from "./flowDraw";
 import { blockLabelFor, fitCamera } from "./flowView";
 import { EdgeRoute, levelLayout } from "./layout/levelLayout";
 
@@ -209,7 +209,15 @@ describe("FlowSurface", () => {
     expect(
       view.container.querySelectorAll("path.flow-line--wait"),
     ).toHaveLength(waits);
-    expect(flowCss).toMatch(/\.flow-line--wait\s*\{[^}]*stroke-dasharray/);
+    for (const path of view.container.querySelectorAll(
+      "path.flow-line--wait:not(.flow-line--straight)",
+    )) {
+      expect(path.getAttribute("stroke-dasharray")).toBe(
+        EDGE_DASH.wait.join(" "),
+      );
+    }
+    // The dashes come from one table, the canvas's too: no rule restates them.
+    expect(flowCss).not.toMatch(/\.flow-line[^{]*\{[^}]*stroke-dasharray/);
   });
 
   it("puts boxes in the tab order level by level", () => {
@@ -1129,12 +1137,137 @@ describe("FlowSurface", () => {
     const flat = view.container.querySelector('[data-key-style="flat"]');
     expect(flat?.textContent).toMatch(/long dashes/);
     expect(flat?.querySelector(".flow-line--flat")).not.toBeNull();
-    const dash = (cls: string) =>
-      new RegExp(`\\.${cls}\\s*\\{[^}]*stroke-dasharray:\\s*([^;]+);`).exec(
-        flowCss,
-      )?.[1];
-    expect(dash("flow-line--flat")).toBeDefined();
-    expect(dash("flow-line--flat")).not.toBe(dash("flow-line--wait"));
+    const dash = (style: string) =>
+      view.container
+        .querySelector(`[data-key-style="${style}"] .flow-line`)
+        ?.getAttribute("stroke-dasharray");
+    expect(dash("flat")).toBe(EDGE_DASH.flat.join(" "));
+    expect(dash("flat")).not.toBe(EDGE_DASH.wait.join(" "));
+    expect(
+      view.container
+        .querySelector("path.flow-line--flat")
+        ?.getAttribute("stroke-dasharray"),
+    ).toBe(dash("flat"));
+  });
+
+  it("keys an edge against the flow in its own words and dashes, as it is drawn", () => {
+    const bench = benchGraph(12, 3);
+    const base = levelLayout(bench.graph, { blockHeader: 24 });
+    const route = base.route.slice();
+    const k = route.indexOf(EdgeRoute.routed);
+    route[k] = EdgeRoute.reversed;
+    const { view } = setup({ layout: { ...base, route } });
+    const entry = view.container.querySelector('[data-key-style="reversed"]');
+    expect(entry?.textContent).toMatch(/Against the flow/);
+    const sample = entry?.querySelector(".flow-line--reversed");
+    expect(sample?.getAttribute("stroke-dasharray")).toBe(
+      EDGE_DASH.reversed.join(" "),
+    );
+    const drawn = view.container.querySelector("path.flow-line--reversed");
+    expect(drawn?.getAttribute("stroke-dasharray")).toBe(
+      sample?.getAttribute("stroke-dasharray"),
+    );
+    // The plain line's entry names solid lines only.
+    expect(
+      view.container
+        .querySelector('[data-key-style="line"] .flow-line')
+        ?.hasAttribute("stroke-dasharray"),
+    ).toBe(false);
+  });
+
+  it("chooses the key's corner again when the key grows, so it covers no box at the start", () => {
+    const observed: { target: Element; callback: ResizeObserverCallback }[] =
+      [];
+    class Watched extends FixedResizeObserver {
+      readonly cb: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        this.cb = callback;
+      }
+      override observe(target: Element) {
+        observed.push({ target, callback: this.cb });
+        super.observe(target);
+      }
+    }
+    vi.stubGlobal("ResizeObserver", Watched);
+    try {
+      const { view } = setup();
+      const key = view.container.querySelector<HTMLElement>(".flow-key");
+      const world = view.container.querySelector<HTMLElement>(".flow-world");
+      if (key === null || world === null) throw new Error("no key or world");
+      const m =
+        /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(
+          world.style.transform,
+        );
+      if (m === null) throw new Error(world.style.transform);
+      const [cx, cy, k] = [Number(m[1]), Number(m[2]), Number(m[3])];
+      const boxes = [
+        ...view.container.querySelectorAll<HTMLElement>("button.flow-box"),
+      ].map((b) => {
+        const x0 = cx + k * Number.parseFloat(b.style.left);
+        const y0 = cy + k * Number.parseFloat(b.style.top);
+        return {
+          x0,
+          y0,
+          x1: x0 + k * Number.parseFloat(b.style.width),
+          y1: y0 + k * Number.parseFloat(b.style.height),
+        };
+      });
+      const corners = ["bottom-left", "bottom-right", "top-right", "top-left"];
+      // The corner the key of w by h belongs in: the first that covers no
+      // box, else the one that covers the fewest.
+      const expected = (w: number, h: number) => {
+        let best = corners[0];
+        let fewest = Number.POSITIVE_INFINITY;
+        for (const corner of corners) {
+          const x0 = corner.endsWith("left") ? 8 : 1200 - 8 - w;
+          const y0 = corner.startsWith("top") ? 8 : 800 - 8 - h;
+          const count = boxes.filter(
+            (b) => b.x0 < x0 + w && b.x1 > x0 && b.y0 < y0 + h && b.y1 > y0,
+          ).length;
+          if (count === 0) return corner;
+          if (count < fewest) {
+            fewest = count;
+            best = corner;
+          }
+        }
+        return best;
+      };
+      const before = key.getAttribute("data-corner");
+      let grown: [number, number] | null = null;
+      for (let w = 200; w <= 1100 && grown === null; w += 100) {
+        for (let h = 100; h <= 700 && grown === null; h += 50) {
+          if (expected(w, h) !== before) grown = [w, h];
+        }
+      }
+      if (grown === null) throw new Error("no key size moves the key");
+      const [w, h] = grown;
+      Object.defineProperty(key, "offsetWidth", {
+        configurable: true,
+        value: w,
+      });
+      Object.defineProperty(key, "offsetHeight", {
+        configurable: true,
+        value: h,
+      });
+      act(() => {
+        for (const o of observed) {
+          if (o.target !== key) continue;
+          o.callback(
+            [
+              {
+                target: key,
+                contentRect: { width: w, height: h },
+              } as unknown as ResizeObserverEntry,
+            ],
+            {} as ResizeObserver,
+          );
+        }
+      });
+      expect(key.getAttribute("data-corner")).toBe(expected(w, h));
+    } finally {
+      vi.stubGlobal("ResizeObserver", FixedResizeObserver);
+    }
   });
 
   it("shows the selected box's whole title in the key, never on hover", () => {

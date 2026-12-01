@@ -8,9 +8,13 @@
  * past the waypoint limit and a wait edge with no free route run straight
  * between their boxes, in a dash-dot of their own; an edge whose two ends
  * share a level runs straight between them, in long dashes, and may pass
- * under the boxes between them; an edge from a box to itself is a small loop on the
- * box's far side. The note says how many are straight, how many lie within one
+ * under the boxes between them; an edge that runs against the flow is drawn
+ * in short dashes; an edge from a box to itself is a small loop on the box's
+ * far side. The note says how many are straight, how many lie within one
  * level and how many name a box that is not there, so none is silent.
+ *
+ * EDGE_DASH is the one table of dashes: the page's lines, the key's samples
+ * and the canvas all draw from it.
  *
  * Far out, the lit, the selected and the pinned boxes stay in sight: drawn
  * last, in their own colours, never under a quarter rem on screen. The
@@ -34,7 +38,13 @@ import {
 } from "./layout/levelLayout";
 
 /** How an edge is drawn. */
-export type EdgeStyle = "line" | "wait" | "straight" | "waitStraight" | "flat";
+export type EdgeStyle =
+  | "line"
+  | "wait"
+  | "straight"
+  | "waitStraight"
+  | "flat"
+  | "reversed";
 
 /** The style of edge k: by its route, and a wait edge by its kind too. */
 export function edgeStyle(
@@ -45,6 +55,7 @@ export function edgeStyle(
   if (route === EdgeRoute.unrouted) return "straight";
   if (route === EdgeRoute.flat) return "flat";
   if (route === EdgeRoute.wait || kind === "wait") return "wait";
+  if (route === EdgeRoute.reversed) return "reversed";
   return "line";
 }
 
@@ -202,15 +213,21 @@ export function edgeNotesText(notes: EdgeNotes): string {
 }
 
 /** A line style the surface's key names. */
-export type KeyStyle = "line" | "wait" | "flat" | "straight";
+export type KeyStyle = "line" | "wait" | "flat" | "reversed" | "straight";
 
-const KEY_ORDER: readonly KeyStyle[] = ["line", "wait", "flat", "straight"];
+const KEY_ORDER: readonly KeyStyle[] = [
+  "line",
+  "wait",
+  "flat",
+  "reversed",
+  "straight",
+];
 
 /**
  * The line styles the graph draws anywhere, in the key's order: the plain
  * line (a routed edge, a loop or a trunk), the wait edge's, the long dashes
- * of an edge within one level and the dash-dot of one drawn straight. An
- * edge not drawn adds none.
+ * of an edge within one level, the short dashes of one against the flow and
+ * the dash-dot of one drawn straight. An edge not drawn adds none.
  */
 export function keyStyles(
   layout: Pick<FlowIndex["layout"], "route" | "trunkStart">,
@@ -349,11 +366,33 @@ export interface OverviewInput {
 }
 
 /** The dash-dot of an edge drawn straight, in screen px. */
-export const STRAIGHT_DASH: readonly number[] = [6, 2, 1, 2];
+export const STRAIGHT_DASH: readonly number[] = [8, 3, 2, 3];
 /** The long dashes of an edge within one level, in screen px. */
-export const FLAT_DASH: readonly number[] = [8, 3];
+export const FLAT_DASH: readonly number[] = [16, 4];
+/** The short dashes of an edge against the flow, in screen px. */
+export const REVERSED_DASH: readonly number[] = [6, 4];
 /** The dots of a wait edge, in screen px. */
-export const WAIT_DASH: readonly number[] = [2, 4];
+export const WAIT_DASH: readonly number[] = [2, 5];
+
+/**
+ * Each style's dashes, in screen px; none for a solid line. Each differs
+ * from every other in rhythm, by the count of dashes in a repeat or by half
+ * again the length, so a person tells them apart at a glance.
+ */
+export const EDGE_DASH: Readonly<Record<EdgeStyle, readonly number[]>> = {
+  line: [],
+  wait: WAIT_DASH,
+  flat: FLAT_DASH,
+  reversed: REVERSED_DASH,
+  straight: STRAIGHT_DASH,
+  waitStraight: STRAIGHT_DASH,
+};
+
+/** A style's dashes as an SVG stroke-dasharray; undefined for a solid line. */
+export function dashArray(style: EdgeStyle): string | undefined {
+  const dash = EDGE_DASH[style];
+  return dash.length === 0 ? undefined : dash.join(" ");
+}
 
 const everything = new WeakMap<FlowIndex, Visible>();
 const ALL: Rect = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity };
@@ -448,6 +487,7 @@ export function drawOverview(
     straight: [],
     waitStraight: [],
     flat: [],
+    reversed: [],
   };
   const litShown: number[] = [];
   for (const e of now.edges) {
@@ -499,16 +539,29 @@ export function drawOverview(
   stroke(colors.line, shown ? 0.25 : 0.9, 1, FLAT_DASH, () => {
     for (const e of byStyle.flat) traceEdge(e);
   });
-  stroke(colors.lit, 1, 2, [], () => {
-    for (const e of litShown) {
-      if (loops.has(e) || drawnStraight(layout.route[e])) {
-        traceEdge(e);
-        continue;
-      }
-      const whole = edgePath(layout, e);
-      trace(whole, 0, whole.length / 2);
-    }
+  stroke(colors.line, shown ? 0.25 : 0.9, 1, REVERSED_DASH, () => {
+    for (const e of byStyle.reversed) traceEdge(e);
   });
+  // Lit edges keep their style's dashes, as the page's lit lines do.
+  const litByStyle = new Map<EdgeStyle, number[]>();
+  for (const e of litShown) {
+    const style = edgeStyle(layout.route[e], edges[e]?.kind);
+    const list = litByStyle.get(style);
+    if (list === undefined) litByStyle.set(style, [e]);
+    else list.push(e);
+  }
+  for (const [style, lits] of litByStyle) {
+    stroke(colors.lit, 1, 2, EDGE_DASH[style], () => {
+      for (const e of lits) {
+        if (loops.has(e) || drawnStraight(layout.route[e])) {
+          traceEdge(e);
+          continue;
+        }
+        const whole = edgePath(layout, e);
+        trace(whole, 0, whole.length / 2);
+      }
+    });
+  }
 
   // Boxes: one path per colour and strength. A card under its tone, as the
   // page draws one; a mark too small for that is one fill in its tone. The

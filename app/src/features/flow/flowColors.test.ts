@@ -216,6 +216,65 @@ describe("flowThemeVars", () => {
     expect(line).toMatch(new RegExp(`stroke-opacity:\\s*${LINE_OPACITY};`));
   });
 
+  it("stands a mark 3:1 from every colour under it when they lie on both sides of mid-tone", () => {
+    // A mid-tone canvas asks for black or white; a dark card asks for white:
+    // only white serves both.
+    const bg = "#777777";
+    const cardCss = "#303030";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const out = flowThemeVars(
+        theme({
+          "--background": bg,
+          "--card": cardCss,
+          "--foreground": "#808080",
+        }),
+        "dark",
+      );
+      const ring = parseRgb(out["--flow-ring"]);
+      expect(ring).not.toBeNull();
+      for (const under of [bg, cardCss]) {
+        expect(
+          contrastOf(ring as Rgb, parseRgb(under) as Rgb),
+          under,
+        ).toBeGreaterThanOrEqual(3);
+      }
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("says so, and draws the colour that stands furthest, when no colour stands 3:1 from all", () => {
+    // White canvas and a card of #4a4a4a: nothing is 3:1 from both.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const unders: Rgb[] = [
+        [255, 255, 255],
+        [0x4a, 0x4a, 0x4a],
+      ];
+      const out = flowThemeVars(
+        theme({
+          "--background": "#ffffff",
+          "--card": "#4a4a4a",
+          "--foreground": "#808080",
+        }),
+        "light",
+      );
+      const ring = parseRgb(out["--flow-ring"]) as Rgb;
+      const least = (c: Rgb) =>
+        Math.min(...unders.map((u) => contrastOf(c, u)));
+      for (let v = 0; v <= 255; v += 1) {
+        expect(least(ring) + 1e-9).toBeGreaterThanOrEqual(least([v, v, v]));
+      }
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("the selected ring"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("draws the focus ring in the theme's own focus-ring colour", () => {
     const out = flowThemeVars(
       theme({ "--background": "#ffffff", "--ring": "#202020" }),

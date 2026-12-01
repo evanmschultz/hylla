@@ -23,8 +23,8 @@
  *
  * A key, always in view, names each line style the graph draws and what lit
  * means while something is lit, and gives the selected box's whole title. It
- * sits in the corner of the view that covers no box at the flow's start, and
- * has nothing to press.
+ * sits in the corner of the view that covers no box at the flow's start,
+ * chosen again whenever its size changes, and has nothing to press.
  */
 import "./flow.css";
 
@@ -47,6 +47,7 @@ import {
   rootColorMode,
 } from "./flowColors";
 import {
+  dashArray,
   drawnStraight,
   drawOverview,
   edgeNotes,
@@ -87,7 +88,7 @@ import {
   zoomBand,
   zoomLimits,
 } from "./flowView";
-import { EdgeRoute, edgePath, traceRun } from "./layout/levelLayout";
+import { edgePath, traceRun } from "./layout/levelLayout";
 
 export type { FlowTone } from "./flowColors";
 
@@ -180,6 +181,7 @@ const KEY_WORDS: Record<KeyStyle | "lit", string> = {
   line: "Edge (solid)",
   wait: "Wait (dotted)",
   flat: "Within one level (long dashes)",
+  reversed: "Against the flow (short dashes)",
   straight: "Not routed, drawn straight (dash-dot)",
   lit: "Lit: the chain of the selected box",
 };
@@ -189,6 +191,7 @@ const KEY_LINE_CLASS: Record<KeyStyle | "lit", string> = {
   line: "flow-line",
   wait: "flow-line flow-line--wait",
   flat: "flow-line flow-line--flat",
+  reversed: "flow-line flow-line--reversed",
   straight: "flow-line flow-line--straight",
   lit: "flow-line",
 };
@@ -495,24 +498,44 @@ export function FlowSurface({
     [index, layout, startCamera],
   );
 
-  // The key's corner: where it covers no box at the flow's start, chosen
-  // again only when the flow, the view's size or the key's entries change.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyRows changes the key's size.
+  // The key's size: measured when its words change, and on every resize, so
+  // a long selected title or a note moves it out of the way too.
+  const [keySize, setKeySize] = useState({ w: 0, h: 0 });
+  const measureKey = useCallback(() => {
+    const el = keyRef.current;
+    if (el === null) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    setKeySize((s) => (s.w === w && s.h === h ? s : { w, h }));
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key's words change its size.
+  useLayoutEffect(() => {
+    measureKey();
+  }, [measureKey, keyRows, selectedTitle, note]);
   useLayoutEffect(() => {
     const el = keyRef.current;
-    if (size === null || size.w === 0 || size.h === 0 || el === null) return;
+    if (el === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureKey);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [measureKey]);
+
+  // The key's corner: where it covers no box at the flow's start, chosen
+  // again when the flow, the view's size or the key's size changes.
+  useLayoutEffect(() => {
+    if (size === null || size.w === 0 || size.h === 0) return;
     setCorner(
       keyCorner(
         (rect) => queryNodes(index, rect).length,
         startCamera(size.w, size.h),
         size.w,
         size.h,
-        el.offsetWidth,
-        el.offsetHeight,
+        keySize.w,
+        keySize.h,
         KEY_INSET,
       ),
     );
-  }, [index, size, startCamera, keyRows]);
+  }, [index, size, startCamera, keySize]);
 
   // A new layout opens at its home, before the first paint.
   useLayoutEffect(() => {
@@ -667,6 +690,7 @@ export function FlowSurface({
       key: string;
       d: string;
       cls: string;
+      dash?: string;
       on: boolean;
       dim: boolean;
       arrow: string | null;
@@ -701,8 +725,8 @@ export function FlowSurface({
         cls += " flow-line--straight";
       }
       if (style === "flat") cls += " flow-line--flat";
+      if (style === "reversed") cls += " flow-line--reversed";
       if (loop !== undefined) cls += " flow-line--loop";
-      if (route === EdgeRoute.reversed) cls += " flow-line--reversed";
       let d: string;
       if (loop !== undefined) {
         const path = new SvgPath();
@@ -722,6 +746,7 @@ export function FlowSurface({
         key: `e${e}`,
         d,
         cls,
+        dash: dashArray(style),
         on,
         dim: shown && !on,
         arrow: wait ? "wait" : on ? "lit" : "rest",
@@ -876,6 +901,7 @@ export function FlowSurface({
               key={line.key}
               className={line.cls}
               d={line.d}
+              strokeDasharray={line.dash}
               data-lit={line.on ? "" : undefined}
               data-dim={line.dim ? "" : undefined}
               markerEnd={
@@ -1299,6 +1325,9 @@ export function FlowSurface({
                 >
                   <line
                     className={KEY_LINE_CLASS[style]}
+                    strokeDasharray={
+                      style === "lit" ? undefined : dashArray(style)
+                    }
                     data-lit={style === "lit" ? "" : undefined}
                     x1={1}
                     y1={4}

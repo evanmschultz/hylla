@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import { benchGraph } from "./benchGraph";
 import {
   drawOverview,
+  EDGE_DASH,
+  type EdgeStyle,
   edgeNotes,
   edgeNotesText,
   edgeStyle,
   FLAT_DASH,
   keyStyles,
   type OverviewInput,
+  REVERSED_DASH,
   STRAIGHT_DASH,
   selfLoops,
   straightEnds,
@@ -216,6 +219,39 @@ describe("edge notes", () => {
   it("styles an edge within one level as flat, a style of its own", () => {
     expect(edgeStyle(EdgeRoute.flat, "level")).toBe("flat");
   });
+
+  it("styles an edge against the flow as reversed, a style of its own", () => {
+    expect(edgeStyle(EdgeRoute.reversed, "level")).toBe("reversed");
+  });
+
+  it("gives every drawn edge style a dash rhythm a person tells apart at a glance", () => {
+    const drawn: EdgeStyle[] = ["line", "wait", "flat", "reversed", "straight"];
+    // Apart: one solid and one dashed; a different count of dashes in each
+    // repeat; or a longest dash or a repeat at least half again as long.
+    const apart = (a: readonly number[], b: readonly number[]) => {
+      if (a.length === 0 || b.length === 0) return a.length !== b.length;
+      if (a.length !== b.length) return true;
+      const dash = (d: readonly number[]) =>
+        Math.max(...d.filter((_, i) => i % 2 === 0));
+      const repeat = (d: readonly number[]) => d.reduce((s, v) => s + v, 0);
+      const ratio = (x: number, y: number) => Math.max(x, y) / Math.min(x, y);
+      return (
+        ratio(dash(a), dash(b)) >= 1.5 || ratio(repeat(a), repeat(b)) >= 1.5
+      );
+    };
+    for (let i = 0; i < drawn.length; i += 1) {
+      for (let j = i + 1; j < drawn.length; j += 1) {
+        expect(
+          apart(EDGE_DASH[drawn[i]], EDGE_DASH[drawn[j]]),
+          `${drawn[i]} and ${drawn[j]}`,
+        ).toBe(true);
+      }
+    }
+    // Two dashes as near as 9 4 and 8 3 are not apart.
+    expect(apart([9, 4], [8, 3])).toBe(false);
+    // A wait edge with no free route keeps the dash-dot, in the wait hue.
+    expect(EDGE_DASH.waitStraight).toEqual(EDGE_DASH.straight);
+  });
 });
 
 describe("the key", () => {
@@ -242,6 +278,30 @@ describe("the key", () => {
     expect(
       keyStyles(layoutOf([EdgeRoute.dropped]), [{ kind: "level" }]),
     ).toEqual([]);
+    expect(
+      keyStyles(
+        layoutOf([
+          EdgeRoute.unrouted,
+          EdgeRoute.reversed,
+          EdgeRoute.flat,
+          EdgeRoute.wait,
+          EdgeRoute.routed,
+        ]),
+        [
+          { kind: "level" },
+          { kind: "level" },
+          { kind: "level" },
+          { kind: "wait" },
+          { kind: "level" },
+        ],
+      ),
+    ).toEqual(["line", "wait", "flat", "reversed", "straight"]);
+  });
+
+  it("keys an edge against the flow as its own style, never as a plain line", () => {
+    expect(
+      keyStyles(layoutOf([EdgeRoute.reversed]), [{ kind: "level" }]),
+    ).toEqual(["reversed"]);
   });
 
   it("counts a trunk as a plain line", () => {
@@ -550,6 +610,50 @@ describe("the far-out canvas", () => {
     // A wait edge is dotted: an edge within one level never looks like one.
     expect(FLAT_DASH.join()).not.toBe(WAIT_DASH.join());
     expect(FLAT_DASH[0]).toBeGreaterThan(2 * WAIT_DASH[0]);
+  });
+
+  it("draws an edge against the flow in its own dashes, as the page does", () => {
+    const bench = benchGraph(400, 8);
+    const base = levelLayout(bench.graph);
+    const route = base.route.slice();
+    const reversed = route.indexOf(EdgeRoute.routed);
+    route[reversed] = EdgeRoute.reversed;
+    const layout = { ...base, route };
+    const near = { cam: { k: 1, x: 0, y: 0 }, width: 1e6, height: 1e6 };
+    const rec = new Recorder();
+    drawOverview(rec, input(layout, bench, near));
+    const dashed = rec.strokes.filter(
+      (s) => s.color === "line" && s.dash.join() === REVERSED_DASH.join(),
+    );
+    expect(dashed).toHaveLength(1);
+    expect(dashed[0].moves).toBe(1);
+    expect(REVERSED_DASH).toEqual(EDGE_DASH.reversed);
+    // Lit, it keeps its dashes, as the page's lit line keeps its class.
+    const lit = new Recorder();
+    drawOverview(lit, input(layout, bench, { ...near, litEdges: [reversed] }));
+    expect(
+      lit.strokes.find(
+        (s) => s.color === "lit" && s.dash.join() === REVERSED_DASH.join(),
+      )?.moves,
+    ).toBe(1);
+  });
+
+  it("draws every style in the dashes the page draws: one table for both", () => {
+    expect(WAIT_DASH).toEqual(EDGE_DASH.wait);
+    expect(FLAT_DASH).toEqual(EDGE_DASH.flat);
+    expect(STRAIGHT_DASH).toEqual(EDGE_DASH.straight);
+    const bench = benchGraph(400, 8);
+    const layout = levelLayout(bench.graph);
+    const rec = new Recorder();
+    const near = { cam: { k: 1, x: 0, y: 0 }, width: 1e6, height: 1e6 };
+    drawOverview(rec, input(layout, bench, near));
+    const waits = rec.strokes.filter((s) => s.color === "wait" && s.moves > 0);
+    expect(waits.length).toBeGreaterThan(0);
+    for (const s of waits) {
+      expect([EDGE_DASH.wait.join(), EDGE_DASH.straight.join()]).toContain(
+        s.dash.join(),
+      );
+    }
   });
 
   it("draws a box under a third of a rem as one fill in its tone, a larger one as a card under it", () => {
