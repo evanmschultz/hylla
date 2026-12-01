@@ -1,6 +1,6 @@
 //! Function-level units embed their content AND their summary; containers
 //! embed ONLY their summary; statement-level nodes embed nothing; the rule is
-//! a per-language declaration (DL-348 item 6).
+//! a per-language declaration.
 //!
 //! Contract later units must meet, because these tests read it:
 //! - `node_embeddings` has a text column `facet`; an open row's value is
@@ -9,7 +9,7 @@
 //!   value names each code language whose declaration decided its embedding
 //!   units (`rust`, `python`, `typescript`, `javascript`, `go`).
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeSet;
 

@@ -1,6 +1,6 @@
 //! Cross-file edges come from the language server.
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeSet;
 

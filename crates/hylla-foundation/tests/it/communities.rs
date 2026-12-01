@@ -1,9 +1,9 @@
 //! Community detection over a real ingest: the shipped edge weights cover
 //! every edge kind the ingest writes, every node present lands in exactly one
 //! community, and the result is the same bytes in a second process reading
-//! the same corpus (DL-309: determinism by construction, no randomness).
+//! the same corpus (determinism by construction, no randomness).
 
-mod support;
+use crate::support;
 
 use std::process::Command;
 
@@ -15,7 +15,7 @@ use support::*;
 const CHILD_CONFIG: &str = "HYLLA_FOUNDATION_COMMUNITIES_DATA";
 const BEGIN: &str = "<<<communities-bytes\n";
 const END: &str = ">>>communities-bytes";
-const TEST_NAME: &str = "communities_on_the_ingested_fixture_are_byte_identical_across_processes";
+const TEST_NAME: &str = "communities::communities_on_the_ingested_fixture_are_byte_identical_across_processes";
 
 async fn detect_bytes(data: &camino::Utf8Path) -> String {
     let storage = common::open_storage(&common::HostEnv::with_data_dir(data))

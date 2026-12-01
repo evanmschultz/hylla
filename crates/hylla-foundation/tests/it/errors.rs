@@ -1,5 +1,5 @@
 //! A code language whose server is absent is NOT ingested; the error goes all
-//! the way up naming the server and how to install it (DL-348 item 1).
+//! the way up naming the server and how to install it.
 //!
 //! Contract later units must meet, because these tests read it:
 //! - the refusal's error chain has one message naming the declared server
@@ -10,7 +10,7 @@
 //! - a server that never answers `initialize` is refused with an error naming
 //!   its command.
 
-mod support;
+use crate::support;
 
 use clap::Parser;
 use support::*;

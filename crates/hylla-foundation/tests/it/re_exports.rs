@@ -1,8 +1,8 @@
 //! A re-export and an `implements` are dependencies: the re-exporting node and
 //! the implementing type wait for, and are grounded in, what they expose or
-//! implement; a change to it re-summarises them; cycles drain (DL-398).
+//! implement; a change to it re-summarises them; cycles drain.
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 

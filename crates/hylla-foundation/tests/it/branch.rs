@@ -1,6 +1,6 @@
-//! Ingest reads exactly the DECLARED branch (DL-348 item 5, DL-345 (4)).
+//! Ingest reads exactly the DECLARED branch.
 
-mod support;
+use crate::support;
 
 use support::*;
 

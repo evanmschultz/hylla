@@ -1,9 +1,9 @@
 //! Pairing checks group sites by their enclosing FUNCTION: a statement node
 //! (a `let` binding) is graph-only structure, never a pairing scope, so an
 //! acquisition bound by a `let` pairs with a release elsewhere in the same
-//! function (DL-348 items 2 and 6).
+//! function.
 
-mod support;
+use crate::support;
 
 use hylla_checks::{GraphCheck, ResourceLeakCheck};
 use hylla_model::Node;

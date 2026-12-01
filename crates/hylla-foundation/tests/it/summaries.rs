@@ -1,5 +1,5 @@
 //! Summaries build up through the levels, a change re-summarises everything
-//! above it, and statement-level nodes are graph-only (DL-348 items 2, 3, 6).
+//! above it, and statement-level nodes are graph-only.
 //!
 //! Contract later units must meet, because these tests read it:
 //! - "owes a summary" = no enrichment, or enrichment with `review_due` set;
@@ -8,7 +8,7 @@
 //! - the callee's summary text appears verbatim in the caller's
 //!   `enrichment_context` `Debug` rendering.
 
-mod support;
+use crate::support;
 
 use hylla_enrich::handlers::context::enrichment_context;
 use hylla_model::{Node, SnapshotPredicate};
