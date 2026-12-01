@@ -5,8 +5,12 @@
  * Boxes: each level is a band along the flow, and the boxes of one level are
  * sorted across it; a view finds its bands, then its boxes in each band, by
  * binary search. Edges and trunks: each drawn run is kept in every slab (a
- * strip about one level wide, along the flow) that its bounds reach, sorted
- * across; a view reads only its slabs. Blocks: sorted across, as one list.
+ * strip about one level wide, along the flow) that its bounds reach. Inside a
+ * slab, runs are grouped by how far they reach across, in powers of two, and
+ * each group is sorted by its across start. A view reads only its slabs, and
+ * in each group only the runs that start at most that group's longest reach
+ * before it: so one run that spans the whole flow costs one look, not a scan
+ * of its slab. Blocks: sorted across, as one list.
  *
  * "In view" means the item's bounds touch the rectangle, edges included. A
  * run's bounds hold its drawn line too: traceRun keeps every curve between
@@ -40,12 +44,17 @@ export interface FlowIndex {
   readonly runAlong1: Float64Array;
   readonly runAcross0: Float64Array;
   readonly runAcross1: Float64Array;
-  /** Slabs along the flow, each a CSR list of runs sorted across. */
+  /** Slabs along the flow, each a CSR list of runs, by reach group then across start. */
   readonly slabOrigin: number;
   readonly slabWidth: number;
   readonly slabStart: Int32Array;
   readonly slabRuns: Int32Array;
-  readonly slabReach: Float64Array;
+  /** The across start of each entry in slabRuns. */
+  readonly slabKey: Float64Array;
+  /** Where group g of slab s starts in slabRuns: at s * groups + g. */
+  readonly slabGroupStart: Int32Array;
+  /** The longest across reach of any run in each group. */
+  readonly groupReach: Float64Array;
   /** Blocks sorted across, with their bounds. */
   readonly blockOrder: Int32Array;
   readonly blockAlong0: Float64Array;
@@ -57,6 +66,8 @@ export interface FlowIndex {
   /** One mark per run, so a run seen in two slabs is listed once. */
   readonly seen: Uint32Array;
   query: number;
+  /** How many runs the last query looked at, to keep its cost in view. */
+  scanned: number;
 }
 
 /**
@@ -309,18 +320,38 @@ export function buildFlowIndex(
       slabRuns[slabFill[s]++] = r;
     }
   }
+  // Reach groups: a run reaching across by under 2 is in group 0, by 2^g up
+  // to 2^(g + 1) in group g.
+  const groupOf = new Int32Array(runs);
+  let groups = 1;
+  for (let r = 0; r < runs; r += 1) {
+    const reach = runAcross1[r] - runAcross0[r];
+    groupOf[r] = reach < 2 ? 0 : Math.floor(Math.log2(reach));
+    groups = Math.max(groups, groupOf[r] + 1);
+  }
+  const groupReach = new Float64Array(groups);
+  for (let r = 0; r < runs; r += 1) {
+    const g = groupOf[r];
+    groupReach[g] = Math.max(groupReach[g], runAcross1[r] - runAcross0[r]);
+  }
   const slabKey = new Float64Array(slabRuns.length);
-  const slabReach = new Float64Array(slabRuns.length);
+  const slabGroupStart = new Int32Array(slabs * groups + 1);
   for (let s = 0; s < slabs; s += 1) {
-    sortSegment(
-      slabRuns,
-      slabStart[s],
-      slabStart[s + 1],
-      (r) => runAcross0[r],
-      (r) => runAcross1[r],
-      slabKey,
-      slabReach,
+    const from = slabStart[s];
+    const part = Array.from(slabRuns.subarray(from, slabStart[s + 1]));
+    part.sort(
+      (a, b) =>
+        groupOf[a] - groupOf[b] || runAcross0[a] - runAcross0[b] || a - b,
     );
+    for (let j = 0; j < part.length; j += 1) {
+      const r = part[j];
+      slabRuns[from + j] = r;
+      slabKey[from + j] = runAcross0[r];
+      slabGroupStart[s * groups + groupOf[r] + 1] += 1;
+    }
+  }
+  for (let j = 0; j < slabs * groups; j += 1) {
+    slabGroupStart[j + 1] += slabGroupStart[j];
   }
 
   // Blocks: body and header together.
@@ -382,7 +413,9 @@ export function buildFlowIndex(
     slabWidth,
     slabStart,
     slabRuns,
-    slabReach,
+    slabKey,
+    slabGroupStart,
+    groupReach,
     blockOrder,
     blockAlong0,
     blockAlong1,
@@ -391,6 +424,7 @@ export function buildFlowIndex(
     blockReach,
     seen: new Uint32Array(runs),
     query: 0,
+    scanned: 0,
   };
 }
 
@@ -443,38 +477,41 @@ export function queryVisible(index: FlowIndex, rect: Rect): Visible {
     slabs - 1,
     Math.floor((qa1 - index.slabOrigin) / index.slabWidth),
   );
-  const slabKey = index.runAcross0;
+  const groups = index.groupReach.length;
+  let scanned = 0;
   for (let s = s0; s <= s1; s += 1) {
-    const from = index.slabStart[s];
-    const to = index.slabStart[s + 1];
-    // Runs in a slab are sorted by their across start: the first one past
-    // qc1 ends the scan.
-    let hi = from;
-    {
-      let lo = from;
-      let top = to;
-      while (lo < top) {
-        const mid = (lo + top) >>> 1;
-        if (slabKey[index.slabRuns[mid]] > qc1) top = mid;
-        else lo = mid + 1;
-      }
-      hi = lo;
-    }
-    for (let j = firstAtLeast(index.slabReach, from, hi, qc0); j < hi; j += 1) {
-      const r = index.slabRuns[j];
-      if (index.seen[r] === stamp) continue;
-      if (
-        index.runAcross1[r] >= qc0 &&
-        index.runAlong0[r] <= qa1 &&
-        index.runAlong1[r] >= qa0
-      ) {
-        index.seen[r] = stamp;
-        const id = index.runIds[r];
-        if (id >= 0) edges.push(id);
-        else trunks.push(-1 - id);
+    for (let g = 0; g < groups; g += 1) {
+      const from = index.slabGroupStart[s * groups + g];
+      const to = index.slabGroupStart[s * groups + g + 1];
+      if (from === to) continue;
+      // A run of this group that starts further back than its longest reach
+      // ends before qc0; the first one past qc1 ends the scan.
+      const lo = firstAtLeast(
+        index.slabKey,
+        from,
+        to,
+        qc0 - index.groupReach[g],
+      );
+      const hi = firstAbove(index.slabKey, lo, to, qc1);
+      for (let j = lo; j < hi; j += 1) {
+        const r = index.slabRuns[j];
+        scanned += 1;
+        if (index.seen[r] === stamp) continue;
+        if (
+          index.runAcross1[r] >= qc0 &&
+          index.runAlong0[r] <= qa1 &&
+          index.runAlong1[r] >= qa0
+        ) {
+          index.seen[r] = stamp;
+          const id = index.runIds[r];
+          if (id >= 0) edges.push(id);
+          else trunks.push(-1 - id);
+        }
       }
     }
   }
+
+  index.scanned = scanned;
 
   const blocks: number[] = [];
   const count = index.blockOrder.length;

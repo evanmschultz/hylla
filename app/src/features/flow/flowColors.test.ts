@@ -1,5 +1,5 @@
 import { contrastOf, parseRgb } from "@/modules/theme/readableAccent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FLOW_TONES, flowThemeSignature, flowThemeVars } from "./flowColors";
 
 const theme = (vars: Record<string, string>) => (name: string) =>
@@ -51,6 +51,25 @@ describe("flowThemeVars", () => {
     expect(Object.keys(flowThemeVars(theme(vars), "light"))).toHaveLength(
       FLOW_TONES.length + 1,
     );
+  });
+
+  it("draws a hue it cannot read as written, and says so", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const out = flowThemeVars(
+        theme({
+          "--background": "#ffffff",
+          "--terminal-ansi-yellow": "color(display-p3 1 0.8 0)",
+        }),
+        "light",
+      );
+      expect(out["--flow-wait"]).toBe("color(display-p3 1 0.8 0)");
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("contrast cannot be measured"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("signs a theme by the values it reads", () => {

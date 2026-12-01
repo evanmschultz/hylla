@@ -9,7 +9,12 @@
  * sharp at every zoom. Edges and trunks are SVG paths under the same
  * transform. Zoomed so far out that no box can show a word, or that more
  * boxes are in view than the page can hold as elements, the view draws them
- * on one canvas instead, as marks.
+ * on one canvas instead, as marks (flowDraw.ts), at most once a frame: a pan
+ * or a wheel moves the camera once per animation frame, however many events
+ * it brings.
+ *
+ * An edge the engine could not route well is drawn as such, and a note in
+ * the surface says how many there are (flowDraw.ts).
  *
  * The view state (what is lit, dimmed, selected and pinned) comes in as
  * props, and clicks go out as callbacks: the surface keeps no selection.
@@ -36,6 +41,16 @@ import {
   flowThemeVars,
   rootColorMode,
 } from "./flowColors";
+import {
+  drawOverview,
+  edgeNotes,
+  edgeNotesText,
+  edgeStyle,
+  type OverviewColors,
+  type OverviewInput,
+  selfLoops,
+  traceLoop,
+} from "./flowDraw";
 import {
   buildFlowIndex,
   edgeRun,
@@ -156,10 +171,6 @@ function nextWindow(old: Rect | null, cam: Camera, w: number, h: number): Rect {
 
 const round = (v: number) => Math.round(v * 10) / 10;
 
-/** A wait edge's route, found or not: drawn in the wait style either way. */
-const isWaitRoute = (route: number) =>
-  route === EdgeRoute.wait || route === EdgeRoute.waitDirect;
-
 /** Builds an SVG path's text from the moves traceRun makes. */
 class SvgPath {
   d = "";
@@ -247,16 +258,7 @@ function useThemeVars(): { vars: Record<string, string>; version: number } {
 }
 
 /** The colours the canvas draws with, read from the surface's own style. */
-interface CanvasColors {
-  readonly line: string;
-  readonly lit: string;
-  readonly wait: string;
-  readonly box: string;
-  readonly card: string;
-  readonly tone: Readonly<Record<string, string>>;
-}
-
-function readCanvasColors(host: HTMLElement): CanvasColors {
+function readCanvasColors(host: HTMLElement): OverviewColors {
   const style = window.getComputedStyle(host);
   const read = (name: string, behind: string) =>
     style.getPropertyValue(name).trim() ||
@@ -322,6 +324,18 @@ export function FlowSurface({
     });
     return map;
   }, [edges]);
+  const loops = useMemo(() => selfLoops(index), [index]);
+  const note = useMemo(() => edgeNotesText(edgeNotes(layout)), [layout]);
+  const litEdgeList = useMemo(() => {
+    const out: number[] = [];
+    if (litEdges !== null) {
+      for (const id of litEdges) {
+        const e = edgeIndex.get(id);
+        if (e !== undefined) out.push(e);
+      }
+    }
+    return out;
+  }, [litEdges, edgeIndex]);
 
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const sizeRef = useRef(size);
@@ -330,6 +344,10 @@ export function FlowSurface({
   const viewRef = useRef(view);
   viewRef.current = view;
   const fitRef = useRef<{ index: FlowIndex; k: number } | null>(null);
+  const [focused, setFocused] = useState<number | null>(null);
+  // The camera with every move so far, ahead of the view until the next frame.
+  const camRef = useRef<Camera | null>(null);
+  const frameRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -364,6 +382,7 @@ export function FlowSurface({
             firstLevel(index),
           );
       fitRef.current = { index, k: fit.k };
+      camRef.current = cam;
       setView({ cam, win: nextWindow(null, cam, s.w, s.h) });
     },
     [index, layout],
@@ -373,6 +392,11 @@ export function FlowSurface({
   useLayoutEffect(() => {
     if (size === null || size.w === 0 || size.h === 0) return;
     if (fitRef.current?.index === index) {
+      // A new size fits the flow at a new zoom, and so moves the zoom limits.
+      fitRef.current = {
+        index,
+        k: fitCamera(layout.width, layout.height, size.w, size.h, FIT_PAD).k,
+      };
       setView((v) =>
         v === null
           ? v
@@ -381,32 +405,64 @@ export function FlowSurface({
       return;
     }
     jumpTo(false);
-  }, [index, size, jumpTo]);
+  }, [index, size, jumpTo, layout]);
+
+  // A new layout drops the box that had the keys: its number means another box now.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: index is the trigger.
+  useEffect(() => {
+    setFocused(null);
+  }, [index]);
 
   const limits = zoomLimits(fitRef.current?.k ?? 1);
-  const move = useCallback((next: (cam: Camera) => Camera) => {
+  // The camera moves in camRef at once and reaches the view once a frame;
+  // a key's move reaches it at once.
+  const commit = useCallback(() => {
+    frameRef.current = null;
     const s = sizeRef.current;
-    if (s === null) return;
-    setView((v) => {
-      if (v === null) return v;
-      const cam = next(v.cam);
-      return { cam, win: nextWindow(v.win, cam, s.w, s.h) };
-    });
+    const cam = camRef.current;
+    if (s === null || cam === null) return;
+    setView((v) =>
+      v === null || v.cam === cam
+        ? v
+        : { cam, win: nextWindow(v.win, cam, s.w, s.h) },
+    );
   }, []);
+  const move = useCallback(
+    (next: (cam: Camera) => Camera, now = false) => {
+      const base = camRef.current ?? viewRef.current?.cam;
+      if (base === undefined || sizeRef.current === null) return;
+      camRef.current = next(base);
+      if (now) {
+        if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+        commit();
+      } else if (frameRef.current === null) {
+        frameRef.current = requestAnimationFrame(commit);
+      }
+    },
+    [commit],
+  );
+  useEffect(
+    () => () => {
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+    },
+    [],
+  );
   const limitsRef = useRef(limits);
   limitsRef.current = limits;
   const zoomBy = useCallback(
-    (factor: number, sx?: number, sy?: number) => {
+    (factor: number, sx?: number, sy?: number, now = false) => {
       const s = sizeRef.current;
       if (s === null) return;
-      move((cam) =>
-        zoomAround(
-          cam,
-          factor,
-          sx ?? s.w / 2,
-          sy ?? s.h / 2,
-          limitsRef.current,
-        ),
+      move(
+        (cam) =>
+          zoomAround(
+            cam,
+            factor,
+            sx ?? s.w / 2,
+            sy ?? s.h / 2,
+            limitsRef.current,
+          ),
+        now,
       );
     },
     [move],
@@ -419,19 +475,31 @@ export function FlowSurface({
     if (host === null) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const unit = e.deltaMode === 1 ? WHEEL_LINE_PX : 1;
+      // A wheel counts in px, in lines, or in pages: a page is the view's size.
+      const unitX =
+        e.deltaMode === 1
+          ? WHEEL_LINE_PX
+          : e.deltaMode === 2
+            ? host.clientWidth
+            : 1;
+      const unitY =
+        e.deltaMode === 1
+          ? WHEEL_LINE_PX
+          : e.deltaMode === 2
+            ? host.clientHeight
+            : 1;
       if (e.ctrlKey || e.metaKey) {
         const box = host.getBoundingClientRect();
         zoomBy(
-          Math.exp(-e.deltaY * unit * 0.01),
+          Math.exp(-e.deltaY * Math.min(unitY, WHEEL_LINE_PX) * 0.01),
           e.clientX - box.left,
           e.clientY - box.top,
         );
       } else {
         move((cam) => ({
           ...cam,
-          x: cam.x - e.deltaX * unit,
-          y: cam.y - e.deltaY * unit,
+          x: cam.x - e.deltaX * unitX,
+          y: cam.y - e.deltaY * unitY,
         }));
       }
     };
@@ -460,7 +528,6 @@ export function FlowSurface({
   const bandLo = bandOf(heights.lo);
   const bandKey = bandLo === bandOf(heights.hi) ? bandLo : k;
   const headersShown = k >= HEADER_MIN_K;
-  const [focused, setFocused] = useState<number | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: bandKey stands for k, see above.
   const content = useMemo(() => {
@@ -503,18 +570,29 @@ export function FlowSurface({
       const run = edgeRun(layout, e);
       if (run === null) continue;
       const route = layout.route[e];
-      const wait = isWaitRoute(route) || edges[e]?.kind === "wait";
+      const style = edgeStyle(route, edges[e]?.kind);
+      const wait = style === "wait" || style === "waitStraight";
       const on = litEdges?.has(edges[e]?.id ?? "") ?? false;
       const whole = on && layout.trunkOf[e] >= 0 ? edgePath(layout, e) : null;
+      const loop = loops.get(e);
       let cls = "flow-line";
       if (wait) cls += " flow-line--wait";
+      if (style === "straight" || style === "waitStraight") {
+        cls += " flow-line--straight";
+      }
+      if (loop !== undefined) cls += " flow-line--loop";
       if (route === EdgeRoute.reversed) cls += " flow-line--reversed";
+      let d: string;
+      if (loop !== undefined) {
+        const path = new SvgPath();
+        traceLoop(loop, path);
+        d = path.d;
+      } else if (whole !== null) {
+        d = runPath(whole, 0, whole.length / 2, layout);
+      } else d = runPath(layout.points, run[0], run[1], layout);
       lines.push({
         key: `e${e}`,
-        d:
-          whole === null
-            ? runPath(layout.points, run[0], run[1], layout)
-            : runPath(whole, 0, whole.length / 2, layout),
+        d,
         cls,
         on,
         dim: shown && !on,
@@ -535,6 +613,7 @@ export function FlowSurface({
       if (node === undefined) return null;
       const band: ZoomBand = zoomBand(k, boxHeight[i]);
       const on = lit?.has(node.id) ?? false;
+      const isPinned = pinned === node.id;
       return (
         <button
           type="button"
@@ -549,8 +628,9 @@ export function FlowSurface({
           data-lit={on && lit !== null ? "" : undefined}
           data-dim={shown && !on ? "" : undefined}
           data-selected={selected === node.id ? "" : undefined}
-          data-pinned={pinned === node.id ? "" : undefined}
-          aria-label={node.title}
+          data-pinned={isPinned ? "" : undefined}
+          aria-pressed={selected === node.id || isPinned}
+          aria-label={isPinned ? `${node.title}, pinned` : node.title}
           style={{
             left: layout.x[i],
             top: layout.y[i],
@@ -672,6 +752,7 @@ export function FlowSurface({
     nodes,
     edges,
     edgeIndex,
+    loops,
     blockHeaders,
     lit,
     litEdges,
@@ -684,152 +765,67 @@ export function FlowSurface({
     markerId,
   ]);
 
-  // The canvas, when zoomed far out: boxes as marks, lines as the page draws them.
+  // The canvas, when zoomed far out: drawn at most once a frame, with what
+  // is newest when the frame comes.
+  const drawRef = useRef<OverviewInput | null>(null);
+  const drawFrame = useRef<number | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: theme.version: the colours are read from the surface's style, which a theme change moves.
   useEffect(() => {
-    const canvas = canvasRef.current;
     const host = hostRef.current;
-    if (
-      !overview ||
-      canvas === null ||
-      host === null ||
-      view === null ||
-      size === null
-    )
+    if (!overview || host === null || view === null || size === null) {
+      drawRef.current = null;
       return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const colors = readCanvasColors(host);
-    const dpr = window.devicePixelRatio || 1;
-    const pw = Math.round(size.w * dpr);
-    const ph = Math.round(size.h * dpr);
-    if (canvas.width !== pw) canvas.width = pw;
-    if (canvas.height !== ph) canvas.height = ph;
-    const { cam } = view;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, pw, ph);
-    ctx.setTransform(dpr * cam.k, 0, 0, dpr * cam.k, dpr * cam.x, dpr * cam.y);
-    const now = queryVisible(index, visibleRect(cam, size.w, size.h, 0));
-    const shown = lit !== null && dimmed;
-    // Each run as the page draws it: one function draws both.
-    const trace = (pts: ArrayLike<number>, from: number, to: number) =>
-      traceRun(pts, from, to, layout.direction, layout.bend, ctx);
-    const stroke = (
-      color: string,
-      alpha: number,
-      width: number,
-      dash: number[],
-      pick: (e: number) => boolean,
-      trunks: boolean,
-    ) => {
-      ctx.beginPath();
-      for (const e of now.edges) {
-        if (!pick(e)) continue;
-        const run = edgeRun(layout, e);
-        if (run !== null) trace(layout.points, run[0], run[1]);
-      }
-      if (trunks) {
-        for (const t of now.trunks)
-          trace(
-            layout.trunkPoints,
-            layout.trunkStart[t],
-            layout.trunkStart[t + 1],
-          );
-      }
-      ctx.strokeStyle = color;
-      ctx.globalAlpha = alpha;
-      ctx.lineWidth = width / cam.k;
-      ctx.setLineDash(dash.map((d) => d / cam.k));
-      ctx.stroke();
+    }
+    drawRef.current = {
+      index,
+      nodes,
+      edges,
+      lit,
+      litEdges: litEdgeList,
+      dimmed,
+      loops,
+      cam: view.cam,
+      width: size.w,
+      height: size.h,
+      dpr: window.devicePixelRatio || 1,
+      remPx:
+        Number.parseFloat(
+          window.getComputedStyle(document.documentElement).fontSize,
+        ) || 16,
+      colors: readCanvasColors(host),
     };
-    const isWait = (e: number) =>
-      isWaitRoute(layout.route[e]) || edges[e]?.kind === "wait";
-    const isLit = (e: number) => litEdges?.has(edges[e]?.id ?? "") ?? false;
-    stroke(
-      colors.line,
-      shown ? 0.14 : 0.5,
-      1,
-      [],
-      (e) => !isWait(e) && !isLit(e),
-      true,
-    );
-    // Far out, a wait edge is one line among thousands: it keeps its hue
-    // and its dashes, but not the weight that would hide the rest.
-    stroke(
-      colors.wait,
-      shown ? 0.25 : 0.6,
-      1,
-      [2, 4],
-      (e) => isWait(e) && !isLit(e),
-      false,
-    );
-    // A lit edge, its trunk's part too.
-    ctx.beginPath();
-    for (const e of now.edges) {
-      if (!isLit(e)) continue;
-      const whole = edgePath(layout, e);
-      trace(whole, 0, whole.length / 2);
-    }
-    ctx.strokeStyle = colors.lit;
-    ctx.globalAlpha = 1;
-    ctx.lineWidth = 2 / cam.k;
-    ctx.setLineDash([]);
-    ctx.stroke();
-    // Each mark as the page draws one: its card, then its tone over it at
-    // the mark band's strength; a lit mark in the lit colour. One path per
-    // colour and strength, so the canvas fills a few paths, not a box each.
-    const fills = new Map<
-      string,
-      { color: string; alpha: number; path: Path2D }
-    >();
-    const fill = (color: string, alpha: number, i: number) => {
-      const key = `${color} ${alpha}`;
-      let f = fills.get(key);
-      if (f === undefined) {
-        f = { color, alpha, path: new Path2D() };
-        fills.set(key, f);
-      }
-      f.path.rect(layout.x[i], layout.y[i], boxWidth[i], boxHeight[i]);
-    };
-    for (const i of now.nodes) {
-      const node = nodes[i];
-      const on = node !== undefined && (lit?.has(node.id) ?? false);
-      const dim = shown && !on;
-      fill(colors.card, dim ? 0.45 : 1, i);
-      if (on && lit !== null) fill(colors.lit, 1, i);
-      else
-        fill(
-          (node?.tone && colors.tone[node.tone]) || colors.box,
-          dim ? 0.18 : 0.45,
-          i,
-        );
-    }
-    // Cards first, so every tone lands on one.
-    const order = [...fills.values()].sort(
-      (a, b) =>
-        Number(a.color !== colors.card) - Number(b.color !== colors.card),
-    );
-    for (const f of order) {
-      ctx.globalAlpha = f.alpha;
-      ctx.fillStyle = f.color;
-      ctx.fill(f.path);
-    }
-    ctx.globalAlpha = 1;
+    if (drawFrame.current !== null) return;
+    drawFrame.current = requestAnimationFrame(() => {
+      drawFrame.current = null;
+      const input = drawRef.current;
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext("2d");
+      if (input === null || canvas === null || !ctx) return;
+      const pw = Math.round(input.width * input.dpr);
+      const ph = Math.round(input.height * input.dpr);
+      if (canvas.width !== pw) canvas.width = pw;
+      if (canvas.height !== ph) canvas.height = ph;
+      drawOverview(ctx, input);
+    });
   }, [
     overview,
     view,
     size,
     index,
-    layout,
     nodes,
     edges,
     lit,
-    litEdges,
+    litEdgeList,
     dimmed,
-    boxWidth,
-    boxHeight,
+    loops,
     theme.version,
   ]);
+  useEffect(
+    () => () => {
+      if (drawFrame.current !== null) cancelAnimationFrame(drawFrame.current);
+    },
+    [],
+  );
 
   // Presses: a press that moves past the slop is a pan, and its click is
   // dropped; two pointers pinch.
@@ -874,7 +870,15 @@ export function FlowSurface({
 
   const endPointer = (e: React.PointerEvent) => {
     pointers.current.delete(e.pointerId);
-    if (pointers.current.size < 2) pinch.current = null;
+    if (pointers.current.size >= 2 || pinch.current === null) return;
+    pinch.current = null;
+    // The finger still down pans on from where the pinch left the camera.
+    const [rest] = [...pointers.current.values()];
+    const cam = camRef.current ?? viewRef.current?.cam;
+    drag.current =
+      rest === undefined || cam === undefined
+        ? null
+        : { x: rest.x, y: rest.y, cam, moved: true };
   };
 
   const style = {
@@ -896,11 +900,31 @@ export function FlowSurface({
           el === null ? null : Number(el.getAttribute("data-flow-node")),
         );
       }}
+      onBlur={(e) => {
+        const next = e.relatedTarget;
+        if (!(next instanceof Node && e.currentTarget.contains(next))) {
+          setFocused(null);
+        }
+      }}
       onKeyDown={(e) => {
         const step = KEY_PAN_PX;
         const pan = (dx: number, dy: number) =>
-          move((cam) => ({ ...cam, x: cam.x + dx, y: cam.y + dy }));
+          move((cam) => ({ ...cam, x: cam.x + dx, y: cam.y + dy }), true);
         switch (e.key) {
+          case "Enter": {
+            // Enter opens a box, as a double click does; Space selects it.
+            const el =
+              e.target instanceof Element
+                ? e.target.closest("[data-flow-node]")
+                : null;
+            const id =
+              el === null
+                ? undefined
+                : nodes[Number(el.getAttribute("data-flow-node"))]?.id;
+            if (id === undefined) return;
+            onNodeDoubleClick(id);
+            break;
+          }
           case "ArrowLeft":
             pan(step, 0);
             break;
@@ -915,11 +939,11 @@ export function FlowSurface({
             break;
           case "+":
           case "=":
-            zoomBy(KEY_ZOOM);
+            zoomBy(KEY_ZOOM, undefined, undefined, true);
             break;
           case "-":
           case "_":
-            zoomBy(1 / KEY_ZOOM);
+            zoomBy(1 / KEY_ZOOM, undefined, undefined, true);
             break;
           case "0":
             jumpTo(true);
@@ -934,22 +958,22 @@ export function FlowSurface({
       }}
       onPointerDown={(e) => {
         if (e.pointerType === "mouse" && e.button !== 0) return;
-        const v = viewRef.current;
-        if (v === null) return;
+        const cam = camRef.current ?? viewRef.current?.cam;
+        if (cam === undefined) return;
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (pointers.current.size === 2) {
           const [a, b] = [...pointers.current.values()];
           const box = e.currentTarget.getBoundingClientRect();
           pinch.current = {
             dist: Math.hypot(a.x - b.x, a.y - b.y),
-            cam: v.cam,
+            cam,
             cx: (a.x + b.x) / 2 - box.left,
             cy: (a.y + b.y) / 2 - box.top,
           };
           if (drag.current !== null) drag.current.moved = true;
           return;
         }
-        drag.current = { x: e.clientX, y: e.clientY, cam: v.cam, moved: false };
+        drag.current = { x: e.clientX, y: e.clientY, cam, moved: false };
       }}
       onPointerMove={(e) => {
         if (!pointers.current.has(e.pointerId)) return;
@@ -994,6 +1018,10 @@ export function FlowSurface({
         Arrow keys pan, plus and minus zoom, 0 fits the whole flow, and Home
         goes back to its start.
         {overview ? " Zoomed far out: zoom in to reach the boxes." : ""}
+        {" Enter opens the box that has the keys."}
+      </p>
+      <p className="flow-note" role="status">
+        {note}
       </p>
       {overview ? (
         <canvas ref={canvasRef} className="flow-overview" />

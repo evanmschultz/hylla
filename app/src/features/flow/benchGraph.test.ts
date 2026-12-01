@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { benchGraph } from "./benchGraph";
-import { parseBenchQuery } from "./FlowBench";
+import { benchAdjacency, chainOf, parseBenchQuery } from "./FlowBench";
 import { EdgeKind, levelLayout } from "./layout/levelLayout";
 
 describe("benchGraph", () => {
@@ -62,4 +62,42 @@ describe("parseBenchQuery", () => {
     expect(q.pin).toBeNull();
     expect(q.measure).toBe(false);
   });
+
+  it("finds a box's chain from an index built once, at the size of a large bench", () => {
+    const small = benchGraph(300, 6, { waitEvery: 7 });
+    const links = benchAdjacency(small);
+    // Every box and level edge above and below box 40, found by looking at every edge.
+    const reach = (from: Int32Array, to: Int32Array) => {
+      const nodes = new Set([40]);
+      const edges = new Set<number>();
+      for (let grew = true; grew; ) {
+        grew = false;
+        small.edges.forEach((e, k) => {
+          if (e.kind === "wait" || !nodes.has(from[k]) || edges.has(k)) return;
+          edges.add(k);
+          nodes.add(to[k]);
+          grew = true;
+        });
+      }
+      return { nodes, edges };
+    };
+    const down = reach(small.upper, small.lower);
+    const up = reach(small.lower, small.upper);
+    const chain = chainOf(small, links.down, links.up, 40);
+    expect([...chain.nodes].sort()).toEqual(
+      [...new Set([...down.nodes, ...up.nodes])].map((i) => `n${i}`).sort(),
+    );
+    expect([...chain.edges].sort()).toEqual(
+      [...new Set([...down.edges, ...up.edges])].map((k) => `e${k}`).sort(),
+    );
+
+    const large = benchGraph(200_000, 100);
+    const start = performance.now();
+    const all = benchAdjacency(large);
+    const found = chainOf(large, all.down, all.up, 100_000);
+    const ms = performance.now() - start;
+    expect(found.nodes.size).toBeGreaterThan(1);
+    // A scan of every edge for every box of the chain takes minutes here.
+    expect(ms).toBeLessThan(2000);
+  }, 60_000);
 });

@@ -4,9 +4,11 @@
  * 3:1 from what it is drawn on (WCAG 1.4.11). Every other colour is a theme
  * variable used as it is, in flow.css. The values are written as custom
  * properties on the surface, so CSS reads them with a theme variable behind
- * each as its fallback.
+ * each as its fallback. A colour this cannot read is drawn as the theme
+ * wrote it, and said in the console.
  */
-import { newDotFill, parseRgb } from "@/modules/theme/readableAccent";
+import { resolveCanvasBackground } from "@/features/graph/GraphCanvas";
+import { NON_TEXT, nudged, parseRgb } from "@/modules/theme/readableAccent";
 
 /** The tones a box's kind can take: the theme's terminal hues. */
 export const FLOW_TONES = [
@@ -47,23 +49,25 @@ function hueCss(read: ReadVar, mode: ColorMode, hue: FlowTone): string {
 
 const fromRgb = (css: string) => parseRgb(css);
 
-function hex(rgb: readonly [number, number, number]): string {
-  return `#${rgb.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("")}`;
-}
-
 /**
  * fill, nudged toward black or white just enough to stand 3:1 from against;
- * as written when either cannot be read.
+ * as written when either cannot be read, which is said.
  */
 function readable(
   fill: string,
   against: string,
   resolve: ResolveColor,
+  what: string,
 ): string {
   const f = resolve(fill) ?? fromRgb(fill);
   const a = resolve(against) ?? fromRgb(against);
-  if (f === null || a === null) return fill;
-  return newDotFill(hex(f), hex(a)) ?? fill;
+  if (f === null || a === null) {
+    console.warn(
+      `flow: ${what} draws the theme's hue unadjusted, since its contrast cannot be measured: ${fill} on ${against}`,
+    );
+    return fill;
+  }
+  return nudged(f, a, NON_TEXT);
 }
 
 /**
@@ -80,10 +84,19 @@ export function flowThemeVars(
   const canvas = read("--background");
   const card = read("--card") || canvas;
   const wait = hueCss(read, mode, WAIT_HUE);
-  if (wait !== "") out["--flow-wait"] = readable(wait, canvas, resolve);
+  if (wait !== "") {
+    out["--flow-wait"] = readable(wait, canvas, resolve, "a wait edge");
+  }
   for (const hue of FLOW_TONES) {
     const css = hueCss(read, mode, hue);
-    if (css !== "") out[`--flow-tone-${hue}`] = readable(css, card, resolve);
+    if (css !== "") {
+      out[`--flow-tone-${hue}`] = readable(
+        css,
+        card,
+        resolve,
+        `the ${hue} box tone`,
+      );
+    }
   }
   return out;
 }
@@ -107,37 +120,17 @@ export function rootColorMode(root: HTMLElement): ColorMode {
     : "light";
 }
 
-let sharedResolver: ResolveColor | null | undefined;
-
 /**
- * A resolver over one 2D canvas context, made on first use: the browser's own
- * parser reads every spelling a theme may use, oklch among them. A value the
- * context cannot read leaves its colour unchanged, so each value is set over
- * two colours; one that leaves them apart resolves to null. Null where the
- * document gives no 2D context.
+ * A resolver through the browser's own colour parser, so every spelling a
+ * theme may use reads, oklch among them; a value the browser does not take
+ * as a colour resolves to null. Null where the document gives no 2D context.
  */
 export function canvasResolver(): ResolveColor | null {
-  if (sharedResolver !== undefined) return sharedResolver;
-  const context = document
-    .createElement("canvas")
-    .getContext("2d", { willReadFrequently: true });
-  if (!context) {
-    sharedResolver = null;
-    return null;
-  }
-  sharedResolver = (css) => {
+  if (resolveCanvasBackground("black") === null) return null;
+  return (css) => {
     const value = css.trim();
-    if (value === "") return null;
-    context.fillStyle = "black";
-    context.fillStyle = value;
-    const overBlack = context.fillStyle;
-    context.fillStyle = "white";
-    context.fillStyle = value;
-    if (context.fillStyle !== overBlack) return null;
-    context.clearRect(0, 0, 1, 1);
-    context.fillRect(0, 0, 1, 1);
-    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
-    return [r, g, b];
+    if (value === "" || !CSS.supports("color", value)) return null;
+    const rgba = resolveCanvasBackground(value);
+    return rgba === null ? null : [rgba[0] * 255, rgba[1] * 255, rgba[2] * 255];
   };
-  return sharedResolver;
 }

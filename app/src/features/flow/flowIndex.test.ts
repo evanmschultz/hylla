@@ -108,6 +108,49 @@ describe("the visible set", () => {
     expect(median).toBeLessThan(50);
   }, 120_000);
 
+  it("keeps a query in one slab cheap when one run there spans the whole flow across", () => {
+    const bench = benchGraph(50_000, 100);
+    const base = levelLayout(bench.graph, { sweeps: 1, straighten: 1 });
+    // One edge's run stretched from the top of the drawing to its bottom, as
+    // a wait edge on the top fallback row or a long gap curve can be.
+    const k = base.route.findIndex((_, e) => {
+      const run = edgeRun(base, e);
+      return run !== null && run[1] - run[0] >= 2;
+    });
+    const run = edgeRun(base, k) as [number, number];
+    const points = base.points.slice();
+    points[2 * run[0] + 1] = 0;
+    points[2 * (run[1] - 1) + 1] = base.height;
+    const layout: FlowLayout = { ...base, points };
+    const index = buildFlowIndex(layout, bench.width, bench.height);
+    // A small view in that run's slab, far down the drawing.
+    const ax = points[2 * run[0]];
+    const view: Rect = {
+      x0: ax - 200,
+      y0: base.height * 0.8,
+      x1: ax + 600,
+      y1: base.height * 0.8 + 500,
+    };
+    const got = queryVisible(index, view);
+    const want = bruteForce(layout, bench.width, bench.height, view);
+    expect(sorted(got.edges)).toEqual(want.edges);
+    expect(sorted(got.trunks)).toEqual(want.trunks);
+    expect(got.edges).toContain(k);
+    const found = got.edges.length + got.trunks.length;
+    const times: number[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const start = performance.now();
+      queryVisible(index, view);
+      times.push(performance.now() - start);
+    }
+    times.sort((a, b) => a - b);
+    console.info(
+      `one far-spanning run: ${index.scanned} runs looked at for ${found} found; median ${times[10].toFixed(3)} ms`,
+    );
+    // A slab scan would look at every run of the slab: thousands here.
+    expect(index.scanned).toBeLessThanOrEqual(4 * found + 64);
+  }, 120_000);
+
   it("lists boxes level by level, and across within a level", () => {
     const bench = benchGraph(300, 6);
     const layout = levelLayout(bench.graph);

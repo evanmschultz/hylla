@@ -2,8 +2,22 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { benchGraph } from "./benchGraph";
 import { FlowSurface, type FlowSurfaceProps } from "./FlowSurface";
 import { EdgeRoute, levelLayout } from "./layout/levelLayout";
@@ -18,6 +32,7 @@ const flowSurfaceSource = readFileSync(
   path.join(here, "FlowSurface.tsx"),
   "utf8",
 );
+const flowDrawSource = readFileSync(path.join(here, "flowDraw.ts"), "utf8");
 
 /** A view of 1200 by 800 px, so a small flow fits at zoom 1. */
 class FixedResizeObserver {
@@ -37,18 +52,47 @@ class FixedResizeObserver {
   disconnect() {}
 }
 
+/** Animation frames, run only when a test says so. */
+const frames = new Map<number, FrameRequestCallback>();
+let nextFrame = 1;
+const runFrames = () =>
+  act(() => {
+    const due = [...frames.values()];
+    frames.clear();
+    for (const frame of due) frame(performance.now());
+  });
+const realGetContext = HTMLCanvasElement.prototype.getContext;
+
 beforeAll(() => {
   vi.stubGlobal("ResizeObserver", FixedResizeObserver);
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+    const id = nextFrame;
+    nextFrame += 1;
+    frames.set(id, frame);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+    frames.delete(id);
+  });
   // jsdom draws nothing; the surface reads colours without a canvas.
   HTMLCanvasElement.prototype.getContext = (() => null) as never;
 });
 
 afterEach(() => {
   cleanup();
+  frames.clear();
 });
 
-function setup(overrides: Partial<FlowSurfaceProps> = {}) {
-  const bench = benchGraph(12, 3);
+afterAll(() => {
+  vi.unstubAllGlobals();
+  HTMLCanvasElement.prototype.getContext = realGetContext;
+});
+
+function setup(
+  overrides: Partial<FlowSurfaceProps> = {},
+  size: { count: number; levels: number } = { count: 12, levels: 3 },
+) {
+  const bench = benchGraph(size.count, size.levels);
   const layout = levelLayout(bench.graph, { blockHeader: 24 });
   const calls = {
     onNodeClick: vi.fn(),
@@ -102,8 +146,9 @@ describe("FlowSurface", () => {
 
   it("draws every line, on the page and on the canvas, through the engine's one function", () => {
     // traceRun holds the bend, elbow and corner rule; the surface has none of its own.
-    expect(flowSurfaceSource.match(/traceRun\(/g)).toHaveLength(2);
-    expect(flowSurfaceSource).not.toMatch(/QUARTER|steepStep|bendControls/);
+    const sources = flowSurfaceSource + flowDrawSource;
+    expect(sources.match(/traceRun\(/g)).toHaveLength(2);
+    expect(sources).not.toMatch(/QUARTER|steepStep|bendControls/);
     const { layout, view } = setup();
     // A routed wait edge's path turns its corners with curves.
     const k = layout.route.indexOf(EdgeRoute.wait);
@@ -223,9 +268,8 @@ describe("FlowSurface", () => {
     expect(flowCss).not.toMatch(
       /(transition|animation)(-[a-z-]+)?\s*:|@keyframes/,
     );
-    expect(flowSurfaceSource).not.toMatch(
-      /transition|animate\(|requestAnimationFrame/,
-    );
+    // An animation frame only gathers a pan's events into one draw.
+    expect(flowSurfaceSource).not.toMatch(/transition|animate\(/);
   });
 
   it("takes every colour from the theme: no colour literal in its css or tsx", () => {
@@ -252,5 +296,186 @@ describe("FlowSurface", () => {
     expect(world()).not.toBe(panned);
     fireEvent.keyDown(surface, { key: "0" });
     expect(world()).toBe(before);
+  });
+  it("clips its overflow, so a box that has the keys past the edge never scrolls it", () => {
+    const rule = /\.flow-surface\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
+    expect(rule).toMatch(/overflow:\s*clip/);
+    expect(rule).not.toMatch(/overflow:\s*(hidden|auto|scroll)/);
+    const { view } = setup({}, { count: 3000, levels: 30 });
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const box = view.container.querySelector<HTMLElement>("button.flow-box");
+    if (box === null) throw new Error("no box");
+    act(() => box.focus());
+    const node = box.getAttribute("data-flow-node");
+    // Far enough that the box is past the rendered window.
+    for (let i = 0; i < 60; i += 1)
+      fireEvent.keyDown(surface, { key: "ArrowRight" });
+    for (let i = 0; i < 60; i += 1)
+      fireEvent.keyDown(surface, { key: "ArrowDown" });
+    const kept = view.container.querySelector(`[data-flow-node="${node}"]`);
+    expect(kept).not.toBeNull();
+    expect(surface.scrollLeft).toBe(0);
+    expect(surface.scrollTop).toBe(0);
+    // Once the keys leave the surface, the box is no longer kept.
+    fireEvent.blur(box, { relatedTarget: null });
+    fireEvent.keyDown(surface, { key: "ArrowRight" });
+    expect(
+      view.container.querySelector(`[data-flow-node="${node}"]`),
+    ).toBeNull();
+  });
+
+  it("renders only what is near the view, and switches to the canvas when the flow is fitted", () => {
+    const { bench, layout, view } = setup({}, { count: 3000, levels: 30 });
+    const shown = () =>
+      [...view.container.querySelectorAll("button.flow-box")].map((b) =>
+        Number(b.getAttribute("data-flow-node")),
+      );
+    const near = shown();
+    expect(near.length).toBeGreaterThan(0);
+    expect(near.length).toBeLessThan(bench.nodes.length);
+    const lastLevel = layout.levels - 1;
+    expect(near.some((i) => layout.level[i] === lastLevel)).toBe(false);
+    expect(view.container.querySelector("canvas.flow-overview")).toBeNull();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    fireEvent.keyDown(surface, { key: "0" });
+    expect(view.container.querySelector("canvas.flow-overview")).not.toBeNull();
+    expect(view.container.querySelectorAll("button.flow-box")).toHaveLength(0);
+  });
+
+  it("moves the camera once a frame, however many wheel events come", () => {
+    const { view } = setup();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const world = () =>
+      view.container.querySelector<HTMLElement>(".flow-world")?.style
+        .transform ?? "";
+    const before = world();
+    for (let i = 0; i < 5; i += 1) {
+      fireEvent.wheel(surface, { deltaX: 0, deltaY: 10, deltaMode: 0 });
+    }
+    expect(world()).toBe(before);
+    expect(frames.size).toBe(1);
+    runFrames();
+    const y = (t: string) =>
+      Number(/translate\([^,]+,\s*(-?[\d.]+)px\)/.exec(t)?.[1]);
+    expect(y(world())).toBeCloseTo(y(before) - 50, 5);
+  });
+
+  it("pans a page for a wheel that counts in pages", () => {
+    const { view } = setup();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    Object.defineProperty(surface, "clientHeight", { value: 800 });
+    const y = () =>
+      Number(
+        /translate\([^,]+,\s*(-?[\d.]+)px\)/.exec(
+          view.container.querySelector<HTMLElement>(".flow-world")?.style
+            .transform ?? "",
+        )?.[1],
+      );
+    const before = y();
+    fireEvent.wheel(surface, { deltaX: 0, deltaY: 1, deltaMode: 2 });
+    runFrames();
+    expect(y()).toBeCloseTo(before - 800, 5);
+  });
+
+  it("pans on from the pinch when one finger lifts and the other moves", () => {
+    const { view } = setup();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const cam = () => {
+      const t =
+        view.container.querySelector<HTMLElement>(".flow-world")?.style
+          .transform ?? "";
+      const m =
+        /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\) scale\((-?[\d.]+)\)/.exec(t);
+      return { x: Number(m?.[1]), y: Number(m?.[2]), k: Number(m?.[3]) };
+    };
+    const touch = { pointerType: "touch" };
+    fireEvent.pointerDown(surface, {
+      ...touch,
+      pointerId: 1,
+      clientX: 100,
+      clientY: 100,
+    });
+    fireEvent.pointerDown(surface, {
+      ...touch,
+      pointerId: 2,
+      clientX: 200,
+      clientY: 100,
+    });
+    fireEvent.pointerMove(surface, {
+      ...touch,
+      pointerId: 2,
+      clientX: 250,
+      clientY: 100,
+    });
+    runFrames();
+    const pinched = cam();
+    fireEvent.pointerUp(surface, { ...touch, pointerId: 2 });
+    fireEvent.pointerMove(surface, {
+      ...touch,
+      pointerId: 1,
+      clientX: 110,
+      clientY: 100,
+    });
+    runFrames();
+    const after = cam();
+    expect(after.k).toBeCloseTo(pinched.k, 5);
+    expect(after.x).toBeCloseTo(pinched.x + 10, 5);
+    expect(after.y).toBeCloseTo(pinched.y, 5);
+  });
+
+  it("opens a box on Enter, as a double click does", () => {
+    const { bench, calls } = setup();
+    const box = screen.getAllByRole("button", {
+      name: bench.nodes[2].title,
+    })[0];
+    const id = bench.nodes[Number(box.getAttribute("data-flow-node"))].id;
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(calls.onNodeDoubleClick).toHaveBeenCalledWith(id);
+    expect(calls.onNodeClick).not.toHaveBeenCalled();
+  });
+
+  it("tells a screen reader which box is selected and which is pinned", () => {
+    const { bench, view } = setup({ selected: "n0", pinned: "n4" });
+    const box = (id: string) =>
+      view.container.querySelector(
+        `[data-flow-node="${bench.nodes.findIndex((n) => n.id === id)}"]`,
+      );
+    expect(box("n0")?.getAttribute("aria-pressed")).toBe("true");
+    expect(box("n4")?.getAttribute("aria-pressed")).toBe("true");
+    expect(box("n1")?.getAttribute("aria-pressed")).toBe("false");
+    const n4 = bench.nodes.find((n) => n.id === "n4");
+    expect(box("n4")?.getAttribute("aria-label")).toBe(`${n4?.title}, pinned`);
+  });
+
+  it("says how many edges it drew straight or could not draw, once, in a status", () => {
+    const bench = benchGraph(12, 3);
+    const base = levelLayout(bench.graph, { blockHeader: 24 });
+    const route = base.route.slice();
+    const k = route.indexOf(EdgeRoute.routed);
+    route[k] = EdgeRoute.unrouted;
+    const layout = {
+      ...base,
+      route,
+      unrouted: 2,
+      waitsDirect: 1,
+      droppedEdges: Int32Array.of(5),
+    };
+    const { view } = setup({ layout });
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("3 edges drawn straight; 1 not drawn");
+    const straight = view.container.querySelectorAll(
+      "path.flow-line--straight",
+    );
+    expect(straight).toHaveLength(1);
+    // A pan changes nothing in it, so it is not read out again.
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    fireEvent.keyDown(surface, { key: "ArrowLeft" });
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("3 edges drawn straight; 1 not drawn");
+  });
+
+  it("says nothing when every edge is routed", () => {
+    setup();
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 });
