@@ -48,7 +48,7 @@ import {
   HyllaClientError,
   type Scope,
 } from "@/lib/hylla";
-import { isLinkFailure } from "@/mobile/ipc/routes";
+import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { useEffect } from "react";
 import { useGraphStore } from "./store";
 
@@ -114,14 +114,22 @@ function givenUpAfter(err: unknown): number | null {
   return err.timeoutMs > GRAPH_VIEW_LIMIT_MS ? err.timeoutMs / 1000 : null;
 }
 
-/** True when the read failed because the core could not be reached: the
- * connection was refused or broke, or the phone's link to its desktop is
- * away. A deadline is not this: the core may still run the read. The
- * desktop's own leg has no such kind; its failures carry the core's words. */
+/** True when the read failed because the core could not be reached at all:
+ * the request got no answer (the connection was refused or the fetch threw),
+ * or the phone's link was down before the call left the phone. A deadline is
+ * not this, nor an answer that began and then stalled or broke, nor a link
+ * that dropped under a call already sent: the core may still run the read.
+ * The desktop's own leg has no such kind; its failures carry the core's
+ * words. */
 function coreAway(err: unknown): boolean {
-  if (!(err instanceof HyllaClientError)) return isLinkFailure(err);
-  if (err.timeoutMs !== undefined) return false;
-  return err.kind === "network" || isLinkFailure(err.cause);
+  if (!(err instanceof HyllaClientError)) return unsentOnLink(err);
+  if (err.timeoutMs !== undefined || err.responded) return false;
+  return err.kind === "network" || unsentOnLink(err.cause);
+}
+
+/** True for a link failure of a call that never left the phone. */
+function unsentOnLink(err: unknown): boolean {
+  return isLinkFailure(err) && neverSent(err);
 }
 
 /** Starts `query`'s read on the core and holds the client's read slot for it

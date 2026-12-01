@@ -45,8 +45,9 @@ await vi.hoisted(async () => {
 
 // The canvas needs WebGL, which jsdom lacks; this suite looks at what sits
 // around it. A test that sets `canvas.real` mounts the real canvas over a
-// renderer that cannot start.
-const canvas = vi.hoisted(() => ({ real: false }));
+// renderer that cannot start, or with `canvas.unstoppable` over one that
+// starts and then cannot stop.
+const canvas = vi.hoisted(() => ({ real: false, unstoppable: false }));
 vi.mock("./GraphCanvas", async (importOriginal) => {
   const real = await importOriginal<typeof import("./GraphCanvas")>();
   return {
@@ -61,9 +62,20 @@ vi.mock("./GraphCanvas", async (importOriginal) => {
 });
 vi.mock("@cosmos.gl/graph", () => ({
   Graph: class {
+    // Never ready, so it draws nothing.
+    readonly isReady = true;
+    readonly ready = new Promise<void>(() => {});
     constructor() {
-      throw new Error("no WebGL");
+      if (!canvas.unstoppable) throw new Error("no WebGL");
     }
+    setConfigPartial() {}
+    getZoomLevel() {
+      return 1;
+    }
+    stop() {
+      throw new Error("no WebGL context");
+    }
+    destroy() {}
   },
 }));
 
@@ -151,6 +163,7 @@ beforeEach(() => {
   desktop.head = { node_count: 1, edge_count: 0, max_snapshot: 1 };
   desktop.views.length = 0;
   canvas.real = false;
+  canvas.unstoppable = false;
 });
 
 afterEach(async () => {
@@ -383,6 +396,23 @@ describe("the graph page when a read fails", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await advance(0);
     expect(desktop.views).toHaveLength(2);
+  });
+
+  it("marks a renderer that cannot stop as a failed read, so no read starts by itself", async () => {
+    canvas.real = true;
+    canvas.unstoppable = true;
+    const page = render(<GraphPage />);
+    await advance(0);
+    await act(async () => desktop.views[0].answer(VIEW));
+    await advance(0);
+    expect(useGraphStore.getState().status).toBe("ready");
+
+    page.unmount();
+    expect(useGraphStore.getState()).toMatchObject({
+      status: "error",
+      error: "Failed to stop graph renderer during cleanup: no WebGL context",
+      failedRead: true,
+    });
   });
 
   it("shows the reason with Retry, reads nothing on its own, and reads once on Retry", async () => {

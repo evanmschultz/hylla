@@ -1422,7 +1422,10 @@ export function GraphCanvas({
         const message = error instanceof Error ? error.message : String(error);
         useGraphStore
           .getState()
-          .setError(`Failed to stop graph renderer during cleanup: ${message}`);
+          .setError(
+            `Failed to stop graph renderer during cleanup: ${message}`,
+            true,
+          );
       } finally {
         if (cosmosRef.current === cosmos) cosmosRef.current = null;
         devRendererGenerationRef.current = null;
