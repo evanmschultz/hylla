@@ -637,7 +637,8 @@ impl Window {
                 &mut inner,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &mut size,
+                // A raw pointer is accepted where libc takes `*mut` (macOS) or `*const` (Linux).
+                std::ptr::addr_of_mut!(size),
             )
         };
         assert_eq!(opened, 0, "openpty");
