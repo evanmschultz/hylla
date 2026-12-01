@@ -5934,30 +5934,44 @@ mod tests {
             }
         };
         use crate::dto::KanbanCardEdgeKind as K;
-        let cases: [(&str, &str, &[&str], &[(&str, &str, K)], (usize, usize)); 3] = [
-            (
-                "archived cards left out by default",
-                "/kanban_board_graph",
-                &["child", "parent"],
-                &[("child", "parent", K::Parent)],
-                (1, 1),
-            ),
-            (
-                "archived cards left out when not asked",
-                "/kanban_board_graph?include_archived=false",
-                &["child", "parent"],
-                &[("child", "parent", K::Parent)],
-                (1, 1),
-            ),
-            (
-                "archived cards taken in when asked",
-                "/kanban_board_graph?include_archived=true",
-                &["child", "old", "parent"],
-                &[("child", "old", K::Link), ("child", "parent", K::Parent)],
-                (0, 0),
-            ),
+        struct Case {
+            name: &'static str,
+            uri: &'static str,
+            want_cards: &'static [&'static str],
+            want_edges: &'static [(&'static str, &'static str, K)],
+            left_out: (usize, usize),
+        }
+        let cases = [
+            Case {
+                name: "archived cards left out by default",
+                uri: "/kanban_board_graph",
+                want_cards: &["child", "parent"],
+                want_edges: &[("child", "parent", K::Parent)],
+                left_out: (1, 1),
+            },
+            Case {
+                name: "archived cards left out when not asked",
+                uri: "/kanban_board_graph?include_archived=false",
+                want_cards: &["child", "parent"],
+                want_edges: &[("child", "parent", K::Parent)],
+                left_out: (1, 1),
+            },
+            Case {
+                name: "archived cards taken in when asked",
+                uri: "/kanban_board_graph?include_archived=true",
+                want_cards: &["child", "old", "parent"],
+                want_edges: &[("child", "old", K::Link), ("child", "parent", K::Parent)],
+                left_out: (0, 0),
+            },
         ];
-        for (name, uri, want_cards, want_edges, (archived, ties)) in cases {
+        for Case {
+            name,
+            uri,
+            want_cards,
+            want_edges,
+            left_out: (archived, ties),
+        } in cases
+        {
             let (status, bytes) = get(uri).await;
             assert_eq!(
                 status,
