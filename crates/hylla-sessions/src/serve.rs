@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn the_hook_runs_once_before_the_first_answer_and_its_value_lives_while_serving() {
         // Both runs bind the daemon: this checks the label the hook is told.
-        // `tests/serve_hook.rs` drives `run`'s take-over arm in a real
+        // `tests/it/serve_hook.rs` drives `run`'s take-over arm in a real
         // handover.
         for start in [Start::Serve, Start::Import] {
             let dir = socket_dir();

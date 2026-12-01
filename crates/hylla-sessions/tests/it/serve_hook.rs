@@ -38,7 +38,7 @@ const STARTED: Duration = Duration::from_secs(10);
 /// may come before the hook returns.
 const UNANSWERED: Duration = Duration::from_millis(300);
 /// The test that a copy of this binary runs to be a daemon.
-const DAEMON_TEST: &str = "a_copy_of_this_binary_runs_a_daemon_here";
+const DAEMON_TEST: &str = "serve_hook::a_copy_of_this_binary_runs_a_daemon_here";
 /// Marks a copy of this binary as a daemon; the entry and the socket follow.
 const ROLE: &str = "hylla-sessions-hook-daemon";
 /// The start of the line the reporting hook writes through its sink.

@@ -652,7 +652,7 @@ fn a_name_past_the_declared_limit_is_refused_and_the_list_stays_quick() {
 }
 
 /// An update moves every session to a new daemon; the name and the start
-/// move with it. macOS only, like `tests/handover.rs`: elsewhere the new daemon
+/// move with it. macOS only, like `tests/it/handover.rs`: elsewhere the new daemon
 /// cannot watch adopted shells, so a handover is refused by design.
 #[cfg(target_os = "macos")]
 #[test]
@@ -854,7 +854,7 @@ fn a_create_of_a_session_already_there_attaches_nobody_and_takes_nothing_over() 
 }
 
 /// An update moves every session to a new daemon; its space goes with it. macOS only, like
-/// `tests/handover.rs`.
+/// `tests/it/handover.rs`.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_handover_keeps_the_space() {
