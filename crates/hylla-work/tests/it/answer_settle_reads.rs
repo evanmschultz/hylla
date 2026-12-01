@@ -2,10 +2,8 @@
 //! the column it leaves, never the rest of the board. Card
 //! speed-3-card-scoped-reads-2026-11-12.
 
-#[path = "support/scoped_reads.rs"]
-mod scoped_reads;
-#[path = "support/seeded_board.rs"]
-mod seeded_board;
+use crate::scoped_reads;
+use crate::seeded_board;
 
 use hylla_settings::SettingsDecision;
 use hylla_work::DEVELOPER;

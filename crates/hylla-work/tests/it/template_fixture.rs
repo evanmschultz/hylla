@@ -1,7 +1,6 @@
 //! Fixture write order must preserve the full temporal graph and recipient routes.
 
-#[path = "support/big_board.rs"]
-mod big_board;
+use crate::big_board;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use futures::TryStreamExt;

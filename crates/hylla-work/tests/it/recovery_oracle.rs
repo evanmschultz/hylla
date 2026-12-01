@@ -1,4 +1,5 @@
-#[path = "../../../app/src-tauri/tests/real_app/recovery_oracle.rs"]
+#[allow(clippy::module_inception)]
+#[path = "../../../../app/src-tauri/tests/real_app/recovery_oracle.rs"]
 mod recovery_oracle;
 
 use std::panic::AssertUnwindSafe;

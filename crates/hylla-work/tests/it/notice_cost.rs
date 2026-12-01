@@ -9,8 +9,7 @@
 //! entries it writes and never for a merge that happens to land in its batch.
 //! Pages are the median of [`BOARDS`] boards; payload and rows are judged on each.
 
-#[path = "support/seeded_board.rs"]
-mod seeded_board;
+use crate::seeded_board;
 
 use std::collections::BTreeMap;
 

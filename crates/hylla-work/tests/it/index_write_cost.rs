@@ -4,7 +4,7 @@
 //! one does. It judges nothing, because the numbers are a landing decision. Run it by
 //! hand, under `cargo test`: the fixture and the writes together pass nextest's limit.
 //!
-//! `cargo test -p hylla-work --test index_write_cost -- --ignored --nocapture`
+//! `cargo test -p hylla-work --test it index_write_cost:: -- --ignored --nocapture`
 //!
 //! The same writes run with every index, without each index in turn, and with every
 //! index again, so a drift in what a write costs as the file grows shows up as two
@@ -12,8 +12,7 @@
 //! checkpoints those writes cost, because that is what a write costs here: the delta
 //! between phases is the index.
 
-#[path = "support/big_board.rs"]
-mod big_board;
+use crate::big_board;
 
 use std::future::Future;
 use std::time::{Duration, Instant};

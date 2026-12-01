@@ -3,8 +3,7 @@
 //! ([`WorkGraph::search_board_whole_read`]), on a real `work.db` with text in
 //! every place a card holds it.
 
-#[path = "support/seeded_board.rs"]
-mod seeded_board;
+use crate::seeded_board;
 
 use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroUsize};

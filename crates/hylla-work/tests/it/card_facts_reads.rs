@@ -5,8 +5,7 @@
 //! nothing it returns beyond its length, so this file measures any build of the
 //! read, before a change to it and after.
 
-#[path = "support/seeded_board.rs"]
-mod seeded_board;
+use crate::seeded_board;
 
 use hylla_model::{ArtifactRef, Scope};
 use hylla_storage::{WorkCardOrder, WorkCardSelection};
