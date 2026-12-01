@@ -127,7 +127,7 @@ jobs:
             - name: Source times
               run: |
                   set -euo pipefail
-                  git ls-files -z | xargs -0 touch -h -m -d '2001-01-01 00:00:00 UTC' --
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
                   base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
                   if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
                       && git cat-file -e "$base^{commit}"; then
@@ -244,7 +244,7 @@ jobs:
               if: ${{ !cancelled() && needs.changes.outputs.deps_security == 'true' }}
               run: |
                   set -euo pipefail
-                  git ls-files -z | xargs -0 touch -h -m -d '2001-01-01 00:00:00 UTC' --
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
                   base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
                   if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
                       && git cat-file -e "$base^{commit}"; then
@@ -337,7 +337,7 @@ jobs:
             - name: Source times
               run: |
                   set -euo pipefail
-                  git ls-files -z | xargs -0 touch -h -m -d '2001-01-01 00:00:00 UTC' --
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
                   base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
                   if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
                       && git cat-file -e "$base^{commit}"; then
@@ -423,7 +423,7 @@ jobs:
             - name: Source times
               run: |
                   set -euo pipefail
-                  git ls-files -z | xargs -0 touch -h -m -d '2001-01-01 00:00:00 UTC' --
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
                   base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
                   if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
                       && git cat-file -e "$base^{commit}"; then
@@ -540,7 +540,7 @@ jobs:
             # crates/hylla-test-support/src/lib.rs). This job compiles nothing, so every tracked file gets
             # the one old time and none is marked changed; the archive's programs keep their build times.
             - name: Source times
-              run: git ls-files -z | xargs -0 touch -h -m -d '2001-01-01 00:00:00 UTC' --
+              run: git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
 
             - name: Free runner disk
               run: |
@@ -665,7 +665,7 @@ jobs:
             - name: Source times
               run: |
                   set -euo pipefail
-                  git ls-files -z | xargs -0 touch -h -m -d '2001-01-01 00:00:00 UTC' --
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
                   base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
                   if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
                       && git cat-file -e "$base^{commit}"; then
@@ -813,7 +813,7 @@ jobs:
             - name: Source times
               run: |
                   set -euo pipefail
-                  git ls-files -z | xargs -0 touch -h -m -d '2001-01-01 00:00:00 UTC' --
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
                   base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
                   if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
                       && git cat-file -e "$base^{commit}"; then
@@ -949,7 +949,7 @@ jobs:
             - name: Source times
               run: |
                   set -euo pipefail
-                  git ls-files -z | xargs -0 touch -h -m -d '2001-01-01 00:00:00 UTC' --
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
                   base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
                   if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
                       && git cat-file -e "$base^{commit}"; then
