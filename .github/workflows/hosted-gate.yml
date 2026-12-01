@@ -639,6 +639,11 @@ jobs:
                   name: nextest-archive
                   path: ${{ runner.temp }}/archive
 
+            # A test that asks cargo for its resolve (`cargo metadata`) reads the lock's packages from
+            # disk. Without this step each such test downloads them inside its own time limit.
+            - name: Fetch the locked packages
+              run: cargo fetch --locked
+
             # --extract-to puts the archive's target/ at $GITHUB_WORKSPACE/target, the path the tests'
             # compile-time env!("CARGO_BIN_EXE_…") names. --no-tests=warn: a narrowed selection can leave a
             # partition no test.
