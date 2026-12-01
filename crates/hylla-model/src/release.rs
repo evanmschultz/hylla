@@ -22,9 +22,12 @@
 //! Prerelease/build metadata (`-rc.1`, `+build`) has no numeric release order and
 //! is kept out of the packed value entirely — it rides on `VersionInfo::label`.
 
+use std::cmp::Ordering;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ModelError;
+use crate::axes::VersionPoint;
 
 /// Which semver component overflowed the 21-bit field — typed so callers branch
 /// on the variant, never parse [`ModelError::SemverOverflow`]'s `Display` text.
@@ -345,11 +348,335 @@ impl ReleaseStamp {
     }
 }
 
+/// Where a release name sits among the names of its release number: a name
+/// with a pre-release tail sorts below the plain release. There is no order
+/// between two tails of one number (`1.2.3-rc.1` and `1.2.3-beta` share the
+/// rank [`ReleaseRank::Tail`]); a reader tells them apart by the tail text.
+///
+/// Stored as a small integer beside the release number ([`Self::value`]):
+/// `Tail` is 0 and `Release` is 1, so plain integer comparison of the stored
+/// value keeps the order, and `(number, rank)` compared as a pair orders the
+/// version axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(into = "i64", try_from = "i64")]
+pub enum ReleaseRank {
+    /// A name with a pre-release tail (`1.2.3-rc.1`, `1.2.3-SNAPSHOT`).
+    Tail,
+    /// A plain release with no pre-release tail: the top rank of its number.
+    Release,
+}
+
+impl ReleaseRank {
+    /// The stored value of [`ReleaseRank::Tail`].
+    pub const TAIL_VALUE: i64 = 0;
+    /// The stored value of [`ReleaseRank::Release`].
+    pub const RELEASE_VALUE: i64 = 1;
+
+    /// The stored integer: [`Self::TAIL_VALUE`] or [`Self::RELEASE_VALUE`].
+    #[must_use]
+    pub const fn value(self) -> i64 {
+        match self {
+            Self::Tail => Self::TAIL_VALUE,
+            Self::Release => Self::RELEASE_VALUE,
+        }
+    }
+
+    /// The rank of a stored integer, or `None` for any other value.
+    #[must_use]
+    pub const fn from_value(value: i64) -> Option<Self> {
+        match value {
+            Self::TAIL_VALUE => Some(Self::Tail),
+            Self::RELEASE_VALUE => Some(Self::Release),
+            _ => None,
+        }
+    }
+}
+
+impl From<ReleaseRank> for i64 {
+    fn from(rank: ReleaseRank) -> Self {
+        rank.value()
+    }
+}
+
+impl TryFrom<i64> for ReleaseRank {
+    type Error = ReleaseRankValueError;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        Self::from_value(value).ok_or(ReleaseRankValueError { value })
+    }
+}
+
+/// A stored rank integer that names no [`ReleaseRank`]. Refused rather than
+/// read as a guess, so a corrupt value names itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("unknown release rank {value} (expected 0 for a tail or 1 for a release)")]
+pub struct ReleaseRankValueError {
+    /// The offending stored value.
+    pub value: i64,
+}
+
+/// Why a release name failed to parse. Typed so callers branch on the variant.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseNameParseError {
+    /// The `x.y.z` part failed.
+    #[error(transparent)]
+    Core(#[from] SemverParseError),
+    /// The pre-release or build tail was empty, or held an empty identifier
+    /// or a character other than ASCII letters, digits and `-`.
+    #[error("release name {input:?} has an empty or malformed pre-release or build tail")]
+    Tail {
+        /// The offending input, quoted for the operator.
+        input: String,
+    },
+}
+
+/// A release name `x.y.z[-<tail>][+<build>]`, split into its number, its rank,
+/// its tail and its build part.
+///
+/// The tail is kept whole as text so a reader can leave tails out, take them
+/// in, or match one by its text, at the same time as it filters by number.
+/// The build part is kept and never orders.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReleaseName {
+    version: Version,
+    rank: ReleaseRank,
+    tail: String,
+    build: String,
+}
+
+impl ReleaseName {
+    /// Parses `x.y.z[-<tail>][+<build>]`. The `x.y.z` part goes through
+    /// [`Version::parse_semver`], so the number is the one every surface
+    /// stores. The tail is everything after the first `-` up to the first
+    /// `+`; the build part is everything after the first `+`. Each must be
+    /// one or more dot-separated non-empty identifiers of ASCII letters,
+    /// digits and `-`. Any such tail is accepted: no tail word has a meaning
+    /// of its own.
+    ///
+    /// # Errors
+    /// [`ReleaseNameParseError::Core`] when `x.y.z` fails and
+    /// [`ReleaseNameParseError::Tail`] for an empty or malformed tail or
+    /// build part.
+    pub fn parse(input: &str) -> Result<Self, ReleaseNameParseError> {
+        let (head, build) = match input.split_once('+') {
+            Some((head, build)) => (head, Some(build)),
+            None => (input, None),
+        };
+        let (core, tail) = match head.split_once('-') {
+            Some((core, tail)) => (core, Some(tail)),
+            None => (head, None),
+        };
+        let version = Version::parse_semver(core)?;
+        if [tail, build]
+            .into_iter()
+            .flatten()
+            .any(|part| !is_identifiers(part))
+        {
+            return Err(ReleaseNameParseError::Tail {
+                input: input.to_owned(),
+            });
+        }
+        let rank = if tail.is_some() {
+            ReleaseRank::Tail
+        } else {
+            ReleaseRank::Release
+        };
+        Ok(Self {
+            version,
+            rank,
+            tail: tail.unwrap_or_default().to_owned(),
+            build: build.unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// The release number of `x.y.z`.
+    #[must_use]
+    pub const fn version(&self) -> Version {
+        self.version
+    }
+
+    /// [`ReleaseRank::Tail`] when the name has a pre-release tail, else
+    /// [`ReleaseRank::Release`].
+    #[must_use]
+    pub const fn rank(&self) -> ReleaseRank {
+        self.rank
+    }
+
+    /// The pre-release tail without its leading `-` (`rc.1`, `SNAPSHOT`),
+    /// byte for byte as given; empty for a plain release.
+    #[must_use]
+    pub fn tail(&self) -> &str {
+        &self.tail
+    }
+
+    /// The build part without its leading `+`; empty when there is none.
+    #[must_use]
+    pub fn build(&self) -> &str {
+        &self.build
+    }
+
+    /// The order of two names on the version axis: the number first, the
+    /// rank second. Total on `(number, rank)`. Tails are not ordered: two
+    /// different tails of one number compare `Equal` here and differ only by
+    /// [`Self::tail`]. The build part never orders.
+    #[must_use]
+    pub fn release_order(&self, other: &Self) -> Ordering {
+        self.point().cmp(&other.point())
+    }
+
+    /// The point of this name on the version axis.
+    #[must_use]
+    pub fn point(&self) -> VersionPoint {
+        VersionPoint::new(self.version.value(), self.rank)
+    }
+}
+
+/// True when `part` is one or more dot-separated non-empty identifiers of
+/// ASCII letters, digits and `-`.
+fn is_identifiers(part: &str) -> bool {
+    part.split('.').all(|identifier| {
+        !identifier.is_empty()
+            && identifier
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    fn name(input: &str) -> ReleaseName {
+        ReleaseName::parse(input).unwrap()
+    }
+
+    #[test]
+    fn a_tail_sorts_below_its_release_and_above_the_number_below() {
+        let chain = ["1.2.2", "1.2.3-anything", "1.2.3", "1.2.4-anything"];
+        for pair in chain.windows(2) {
+            let (a, b) = (name(pair[0]), name(pair[1]));
+            let (sa, sb) = (pair[0], pair[1]);
+            assert_eq!(a.release_order(&b), Ordering::Less, "{sa} < {sb}");
+            assert_eq!(b.release_order(&a), Ordering::Greater, "{sb} > {sa}");
+            assert!(a.point() < b.point(), "{sa} < {sb}");
+        }
+    }
+
+    #[test]
+    fn the_rank_has_two_values_and_release_is_above_tail() {
+        assert!(ReleaseRank::Tail < ReleaseRank::Release);
+        assert_eq!(ReleaseRank::Tail.value(), 0);
+        assert_eq!(ReleaseRank::Release.value(), 1);
+        assert!(ReleaseRank::Tail.value() < ReleaseRank::Release.value());
+        for rank in [ReleaseRank::Tail, ReleaseRank::Release] {
+            assert_eq!(ReleaseRank::from_value(rank.value()), Some(rank));
+            let json = serde_json::to_string(&rank).unwrap();
+            assert_eq!(json, rank.value().to_string());
+            assert_eq!(serde_json::from_str::<ReleaseRank>(&json).unwrap(), rank);
+        }
+        for value in [-1, 2, i64::MAX] {
+            assert_eq!(ReleaseRank::from_value(value), None);
+            assert_eq!(
+                ReleaseRank::try_from(value),
+                Err(ReleaseRankValueError { value })
+            );
+        }
+        assert!(serde_json::from_str::<ReleaseRank>("2").is_err());
+        let release = name("1.2.3");
+        assert_eq!(release.rank(), ReleaseRank::Release);
+        assert_eq!(release.tail(), "");
+        assert_eq!(
+            release.point(),
+            VersionPoint::release(release.version().value())
+        );
+        assert_eq!(name("1.2.3-rc.1").rank(), ReleaseRank::Tail);
+    }
+
+    #[test]
+    fn two_tails_of_one_release_are_equal_on_the_axis_and_differ_by_text() {
+        let rc = name("1.2.3-rc.1");
+        let beta = name("1.2.3-beta");
+        assert_eq!(rc.release_order(&beta), Ordering::Equal);
+        assert_eq!(beta.release_order(&rc), Ordering::Equal);
+        assert_eq!(rc.point(), beta.point());
+        assert_ne!(rc.tail(), beta.tail());
+        assert_ne!(rc, beta);
+    }
+
+    #[test]
+    fn the_tail_text_round_trips_byte_for_byte() {
+        for (input, tail, build) in [
+            ("1.2.3-rc.1", "rc.1", ""),
+            ("1.2.3-SNAPSHOT", "SNAPSHOT", ""),
+            ("1.2.3-foo", "foo", ""),
+            ("1.2.3-RC1", "RC1", ""),
+            ("1.2.3-rc.01", "rc.01", ""),
+            ("1.2.3-alpha-1+build", "alpha-1", "build"),
+            ("1.2.3-x.7.y-z+sha.abc.0", "x.7.y-z", "sha.abc.0"),
+        ] {
+            let parsed = name(input);
+            assert_eq!(parsed.tail(), tail, "{input}");
+            assert_eq!(parsed.build(), build, "{input}");
+            assert_eq!(parsed.rank(), ReleaseRank::Tail, "{input}");
+            let rebuilt = if build.is_empty() {
+                format!("1.2.3-{tail}")
+            } else {
+                format!("1.2.3-{tail}+{build}")
+            };
+            assert_eq!(rebuilt, input);
+        }
+    }
+
+    #[test]
+    fn build_metadata_is_kept_and_never_orders() {
+        let plain = name("1.2.3");
+        let built = name("1.2.3+build.7");
+        assert_eq!(plain.build(), "");
+        assert_eq!(built.build(), "build.7");
+        assert_eq!(built.tail(), "");
+        assert_eq!(built.rank(), ReleaseRank::Release);
+        assert_eq!(plain.release_order(&built), Ordering::Equal);
+        assert_eq!(plain.point(), built.point());
+        let rc = name("1.2.3-rc.1+sha.abc");
+        let rc_other = name("1.2.3-rc.1+sha.def");
+        assert_eq!(rc.release_order(&rc_other), Ordering::Equal);
+        assert_eq!(rc.tail(), "rc.1");
+        assert_eq!(rc.build(), "sha.abc");
+    }
+
+    #[test]
+    fn malformed_release_names_are_refused() {
+        for input in [
+            "1.2.3-",
+            "1.2.3+",
+            "1.2.3-rc..1",
+            "1.2.3-.rc",
+            "1.2.3-rc.",
+            "1.2.3-rc.1+",
+            "1.2.3-rc_1",
+            "1.2.3+a+b",
+            "1.2.3- rc",
+            "1.2.3-ré",
+        ] {
+            let tail = ReleaseNameParseError::Tail {
+                input: input.to_owned(),
+            };
+            assert_eq!(ReleaseName::parse(input), Err(tail), "{input}");
+        }
+        let shape = SemverParseError::Shape {
+            input: "1.2".to_owned(),
+        };
+        let core = ReleaseNameParseError::Core(shape);
+        assert_eq!(ReleaseName::parse("1.2-rc.1"), Err(core));
+        assert!(matches!(
+            ReleaseName::parse("01.2.3-rc"),
+            Err(ReleaseNameParseError::Core(
+                SemverParseError::Component { .. }
+            ))
+        ));
+    }
 
     #[test]
     fn from_semver_packs_expected_bits() {

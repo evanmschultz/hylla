@@ -9,6 +9,7 @@
 //! for repeatedly.
 
 pub mod artifact;
+pub mod axes;
 pub mod blob;
 pub mod board_embedding;
 pub mod changeset;
@@ -35,6 +36,10 @@ pub mod veracity;
 pub mod weights;
 
 pub use artifact::ArtifactRef;
+pub use axes::{
+    Axis, AxisError, AxisSelect, GitPair, GitPredicate, NO_GIT, NO_VERSION, OPEN, SnapshotPair,
+    TailRule, VersionPair, VersionPoint, VersionPredicate,
+};
 pub use blob::{BlobError, BlobRef};
 pub use changeset::{ChangeSet, ChangeSetError};
 pub use cursor::Cursor;
@@ -54,7 +59,8 @@ pub use node::{
 pub use page::Page;
 pub use query::{EdgeQuery, NodeQuery, SnapshotPredicate};
 pub use release::{
-    ReleaseStamp, SemverComponent, Version, VersionInfo, VersionScheme, VersionSchemeParseError,
+    ReleaseName, ReleaseNameParseError, ReleaseRank, ReleaseRankValueError, ReleaseStamp,
+    SemverComponent, Version, VersionInfo, VersionScheme, VersionSchemeParseError,
 };
 pub use report::ApplyReport;
 pub use scope::{EvictIdBounds, Scope, corpus_concept_namespace, evict_id_bounds};
