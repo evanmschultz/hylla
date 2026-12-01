@@ -178,6 +178,9 @@ pub struct StoreRow {
     pub recovered: u32,
     pub claims: Vec<String>,
     pub releases: u32,
+    /// Writes each claim, then never answers it: a claim whose caller is
+    /// stopped while the store writes it.
+    pub claim_unanswered: bool,
     /// Each call that names a generation, and the generation it named.
     pub generations: Vec<(String, String)>,
     /// Runs inside each renew.
@@ -281,21 +284,27 @@ impl Store for FakeStore {
     }
 
     async fn claim(&self, owner: &str, lease_ms: i64) -> Result<Option<Fence>, PortError> {
-        self.call("claim", |row, now| {
-            if row.owner.is_some() && row.lease_until_ms > now {
-                return Ok(None);
-            }
-            row.owner = Some(owner.to_owned());
-            row.epoch += 1;
-            row.lease_until_ms = now + lease_ms;
-            row.claims.push(owner.to_owned());
-            Ok(Some(Fence {
-                owner: owner.to_owned(),
-                epoch: row.epoch,
-                lease_until_ms: row.lease_until_ms,
-            }))
-        })
-        .await
+        let claimed = self
+            .call("claim", |row, now| {
+                if row.owner.is_some() && row.lease_until_ms > now {
+                    return Ok(None);
+                }
+                row.owner = Some(owner.to_owned());
+                row.epoch += 1;
+                row.lease_until_ms = now + lease_ms;
+                row.claims.push(owner.to_owned());
+                Ok(Some(Fence {
+                    owner: owner.to_owned(),
+                    epoch: row.epoch,
+                    lease_until_ms: row.lease_until_ms,
+                }))
+            })
+            .await;
+        let unanswered = self.row().claim_unanswered;
+        if unanswered {
+            std::future::pending::<()>().await;
+        }
+        claimed
     }
 
     async fn renew(&self, fence: &Fence, lease_ms: i64) -> Result<Fenced<Fence>, PortError> {
@@ -317,6 +326,17 @@ impl Store for FakeStore {
     async fn release(&self, fence: &Fence) -> Result<(), PortError> {
         self.call("release", |row, _| {
             if row.owner.as_deref() == Some(fence.owner.as_str()) && row.epoch == fence.epoch {
+                row.owner = None;
+                row.releases += 1;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn release_owner(&self, owner: &str) -> Result<(), PortError> {
+        self.call("release_owner", |row, _| {
+            if row.owner.as_deref() == Some(owner) {
                 row.owner = None;
                 row.releases += 1;
             }
@@ -754,6 +774,7 @@ impl Rig {
                 recovered: 0,
                 claims: Vec::new(),
                 releases: 0,
+                claim_unanswered: false,
                 generations: Vec::new(),
                 on_renew: None,
                 admission_error: None,
