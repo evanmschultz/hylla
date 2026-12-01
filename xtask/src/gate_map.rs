@@ -3818,9 +3818,12 @@ mod tests {
         }
     }
 
+    /// The real-app harness's module name. It is a helper: a function it holds is no test.
+    const HARNESS: &str = "real_app";
+
     /// The files under `tests` that hold tests: each `tests/*.rs` program, each `tests/it/*.rs`
-    /// module and each module folder of `tests/it`. The real-app harness, `real_app/`, is a
-    /// helper: a function it holds is no test.
+    /// module and each module folder of `tests/it`, but never the harness module of `it`, as
+    /// `real_app.rs` or `real_app/`.
     fn test_files(tests: &Path) -> Vec<PathBuf> {
         let rs_in = |dir: &Path| -> Vec<PathBuf> {
             std::fs::read_dir(dir)
@@ -3832,10 +3835,14 @@ mod tests {
         let mut files = rs_in(tests);
         let one = tests.join("it");
         if one.is_dir() {
-            files.extend(rs_in(&one));
+            files.extend(
+                rs_in(&one)
+                    .into_iter()
+                    .filter(|p| p.file_stem().is_none_or(|s| s != HARNESS)),
+            );
             for entry in std::fs::read_dir(&one).unwrap() {
                 let path = entry.unwrap().path();
-                if path.is_dir() && path.join("mod.rs").is_file() && !path.ends_with("real_app") {
+                if path.is_dir() && path.join("mod.rs").is_file() && !path.ends_with(HARNESS) {
                     rs_files(&path, &mut files);
                 }
             }
@@ -3857,6 +3864,7 @@ mod tests {
             ("it/nested/mod.rs", "mod inner;"),
             ("it/nested/inner.rs", "fn c() {}"),
             ("it/real_app/mod.rs", "fn helper() {}"),
+            ("it/real_app.rs", "fn helper() {}"),
         ] {
             let path = tests.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4196,13 +4204,60 @@ GATE_FLAKES=/owned/flakes
         ));
     }
 
-    /// The real-app filter carries the card-text suite.
+    /// Whether `term` runs each of its suites whole: one `binary(…)` of a program, or one
+    /// module regex of `it`, with no other condition after it.
+    fn selects_whole(term: &RealAppTerm<'_>) -> bool {
+        let text = term
+            .text
+            .strip_prefix("package(=hylla-app) & ")
+            .unwrap_or(term.text);
+        match term.layout {
+            Layout::Program => text.starts_with("binary(") && !text.contains(" & "),
+            Layout::Module => text
+                .strip_prefix("binary(=it) & test(/^")
+                .and_then(|rest| rest.split_once("::/)"))
+                .is_some_and(|(_, after)| after.trim().is_empty()),
+        }
+    }
+
+    /// Whether `filter` runs `suite` whole, in either layout.
+    fn runs_whole(filter: &str, suite: &str) -> bool {
+        real_app_terms(filter)
+            .iter()
+            .any(|t| selects_whole(t) && t.suites.iter().any(|s| s == suite))
+    }
+
+    /// The control on the two whole-suite checks: a term with another condition, or a fuzzy
+    /// `test(…)`, does not run its suite whole.
+    #[test]
+    fn a_suite_with_another_condition_is_not_run_whole() {
+        for filter in [
+            "binary(real_app_x)",
+            "binary(=real_app_x)",
+            "package(=hylla-app) & binary(=it) & test(/^real_app_(x|y)::/)",
+        ] {
+            assert!(runs_whole(filter, "real_app_x"), "{filter}");
+        }
+        for filter in [
+            "binary(real_app_x) & not test(=t)",
+            "binary(real_app_x) & test(=t)",
+            "test(real_app_x)",
+            "binary(=it) & test(/^real_app_x::/) & not test(=real_app_x::t)",
+        ] {
+            assert!(!runs_whole(filter, "real_app_x"), "{filter}");
+        }
+        assert!(runs_whole(MOVED_REAL_APP_FILTER, "real_app_card_text"));
+        assert!(runs_whole(
+            MOVED_REAL_APP_FILTER,
+            "real_app_exit_failure_visual"
+        ));
+    }
+
+    /// The real-app filter runs the card-text suite whole.
     #[test]
     fn the_real_app_filter_runs_the_card_text_binary() {
         assert!(
-            real_app_terms(REAL_APP_FILTER)
-                .iter()
-                .any(|t| t.suites.iter().any(|s| s == "real_app_card_text")),
+            runs_whole(REAL_APP_FILTER, "real_app_card_text"),
             "the real-app filter leaves out real_app_card_text: {REAL_APP_FILTER}"
         );
     }
@@ -4254,9 +4309,7 @@ GATE_FLAKES=/owned/flakes
     #[test]
     fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
         assert!(
-            real_app_terms(REAL_APP_FILTER)
-                .iter()
-                .any(|t| t.suites.iter().any(|s| s == "real_app_exit_failure_visual")),
+            runs_whole(REAL_APP_FILTER, "real_app_exit_failure_visual"),
             "the exit-failure visual tests must run: {REAL_APP_FILTER}"
         );
     }

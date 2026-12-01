@@ -2680,28 +2680,61 @@ mod tests {
     /// Tauri crate's nextest declares the profile whose JUnit report it reads.
     #[test]
     fn the_real_app_harness_and_profile_speak_this_steps_names() {
-        // The harness is a helper of each real-app test file, or of the one program they share.
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src-tauri/tests");
-        let path = ["real_app/mod.rs", "it/real_app/mod.rs"]
-            .map(|p| tests.join(p))
-            .into_iter()
-            .find(|p| p.is_file())
-            .expect("the real-app harness in tests/real_app/ or tests/it/real_app/");
-        let harness = std::fs::read_to_string(&path).unwrap();
-        for want in [
-            format!("pub const REPORT_DIR_ENV: &str = \"{REALAPP_REPORT_DIR}\";"),
-            format!("pub const GATE_REPORTER_ENV: &str = \"{REALAPP_REPORTER}\";"),
-            format!(".env(\"{VITEST_REPORT_VAR}\", gate_report(&report))"),
-            "format!(\"{}.json\", self.test)".to_owned(),
-            "format!(\"{}.gate.json\", self.test)".to_owned(),
-        ] {
-            assert!(harness.contains(&want), "real_app/mod.rs lacks {want}");
+        let paths = real_app_harnesses(&tests);
+        assert!(
+            !paths.is_empty(),
+            "no real-app harness in {}: tests/real_app/ or tests/it/real_app",
+            tests.display()
+        );
+        for path in paths {
+            let harness = std::fs::read_to_string(&path).unwrap();
+            for want in [
+                format!("pub const REPORT_DIR_ENV: &str = \"{REALAPP_REPORT_DIR}\";"),
+                format!("pub const GATE_REPORTER_ENV: &str = \"{REALAPP_REPORTER}\";"),
+                format!(".env(\"{VITEST_REPORT_VAR}\", gate_report(&report))"),
+                "format!(\"{}.json\", self.test)".to_owned(),
+                "format!(\"{}.gate.json\", self.test)".to_owned(),
+            ] {
+                assert!(harness.contains(&want), "{} lacks {want}", path.display());
+            }
         }
         let config: toml::Value =
             toml::from_str(include_str!("../../app/src-tauri/.config/nextest.toml")).unwrap();
         assert_eq!(
             config["profile"]["gate-flakes"]["junit"]["path"].as_str(),
             Some("junit.xml")
+        );
+    }
+
+    /// Every real-app harness under `tests`: the helper of each real-app program,
+    /// `real_app/mod.rs`, and the module of the one program they share, `it/real_app/mod.rs` or
+    /// `it/real_app.rs`. A half-done move can leave two, and each compiles into a program.
+    fn real_app_harnesses(tests: &Path) -> Vec<std::path::PathBuf> {
+        ["real_app/mod.rs", "it/real_app/mod.rs", "it/real_app.rs"]
+            .map(|p| tests.join(p))
+            .into_iter()
+            .filter(|p| p.is_file())
+            .collect()
+    }
+
+    /// The control on the harness check: with a harness in both places, both are read.
+    #[test]
+    fn every_real_app_harness_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path();
+        assert!(real_app_harnesses(tests).is_empty());
+        for rel in ["real_app/mod.rs", "it/real_app/mod.rs"] {
+            let path = tests.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        assert_eq!(
+            real_app_harnesses(tests),
+            [
+                tests.join("real_app/mod.rs"),
+                tests.join("it/real_app/mod.rs")
+            ]
         );
     }
 

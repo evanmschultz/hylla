@@ -28,12 +28,19 @@ fn config(rel: &str) -> toml::Value {
     toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn default_overrides(config: &toml::Value) -> Vec<&toml::Value> {
-    config["profile"]["default"]
-        .get("overrides")
+/// The overrides of `profile` in `config`, none when it declares none.
+fn overrides<'a>(config: &'a toml::Value, profile: &str) -> Vec<&'a toml::Value> {
+    config
+        .get("profile")
+        .and_then(|p| p.get(profile))
+        .and_then(|p| p.get("overrides"))
         .and_then(toml::Value::as_array)
         .map(|a| a.iter().collect())
         .unwrap_or_default()
+}
+
+fn default_overrides(config: &toml::Value) -> Vec<&toml::Value> {
+    overrides(config, "default")
 }
 
 /// Each argument of `call` (`binary(=`, `package(=`, `test(=`) in `filter`, up to its `)`.
@@ -63,16 +70,24 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 const ONE_PROGRAM: &str = "it";
 
 /// What one filter selects by name: the programs it names, the test files it names (as programs,
-/// or as modules of [`ONE_PROGRAM`]), which of those are modules, its exact tests, each with the
-/// test file it sits in when the filter names one and its name inside that file, and what it
-/// writes that this cannot read under [`ONE_PROGRAM`].
+/// or as modules of [`ONE_PROGRAM`]; [`ONE_PROGRAM`] itself when it selects all of it), which of
+/// those are modules, its exact tests, and what it writes that this cannot read.
 #[derive(Debug, Default, PartialEq)]
 struct Selection {
     binaries: Vec<String>,
     suites: Vec<String>,
     modules: Vec<String>,
-    tests: Vec<(Option<String>, String)>,
+    tests: Vec<Exact>,
     problems: Vec<String>,
+}
+
+/// One exact test a filter names: the test file it sits in when the filter names one, whether
+/// that file is a module of [`ONE_PROGRAM`], and its name inside that file.
+#[derive(Debug, PartialEq)]
+struct Exact {
+    file: Option<String>,
+    module: bool,
+    name: String,
 }
 
 /// Adds the test file `name` to `s` once.
@@ -100,6 +115,22 @@ enum Token<'a> {
     Or,
 }
 
+/// The filterset functions nextest knows. Any other word before a `(`, such as `not`, is an
+/// operator before a group.
+const PREDICATES: [&str; 11] = [
+    "all",
+    "binary",
+    "binary_id",
+    "default",
+    "deps",
+    "kind",
+    "none",
+    "package",
+    "platform",
+    "rdeps",
+    "test",
+];
+
 /// `filter`'s calls, parentheses and unions in order. A regex argument runs to its closing `/)`,
 /// so a group inside it splits nothing.
 fn tokens(filter: &str) -> Vec<Token<'_>> {
@@ -114,7 +145,7 @@ fn tokens(filter: &str) -> Vec<Token<'_>> {
                 i += 1;
             }
             let word = &filter[start..i];
-            if bytes.get(i) == Some(&b'(') {
+            if bytes.get(i) == Some(&b'(') && PREDICATES.contains(&word) {
                 let rest = &filter[i + 1..];
                 let len = if let Some(regex) = rest.strip_prefix('/') {
                     regex.find("/)").map(|n| n + 2)
@@ -151,6 +182,29 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// The plain names `first` stands for, each without its `r#`: itself, or for `prefix(a|b)`
+/// `prefixa` and `prefixb`. `None` when one is no plain name.
+fn group_names(first: &str) -> Option<Vec<String>> {
+    let names: Vec<String> = match first.split_once('(') {
+        Some((prefix, group)) => group
+            .strip_suffix(')')?
+            .split('|')
+            .map(|alt| format!("{prefix}{alt}"))
+            .collect(),
+        None => vec![first.to_owned()],
+    };
+    names
+        .iter()
+        .all(|n| plain(n))
+        .then(|| names.iter().map(|n| unraw(n).to_owned()).collect())
+}
+
+/// The programs a `/^…$/` regex of `binary(…)` names: `^x$` names `x`, and `^prefix(a|b)$`
+/// names `prefixa` and `prefixb`. `None` for any other regex.
+fn regex_programs(regex: &str) -> Option<Vec<String>> {
+    group_names(regex.strip_prefix("/^")?.strip_suffix("$/")?)
+}
+
 /// The modules a `/^…::/` regex of [`ONE_PROGRAM`] names: `^m::` or `^m::inner::` names `m`,
 /// and `^prefix(a|b)::` names `prefixa` and `prefixb`. `None` for any other regex.
 fn regex_modules(regex: &str) -> Option<Vec<String>> {
@@ -173,18 +227,7 @@ fn regex_modules(regex: &str) -> Option<Vec<String>> {
     if !inner.is_empty() && !inner.split("::").all(plain) {
         return None;
     }
-    let names: Vec<String> = match first.split_once('(') {
-        Some((prefix, group)) => group
-            .strip_suffix(')')?
-            .split('|')
-            .map(|alt| format!("{prefix}{alt}"))
-            .collect(),
-        None => vec![first.to_owned()],
-    };
-    names
-        .iter()
-        .all(|n| plain(n))
-        .then(|| names.iter().map(|n| unraw(n).to_owned()).collect())
+    group_names(first)
 }
 
 /// The program the selectors after a `binary(…)` or `kind(…)` belong to: [`ONE_PROGRAM`], or
@@ -199,33 +242,53 @@ enum Scope {
 /// program the nearest `binary(…)` or `kind(…)` before it names, until a `|` beside that call,
 /// the end of the parentheses around it, or a `package(…)`: `binary(=it) & (test(=m::a) |
 /// test(=m::b)) | binary(=x)`. A test of [`ONE_PROGRAM`] is always `module::name`, so a
-/// `test(=…)` there without a module, or a regex there that names no module, is a problem.
+/// `test(=…)` there without a module, or a regex there that names no module, is a problem; a
+/// `binary(=it)` with no `test(…)` after it selects all of [`ONE_PROGRAM`]. A `binary(/…/)`
+/// regex this cannot read, and a `binary_id(…)`, are problems too.
 fn selection(filter: &str) -> Selection {
     let mut s = Selection::default();
     let mut depth = 0usize;
-    let mut scope: Option<(usize, Scope)> = None;
+    // The open scope: its depth, its program, and whether a `test(…)` selected inside it.
+    let mut scope: Option<(usize, Scope, bool)> = None;
+    let end = |s: &mut Selection, scope: Option<(usize, Scope, bool)>| {
+        if let Some((_, Scope::One, false)) = scope {
+            suite(s, ONE_PROGRAM);
+        }
+    };
     for token in tokens(filter) {
         match token {
             Token::Open => depth += 1,
             Token::Close => {
                 depth = depth.saturating_sub(1);
-                if scope.as_ref().is_some_and(|(d, _)| depth < *d) {
-                    scope = None;
+                if scope.as_ref().is_some_and(|(d, ..)| depth < *d) {
+                    end(&mut s, scope.take());
                 }
             }
             Token::Or => {
-                if scope.as_ref().is_some_and(|(d, _)| depth == *d) {
-                    scope = None;
+                if scope.as_ref().is_some_and(|(d, ..)| depth == *d) {
+                    end(&mut s, scope.take());
                 }
             }
-            Token::Call("package", _) => scope = None,
+            Token::Call("package", _) => end(&mut s, scope.take()),
             Token::Call("binary", arg) => {
+                end(&mut s, scope.take());
                 let exact = arg.strip_prefix('=');
-                if let Some(binary) = exact {
-                    s.binaries.push(binary.to_owned());
+                let programs = match exact {
+                    Some(binary) => vec![binary.to_owned()],
+                    None if arg.starts_with('/') => regex_programs(arg).unwrap_or_else(|| {
+                        s.problems.push(format!(
+                            "`binary({arg})` names no program this reads: write `binary(=name)` \
+                             or `binary(/^prefix(a|b)$/)`"
+                        ));
+                        Vec::new()
+                    }),
+                    None => Vec::new(),
+                };
+                for binary in programs {
                     if binary != ONE_PROGRAM {
-                        suite(&mut s, binary);
+                        suite(&mut s, &binary);
                     }
+                    s.binaries.push(binary);
                 }
                 scope = Some((
                     depth,
@@ -233,40 +296,67 @@ fn selection(filter: &str) -> Selection {
                         Some(ONE_PROGRAM) => Scope::One,
                         other => Scope::Program(other.map(str::to_owned)),
                     },
+                    false,
                 ));
             }
-            Token::Call("kind", _) => scope = Some((depth, Scope::Program(None))),
-            Token::Call("test", arg) => match (scope.as_ref().map(|(_, s)| s), arg.strip_prefix('=')) {
-                (Some(Scope::One), Some(name)) => match name.split_once("::") {
-                    Some((m, rest)) if plain(m) => {
-                        module(&mut s, unraw(m));
-                        s.tests.push((Some(unraw(m).to_owned()), rest.to_owned()));
-                    }
-                    _ => s.problems.push(format!(
-                        "`test(={name})` under `binary(={ONE_PROGRAM})` names no module; \
-                         every test of `{ONE_PROGRAM}` is `module::name`"
-                    )),
-                },
-                (Some(Scope::One), None) => match regex_modules(arg) {
-                    Some(modules) => {
-                        for m in modules {
-                            module(&mut s, &m);
-                        }
-                    }
-                    None => s.problems.push(format!(
-                        "`test({arg})` under `binary(={ONE_PROGRAM})` names no module this reads: \
-                         write `test(/^module::/)`, `test(/^prefix(a|b)::/)` or `test(=module::name)`"
-                    )),
-                },
-                (Some(Scope::Program(program)), Some(name)) => {
-                    s.tests.push((program.clone(), name.to_owned()));
+            Token::Call("binary_id", arg) => {
+                end(&mut s, scope.take());
+                s.problems.push(format!(
+                    "`binary_id({arg})` is not read here: write `package(=…) & binary(=…)`"
+                ));
+                scope = Some((depth, Scope::Program(None), false));
+            }
+            Token::Call("kind", _) => {
+                end(&mut s, scope.take());
+                scope = Some((depth, Scope::Program(None), false));
+            }
+            Token::Call("test", arg) => {
+                if let Some((_, _, selected)) = scope.as_mut() {
+                    *selected = true;
                 }
-                (None, Some(name)) => s.tests.push((None, name.to_owned())),
-                (_, None) => {}
-            },
+                match (scope.as_ref().map(|(_, s, _)| s), arg.strip_prefix('=')) {
+                    (Some(Scope::One), Some(name)) => match name.split_once("::") {
+                        Some((m, rest)) if plain(m) => {
+                            module(&mut s, unraw(m));
+                            s.tests.push(Exact {
+                                file: Some(unraw(m).to_owned()),
+                                module: true,
+                                name: rest.to_owned(),
+                            });
+                        }
+                        _ => s.problems.push(format!(
+                            "`test(={name})` under `binary(={ONE_PROGRAM})` names no module; \
+                             every test of `{ONE_PROGRAM}` is `module::name`"
+                        )),
+                    },
+                    (Some(Scope::One), None) => match regex_modules(arg) {
+                        Some(modules) => {
+                            for m in modules {
+                                module(&mut s, &m);
+                            }
+                        }
+                        None => s.problems.push(format!(
+                            "`test({arg})` under `binary(={ONE_PROGRAM})` names no module this reads: \
+                             write `test(/^module::/)`, `test(/^prefix(a|b)::/)` or `test(=module::name)`"
+                        )),
+                    },
+                    (Some(Scope::Program(program)), Some(name)) => s.tests.push(Exact {
+                        file: program.clone(),
+                        module: false,
+                        name: name.to_owned(),
+                    }),
+                    (None, Some(name)) => s.tests.push(Exact {
+                        file: None,
+                        module: false,
+                        name: name.to_owned(),
+                    }),
+                    (_, None) => {}
+                }
+            }
             Token::Call(..) => {}
         }
     }
+    end(&mut s, scope.take());
     s
 }
 
@@ -280,26 +370,55 @@ fn test_names(filter: &str) -> Vec<String> {
     selection(filter)
         .tests
         .into_iter()
-        .map(|(_, t)| t)
+        .map(|t| t.name)
         .collect()
 }
 
 /// `filter`'s exact tests, each with its test file, when the filter names one, and its name
 /// inside that file: the same in either layout.
 fn placed_tests(filter: &str) -> Vec<(Option<String>, String)> {
-    selection(filter).tests
+    selection(filter)
+        .tests
+        .into_iter()
+        .map(|t| (t.file, t.name))
+        .collect()
 }
 
 /// Whether `main`, the text of a `tests/it/main.rs`, declares the module `name`.
 fn declares(main: &str, name: &str) -> bool {
-    main.lines().any(|line| {
-        let line = line.trim();
-        let line = line
-            .strip_prefix("pub(crate) ")
-            .or_else(|| line.strip_prefix("pub "))
-            .unwrap_or(line);
-        line == format!("mod {name};") || line == format!("mod r#{name};")
-    })
+    main.lines()
+        .any(|line| declared_module(line).is_some_and(|m| unraw(m) == name))
+}
+
+/// The module one line declares, `mod x;`, after its attributes and its visibility and before a
+/// trailing comment.
+fn declared_module(line: &str) -> Option<&str> {
+    let mut line = line.split("//").next()?.trim();
+    while let Some(rest) = line.strip_prefix("#[") {
+        let mut depth = 1usize;
+        let close = rest.char_indices().find_map(|(at, c)| {
+            match c {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(at)
+        })?;
+        line = rest[close + 1..].trim_start();
+    }
+    if let Some(rest) = line.strip_prefix("pub") {
+        line = match rest.strip_prefix('(') {
+            Some(scoped) => scoped[scoped.find(')')? + 1..].trim_start(),
+            None if rest.starts_with(char::is_whitespace) => rest.trim_start(),
+            None => line,
+        };
+    }
+    let rest = line.strip_prefix("mod")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let name = rest.trim().strip_suffix(';')?.trim_end();
+    plain(name).then_some(name)
 }
 
 /// The test files directly in `one`, a crate's `tests/it`, that its `main.rs` does not
@@ -366,10 +485,10 @@ fn missing_names(dir: &Path, filter: &str) -> Vec<String> {
     let mut files = Vec::new();
     sources(dir, &mut files);
     let text = read(&files);
-    for (file, test) in &s.tests {
-        let name = test.rsplit("::").next().unwrap();
+    for test in &s.tests {
+        let name = test.name.rsplit("::").next().unwrap();
         let declared = format!("fn {name}(");
-        let module = file.as_ref().filter(|f| s.modules.contains(f));
+        let module = test.file.as_ref().filter(|_| test.module);
         let found = match module {
             Some(module) => {
                 let mut files = Vec::new();
@@ -521,12 +640,19 @@ fn deadline_split_problems(config: &toml::Value) -> Vec<String> {
     for filter in &timing {
         let s = selection(filter);
         problems.extend(s.problems.iter().map(|p| format!("{p}: {filter}")));
-        for (file, test) in &s.tests {
+        // By name only, so a filter that names no program or names it loosely is read too; a
+        // module's test also by its whole name `module::name`.
+        for test in &s.tests {
+            let whole = test
+                .file
+                .as_ref()
+                .filter(|_| test.module)
+                .map(|m| format!("{m}::{}", test.name));
             if DEADLINE_TESTS
                 .iter()
-                .any(|(f, t)| *t == test && f.map(str::to_owned) == *file)
+                .any(|(_, t)| *t == test.name || whole.as_deref() == Some(*t))
             {
-                problems.push(format!("{test} is in timing: {filter}"));
+                problems.push(format!("{} is in timing: {filter}", test.name));
             }
         }
         if s.suites.iter().any(|s| s == DEADLINE_BINARY) {
@@ -626,6 +752,11 @@ fn the_deadline_split_reads_the_same_after_the_move() {
             "test(=a_dead_daemon",
             "names no module",
         ),
+        (
+            "binary(=it) & test(/^board_search_held_lock::/)",
+            "binary(=it) & test(/^board_search_held_lock::/) | binary(=it)",
+            "the deadline group's whole targets",
+        ),
     ] {
         assert_eq!(moved.matches(from).count(), 1, "{from}");
         let config: toml::Value = toml::from_str(&moved.replacen(from, to, 1)).unwrap();
@@ -634,6 +765,63 @@ fn the_deadline_split_reads_the_same_after_the_move() {
             problems.iter().any(|p| p.contains(why)),
             "{to}: {problems:?}"
         );
+    }
+}
+
+/// `config` with one more `timing` override, for `filter`.
+fn with_timing(mut config: toml::Value, filter: &str) -> toml::Value {
+    let mut entry = toml::map::Map::new();
+    entry.insert("filter".to_owned(), filter.into());
+    entry.insert("test-group".to_owned(), "timing".into());
+    config
+        .get_mut("profile")
+        .and_then(|p| p.get_mut("default"))
+        .and_then(|p| p.get_mut("overrides"))
+        .and_then(toml::Value::as_array_mut)
+        .expect("[[profile.default.overrides]]")
+        .push(toml::Value::Table(entry));
+    config
+}
+
+/// A deadline test put in `timing` is named whatever the filter writes before it: no program, a
+/// loose program, `kind(…)`, the wrong program, or its whole name under [`ONE_PROGRAM`]. nextest
+/// gives a test the group of the first override that matches it, so any of these, written first,
+/// would take it out of every round.
+#[test]
+fn a_deadline_test_in_timing_is_named_however_its_program_is_written() {
+    let path = repo().join(".config/nextest.toml");
+    let plain =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    for text in [plain, moved_config()] {
+        let config: toml::Value = toml::from_str(&text).unwrap();
+        for (filter, why) in [
+            (
+                "package(=hylla-sessions) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang)",
+                "a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang is in timing",
+            ),
+            (
+                "package(=hylla-sessions) & kind(test) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang)",
+                "a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang is in timing",
+            ),
+            (
+                "package(=hylla-sessions) & binary(daemon) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang)",
+                "a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang is in timing",
+            ),
+            (
+                "package(=hylla-runtime) & binary(=hylla_runtime) & test(=agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process)",
+                "agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process is in timing",
+            ),
+            (
+                "package(=hylla-runtime) & binary(=it) & test(=agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process)",
+                "tests::a_deadline_ends_the_agent_and_leaves_no_process is in timing",
+            ),
+        ] {
+            let problems = deadline_split_problems(&with_timing(config.clone(), filter));
+            assert!(
+                problems.iter().any(|p| p.contains(why)),
+                "{filter}: {problems:?}"
+            );
+        }
     }
 }
 
@@ -783,14 +971,18 @@ fn both_filter_forms_read_as_the_same_suites_and_tests() {
     assert_eq!(file.suites, ["hardening", "measure"]);
     assert_eq!(module.suites, file.suites);
     assert_eq!(module.binaries, ["it", "it"]);
-    let names = |s: &Selection| s.tests.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>();
+    let names = |s: &Selection| s.tests.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&file), ["a", "m::tests::b"]);
     assert_eq!(names(&module), names(&file));
     assert_eq!(
         module.tests[0],
-        (Some("hardening".to_owned()), "a".to_owned())
+        Exact {
+            file: Some("hardening".to_owned()),
+            module: true,
+            name: "a".to_owned()
+        }
     );
-    assert_eq!(module.tests[1].0, None);
+    assert_eq!(module.tests[1].file, None);
     // A regex that is no module prefix names no suite.
     assert!(suites("package(=p) & kind(lib) & test(/^lsp::pool::tests::/)").is_empty());
     assert!(suites("package(=p) & binary(=it) & test(/measure/)").is_empty());
@@ -926,7 +1118,7 @@ fn a_one_program_filter_this_cannot_read_is_named() {
     ] {
         let s = selection(filter);
         assert_eq!(
-            s.tests,
+            placed_tests(filter),
             [
                 (Some("m".to_owned()), "a".to_owned()),
                 (None, "x::b".to_owned())
@@ -937,6 +1129,225 @@ fn a_one_program_filter_this_cannot_read_is_named() {
     }
     let inside = selection("binary(=it) & (test(=m::a) | test(=n::b))");
     assert_eq!(inside.modules, ["m", "n"]);
+}
+
+/// An operator before a group, such as `not(`, opens a group and keeps the program around it,
+/// so a test after the group still belongs to that program; a `binary_id(…)` is named.
+#[test]
+fn an_operator_before_a_group_keeps_its_program() {
+    assert_eq!(
+        placed_tests("(binary(=it) & not(test(=m::a)) & test(=m::b))"),
+        [
+            (Some("m".to_owned()), "a".to_owned()),
+            (Some("m".to_owned()), "b".to_owned())
+        ]
+    );
+    let s = selection("package(=p) & binary_id(p::it) & test(=m::a)");
+    assert!(
+        s.problems.iter().any(|p| p.contains("binary_id(p::it)")),
+        "{s:?}"
+    );
+}
+
+/// A program `x` and a module `x` of the one program in one filter: each test is looked for
+/// where its own layout puts it.
+#[test]
+fn a_program_and_a_module_of_one_name_are_each_read_in_their_layout() {
+    let crate_dir = tempfile::tempdir().unwrap();
+    let tests = crate_dir.path().join("tests");
+    std::fs::create_dir_all(tests.join("it")).unwrap();
+    std::fs::write(tests.join("x.rs"), "#[test]\nfn t() {}\n").unwrap();
+    std::fs::write(tests.join("it/main.rs"), "mod x;\n").unwrap();
+    std::fs::write(tests.join("it/x.rs"), "#[test]\nfn u() {}\n").unwrap();
+    let filter = "binary(=x) & test(=t) | binary(=it) & test(=x::u)";
+    assert_eq!(
+        missing_names(crate_dir.path(), filter),
+        Vec::<String>::new()
+    );
+    let problems = missing_names(crate_dir.path(), "binary(=it) & test(=x::t)");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("no `fn t(` in test module `x`")),
+        "{problems:?}"
+    );
+}
+
+/// A `mod` line with attributes before it, a visibility, or a comment after it declares its
+/// module; a commented-out line, another name or an inline module does not.
+#[test]
+fn a_module_line_with_attributes_visibility_or_a_comment_declares_it() {
+    for line in [
+        "mod x;",
+        "  pub mod x;",
+        "pub(crate) mod x;",
+        "pub(super) mod x;",
+        "pub(in crate::a) mod x;",
+        "#[cfg(target_os = \"macos\")] mod x;",
+        "#[cfg(all(unix, not(test)))] #[path = \"../x/mod.rs\"] pub(crate) mod x;",
+        "mod x; // a note",
+        "mod r#x;",
+    ] {
+        assert!(declares(line, "x"), "{line}");
+    }
+    for line in [
+        "// mod x;",
+        "mod xy;",
+        "mod x {",
+        "modx;",
+        "pubmod x;",
+        "#[cfg(test)]",
+    ] {
+        assert!(!declares(line, "x"), "{line}");
+    }
+}
+
+/// What is wrong with the `real-app-window` group of a crate config, for the crate at `dir`: it
+/// runs one test at a time, `default` and `ci` put the same filters in it, each filter names a
+/// suite this reads, and every suite it names is there in the form it writes: a program
+/// `tests/x.rs`, or a module `tests/it/x.rs` declared in `tests/it/main.rs`.
+fn real_app_window_problems(config: &toml::Value, dir: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    if group_threads(config, "real-app-window") != Some(1) {
+        problems.push("[test-groups] real-app-window is not one thread".to_owned());
+    }
+    let filters = |profile: &str| -> Vec<String> {
+        overrides(config, profile)
+            .into_iter()
+            .filter(|o| {
+                o.get("test-group").and_then(toml::Value::as_str) == Some("real-app-window")
+            })
+            .map(|o| o["filter"].as_str().expect("a filter").to_owned())
+            .collect()
+    };
+    let (default, ci) = (filters("default"), filters("ci"));
+    if default.is_empty() {
+        problems.push("no override puts a test in real-app-window".to_owned());
+    }
+    if default != ci {
+        problems.push(format!(
+            "`default` and `ci` put different filters in real-app-window: {default:?}, {ci:?}"
+        ));
+    }
+    for filter in &default {
+        if selection(filter).suites.is_empty() {
+            problems.push(format!("real-app-window's filter names no suite: {filter}"));
+        }
+        problems.extend(
+            missing_names(dir, filter)
+                .into_iter()
+                .map(|p| format!("{p}: {filter}")),
+        );
+    }
+    problems
+}
+
+/// The Tauri crate's painting real-app tests run one at a time: every suite its
+/// `real-app-window` group names is there, in the form the filter writes, in both profiles.
+#[test]
+fn the_real_app_window_group_names_real_suites() {
+    let rel = "app/src-tauri/.config/nextest.toml";
+    let dir = repo().join("app/src-tauri");
+    let config = config(rel);
+    let problems = real_app_window_problems(&config, &dir);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    // The same group in the other layout's form: this reads it, and names each suite it misses.
+    let text = std::fs::read_to_string(repo().join(rel)).unwrap();
+    let flip = |text: &str, from: &str, to: &str| {
+        assert_eq!(text.matches(from).count(), 2, "{from} in {rel}");
+        text.replace(from, to)
+    };
+    let (from, to) = if text.contains("binary(=real_app_board_specs) | binary(/^real_app_(") {
+        (
+            "binary(=real_app_board_specs) | binary(/^real_app_(",
+            "package(=hylla-app) & binary(=it) & test(/^real_app_(board_specs|",
+        )
+    } else {
+        (
+            "package(=hylla-app) & binary(=it) & test(/^real_app_(board_specs|",
+            "binary(=real_app_board_specs) | binary(/^real_app_(",
+        )
+    };
+    let mut flipped = flip(&text, from, to);
+    flipped = if from.starts_with("binary") {
+        flip(
+            &flipped,
+            "update_keeps_shells)$/)",
+            "update_keeps_shells)::/)",
+        )
+    } else {
+        flip(
+            &flipped,
+            "update_keeps_shells)::/)",
+            "update_keeps_shells)$/)",
+        )
+    };
+    let problems = real_app_window_problems(&toml::from_str(&flipped).unwrap(), &dir);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("no test target") || p.contains("no test module")),
+        "{problems:?}"
+    );
+}
+
+/// The control on the guard above: a suite in the wrong form, a missing one, a filter that names
+/// nothing this reads, and two profiles that differ are each named.
+#[test]
+fn a_real_app_window_suite_missing_or_in_the_wrong_form_is_named() {
+    let crate_dir = tempfile::tempdir().unwrap();
+    let dir = crate_dir.path();
+    let tests = dir.join("tests");
+    std::fs::create_dir_all(tests.join("it")).unwrap();
+    std::fs::write(tests.join("real_app_a.rs"), "").unwrap();
+    std::fs::write(
+        tests.join("it/main.rs"),
+        "#[cfg(target_os = \"macos\")]\nmod real_app_b;\n",
+    )
+    .unwrap();
+    std::fs::write(tests.join("it/real_app_b.rs"), "").unwrap();
+    let config = |default: &str, ci: &str| -> toml::Value {
+        toml::from_str(&format!(
+            "[test-groups]\nreal-app-window = {{ max-threads = 1 }}\n\
+             [[profile.default.overrides]]\nfilter = '{default}'\ntest-group = \"real-app-window\"\n\
+             [[profile.ci.overrides]]\nfilter = '{ci}'\ntest-group = \"real-app-window\"\n"
+        ))
+        .unwrap()
+    };
+    let good = "binary(=real_app_a) | package(=hylla-app) & binary(=it) & test(/^real_app_b::/)";
+    assert_eq!(
+        real_app_window_problems(&config(good, good), dir),
+        Vec::<String>::new()
+    );
+    for (default, ci, why) in [
+        (
+            "binary(/^real_app_(a|b)$/)",
+            "binary(/^real_app_(a|b)$/)",
+            "no test target `real_app_b`",
+        ),
+        (
+            "binary(=it) & test(/^real_app_(a|b)::/)",
+            "binary(=it) & test(/^real_app_(a|b)::/)",
+            "no test module `real_app_a`",
+        ),
+        (
+            "binary(/^real_app_(a|gone)$/)",
+            "binary(/^real_app_(a|gone)$/)",
+            "no test target `real_app_gone`",
+        ),
+        (
+            "binary(/real_app/)",
+            "binary(/real_app/)",
+            "names no program this reads",
+        ),
+        (good, "binary(=real_app_a)", "different filters"),
+    ] {
+        let problems = real_app_window_problems(&config(default, ci), dir);
+        assert!(
+            problems.iter().any(|p| p.contains(why)),
+            "{default}: {problems:?}"
+        );
+    }
 }
 
 /// Every crate whose tests are modules of one program, `tests/it/main.rs`, declares each test
