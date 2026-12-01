@@ -783,12 +783,10 @@ mod tests {
 
     #[tokio::test]
     async fn threaded_resummarize_attempt_past_the_bound_reports_terminal_reject() {
-        // Finding S4 regression: BEFORE the fix `over_cap_event` hardcoded
-        // attempt 1, so a `resummarize` policy could NEVER report terminal reject
-        // — the terminal-reject bound was unreachable. With the caller-supplied attempt
-        // threaded through `EmbedGuard`, a pass that already exhausted the bound
-        // (attempt = MAX + 1) resolves the SUMMARY-phase `resummarize` policy to
-        // terminal `Reject`, proving the boundary is now reachable end to end.
+        // The attempt comes from the caller through `EmbedGuard`, so a pass
+        // that already used every attempt (MAX + 1) resolves the SUMMARY-phase
+        // `resummarize` policy to terminal `Reject`: the bound is reachable
+        // end to end.
         let concepts = concepts();
         let embedder = timed("http://127.0.0.1:0", "dead-model");
         let guard = EmbedGuard {
@@ -819,9 +817,9 @@ mod tests {
 
     #[tokio::test]
     async fn zero_resummarize_attempt_fails_loud_not_coerced() {
-        // Finding S5 at the pipeline seam: a guard carrying a 0 attempt (a
-        // mis-initialized 1-based counter) surfaces the typed matrix error rather
-        // than silently resolving as "try 1".
+        // At the pipeline seam, a guard carrying a 0 attempt (a 1-based counter
+        // set wrong) surfaces the typed matrix error rather than silently
+        // resolving as "try 1".
         let concepts = concepts();
         let embedder = timed("http://127.0.0.1:0", "dead-model");
         let guard = EmbedGuard {

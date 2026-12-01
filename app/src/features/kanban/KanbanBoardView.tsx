@@ -42,10 +42,10 @@ import {
   attachmentCount,
   columnLabel,
   layoutBoard,
-  onBoardFace,
   subCardCounts,
 } from "./board";
 import {
+  columnsShown,
   DEFAULT_SORT,
   MATCH_MARK,
   type MatchMark,
@@ -101,7 +101,7 @@ function markWords(mark: MatchMark | undefined): string {
 
 /**
  * Where the search found a card whose own text does not show why: in a
- * comment, a question, an answer, or by meaning (DL-560). Drawn only; the
+ * comment, a question, an answer, or by meaning. Drawn only; the
  * card's name says it.
  */
 function FoundMark({ mark }: { mark: MatchMark }): ReactElement {
@@ -587,7 +587,7 @@ function useSteadyCall<A extends unknown[], R>(
 
 const NO_KINDS: readonly KanbanTag[] = [];
 
-/** A lane's count beside its name: round, one digit a circle (DL-551). */
+/** A lane's count beside its name: round, one digit a circle. */
 export function ColumnCount({
   name,
   count,
@@ -904,20 +904,9 @@ export function KanbanBoardView({
   const layout = layoutBoard(board, runId);
   const shownBoard =
     shown ?? viewBoard(board, runId, DEFAULT_SORT, NO_FILTER).board;
-  const shownColumns = layoutBoard(shownBoard, runId).columns;
-  const drawnColumns = shownColumns.filter(
-    (c) => onlyColumn === null || c.name === onlyColumn,
-  );
-  // A sub-card is drawn on a column only as a search result named in
-  // `within`, whatever `shown` holds; otherwise it shows only in its parent's
-  // opened card ({@link onBoardFace}). The filter runs before the window is
-  // cut, so the count and every page are of the cards the column shows.
-  const columns = drawnColumns.map((c) => {
-    const boardCards = c.boardCards.filter(
-      (card) => onBoardFace(card) || within?.has(card.id) === true,
-    );
-    return { ...c, count: c.cards.length + boardCards.length, boardCards };
-  });
+  // The filter runs before the window is cut, so the count and every page
+  // are of the cards the column shows.
+  const columns = columnsShown(shownBoard, runId, onlyColumn, within);
   const subCards = useMemo(() => subCardCounts(board), [board]);
   const kinds = useSteady(board.card_kinds ?? NO_KINDS, sameKinds);
   // What each card is handed stays the same while it shows the same, so a
