@@ -19,6 +19,10 @@
 //! package and starts no edge. A dependency it requires that the lock pins is
 //! resolved; one the lock does not pin is unresolved, from the project with
 //! an empty version.
+//!
+//! An optional dependency the lock does not pin is counted in
+//! [`LockGraph::optional_not_locked`], never unresolved: npm installs one only
+//! where it is wanted. A peer dependency the lock does not pin gives nothing.
 
 use std::collections::BTreeMap;
 
@@ -89,9 +93,21 @@ struct RawV1Dep {
     dependencies: BTreeMap<String, RawV1Dep>,
 }
 
-/// One dependency: true when it is required (an optional or peer dependency
-/// may be absent from the tree), and the spec asked for.
-type Need = (bool, String);
+/// How a package needs one dependency, by the block that names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    /// `dependencies`, or a project's `devDependencies`: the lock must pin it.
+    Required,
+    /// `optionalDependencies`: installed only where it is wanted, so one the
+    /// lock does not pin is counted apart.
+    Optional,
+    /// `peerDependencies`: met by the dependant's tree; one the lock does not
+    /// pin gives nothing.
+    Peer,
+}
+
+/// One dependency: how it is wanted, and the spec asked for.
+type Need = (Want, String);
 
 /// One folder of the lock.
 enum Folder {
@@ -202,15 +218,15 @@ fn packages_folder(
     // are not in the lock.
     let mut needs = BTreeMap::new();
     let mut blocks = vec![
-        (package.peer_dependencies, false),
-        (package.dependencies, true),
-        (package.optional_dependencies, false),
+        (package.peer_dependencies, Want::Peer),
+        (package.dependencies, Want::Required),
+        (package.optional_dependencies, Want::Optional),
     ];
     if !installed {
-        blocks.push((package.dev_dependencies, true));
+        blocks.push((package.dev_dependencies, Want::Required));
     }
-    for (block, required) in blocks {
-        needs.extend(block.into_iter().map(|(n, spec)| (n, (required, spec))));
+    for (block, want) in blocks {
+        needs.extend(block.into_iter().map(|(n, spec)| (n, (want, spec))));
     }
     let version = package.version.filter(|_| !name.is_empty());
     Ok(Folder::Package {
@@ -244,7 +260,7 @@ fn flatten_v1(
                 needs: dep
                     .requires
                     .iter()
-                    .map(|(n, spec)| (n.clone(), (true, spec.clone())))
+                    .map(|(n, spec)| (n.clone(), (Want::Required, spec.clone())))
                     .collect(),
             },
         );
@@ -312,19 +328,25 @@ fn graph(folders: &BTreeMap<String, Folder>) -> LockGraph {
             continue;
         };
         let Some(version) = version else {
-            for (dep, (required, spec)) in needs {
-                if *required {
-                    graph.required(name, "", dep, spec, resolve(folders, path, dep));
+            for (dep, (want, spec)) in needs {
+                let target = resolve(folders, path, dep);
+                match want {
+                    Want::Required => graph.required(name, "", dep, spec, target),
+                    Want::Optional if target.is_none() => {
+                        graph.optional_not_locked(name, "", dep, spec);
+                    }
+                    Want::Optional | Want::Peer => {}
                 }
             }
             continue;
         };
         graph.pin(name, version);
-        for (dep, (required, spec)) in needs {
-            match resolve(folders, path, dep) {
-                Some((to_name, to_version)) => graph.edge(name, version, to_name, to_version),
-                None if *required => graph.unresolved(name, version, dep, spec),
-                None => {}
+        for (dep, (want, spec)) in needs {
+            match (resolve(folders, path, dep), want) {
+                (Some((to_name, to_version)), _) => graph.edge(name, version, to_name, to_version),
+                (None, Want::Required) => graph.unresolved(name, version, dep, spec),
+                (None, Want::Optional) => graph.optional_not_locked(name, version, dep, spec),
+                (None, Want::Peer) => {}
             }
         }
     }
@@ -536,19 +558,34 @@ mod tests {
     }
 
     /// A required dependency the tree does not hold is a warning listed with
-    /// the graph; a missing optional or peer one is nothing.
+    /// the graph; a missing optional one is counted apart, and a missing peer
+    /// one gives nothing.
     #[test]
-    fn an_unresolved_required_dependency_is_a_warning_not_a_failure() {
-        let graph = NpmManifestParser.parse_lock_graph(V3).unwrap();
-        assert_eq!(
-            graph.unresolved,
-            vec![UnresolvedDep {
-                from_package: "c".into(),
-                from_version: "1.0.0".into(),
-                dependency: "missing".into(),
-                requested: "^1.0.0".into(),
-            }]
-        );
+    fn a_missing_dependency_is_a_warning_a_count_or_nothing_by_its_block() {
+        let missing = UnresolvedDep {
+            from_package: "c".into(),
+            from_version: "1.0.0".into(),
+            dependency: "missing".into(),
+            requested: "^1.0.0".into(),
+        };
+        let versionless = r#"{
+          "lockfileVersion": 3,
+          "packages": {
+            "": { "optionalDependencies": { "gone": "^1.0.0" } }
+          }
+        }"#;
+        // V3: the root's `gone` and `a`'s `fsevents` are optional and not
+        // pinned; `a`'s peer `p` is not pinned either.
+        let cases: [(&str, &str, Vec<UnresolvedDep>, u64); 3] = [
+            ("v3", V3, vec![missing], 2),
+            ("v1", V1, Vec::new(), 0),
+            ("a project with no version", versionless, Vec::new(), 1),
+        ];
+        for (name, lock, unresolved, optional) in cases {
+            let graph = NpmManifestParser.parse_lock_graph(lock).unwrap();
+            assert_eq!(graph.unresolved, unresolved, "{name}");
+            assert_eq!(graph.optional_not_locked, optional, "{name}");
+        }
     }
 
     fn unresolved_of(lock: &str) -> Vec<(String, String, String, String)> {
@@ -636,6 +673,14 @@ mod tests {
         assert_eq!(
             unresolved_of(lock),
             vec![("a".into(), "1.0.0".into(), "p".into(), "^1.0.0".into())]
+        );
+        assert_eq!(
+            NpmManifestParser
+                .parse_lock_graph(lock)
+                .unwrap()
+                .optional_not_locked,
+            1,
+            "o, counted apart"
         );
     }
 

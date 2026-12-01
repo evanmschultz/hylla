@@ -155,8 +155,12 @@ pub enum ManifestError {
         /// What is wrong with it.
         detail: String,
     },
-    /// A lockfile declared a format version its reader does not read.
-    #[error("{format} lockfileVersion {version} is not a version this reader reads")]
+    /// A lockfile declared a format version its reader does not read. The
+    /// message names the key the format writes its version under.
+    #[error(
+        "{format} {} {version} is not a version this reader reads",
+        lock_version_key(format)
+    )]
     UnsupportedLockVersion {
         /// The lockfile format, e.g. `"pnpm-lock.yaml"`.
         format: &'static str,
@@ -345,6 +349,20 @@ fn cargo_lock_packages(content: &str) -> Result<Vec<CargoLockPackage>, ManifestE
             format: "Cargo.lock",
             version: other.to_string(),
         }),
+    }
+}
+
+/// The key `format` writes its lock format version under, for an error
+/// message; a format with no such key known here reads "lock format version".
+fn lock_version_key(format: &str) -> &'static str {
+    match format {
+        "package-lock.json" | "pnpm-lock.yaml" | "bun.lock" => "lockfileVersion",
+        "Cargo.lock" | "uv.lock" => "version",
+        "poetry.lock" => "lock-version",
+        "pdm.lock" => "lock_version",
+        "Pipfile.lock" => "_meta.pipfile-spec",
+        "yarn.lock" => "__metadata.version",
+        _ => "lock format version",
     }
 }
 
@@ -1238,6 +1256,25 @@ version = "2.0.0"
         assert!(edges.contains(&edge("windows-sys", "windows-targets", "0.52.6")));
     }
 
+    /// The refusal names the key each format writes its version under.
+    #[test]
+    fn an_unread_lock_version_names_the_formats_own_key() {
+        let cases = [
+            ("Cargo.lock", "Cargo.lock version 9 is"),
+            ("poetry.lock", "poetry.lock lock-version 9 is"),
+            ("pnpm-lock.yaml", "pnpm-lock.yaml lockfileVersion 9 is"),
+            ("unknown.lock", "unknown.lock lock format version 9 is"),
+        ];
+        for (format, want) in cases {
+            let message = ManifestError::UnsupportedLockVersion {
+                format,
+                version: "9".into(),
+            }
+            .to_string();
+            assert!(message.starts_with(want), "{format}: {message}");
+        }
+    }
+
     #[test]
     fn an_unknown_cargo_lock_version_is_refused_naming_it() {
         let err = CargoManifestParser
@@ -1735,25 +1772,23 @@ lock-version = "2.1"
     }
 
     /// Two locked versions of one name come out in the lock's own order, and
-    /// the drift check compares the manifest with 0.10.0, the newer by
-    /// number, never with 0.9.0.
+    /// a requirement either pin meets is no drift.
     #[test]
-    fn cargo_pins_keep_the_lock_order_and_drift_reads_the_newer_version() {
+    fn cargo_pins_keep_the_lock_order_and_either_pin_meets_a_requirement() {
         let lock = "version = 4\n\n\
 [[package]]\nname = \"itoa\"\nversion = \"0.9.0\"\n\n\
 [[package]]\nname = \"itoa\"\nversion = \"0.10.0\"\n";
         let pins = CargoManifestParser.parse_lock(lock).unwrap();
         let versions: Vec<&str> = pins.iter().map(|p| p.version.as_str()).collect();
         assert_eq!(versions, ["0.9.0", "0.10.0"]);
-        let manifest = [DeclaredDep {
-            package: "itoa".into(),
-            requirement: "0.10.0".into(),
-        }];
-        let drift = crate::drift::DriftChecker::check("cargo", &manifest, &pins);
-        assert!(
-            drift.is_empty(),
-            "0.10.0 is the locked version the manifest is compared with: {drift:?}"
-        );
+        for requirement in ["0.9.0", "0.10.0"] {
+            let manifest = [DeclaredDep {
+                package: "itoa".into(),
+                requirement: requirement.into(),
+            }];
+            let drift = crate::drift::DriftChecker::check("cargo", &manifest, &pins);
+            assert!(drift.is_empty(), "{requirement} is pinned: {drift:?}");
+        }
     }
 
     #[test]
