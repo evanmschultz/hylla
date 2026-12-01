@@ -167,7 +167,7 @@ fn qualifying_rowids(path: &Utf8PathBuf) -> Vec<i64> {
     .collect();
     let conn = rusqlite::Connection::open(path.as_std_path()).expect("raw");
     let mut stmt = conn
-        .prepare("SELECT rowid, kind, version_end, content FROM nodes ORDER BY rowid")
+        .prepare("SELECT rowid, kind, snapshot_end, content FROM nodes ORDER BY rowid")
         .expect("nodes");
     let rows: Vec<(i64, String, Option<i64>, Option<String>)> = stmt
         .query_map([], |row| {
@@ -524,7 +524,7 @@ fn rowid_of(path: &Utf8PathBuf, id: &NodeId) -> i64 {
     rusqlite::Connection::open(path.as_std_path())
         .expect("raw")
         .query_row(
-            "SELECT rowid FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT rowid FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
             [id.as_str()],
             |row| row.get(0),
         )

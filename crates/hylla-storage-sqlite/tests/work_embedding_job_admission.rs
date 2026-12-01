@@ -443,7 +443,7 @@ fn vector_rows(path: &std::path::Path) -> Vec<(String, Vec<u8>)> {
             .unwrap();
     let mut statement = conn
         .prepare(
-            "SELECT node_id,embedding FROM node_embeddings ORDER BY node_id,facet,version_start",
+            "SELECT node_id,embedding FROM node_embeddings ORDER BY node_id,facet,snapshot_start",
         )
         .unwrap();
     statement

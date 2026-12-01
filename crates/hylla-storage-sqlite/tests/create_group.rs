@@ -113,8 +113,8 @@ fn refers_rows(path: &std::path::Path, segment: &str) -> Vec<(String, bool)> {
     let conn = rusqlite::Connection::open(path).expect("verification connection");
     let mut stmt = conn
         .prepare(
-            "SELECT to_id, version_end IS NULL FROM edges
-             WHERE from_id = ?1 AND relation_kind = 'refers_to' ORDER BY to_id, version_start",
+            "SELECT to_id, snapshot_end IS NULL FROM edges
+             WHERE from_id = ?1 AND relation_kind = 'refers_to' ORDER BY to_id, snapshot_start",
         )
         .expect("prepare");
     stmt.query_map([id(segment).as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -137,7 +137,7 @@ fn anchor_of(node: &Node) -> (NodeId, VeracityAnchor) {
 fn open_rows(path: &std::path::Path, segment: &str) -> i64 {
     count(
         path,
-        "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+        "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
         segment,
     )
 }
@@ -482,7 +482,7 @@ async fn an_anchored_group_lands_and_advances_its_anchor() {
     let conn = rusqlite::Connection::open(&path).expect("verification connection");
     let open: String = conn
         .query_row(
-            "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
             [id("column").as_str()],
             |row| row.get(0),
         )

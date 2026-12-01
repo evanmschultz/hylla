@@ -648,8 +648,8 @@ fn names_whole(text: &str, word: &str) -> bool {
 fn stored_versions(plain: &rusqlite::Connection, id: &str) -> Vec<(i64, Option<i64>, Vec<u8>)> {
     plain
         .prepare(
-            "SELECT version_start, version_end, CAST(content AS BLOB) FROM nodes \
-             WHERE node_id = ?1 ORDER BY version_start",
+            "SELECT snapshot_start, snapshot_end, CAST(content AS BLOB) FROM nodes \
+             WHERE node_id = ?1 ORDER BY snapshot_start",
         )
         .expect("a read")
         .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
@@ -1710,7 +1710,7 @@ async fn the_holders_close_and_repair_pass_the_orchestrator_seal_and_stop_where_
     let broken = plain
         .execute(
             "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
-             WHERE node_id = ?1 AND version_end IS NULL",
+             WHERE node_id = ?1 AND snapshot_end IS NULL",
             [row_id.as_str()],
         )
         .expect("break the row");

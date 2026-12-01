@@ -3,7 +3,7 @@
 //!
 //! Every node/edge write goes through the same two-step identity-triple
 //! upsert: (1) close any still-open row sharing this identity but an
-//! earlier `version_start` (an `UPDATE ... SET version_end = ...` that never
+//! earlier `snapshot_start` (an `UPDATE ... SET snapshot_end = ...` that never
 //! deletes the row — the closed row physically remains, which is what makes
 //! `as_of` reads possible later), then (2) insert the new row (or,
 //! if a row already exists at exactly this `version_start`, update it in
@@ -719,7 +719,7 @@ impl SqliteStorage {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: format!(
-                        "InitializeContent edge {} -> {} must be an open edge FROM the created node at its version_start",
+                        "InitializeContent edge {} -> {} must be an open edge FROM the created node at its snapshot_start",
                         edge.from.as_str(),
                         edge.to.as_str()
                     ),
@@ -1330,7 +1330,7 @@ fn reject_working_frontier(
 /// Both window ends are scanned (K1, runtime-proven probe5): a committed
 /// `version_start` closed INTO the working band (`version_end % SCALE != 0`) is
 /// NOT the row a working-band sweep deletes — it is the row the sweep
-/// RESURRECTS (`UPDATE ... SET version_end = NULL`, [`crate::reconcile`]). A
+/// RESURRECTS (`UPDATE ... SET snapshot_end = NULL`, [`crate::reconcile`]). A
 /// `VeracityWrite` batch carrying an unnamed sibling closed at a working-band
 /// `version_end` thus passed the old `version_start`-only scan (`Ok`), then an
 /// abandon re-opened the closed window — a phantom resurrection the CAS
@@ -1421,8 +1421,8 @@ fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), SqliteError> {
 ///   committed rows at a `% SCALE == 0` end INVISIBLE to every reconcile/abandon
 ///   reopen arm → permanent silent loss (a legit working edit closes evict targets
 ///   at a working end the sweep can reopen; the committed start subverts that).
-/// - `sol_d` RESURRECTION: the same-PK `ON CONFLICT (…, version_start) DO UPDATE
-///   SET version_end` upsert lets a caller row REWRITE a CLOSED committed deletion's
+/// - `sol_d` RESURRECTION: the same-PK `ON CONFLICT (…, snapshot_start) DO UPDATE
+///   SET snapshot_end` upsert lets a caller row REWRITE a CLOSED committed deletion's
 ///   `version_end` into the working band → later-truth EVIDENCE DESTROYED → a
 ///   later working-band sweep or abandon resurrects the
 ///   committed-deleted identity (the guard defeated by evidence destruction, not
@@ -1631,7 +1631,7 @@ fn reject_structural_working_band_authority(
 /// Detects a batch carrying TWO+ rows for ONE node/edge identity (H1/J1,
 /// runtime-proven BLOCKER; the reject extends to plain `apply`).
 /// [`write_batch`] applies batch rows IN ORDER, each an idempotent
-/// `ON CONFLICT (… version_start) DO UPDATE` upsert; a second row at the same
+/// `ON CONFLICT (… snapshot_start) DO UPDATE` upsert; a second row at the same
 /// `version_start` OVERWRITES the first in place — INCLUDING its `version_end`
 /// and `veracity`. A batch `[thing@c2 open, thing[c2,c3) closed]` thus lands the
 /// identity with NO open row while the per-row eviction re-add filter (which sees
@@ -2526,7 +2526,7 @@ pub(crate) const APPLY_STATEMENTS: usize = 35;
 /// IDENTITY (fixB P1a — see [`close_incident_edges`]). Returns the total
 /// window count closed.
 ///
-/// PER-ROW, not a blanket `UPDATE ... SET version_end = ?`, with a per-identity
+/// PER-ROW, not a blanket `UPDATE ... SET snapshot_end = ?`, with a per-identity
 /// close version (the duplicate-identity reject guarantees ≤1 batch row per identity):
 /// - An identity the batch RE-OPENS (carries an OPEN window) is SKIPPED —
 ///   [`apply_node`] closes its prior window at that identity's OWN new
@@ -2743,7 +2743,7 @@ fn evict_paths(
 /// row the scope has ever held. [`open_rows_in_scope`] keeps each row once.
 fn evict_drain_sql() -> (String, String) {
     const OPEN_IN_SCOPE: &str = concat!(
-        "SELECT node_id, version_start FROM nodes
+        "SELECT node_id, snapshot_start FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND ",
         window_open!()
@@ -2932,7 +2932,7 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
     // it anchors on BOTH endpoints (`from_id` rides the primary key, `to_id`
     // rides idx_edges_open_by_to). An edge with BOTH endpoints evicted matches
     // twice, so identities dedupe on the ON CONFLICT key (endpoints + families +
-    // version_start). Buffer first (no reentrant UPDATE while a read cursor is
+    // snapshot_start). Buffer first (no reentrant UPDATE while a read cursor is
     // live), then close each individually.
     let mut seen: BTreeSet<(String, String, String, String, i64)> = BTreeSet::new();
     // Each target carries its per-identity close version.
@@ -2974,7 +2974,7 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
     for (node_id, columns, ingest_owned_only) in probes {
         for &column in columns {
             let sql = format!(
-                "SELECT from_id, to_id, edge_family, relation_kind, version_start FROM edges
+                "SELECT from_id, to_id, edge_family, relation_kind, snapshot_start FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND {column} = ?4 AND {open}",
                 open = window_open!()
@@ -3246,10 +3246,10 @@ fn reject_existing_edges_from(
     node_id: &NodeId,
 ) -> Result<(), SqliteError> {
     let mut stmt = tx.prepare_cached(
-        "SELECT to_id, edge_family, relation_kind, version_start, version_end
+        "SELECT to_id, edge_family, relation_kind, snapshot_start, snapshot_end
              FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND from_id = ?4
-             ORDER BY version_start
+             ORDER BY snapshot_start
              LIMIT 1",
     )?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
@@ -3350,7 +3350,7 @@ fn validate_create_group_batch(
         }
     }) {
         return malformed(format!(
-            "CreateGroup edge {} -> {} must be an open edge FROM a created node at its version_start, or a move its anchored source names",
+            "CreateGroup edge {} -> {} must be an open edge FROM a created node at its snapshot_start, or a move its anchored source names",
             edge.from.as_str(),
             edge.to.as_str()
         ));
@@ -3472,7 +3472,7 @@ fn open_edge_start(
     edge: &Edge,
 ) -> Result<Option<i64>, SqliteError> {
     let mut stmt = tx.prepare_cached(concat!(
-        "SELECT version_start FROM edges
+        "SELECT snapshot_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
                AND ",
@@ -3515,10 +3515,10 @@ fn gate_initialize_content(
         // `content` casts to BLOB so the blankness gate below sees the whole
         // stored value: content may legally begin with U+0000 (`crate::text`),
         // and a populated row read short would look blank and be healed over.
-        "SELECT version_start, version_end, CAST(content AS BLOB) AS content
+        "SELECT snapshot_start, snapshot_end, CAST(content AS BLOB) AS content
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-             ORDER BY version_start",
+             ORDER BY snapshot_start",
     )?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
     let mut physical_rows = 0_u64;
@@ -3871,7 +3871,7 @@ fn cas_gate(
             //     edit and no committed grounding claim can be made about it.
             let mut live_children = BTreeSet::<NodeId>::new();
             let mut stmt = tx.prepare_cached(concat!(
-                "SELECT to_id, version_start FROM edges
+                "SELECT to_id, snapshot_start FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND from_id = ?4 AND edge_family = 'contains'
                        AND ",
@@ -4646,13 +4646,13 @@ fn live_alias_projections(
     alias_id: &NodeId,
 ) -> Result<Vec<LiveAliasProjection>, SqliteError> {
     let mut stmt = tx.prepare_cached(concat!(
-        "SELECT to_id, version_start FROM edges
+        "SELECT to_id, snapshot_start FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND from_id = ?1 AND edge_family = 'depends_on'
                AND relation_kind = 'alias-of' AND ",
         window_open!(),
         "
-             ORDER BY to_id, version_start"
+             ORDER BY to_id, snapshot_start"
     ))?;
     let mut rows = stmt.query([alias_id.as_str()])?;
     let mut projections = Vec::new();
@@ -4710,7 +4710,7 @@ fn open_row_version_start(
     node_id: &NodeId,
 ) -> Result<Option<i64>, SqliteError> {
     let mut stmt = tx.prepare_cached(concat!(
-        "SELECT version_start FROM nodes
+        "SELECT snapshot_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND ",
         window_open!()
@@ -4769,7 +4769,7 @@ impl OpenCasRow {
 /// that were written: `kind`, `name` (a tier-2 node's is its whole source
 /// expression) and `content` may each legally contain U+0000 (`crate::text`).
 pub(crate) const OPEN_CAS_ROW_SQL: &str = concat!(
-    "SELECT version_start, locator_json,
+    "SELECT snapshot_start, locator_json,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content, enrichment_json
@@ -4842,22 +4842,22 @@ fn describe_window(start: i64, end: Option<i64>) -> String {
 
 /// The closed-history read [`reject_closed_window_overlap`] makes.
 pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = concat!(
-    "SELECT version_start, version_end FROM nodes
+    "SELECT snapshot_start, snapshot_end FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND ",
     window_closed!(),
     "
-               AND version_start <> ?5
-               AND ?5 < version_end
-               AND (?6 IS NULL OR version_start < ?6)
-             ORDER BY version_start
+               AND snapshot_start <> ?5
+               AND ?5 < snapshot_end
+               AND (?6 IS NULL OR snapshot_start < ?6)
+             ORDER BY snapshot_start
              LIMIT 1"
 );
 
 /// Refuses an incoming node window that INTERSECTS an already-CLOSED window of
 /// the same identity.
 ///
-/// [`close_open_node_window`] only sees rows with `version_end IS NULL`, so a
+/// [`close_open_node_window`] only sees rows with `snapshot_end IS NULL`, so a
 /// write landing inside an identity's closed history is invisible to it: it
 /// reports nothing to close and the caller's unconditional insert then commits
 /// two windows covering the same snapshot. Non-overlap is what every temporal
@@ -4933,7 +4933,7 @@ pub(crate) use crate::node_rows::{
 
 /// The open-window read every node row of a scope holding rows makes first.
 pub(crate) const OPEN_NODE_WINDOW_SQL: &str = concat!(
-    "SELECT version_start FROM nodes
+    "SELECT snapshot_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND ",
     window_open!()
@@ -5193,7 +5193,7 @@ fn open_node_windows_sql(rows: usize) -> String {
     format!(
         concat!(
             "WITH b(b_i, b_id) AS (VALUES {}) ",
-            "SELECT b.b_i, n.version_start FROM b CROSS JOIN nodes AS n ",
+            "SELECT b.b_i, n.snapshot_start FROM b CROSS JOIN nodes AS n ",
             "WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 ",
             "AND n.node_id = b.b_id AND ",
             window_open!("n.")
@@ -5213,14 +5213,14 @@ fn closed_node_overlaps_sql(rows: usize) -> String {
     format!(
         concat!(
             "WITH b(b_i, b_id, b_s, b_e) AS (VALUES {}) ",
-            "SELECT b.b_i, n.version_start, n.version_end FROM b CROSS JOIN nodes AS n ",
+            "SELECT b.b_i, n.snapshot_start, n.snapshot_end FROM b CROSS JOIN nodes AS n ",
             "WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 ",
             // The unary `+` keeps the version terms off every index, so the
             // read searches by identity, never along the scope's closed rows.
-            "AND n.node_id = b.b_id AND +n.version_end IS NOT NULL ",
-            "AND n.version_start <> b.b_s AND b.b_s < +n.version_end ",
-            "AND (b.b_e IS NULL OR n.version_start < b.b_e) ",
-            "ORDER BY b.b_i, n.version_start"
+            "AND n.node_id = b.b_id AND +n.snapshot_end IS NOT NULL ",
+            "AND n.snapshot_start <> b.b_s AND b.b_s < +n.snapshot_end ",
+            "AND (b.b_e IS NULL OR n.snapshot_start < b.b_e) ",
+            "ORDER BY b.b_i, n.snapshot_start"
         ),
         chunk_values(rows, 3)
     )
@@ -5388,16 +5388,16 @@ fn reject_closed_edge_window_overlap(
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
     let mut stmt = tx.prepare_cached(concat!(
-        "SELECT version_start, version_end FROM edges
+        "SELECT snapshot_start, snapshot_end FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
                AND ",
         window_closed!(),
         "
-               AND version_start <> ?8
-               AND ?8 < version_end
-               AND (?9 IS NULL OR version_start < ?9)
-             ORDER BY version_start
+               AND snapshot_start <> ?8
+               AND ?8 < snapshot_end
+               AND (?9 IS NULL OR snapshot_start < ?9)
+             ORDER BY snapshot_start
              LIMIT 1"
     ))?;
     let mut rows = stmt.query(rusqlite::params![
@@ -5633,7 +5633,7 @@ fn open_edge_windows_sql(rows: usize) -> String {
     format!(
         concat!(
             "WITH b(b_i, b_from, b_to, b_family, b_relation) AS (VALUES {}) ",
-            "SELECT b.b_i, e.version_start FROM b CROSS JOIN edges AS e ",
+            "SELECT b.b_i, e.snapshot_start FROM b CROSS JOIN edges AS e ",
             "WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3 ",
             "AND e.from_id = b.b_from AND e.to_id = b.b_to ",
             "AND e.edge_family = b.b_family AND e.relation_kind = b.b_relation AND ",
@@ -5654,16 +5654,16 @@ fn closed_edge_overlaps_sql(rows: usize) -> String {
     format!(
         concat!(
             "WITH b(b_i, b_from, b_to, b_family, b_relation, b_s, b_e) AS (VALUES {}) ",
-            "SELECT b.b_i, e.version_start, e.version_end FROM b CROSS JOIN edges AS e ",
+            "SELECT b.b_i, e.snapshot_start, e.snapshot_end FROM b CROSS JOIN edges AS e ",
             "WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3 ",
             "AND e.from_id = b.b_from AND e.to_id = b.b_to ",
             "AND e.edge_family = b.b_family AND e.relation_kind = b.b_relation ",
             // As in the node read, the unary `+` keeps the version terms off
             // every index.
-            "AND +e.version_end IS NOT NULL ",
-            "AND e.version_start <> b.b_s AND b.b_s < +e.version_end ",
-            "AND (b.b_e IS NULL OR e.version_start < b.b_e) ",
-            "ORDER BY b.b_i, e.version_start"
+            "AND +e.snapshot_end IS NOT NULL ",
+            "AND e.snapshot_start <> b.b_s AND b.b_s < +e.snapshot_end ",
+            "AND (b.b_e IS NULL OR e.snapshot_start < b.b_e) ",
+            "ORDER BY b.b_i, e.snapshot_start"
         ),
         chunk_values(rows, 6)
     )
@@ -5788,7 +5788,7 @@ fn edge_row(
 ///
 /// This performs the forward-only check EXPLICITLY (via
 /// [`SnapshotWindow::close`], the domain model's own guard) rather than
-/// relying on a `WHERE version_start < ?1` filter on the `UPDATE` — that
+/// relying on a `WHERE snapshot_start < ?1` filter on the `UPDATE` — that
 /// filter alone silently no-ops (0 rows affected, no error) on a backward or
 /// duplicate write, leaving the stale row open and letting the unconditional
 /// `INSERT` that follows create a SECOND open row for the same identity,
@@ -5950,7 +5950,7 @@ fn close_open_edge_window(
     // Read and released before the close below writes the same table.
     let open_start: Option<i64> = {
         let mut stmt = tx.prepare_cached(concat!(
-            "SELECT version_start FROM edges
+            "SELECT snapshot_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
                AND ",
@@ -6151,7 +6151,7 @@ mod tests {
             .await
             .expect("fresh mint");
         let end: Option<i64> = storage.conn.with_read(move |conn| {
-            conn.query_row("SELECT version_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?", [orphan_id.as_str()], |row| row.get(0)).map_err(SqliteError::from)
+            conn.query_row("SELECT snapshot_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?", [orphan_id.as_str()], |row| row.get(0)).map_err(SqliteError::from)
         }).await.expect("embedding window");
         assert_eq!(
             end, None,
@@ -6229,7 +6229,7 @@ mod tests {
             .conn
             .with_read(move |conn| {
                 conn.query_row(
-                    "SELECT version_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?",
+                    "SELECT snapshot_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?",
                     [read_id.as_str()],
                     |row| row.get(0),
                 )
@@ -6251,9 +6251,9 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM node_embeddings
+                "SELECT snapshot_start, snapshot_end FROM node_embeddings
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                 ORDER BY version_start",
+                 ORDER BY snapshot_start",
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -6439,8 +6439,8 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM nodes
-                 WHERE node_id = ?1 ORDER BY version_start",
+                "SELECT snapshot_start, snapshot_end FROM nodes
+                 WHERE node_id = ?1 ORDER BY snapshot_start",
                 [NodeIdBuilder::new(&artifact())
                     .segment("thing")
                     .build()
@@ -6500,8 +6500,8 @@ mod tests {
             .conn
             .query(
                 &format!(
-                    "SELECT branch, version_start, version_end FROM {table}
-                     ORDER BY branch, version_start"
+                    "SELECT branch, snapshot_start, snapshot_end FROM {table}
+                     ORDER BY branch, snapshot_start"
                 ),
                 (),
             )
@@ -6710,7 +6710,7 @@ mod tests {
             let mut rows = storage
                 .conn
                 .query(
-                    "SELECT to_id, version_start, version_end FROM edges WHERE from_id = ?1",
+                    "SELECT to_id, snapshot_start, snapshot_end FROM edges WHERE from_id = ?1",
                     [card.core.id.as_str()],
                 )
                 .await
@@ -7198,9 +7198,9 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT n.branch, n.node_id, n.version_start FROM nodes_fts
+                "SELECT n.branch, n.node_id, n.snapshot_start FROM nodes_fts
                  JOIN nodes n ON n.rowid = nodes_fts.rowid
-                 WHERE nodes_fts MATCH ?1 ORDER BY n.branch, n.node_id, n.version_start",
+                 WHERE nodes_fts MATCH ?1 ORDER BY n.branch, n.node_id, n.snapshot_start",
                 [word],
             )
             .await
@@ -7590,8 +7590,8 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM nodes
-                 WHERE node_id = ?1 ORDER BY version_start",
+                "SELECT snapshot_start, snapshot_end FROM nodes
+                 WHERE node_id = ?1 ORDER BY snapshot_start",
                 [NodeIdBuilder::new(&artifact())
                     .segment("thing")
                     .build()
@@ -7701,8 +7701,8 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM edges
-                 WHERE from_id = ?1 AND to_id = ?2 ORDER BY version_start",
+                "SELECT snapshot_start, snapshot_end FROM edges
+                 WHERE from_id = ?1 AND to_id = ?2 ORDER BY snapshot_start",
                 (
                     located_id().as_str(),
                     NodeIdBuilder::new(&artifact())
@@ -7826,7 +7826,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM nodes WHERE node_id = ?1",
+                "SELECT snapshot_start, snapshot_end FROM nodes WHERE node_id = ?1",
                 [NodeIdBuilder::new(&artifact())
                     .segment("thing")
                     .build()
@@ -8219,9 +8219,9 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end, kind, name, content, locator_json,
+                "SELECT snapshot_start, snapshot_end, kind, name, content, locator_json,
                         enrichment_json, veracity, embedding_rejected
-                 FROM nodes WHERE node_id = ?1 ORDER BY version_start",
+                 FROM nodes WHERE node_id = ?1 ORDER BY snapshot_start",
                 [initialize_id().as_str()],
             )
             .await
@@ -8546,11 +8546,11 @@ mod tests {
         let mut node_rows = storage
             .conn
             .query(
-                "SELECT kind, content, version_start, version_end
+                "SELECT kind, content, snapshot_start, snapshot_end
                  FROM nodes
                  WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                    AND node_id = ?1
-                 ORDER BY version_start",
+                 ORDER BY snapshot_start",
                 [alias_id.as_str()],
             )
             .await
@@ -8568,12 +8568,12 @@ mod tests {
         let mut edge_rows = storage
             .conn
             .query(
-                "SELECT to_id, version_start, version_end
+                "SELECT to_id, snapshot_start, snapshot_end
                  FROM edges
                  WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                    AND from_id = ?1 AND edge_family = 'depends_on'
                    AND relation_kind = 'alias-of'
-                 ORDER BY to_id, version_start",
+                 ORDER BY to_id, snapshot_start",
                 [alias_id.as_str()],
             )
             .await
@@ -9011,7 +9011,7 @@ mod tests {
             .query(
                 "SELECT COUNT(*) FROM nodes
                  WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
-                   AND node_id = ?1 AND version_end IS NULL",
+                   AND node_id = ?1 AND snapshot_end IS NULL",
                 [concept_id.as_str()],
             )
             .await
@@ -9022,7 +9022,7 @@ mod tests {
             .query(
                 "SELECT COUNT(*) FROM edges
                  WHERE to_id = ?1 AND edge_family = 'depends_on'
-                   AND relation_kind = 'expresses' AND version_end IS NULL",
+                   AND relation_kind = 'expresses' AND snapshot_end IS NULL",
                 [concept_id.as_str()],
             )
             .await
@@ -9859,8 +9859,8 @@ mod tests {
     /// W11-5e MAJOR **sol_d — RESURRECTION via same-PK upsert**. A
     /// `Structural` CAS batch pairs a legit working OPEN (the anchored edit) with
     /// a SIBLING row at a CLOSED committed deletion's `version_start` carrying a
-    /// working-band `version_end`: the `ON CONFLICT (…, version_start) DO UPDATE
-    /// SET version_end` upsert REWRITES the deletion evidence (a committed close)
+    /// working-band `snapshot_end`: the `ON CONFLICT (…, snapshot_start) DO UPDATE
+    /// SET snapshot_end` upsert REWRITES the deletion evidence (a committed close)
     /// into the working band, so the next reconcile RESURRECTS the
     /// committed-deleted identity (the guard defeated by evidence destruction, not
     /// predicate bypass). The door reject kills it: LOUD `CasDrift`, ZERO writes,
@@ -9920,7 +9920,7 @@ mod tests {
             let mut rows = storage
                 .conn
                 .query(
-                    "SELECT version_end FROM nodes WHERE node_id = ?1 AND version_start = ?2",
+                    "SELECT snapshot_end FROM nodes WHERE node_id = ?1 AND snapshot_start = ?2",
                     (gone_id.as_str(), committed1),
                 )
                 .await
@@ -10519,7 +10519,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end, veracity FROM nodes WHERE node_id = ?1",
+                "SELECT snapshot_start, snapshot_end, veracity FROM nodes WHERE node_id = ?1",
                 [id.as_str()],
             )
             .await
@@ -11405,7 +11405,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT COUNT(*) FROM edges WHERE version_start = ?1 AND version_end IS NULL",
+                "SELECT COUNT(*) FROM edges WHERE snapshot_start = ?1 AND snapshot_end IS NULL",
                 [working],
             )
             .await
@@ -11441,7 +11441,7 @@ mod tests {
     async fn open_node_ids(storage: &SqliteStorage) -> BTreeSet<String> {
         let mut rows = storage
             .conn
-            .query("SELECT node_id FROM nodes WHERE version_end IS NULL", ())
+            .query("SELECT node_id FROM nodes WHERE snapshot_end IS NULL", ())
             .await
             .expect("open node query");
         let mut ids = BTreeSet::new();
@@ -12167,7 +12167,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                                    locator_json, content, version_start, version_end,
+                                    locator_json, content, snapshot_start, snapshot_end,
                                     enrichment_json, enrichment_status, review_due, review_pass,
                                     veracity, embedding_rejected)
                  VALUES ('artifact', ?1, ?2, ?3, 'code.Function', 'esubmit-child',
@@ -12228,13 +12228,13 @@ mod tests {
             .execute(
                 "INSERT INTO edges
                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end)
+                     algo_provenance, confidence, confidence_tier, veracity, snapshot_start, snapshot_end)
                  SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
                         algo_provenance, confidence, confidence_tier, veracity, ?5, NULL
                  FROM edges
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                    AND from_id = ?3 AND to_id = ?4 AND edge_family = 'contains'
-                   AND version_start = ?6 AND version_end IS NULL",
+                   AND snapshot_start = ?6 AND snapshot_end IS NULL",
                 (
                     a.artifact_id.as_str(),
                     a.branch.as_str(),

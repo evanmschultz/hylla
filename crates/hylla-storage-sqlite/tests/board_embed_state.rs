@@ -579,7 +579,7 @@ async fn a_failure_of_a_replaced_version_touches_no_row() {
         let fence = ready(&store, "w").await;
         new_version(&conn, "a", "work.comment", 2, r#"{"body":"new text"}"#);
         conn.execute(
-            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, version_start)
+            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, snapshot_start)
              VALUES ('artifact', 'hylla.work', 'main', ?1, ?2)",
             rusqlite::params![id("a"), at(1).value()],
         )

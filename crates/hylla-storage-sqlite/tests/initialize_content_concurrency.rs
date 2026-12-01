@@ -477,7 +477,7 @@ async fn edge_provenances_from(path: &std::path::Path, id: &NodeId) -> Vec<(Stri
     let conn = rusqlite::Connection::open(path).expect("verification connection");
     let mut stmt = conn
         .prepare(
-            "SELECT algo_provenance, version_end FROM edges WHERE from_id = ?1 ORDER BY version_start",
+            "SELECT algo_provenance, snapshot_end FROM edges WHERE from_id = ?1 ORDER BY snapshot_start",
         )
         .expect("edge query");
     stmt.query_map([id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))

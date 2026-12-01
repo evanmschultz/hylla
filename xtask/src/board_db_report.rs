@@ -200,16 +200,16 @@ pub fn read(path: &Path) -> Result<Report> {
         .context("dbstat")?;
     let kinds = counts(
         &conn,
-        "SELECT kind, count(*), sum(version_end IS NULL), sum(length(content)) FROM nodes GROUP BY kind",
+        "SELECT kind, count(*), sum(snapshot_end IS NULL), sum(length(content)) FROM nodes GROUP BY kind",
     )?;
     let relations = counts(
         &conn,
-        "SELECT relation_kind, count(*), sum(version_end IS NULL), 0 FROM edges GROUP BY relation_kind",
+        "SELECT relation_kind, count(*), sum(snapshot_end IS NULL), 0 FROM edges GROUP BY relation_kind",
     )?;
     let embeddings = if has_table(&conn, "node_embeddings")? {
         let by_kind = counts(
             &conn,
-            "SELECT coalesce(n.kind, '(none)'), count(*), sum(e.version_end IS NULL), sum(length(e.embedding)) \
+            "SELECT coalesce(n.kind, '(none)'), count(*), sum(e.snapshot_end IS NULL), sum(length(e.embedding)) \
              FROM node_embeddings e \
              LEFT JOIN (SELECT DISTINCT node_id, kind FROM nodes) n ON n.node_id = e.node_id \
              GROUP BY 1",
@@ -407,7 +407,7 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
             "CREATE TABLE node_embeddings (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
-                 facet TEXT, embedding BLOB, version_start INTEGER, version_end INTEGER);",
+                 facet TEXT, embedding BLOB, snapshot_start INTEGER, snapshot_end INTEGER);",
         )
         .unwrap();
         for (node, end) in [

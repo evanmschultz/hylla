@@ -1908,8 +1908,8 @@ mod tests {
         let windows: Vec<(i64, Option<i64>)> = rusqlite::Connection::open(&db_path)
             .expect("open the corpus")
             .prepare(
-                "SELECT version_start, version_end FROM node_embeddings
-                 WHERE node_id = ?1 ORDER BY version_start",
+                "SELECT snapshot_start, snapshot_end FROM node_embeddings
+                 WHERE node_id = ?1 ORDER BY snapshot_start",
             )
             .expect("window query")
             .query_map([victim.core.id.as_str()], |row| {

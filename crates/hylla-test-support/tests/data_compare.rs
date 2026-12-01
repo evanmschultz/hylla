@@ -313,6 +313,8 @@ fn changed_indexed_text_is_named_and_so_is_every_answer_it_moved() {
     let old = data_dir();
     let new = data_dir();
     let path = new.path().join("hylla.db");
+    // The committed store predates the snapshot column names, and this raw
+    // write runs on it unopened, so it names the window end as that store does.
     mutate_one_row(
         &path,
         "UPDATE nodes SET content = replace(content, 'ledger', 'journal')

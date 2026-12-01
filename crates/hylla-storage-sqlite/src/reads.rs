@@ -56,7 +56,7 @@ use crate::{SqliteError, SqliteStorage, scope_columns};
 /// [`crate::text::blob_text`], the only thing permitted to read those positions.
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
-     locator_json, version_start, version_end, enrichment_json, \
+     locator_json, snapshot_start, snapshot_end, enrichment_json, \
      CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
      split_label_json, structural_only";
 
@@ -66,21 +66,21 @@ fn node_pairs_sql() -> String {
             "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
          CROSS JOIN nodes WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 \
          AND node_id = json_extract(requested.value, '$[0]') \
-         AND version_start <= json_extract(requested.value, '$[1]') \
+         AND snapshot_start <= json_extract(requested.value, '$[1]') \
          AND CASE WHEN json_extract(requested.value, '$[1]') % ?5 = 0 THEN \
-           (version_start < ?5 OR version_start % ?5 = 0) AND \
+           (snapshot_start < ?5 OR snapshot_start % ?5 = 0) AND \
            (",
             window_open!(),
-            " OR (version_end > json_extract(requested.value, '$[1]') AND version_end % ?5 = 0) \
-            OR (version_end >= ?5 AND version_end % ?5 <> 0 AND NOT EXISTS \
+            " OR (snapshot_end > json_extract(requested.value, '$[1]') AND snapshot_end % ?5 = 0) \
+            OR (snapshot_end >= ?5 AND snapshot_end % ?5 <> 0 AND NOT EXISTS \
               (SELECT 1 FROM nodes AS succ WHERE succ.scope_kind = nodes.scope_kind \
                AND succ.artifact_id = nodes.artifact_id AND succ.branch = nodes.branch \
-               AND succ.node_id = nodes.node_id AND succ.version_start % ?5 = 0 \
-               AND succ.version_start > nodes.version_start \
-               AND succ.version_start <= json_extract(requested.value, '$[1]')))) \
+               AND succ.node_id = nodes.node_id AND succ.snapshot_start % ?5 = 0 \
+               AND succ.snapshot_start > nodes.snapshot_start \
+               AND succ.snapshot_start <= json_extract(requested.value, '$[1]')))) \
          ELSE ",
             window_open!(),
-            " OR version_end > json_extract(requested.value, '$[1]') END"
+            " OR snapshot_end > json_extract(requested.value, '$[1]') END"
         ),
         NODE_COLUMNS = NODE_COLUMNS
     )
@@ -100,7 +100,7 @@ pub(crate) fn external_calls_json(
     Ok(Some(serde_json::to_string(calls)?))
 }
 
-const COMPACT_CARD_CONTENT: &str = "CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE nodes.content END";
+const COMPACT_CARD_CONTENT: &str = "CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.snapshot_start=nodes.snapshot_start) ELSE nodes.content END";
 
 /// The stored form of a split label (a node's or an artifact's): NULL for
 /// none, which is what every row written before the column recorded.
@@ -154,7 +154,7 @@ pub(crate) fn count_payload(counter: &AtomicU64) {
 }
 
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
-     relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
+     relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start, snapshot_end, \
      veracity, span_ordinal, span_start, span_end";
 
 /// The columns [`SqliteStorage::graph_nodes`] reads, in [`row_to_graph_node`]'s
@@ -227,7 +227,7 @@ impl SqliteStorage {
     /// WORKING sub-sequence any row of `id` (OPEN or CLOSED) occupies within
     /// committed `band`, or `None` when no row touches it.
     ///
-    /// Scans EVERY row of the identity (no `version_end IS NULL` filter — the
+    /// Scans EVERY row of the identity (no `snapshot_end IS NULL` filter — the
     /// whole point is to see closed history the whole-file legs must mint
     /// above, V2b-F1) and folds the max working seq over both endpoints. `band`
     /// membership + the `value % SCALE` seq extraction go through the domain
@@ -250,7 +250,7 @@ impl SqliteStorage {
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(
-                    "SELECT version_start, version_end FROM nodes
+                    "SELECT snapshot_start, snapshot_end FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND node_id = ?4",
                 )?;
@@ -344,40 +344,40 @@ impl SqliteStorage {
             "SELECT
                      (SELECT COUNT(*) FROM nodes
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                         AND ((version_start >= ?1 AND version_start % ?1 != 0)
+                         AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (",
             window_closed!(),
             "
-                                   AND version_end >= ?1 AND version_end % ?1 != 0)))
+                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0)))
                    + (SELECT COUNT(*) FROM edges
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                         AND ((version_start >= ?1 AND version_start % ?1 != 0)
+                         AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (",
             window_closed!(),
             "
-                                   AND version_end >= ?1 AND version_end % ?1 != 0))) AS row_count,
+                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS row_count,
                      (SELECT MAX(v) FROM (
-                          SELECT version_start AS v FROM nodes
+                          SELECT snapshot_start AS v FROM nodes
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND version_start >= ?1 AND version_start % ?1 != 0
+                             AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
                           UNION ALL
-                          SELECT version_end AS v FROM nodes
+                          SELECT snapshot_end AS v FROM nodes
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                              AND ",
             window_closed!(),
             "
-                             AND version_end >= ?1 AND version_end % ?1 != 0
+                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                           UNION ALL
-                          SELECT version_start AS v FROM edges
+                          SELECT snapshot_start AS v FROM edges
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND version_start >= ?1 AND version_start % ?1 != 0
+                             AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
                           UNION ALL
-                          SELECT version_end AS v FROM edges
+                          SELECT snapshot_end AS v FROM edges
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                              AND ",
             window_closed!(),
             "
-                             AND version_end >= ?1 AND version_end % ?1 != 0
+                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                      )) AS max_working"
         ))?;
         let mut rows = stmt.query((scale, scope_kind, artifact_id, branch))?;
@@ -418,7 +418,7 @@ impl SqliteStorage {
     /// `version_start`, via ONE `COUNT`/`MAX` aggregate per table, never a row
     /// drain (that would defeat a poll marker's whole point).
     ///
-    /// `version_end IS NULL` restricts to the currently-open window — the SAME
+    /// `snapshot_end IS NULL` restricts to the currently-open window — the SAME
     /// HEAD predicate `get_node`/`nodes(snapshot=None)` use — so a closed
     /// history row never inflates a count, and a re-ingest that closes then
     /// reopens windows advances `max_snapshot`. `max_snapshot` folds the max
@@ -579,7 +579,7 @@ fn row_count(stored: i64) -> Result<u64, SqliteError> {
     u64::try_from(stored).map_err(|_| SqliteError::CorruptRow(format!("a row count read {stored}")))
 }
 
-/// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window
+/// Runs the `SELECT COUNT(*), COALESCE(MAX(snapshot_start), 0)` open-window
 /// aggregate for one `table`, optionally scope-filtered. `table` is one of
 /// two hardcoded call-site literals (`"nodes"`/`"edges"`) — never caller
 /// input — so interpolating it is injection-safe; every VALUE is a bound
@@ -601,7 +601,7 @@ fn head_count_max(
         params.push(Value::Text(branch.to_string()));
     }
     let sql = format!(
-        "SELECT COUNT(*), COALESCE(MAX(version_start), 0) FROM {table} WHERE {}",
+        "SELECT COUNT(*), COALESCE(MAX(snapshot_start), 0) FROM {table} WHERE {}",
         clauses.join(" AND ")
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -689,7 +689,7 @@ impl SqliteStorage {
         }
         let fallback = read.clauses.pop().expect("addressed predicate");
         let ready = "EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation)";
-        read.clauses.push(format!("CASE WHEN NOT json_valid(nodes.content) THEN 1 WHEN {ready} THEN EXISTS(SELECT 1 FROM work_addressed_routes route JOIN json_each(?) recipient ON recipient.value=route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE {fallback} END"));
+        read.clauses.push(format!("CASE WHEN NOT json_valid(nodes.content) THEN 1 WHEN {ready} THEN EXISTS(SELECT 1 FROM work_addressed_routes route JOIN json_each(?) recipient ON recipient.value=route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.snapshot_start=nodes.snapshot_start) ELSE {fallback} END"));
         let recipients_json = serde_json::to_string(&recipients).expect("recipients");
         read.params
             .insert(read.params.len() - 2, Value::Text(recipients_json));
@@ -782,7 +782,7 @@ impl SqliteStorage {
         params.extend(edge_params);
         params.push(Value::Text(card.to_string()));
         let sql = format!(
-            "WITH n AS (SELECT rowid AS stored_row, node_id, kind, version_start FROM nodes WHERE {}),
+            "WITH n AS (SELECT rowid AS stored_row, node_id, kind, snapshot_start FROM nodes WHERE {}),
              e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
              thread AS (
                  SELECT e.from_id AS id FROM e WHERE e.to_id = ? AND e.relation_kind = 'on'
@@ -795,7 +795,7 @@ impl SqliteStorage {
                  n.node_id, json_valid(payload.content)
              FROM thread JOIN n ON n.node_id = thread.id JOIN nodes payload ON payload.rowid = n.stored_row
              WHERE CASE WHEN json_valid(payload.content) THEN json_extract(payload.content, '$.change.action') = 'recipients' ELSE 1 END
-             ORDER BY n.version_start, n.node_id",
+             ORDER BY n.snapshot_start, n.node_id",
             nodes.join(" AND "), edges.join(" AND ")
         );
         params.push(Value::Text(card.to_string()));
@@ -1147,7 +1147,7 @@ impl SqliteStorage {
             ),
         };
         let sql = format!(
-            "WITH picked AS NOT MATERIALIZED (SELECT rowid AS stored_row, node_id, version_start,
+            "WITH picked AS NOT MATERIALIZED (SELECT rowid AS stored_row, node_id, snapshot_start,
                      {WORK_CARD_PLACE} AS place
                  FROM nodes {driven_by} WHERE kind='work.card' AND {nodes} AND {WORK_LIVE_END} > ?),
              window_of AS NOT MATERIALIZED (SELECT node_id
@@ -1155,7 +1155,7 @@ impl SqliteStorage {
              cards AS NOT MATERIALIZED (SELECT nodes.rowid AS stored_row, nodes.name, nodes.content AS raw,
                  CASE WHEN json_valid({COMPACT_CARD_CONTENT}) THEN {COMPACT_CARD_CONTENT} ELSE '{{}}' END AS content,
                  json_valid({COMPACT_CARD_CONTENT}) AS valid_content FROM nodes WHERE kind='work.card'),
-             n AS NOT MATERIALIZED (SELECT node_id, version_start FROM nodes WHERE {nodes}),
+             n AS NOT MATERIALIZED (SELECT node_id, snapshot_start FROM nodes WHERE {nodes}),
              e AS NOT MATERIALIZED (SELECT from_id, to_id, relation_kind
                  FROM edges INDEXED BY {on_index} WHERE relation_kind = 'on' AND {edges} AND {WORK_LIVE_END} > ?),
              answer_edge AS NOT MATERIALIZED (SELECT from_id, to_id
@@ -1166,15 +1166,15 @@ impl SqliteStorage {
                      AND EXISTS (SELECT 1 FROM step WHERE step.from_id = picked.node_id)
                      THEN json_extract(card.content, '$.body') END AS BLOB),
                  json_type(card.content, '$.archived'), json_type(card.content, '$.pinned'),
-                 picked.version_start,
-                 (SELECT MIN(version_start) FROM nodes first
+                 picked.snapshot_start,
+                 (SELECT MIN(snapshot_start) FROM nodes first
                      WHERE first.scope_kind = ? AND first.artifact_id = ? AND first.branch = ?
-                     AND first.node_id = picked.node_id AND first.version_start <= ?
-                     AND (first.version_start < ? OR first.version_start % ? = 0)),
-                 (SELECT MAX(CASE WHEN n.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE n.version_start END)
+                     AND first.node_id = picked.node_id AND first.snapshot_start <= ?
+                     AND (first.snapshot_start < ? OR first.snapshot_start % ? = 0)),
+                 (SELECT MAX(CASE WHEN n.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE n.snapshot_start END)
                      FROM e LEFT JOIN n ON n.node_id = e.from_id
                      WHERE e.to_id = picked.node_id AND e.relation_kind = 'on'),
-                 (SELECT MAX(CASE WHEN n.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE n.version_start END)
+                 (SELECT MAX(CASE WHEN n.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE n.snapshot_start END)
                      FROM e on_edge CROSS JOIN answer_edge answer ON answer.to_id = on_edge.from_id
                      LEFT JOIN n ON n.node_id = answer.from_id
                      WHERE on_edge.to_id = picked.node_id AND on_edge.relation_kind = 'on'),
@@ -1328,7 +1328,7 @@ impl SqliteStorage {
         let sql = format!(
             "WITH window_of AS NOT MATERIALIZED (SELECT node_id
                  FROM nodes {windows_by} WHERE kind='work.card' AND {nodes} AND {WORK_LIVE_END} > ?),
-             n AS NOT MATERIALIZED (SELECT node_id, version_start, kind FROM nodes WHERE {nodes}),
+             n AS NOT MATERIALIZED (SELECT node_id, snapshot_start, kind FROM nodes WHERE {nodes}),
              e AS NOT MATERIALIZED (SELECT from_id, to_id
                  FROM edges INDEXED BY {on_index} WHERE relation_kind = 'on' AND {edges} AND {WORK_LIVE_END} > ?),
              answer_edge AS NOT MATERIALIZED (SELECT from_id, to_id
@@ -1338,20 +1338,20 @@ impl SqliteStorage {
                  CASE WHEN {raw_column} IS NOT NULL THEN NULL
                      ELSE EXISTS (SELECT 1 FROM step WHERE step.from_id = nodes.node_id) END,
                  CASE WHEN json_valid(nodes.content) THEN json_type(nodes.content, '$.pinned') END,
-                 nodes.version_start,
-                 CASE WHEN nodes.version_start < ? OR nodes.version_start % ? = 0 THEN 1
+                 nodes.snapshot_start,
+                 CASE WHEN nodes.snapshot_start < ? OR nodes.snapshot_start % ? = 0 THEN 1
                      ELSE EXISTS (SELECT 1 FROM nodes first
                          WHERE first.scope_kind = ? AND first.artifact_id = ? AND first.branch = ?
-                         AND first.node_id = nodes.node_id AND first.version_start <= ?
-                         AND (first.version_start < ? OR first.version_start % ? = 0)) END,
+                         AND first.node_id = nodes.node_id AND first.snapshot_start <= ?
+                         AND (first.snapshot_start < ? OR first.snapshot_start % ? = 0)) END,
                  (SELECT MAX(COALESCE((SELECT CASE WHEN item.kind = 'work.question'
-                             THEN MAX(item.version_start, COALESCE((SELECT MAX(COALESCE((SELECT reply.version_start
+                             THEN MAX(item.snapshot_start, COALESCE((SELECT MAX(COALESCE((SELECT reply.snapshot_start
                                      FROM n reply WHERE reply.node_id = answer.from_id
-                                     ORDER BY reply.version_start DESC LIMIT 1), {MISSING_THREAD_ENDPOINT}))
+                                     ORDER BY reply.snapshot_start DESC LIMIT 1), {MISSING_THREAD_ENDPOINT}))
                                  FROM answer_edge answer WHERE answer.to_id = item.node_id), 0))
-                             ELSE item.version_start END
+                             ELSE item.snapshot_start END
                          FROM n item WHERE item.node_id = on_edge.from_id
-                         ORDER BY item.version_start DESC LIMIT 1), {MISSING_THREAD_ENDPOINT}))
+                         ORDER BY item.snapshot_start DESC LIMIT 1), {MISSING_THREAD_ENDPOINT}))
                      FROM e on_edge WHERE on_edge.to_id = nodes.node_id),
                  (SELECT count(*) FROM window_of WHERE window_of.node_id = nodes.node_id)
              FROM nodes {driven_by}
@@ -1556,14 +1556,14 @@ impl SqliteStorage {
                 snapshot: Some(SnapshotPredicate::At(at)),
                 ..Default::default()
             },
-            "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only",
+            "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, snapshot_start, snapshot_end, enrichment_json, CAST(CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.snapshot_start=nodes.snapshot_start) WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only",
         );
         read.restrict_to_identities(ids);
         if !self
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire)
         {
-            read.projection = "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only";
+            read.projection = "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, snapshot_start, snapshot_end, enrichment_json, CAST(CASE WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only";
         }
         Box::pin(row_stream(
             self.conn.clone(),
@@ -1634,7 +1634,7 @@ impl SqliteStorage {
             ..Default::default()
         });
         clauses.push("nodes.node_id = edges.from_id".into());
-        clauses.push("(CASE WHEN NOT json_valid(nodes.content) THEN 1 WHEN nodes.kind != 'work.receipt' THEN json_type(nodes.content, '$.receipt') IS NULL OR json_type(nodes.content, '$.receipt') = 'null' ELSE 0 END OR EXISTS (SELECT 1 FROM work_receipt_routes route JOIN json_each(?) recipient ON recipient.value = route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start))".into());
+        clauses.push("(CASE WHEN NOT json_valid(nodes.content) THEN 1 WHEN nodes.kind != 'work.receipt' THEN json_type(nodes.content, '$.receipt') IS NULL OR json_type(nodes.content, '$.receipt') = 'null' ELSE 0 END OR EXISTS (SELECT 1 FROM work_receipt_routes route JOIN json_each(?) recipient ON recipient.value = route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.snapshot_start=nodes.snapshot_start))".into());
         // Each statement checks readiness and source rows on one read snapshot. A list
         // spans several statements, so readiness can flip between them. That is safe:
         // every statement returns at least this reader's receipts, edges stay pinned to
@@ -1959,9 +1959,9 @@ impl SqliteStorage {
 }
 
 pub(crate) const HIGH_WATER_SQL: [&str; 2] = [
-    "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM nodes
+    "SELECT COALESCE(MAX(COALESCE(snapshot_end, snapshot_start)), 0) FROM nodes
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
-    "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM edges
+    "SELECT COALESCE(MAX(COALESCE(snapshot_end, snapshot_start)), 0) FROM edges
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
 ];
 
@@ -2376,7 +2376,7 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
 
     // Denormalized `file_path` equality — with `scope`
     // present this rides `idx_nodes_open_by_file` (scope triple + file_path,
-    // partial on `version_end IS NULL`), the index backing the GDD
+    // partial on `snapshot_end IS NULL`), the index backing the GDD
     // intersection re-ingest's "every open node in this file" read.
     if let Some(file_path) = &q.file_path {
         clauses.push("file_path = ?".to_string());
@@ -2459,7 +2459,7 @@ fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
     }
     keys.push("node_id");
     if selects_several_windows(q.snapshot) {
-        keys.push("version_start");
+        keys.push("snapshot_start");
     }
     KeysetRead {
         projection,
@@ -2605,7 +2605,7 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
         }
     }
     if selects_several_windows(q.snapshot) {
-        keys.push("version_start");
+        keys.push("snapshot_start");
     }
     KeysetRead {
         projection: EDGE_COLUMNS,
@@ -5406,7 +5406,7 @@ mod tests {
                         "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {NODES}),
                               k(j) AS (VALUES(1) UNION ALL SELECT j + 1 FROM k WHERE j < {FAN_OUT})
                          INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                             relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                             relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
                          SELECT ?1, ?2, ?3, ?4 || printf('fn_%05d', i),
                                 ?4 || printf('fn_%05d', (i * 7 + j * 1009) % {NODES}),
                                 'depends_on', 'calls', 'test', 0.9, 'EXTRACTED', {start}
@@ -5778,13 +5778,13 @@ mod tests {
         let root = artifact().to_string();
         let edge = |from: &str, to: &str, relation: &str, table: &str| {
             format!(
-                "INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
+                "INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
                  SELECT {scoped},{from},{to},'depends_on','{relation}','fixture',1,'EXTRACTED',1000000 FROM {table};"
             )
         };
         let node = |id: &str, kind: &str, start: &str, end: &str, content: &str, table: &str| {
             format!(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,content)
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,snapshot_end,content)
                  SELECT {scoped},{id},'{kind}','n',{start},{end},{content} FROM {table};"
             )
         };
@@ -5835,7 +5835,7 @@ mod tests {
             node(&card_receipt_id, "work.receipt", "1000000", "NULL", "'{}'", "cards, card_receipts"),
             edge(&card_receipt_id, &card_id, "receipt_of", "cards, card_receipts"),
             format!(
-                "INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end)
+                "INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start,snapshot_end)
                  SELECT {scoped},'{root}/comment/gone-'||c||'-'||ce,{card_id},'depends_on','on','fixture',1,'EXTRACTED',1000000,2000000 FROM cards, closed_edges;"
             ),
             node(
@@ -6248,7 +6248,7 @@ mod tests {
             .conn
             .with_conn(move |conn| {
                 conn.execute(
-                    "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2",
+                    "UPDATE nodes SET snapshot_end = ?1 WHERE node_id = ?2",
                     (working_close, &edited_id),
                 )?;
                 Ok(())
@@ -6350,12 +6350,12 @@ mod tests {
                     .conn
                     .execute_batch(&format!(
                         "WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<{questions})
-                         INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                         INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
                          SELECT {scoped},'{root}/question/asked-'||n,'work.question','n',1000000,'{{}}' FROM seq WHERE n<{questions};
                          WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<{questions})
-                         INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
+                         INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
                          SELECT {scoped},'{root}/answer/'||n,'{root}/question/asked-'||n,'depends_on','answers','fixture',1,'EXTRACTED',1000000 FROM seq WHERE n<{questions};
-                         INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES
+                         INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content) VALUES
                          ({scoped},'{root}/question/request-open','work.question','n',1000000,'{{\"settings_approval\":{{\"state\":\"request\"}}}}'),
                          ({scoped},'{root}/question/request-torn','work.question','n',1000000,'{{');"
                     ))
@@ -6554,7 +6554,7 @@ mod tests {
     #[test]
     fn the_live_end_keys_scale_is_the_snapshot_scale() {
         assert!(
-            WORK_LIVE_END.contains(&format!("version_end % {} <> 0", Snapshot::SCALE)),
+            WORK_LIVE_END.contains(&format!("snapshot_end % {} <> 0", Snapshot::SCALE)),
             "{WORK_LIVE_END}"
         );
     }
@@ -6598,7 +6598,7 @@ mod tests {
             .conn
             .with_conn(move |conn| {
                 conn.execute(
-                    "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2",
+                    "UPDATE nodes SET snapshot_end = ?1 WHERE node_id = ?2",
                     (working_close, &edited_id),
                 )?;
                 Ok(())
@@ -6933,8 +6933,8 @@ mod tests {
                 .conn
                 .with_conn(move |conn| {
                     let double =
-                        "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,content)
-                         SELECT scope_kind,artifact_id,branch,node_id,kind,name,?2,?3,?4 FROM nodes WHERE node_id = ?1 AND version_start = ?5";
+                        "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,snapshot_end,content)
+                         SELECT scope_kind,artifact_id,branch,node_id,kind,name,?2,?3,?4 FROM nodes WHERE node_id = ?1 AND snapshot_start = ?5";
                     let first = committed(1);
                     if let Some(closed_to) = closed_to {
                         conn.execute(
@@ -7505,26 +7505,26 @@ mod tests {
         let scope = Scope::Artifact(ArtifactRef::new("history-board", "main").expect("scope"));
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
                  VALUES ('artifact','history-board','main','history-board@main/card','work.card','card',1000000,'{\"column\":\"backlog\"}');
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
-                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
                  SELECT 'artifact','history-board','main','question-'||n,'work.question','q',1000000,'{}' FROM seq;
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
-                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
                  SELECT 'artifact','history-board','main','answer-'||n,'work.answer','a',1000000,'{}' FROM seq;
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<54000)
-                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
                  SELECT 'artifact','history-board','main','noise-'||n,CASE WHEN n<=25000 THEN 'work.receipt' ELSE 'work.notice' END,'noise',1000000,'{}' FROM seq;
-                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,content)
+                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,snapshot_end,content)
                  SELECT scope_kind,artifact_id,branch,node_id,kind,name,0,1000000,content FROM nodes;
-                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
-                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','on','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.question' AND version_end IS NULL;
-                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
-                 SELECT scope_kind,artifact_id,branch,node_id,replace(node_id,'answer-','question-'),'depends_on','answers','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.answer' AND version_end IS NULL;
-                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
-                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','receipt_of','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.receipt' AND version_end IS NULL;
-                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end)
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
+                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','on','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.question' AND snapshot_end IS NULL;
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
+                 SELECT scope_kind,artifact_id,branch,node_id,replace(node_id,'answer-','question-'),'depends_on','answers','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.answer' AND snapshot_end IS NULL;
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
+                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','receipt_of','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.receipt' AND snapshot_end IS NULL;
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start,snapshot_end)
                  SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,0,1000000 FROM edges;"
             )?;
             Ok(())
@@ -7582,11 +7582,11 @@ mod tests {
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
                 "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
-                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start)
                  SELECT 'artifact', 'history', 'main', 'n-' || n, 'work.comment', 'n', n * 1000000 FROM seq;
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
                  INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, algo_provenance,
-                     confidence, confidence_tier, version_start)
+                     confidence, confidence_tier, snapshot_start)
                  SELECT 'artifact', 'history', 'main', 'n-' || n, 'root', 'depends_on', 'test', 1, 'extracted', n * 1000000 FROM seq;"
             )?;
             let scope = Scope::Artifact(ArtifactRef::new("history", "main").expect("scope"));
@@ -7636,9 +7636,9 @@ mod tests {
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
                 "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
-                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start)
                  SELECT 'artifact', 'history', 'main', 'history@main/comment/' || n, 'work.comment', 'n', n * 1000000 FROM seq;
-                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start)
                  VALUES ('artifact', 'history', 'main', 'history@main/assignment/one', 'work.assignment', 'n', 1000000);"
             )?;
             let scope = Scope::Artifact(ArtifactRef::new("history", "main").expect("scope"));
@@ -7844,12 +7844,12 @@ mod tests {
                 conn.execute_batch(&format!(
                     "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < {count})
                      INSERT OR IGNORE INTO nodes
-                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                     (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start, snapshot_end)
                      SELECT 'artifact', 'history', 'main', 'n', 'code.Function', 'n', n, 10000+n FROM seq;
                      WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < {count})
                      INSERT OR IGNORE INTO edges
                      (scope_kind, artifact_id, branch, from_id, to_id, edge_family, algo_provenance,
-                      confidence, confidence_tier, version_start, version_end)
+                      confidence, confidence_tier, snapshot_start, snapshot_end)
                      SELECT 'artifact', 'history', 'main', 'a', 'b', 'depends_on', 'test', 1, 'extracted', n, 20000+n FROM seq;"
                 ))?;
                 let measured = measure(conn)?;
@@ -9344,8 +9344,8 @@ mod tests {
             let sql = format!("EXPLAIN QUERY PLAN {}", node_pairs_sql());
             let mut statement = conn.prepare(&sql)?;
             let plan = statement.query_map(rusqlite::params!["[]", "artifact", "test", "main", Snapshot::SCALE], |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
-            assert!(plan.iter().any(|line| line.starts_with("SEARCH nodes USING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND version_start<?")), "{plan:?}");
-            assert!(plan.iter().any(|line| line.starts_with("SEARCH succ USING COVERING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND version_start>? AND version_start<?")), "{plan:?}");
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH nodes USING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND snapshot_start<?")), "{plan:?}");
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH succ USING COVERING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND snapshot_start>? AND snapshot_start<?")), "{plan:?}");
             assert!(!plan.iter().any(|line| line.starts_with("SCAN nodes") || line.starts_with("SCAN succ")), "{plan:?}");
             Ok(())
         }).await.unwrap();
@@ -10655,9 +10655,9 @@ mod tests {
                         )?;
                         let (sk, aid, br, nid) = wkey;
                         tx.execute(
-                            "UPDATE nodes SET version_end = ?5
+                            "UPDATE nodes SET snapshot_end = ?5
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND version_end IS NULL",
+                       AND node_id = ?4 AND snapshot_end IS NULL",
                             (sk.as_str(), aid.as_str(), br.as_str(), nid.as_str(), next),
                         )?;
                         paused_tx.send(()).expect("announce pause");
@@ -10666,7 +10666,7 @@ mod tests {
                             .expect("resume");
                         tx.execute(
                             "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                         file_path, locator_json, version_start, version_end, enrichment_json,
+                         file_path, locator_json, snapshot_start, snapshot_end, enrichment_json,
                          enrichment_status, review_due, review_pass, content, veracity,
                          embedding_rejected)
                      SELECT scope_kind, artifact_id, branch, node_id, kind, name,
@@ -10675,7 +10675,7 @@ mod tests {
                          embedding_rejected
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND version_end = ?5",
+                       AND node_id = ?4 AND snapshot_end = ?5",
                             (sk.as_str(), aid.as_str(), br.as_str(), nid.as_str(), next),
                         )?;
                         tx.commit()?;
@@ -11135,11 +11135,11 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                     file_path, locator_json, version_start, version_end, enrichment_json,
+                     file_path, locator_json, snapshot_start, snapshot_end, enrichment_json,
                      enrichment_status, review_due, review_pass, content, veracity,
                      embedding_rejected, external_calls_json, split_label_json, structural_only)
                  SELECT scope_kind, artifact_id, 'mirror', node_id, kind, name,
-                     file_path, locator_json, version_start, version_end, enrichment_json,
+                     file_path, locator_json, snapshot_start, snapshot_end, enrichment_json,
                      enrichment_status, review_due, review_pass, content, veracity,
                      embedding_rejected, external_calls_json, split_label_json, structural_only
                  FROM nodes",
@@ -11443,7 +11443,7 @@ mod tests {
                 .keys
                 .iter()
                 .map(|key| {
-                    if *key == "version_start" {
+                    if *key == "snapshot_start" {
                         Value::Integer(1)
                     } else {
                         Value::Text("k".into())
@@ -11691,7 +11691,7 @@ mod tests {
                 .keys
                 .iter()
                 .map(|key| {
-                    if *key == "version_start" {
+                    if *key == "snapshot_start" {
                         Value::Integer(1)
                     } else {
                         Value::Text("k".into())

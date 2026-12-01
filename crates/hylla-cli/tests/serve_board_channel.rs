@@ -2733,7 +2733,7 @@ async fn diagnostic_receipt(fixture: &Fixture, item: &str, who: &str, stage: Rec
             "SELECT EXISTS(SELECT 1 FROM edges e JOIN nodes n ON n.node_id = e.from_id
              AND n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id AND n.branch = e.branch
              WHERE e.to_id = ?1 AND e.relation_kind = 'receipt_of'
-             AND e.version_end IS NULL AND n.version_end IS NULL
+             AND e.snapshot_end IS NULL AND n.snapshot_end IS NULL
              AND json_extract(n.content, '$.receipt.to') = ?2
              AND json_extract(n.content, '$.receipt.stage') = ?3)",
             rusqlite::params![item, who, stage.as_str()], |row| row.get(0),
@@ -2875,7 +2875,7 @@ async fn diagnostic_card_and_claim_latency_with_zero_and_eight_idle_serves() {
                 )
                 .expect("read-only measured card verification");
                 let (kind, content): (String, String) = conn.query_row(
-                    "SELECT kind, content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                    "SELECT kind, content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
                     [id], |row| Ok((row.get(0)?, row.get(1)?)),
                 ).expect("measured card persisted");
                 let row: Value = serde_json::from_str(&content).expect("stored payload");

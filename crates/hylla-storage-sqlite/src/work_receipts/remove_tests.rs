@@ -148,7 +148,7 @@ async fn a_closed_item_not_passed_in_keeps_its_rows() {
     storage
         .conn
         .execute_batch(&format!(
-            "UPDATE nodes SET version_end = version_start + {scale} WHERE node_id = '{}';",
+            "UPDATE nodes SET snapshot_end = snapshot_start + {scale} WHERE node_id = '{}';",
             item("closed")
         ))
         .await
