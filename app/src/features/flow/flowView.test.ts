@@ -17,9 +17,9 @@ import {
 
 describe("blockLabelFor", () => {
   it("reaches past the widest label's characters at the largest header size, plus padding", () => {
-    // "Chain 12": 8 characters at 0.65 of 20 units, and 8 units of padding.
+    // "Chain 12": 8 characters at 0.65 of 21 units, and 8 units of padding.
     expect(blockLabelFor(["Chain 1", "Chain 12"], 16)).toBe(
-      Math.ceil(8 * 0.65 * 20 + 8),
+      Math.ceil(8 * 0.65 * 21 + 8),
     );
     expect(blockLabelFor([], 16)).toBe(8);
     // A larger text size reaches further.

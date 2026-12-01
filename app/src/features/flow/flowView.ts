@@ -52,8 +52,12 @@ export function titleLines(k: number, boxHeight: number): 1 | 2 {
     : 1;
 }
 
-/** A block header label's largest size, in rem: its css caps it there. */
-const HEADER_MAX_REM = 1.25;
+/**
+ * A block header label's largest size, in rem: the largest value the page
+ * role (--fs-page) takes, on a device, which its css caps it at. An upper
+ * bound, so a label is never estimated too short.
+ */
+const HEADER_MAX_REM = 1.3125;
 /** The room before and after a header label, in rem: its css padding. */
 const HEADER_PAD_REM = 0.25;
 /**

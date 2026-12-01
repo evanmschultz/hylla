@@ -105,7 +105,17 @@ const CSS_SIZE_EXCEPTIONS: ReadonlyArray<{
   },
   {
     file: "src/features/flow/flow.css",
-    has: "/ var(--flow-k",
+    has: "min(var(--fs-page, 1.125rem), max(var(--fs-section, 0.875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1))))",
+    why: "the flow view is drawn under a zoom; a title is its role divided by the zoom, floored at a role, so it stays readable on screen at any zoom",
+  },
+  {
+    file: "src/features/flow/flow.css",
+    has: "max(var(--fs-section, 0.875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1)))",
+    why: "the flow view is drawn under a zoom; a title is its role divided by the zoom, floored at a role, so it stays readable on screen at any zoom",
+  },
+  {
+    file: "src/features/flow/flow.css",
+    has: "max(var(--fs-body, 0.75rem), calc(var(--fs-small, 0.6875rem) / var(--flow-k, 1)))",
     why: "the flow view is drawn under a zoom; a title is its role divided by the zoom, floored at a role, so it stays readable on screen at any zoom",
   },
 ];

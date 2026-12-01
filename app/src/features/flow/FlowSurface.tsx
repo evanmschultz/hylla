@@ -1060,14 +1060,20 @@ export function FlowSurface({
           }
           case "p":
           case "P": {
+            // A held key does not pin again and again.
+            if (e.repeat) return;
             const el =
               e.target instanceof Element
                 ? e.target.closest("[data-flow-node]")
                 : null;
+            // The box that has the keys: the one in focus, else the one
+            // parked while the view is zoomed out; no box, the selected one.
+            const keyed =
+              el !== null
+                ? Number(el.getAttribute("data-flow-node"))
+                : (parked.current?.box ?? null);
             const id =
-              el === null
-                ? (selected ?? undefined)
-                : nodes[Number(el.getAttribute("data-flow-node"))]?.id;
+              keyed === null ? (selected ?? undefined) : nodes[keyed]?.id;
             if (id === undefined) return;
             onNodePin(id);
             break;

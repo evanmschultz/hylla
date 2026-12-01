@@ -129,10 +129,7 @@
   overflow: hidden;
   color: var(--muted-foreground);
   font-weight: var(--weight-bold, 700);
-  font-size: min(
-    var(--fs-page),
-    max(var(--fs-section), calc(var(--fs-body) / var(--flow-k, 1)))
-  );
+  font-size: min(var(--fs-page, 1.125rem), max(var(--fs-section, 0.875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1))));
   line-height: 1.2;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -268,7 +265,7 @@
    many lines as the box holds. */
 .flow-box[data-band="title"] .flow-box-title {
   -webkit-line-clamp: 1;
-  font-size: max(var(--fs-section), calc(var(--fs-body) / var(--flow-k, 1)));
+  font-size: max(var(--fs-section, 0.875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1)));
 }
 
 .flow-box[data-band="title"][data-lines="2"] .flow-box-title {
@@ -276,7 +273,7 @@
 }
 
 .flow-box[data-band="title"] .flow-box-mark {
-  font-size: max(var(--fs-body), calc(var(--fs-small) / var(--flow-k, 1)));
+  font-size: max(var(--fs-body, 0.75rem), calc(var(--fs-small, 0.6875rem) / var(--flow-k, 1)));
 }
 
 /* Mark band: no text; the box itself is the mark, in its tone. */

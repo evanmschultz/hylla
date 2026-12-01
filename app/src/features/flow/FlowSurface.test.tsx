@@ -537,7 +537,9 @@ describe("FlowSurface", () => {
         strokes.push({ color: ctx.strokeStyle, width: ctx.lineWidth });
       },
     };
-    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+    ) {
       return this.classList.contains("flow-overview") ? ctx : null;
     } as never;
     const root = document.documentElement;
@@ -735,6 +737,38 @@ describe("FlowSurface", () => {
     expect(calls.onNodePin).not.toHaveBeenCalled();
   });
 
+  it("pins the parked box on P while the view is zoomed out, not the selected one", () => {
+    const { bench, view, calls } = setup(
+      { selected: "n2" },
+      { count: 3000, levels: 30 },
+    );
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const box = view.container.querySelector<HTMLElement>("button.flow-box");
+    if (box === null) throw new Error("no box");
+    const id = bench.nodes[Number(box.getAttribute("data-flow-node"))].id;
+    expect(id).not.toBe("n2");
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "0" });
+    expect(view.container.querySelector("canvas.flow-overview")).not.toBeNull();
+    expect(document.activeElement).toBe(surface);
+    fireEvent.keyDown(surface, { key: "p" });
+    expect(calls.onNodePin).toHaveBeenCalledTimes(1);
+    expect(calls.onNodePin).toHaveBeenLastCalledWith(id);
+  });
+
+  it("pins once for a held P: a repeated keydown does nothing", () => {
+    const { bench, calls } = setup({ selected: "n2" });
+    const box = screen.getAllByRole("button", {
+      name: bench.nodes[3].title,
+    })[0];
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    fireEvent.keyDown(box, { key: "p" });
+    expect(calls.onNodePin).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(box, { key: "p", repeat: true });
+    fireEvent.keyDown(surface, { key: "P", repeat: true });
+    expect(calls.onNodePin).toHaveBeenCalledTimes(1);
+  });
+
   it("tells a screen reader which box is selected and which is pinned", () => {
     const { bench, view } = setup({ selected: "n0", pinned: "n4" });
     const box = (id: string) =>
@@ -802,8 +836,7 @@ describe("FlowSurface", () => {
 
   it("cuts a long header label where the layout keeps wait edges off it, so none crosses its words", () => {
     const bench = benchGraph(120, 3, { blocks: 4, waitEvery: 2 });
-    const title =
-      "Where a project lives, and which file on the disk holds it";
+    const title = "Where a project lives, and which file on the disk holds it";
     expect(Array.from(title)).toHaveLength(58);
     const headers = Array.from({ length: 64 }, (_, b) => `${title} ${b}`);
     const blockLabel = blockLabelFor(headers, 16);
