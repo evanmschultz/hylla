@@ -921,8 +921,8 @@ Local properties that need care:
     `ci-job lint` and `all` keep both builds.
   - **A gate round leaves the docs build out of `lint`.** In `ci-job changed` in the gate's
     checkout, `lint` drops its whole-workspace rustdoc check (`cargo doc --locked --workspace
-    --all-features --no-deps` under `RUSTDOC_FLAGS`). It prints `docs build: not in a gate round;
-    a builder's lint and the nightly run build them`, and the summary names the step NOT SELECTED.
+    --all-features --no-deps` under `RUSTDOC_FLAGS`). It prints `lint: <step label> is not selected: not in a
+    gate round; a builder's lint and the nightly run build them`, and the summary names the step NOT SELECTED.
     The check took 12 min 38 s in a cold round. `changed_selection` and `steps_not_selected` in
     `xtask/src/ci_job.rs` decide it.
   - A plain `ci-job lint` keeps the step in every checkout, the gate's too. So a builder's lint
@@ -931,7 +931,7 @@ Local properties that need care:
     lane keeps it.
   - The `docs` job runs that one step, by name and in `ci-job nightly`. A doc link that only
     the merge of two branches broke is found that night.
-  - The ledger keys each pass by the scope, and the scope holds `lint_workspace_doc`. A round's
+  - The ledger keys every job's pass by its scope, and that scope (not the recipe's) holds `lint_workspace_doc`. A round's
     lint pass never stands for a lane's full one, nor the reverse (`mark_lint_docs`).
 - **A recorded WHY for a cargo-shear finding is cargo-shear's own metadata, never a comment:**
   the name in `[package.metadata.cargo-shear] ignored` (a file pattern in `ignored-paths`), and its
@@ -1018,7 +1018,7 @@ without the pinned CPython fails `hook-suites` and still runs `real-app`, `timin
   writes its own under the build folder, `gate-flakes/real-app-<secs>-<pid>`, and prints its flake
   note; each such run first removes all but the newest 10 of those folders.
 - **In the gate's checkout, one run at a time.** `all`, `changed`, `release-check`, `nightly`
-  and a by-name `real-app`, `timing`, `e2e`, `e2e-full` or `tauri-suites` each hold
+  and a by-name `real-app`, `timing`, `e2e`, `e2e-full`, `tauri-suites` or `docs` each hold
   `gate-checkout-run.lock` beside the gate's build folder (`hold_checkout` in
   `xtask/src/gate_checkout.rs`). Whoever starts second waits up to 30 minutes, says once whom it
   waits for, then refuses, names the holder and says to send the run again when that run ends. The lock is held around the run's incremental-state

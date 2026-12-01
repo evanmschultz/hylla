@@ -1150,7 +1150,7 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     ),
     (
         "docs",
-        "no hosted job: by name, and in `ci-job nightly`; `lint` builds the workspace docs in          every run but a gate round (`ci-job changed` in the gate's checkout)",
+        "no hosted job: by name, and in `ci-job nightly`; `lint` builds the workspace docs in every run but a gate round (`ci-job changed` in the gate's checkout)",
     ),
 ];
 

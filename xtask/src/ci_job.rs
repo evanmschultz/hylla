@@ -515,7 +515,7 @@ const NIGHTLY_JOBS: [&str; 4] = [REAL_APP, TIMING, HOOK_SUITES, DOCS];
 /// The jobs that start and close test apps or seed big boards in the gate's checkout. Run by name
 /// there, each holds the checkout ([`gate_checkout::hold_checkout`]), as `all`, `changed`,
 /// `release-check` and `nightly` do for their whole run, so no two of them meet on one app id or one build folder.
-const CHECKOUT_JOBS: [&str; 5] = [REAL_APP, TIMING, E2E, E2E_FULL, "tauri-suites"];
+const CHECKOUT_JOBS: [&str; 6] = [REAL_APP, TIMING, E2E, E2E_FULL, "tauri-suites", DOCS];
 /// The product test settings the real-app job sets on its own child commands, and no other job
 /// sets: the app binary the suites drive, their screenshot folder (also read as the caller's
 /// choice), and the app binary the policy proof serves the board gate from. A setting under the
@@ -1457,8 +1457,8 @@ struct Mapped<'a> {
     /// Whether the run is a gate round: `changed` in the gate's checkout
     /// ([`changed_selection`]). True drops [`workspace_doc_step`] from `lint`
     /// ([`steps_not_selected`]); a builder's plain `ci-job lint`, `all`, `release-check` and
-    /// the nightly's [`DOCS`] job still build the docs. It is part of the ledger's key
-    /// ([`mark_lint_docs`]).
+    /// the nightly's [`DOCS`] job still build the docs. It is part of every job's ledger key
+    /// ([`mark_lint_docs`]), not only lint's.
     gate_round: bool,
 }
 
@@ -1499,11 +1499,19 @@ fn changed_selection<'a>(root: &Path, packages: &'a str, plan: &'a gate_map::Pla
     }
 }
 
-/// Puts into `scope` whether `lint` builds the workspace docs under `selection`. The scope keys
-/// each job's pass in the ledger, so a round's lint pass, which leaves the docs out, never stands
-/// for a lane's full one, nor the reverse.
+/// Puts into `scope` whether `lint` builds the workspace docs under `selection`. Only the ledger's
+/// scope takes it ([`ledger_scope`]), and it becomes part of every job's key there, so a round's
+/// lint pass, which leaves the docs out, never stands for a lane's full one, nor the reverse.
 fn mark_lint_docs(scope: &mut serde_json::Value, selection: &Mapped) {
     scope["lint_workspace_doc"] = serde_json::json!(!selection.gate_round);
+}
+
+/// The scope that keys the job ledger: the recipe's `scope` with [`mark_lint_docs`] applied. The
+/// recipe's own scope never holds the key, so a recipe stamp stays reusable.
+fn ledger_scope_of(scope: &serde_json::Value, selection: &Mapped) -> serde_json::Value {
+    let mut keyed = scope.clone();
+    mark_lint_docs(&mut keyed, selection);
+    keyed
 }
 
 /// A merge run takes its selection from the gate map, never the caller's environment.
@@ -1565,9 +1573,6 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 out.retain(|s| !is_workspace_build(s));
             }
             let left_out = steps_not_selected(job, mapped);
-            if mapped.is_some_and(|m| m.gate_round && m.workspace_builds) {
-                println!("docs build: {DOCS_OFF_ROUND}");
-            }
             for (label, why) in &left_out {
                 println!("lint: {label} is not selected: {why}");
             }
@@ -3560,7 +3565,6 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     let selection = changed_selection(root, &packages, &plan);
     let mut scope = gate_map::stamp_scope(&pkgs, &plan, &merge_base);
     scope["backend_base"] = before["base"].clone();
-    mark_lint_docs(&mut scope, &selection);
     if let Some(b) = &bump {
         scope["version_only"] = serde_json::json!({"from": b.from, "to": b.to});
     }
@@ -3568,7 +3572,12 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     if crate::gate_stamp::moved_since(root, &before, &reuse.producer["identity"])?.is_some() {
         bail!("ci-job changed: identity moved before execution");
     }
-    let mut ledger = crate::gate_stamp::job_ledger(root, &before, &reuse.scope, !no_reuse)?;
+    let mut ledger = crate::gate_stamp::job_ledger(
+        root,
+        &before,
+        &ledger_scope_of(&reuse.scope, &selection),
+        !no_reuse,
+    )?;
     if no_reuse {
         println!("ci-job changed: {NO_REUSE}: every selected job runs");
     }
@@ -5370,9 +5379,10 @@ pub(crate) mod tests {
         let (_, _, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
         let packages = gate_map::test_packages(&pkgs, &plan);
         let scope_in = |checkout: &Path| {
-            let mut scope = ledger_scope();
-            mark_lint_docs(&mut scope, &changed_selection(checkout, &packages, &plan));
-            scope
+            ledger_scope_of(
+                &ledger_scope(),
+                &changed_selection(checkout, &packages, &plan),
+            )
         };
         let gate = gate_checkout::tests::checkout(true);
         let lane = gate_checkout::tests::checkout(false);
@@ -5402,6 +5412,29 @@ pub(crate) mod tests {
                 open(recorded).reuse("lint").is_some(),
                 "{recorded} reused nothing"
             );
+        }
+    }
+
+    /// The docs key reaches the ledger's scope only: the recipe's scope, which `RecipeReuse` keys
+    /// its stamp by, is untouched, so a recipe stamp recorded under it is still qualified.
+    #[test]
+    fn the_docs_key_reaches_the_ledger_scope_and_never_the_recipes() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let (_, _, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let recipe = ledger_scope();
+        for gate in [true, false] {
+            let checkout = gate_checkout::tests::checkout(gate);
+            let selection = changed_selection(checkout.path(), &packages, &plan);
+            let keyed = ledger_scope_of(&recipe, &selection);
+            assert_eq!(keyed["lint_workspace_doc"], serde_json::json!(!gate));
+            assert!(recipe.get("lint_workspace_doc").is_none());
+            let mut stripped = keyed.clone();
+            stripped
+                .as_object_mut()
+                .unwrap()
+                .remove("lint_workspace_doc");
+            assert_eq!(stripped, recipe, "the key is the only difference");
         }
     }
 
@@ -8260,11 +8293,11 @@ pub(crate) mod tests {
         for name in NIGHTLY_JOBS {
             let j = job(name).unwrap_or_else(|| panic!("{name} is registered"));
             assert!(!j.per_push, "{name} runs by name only");
-            // The hook suites and the docs start no app and seed no board, so they need no hold
-            // of their own.
+            // The hook suites start no app and seed no board, so they need no hold of their
+            // own; the docs build holds the checkout's build folder.
             assert_eq!(
                 CHECKOUT_JOBS.contains(&name),
-                ![HOOK_SUITES, DOCS].contains(&name),
+                name != HOOK_SUITES,
                 "{name} holds the gate's checkout"
             );
         }
@@ -8289,6 +8322,7 @@ pub(crate) mod tests {
             E2E,
             E2E_FULL,
             "tauri-suites",
+            DOCS,
         ] {
             assert_eq!(
                 holder(&[name, KEEP_GOING]),
