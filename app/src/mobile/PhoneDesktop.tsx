@@ -509,6 +509,11 @@ export function PhoneDesktop({
       return;
     }
     dialInFlight.current = true;
+    // The in-flight mark is this effect's own only while its dial runs. Once
+    // its link is up, a set mark is the replacement `reconnect` asked for, and
+    // that link's drop landing before the replacement's effect must leave it:
+    // the retry the drop arms would otherwise dial again beside it.
+    let dialling = true;
     let live = true;
     let downHandled = false;
     let dialled: DesktopClient | null = null;
@@ -535,7 +540,7 @@ export function PhoneDesktop({
     ) => {
       if (!live || downHandled) return;
       downHandled = true;
-      dialInFlight.current = false;
+      if (dialling) dialInFlight.current = false;
       if (client.current === dialled) client.current = null;
       const unlocked = unlockedDuringDial.current;
       unlockedDuringDial.current = false;
@@ -691,6 +696,7 @@ export function PhoneDesktop({
         setApp(() => DesktopApp);
       }
       if (live && !link.closed) {
+        dialling = false;
         dialInFlight.current = false;
         unlockedDuringDial.current = false;
         asked.current = false;
