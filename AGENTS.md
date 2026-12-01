@@ -69,8 +69,8 @@ The crates are too coupled and the build is slow because of it.
   as "Bad code found on the way" says.
 - Whatever you start, you clean up: a test removes what it made, a script its scratch files, a
   session its helpers' output, a tool its old state. No separate watcher does it for you.
-- Kept on purpose, and only this: state that keeps the next run fast (a warm build folder, saved
-  incremental state within its limit, a running language server). It has a stated limit and a tool
+- Kept on purpose, and only this: state that keeps the next run fast (a warm build folder, the shared
+  compile cache within its limit, a running language server). It has a stated limit and a tool
   that holds it, never a habit.
 - Write a log or probe output only in your session scratchpad, or in the evidence folder of the
   card it serves when a run fails. Never write one loose on the build disk. Remove evidence when its
@@ -87,8 +87,8 @@ The crates are too coupled and the build is slow because of it.
 
 - You manage. A meaningful piece has several parts, high risk or real judgement. It runs as a
   Claude Code workflow: workers side by side, a stage that tries to refute, a synthesis. One
-  helper, or the session itself, does a small or mechanical piece. Orch runs the gate, landing and
-  its own git itself.
+  helper, or the session itself, does a small or mechanical piece. Orch runs landing and its own
+  git itself.
   (card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
 - Why: your context stays small, and the work gets its extra reviews before a verifier session
   sees it.
@@ -170,7 +170,7 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   rank. "Done" names a commit in main, or it is not done. An ask he repeats folds into its open
   row; no second row is made beside it. The daily audit also lists every such row older than three
   days with no branch, every row whose fix is already in main, every branch with a green ready call
-  that is in no batch after a day, and every live setting that is only in an untracked file. (card
+  that has no pull request after a day, and every live setting that is only in an untracked file. (card
   order-find-why-the-agreed-gate-tooling-and-machine-fixes-are-still-not-in-the-repo-and-get-them-in-2026-11-24)
 - Only he changes the order, in words. One exception: orch may run a small queued piece beside
   big pieces when a heavy slot is free and it slows nothing.
@@ -185,10 +185,10 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   connection is back, put what you did meanwhile on the card of your piece or duty.
   (card 11e50d79-27d4-4b1f-8eeb-dd3657fa2470)
 - Your orch is the owner of your queue row. An orch takes a row over by writing its name as
-  owner; the board tells the one who had it and you. The duties only one orch holds at a time (the
-  gate and landing, filing his answers and the queue, the daily audit) are standing
-  rows on the board, each owned by one orch; no file names which orch. "Orch" is only the default
-  name of the orch agent type. (cards
+  owner; the board tells the one who had it and you. The duties only one orch holds at a time (filing
+  his answers and the queue, the daily audit) are standing rows on the board, each owned by one orch; no file names which orch. "Orch" is only the default
+  name of the orch agent type. Any orch lands the pull requests of its own builders. (cards
+  a62797e3-da9f-46eb-b543-914352be7c02,
   q-orch-many-orchs-the-queue-rows-owner-is-the-managing-orch-four-questions-2026-11-24,
   q-orch2-nine-hand-off-cards-of-sessions-that-are-gone-sit-in-running-may-orch-read-and-archive-them-2026-11-24)
 - A decision of yours about what a name, an id or a record means goes to the developer first, as a
@@ -211,9 +211,8 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
 - A new card has no parent unless it is truly a part of one piece of work. The board shows
   top-level cards only.
 - Every session asks the developer directly, on its own Q card, when the thing needs him. Other
-  work goes to the agents it touches, on the piece's card. Ask your orch for the big picture and
-  for architecture; ask the orch that owns the gate row for load, heavy slots, the gate, landing
-  and untangling two sessions; ask the orch that owns the queue row for queue order. The orch
+  work goes to the agents it touches, on the piece's card. Ask your orch for the big picture, for
+  architecture, and for load, heavy slots, landing and untangling two sessions; ask the orch that owns the queue row for queue order. The orch
   answers on the piece's card. When the answer needs the developer, you post the Q card and the
   orch adds its view on it. It opens no second Q card for that question. No session relays
   another's question. A helper is not a session: its parent asks its question, on the parent's own
@@ -231,7 +230,7 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   correct or extend a question by a comment: he cannot read comments beside a question. This rule
   must be rewritten soon, shorter and narrower.
 - If orch has not answered within 30 minutes of your addressed line on a thing only orch can do (a
-  gate round, a branch, a landing, a merge of main into your lane), write one line on the card
+  branch, a landing, a merge of main into your lane), write one line on the card
   that holds your ask, addressed to every orch. Write it once, and go on with your other work
   meanwhile. (card q-retro-orch-three-proposals-2026-11-23)
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
@@ -288,9 +287,9 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   checkout and each lane it merged into; what is left undone it prints and exits 3. The
   tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
   and git for these itself. `lane land` pushes the branch, opens the pull request and merges it.
-  It lands a commit with a `ci-job changed` receipt, or with `--docs-only` a change of docs or
-  rules paths only. A change with neither proof, such as a tooling change or the install script,
-  orch pushes and merges with its own git and `gh`.
+  With `--hosted` it lands a commit whose hosted check `gate` is green on the pull request's exact
+  head commit; `--wait` waits for that check. `--docs-only`, `--tooling` and `--install-script`
+  land the changes the bullets below name. (card a62797e3-da9f-46eb-b543-914352be7c02)
 - No tool resolves a merge conflict. Orch runs `lane sync --keep-conflict <lane>`: the merge stays
   open and the tool names the conflicting files. The builder, or an Opus helper it briefs, resolves
   them by hand. The tests of the touched crates pass. A second helper reads the hand-made lines.
@@ -310,32 +309,32 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   (`wt config approvals list`). After a change to that file, or a move of the project's folder,
   orch asks him to approve them again.
   (card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f)
-- A builder's branch lives under one day and takes in only main, merged by orch; only orch's batch branch merges
-  builders' branches. (card
-  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23)
-- Land through a pull request. The local gate passes on the exact commit
-  (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI runs only the
-  format check and the dependency scans and holds no merge, so the local gate stands alone. A docs
-  or rules change, the install script and a tooling change land with no round, as the bullets
-  below say.
-- A docs-only or rules-only change needs no gate round, and neither does a change to the install
+- A builder's branch lives under one day and takes in only main, merged by orch. Each ready branch
+  lands through its own pull request. (cards
+  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23,
+  a62797e3-da9f-46eb-b543-914352be7c02)
+- The merge gate is the hosted gate on GitHub: `.github/workflows/hosted-gate.yml`. Its check
+  `gate` must be green on the pull request's exact head commit; then orch lands with
+  `lane land --hosted`. No gate round runs on this Mac. A docs or rules change, the install script
+  and a tooling change land with no `gate` check, as the bullets below say. (card a62797e3-da9f-46eb-b543-914352be7c02)
+- A red hosted run: the orch that opened the pull request reads the failed jobs. The builder fixes
+  them on the same branch, and orch pushes again. A newer push cancels the older run. (card a62797e3-da9f-46eb-b543-914352be7c02)
+- A docs-only or rules-only change needs no `gate` check, and neither does a change to the install
   script alone (`scripts/stable-install.sh` and its test file). Each lands by its own pull
   request. The install
   script's own tests run first, and a verifier reads it.
-- A docs or rules change (AGENTS.md, the constitutions, a skill) is merged into main at once,
-  also while a gate round runs. A round that was
-  running goes on: its result is on the batch's own commit. In the same turn orch merges main into
-  every worktree, except the gate's checkout while its round runs, and tells every session the new
-  words. The install script alone waits for a running round to end. After the merge into each
+- A docs or rules change (AGENTS.md, the constitutions, a skill) is merged into main at once.
+  In the same turn orch merges main into every worktree and tells every session the new words.
+  After the merge into each
   lane, orch runs the constitution install there, runs that lane's session start hook, and writes
   on the rules change's card the list of checkouts whose start hook loads the new rules. (cards
   order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24,
   rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24)
-- A tooling change needs no gate round and never waits for one: `xtask/`, `.claude/hooks/`, the
+- A tooling change needs no `gate` check and never waits for one: `xtask/`, `.claude/hooks/`, the
   tools under `.hylla/`, and `scripts/` other than the install script. Orch lands it at once by
   its own pull request when `cargo xtask ci-job lint` and the tool's own tests pass on the exact
   commit, names both results on the card, and merges main into every worktree as for a docs
-  change. A pull request that also changes app or core code takes a round.
+  change. A pull request that also changes app or core code needs the green `gate` check.
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
@@ -359,8 +358,8 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
 
 ## This Mac: build folders and heavy runs
 
-This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 GiB). The gate's
-volume is `/Volumes/HyllaGate` (130 GiB at most).
+This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 GiB).
+`/Volumes/HyllaGate` (130 GiB at most) is a second build volume for lanes. (card a62797e3-da9f-46eb-b543-914352be7c02)
 
 ### Session and build folders
 
@@ -376,38 +375,11 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
 - The main checkout builds in `hylla-build-main` and has no `jobs` cap.
 - Never copy or clone a build folder. Cargo decides by file time, so a clone rebuilds every crate of
   ours anyway, and test programs keep the donor's paths.
-- A run beside the gate is capped by config, with no flags. Cargo compiles by `jobs = 6` in the
+- A run in a lane is capped by config, with no flags. Cargo compiles by `jobs = 6` in the
   worktree's `.hylla/cargo-build.toml`. `cargo nextest run` takes 6 threads by its default profile.
   Vitest takes 4 workers by its config; `XTASK_VITEST_WORKERS` changes that.
-- Never pass vitest `--maxWorkers`. Never make the file `.hylla/gate-checkout` outside the gate's
-  checkout: it gives a checkout every core.
-
-### The gate
-
-- The gate has one fixed checkout, `lanes/wt-batch3`. Never remove it. Batch branches are switched
-  into it. Its build folders are `hylla-build-wt-batch3`, set in that checkout's
-  `.hylla/cargo-build.toml`, and its `-tauri` and `-mobile` siblings, all on `/Volumes/HyllaGate`.
-- Every gate build, the end-to-end one too, is on `/Volumes/HyllaGate`, and nothing else builds
-  there. Only the heavy-run locks and the run service's own state (its run logs) stay on
-  `/Volumes/HyllaBuild`.
-- The run service's operator job `gate` (or `gate-e2e`) starts every round with
-  `CASCADE_SCRATCH_ROOT=/Volumes/HyllaGate CARGO_TARGET_DIR=/Volumes/HyllaGate/hylla-build-wt-batch3`:
-  only then do the `-tauri` and `-mobile` folders land on that volume. The end-to-end job refuses a
-  build folder outside the declared scratch root; `/Volumes/HyllaGate` holds its own
-  `.hylla-scratch-root` marker. After any change to how a round starts, run the shortest job that
-  reaches it first (`cargo xtask ci-job e2e`), then the round.
-- Only the orch that owns the gate row starts a round:
-  `HEAVY_CREDENTIAL_FILE=/Volumes/HyllaBuild/heavy-queue/grants/orch/credential /Volumes/HyllaBuild/heavy-bin/heavy run-job gate --holder orch --key <new word>`.
-  The round runs the format, lock and dependency checks first, by itself. Every other orch hands
-  its branch to that orch on the piece's card.
-- The gate writes its marker `gate-e2e-running` beside its build folder, so on `/Volumes/HyllaGate`.
-  While `/Volumes/HyllaGate/gate-e2e-running` is younger than 14400 s by its modified time (the gate
-  job's 10800 s plus 3600 s), start nothing heavy on route 2 and no vitest folder or whole-suite
-  run. Never remove that marker.
-- While a gate round runs, start no `cargo xtask ci-job tauri-suites`: two checkouts give their test
-  apps the same ids and each run fails the other (card
-  gate-red-r875-two-tauri-suite-runs-at-once-share-test-app-ids-and-fail-each-other-2026-11-24).
-  Orch writes on the card of the gate's standing row when a round starts and when it has ended.
+- Never pass vitest `--maxWorkers`. Never make the file `.hylla/gate-checkout`: it gives a
+  checkout every core.
 
 ### Heavy runs: which route
 
@@ -423,7 +395,7 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
   `/Volumes/HyllaBuild/heavy-bin/heavy run --key <short word> --checkout <absolute path of your lane> -- cargo <...> --locked <...>`
   - The service knows a lane by the folder `--checkout` names: any worktree of this repository may
     send, with no name and no credential. `--holder <your session name>` is a label only. Only an
-    operator job (the gate) reads a credential.
+    operator job reads a credential.
   - `--key` is one short plain word of your choice, new for each new run. The same key sent twice is
     the same run.
   - Write the client path `/Volumes/HyllaBuild/heavy-bin/heavy` out; never a variable, never the copy
@@ -441,14 +413,16 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
   closed: orch's newest line of "closed" or "open" on the card "Ghostty run service: one Rust queue
   for local builds and tests" (93d6c5b7-f1b7-4d98-9db9-ef06bec2908e) says which.
 - Never send a heavy command by neither route.
-- Before a ready call, a builder runs `cargo xtask ci-job lint` by route 2 on its exact commit. The
-  gate runs `frontend-static` and `tauri-suites`.
-- A branch that changes a file under `app/` also runs the whole front-end unit suite (vitest) once
-  on that exact commit before its ready call, by route 2:
-  `cargo xtask heavy-run --holder <your session name> --wait -- sh -c 'cd app && pnpm exec vitest run --allowOnly=false'`.
-  It waits while the gate's marker forbids a whole-suite run (see "The gate"). The tests of the
-  changed folder alone do not count: some tests scan the whole source. (card
-  q-orch1-a-red-gate-round-from-my-branch-do-you-agree-with-what-i-changed-2026-11-30)
+- Never run two `cargo xtask ci-job tauri-suites` at once on this Mac: two checkouts give their
+  test apps the same ids and each run fails the other (card
+  gate-red-r875-two-tauri-suite-runs-at-once-share-test-app-ids-and-fail-each-other-2026-11-24).
+- Before a ready call, a builder runs the format check, lint and the tests of the crates it changed,
+  on its exact commit, through the run service: `cargo fmt --all -- --check`, then for each changed
+  crate `cargo clippy --locked -p <crate> --all-targets --all-features` and
+  `cargo nextest run --locked -p <crate>`. A change under `app/` also runs the type check, biome
+  and the vitest tests of the changed folders, the vitest folders by route 2. The builder runs no
+  whole-workspace `cargo xtask ci-job lint` and no whole front-end suite: the hosted gate runs them.
+  (card a62797e3-da9f-46eb-b543-914352be7c02)
 
 ### Heavy runs: when one refuses or waits
 
@@ -466,30 +440,31 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
 
 ### Free space
 
-- Free space yourself, in this order: clear `debug/incremental` in your own lane's build folder when
-  no run of yours is live in it; then `cargo xtask build-trim <build folder> --delete`; then
+- Free space yourself, in this order: `cargo xtask build-trim <build folder> --delete`; then
   `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`; last, the owner of a build folder
   may empty it whole when `lsof +D <folder>` shows nothing and its piece is ready or landed.
 - Never a full `cargo clean`. For one broken crate: `cargo clean -p <crate>`, with no cargo running
   in that folder.
 - Any orch may remove files on `/Volumes/HyllaBuild` and `/Volumes/HyllaGate` to free space, without
   asking the developer: the contents of build folders, test apps, saved compile state, old run logs.
-  Before a removal, check that the path is inside one of the two volumes and that no round or run is
+  Before a removal, check that the path is inside one of the two volumes and that no run is
   live in it (`lsof +D <folder>`). Never the folders under "Never touch" while in use, never the run
   service's own files, never a path outside the two volumes. Any other agent asks the developer on
   its own Q card before such a removal.
-- Incremental compilation is on. Every `cargo xtask ci-job` run applies two limits to its build
-  folders, under cargo's locks. Saved state is held to `XTASK_INCREMENTAL_CAP_GIB` (15 by default,
-  40 in the gate's checkout), at the run's end. Build output keeps the newest
+- Incremental compilation is off in every checkout (`[build] incremental = false` in
+  `.cargo/config.toml`): no build writes saved compile state, and our own crates come from the
+  shared compile cache (sccache, this Mac's rustc wrapper) in every lane. A second lane built the
+  same tests in half the time of the first (card 8ee84ee2-bff2-4f33-a49f-a961204633b9). Never turn
+  it on for a lane: the run service refuses it in a lane's own file and as an env key. Every
+  `cargo xtask ci-job` run applies one limit to its build folders, under cargo's locks. Build output keeps the newest
   `XTASK_OBJECT_KEEP_PER_CRATE` (3) builds of each target, mode and feature set by write time,
   what those were built on, and what the run wrote; it runs at the start and at the end.
-  `cargo xtask build-trim <build folder>` shows what both would remove; `--delete` removes it.
+  `cargo xtask build-trim <build folder>` shows what it would remove; `--delete` removes it.
   (card a4f70b51-495d-43cc-baa9-0a0f124a925c)
-- A plain cargo run never trims saved state until the next `ci-job` or `build-trim` run in that
-  folder: it fills a lane folder first (61 of about 70 GiB
-  measured in one lane, before the 15 GiB limit), old files in `debug/deps` second. Remove those with
+- A plain cargo run never trims build output until the next `ci-job` or `build-trim` run in that
+  folder: old files in `debug/deps` fill a lane folder. Remove those with
   `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`. It refuses a folder a cargo
-  build holds. Use no shorter age: this disk moves a file's read time only once. Never run `build-trim --delete` or `object-prune` on the gate's folders while its round runs.
+  build holds. Use no shorter age: this disk moves a file's read time only once.
 
 ### Never touch
 
@@ -530,7 +505,7 @@ Keep text scannable; offer detail on request. Default to about 80% ASD-STE100, n
 
 Meet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.
 
-Every UI piece gets one real-app check before it lands: one agent its card names runs and uses it in the real app or simulator, as a person would, reads every screenshot and judges design as well as accessibility. Vitest and the browser suite on the real core accept UI logic. A green suite is not the real-app check. A change that reaches native code, UI or not (the bridge, windows, drag and drop, the clipboard, a native plugin), is accepted only in the real app or simulator. A full real-app pass over every surface runs before release. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release; the real-app check does not wait.
+Vitest and browser-engine tests accept UI logic for a merge. No piece waits for a real-app check before it lands. The real-app suites run nightly on GitHub and by hand. Before each release, one named agent runs a full real-app pass over every surface: it runs and uses each one in the real app or simulator, as a person would, reads every screenshot and judges design as well as accessibility. A green suite is not that pass. A change that reaches native code, UI or not (the bridge, windows, drag and drop, the clipboard, a native plugin), gets its real-app check in that pass, or sooner when its owner asks for one. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release.
 
 ## shared: communicate through the board only
 
@@ -606,7 +581,7 @@ Use memory only for short-lived notes. Each note names its replacement card with
 
 ## shared: non-orch agents use read-only git
 
-Orch alone runs the gate, pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it: one lowercase conventional subject, no body. It never pushes, merges, switches a branch or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.
+Orch alone pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it: one lowercase conventional subject, no body. It never pushes, merges, switches a branch or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.
 
 ## shared: user-facing renames need developer approval
 
@@ -644,9 +619,9 @@ The KEEP GOING standing order remains until orch declares MVP complete and the d
 
 Current sequence and staffing live in the board queue.
 
-MVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, "turn back on and fix once the feature is built; card <key>"; make it a child card of release card 7a432ca1; make sure it fails neither the local gate nor hosted CI; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the local gate green on the exact commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.
+MVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, "turn back on and fix once the feature is built; card <key>"; make it a child card of release card 7a432ca1; make sure it fails no hosted check; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the hosted check `gate` green on its exact head commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.
 
-The skip forms of the MVP order: Rust `#[ignore = "…"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. A declared skip counts as SKIP, never PASS. Some gate jobs fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL (the setting that makes a suite require its real tool) fail a skip. There, stop and tell your orch; never bypass the tier. If the fix needs a cut, you and your orch bring it to the developer on your Q card. Never turn off a test of normal core behaviour.
+The skip forms of the MVP order: Rust `#[ignore = "…"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. A declared skip counts as SKIP, never PASS. Some jobs fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL (the setting that makes a suite require its real tool) fail a skip. There, stop and tell your orch; never bypass the tier. If the fix needs a cut, you and your orch bring it to the developer on your Q card. Never turn off a test of normal core behaviour.
 
 ## shared: dependency authority remains explicit
 
@@ -672,7 +647,11 @@ A real evidence, authority or safety dependency still applies. Name it and block
 
 ## shared: a failing test means we built something wrong
 
-Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. In a gate round, the round then goes on: its remaining jobs run on the same commit, and it may land, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its round stays red. Never raise a timeout or wait for a quiet machine.
+Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. Never raise a timeout or wait for a quiet machine.
+
+## shared: test the way good Rust projects do
+
+New logic gets unit tests inside its crate, in `mod tests`. Put each slow edge (a process, a terminal, the daemon's socket, the clock, the network) behind a trait. Logic tests use a small hand-written fake of that trait. Each edge keeps a few tests against the real thing. Use no mocking library. Write near-identical cases as one test over a case table: a plain loop that names each case. A crate has one integration test program: a new integration test is a module under `tests/it/`, never a new file directly in `tests/`. Each file in `tests/` is linked as its own program, and that linking was most of our build time. A test never retries.
 
 ## shared: build what a good engineer would
 
@@ -688,6 +667,6 @@ This is the crate map's target, which only the developer rules. It starts no pie
 
 ## shared: verifiers read main as work goes on
 
-Verifiers read what is in main as work goes on, and note what was already wrong. Builders fix it as it comes in. A change to a stored data format, or to code that signals processes, is read by a verifier before it lands. Everything else lands on a green gate and is read after. Where AGENTS.md names its own read or no gate round (a crate move, the install script, docs only, a tooling change), that rule holds. A read after landing holds an install or a merge only when it finds something unsafe.
+Verifiers read what is in main as work goes on, and note what was already wrong. Builders fix it as it comes in. A change to a stored data format, or to code that signals processes, is read by a verifier before it lands. Everything else lands on the green hosted check `gate` and is read after. Where AGENTS.md names its own read or no `gate` check (a crate move, the install script, docs only, a tooling change), that rule holds. A read after landing holds an install or a merge only when it finds something unsafe.
 
 <!-- constitution:shared:end -->
