@@ -85,14 +85,14 @@ pub fn release_mapping(
 ///
 /// SCHEME-TAGGED `version` ([`ReleaseStamp`]). The recorded release
 /// value is one of two scheme-tagged encodings, chosen by precedence:
-/// - EXPLICIT `--release-version` ⇒ a `SemverBitpack` stamp of the value the
-///   caller has already bit-packed. An explicit release WINS even on a git repo, so the git ordinal is
+/// - EXPLICIT `--release-version` ⇒ a `SemverDecimal` stamp of the value the
+///   caller has already encoded. An explicit release WINS even on a git repo, so the git ordinal is
 ///   NOT recorded — only `git_hash` rides along as raw provenance.
 /// - AUTO-GIT (git provenance present, no explicit release) ⇒ a `GitOrdinal`
 ///   stamp of the HEAD first-parent `ordinal`. The ordinal is a first-class
 ///   range-queryable version WITHIN the `GitOrdinal` scheme; the persisted
 ///   per-row `scheme` discriminator keeps it from ever cross-comparing against
-///   a `SemverBitpack` value: the release resolver folds only the rows of the
+///   a `SemverDecimal` value: the release resolver folds only the rows of the
 ///   scheme it was asked for, so an ordinal and a semver are never ordered
 ///   against each other, and the ordinal need not be dropped to avoid that.
 /// - NO provenance + no explicit release ⇒ `version: None` (a label-only row, or
@@ -106,14 +106,14 @@ pub fn build_release_mapping(
 ) -> Option<SnapshotVersion> {
     let git_hash = provenance.map(|p| p.hash.clone());
     // Precedence and recording. An explicit `--release-version` WINS as
-    // a `SemverBitpack` stamp (the git ordinal, if any, is dropped — only its
+    // a `SemverDecimal` stamp (the git ordinal, if any, is dropped — only its
     // `git_hash` is kept below). With no explicit release, an auto-git ingest
     // stamps the HEAD first-parent `ordinal` as a `GitOrdinal` release value; its
     // scheme tag keeps it range-queryable WITHIN its own scheme, never cross-
-    // compared against a `SemverBitpack` value. A non-git ingest (no provenance)
+    // compared against a `SemverDecimal` value. A non-git ingest (no provenance)
     // with no explicit release has no version to claim.
     let version = match (release_version, provenance) {
-        (Some(packed), _) => Some(ReleaseStamp::semver_bitpack(packed)),
+        (Some(packed), _) => Some(ReleaseStamp::semver_decimal(packed)),
         (None, Some(prov)) => Some(ReleaseStamp::git_ordinal(prov.ordinal)),
         (None, None) => None,
     };
@@ -549,7 +549,7 @@ mod tests {
         assert_eq!(
             mapping.version.map(|s| s.scheme),
             Some(hylla_model::VersionScheme::GitOrdinal),
-            "the stamp's scheme discriminator is GitOrdinal, never SemverBitpack"
+            "the stamp's scheme discriminator is GitOrdinal, never SemverDecimal"
         );
         assert_eq!(
             mapping.git_hash.as_deref(),
@@ -586,10 +586,10 @@ mod tests {
         );
     }
 
-    /// Precedence: an EXPLICIT `--release-version` (already bit-packed) WINS
-    /// even with git provenance present — a `SemverBitpack` stamp is recorded, the
+    /// Precedence: an EXPLICIT `--release-version` (already encoded) WINS
+    /// even with git provenance present — a `SemverDecimal` stamp is recorded, the
     /// git ordinal is DROPPED (never leaks into the value under either scheme),
-    /// the hash still kept. Records byte-identically to the model bit-pack.
+    /// the hash still kept. Records byte-identically to the model's number.
     #[test]
     fn explicit_release_version_wins_precedence_dropping_ordinal_keeping_hash() {
         let prov = CommitProvenance {
@@ -606,13 +606,13 @@ mod tests {
         .expect("explicit release ⇒ a row");
         assert_eq!(
             mapping.version,
-            Some(ReleaseStamp::semver_bitpack(packed)),
-            "explicit bit-packed semver is the recorded value (SemverBitpack scheme)"
+            Some(ReleaseStamp::semver_decimal(packed)),
+            "explicit decimal semver is the recorded value (SemverDecimal scheme)"
         );
         assert_eq!(
             mapping.version.map(|s| s.scheme),
-            Some(hylla_model::VersionScheme::SemverBitpack),
-            "explicit release records SemverBitpack, never GitOrdinal"
+            Some(hylla_model::VersionScheme::SemverDecimal),
+            "explicit release records SemverDecimal, never GitOrdinal"
         );
         assert_ne!(
             mapping.version.map(|s| s.value),
