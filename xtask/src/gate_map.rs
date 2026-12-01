@@ -1236,6 +1236,11 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
          test",
     ),
     (
+        "build",
+        "by name, and in `ci-job changed` when the change only moves the shared version \
+         (`xtask/src/version_bump.rs`): then it runs in place of every test job",
+    ),
+    (
         "e2e-full",
         "by name only: the whole browser matrix, which the recipe's GATE_HEAVY=e2e also runs",
     ),
@@ -1247,6 +1252,12 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     (
         "timing",
         "no hosted job and never in a round: by name, and in `ci-job nightly`",
+    ),
+    (
+        "hook-suites",
+        "no hosted job: by name, and in `ci-job nightly`; `lint` runs the suites when a path under \
+         `.claude/` or one of `xtask/src/ci_job.rs`, `xtask/src/gate_map.rs` and \
+         `xtask/src/pinned_python.rs` changed, or the plan runs everything",
     ),
 ];
 
@@ -1544,8 +1555,8 @@ impl RootDelta {
 }
 
 /// The plan for `changed`, repo-relative paths, with no base to compare the root lock against.
-/// Pure: the tests drive it with any path set.
-#[cfg(test)]
+/// Pure: the tests drive it with any path set, and a version bump plans the files that read the
+/// version with it.
 pub fn plan(pkgs: &Packages, changed: &[String]) -> Plan {
     plan_with(
         pkgs,
@@ -1981,9 +1992,10 @@ pub fn package_filterset<S: AsRef<str>>(names: &[S]) -> Option<String> {
 }
 
 /// The nextest test group a gate round leaves out: the root workspace's `timing` group, the board
-/// cost and speed tests and the `hylla` program's three measures (`.config/nextest.toml` names
-/// each with its reason). `cargo xtask ci-job timing` and `cargo xtask ci-job nightly` run it by
-/// name. The `deadline` group, the tests of behaviour with a time limit, stays in every round.
+/// cost and speed tests, the `hylla` program's three measures and the other scale measures
+/// (`.config/nextest.toml` names each with its reason). `cargo xtask ci-job timing` and
+/// `cargo xtask ci-job nightly` run it by name. The `deadline` group, the tests of behaviour with
+/// a time limit, stays in every round.
 pub const OFF_GATE_GROUP: &str = "timing";
 
 /// The filterset a gate round's nextest runs take: the packages `names` holds, or every package
