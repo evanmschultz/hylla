@@ -1020,7 +1020,9 @@ without the pinned CPython fails `hook-suites` and still runs `real-app`, `timin
   lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
   side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
   a Mac runner. Its job `gate` is the one check to require. A newer run of a pull request cancels
-  the older one. Build caches are restored in every run and saved only by a push to main. Until the
+  the older one. Build caches are restored in every run and saved only by a push to main. It leaves
+  out the tests of `hylla-lane` and `hylla-build-clean`, the developer's own machine tools, which
+  name programs at his Mac's paths. Until the
   developer makes `gate` required, it holds no merge and the local gate stays the merge proof.
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
