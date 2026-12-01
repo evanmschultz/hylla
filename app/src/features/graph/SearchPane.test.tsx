@@ -21,7 +21,10 @@ import {
 } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SearchPane } from "./SearchPane";
+import { graphIgnoresKey } from "./GraphCanvas";
+import { GraphLayoutProvider, graphLayoutFor } from "./graphLayout";
+import { nearestInView, SearchPane } from "./SearchPane";
+import { useGraphStore } from "./store";
 import { SEARCH_DEBOUNCE_MS } from "./useSearch";
 
 // React only honours `act` when the environment declares itself a test one;
@@ -151,5 +154,240 @@ describe("SearchPane hit location", () => {
     expect(rows[1].getAttribute("aria-label")).toBe(
       "a/b, code.function_definition, in src/frac.ts/num/Frac",
     );
+  });
+});
+
+describe("Esc in the search box", () => {
+  it("clears a query first, then reaches the graph, which steps back", async () => {
+    desktop({ hits: [] });
+    render(<SearchPane focusNode={() => true} />);
+    const box = screen.getByLabelText("Search query") as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(box, { target: { value: "abc" } });
+    });
+    // fireEvent answers false when a handler took the key.
+    let reached = true;
+    await act(async () => {
+      reached = fireEvent.keyDown(box, { key: "Escape" });
+    });
+    expect(reached).toBe(false);
+    expect(box.value).toBe("");
+    await act(async () => {
+      reached = fireEvent.keyDown(box, { key: "Escape" });
+    });
+    expect(reached).toBe(true);
+    expect(graphIgnoresKey({ key: "Escape" }, box)).toBe(false);
+  });
+
+  it("leaves an Esc that ends a text composition to the composition", async () => {
+    desktop({ hits: [] });
+    render(<SearchPane focusNode={() => true} />);
+    const box = screen.getByLabelText("Search query") as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(box, { target: { value: "abc" } });
+    });
+    let reached = false;
+    await act(async () => {
+      reached = fireEvent.keyDown(box, { key: "Escape", isComposing: true });
+    });
+    expect(reached).toBe(true);
+    expect(box.value).toBe("abc");
+    await act(async () => {
+      reached = fireEvent.keyDown(box, { key: "Escape", keyCode: 229 });
+    });
+    expect(reached).toBe(true);
+    expect(box.value).toBe("abc");
+    for (const target of [box, document.body]) {
+      expect(
+        graphIgnoresKey({ key: "Escape", isComposing: true }, target),
+      ).toBe(true);
+      expect(graphIgnoresKey({ key: "Escape", keyCode: 229 }, target)).toBe(
+        true,
+      );
+    }
+  });
+
+  it("leaves the graph's other keys to the typing", () => {
+    desktop({ hits: [] });
+    render(<SearchPane focusNode={() => true} />);
+    const box = screen.getByLabelText("Search query");
+    for (const key of ["p", "f", "Enter", "ArrowLeft"])
+      expect(graphIgnoresKey({ key }, box)).toBe(true);
+    const other = document.createElement("input");
+    document.body.append(other);
+    expect(graphIgnoresKey({ key: "Escape" }, other)).toBe(true);
+    other.remove();
+    expect(graphIgnoresKey({ key: "Escape" }, document.body)).toBe(false);
+  });
+});
+
+describe("a search pick", () => {
+  const hit = (id: string, name: string, kind: string): SearchHit => ({
+    id,
+    name,
+    kind,
+    language: null,
+    score: 1,
+  });
+  const FILE = "local/m@main/src/hub.rs";
+  const DRAWN = `${FILE}/handler_7`;
+  const UNDRAWN = `${FILE}/#slot/anchor_3`;
+
+  afterEach(() => {
+    useGraphStore.setState({ view: null, selection: null, pinned: false });
+  });
+
+  async function searchWith(focusNode: (id: string) => boolean) {
+    vi.useFakeTimers();
+    desktop({
+      hits: [
+        hit(DRAWN, "handler_7", "code.function_item"),
+        hit(UNDRAWN, "anchor_3", "SlotAnchor"),
+      ],
+    });
+    useGraphStore.setState({
+      view: {
+        nodes: [
+          { id: FILE, name: "src/hub.rs", kind: "file.Source" },
+          { id: DRAWN, name: "handler_7", kind: "code.function_item" },
+        ],
+      } as never,
+    });
+    render(<SearchPane focusNode={focusNode} />);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Search query"), {
+        target: { value: "anchor" },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+  }
+
+  it("that lands on its node closes the list, so it covers nothing; focus opens it again", async () => {
+    const focusNode = vi.fn(() => true);
+    await searchWith(focusNode);
+    const row = screen
+      .getAllByTestId("search-hit")
+      .find((el) => el.dataset.nodeId === DRAWN);
+    if (row === undefined) throw new Error("no drawn hit");
+    fireEvent.click(row);
+    expect(focusNode).toHaveBeenCalledWith(DRAWN);
+    expect(useGraphStore.getState().selection).toBe(DRAWN);
+    expect(screen.queryByTestId("search-results")).toBeNull();
+    fireEvent.focus(screen.getByLabelText("Search query"));
+    expect(screen.getByTestId("search-results")).toBeTruthy();
+  });
+
+  it("of a hit the view does not draw selects the part holding it and says so", async () => {
+    const focusNode = vi.fn(() => true);
+    await searchWith(focusNode);
+    const row = screen
+      .getAllByTestId("search-hit")
+      .find((el) => el.dataset.nodeId === UNDRAWN);
+    if (row === undefined) throw new Error("no undrawn hit");
+    fireEvent.click(row);
+    expect(focusNode).toHaveBeenCalledWith(FILE);
+    expect(useGraphStore.getState().selection).toBe(FILE);
+    // The list closes as after any pick; a line under the field says why
+    // another node is selected.
+    expect(screen.queryByTestId("search-results")).toBeNull();
+    const note = screen.getByTestId("search-pick-note");
+    expect(note.textContent).toContain("Not drawn in this view");
+    expect(note.textContent).toContain("showing src/hub.rs");
+    // The line goes once the selection moves on.
+    act(() => useGraphStore.setState({ selection: DRAWN }));
+    expect(screen.queryByTestId("search-pick-note")).toBeNull();
+  });
+
+  it("of a hit nothing in the view holds closes the list and says nothing is drawn", async () => {
+    const focusNode = vi.fn(() => false);
+    await searchWith(focusNode);
+    useGraphStore.setState({ view: { nodes: [] } as never });
+    const row = screen
+      .getAllByTestId("search-hit")
+      .find((el) => el.dataset.nodeId === UNDRAWN);
+    if (row === undefined) throw new Error("no undrawn hit");
+    fireEvent.click(row);
+    expect(screen.queryByTestId("search-results")).toBeNull();
+    expect(screen.getByTestId("search-pick-note").textContent).toContain(
+      "Not drawn in this view",
+    );
+  });
+
+  it("list closes when a press lands outside the box", async () => {
+    await searchWith(() => true);
+    expect(screen.getByTestId("search-results")).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId("search-results")).toBeNull();
+  });
+
+  it("list closes when focus leaves the field and the list, and stays while it moves between them", async () => {
+    await searchWith(() => true);
+    const field = screen.getByLabelText("Search query");
+    const row = screen.getAllByTestId("search-hit")[0];
+    fireEvent.blur(field, { relatedTarget: row });
+    expect(screen.getByTestId("search-results")).toBeTruthy();
+    const kind = screen.getByTestId("search-kind");
+    fireEvent.blur(row, { relatedTarget: kind });
+    expect(screen.getByTestId("search-results")).toBeTruthy();
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    fireEvent.blur(kind, { relatedTarget: outside });
+    outside.remove();
+    expect(screen.queryByTestId("search-results")).toBeNull();
+  });
+
+  it("list closes on Escape in the field", async () => {
+    await searchWith(() => true);
+    const field = screen.getByLabelText("Search query") as HTMLInputElement;
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(screen.queryByTestId("search-results")).toBeNull();
+  });
+});
+
+describe("the nearest part of the view that holds a node", () => {
+  const view = new Set(["a@main/src/x.rs", "a@main/src/x.rs/f"]);
+  const has = (id: string) => view.has(id);
+
+  it("is the node itself when the view draws it", () => {
+    expect(nearestInView("a@main/src/x.rs/f", has)).toBe("a@main/src/x.rs/f");
+  });
+
+  it("is the longest id prefix the view draws", () => {
+    expect(nearestInView("a@main/src/x.rs/#slot/3", has)).toBe(
+      "a@main/src/x.rs",
+    );
+  });
+
+  it("is null when no prefix is drawn", () => {
+    expect(nearestInView("b@main/src/y.rs/g", has)).toBeNull();
+    expect(nearestInView("", has)).toBeNull();
+  });
+});
+
+describe("the kind filter", () => {
+  it("shows its whole value on the phone: a short word in sight, the whole one read", () => {
+    desktop({ hits: [] });
+    render(
+      <GraphLayoutProvider value={graphLayoutFor(375, 667)}>
+        <SearchPane focusNode={() => true} />
+      </GraphLayoutProvider>,
+    );
+    const any = screen
+      .getByTestId("search-kind")
+      .querySelector<HTMLOptionElement>('option[value="__any__"]');
+    expect(any?.textContent).toBe("Any");
+    expect(any?.getAttribute("aria-label")).toBe("Any kind");
+    cleanup();
+    render(
+      <GraphLayoutProvider value={graphLayoutFor(514, 700)}>
+        <SearchPane focusNode={() => true} />
+      </GraphLayoutProvider>,
+    );
+    expect(
+      screen.getByTestId("search-kind").querySelector('option[value="__any__"]')
+        ?.textContent,
+    ).toBe("Any kind");
   });
 });
