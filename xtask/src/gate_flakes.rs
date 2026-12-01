@@ -1217,14 +1217,15 @@ pub fn read_junit(doc: &str, inner: &Path) -> Result<Report> {
                 .map(|c| c.text.as_str())
                 .collect();
             // A name two binaries share cannot say whose inner run was kept. A test that is a
-            // module of one program (`real_app_x::t`) may have kept its run under its own `t`,
-            // which counts only when no other test ends in that `t`.
+            // module of the one program `it` (`real_app_x::t`) may have kept its run under its
+            // own `t`, which counts only when no other test ends in that `t`. A test of any
+            // other program never reads a run kept under a shorter name.
             let short = short_name(test);
             let kept = (names.get(test) == Some(&1))
                 .then(|| kept_inner(inner, test))
                 .flatten()
                 .or_else(|| {
-                    (short != test && shorts.get(short) == Some(&1))
+                    (binary.ends_with("::it") && short != test && shorts.get(short) == Some(&1))
                         .then(|| kept_inner(inner, short))
                         .flatten()
                 });
@@ -4992,6 +4993,38 @@ exit "$CODE"
             (("hylla-app::it", &other), None),
         ]);
         assert!(matches!(cause(&two, dir.path()), Cause::Real(_)));
+    }
+
+    /// A test with a module path in a program other than `it` never reads a run kept under its
+    /// own short name: that file can be another program's.
+    #[test]
+    fn a_short_kept_run_is_read_only_for_the_one_program() {
+        let lead = panicked(BOARD_SPECS.1, "vitest exited exit status: 1");
+        let full = format!("tests::{}", BOARD_SPECS.1);
+        let dir = tempfile::tempdir().unwrap();
+        for (file, key) in [
+            (format!("{}.json", BOARD_SPECS.1), "timeout-once-first"),
+            (
+                format!("{}.gate.json", BOARD_SPECS.1),
+                "timeout-once-first-extra",
+            ),
+        ] {
+            let v = probe(VITEST_PROBES, key);
+            std::fs::write(dir.path().join(file), serde_json::to_string(&v).unwrap()).unwrap();
+        }
+        for (binary, timeout) in [
+            ("hylla-app::real_app_board_specs", false),
+            ("hylla-app::it", true),
+        ] {
+            let doc = junit(&[((binary, &full), Some((FAILED, &lead)))]);
+            let r = read_junit(&doc, dir.path()).unwrap();
+            let cause = &r.failures[0].cause;
+            assert_eq!(
+                matches!(cause, Cause::Timeout(_)),
+                timeout,
+                "{binary}: {cause:?}"
+            );
+        }
     }
 
     /// A report whose counts disagree with its tests, a report that is missing, and a failing
