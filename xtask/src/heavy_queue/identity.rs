@@ -82,7 +82,7 @@ pub fn grants_match(stored: Option<&GrantRef>, presented: Option<&GrantRef>) -> 
 }
 
 /// Who asks: the session a credential was issued to, or a lane known by its own checkout
-/// ([`super::service`]); the holder; and the grant, if any.
+/// (`super::service`); the holder; and the grant, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
     pub session_id: String,
