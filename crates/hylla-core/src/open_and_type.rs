@@ -59,7 +59,9 @@ pub enum Outcome {
     /// line meets the terminal's edge, does not break the proof, and a line feed counts as such a
     /// wrap, so the end can show on more than one line. The byte after a wrap of a space and a
     /// carriage return may come once more after a carriage return, as zsh's line editor draws it
-    /// again there; that is part of the same wrap. The end may hold no more wraps than a terminal
+    /// again there; that is part of the same wrap. After the end's last byte, one wrap of a space
+    /// and a carriage return may come before the line feed, as zsh's line editor writes when that
+    /// byte lands in the terminal's last column. The end may hold no more wraps than a terminal
     /// of the session's width can put in it; where they fall is not checked. Then the call let go.
     /// A session made for a space becomes visible to a listing and a watcher once the daemon has
     /// read that close, which can be just after the call returns: a caller who must see it waits
@@ -521,15 +523,20 @@ fn let_go(client: Client) {
 ///   and never fewer than one. That is the most a terminal of that width can put in the echo.
 ///   A width of zero allows one. So an echo of [`ECHO_PROOF`] bytes at a width of one less than
 ///   that or more allows exactly one wrap.
+/// - After the echo's last byte, one space followed by a carriage return may come before the
+///   line feed, as zsh's line editor wraps a line whose last byte lands in the terminal's last
+///   column. It is one wrap, counted like the others.
 /// - Nothing else may come in the run. A second line feed between the same two bytes breaks it,
-///   and so does a space after the echo's last byte.
+///   and so does, after the echo's last byte, a space with no carriage return after it, a second
+///   space, or any other byte that shows.
 ///
 /// The run may span frames. The final line feed is the terminal's answer to the line's end, so a
 /// prompt or other text that holds the line's bytes but does not end the line there proves
 /// nothing.
 ///
 /// - A terminal that wraps in another way, such as with a backspace, by writing more than one
-///   byte again, or with a space after the echo's last byte, leaves the line unproven, and the
+///   byte again, or with a line feed and no carriage return after a space after the echo's last
+///   byte, leaves the line unproven, and the
 ///   call ends as [`Reason::Unfinished`] at its bound. So does a terminal that does not show what is typed.
 /// - The daemon marks no output as coming after an input. So output it sent before it read the
 ///   line can still be read after the write, and output that already holds the run proves the
@@ -584,7 +591,7 @@ fn wraps_allowed(len: usize, cols: u16) -> usize {
 }
 
 /// Bit sets of readings, one for each count of wraps a reading holds. A reading holds at most
-/// one wrap in each gap between two of the echo's bytes, so fewer than [`ECHO_PROOF`] in all.
+/// [`Echo::most`] wraps, which is below [`ECHO_PROOF`].
 type ByWraps = [u32; ECHO_PROOF];
 
 /// Looks for one run of the echo's bytes and a line feed, by the rule of [`shown_back`], in
@@ -601,10 +608,11 @@ struct Echo<'a> {
     /// stored in any set: a run can start at any byte.
     at: ByWraps,
     /// As `at`, then a space that can start a wrap. Only a carriage return or a line feed may
-    /// follow it. The wrap is not counted yet.
+    /// follow it. The wrap is not counted yet. After the echo's last byte, only a carriage
+    /// return may follow it.
     spaced: ByWraps,
     /// As `at`, then a space and a carriage return: a wrap, counted, which a line feed may
-    /// still end.
+    /// still end. After the echo's last byte, that line feed ends the run.
     returned: ByWraps,
     /// As `at`, then a wrap that held a line feed, counted. Another line feed ends the reading.
     fed: ByWraps,
@@ -653,7 +661,16 @@ impl<'a> Echo<'a> {
     fn step(&mut self, byte: u8) -> bool {
         let whole = 1_u32 << self.echo.len();
         match byte {
-            b'\n' if self.at.iter().any(|set| set & whole != 0) => return true,
+            // The echo's last byte, then nothing or one wrap of a space and a carriage return.
+            b'\n'
+                if self
+                    .at
+                    .iter()
+                    .chain(&self.returned)
+                    .any(|set| set & whole != 0) =>
+            {
+                return true;
+            }
             // A carriage return keeps every reading, and makes a wrap of a space before it. After
             // the one byte that followed a wrap of a space and a carriage return, it lets that
             // byte come again; a second carriage return takes that back.
@@ -671,7 +688,11 @@ impl<'a> Echo<'a> {
                 let mut fed = std::mem::take(&mut self.returned);
                 let at = std::mem::take(&mut self.at);
                 let spaced = std::mem::take(&mut self.spaced);
-                let begun = at.into_iter().zip(spaced).map(|(at, spaced)| at | spaced);
+                // A line feed after the echo's last byte is the run's end, never a wrap.
+                let begun = at
+                    .into_iter()
+                    .zip(spaced)
+                    .map(|(at, spaced)| (at | spaced) & !whole);
                 for (into, from) in fed[1..=self.most].iter_mut().zip(begun) {
                     *into |= from;
                 }
@@ -690,9 +711,10 @@ impl<'a> Echo<'a> {
                         | self.again(self.redraw[wraps], byte);
                     drawn[wraps] = self.advance(self.returned[wraps], byte);
                 }
-                // A space can begin a wrap only between two of the echo's bytes.
+                // A space can begin a wrap between two of the echo's bytes, or after its last
+                // byte, where zsh's line editor wraps a line that ends at the right edge.
                 self.spaced = if byte == b' ' {
-                    self.at.map(|set| set & !whole)
+                    self.at
                 } else {
                     [0; ECHO_PROOF]
                 };
@@ -992,6 +1014,7 @@ mod tests {
         assert!(!shown(&[b"ba", b"ba\n"]));
         assert!(!shown(&[b"$ aab"]));
         assert!(!shown(&[b"$ aab ", b"\n"]));
+        assert!(!shown(&[b"$ aab \n\r\n"]));
         assert!(!shown(&[b"aab$ \n"]));
     }
 
@@ -1065,8 +1088,8 @@ mod tests {
     }
 
     /// It fails when a byte that is no wrap counts as one: a space with no carriage return or
-    /// line feed after it, two spaces, other output after the wrap, or a space after the line's
-    /// last byte. It also fails when a wrap split across frames is missed.
+    /// line feed after it, two spaces, or other output after the wrap. It also fails when a wrap
+    /// split across frames is missed.
     #[test]
     fn only_a_wrap_may_come_inside_the_echo() {
         assert!(shown(&[b"a", b" ", b"\r", b"ab\n"]));
@@ -1075,7 +1098,6 @@ mod tests {
         assert!(!shown(&[b"a ab\n"]));
         assert!(!shown(&[b"a  \rab\n"]));
         assert!(!shown(&[b"a \r-ab\n"]));
-        assert!(!shown(&[b"aab \r\n"]));
         assert!(!shown(&[b"aa \rb"]));
     }
 
@@ -1324,6 +1346,79 @@ mod tests {
         }
     }
 
+    /// It fails when the wrap zsh's line editor writes after a line whose last byte lands in the
+    /// terminal's last column does not prove the line, with or without its erases, also split
+    /// across frames at each byte, and also when the line's last byte is a space. It also fails
+    /// when a near miss proves it after the echo's last byte: a space with no carriage return, a
+    /// space and a line feed, two spaces, a space then a byte that shows, a byte that shows, or
+    /// two such wraps.
+    #[test]
+    fn zsh_s_wrap_after_the_line_s_last_byte_proves_the_line() {
+        let (line, typing) = long_line();
+        let mut spaced = line.clone();
+        if let Some(last) = spaced.last_mut() {
+            *last = b' ';
+        }
+        let spaced_typing = Typing::new(&spaced);
+        let cases: [(&str, &[u8], bool); 11] = [
+            ("zsh's wrap", b" \r\x1b[K\x1b[K\x1b[?2004l\r\r\n", true),
+            ("zsh's wrap, no erase", b" \r\r\r\n", true),
+            ("a space and a carriage return", b" \r\n", true),
+            ("no wrap", b"\r\n", true),
+            ("a space and a line feed", b" \n", false),
+            ("a space, no carriage return", b" \x1b[K\n", false),
+            ("two spaces", b"  \r\r\n", false),
+            ("a space and a byte", b" -\r\n", false),
+            ("a space, a return and a byte", b" \r-\r\n", false),
+            ("a byte", b"-\r\n", false),
+            ("two wraps", b" \r \r\r\n", false),
+        ];
+        for (line, typing) in [(&line, &typing), (&spaced, &spaced_typing)] {
+            for (name, end, proven) in cases {
+                let mut out = b"$ ".to_vec();
+                out.extend_from_slice(line);
+                out.extend_from_slice(end);
+                assert_eq!(Echo::new(&typing.echo, COLS).shown(&out), proven, "{name}");
+                if proven {
+                    for cut in 0..out.len() {
+                        let mut seen = Echo::new(&typing.echo, COLS);
+                        assert!(
+                            !seen.shown(&out[..cut]) && seen.shown(&out[cut..]),
+                            "{name}, split at {cut}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// It fails when zsh's wrap after the line's last byte is not counted as a wrap: with one
+    /// wrap inside the echo it proves the line at a width that allows two and not at one that
+    /// allows one.
+    #[test]
+    fn zsh_s_wrap_after_the_line_s_last_byte_counts_as_a_wrap() {
+        let (line, typing) = long_line();
+        for at in gaps(line.len()) {
+            for inner in [&b" \r"[..], b"\r\n", b" \rX\r"] {
+                let inner: Vec<u8> = inner
+                    .iter()
+                    .map(|byte| if *byte == b'X' { line[at] } else { *byte })
+                    .collect();
+                let mut out = wrapped(&line, at, &inner, false);
+                out.extend_from_slice(b" \r\x1b[K\x1b[K\r\r\n");
+                for (cols, proven) in [(14, true), (15, false), (COLS, false)] {
+                    assert_eq!(
+                        Echo::new(&typing.echo, cols).shown(&out),
+                        proven,
+                        "a wrap after byte {at} at a width of {cols}"
+                    );
+                }
+            }
+        }
+        assert!(!shown(&[b"a \rab \r\r\n"]));
+        assert!(shown_at(1, &[b"a \rab \r\r\n"]));
+    }
+
     /// It fails when two wraps in two gaps of the echo prove the line at a width that allows one,
     /// or do not prove it at a width that allows two; or when three prove it at a width that
     /// allows two, or do not at a width that allows more.
@@ -1535,8 +1630,9 @@ mod tests {
 
     /// It fails when a line typed after the shell's line editor is up is not proven on the
     /// terminal type a launch tells its shell, by `/bin/sh`, bash or zsh: a line that wraps
-    /// nowhere in its proof, and lines that wrap at places inside it, where zsh draws the byte
-    /// after the wrap again. Control: on a dumb terminal the editor scrolls a long line sideways
+    /// nowhere in its proof, lines that wrap at places inside it, where zsh draws the byte after
+    /// the wrap again, and a line whose last byte lands in the last column, where zsh wraps after
+    /// it. Control: on a dumb terminal the editor scrolls a long line sideways
     /// with backspaces, which the proof does not take, so there such a line is proven only when it
     /// comes before the editor is up.
     #[cfg(target_os = "macos")]
@@ -1560,8 +1656,9 @@ mod tests {
                 continue;
             }
             // The prompt takes two columns, so the first wrap comes after the line's 78th byte:
-            // at 80 bytes it falls before the echo's 15th byte, at 93 after its first.
-            for len in [155, 80, 86, 93] {
+            // at 80 bytes it falls before the echo's 15th byte, at 93 after its first, and at 78
+            // the line's last byte lands in the last column, where zsh wraps after it.
+            for len in [155, 80, 86, 93, 78] {
                 let line = no_op_line(len);
                 let shown = shown_by_a_ready_shell(argv, crate::launch_ask::TERM, &line);
                 assert!(
