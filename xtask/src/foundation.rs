@@ -37,10 +37,31 @@ const RUN_ARGS: [&str; 4] = [
     "libtest-json",
 ];
 
+/// The suite's run inside a whole-workspace build: the workspace's packages and features, as a
+/// `--workspace --all-features` test build makes them, so after such a build the run compiles
+/// nothing more. The filter keeps the run to this package's tests.
+pub(crate) const WORKSPACE_ARGS: [&str; 6] = [
+    "nextest",
+    "run",
+    "--workspace",
+    "--all-features",
+    "-E",
+    "package(=hylla-foundation)",
+];
+
 /// The suite's `cargo` arguments: `profile` (the checkout's, [`gate_checkout::nextest_profile`])
 /// before `extra_args`, so a `--` among the extras never turns it into a test filter.
 pub(crate) fn run_args(profile: &[&str], extra_args: &[String]) -> Vec<String> {
-    BUILD_ARGS
+    args_after(&BUILD_ARGS, profile, extra_args)
+}
+
+/// [`run_args`] with [`WORKSPACE_ARGS`] in place of [`BUILD_ARGS`].
+pub(crate) fn workspace_run_args(profile: &[&str], extra_args: &[String]) -> Vec<String> {
+    args_after(&WORKSPACE_ARGS, profile, extra_args)
+}
+
+fn args_after(build: &[&str], profile: &[&str], extra_args: &[String]) -> Vec<String> {
+    build
         .iter()
         .chain(&RUN_ARGS)
         .chain(profile)
@@ -71,6 +92,18 @@ const MAX_LOAD_ENV: &str = "XTASK_FOUNDATION_MAX_LOAD";
 /// `cargo xtask foundation [nextest args…]`: run the suite, then hold it to
 /// the known-red list. Extra args pass through to `cargo nextest run`.
 pub fn check(workspace_root: &Path, extra_args: &[String]) -> Result<()> {
+    let profile = gate_checkout::nextest_profile(workspace_root);
+    check_run(workspace_root, run_args(profile, extra_args))
+}
+
+/// [`check`] run by [`workspace_run_args`], for a caller that has just built the whole workspace.
+pub(crate) fn check_in_workspace(workspace_root: &Path, extra_args: &[String]) -> Result<()> {
+    let profile = gate_checkout::nextest_profile(workspace_root);
+    check_run(workspace_root, workspace_run_args(profile, extra_args))
+}
+
+/// Runs `cargo` with `args`, a run of the suite, and holds its outcomes to the known-red list.
+fn check_run(workspace_root: &Path, args: Vec<String>) -> Result<()> {
     let list_path = workspace_root
         .join("crates")
         .join(PACKAGE)
@@ -84,10 +117,7 @@ pub fn check(workspace_root: &Path, extra_args: &[String]) -> Result<()> {
     // status carries no verdict here; the event stream does. Stderr stays on
     // the terminal so a build failure is visible rather than summarised.
     let output = Command::new("cargo")
-        .args(run_args(
-            gate_checkout::nextest_profile(workspace_root),
-            extra_args,
-        ))
+        .args(args)
         .env("NEXTEST_EXPERIMENTAL_LIBTEST_JSON", "1")
         .current_dir(workspace_root)
         .stderr(Stdio::inherit())
@@ -599,6 +629,31 @@ mod tests {
                 &["--locked".to_owned()]
             ),
             [&fixed[..], &["--locked"]].concat()
+        );
+    }
+
+    /// The run inside a whole-workspace build, argument for argument: the workspace's packages and
+    /// features, this package's tests alone, and the rest as the fixed run takes them.
+    #[test]
+    fn the_run_inside_a_workspace_build_selects_only_this_package() {
+        assert_eq!(WORKSPACE_ARGS[5], format!("package(={PACKAGE})"));
+        assert_eq!(
+            workspace_run_args(&["--profile", "gate"], &["--locked".to_owned()]),
+            [
+                "nextest",
+                "run",
+                "--workspace",
+                "--all-features",
+                "-E",
+                "package(=hylla-foundation)",
+                "--no-fail-fast",
+                "--ignore-default-filter",
+                "--message-format",
+                "libtest-json",
+                "--profile",
+                "gate",
+                "--locked",
+            ]
         );
     }
 
