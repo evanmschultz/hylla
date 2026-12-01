@@ -23,30 +23,26 @@
 //! and takes only a `gate` check of the hosted gate's own workflow run (`HOSTED_WORKFLOW`) for that
 //! commit that completed with success. The same base rule as the receipt path applies: the run merged
 //! the commit with the main of its time, so origin/main may since have moved from the commit's merge
-//! base by docs or rules alone. A commit that changes the hosted gate's workflow is refused, since its
-//! run would judge it with the changed gate.
+//! base by docs or rules alone. A commit that changes the hosted gate's workflow lands on its own
+//! passing `gate` check like any other.
 //!
 //! The three path modes ask no receipt: each takes a commit whose every path that differs from
 //! origin/main is in its own set, which AGENTS.md lands with no gate round.
 //!
-//! The receipt path refuses while the gate's e2e job holds its mark beside the gate's build
-//! folder, and while a gate checkout names no build folder, since its mark cannot be found then.
-//! That mark spans the e2e job only, not a whole round: a landing during a round's other
-//! jobs moves main, and the round's own receipt then fails the base check here unless that
-//! landing changed docs or rules alone and, for rules, the batch changed no rules and not their
-//! checker (`gate_stamp::tested_base_holds`).
+//! A landing during a gate round moves main, and the round's own receipt then fails the base
+//! check here unless that landing changed docs or rules alone and, for rules, the batch changed no
+//! rules and not their checker (`gate_stamp::tested_base_holds`). The gate's e2e mark holds no
+//! landing: no round runs the e2e job.
 //!
 //! A git failure is an error with no `gate-proof:` line, so a caller reads it as a failure, never as
 //! a verdict. No reason holds ". ", so a caller can put it in one sentence.
 
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use xtask::heavy_queue::config::DEFAULT_GATE_MARKER_LIMIT_SECS;
 
-use crate::{ci_job, gate_checkout, gate_stamp};
+use crate::{ci_job, gate_stamp};
 
 const DOCS_ONLY: &str = "--docs-only";
 const HOSTED: &str = "--hosted";
@@ -231,9 +227,6 @@ pub(crate) fn judge(root: &Path, mode: Mode, head: &str) -> Result<Verdict> {
 type Outcome = std::result::Result<String, String>;
 
 fn gate(root: &Path, head: &str, origin: &str) -> Result<Outcome> {
-    if let Some(why) = e2e_hold(root)? {
-        return Ok(Err(why));
-    }
     let path = gate_stamp::dir(root)?.join(format!("{head}.changed.json"));
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -349,57 +342,6 @@ fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
     }
 }
 
-/// Why the receipt path waits on the gate's e2e job, if it does: the mark
-/// `gate_checkout::e2e_running` writes beside the build folder of a worktree that carries the
-/// gate's marker. A mark past the run service's limit (`DEFAULT_GATE_MARKER_LIMIT_SECS`) holds
-/// nothing; one whose age cannot be read holds. A gate checkout whose build folder cannot be read
-/// holds too, since its mark cannot be found.
-fn e2e_hold(root: &Path) -> Result<Option<String>> {
-    let listed = ci_job::git(root, &["worktree", "list", "--porcelain", "-z"])?
-        .context("gate-proof: git worktree list failed")?;
-    for path in listed
-        .split('\0')
-        .filter_map(|f| f.strip_prefix("worktree "))
-    {
-        let path = Path::new(path);
-        if !gate_checkout::is_gate(path) {
-            continue;
-        }
-        let Some(mark) = gate_checkout::gate_target(path).and_then(|folder| {
-            folder
-                .parent()
-                .map(|p| p.join(gate_checkout::E2E_RUNNING_FILE))
-        }) else {
-            return Ok(Some(format!(
-                "the gate checkout {} names no build folder in .hylla/cargo-build.toml, so its e2e mark cannot be checked; give it one",
-                path.display()
-            )));
-        };
-        if mark_holds(&mark) {
-            return Ok(Some(format!(
-                "the gate's e2e job holds its mark ({}); land after it ends",
-                mark.display()
-            )));
-        }
-    }
-    Ok(None)
-}
-
-fn mark_holds(mark: &Path) -> bool {
-    let meta = match std::fs::symlink_metadata(mark) {
-        Ok(meta) => meta,
-        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
-    };
-    let Ok(modified) = meta.modified() else {
-        return true;
-    };
-    SystemTime::now()
-        .duration_since(modified)
-        .map_or(true, |age| {
-            age < Duration::from_secs(DEFAULT_GATE_MARKER_LIMIT_SECS)
-        })
-}
-
 /// The hosted gate's verdict on one commit.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Hosted {
@@ -450,8 +392,8 @@ fn hosted(root: &Path, repo: &str, head: &str) -> Result<Hosted> {
     read_hosted(head, &runs, &checks)
 }
 
-/// The rules `--hosted` checks in git alone: the commit is here, it leaves the hosted gate's
-/// workflow as main has it, and origin/main moved from its merge base by docs or rules alone.
+/// The rules `--hosted` checks in git alone: the commit is here, and origin/main moved from its
+/// merge base by docs or rules alone.
 fn hosted_local(root: &Path, head: &str) -> Result<Option<String>> {
     if ci_job::git(
         root,
@@ -470,12 +412,6 @@ fn hosted_local(root: &Path, head: &str) -> Result<Option<String>> {
     }
     let origin = ci_job::git(root, &["rev-parse", "--verify", "origin/main^{commit}"])?
         .context("gate-proof: origin/main does not resolve")?;
-    let changed = ci_job::changed_files(root, &[&format!("{origin}...{head}")])?;
-    if changed.iter().any(|p| p == HOSTED_WORKFLOW) {
-        return Ok(Some(format!(
-            "it changes {HOSTED_WORKFLOW}, so its hosted run judges it with the changed gate; land it after a local gate round"
-        )));
-    }
     let base = ci_job::git(root, &["merge-base", &origin, head])?
         .context("gate-proof: the commit and origin/main share no history")?;
     if !gate_stamp::tested_base_holds(root, &base, &origin, head)? {
@@ -622,6 +558,7 @@ pub(crate) fn read_hosted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gate_checkout;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -835,8 +772,10 @@ mod tests {
         assert!(v.line.contains("more than docs or rules"), "{}", v.line);
     }
 
+    /// The gate's e2e mark, fresh or with no build folder to find it by, holds no landing: no
+    /// round runs the e2e job.
     #[test]
-    fn the_gates_e2e_mark_refuses_the_gate_path_and_an_old_mark_does_not() {
+    fn the_gates_e2e_mark_holds_no_landing() {
         let (d, base) = repo();
         let root = d.path();
         let head = code_change(root);
@@ -854,10 +793,16 @@ mod tests {
                 &base,
             ],
         );
-        let volume = lanes.path().join("volume");
-        std::fs::create_dir_all(volume.join("hylla-build-gate")).unwrap();
         std::fs::create_dir_all(gate_lane.join(".hylla")).unwrap();
         std::fs::write(gate_lane.join(gate_checkout::MARKER), "").unwrap();
+        let v = gate(root, &head);
+        assert!(
+            v.landable,
+            "a gate checkout with no build folder: {}",
+            v.line
+        );
+        let volume = lanes.path().join("volume");
+        std::fs::create_dir_all(volume.join("hylla-build-gate")).unwrap();
         std::fs::write(
             gate_lane.join(".hylla/cargo-build.toml"),
             format!(
@@ -866,69 +811,9 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(gate(root, &head).landable, "no mark yet");
-        let mark = volume.join(gate_checkout::E2E_RUNNING_FILE);
-        std::fs::write(&mark, "gate\n").unwrap();
+        std::fs::write(volume.join(gate_checkout::E2E_RUNNING_FILE), "gate\n").unwrap();
         let v = gate(root, &head);
-        assert!(!v.landable);
-        assert!(v.line.contains("e2e job holds its mark"), "{}", v.line);
-        git(root, &["switch", "-q", "-c", "rules", &base]);
-        let rules = commit(
-            root,
-            "AGENTS.md",
-            "rules
-",
-        );
-        assert!(
-            docs(root, &rules).landable,
-            "AGENTS.md lands also while the gate runs"
-        );
-
-        let old = std::time::SystemTime::now()
-            - std::time::Duration::from_secs(DEFAULT_GATE_MARKER_LIMIT_SECS + 60);
-        std::fs::File::options()
-            .write(true)
-            .open(&mark)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        assert!(
-            gate(root, &head).landable,
-            "a mark past its limit holds nothing"
-        );
-    }
-
-    #[test]
-    fn a_gate_checkout_whose_build_folder_cannot_be_read_refuses_the_gate_path() {
-        let (d, base) = repo();
-        let root = d.path();
-        let head = code_change(root);
-        write_receipt(root, &head, &receipt(root, &head, &base));
-        let lanes = tempfile::tempdir().unwrap();
-        let gate_lane = lanes.path().join("wt-gate");
-        git(
-            root,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--detach",
-                gate_lane.to_str().unwrap(),
-                &base,
-            ],
-        );
-        std::fs::create_dir_all(gate_lane.join(".hylla")).unwrap();
-        std::fs::write(gate_lane.join(gate_checkout::MARKER), "").unwrap();
-        let v = gate(root, &head);
-        assert!(!v.landable);
-        assert!(v.line.contains("names no build folder"), "{}", v.line);
-        assert!(!v.line.contains(". "), "{}", v.line);
-        git(root, &["switch", "-q", "-c", "rules", &base]);
-        let rules = commit(root, "AGENTS.md", "rules\n");
-        assert!(
-            docs(root, &rules).landable,
-            "the docs path does not read it"
-        );
+        assert!(v.landable, "a fresh e2e mark: {}", v.line);
     }
 
     #[test]
@@ -1356,17 +1241,6 @@ mod tests {
         ] {
             assert!(parse_hosted(&bad).is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn the_hosted_route_refuses_a_change_to_its_own_workflow() {
-        let (d, _) = repo();
-        let root = d.path();
-        git(root, &["switch", "-q", "-c", "ci"]);
-        let head = commit(root, HOSTED_WORKFLOW, "name: hosted gate\n");
-        let why = hosted_local(root, &head).unwrap().expect("refused");
-        assert!(why.contains("judges it with the changed gate"), "{why}");
-        assert!(!why.contains(". "), "{why}");
     }
 
     #[test]

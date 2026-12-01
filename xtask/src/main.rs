@@ -49,9 +49,9 @@
 //!              Needs the declared language servers on PATH, so it is not part of `ci`.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
 //!   ci-job     <job|all|changed|nightly|release-check|list>: local check groups (ci_job.rs);
-//!              `changed` runs the groups the gate map selects for the change set;
-//!              `nightly` runs `real-app`, `timing`, `hook-suites` and `docs` on HEAD whatever
-//!              changed;
+//!              `changed` runs the groups the gate map selects for the change set, less
+//!              `e2e`; `nightly` runs `e2e`, `real-app`, `timing`, `hook-suites` and `docs` on
+//!              HEAD whatever changed;
 //!              `release-check` runs all per-push groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
 //!   object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]
@@ -95,8 +95,8 @@
 //!              <commit>: one line on whether the commit may land: a changed-job receipt for its
 //!              exact tree on a base it holds, only the paths of the named set changed, or with
 //!              `--hosted` a passing `gate` check of the hosted gate's pull request run on the
-//!              exact commit; exit 0 lands, 1 does not, 3 the hosted gate has no verdict yet; the
-//!              receipt path refuses while the gate's e2e job holds its mark (gate_proof.rs)
+//!              exact commit; exit 0 lands, 1 does not, 3 the hosted gate has no verdict yet
+//!              (gate_proof.rs)
 //!   heavy-run  --holder <name> [--wait] -- <program> [args...] | --status: run one heavy command
 //!              under the first free of the builders' two turn locks in the folder
 //!              `.hylla/heavy-run.toml` declares; refuses when that file or its `lock_root` is
