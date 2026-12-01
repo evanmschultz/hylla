@@ -249,7 +249,7 @@ test-group = 'deadline'
 
 # Deadline: the session daemon must close a silent or trickling first frame inside a window
 # of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
-# within 5 s.
+# within 5 s. Every test of `break` gives the daemon 500 ms for each reply.
 [[profile.default.overrides]]
 filter = '''package(=hylla-sessions) & (
     (binary(=hardening) & (
@@ -257,6 +257,7 @@ filter = '''package(=hylla-sessions) & (
         | test(=a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
     ))
     | (binary(=daemon) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang))
+    | binary(=break)
 )'''
 test-group = 'deadline'
 
