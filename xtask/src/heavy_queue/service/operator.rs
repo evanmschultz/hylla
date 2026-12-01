@@ -1006,7 +1006,8 @@ impl Shared {
 
     /// The hold on every session's admission while a beside operator job is live and the slots
     /// count [`Shared::beside_cap`] runs or more, with [`operator_job::beside_job_hold`]. A count
-    /// that cannot be read holds too, so doubt never admits a run; slots that do not count hold
+    /// that cannot be read holds too, with [`operator_job::beside_job_uncounted`], so doubt never
+    /// admits a run and its own audit line names why; slots that do not count hold
     /// nothing here. Only new admissions wait: no live run is stopped. Asked after
     /// [`Shared::operator_hold`]. A count that panics is an error, as the slots' hold check's is.
     pub(super) fn beside_hold(&self, inner: &Inner) -> std::result::Result<Option<Hold>, String> {
@@ -1024,10 +1025,13 @@ impl Shared {
             Some(Ok(live)) if live < cap => None,
             Some(Ok(live)) => Some(Hold::with_detail(
                 operator_job::beside_job_hold(cap),
-                detail(format!("live={live}/{cap} max_runs_beside_job={cap}")),
+                detail(format!(
+                    "live={live}/{} max_runs_beside_job={cap}",
+                    self.config.max_runs
+                )),
             )),
             Some(Err(e)) => Some(Hold::with_detail(
-                operator_job::beside_job_hold(cap),
+                operator_job::beside_job_uncounted(cap),
                 detail(format!("the live runs cannot be counted: {e}")),
             )),
         })

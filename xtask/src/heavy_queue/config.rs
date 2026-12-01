@@ -99,10 +99,7 @@ pub struct Config {
     /// as `max_runs` counts them: 1 to `max_runs`. Read it through
     /// [`Config::max_runs_beside_job`]: absent means [`DEFAULT_MAX_RUNS_BESIDE_JOB`], or
     /// `max_runs` when that is lower. Runs beside a gate round slow it and time its tests out, so
-    /// a round gets most of the machine. Only new admissions wait; a run already live goes on. An
-    /// old config without this key gets the default at the service's next start, with no edit:
-    /// that change of live behaviour is intended. A binary older than this key refuses a config
-    /// that names it, as an unknown field: add the key only after the binary swap.
+    /// a round gets most of the machine. Only new admissions wait; a run already live goes on.
     #[serde(default)]
     pub max_runs_beside_job: Option<u32>,
     /// How long an ordinary run may run, in seconds: [`MAX_RUN_SECS_MIN`] to

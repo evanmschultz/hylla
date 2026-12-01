@@ -2977,8 +2977,9 @@ impl Shared {
 
     /// Whether an operator job, the gate's job for a Tauri run, a beside job's run limit or the
     /// slots' hold keeps head `id` waiting. The job's hold is asked first, so its text is the one
-    /// shown when both hold. A hold check that panics stops the scheduler, which holds the head
-    /// too.
+    /// shown when both hold; the run limit's text is shown over the slots' unless every slot is
+    /// busy, and either goes through [`Shared::with_slots_wait_at`]. A hold check that panics
+    /// stops the scheduler, which holds the head too.
     fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
         self.head_held_at(inner, id, unix_now())
     }
@@ -2995,6 +2996,17 @@ impl Shared {
         }
         match self.beside_hold(inner) {
             Ok(Some(hold)) => {
+                // Every slot busy keeps the slots' own hold, so lost slots and other holders'
+                // locks past the waiting limit are judged as they are with no job live.
+                let hold = match self.slots_hold() {
+                    Ok(Some(slots)) if lock_slots::is_all_busy(&slots) => slots,
+                    Ok(_) => hold,
+                    Err(why) => {
+                        self.scheduler_stopped(inner, why);
+                        return true;
+                    }
+                };
+                let hold = self.with_slots_wait_at(inner, hold, now);
                 self.set_hold(inner, id, hold);
                 return true;
             }

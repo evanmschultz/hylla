@@ -3,7 +3,9 @@
 //! hears and starts once one of the two ends or once the job ends; the slots' own count, the plain
 //! heavy-run locks among it, is the one the limit reads, and a count that cannot be read holds; a
 //! live run is never stopped; with no job, four runs go on; a strict job holds as it always did and
-//! sets no such limit; and a config's own value replaces the default.
+//! sets no such limit; and a config's own value replaces the default. Beside a live job, plain
+//! heavy-run locks past the waiting limit in every slot still end the queued head, as they do
+//! with no job live.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +15,7 @@ use super::*;
 use crate::heavy_queue::config::{Assignment, RunEnv};
 use crate::heavy_queue::operator_job::{
     DEFAULT_HELD_LIMIT_SECS, DEFAULT_MAX_DRAIN_SECS, DEFAULT_MAX_WAIT_SECS, JOB_RUNS, OperatorJob,
-    beside_job_hold,
+    beside_job_hold, beside_job_uncounted,
 };
 
 /// Every lane the tests submit from; one holder has one run at a time.
@@ -93,6 +95,17 @@ impl Slots for FourSlots {
 /// beside or strict, with the config as `edit` changes it.
 fn harness(beside: bool, edit: impl FnOnce(&mut Config)) -> (Harness, Arc<FourSlots>) {
     let slots = Arc::new(FourSlots::default());
+    let other = Arc::clone(&slots) as Arc<dyn Slots>;
+    let h = served(beside, |h| {
+        edit(&mut h.config);
+        h.other_slots = Some(other);
+    });
+    (h, slots)
+}
+
+/// A service whose one operator job, the gate, runs [`gated`] with a marker, beside or strict,
+/// on the harness's slots as `setup` leaves them.
+fn served(beside: bool, setup: impl FnOnce(&mut Harness)) -> Harness {
     let mut h = Harness::unstarted(&LANES);
     let root = h.config.state_dir.parent().unwrap().to_path_buf();
     h.config.run_env = RunEnv::Operator;
@@ -117,16 +130,15 @@ fn harness(beside: bool, edit: impl FnOnce(&mut Config)) -> (Harness, Arc<FourSl
         beside,
     };
     h.config.operator_jobs.insert("gate".into(), job);
-    edit(&mut h.config);
+    setup(&mut h);
     h.config = h.config.clone().checked().unwrap();
-    h.other_slots = Some(Arc::clone(&slots) as Arc<dyn Slots>);
     // Often, so a wait of one second hears several progress lines.
     h.status_every = Duration::from_millis(50);
     h.serve();
     let credential = h.issue(&format!("{ORCH}-session"), ORCH);
     h.creds
         .insert(ORCH.into(), Requester::Credential(credential));
-    (h, slots)
+    h
 }
 
 /// Starts the gate job and waits until its program runs, with its start recorded.
@@ -190,7 +202,7 @@ fn beside_a_live_job_a_third_run_waits_and_starts_when_one_of_two_ends() {
     assert_eq!(held.len(), 1, "audited once: {held:?}");
     let detail = held[0]["detail"].as_str().unwrap();
     assert!(
-        detail.contains("live=2/2 max_runs_beside_job=2"),
+        detail.contains("live=2/4 max_runs_beside_job=2"),
         "{detail}"
     );
     assert!(detail.contains("operator job gate"), "{detail}");
@@ -272,9 +284,27 @@ fn the_plain_heavy_run_locks_count_and_a_count_not_read_holds() {
     h.runner.finish(a);
     until("a's end", || !h.runner.is_live(a));
     // Doubt holds: the count cannot be read, so nothing is admitted.
-    thread::sleep(Duration::from_millis(300));
+    let uncounted = beside_job_uncounted(2);
+    until("a progress line with the count not read", || {
+        wait_holds(&h, "bo", b)
+            .iter()
+            .any(|hold| hold.as_deref() == Some(uncounted.as_str()))
+    });
     assert_eq!(h.runner.starts(), vec![a]);
-    assert_eq!(hold_of(&h, "bo").as_deref(), Some(reason.as_str()));
+    let held: Vec<Value> = audit_of(&h, "held")
+        .into_iter()
+        .filter(|line| line["reason"] == uncounted.as_str())
+        .collect();
+    assert_eq!(
+        held.len(),
+        1,
+        "audited once, apart from the limit's hold: {held:?}"
+    );
+    let detail = held[0]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("the live runs cannot be counted: made-up unreadable lock"),
+        "{detail}"
+    );
     slots.state.lock().unwrap().unreadable = false;
     assert_eq!(h.wait_starts(2), vec![a, b]);
     job_ends(&h, job);
@@ -320,6 +350,66 @@ fn the_configs_own_value_is_the_limit() {
     for run in runs[1..].iter().chain([&d]) {
         h.runner.finish(*run);
     }
+}
+
+/// The waiting limit of the test with other holders' locks, and how far short of it the service's
+/// own clock reads those locks, so its own head looks keep the run queued.
+const LIMIT: u64 = 600;
+const MARGIN: u64 = 60;
+
+/// Two looks at the queue's head at unix second `now`, under one hold of the service's lock, as
+/// the scheduler makes them, and what each came to.
+fn head_looks_at(h: &Harness, now: u64) -> [&'static str; 2] {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    let mut look = || match shared.head_to_read_at(&mut inner, now) {
+        Head::Read(_) => "read",
+        Head::Idle => "idle",
+        Head::Next => "next",
+    };
+    [look(), look()]
+}
+
+#[test]
+fn beside_a_live_job_stale_plain_locks_in_every_slot_still_end_the_head_at_the_limit() {
+    let h = served(true, |h| {
+        h.config.waiting_limit_secs = LIMIT;
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.counted = true;
+        slots.listed = true;
+    });
+    let job = job_runs(&h);
+    let t0 = unix_now() - LIMIT + MARGIN;
+    {
+        // Two plain heavy-run locks whose work heavy-run's rule reads ended fill both slots, so
+        // they reach the limit beside the job too.
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held = [
+            Some("old-ada pid=4242 token=0000000000000001\n".to_string()),
+            Some("old-bo pid=4243 token=0000000000000002\n".to_string()),
+        ];
+        slots.modified = [Some(t0); 2];
+        slots.old_route = [Some(OldRouteVerdict::Ended), Some(OldRouteVerdict::Ended)];
+    }
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued);
+    assert_eq!(head_looks_at(&h, t0 + LIMIT - 1), ["idle", "idle"]);
+    assert_eq!(
+        head_looks_at(&h, t0 + LIMIT),
+        ["idle", "next"],
+        "the first look at the limit starts the episode and the next ends the head"
+    );
+    match h.wait("cy", c) {
+        Reply::End { reason, .. } => {
+            assert_eq!(reason.as_deref(), Some(lost_slots::OTHERS_PAST_LIMIT));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    assert_eq!(audit_of(&h, "other-locks-past-limit").len(), 1);
+    assert!(h.runner.starts().is_empty(), "nothing started");
+    assert!(!meta(&h, job).state.is_finished(), "the job still runs");
+    h.slots.state.lock().unwrap().held = [None, None];
+    job_ends(&h, job);
 }
 
 /// Every audit line named `event`.

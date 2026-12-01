@@ -354,6 +354,16 @@ pub fn beside_job_hold(cap: u32) -> String {
     format!("{BESIDE_JOB_RUNS} {cap} ordinary {runs} on beside it")
 }
 
+/// Every session's hold while a beside operator job is live and the runs beside it cannot be
+/// counted, so none is admitted: [`beside_job_hold`] with why, a reason of its own so its audit
+/// line is written even while the limit's own hold stands.
+pub fn beside_job_uncounted(cap: u32) -> String {
+    format!(
+        "{}; the runs beside it cannot be counted",
+        beside_job_hold(cap)
+    )
+}
+
 /// Every session's hold while a strict job waits on `live` live ordinary runs to end. It names no
 /// run, as no answer to a session names another session's runs; the console's `held` does.
 pub fn drain_hold(live: usize) -> String {
@@ -1027,17 +1037,18 @@ impl Held {
 impl Active {
     /// Whether this is a beside job that may still run, so the config's `max_runs_beside_job`
     /// bounds the runs admitted beside it: from its start (live) until its program's end is
-    /// recorded reaped. A kept hold whose process group must still read empty, as after a restart
-    /// that found the job live or an end whose output could not be watched, counts as live, since
-    /// nothing shows its work ended. A job that waits to start is not live, and a hold its limit
-    /// lifted bounds nothing.
+    /// recorded reaped with its output closed. A kept hold whose process group must still read
+    /// empty, as after a restart that found the job live or an end whose output could not be
+    /// watched, or whose output a process still holds open, counts as live, since nothing shows
+    /// its work ended. A job that waits to start is not live, and a hold its limit lifted bounds
+    /// nothing.
     pub fn beside_live(&self) -> bool {
         if !matches!(self.form, Form::Beside(_)) || self.phase.lifted_at_limit() {
             return false;
         }
         match &self.phase {
             Phase::Live { .. } => true,
-            Phase::Held(held) => held.group != Group::Reaped,
+            Phase::Held(held) => held.group != Group::Reaped || held.output_open,
             Phase::Pending { .. } => false,
         }
     }
@@ -3006,17 +3017,18 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
     #[test]
     fn a_beside_job_is_live_from_its_start_until_its_end_is_reaped() {
         let marker = PathBuf::from("/Volumes/HyllaGate/gate-e2e-running");
-        let held = |group: Group, expired: bool| {
+        let held_open = |group: Group, expired: bool, output_open: bool| {
             Phase::Held(Held {
                 marker: Some(marker.clone()),
                 marker_unknown: false,
                 group,
-                output_open: false,
+                output_open,
                 since: 0,
                 limit_secs: DEFAULT_HELD_LIMIT_SECS,
                 expired,
             })
         };
+        let held = |group: Group, expired: bool| held_open(group, expired, false);
         let live = |expired: bool| Phase::Live {
             since: Some(0),
             limit_secs: DEFAULT_HELD_LIMIT_SECS,
@@ -3042,6 +3054,11 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             (live(false), true, "live"),
             (live(true), false, "live past its limit"),
             (held(Group::Reaped, false), false, "ended and reaped"),
+            (
+                held_open(Group::Reaped, false, true),
+                true,
+                "reaped while a process still holds its output open",
+            ),
             (
                 held(Group::Empty(42), false),
                 true,
@@ -3077,5 +3094,10 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             "an operator job runs: at most 1 ordinary run goes on beside it"
         );
         assert!(beside_job_hold(3).starts_with(BESIDE_JOB_RUNS));
+        assert_eq!(
+            beside_job_uncounted(2),
+            "an operator job runs: at most 2 ordinary runs go on beside it; the runs beside it \
+             cannot be counted"
+        );
     }
 }

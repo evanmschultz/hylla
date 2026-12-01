@@ -500,15 +500,15 @@ impl MeasuredSlots {
         }
         let hold = match &snapshot.live {
             Err(e) => Some(lock_slots::failed_check("a slot's lock", UNREADABLE, e)),
+            Ok(live) if *live >= self.limits.max_runs => {
+                Some(lock_slots::all_busy(u64::from(self.limits.max_runs)))
+            }
             Ok(live) if cap.is_some_and(|cap| *live >= cap) => {
                 let cap = cap.unwrap_or_default();
                 Some(Hold::with_detail(
                     operator_job::beside_job_hold(cap),
                     format!("max_runs_beside_job={cap}"),
                 ))
-            }
-            Ok(live) if *live >= self.limits.max_runs => {
-                Some(lock_slots::all_busy(u64::from(self.limits.max_runs)))
             }
             Ok(_) => None,
         };
@@ -1250,6 +1250,18 @@ mod tests {
         let third = s.take_within("cy run=r3", 2).unwrap().unwrap();
         for (slot, line) in [first, third] {
             s.release(&slot, &line).unwrap();
+        }
+        assert_eq!(made(&p), 0);
+        // A cap not below max_runs reads a full set as every slot busy.
+        let full = slots(&p, 2, &fake);
+        let taken: Vec<(PathBuf, String)> = ["dee run=r4", "eve run=r5"]
+            .into_iter()
+            .map(|holder| full.take_within(holder, 2).unwrap().unwrap())
+            .collect();
+        let hold = full.admission(Some(2)).unwrap_err();
+        assert_eq!(hold.reason, lock_slots::all_busy(2).reason);
+        for (slot, line) in taken {
+            full.release(&slot, &line).unwrap();
         }
         assert_eq!(made(&p), 0);
     }

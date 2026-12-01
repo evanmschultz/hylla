@@ -417,7 +417,6 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             config.gate_marker.display(),
             config.gate_marker_limit_secs()
         ),
-        beside_job_limit_line(config.max_runs_beside_job(), config.max_runs),
         run_limit_line(config.max_run_secs),
         warns,
         format!(
@@ -440,6 +439,10 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
          this keeps honest sessions in order"
             .into(),
     ];
+    if let Some(line) = beside_job_limit(config) {
+        // Beside the admission line, whose run limit it narrows.
+        lines.insert(2, line);
+    }
     match config.run_env {
         RunEnv::Sealed => {
             lines.push("heavy: runs are sealed: no repository job qualifies yet".into());
@@ -523,18 +526,29 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
     lines
 }
 
-/// The start line that names the run limit, or says it is off, and when a run gets its SIGKILL.
+/// The start line of the run limit beside a live beside operator job, when `config` declares a
+/// job beside; none when no job can set that limit.
+fn beside_job_limit(config: &Config) -> Option<String> {
+    config
+        .operator_jobs
+        .values()
+        .any(|job| matches!(job.form(), Form::Beside(_)))
+        .then(|| beside_job_limit_line(config.max_runs_beside_job(), config.max_runs))
+}
+
 /// The start line of the run limit beside a live beside operator job: `beside` of `max_runs`.
 fn beside_job_limit_line(beside: u32, max_runs: u32) -> String {
     format!(
         "heavy: max_runs_beside_job {beside}: while an operator job declared beside is live (from \
-         its start until its end is recorded), at most {beside} of the {max_runs} runs are \
+         its start until its processes are gone and its output is closed, or until its hold's \
+         time limit passes), at most {beside} of the {max_runs} runs are \
          admitted, the plain heavy-run locks counted; a run already live is never stopped, and \
          new ones wait with the reason \"{}\"",
         operator_job::beside_job_hold(beside)
     )
 }
 
+/// The start line that names the run limit, or says it is off, and when a run gets its SIGKILL.
 fn run_limit_line(max_run_secs: Option<u64>) -> String {
     let grace = RUN_KILL_GRACE.as_secs();
     match max_run_secs {
@@ -808,12 +822,45 @@ mod tests {
             line.contains("an operator job runs: at most 2 ordinary runs go on beside it"),
             "{line}"
         );
+        assert!(
+            line.contains(
+                "until its processes are gone and its output is closed, or until its hold's time \
+                 limit passes"
+            ),
+            "{line}"
+        );
         let one = beside_job_limit_line(1, 6);
         assert!(one.starts_with("heavy: max_runs_beside_job 1: "), "{one}");
         assert!(
             one.contains("at most 1 ordinary run goes on beside it"),
             "{one}"
         );
+    }
+
+    #[test]
+    fn the_run_limit_beside_a_job_is_printed_only_when_a_job_is_declared_beside() {
+        let mut config = Config::parse(crate::heavy_queue::config::tests::GOOD).unwrap();
+        assert_eq!(beside_job_limit(&config), None, "no operator job");
+        let job = |beside: bool| crate::heavy_queue::operator_job::OperatorJob {
+            cwd: PathBuf::from("/Volumes/HyllaGate/main"),
+            argv: vec!["true".into()],
+            env: std::collections::BTreeMap::new(),
+            marker: Some(PathBuf::from("/Volumes/HyllaGate/gate-e2e-running")),
+            marker_wait_secs: 1,
+            max_secs: Some(600),
+            max_wait_secs: operator_job::DEFAULT_MAX_WAIT_SECS,
+            max_drain_secs: operator_job::DEFAULT_MAX_DRAIN_SECS,
+            held_limit_secs: operator_job::DEFAULT_HELD_LIMIT_SECS,
+            floor_volume: None,
+            floor_gib: None,
+            requesters: vec!["orch".into()],
+            beside,
+        };
+        config.operator_jobs.insert("strict".into(), job(false));
+        assert_eq!(beside_job_limit(&config), None, "a strict job only");
+        config.operator_jobs.insert("gate".into(), job(true));
+        let line = beside_job_limit(&config).expect("a beside job");
+        assert!(line.starts_with("heavy: max_runs_beside_job 2: "), "{line}");
     }
 
     #[test]
