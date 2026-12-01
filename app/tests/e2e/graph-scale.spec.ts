@@ -13,6 +13,7 @@ import { arch, cpus, platform, release } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 import { skipUnlessDogfoodCorpus } from "./corpus-scope";
+import { expectCanvasFillsItsArea } from "./graph-frame";
 import { pickCandidateNode } from "./hover-sweep";
 import {
   type APIRequestContext,
@@ -1684,7 +1685,7 @@ test.describe("graph @ exact 65,275 declarations (live devserver)", () => {
     await skipUnlessDogfoodCorpus(request);
   });
 
-  test("loads every node + fills each viewport, zero errors", async ({
+  test("loads every node + fills its area at each viewport, zero errors", async ({
     page,
     request,
   }, testInfo) => {
@@ -1692,15 +1693,7 @@ test.describe("graph @ exact 65,275 declarations (live devserver)", () => {
     const pageErrors = collectPageErrors(page);
 
     const scale = await loadExactScale(page, request);
-    const root = page.getByTestId("graph-canvas-root");
-    const box = await root.boundingBox();
-    const viewport = page.viewportSize();
-    expect(box).not.toBeNull();
-    expect(viewport).not.toBeNull();
-    if (box && viewport) {
-      expect(box.width).toBeGreaterThanOrEqual(viewport.width - 1);
-      expect(box.height).toBeGreaterThanOrEqual(viewport.height - 1);
-    }
+    await expectCanvasFillsItsArea(page, page.getByTestId("graph-canvas-root"));
     expect(scale.rawHead.node_count).toBe(EXPECTED_RAW_NODE_COUNT);
     expect(scale.nodes).toBe(EXACT_NODE_COUNT);
     expect(scale.rendered).toBe(EXACT_NODE_COUNT);
