@@ -2,10 +2,12 @@
 # Each test is a subshell on purpose, and its stand-ins replace script functions.
 # shellcheck source-path=SCRIPTDIR disable=SC2329,SC2030,SC2031
 # Tests for scripts/update-from-github.sh: the version order, the sum check, the unpack, the
-# Developer ID requirement, the commit order, the install script's match, and that main hands the unpacked parts to
+# signing requirement, the commit order, the install script's match, and that main hands the unpacked parts to
 # stable-install.sh only when all of them pass, and removes its temporary folder on every way out.
+# Also the push paths of .github/workflows/app-update.yml: every crate the `hylla` program or the
+# Mac app is built from starts a build, and docs, rules, tooling and the phone do not.
 # Plain bash on macOS; it needs what the script needs (shasum, ditto, xattr, plutil, codesign, csreq,
-# git). Stand-ins replace the download (`fetch_release`), the installed app's version, the
+# git, perl). Stand-ins replace the download (`fetch_release`), the installed app's version, the
 # signature check (`codesign`) and the install itself (`run_install`); main's history is two
 # local repositories under the test's folder, with no global git settings. So no test reaches
 # GitHub, the network, the installed app, its receipt or stable-install.sh.
@@ -23,6 +25,8 @@ esac
 
 HERE="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || exit 2
 SCRIPT="$HERE/update-from-github.sh"
+REPO="$HERE/.."
+WORKFLOW="$REPO/.github/workflows/app-update.yml"
 
 ROOT_MADE="$(mktemp -d "${TMPDIR:-/tmp}/update-from-github-test.XXXXXX")" || exit 2
 ROOT="$(cd -P -- "$ROOT_MADE" && pwd -P)" || exit 2
@@ -132,9 +136,9 @@ t_version_order() (
   version_newer 0.0.1-rc 0.0.0; test "$?" = 2 || fail "a suffix is not refused"
 )
 
-t_requirement_is_the_developer_id_form() (
-  local want='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "ABCDE12345"'
-  test "$(developer_id_requirement ABCDE12345)" = "$want" || fail "the requirement is: $(developer_id_requirement ABCDE12345)"
+t_requirement_is_apple_development_or_developer_id_of_the_team() (
+  local want='anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345" and (certificate 1[field.1.2.840.113635.100.6.2.1] exists and certificate leaf[subject.CN] = "Apple Development: "* or certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists)'
+  test "$(signing_requirement ABCDE12345)" = "$want" || fail "the requirement is: $(signing_requirement ABCDE12345)"
   /usr/bin/csreq -r "=$want" -t > /dev/null || fail "Apple's csreq does not compile the requirement"
 )
 
@@ -143,7 +147,7 @@ t_apple_signed_checks_each_part_against_the_requirement() (
   codesign() { printf '%s\n' "$*" >> "$CALLS"; }
   apple_signed ABCDE12345 "$CASE/p" || fail "a pass of every part is refused"
   local req
-  req="$(developer_id_requirement ABCDE12345)"
+  req="$(signing_requirement ABCDE12345)"
   for f in Hylla.app/Contents/MacOS/hylla-sessions Hylla.app hylla; do
     grep -qxF -- "--verify --strict -R =$req $CASE/p/$f" "$CALLS" || fail "$f was not checked against the requirement: $(cat "$CALLS")"
   done
@@ -153,14 +157,14 @@ t_apple_signed_refuses_one_failed_part() (
   setup
   codesign() { case "${!#}" in */hylla) return 1 ;; esac; }
   apple_signed ABCDE12345 "$CASE/p" 2> "$CASE/out" && fail "a part that fails passes"
-  want_out "hylla is not signed by a Developer ID certificate Apple issued to team ABCDE12345"
+  want_out "hylla is not signed by an Apple Development or a Developer ID Application certificate Apple issued to team ABCDE12345"
 )
 
-# Apple's own codesign: an ad hoc signature, and Apple's platform signature, are not Developer ID.
+# Apple's own codesign: an ad hoc signature, and Apple's platform signature, meet neither form.
 t_the_requirement_refuses_ad_hoc_and_apple_platform_signatures() (
   setup
   local req
-  req="$(developer_id_requirement ABCDE12345)"
+  req="$(signing_requirement ABCDE12345)"
   cp /usr/bin/true "$CASE/adhoc" || exit 99
   /usr/bin/codesign --force --sign - "$CASE/adhoc" 2>/dev/null || exit 99
   /usr/bin/codesign --verify --strict "$CASE/adhoc" || fail "the ad hoc control does not verify at all"
@@ -231,7 +235,7 @@ t_main_refuses_a_part_not_signed_by_apple() (
   stand_ins 0.0.17 0.0.16
   codesign() { case "${!#}" in */Hylla.app) return 1 ;; esac; }
   want_rc "$(run_main ABCDE12345 "$CASE/install.log")" 22
-  want_out "Hylla.app is not signed by a Developer ID certificate"
+  want_out "Hylla.app is not signed by an Apple Development or a Developer ID Application certificate"
   ! grep -q '^install' "$CALLS" || fail "an install ran for an app Apple did not sign"
   want_tmp_empty
 )
@@ -391,6 +395,112 @@ t_main_takes_a_team_and_a_log_only() (
   want_rc "$(run_main abcde12345 "$CASE/install.log")" 64
   want_rc "$(run_main ABCDE12345 "$CASE/install.log" extra)" 64
   test ! -s "$CALLS" || fail "a usage error reached the download"
+)
+
+# The paths of the workflow's push trigger, in order, one per line.
+push_paths() {
+  # shellcheck disable=SC2016
+  perl -ne '
+    if (/^on:\s*$/) { $on = 1; next }
+    if ($on && /^\S/) { $on = 0 }
+    if ($on && /^    (\S+):/) { $push = ($1 eq "push"); next }
+    if ($push && /^        (\S+):/) { $paths = ($1 eq "paths"); next }
+    next unless $paths;
+    next if /^\s*#/;
+    if (/^            - "([^"]+)"\s*$/) { print "$1\n" } else { $paths = 0 }' "$WORKFLOW"
+}
+
+# built_from <path>: the push trigger fires for the path. As GitHub reads the list: the last
+# pattern that matches decides, a "!" pattern excludes, "*" stays inside one folder, "**" does not.
+built_from() {
+  # shellcheck disable=SC2016
+  PATTERNS="$PATHS" perl -e '
+    my $hit = 0;
+    for my $p (split /\n/, $ENV{PATTERNS}) {
+      my $neg = $p =~ s/^!//;
+      my $re = join "", map { $_ eq "**" ? ".*" : $_ eq "*" ? "[^/]*" : $_ eq "?" ? "[^/]" : quotemeta }
+        ($p =~ /(\*\*|\*|\?|[^*?]+)/g);
+      $hit = !$neg if $ARGV[0] =~ /^$re\z/;
+    }
+    exit($hit ? 0 : 1)' "$1"
+}
+
+# The package folders, relative to the root, that the given ones reach through path dependencies
+# (normal, build and per-target ones; not dev-dependencies, which no release build takes), the
+# given ones too. A dependency inherited from the root's [workspace.dependencies] follows that
+# table's path.
+path_closure() {
+  # shellcheck disable=SC2016
+  (cd -- "$REPO" && perl -MCwd=realpath -e '
+    my $root = realpath(".");
+    my %ws;
+    open my $r, "<", "Cargo.toml" or die "no root Cargo.toml\n";
+    my $sec = "";
+    while (<$r>) {
+      if (/^\s*\[([^\]]+)\]\s*$/) { $sec = $1; next }
+      $ws{$1} = realpath($2) if $sec eq "workspace.dependencies" && /^\s*([A-Za-z0-9_-]+)\s*=\s*\{.*\bpath\s*=\s*"([^"]+)"/;
+    }
+    my %seen; my @q = map { realpath($_) } @ARGV;
+    while (defined(my $dir = shift @q)) {
+      next if $seen{$dir}++;
+      open my $fh, "<", "$dir/Cargo.toml" or die "no manifest in $dir\n";
+      $sec = "";
+      while (<$fh>) {
+        if (/^\s*\[([^\]]+)\]\s*$/) { $sec = $1; next }
+        next unless $sec =~ /(^|\.)(build-)?dependencies$/;
+        if (/\bpath\s*=\s*"([^"]+)"/) { push @q, realpath("$dir/$1") // die "no folder $dir/$1\n" }
+        elsif (/^\s*([A-Za-z0-9_-]+)(\.workspace\s*=\s*true|\s*=\s*\{.*\bworkspace\s*=\s*true)/ && $ws{$1}) { push @q, $ws{$1} }
+      }
+    }
+    for (sort keys %seen) { s{^\Q$root\E/}{} or die "$_ is outside the repository\n"; print "$_\n" }' "$@")
+}
+
+t_the_glob_follows_githubs_rules() (
+  local PATHS case path want
+  PATHS="$(printf '%s\n' 'a/*' 'b/**' '!b/x/**' 'b/x/keep/**' 'c.toml')"
+  for case in a/f:1 a/d/f:0 b/d/e/f:1 b/x/f:0 b/x/keep/f:1 c.toml:1 d/c.toml:0 c.tomlx:0; do
+    path="${case%:*}" want="${case##*:}"
+    if built_from "$path"; then test "$want" = 1 || fail "$path matches"
+    else test "$want" = 0 || fail "$path does not match"; fi
+  done
+)
+
+t_the_push_paths_reach_every_crate_the_app_is_built_from() (
+  local PATHS closure dir f
+  PATHS="$(push_paths)"
+  test -n "$PATHS" || fail "the workflow names no push paths"
+  closure="$(path_closure crates/hylla-cli app/src-tauri)" || fail "the path dependencies cannot be read"
+  for dir in crates/hylla-cli crates/hylla-sessions crates/hylla-core app/src-tauri; do
+    grep -qxF -- "$dir" <<< "$closure" || fail "the closure misses $dir: $closure"
+  done
+  while IFS= read -r dir; do
+    for f in Cargo.toml src/lib.rs src/main.rs src/a/b.rs build.rs; do
+      built_from "$dir/$f" || fail "$dir/$f, which the program or the app is built from, starts no build"
+    done
+  done <<< "$closure"
+  for f in Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml \
+    app/package.json app/pnpm-lock.yaml app/pnpm-workspace.yaml app/index.html app/settings.html \
+    app/vite.config.ts app/tsconfig.json app/public/x.svg app/assets/x.png app/src/main.tsx \
+    app/src/mobile/x.ts app/src-tauri/Cargo.lock app/src-tauri/tauri.conf.json \
+    app/src-tauri/entitlements.plist app/src-tauri/Info.plist app/src-tauri/icons/icon.icns \
+    app/src-tauri/.cargo/config.toml scripts/stable-install.sh; do
+    built_from "$f" || fail "$f starts no build"
+  done
+)
+
+t_the_push_paths_skip_docs_rules_tooling_and_the_phone() (
+  local PATHS f
+  PATHS="$(push_paths)"
+  test -n "$PATHS" || fail "the workflow names no push paths"
+  for f in AGENTS.md CLAUDE.md README.md PLANNING.md docs/BOARD_SETUP.md .hylla/constitutions.json \
+    .claude/hooks/x.sh .claude/skills/x/SKILL.md .config/wt.toml xtask/src/gate_map.rs \
+    .hylla/lane/src/main.rs scripts/sign-stable.sh scripts/update-from-github.sh \
+    scripts/update-from-github.test.sh .github/workflows/hosted-gate.yml \
+    .github/workflows/app-update.yml mobile/src-tauri/src/lib.rs mobile/ios/x.swift \
+    app/tests/e2e/x.spec.ts app/docs/x.md app/src-tauri/tests/it/main.rs; do
+    built_from "$f" && fail "$f starts a build"
+  done
+  true
 )
 
 FAILS=0

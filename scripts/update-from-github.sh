@@ -2,8 +2,8 @@
 # Updates this Mac to the newest Hylla that GitHub built: the rolling prerelease of the workflow
 # .github/workflows/app-update.yml. It downloads the archive and its sha256 file into a new
 # temporary folder, checks the sum, and unpacks the signed app, the signed `hylla` program and their
-# release receipt. It refuses unless each of the three programs is signed by a Developer ID
-# certificate that Apple issued to the given team, unless the app's version is newer than the
+# release receipt. It refuses unless each of the three programs is signed by an Apple Development
+# or a Developer ID Application certificate that Apple issued to the given team, unless the app's version is newer than the
 # installed app's, unless the build's commit is on origin's main and is the installed build's
 # commit or comes after it, and unless this checkout's scripts/stable-install.sh is the one of the
 # build's commit. Then it hands the three to scripts/stable-install.sh, which keeps every install rule in one place:
@@ -36,7 +36,8 @@
 #   20  gh is missing, or the temporary folder, the download, its sum or its contents failed
 #   21  the downloaded version is not newer than the installed one, or a version cannot be read
 #       (so on a first install too, with no /Applications/Hylla.app: use stable-install.sh for that)
-#   22  a program is not signed by a Developer ID certificate Apple issued to the team
+#   22  a program is not signed by an Apple Development or a Developer ID Application certificate
+#       Apple issued to the team
 #   23  the downloaded build's commit is not on origin's main, or is not the installed one or after
 #       it, or a commit cannot be read or found, or there is no installed receipt, or main cannot
 #       be fetched
@@ -143,25 +144,29 @@ unpack() {
   fi
 }
 
-# The requirement a Developer ID Application signature meets, in the form Apple documents
-# (TN3127, "Inside Code Signing: Requirements"): Apple's anchor; an issuer that is Apple's
-# Developer ID Certification Authority (6.2.6); a leaf that is a Developer ID Application
-# certificate (6.1.13); and the team in the leaf's subject.
-developer_id_requirement() {
-  printf 'anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "%s"' "$1"
+# The requirement a signature by the team must meet, built from the terms Apple documents in
+# TN3127 ("Inside Code Signing: Requirements") and the Code Signing Requirement Language. Apple's
+# anchor, and the team in the leaf's subject (the Team ID in an Apple-issued certificate). Then
+# one of two certificates. An Apple Development one, as Xcode's designated requirement for it
+# reads: an issuer that is Apple's Worldwide Developer Relations authority (6.2.1) and a leaf
+# named "Apple Development: …". Or a Developer ID Application one: an issuer that is Apple's
+# Developer ID authority (6.2.6) and a leaf with the Developer ID Application mark (6.1.13).
+# Neither is notarized; the requirement asks only who signed.
+signing_requirement() {
+  printf 'anchor apple generic and certificate leaf[subject.OU] = "%s" and (certificate 1[field.1.2.840.113635.100.6.2.1] exists and certificate leaf[subject.CN] = "Apple Development: "* or certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists)' "$1"
 }
 
 # Production always uses Apple's verifier; a test replaces this function.
 codesign() { /usr/bin/codesign "$@"; }
 
 # apple_signed <team> <folder>: the sessions program, the app and the hylla program in the folder
-# each verify strictly against the Developer ID requirement for the team.
+# each verify strictly against the signing requirement for the team.
 apple_signed() {
   local req f ok=0
-  req="$(developer_id_requirement "$1")"
+  req="$(signing_requirement "$1")"
   for f in "$2/Hylla.app/Contents/MacOS/hylla-sessions" "$2/Hylla.app" "$2/hylla"; do
     if ! codesign --verify --strict -R "=$req" "$f" 2>/dev/null; then
-      say "${f#"$2/"} is not signed by a Developer ID certificate Apple issued to team $1"
+      say "${f#"$2/"} is not signed by an Apple Development or a Developer ID Application certificate Apple issued to team $1"
       ok=1
     fi
   done

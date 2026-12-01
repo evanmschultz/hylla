@@ -1,6 +1,17 @@
-# App update: every push to main builds the Mac release on GitHub and publishes it as one rolling
-# prerelease, so this Mac updates by a download (scripts/update-from-github.sh) instead of a local
-# release build.
+# App update: a push to main that changes what the Mac release is built from builds it on GitHub
+# and publishes it as one rolling prerelease, so this Mac updates by a download
+# (scripts/update-from-github.sh) instead of a local release build.
+#
+# WHEN IT RUNS. On a push to main only when the push changed a path of `on.push.paths`: every
+# workspace crate (the `hylla` program and the app reach all of them but hylla-foundation, so one
+# glob stays true as crates come and go), the root manifest and lock, the toolchain and cargo
+# settings, the desktop app's folder but its browser tests and docs, and scripts/stable-install.sh
+# (the update script refuses a build whose install script differs from the checkout's, so a change
+# to it needs a new build). A docs, rules, tooling-only or phone-only merge builds nothing; a
+# change to this file or to the signing scripts alone neither: run it by hand then. A run by hand
+# (`workflow_dispatch`) always builds. The test `t_the_push_paths_reach_every_crate_the_app_is_built_from`
+# in scripts/update-from-github.test.sh fails when a crate the program or the app depends on falls
+# outside the list.
 #
 # WHAT IT BUILDS: what scripts/stable-install.sh installs. The `hylla` program (the root
 # workspace's release profile, `-p hylla-cli`) and the Mac app bundle (`tauri build --bundles app`,
@@ -28,7 +39,8 @@
 # member's or the app's manifest, the two locks and the two JSON files. Nothing is committed. The
 # builds run `--locked`, so a lock the step got wrong fails the build.
 #
-# SIGNING. A Developer ID certificate from the secrets of the GitHub Environment `app-update`,
+# SIGNING. An Apple Development certificate of the team (a Developer ID Application one of the
+# same team passes the same checks) from the secrets of the GitHub Environment `app-update`,
 # which only the signing job names: APPLE_CERTIFICATE (the .p12, base64),
 # APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY (the certificate's name as
 # `security find-identity` shows it) and APPLE_TEAM_ID. Keep them in that environment, not in the
@@ -45,10 +57,12 @@
 # (every signature carries it). The private key is imported non-extractable (`-x`), so nothing
 # can export it from the job's keychain.
 # The Tauri build gets no secret, so Tauri signs nothing; sign-stable.sh alone signs. After it,
-# each of the three programs must meet the Developer ID requirement for the team, which only a
-# certificate that Apple issued meets; scripts/update-from-github.sh checks the same.
-# NOT NOTARIZED. sign-stable.sh signs with no hardened runtime and no secure timestamp (its header
-# says why), and notarization requires both. A download with `gh` carries no quarantine mark, so
+# each of the three programs must meet the signing requirement for the team, which only an Apple
+# Development or a Developer ID Application certificate that Apple issued to the team meets;
+# scripts/update-from-github.sh checks the same.
+# NOT NOTARIZED, and no step here notarizes. Notarization takes only a Developer ID signature with
+# the hardened runtime and a secure timestamp; sign-stable.sh signs with neither (its header says
+# why). A download with `gh` carries no quarantine mark, so
 # Gatekeeper does not judge the app; scripts/update-from-github.sh refuses an app that has one.
 #
 # PUBLISHING. One prerelease, tag `rolling`. A run publishes only while its commit is still the
@@ -88,6 +102,18 @@ name: app update
 on:
     push:
         branches: [main]
+        # See "WHEN IT RUNS" in the header. The last pattern that matches a path decides.
+        paths:
+            - "crates/**"
+            - "Cargo.toml"
+            - "Cargo.lock"
+            - "rust-toolchain.toml"
+            - ".cargo/**"
+            - "app/**"
+            - "!app/tests/**"
+            - "!app/docs/**"
+            - "!app/src-tauri/tests/**"
+            - "scripts/stable-install.sh"
     workflow_dispatch:
 
 permissions: {}
@@ -441,12 +467,15 @@ jobs:
                   # reads the name from its environment, never from its arguments.
                   hash="$(security find-identity -v -p codesigning "$kc" \
                       | awk '{ name = $0; sub(/^[^"]*"/, "", name); sub(/"[^"]*$/, "", name); if (name == ENVIRON["APPLE_SIGNING_IDENTITY"]) { print $2; exit } }')"
-                  [[ $hash =~ ^[0-9A-F]{40}$ ]] || { echo "::error::the certificate holds no valid code-signing identity named as APPLE_SIGNING_IDENTITY"; exit 1; }
+                  # -v lists only an identity whose chain reaches Apple's root, so a missing Apple
+                  # intermediate fails here too.
+                  [[ $hash =~ ^[0-9A-F]{40}$ ]] || { echo "::error::the certificate holds no valid code-signing identity named as APPLE_SIGNING_IDENTITY (or its chain to Apple's root cannot be built on this runner)"; exit 1; }
                   echo "SIGNING_HASH=$hash" >> "$GITHUB_ENV"
 
             # sign-stable.sh signs and then checks the team and the identifiers of all three programs.
             # The team id is in every signature it makes, so it is no secret as an argument. Then each
-            # program must meet the Developer ID requirement, as scripts/update-from-github.sh asks.
+            # program must meet the signing requirement for the team (Apple Development or Developer
+            # ID Application, issued by Apple), as scripts/update-from-github.sh asks.
             - name: Sign
               env:
                   APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
