@@ -30,6 +30,7 @@ import {
   type BarBox,
   barBoxClass,
   barBoxId,
+  boxReady,
   createGraphHosts,
   DOCK_BOX_CLASS,
   GraphBarProvider,
@@ -51,6 +52,10 @@ const NAMES: Readonly<
   legend: { name: "Colour legend", icon: PaintBoardIcon },
   ingest: { name: "Ingest a repository", icon: FileImportIcon },
 };
+
+/** Why a box the graph fills does not open while the graph is empty or
+ * loading. */
+const NOT_DRAWN = "Nothing to show until the graph is drawn.";
 
 /** Marks a bar button, so a click on one is not a click outside its box. */
 const TRIGGER = "data-graph-bar-trigger";
@@ -113,8 +118,9 @@ function BarDismiss(): null {
  * between them moves nothing.
  */
 export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
-  const { open, setOpen, ingestRun } = useGraphBar();
+  const { open, setOpen, ingestRun, drawn } = useGraphBar();
   const two = rows === 2;
+  const notDrawnId = React.useId();
   return (
     <div
       className="relative z-40 flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-background px-2 py-1"
@@ -131,9 +137,16 @@ export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
         className={two ? "flex min-w-0 flex-1" : "flex w-28 shrink-0"}
       />
       <div role="toolbar" aria-label="Graph boxes" className="flex gap-1">
+        {/* Why a box's button does nothing yet, read with the button. */}
+        <span id={notDrawnId} className="sr-only">
+          {NOT_DRAWN}
+        </span>
         {BAR_BOXES.map((box) => {
           const name = barButtonName(box, ingestRun);
           const running = box === "ingest" && ingestRun !== null;
+          // A box the graph fills is empty until the graph is drawn: its
+          // button stays in reach, muted, and says why instead of opening.
+          const ready = boxReady(box, drawn);
           return (
             <Button
               key={box}
@@ -142,10 +155,14 @@ export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
               size="icon"
               className="relative"
               aria-label={name}
-              title={name}
-              aria-expanded={open === box}
-              aria-controls={barBoxId(box)}
-              onClick={() => setOpen(open === box ? null : box)}
+              title={ready ? name : `${name}: ${NOT_DRAWN}`}
+              aria-expanded={ready && open === box}
+              aria-controls={ready ? barBoxId(box) : undefined}
+              aria-disabled={ready ? undefined : true}
+              aria-describedby={ready ? undefined : notDrawnId}
+              onClick={() => {
+                if (ready) setOpen(open === box ? null : box);
+              }}
               data-testid={`graph-bar-${box}`}
               {...{ [TRIGGER]: box }}
             >
@@ -187,7 +204,14 @@ export function GraphShell({
   const [hosts] = React.useState(createGraphHosts);
   const [open, setOpen] = React.useState<BarBox | null>(null);
   const [ingestRun, setIngestRun] = React.useState<string | null>(null);
-  const shown = layout.bar ? open : null;
+  const [drawn, setDrawn] = React.useState(false);
+  // A box the graph fills closes when the graph goes, never left open empty,
+  // and does not open again by itself when the graph comes back.
+  const shown =
+    layout.bar && open !== null && boxReady(open, drawn) ? open : null;
+  React.useEffect(() => {
+    if (open !== null && !boxReady(open, drawn)) setOpen(null);
+  }, [open, drawn]);
   const shownRef = React.useRef(shown);
   shownRef.current = shown;
   const closeBox = React.useCallback(() => {
@@ -196,8 +220,16 @@ export function GraphShell({
     if (was !== null) triggerOf(was)?.focus();
   }, []);
   const bar = React.useMemo<GraphBarState>(
-    () => ({ open: shown, setOpen, closeBox, ingestRun, setIngestRun }),
-    [shown, closeBox, ingestRun],
+    () => ({
+      open: shown,
+      setOpen,
+      closeBox,
+      ingestRun,
+      setIngestRun,
+      drawn,
+      setDrawn,
+    }),
+    [shown, closeBox, ingestRun, drawn],
   );
   const wide = !layout.bar;
   return (

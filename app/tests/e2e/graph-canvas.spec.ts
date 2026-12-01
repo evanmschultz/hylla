@@ -1,10 +1,11 @@
+import { graphLayoutFor } from "../../src/features/graph/graphLayout";
 import {
   collectBrowserErrors,
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
 import { awaitHoverPick, pickCandidateNode } from "./hover-sweep";
-import { expect, type Page, test } from "./protocol-capture";
+import { expect, type Locator, type Page, test } from "./protocol-capture";
 
 /**
  * FE1c — GraphCanvas render + nav vs the LIVE devserver's exact 65,275-
@@ -21,7 +22,8 @@ import { expect, type Page, test } from "./protocol-capture";
  * consume Cosmos's own hover picking; no renderer object escapes to Playwright.
  *
  * Acceptance:
- *  (1) canvas fills the viewport (375x667 incl.), 0 console errors, 3 viewports;
+ *  (1) canvas fills its area of the frame (375x667 incl.), 0 console errors,
+ *      3 viewports;
  *  (2) click-select drives the DOM/HUD store-selection surface;
  *  (3) zoom + pan operate (camera responds);
  *  (4) fold hides descendants, expand restores (counts asserted).
@@ -137,6 +139,40 @@ async function livePointInvariant(
 // fetch the 65,275-declaration hylla@main graph_view concurrently and saturate the single-conn
 // devserver, tipping the 30s per-test budget (ENV-2 lineage). Cross-project
 // (3 viewport-fill runs) stays parallel — that's the FE1b-proven load.
+/**
+ * The canvas fills the frame's canvas area to the viewport's right and bottom
+ * edges: right of the docked column and under the search row in the wide
+ * band, under the bar in the narrow and phone bands (`graphLayout.ts`).
+ */
+async function expectCanvasFillsItsArea(
+  page: Page,
+  root: Locator,
+): Promise<void> {
+  const viewport = page.viewportSize();
+  expect(viewport).not.toBeNull();
+  if (viewport === null) return;
+  const band = graphLayoutFor(viewport.width, viewport.height).band;
+  await expect(page.getByTestId("graph-frame")).toHaveAttribute(
+    "data-graph-band",
+    band,
+  );
+  const box = await root.boundingBox();
+  const above = await page
+    .getByTestId(band === "wide" ? "graph-search-row" : "graph-bar")
+    .boundingBox();
+  const dock =
+    band === "wide" ? await page.getByTestId("graph-dock").boundingBox() : null;
+  expect(box).not.toBeNull();
+  expect(above).not.toBeNull();
+  if (box === null || above === null) return;
+  expect(box.x).toBeLessThanOrEqual(
+    (dock === null ? 0 : dock.x + dock.width) + 1,
+  );
+  expect(box.y).toBeLessThanOrEqual(above.y + above.height + 1);
+  expect(box.x + box.width).toBeGreaterThanOrEqual(viewport.width - 1);
+  expect(box.y + box.height).toBeGreaterThanOrEqual(viewport.height - 1);
+}
+
 test.describe.configure({ mode: "serial" });
 
 test.describe("graph canvas render + nav (live devserver)", () => {
@@ -148,7 +184,9 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     await page.goto(GRAPH_URL);
     const root = page.getByTestId("graph-canvas-root");
     await expect(root).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId("graph-hud")).toBeVisible();
+    // In the narrow and phone bands the status box waits, closed, behind its
+    // bar button.
+    await expect(page.getByTestId("graph-hud")).toBeAttached();
     await awaitCosmosReady(page);
 
     await page.screenshot({
@@ -156,15 +194,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       fullPage: true,
     });
 
-    // Canvas root fills the viewport (no letterboxing at any breakpoint).
-    const box = await root.boundingBox();
-    const vp = page.viewportSize();
-    expect(box).not.toBeNull();
-    expect(vp).not.toBeNull();
-    if (box && vp) {
-      expect(box.width).toBeGreaterThanOrEqual(vp.width - 1);
-      expect(box.height).toBeGreaterThanOrEqual(vp.height - 1);
-    }
+    // Canvas root fills its area (no letterboxing at any breakpoint).
+    await expectCanvasFillsItsArea(page, root);
     // A real WebGL canvas is mounted and sized.
     const canvasCount = await root.locator("canvas").count();
     expect(canvasCount).toBeGreaterThan(0);
@@ -591,7 +622,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     test.setTimeout(90_000);
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -648,7 +679,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     test.setTimeout(90_000);
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -677,7 +708,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
   test("keyboard fold control collapses and expands the selected subtree", async ({
     page,
-  }, testInfo) => {
+  }) => {
     // This is a semantic interaction lock, not a camera/fold performance
     // measurement. The real 65,275-node cold load remains explicit telemetry.
     test.setTimeout(90_000);
@@ -686,7 +717,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     const pageErrors = collectPageErrors(page);
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -719,9 +750,14 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
     const canvasAction = page.getByTestId("graph-fold-selected");
     const panelAction = page.getByTestId("node-detail-fold-selected");
-    const mobile = testInfo.project.name === "mobile-375x667";
-    const visibleAction = mobile ? panelAction : canvasAction;
-    const hiddenAction = mobile ? canvasAction : panelAction;
+    // Where the info box is a sheet (the narrow and phone bands) it carries
+    // the action; in the wide band the status box in the docked column does.
+    const sheet =
+      (await page
+        .getByTestId("graph-frame")
+        .getAttribute("data-graph-band")) !== "wide";
+    const visibleAction = sheet ? panelAction : canvasAction;
+    const hiddenAction = sheet ? canvasAction : panelAction;
     await expect(visibleAction).toBeVisible();
     await expect(hiddenAction).toBeHidden();
 

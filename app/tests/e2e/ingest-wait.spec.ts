@@ -72,7 +72,27 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
   ).toEqual([]);
 }
 
+/**
+ * Opens the ingest form. The graph lays out by its own width
+ * (`graphLayout.ts`): in the narrow and phone bands the form is a box behind
+ * the bar's "Ingest a repository" button; the wide band's docked column shows
+ * it already.
+ */
+async function openIngest(page: Page): Promise<void> {
+  await expect(page.getByTestId("graph-frame")).toBeVisible({
+    timeout: 30_000,
+  });
+  const bar = page.getByRole("toolbar", { name: "Graph boxes" });
+  if ((await bar.count()) === 0) return;
+  // A running ingest adds its state to the name.
+  const button = bar.getByRole("button", { name: /^Ingest a repository/ });
+  if ((await button.getAttribute("aria-expanded")) !== "true")
+    await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+}
+
 async function fillForm(page: Page, path: string): Promise<void> {
+  await openIngest(page);
   const type = page.getByRole("combobox", { name: "Type", exact: true });
   await expect(type).toBeEnabled({ timeout: 30_000 });
   await page.getByTestId("ingest-repo-input").fill(path);

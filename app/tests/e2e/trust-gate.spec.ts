@@ -6,9 +6,9 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**
  * Ingest has NO trust gate at MVP; the form says not to ingest untrusted code
- * instead, because that warning is the only control at the point of use
- * (DL-250). Drives the real {@link IngestLauncher} on `/graph.html` against the
- * LIVE devserver (never a binding-less build).
+ * instead, because that warning is the only control at the point of use.
+ * Drives the real {@link IngestLauncher} on `/graph.html` against the LIVE
+ * devserver (never a binding-less build).
  *
  * CORS: same passthrough as graph-data.spec — real backend bytes + added ACAO.
  */
@@ -17,6 +17,25 @@ const BACKEND = BACKEND_ADDR;
 const GRAPH_URL = "/graph.html";
 
 /** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
+/**
+ * Opens the ingest form. The graph lays out by its own width
+ * (`graphLayout.ts`): in the narrow and phone bands the form is a box behind
+ * the bar's "Ingest a repository" button; the wide band's docked column shows
+ * it already.
+ */
+async function openIngest(page: Page): Promise<void> {
+  await expect(page.getByTestId("graph-frame")).toBeVisible({
+    timeout: 30_000,
+  });
+  const bar = page.getByRole("toolbar", { name: "Graph boxes" });
+  if ((await bar.count()) === 0) return;
+  // A running ingest adds its state to the name.
+  const button = bar.getByRole("button", { name: /^Ingest a repository/ });
+  if ((await button.getAttribute("aria-expanded")) !== "true")
+    await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+}
+
 async function allowCors(page: Page): Promise<void> {
   await page.route(backendRoute(), async (route) => {
     const cors = {
@@ -51,6 +70,7 @@ test.describe("ingest needs no trust (live devserver)", () => {
     await allowCors(page);
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
+    await openIngest(page);
 
     const warning = page.getByTestId("ingest-untrusted-warning");
     await expect(warning).toBeVisible({ timeout: 30_000 });
@@ -64,7 +84,7 @@ test.describe("ingest needs no trust (live devserver)", () => {
     await page.screenshot({
       path: `.playwright-mcp/ingest-warning-${testInfo.project.name}.png`,
     });
-    // Its words open it, not only its arrow (DL-564).
+    // Its words open it, not only its arrow.
     await pressOn(page, warning.getByText("Do not ingest untrusted code."));
     await expect(reason).toBeVisible();
     await page.screenshot({
@@ -134,6 +154,7 @@ test.describe("ingest needs no trust (live devserver)", () => {
     );
     try {
       await page.goto(GRAPH_URL);
+      await openIngest(page);
       await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
         timeout: 30_000,
       });

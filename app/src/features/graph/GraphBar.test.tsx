@@ -45,14 +45,28 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** A box drawn into the frame's host for `legend`, with a control in it. */
-function LegendBox(): React.ReactElement {
+/** Says the graph is drawn, the way the canvas does while it is mounted. */
+function Drawn(): null {
+  const { setDrawn } = useGraphBar();
+  useEffect(() => {
+    setDrawn(true);
+    return () => setDrawn(false);
+  }, [setDrawn]);
+  return null;
+}
+
+/** A box drawn into the frame's host for `legend`, with a control in it, as
+ * the drawn graph fills it; `drawn` false is the graph empty or loading. */
+function LegendBox({ drawn = true }: { drawn?: boolean }): React.ReactElement {
   return (
-    <InHost part="legend">
-      <div id="graph-box-legend">
-        <button type="button">inside the legend</button>
-      </div>
-    </InHost>
+    <>
+      {drawn && <Drawn />}
+      <InHost part="legend">
+        <div id="graph-box-legend">
+          <button type="button">inside the legend</button>
+        </div>
+      </InHost>
+    </>
   );
 }
 
@@ -149,6 +163,92 @@ describe("a band change", () => {
       ).toBe(HIT.kind);
       expect(screen.getAllByTestId("search-hit")).toHaveLength(1);
     }
+  });
+});
+
+describe("typing across a band change", () => {
+  const tree = (layout: typeof WIDE) => (
+    <GraphShell layout={layout}>
+      <InHost part="search">
+        <input aria-label="Typed" defaultValue="handler" />
+      </InHost>
+      <LegendBox />
+    </GraphShell>
+  );
+
+  it("keeps focus and the caret in the search field as it moves between the search row and the bar", () => {
+    const { rerender } = render(tree(WIDE));
+    const input = screen.getByLabelText("Typed") as HTMLInputElement;
+    input.focus();
+    input.setSelectionRange(2, 5, "backward");
+    for (const layout of [NARROW, WIDE, PHONE, WIDE]) {
+      rerender(tree(layout));
+      expect(document.activeElement, layout.band).toBe(input);
+      expect(
+        [input.selectionStart, input.selectionEnd, input.selectionDirection],
+        layout.band,
+      ).toEqual([2, 5, "backward"]);
+    }
+  });
+
+  it("leaves focus that was elsewhere where it was", () => {
+    const { rerender } = render(tree(WIDE));
+    const other = screen.getByRole("button", { name: "inside the legend" });
+    other.focus();
+    rerender(tree(NARROW));
+    expect(document.activeElement).not.toBe(screen.getByLabelText("Typed"));
+  });
+});
+
+describe("the boxes the graph fills, while it is empty or loading", () => {
+  const tree = (drawn: boolean) => (
+    <GraphShell layout={NARROW}>
+      <LegendBox drawn={drawn} />
+    </GraphShell>
+  );
+
+  it("are muted, say why, and never open empty", () => {
+    render(tree(false));
+    for (const box of ["concepts", "status", "legend"] as const) {
+      const button = screen.getByTestId(`graph-bar-${box}`);
+      expect(button.getAttribute("aria-disabled"), box).toBe("true");
+      const reason = document.getElementById(
+        button.getAttribute("aria-describedby") ?? "",
+      );
+      expect(reason?.textContent, box).toBe(
+        "Nothing to show until the graph is drawn.",
+      );
+      expect(button.hasAttribute("aria-controls"), box).toBe(false);
+      fireEvent.click(button);
+      expect(button.getAttribute("aria-expanded"), box).toBe("false");
+    }
+    expect(
+      document.getElementById("graph-box-legend")?.closest(".hidden"),
+    ).not.toBeNull();
+    // The picker and the ingest form need no graph.
+    for (const box of ["artifacts", "ingest"] as const) {
+      const button = screen.getByTestId(`graph-bar-${box}`);
+      expect(button.hasAttribute("aria-disabled"), box).toBe(false);
+      fireEvent.click(button);
+      expect(button.getAttribute("aria-expanded"), box).toBe("true");
+    }
+  });
+
+  it("open once the graph is drawn, and close when it goes", () => {
+    const { rerender } = render(tree(true));
+    const button = screen.getByTestId("graph-bar-legend");
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    expect(button.getAttribute("aria-controls")).toBe("graph-box-legend");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    rerender(tree(false));
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      document.getElementById("graph-box-legend")?.closest(".hidden"),
+    ).not.toBeNull();
+    // Back again, it stays closed until a person opens it.
+    rerender(tree(true));
+    expect(button.getAttribute("aria-expanded")).toBe("false");
   });
 });
 

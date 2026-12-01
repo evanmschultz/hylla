@@ -20,9 +20,10 @@ import { expect, type Page, test } from "./protocol-capture";
  *  (a) click-select → DOM/HUD `graph-selection` non-none;
  *  (b) wheel zoom changes camera k, drag pan moves camera x/y;
  *  (c) select, then the Fold button → folded-count=1 + hidden>0, the
- *      Expand button → both 0; at mobile the info box is a bottom sheet that
- *      leaves the node above it, the Pin button pins the selection, and so
- *      does a second tap on the same node, which lands on the canvas;
+ *      Expand button → both 0; at both widths the info box is a bottom sheet
+ *      (the narrow and phone bands of `graphLayout.ts`); at mobile it leaves
+ *      the node above it, the Pin button pins the selection, and so does a
+ *      second tap on the same node, which lands on the canvas;
  *  (d) 0 `[role=alert]`/`[data-tone=error]` + 0 console/page errors;
  *  (e) desktop-1280x800 skips-with-reason (delegated to graph-canvas.spec.ts).
  */
@@ -251,10 +252,11 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
   // At phone width the info box is a bottom sheet of at most
   // PHONE_SHEET_SHARE of the screen, with no backdrop. A tap keeps the zoom:
   // the camera pans only when the node lies under the sheet, and then just
-  // far enough to lift it above it, so a second tap on the node lands on the canvas and pins through the
-  // normal click path. The legend, which sits under the sheet, is hidden while
-  // the sheet is open. While pinned the box sits in the lower half and the
-  // pinned chain shows above it.
+  // far enough to lift it above it, so a second tap on the node lands on the
+  // canvas and pins through the normal click path. The legend never lies over
+  // the canvas: it waits, closed, behind its bar button, sheet or no sheet.
+  // While pinned the box sits in the lower half and the pinned chain shows
+  // above it.
   test("a second tap on the same node pins at phone width", async ({
     page,
   }, testInfo) => {
@@ -279,12 +281,17 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
       );
     const before = await cameraOf();
     expect(before).toBeDefined();
-    await expect(page.getByTestId("graph-legend")).toBeVisible();
+    const legendButton = page
+      .getByRole("toolbar", { name: "Graph boxes" })
+      .getByRole("button", { name: "Colour legend", exact: true });
+    await expect(legendButton).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("graph-legend")).toBeHidden();
     await page.mouse.click(pick.sx, pick.sy);
     const panel = page.getByTestId("node-detail-panel");
     await expect(panel).toBeVisible({ timeout: 8_000 });
     await expect(panel).toHaveAttribute("data-pinned", "false");
     await expect(page.getByTestId("graph-legend")).toBeHidden();
+    await expect(legendButton).toHaveAttribute("aria-expanded", "false");
 
     // The sheet: anchored to the bottom, no taller than its share of the
     // screen.

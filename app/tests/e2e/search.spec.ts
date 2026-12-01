@@ -130,9 +130,13 @@ test.describe("FE2 search pane vs live corpus", () => {
     const errors = collectBrowserErrors(page);
     await bootGraph(page);
     if (testInfo.project.name === "mobile-375x667") {
+      // On the phone the picker waits behind its bar button, closed, so the
+      // search field has the bar's first row to itself.
       await expect(
-        page.getByTestId("artifact-pane-mobile-toggle"),
-      ).toBeVisible();
+        page
+          .getByRole("toolbar", { name: "Graph boxes" })
+          .getByRole("button", { name: "Artifacts", exact: true }),
+      ).toHaveAttribute("aria-expanded", "false");
       await expect(page.getByTestId("artifact-pane")).toBeHidden();
     }
 

@@ -6,7 +6,9 @@ import {
   detailPanelShown,
   EMPTY_STAGE,
   escapeStep,
+  FREE_MARGIN_REM,
   type FrameView,
+  fitFrame,
   fitPadding,
   fitTarget,
   focusTarget,
@@ -403,6 +405,182 @@ describe("the phone's camera on a selection", () => {
     const still = sheetPan({ x: 120, y: 500 }, sheet, 500);
     expect(glide?.ms).toBe(500);
     expect(still).toEqual({ dx: glide?.dx, dy: glide?.dy, ms: 0 });
+  });
+});
+
+describe("opening the sheet never moves the node just clicked", () => {
+  /** A phone held upright, its sheet at the cap. */
+  const view = {
+    width: 400,
+    height: 600,
+    covered: covered({ bottom: PHONE_SHEET_SHARE }),
+    marginPx: SHEET_MARGIN_PX,
+  };
+  /** The sheet's top edge. */
+  const edge = 600 * (1 - PHONE_SHEET_SHARE);
+
+  beforeEach(() => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("leaves a node anywhere in the free part where it is", () => {
+    for (let x = 0; x <= 400; x += 20)
+      for (let y = 0; y <= edge - SHEET_MARGIN_PX; y += 15)
+        expect(sheetPan({ x, y }, view, 500), `${x},${y}`).toBeNull();
+  });
+
+  it("moves a covered node once, by the least pan, to the nearest free point", () => {
+    for (const point of [
+      { x: 200, y: 500 },
+      { x: 10, y: 590 },
+      { x: 395, y: edge },
+    ]) {
+      const pan = sheetPan(point, view, 500);
+      if (pan === null) throw new Error(`no pan for ${JSON.stringify(point)}`);
+      // A pan only: the zoom is not part of it.
+      expect(Object.keys(pan).sort()).toEqual(["dx", "dy", "ms"]);
+      const at = { x: point.x + pan.dx, y: point.y + pan.dy };
+      expect(at.y).toBeCloseTo(edge - SHEET_MARGIN_PX);
+      expect(at.x).toBe(
+        Math.min(Math.max(point.x, SHEET_MARGIN_PX), 400 - SHEET_MARGIN_PX),
+      );
+      // Where it lands is free, so nothing moves it a second time.
+      expect(sheetPan(at, view, 500)).toBeNull();
+    }
+  });
+
+  it("keeps the margin the view gives, which follows the text size", () => {
+    const larger = { ...view, marginPx: 40 };
+    expect(sheetPan({ x: 200, y: edge - 30 }, view, 0)).toBeNull();
+    expect(sheetPan({ x: 200, y: edge - 30 }, larger, 0)?.dy).toBeCloseTo(-10);
+  });
+});
+
+describe("a fit keeps 1.5rem from every edge of the part left free", () => {
+  const MARGIN = FREE_MARGIN_REM * 16;
+  const PADDING = 0.12;
+  const base = { pxPerUnitAtZoom1: 1, maxZoom: MAX_ZOOM, padding: PADDING };
+
+  /**
+   * Where a chain lands on screen after cosmos.gl 3.3.0 fits `box` with
+   * `padding` (its zoom getTransform: the box centred, scaled to fit inside
+   * the padding). A reserve of -1 means that space axis runs against the
+   * screen's.
+   */
+  function landedRect(
+    chain: readonly number[],
+    box: readonly number[],
+    frame: FrameView,
+    padding: number,
+  ): { left: number; right: number; top: number; bottom: number } {
+    const [x0, y0, x1, y1] = box;
+    const k = Math.min(
+      (frame.width * (1 - 2 * padding)) / ((x1 - x0) * frame.pxPerUnitAtZoom1),
+      (frame.height * (1 - 2 * padding)) / ((y1 - y0) * frame.pxPerUnitAtZoom1),
+    );
+    const sx = frame.reserveRight === -1 ? -1 : 1;
+    const sy = frame.reserveBelow === -1 ? -1 : 1;
+    const xs = chain
+      .filter((_, i) => i % 2 === 0)
+      .map((x) => frame.width / 2 + sx * k * (x - (x0 + x1) / 2));
+    const ys = chain
+      .filter((_, i) => i % 2 === 1)
+      .map((y) => frame.height / 2 + sy * k * (y - (y0 + y1) / 2));
+    return {
+      left: Math.min(...xs),
+      right: Math.max(...xs),
+      top: Math.min(...ys),
+      bottom: Math.max(...ys),
+    };
+  }
+
+  const chains = [
+    [0, 0, 400, 300],
+    [0, 0, 800, 100],
+    [0, 0, 100, 600],
+    [50, 50],
+    [0, 0, 0.001, 0.001],
+  ];
+
+  /** Every frame a band gives: a sheet, pinned or not, either way up; the
+   * wide box at the right, either way round; nothing covered. */
+  const frames: {
+    name: string;
+    view: FrameView;
+    below: number;
+    right: number;
+  }[] = [];
+  for (const [width, height] of [
+    [400, 600],
+    [768, 900],
+  ])
+    for (const share of [PHONE_SHEET_SHARE, PHONE_PINNED_SHARE])
+      for (const reserveBelow of [1, -1] as const)
+        frames.push({
+          name: `sheet ${share} at ${width}x${height}, y ${reserveBelow}`,
+          view: { ...base, width, height, reserveBelow, reserveShare: share },
+          below: share,
+          right: 0,
+        });
+  for (const reserveRight of [1, -1] as const)
+    frames.push({
+      name: `box at the right, x ${reserveRight}`,
+      view: {
+        ...base,
+        width: 1100,
+        height: 700,
+        reserveRight,
+        reserveRightShare: 320 / 1100,
+      },
+      below: 0,
+      right: 320 / 1100,
+    });
+  frames.push({
+    name: "nothing covered",
+    view: { ...base, width: 800, height: 600 },
+    below: 0,
+    right: 0,
+  });
+
+  for (const { name, view, below, right } of frames)
+    it(`frames every chain inside the margin: ${name}`, () => {
+      const frame = fitFrame(view, MARGIN);
+      const padding = fitPadding(frame.padding ?? 0, frame);
+      for (const chain of chains) {
+        const at = landedRect(
+          chain,
+          fitTarget(
+            {
+              positions: chain,
+              pointSizes: chain.filter((_, i) => i % 2 === 0).map(() => 5),
+            },
+            frame,
+          ),
+          frame,
+          padding,
+        );
+        const where = `${JSON.stringify(chain)} -> ${JSON.stringify(at)}`;
+        expect(at.left, where).toBeGreaterThanOrEqual(MARGIN - 1e-6);
+        expect(at.top, where).toBeGreaterThanOrEqual(MARGIN - 1e-6);
+        expect(at.right, where).toBeLessThanOrEqual(
+          view.width * (1 - right) - MARGIN + 1e-6,
+        );
+        expect(at.bottom, where).toBeLessThanOrEqual(
+          view.height * (1 - below) - MARGIN + 1e-6,
+        );
+      }
+    });
+
+  it("keeps a larger padding it is given", () => {
+    const frame = fitFrame({ ...base, width: 800, height: 600 }, MARGIN);
+    expect(frame.padding).toBe(PADDING);
+    expect(fitFrame({ ...base, width: 100, height: 100 }, MARGIN).padding).toBe(
+      MARGIN / 100,
+    );
   });
 });
 

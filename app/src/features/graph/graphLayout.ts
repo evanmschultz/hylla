@@ -54,6 +54,15 @@ export const WIDE_MIN_HEIGHT_REM = 32;
 /** The pixels one rem is when the page gives none. */
 const DEFAULT_REM_PX = 16;
 
+/** The pixels one rem is now: the root's text size, which follows the
+ * reader's settings and zoom. */
+export function rootRemPx(): number {
+  const px = Number.parseFloat(
+    window.getComputedStyle(document.documentElement).fontSize,
+  );
+  return px > 0 ? px : DEFAULT_REM_PX;
+}
+
 export interface GraphLayout {
   readonly band: GraphBand;
   /** The info box is a sheet over the bottom of the graph, not a box at its
@@ -130,10 +139,7 @@ export function useContainerLayout(
     const read = (): void => {
       const rect = element.getBoundingClientRect();
       if (!(rect.width > 0)) return;
-      const remPx = Number.parseFloat(
-        window.getComputedStyle(document.documentElement).fontSize,
-      );
-      const next = graphLayoutFor(rect.width, rect.height, remPx);
+      const next = graphLayoutFor(rect.width, rect.height, rootRemPx());
       setLayout((prev) => (sameLayout(prev, next) ? prev : next));
     };
     read();
@@ -181,6 +187,9 @@ export interface GraphBarState {
   /** A running ingest's state in words, for the Ingest button, or null. */
   readonly ingestRun: string | null;
   readonly setIngestRun: (run: string | null) => void;
+  /** The graph is drawn, so the boxes it fills have something to show. */
+  readonly drawn: boolean;
+  readonly setDrawn: (drawn: boolean) => void;
 }
 
 const NO_BAR: GraphBarState = {
@@ -189,7 +198,23 @@ const NO_BAR: GraphBarState = {
   closeBox: () => {},
   ingestRun: null,
   setIngestRun: () => {},
+  drawn: false,
+  setDrawn: () => {},
 };
+
+/** The boxes the drawn graph fills: while the graph is empty or loading they
+ * hold nothing, so their buttons do not open them. */
+const GRAPH_FILLED: ReadonlySet<BarBox> = new Set<BarBox>([
+  "concepts",
+  "status",
+  "legend",
+]);
+
+/** Whether `box` has something to show: the boxes the graph fills only once
+ * it is drawn, the others always. */
+export function boxReady(box: BarBox, drawn: boolean): boolean {
+  return drawn || !GRAPH_FILLED.has(box);
+}
 
 const GraphBarContext = React.createContext<GraphBarState>(NO_BAR);
 
@@ -258,10 +283,62 @@ export function InHost({
   return hosts === null ? children : createPortal(children, hosts[part]);
 }
 
+/** What had focus inside a host, with a text field's caret. */
+export interface HeldFocus {
+  readonly element: HTMLElement;
+  readonly start: number | null;
+  readonly end: number | null;
+  readonly direction: "forward" | "backward" | "none" | null;
+}
+
+/** The element with focus inside `host`, and its caret, or null. */
+export function focusIn(host: HTMLElement): HeldFocus | null {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !host.contains(active)) return null;
+  const field =
+    active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
+      ? active
+      : null;
+  // A field type with no caret (a checkbox, a number) reads null here.
+  return {
+    element: active,
+    start: field?.selectionStart ?? null,
+    end: field?.selectionEnd ?? null,
+    direction: field?.selectionDirection ?? null,
+  };
+}
+
+/**
+ * Gives focus back to `held` after its host moved: only when the move took it
+ * (focus fell to the page's body) and the element is still in the page, so a
+ * focus the person moved elsewhere stays where they put it.
+ */
+export function giveFocusBack(held: HeldFocus): void {
+  const active = document.activeElement;
+  if (active !== null && active !== document.body && active !== held.element)
+    return;
+  if (!held.element.isConnected) return;
+  if (active !== held.element) held.element.focus({ preventScroll: true });
+  const field = held.element;
+  if (
+    held.start !== null &&
+    held.end !== null &&
+    (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)
+  )
+    field.setSelectionRange(held.start, held.end, held.direction ?? undefined);
+}
+
+/** Focus a host held when its place was taken away, until its next place
+ * takes it in. */
+const heldFocus = new WeakMap<HTMLElement, HeldFocus>();
+
 /**
  * A place in the frame for one part: it takes the part's host in. Only the
  * frame's own elements change by band; the host, and the part drawn into it,
- * move along unchanged.
+ * move along unchanged. Moving an element out of the page takes its focus, so
+ * focus inside the host, and a field's caret, are noted before the old place
+ * goes and given back once the new place holds the host: typing goes on
+ * across a band change.
  */
 export function HostSlot({
   part,
@@ -275,8 +352,19 @@ export function HostSlot({
   const host = hosts?.[part] ?? null;
   const adopt = React.useCallback(
     (element: HTMLDivElement | null) => {
-      if (element !== null && host !== null && host.parentElement !== element)
+      if (element === null || host === null) return;
+      if (host.parentElement !== element) {
+        const held = heldFocus.get(host) ?? focusIn(host);
+        heldFocus.delete(host);
         element.appendChild(host);
+        if (held !== null) giveFocusBack(held);
+      }
+      // React lets go of this place before it takes it out of the page, so
+      // the focus inside the host is still there to note.
+      return () => {
+        const held = focusIn(host);
+        if (held !== null) heldFocus.set(host, held);
+      };
     },
     [host],
   );

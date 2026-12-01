@@ -355,6 +355,28 @@ export function frameBox(
   return [x0, y0, x1, y1];
 }
 
+/**
+ * The frame a fit aims at so that what it frames keeps `marginPx` from every
+ * edge of the part of the canvas left free: the margin is added to the share
+ * the info box covers, and it is the least padding on every side. A free part
+ * too small to hold the margin on both sides keeps what room it has.
+ */
+export function fitFrame(view: FrameView, marginPx: number): FrameView {
+  if (!(view.width > 0 && view.height > 0)) return view;
+  const margin = Math.max(marginPx, 0);
+  const mx = margin / view.width;
+  const my = margin / view.height;
+  const below = (view.reserveBelow ?? 0) !== 0;
+  const side =
+    (view.reserveRight ?? 0) !== 0 && (view.reserveRightShare ?? 0) > 0;
+  return {
+    ...view,
+    padding: Math.max(view.padding ?? 0, mx, my),
+    ...(below ? { reserveShare: reserveShareOf(view) + my } : {}),
+    ...(side ? { reserveRightShare: (view.reserveRightShare ?? 0) + mx } : {}),
+  };
+}
+
 /** What a fit of ours frames. */
 export interface FitScene {
   /** Per point; 0 where it is not framed (folded, off a pinned chain, or off
@@ -427,6 +449,10 @@ export interface SheetView {
   /** The share of the canvas the box covers from each edge: of the height
    * from the top and bottom, of the width from the left and right. */
   readonly covered: Sides;
+  /** The margin, in pixels, a selected node keeps from the box's edge and
+   * from the canvas's edges once the camera moves it;
+   * {@link SHEET_MARGIN_PX} when not given. */
+  readonly marginPx?: number;
 }
 
 /** The most of the graph's height the info sheet covers from the bottom, as
@@ -575,9 +601,17 @@ export function sheetCheckDelay(now: number, zoomGlideEnd: number): number {
   return Math.max(zoomGlideEnd - now, 0);
 }
 
-/** How near, in pixels, a selected node may come to the sheet's top edge or
- * the canvas's edges before the camera moves it. */
-export const SHEET_MARGIN_PX = 24;
+/**
+ * The margin, in rem, between what the camera frames or moves and each edge of
+ * the part of the canvas left free: the info box's edge and the canvas's own.
+ * In rem, so it follows the reader's text size.
+ */
+export const FREE_MARGIN_REM = 1.5;
+
+/** {@link FREE_MARGIN_REM} in pixels at the default text size: how near a
+ * selected node may come to the sheet's top edge before the camera moves it,
+ * when a view gives no margin of its own. */
+export const SHEET_MARGIN_PX = FREE_MARGIN_REM * 16;
 
 /** A pan of the camera: how far the node moves on screen, and over how long. */
 export interface SheetPan {
@@ -594,9 +628,9 @@ function within(value: number, low: number, high: number): number {
 
 /**
  * The camera on a selection. It moves only when the node's screen point lies
- * under the info box, within {@link SHEET_MARGIN_PX} of the box's edge, or
- * off screen; it then pans, keeping the zoom, by the least distance that puts
- * the node in the part of the canvas left free. Null when the node is in that
+ * under the info box, within the view's margin ({@link FREE_MARGIN_REM}) of
+ * the box's edge, or off screen; it then pans, keeping the zoom, by the least
+ * distance that puts the node in the part of the canvas left free. Null when the node is in that
  * part, so the camera stays and a second tap finds the node where it was.
  * `glideMs` is the pan's glide; reduced motion makes it 0.
  */
@@ -606,6 +640,7 @@ export function sheetPan(
   glideMs: number,
 ): SheetPan | null {
   const { x, y } = point;
+  const gap = Math.max(view.marginPx ?? SHEET_MARGIN_PX, 0);
   const share = (v: number): number => clamp(v, 0, 1);
   const left = view.width * share(view.covered.left);
   const right = view.width * (1 - share(view.covered.right));
@@ -613,8 +648,7 @@ export function sheetPan(
   const bottom = view.height * (1 - share(view.covered.bottom));
   // A covered edge keeps the margin; an edge of the canvas itself only the
   // screen's.
-  const margin = (covered: number): number =>
-    covered > 0 ? SHEET_MARGIN_PX : 0;
+  const margin = (covered: number): number => (covered > 0 ? gap : 0);
   const free =
     x >= left + margin(view.covered.left) &&
     x <= right - margin(view.covered.right) &&
@@ -625,8 +659,8 @@ export function sheetPan(
     x <= view.width &&
     y <= view.height;
   if (free) return null;
-  const tx = within(x, left + SHEET_MARGIN_PX, right - SHEET_MARGIN_PX);
-  const ty = within(y, top + SHEET_MARGIN_PX, bottom - SHEET_MARGIN_PX);
+  const tx = within(x, left + gap, right - gap);
+  const ty = within(y, top + gap, bottom - gap);
   return { dx: tx - x, dy: ty - y, ms: motionMs(glideMs) };
 }
 

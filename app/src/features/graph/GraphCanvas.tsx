@@ -7,6 +7,7 @@
  * React StrictMode's throwaway mount.
  */
 
+import { Button } from "@/components/ui/button";
 import { Fold } from "@/components/ui/fold-bar";
 import { Graph } from "@cosmos.gl/graph";
 import {
@@ -30,6 +31,8 @@ import {
   barBoxId,
   type GraphLayout,
   InHost,
+  rootRemPx,
+  useGraphBar,
   useGraphHosts,
   useGraphLayout,
 } from "./graphLayout";
@@ -46,7 +49,9 @@ import {
   aimedBox,
   clickBackground,
   clickNode,
+  FREE_MARGIN_REM,
   type FrameView,
+  fitFrame,
   fitPadding,
   fitTarget,
   focusTarget,
@@ -355,27 +360,31 @@ function fitDrawn(
   if (!(pxPerUnitAtZoom1 > 0) || !Number.isFinite(pxPerUnitAtZoom1)) return;
   const bounds = host.getBoundingClientRect();
   // The info box covers the lower part of the canvas (a sheet) or its right
-  // edge (the wide box), so what is drawn is framed into the part left free.
+  // edge (the wide box), so what is drawn is framed into the part left free,
+  // a margin clear of each of its edges.
   const covered = sheetViewOf(host, sheet, layout)?.covered;
   const below = covered?.bottom ?? 0;
   const beside = covered?.right ?? 0;
-  const frame: FrameView = {
-    width: bounds.width,
-    height: bounds.height,
-    pxPerUnitAtZoom1,
-    maxZoom: MAX_ZOOM,
-    reserveBelow: below > 0 ? (uy > oy ? 1 : -1) : 0,
-    reserveShare: below,
-    reserveRight: beside > 0 ? (ux > ox ? 1 : -1) : 0,
-    reserveRightShare: beside,
-    padding,
-  };
+  const frame: FrameView = fitFrame(
+    {
+      width: bounds.width,
+      height: bounds.height,
+      pxPerUnitAtZoom1,
+      maxZoom: MAX_ZOOM,
+      reserveBelow: below > 0 ? (uy > oy ? 1 : -1) : 0,
+      reserveShare: below,
+      reserveRight: beside > 0 ? (ux > ox ? 1 : -1) : 0,
+      reserveRightShare: beside,
+      padding,
+    },
+    FREE_MARGIN_REM * rootRemPx(),
+  );
   const box = fitTarget({ pointSizes: input.pointSizes, positions }, frame);
   if (box.length === 0) return;
   cosmos.fitViewByPointPositions(
     box,
     durationMs,
-    fitPadding(padding, frame),
+    fitPadding(frame.padding ?? 0, frame),
     false,
   );
 }
@@ -396,14 +405,18 @@ function mountedBox(
 
 /**
  * The canvas as info box `box` covers it, where the graph's layout puts the
- * box ({@link sheetViewFor}).
+ * box ({@link sheetViewFor}), with the margin a moved node keeps from the
+ * box's edge in the reader's rem.
  */
 function sheetViewOf(
   host: HTMLElement,
   box: ShownBox | null,
   layout: GraphLayout,
 ): SheetView | null {
-  return sheetViewFor(host.getBoundingClientRect(), box, layout);
+  const view = sheetViewFor(host.getBoundingClientRect(), box, layout);
+  return view === null
+    ? null
+    : { ...view, marginPx: FREE_MARGIN_REM * rootRemPx() };
 }
 
 /**
@@ -500,6 +513,36 @@ function panAboveSheet(
   );
 }
 
+/** A tool button's look floating over the canvas, as a card of its own. */
+const FLOATING_TOOL_CLASS =
+  "pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60";
+
+/**
+ * A tool button of the status box. In a frame's docked column or bar box it
+ * is the column's plain outline button, as the other boxes' buttons are;
+ * floating over the canvas (the preview, with no frame) it is a card of its
+ * own, so it reads over the graph.
+ */
+function ToolButton({
+  floating,
+  ...props
+}: { floating: boolean } & Omit<
+  React.ComponentProps<"button">,
+  "className" | "type"
+>): React.ReactElement {
+  return floating ? (
+    <button type="button" className={FLOATING_TOOL_CLASS} {...props} />
+  ) : (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="self-start"
+      {...props}
+    />
+  );
+}
+
 /**
  * The legend's classes. On the phone the info box is a sheet over the lower
  * part of the screen and the legend sits under it, so the legend is hidden
@@ -552,6 +595,13 @@ export function GraphCanvas({
   layoutRef.current = layout;
   /** Drawn in a frame, which places each box by band. */
   const framed = useGraphHosts() !== null;
+  // The boxes this canvas fills open from the bar only while it is drawn.
+  const { setDrawn } = useGraphBar();
+  useLayoutEffect(() => {
+    if (!framed) return;
+    setDrawn(true);
+    return () => setDrawn(false);
+  }, [framed, setDrawn]);
   const cosmosRef = useRef<Graph | null>(null);
   const inputRef = useRef<CosmosInput | null>(null);
   const cameraRef = useRef<CameraState>({ x: 0, y: 0, k: 1 });
@@ -2083,36 +2133,34 @@ export function GraphCanvas({
     </div>
   );
   const layoutButton = (
-    <button
-      type="button"
+    <ToolButton
+      floating={floating}
       onClick={runLayout}
       // Never disabled: cosmos.gl documents start() on a running
       // simulation as a reheat, so a second press is safe — and a control
       // that goes dead for seconds with no reason given is worse.
       aria-busy={layingOut}
-      className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
       data-testid="graph-refine-layout"
     >
       {/* Label is STATE-FREE on purpose: progress belongs in the status
         block above, and a label that swaps mid-run re-renders this node —
         which silently undid the a11y control's own mutation. */}
       Lay out again
-    </button>
+    </ToolButton>
   );
   const foldButton = (
-    <button
-      type="button"
+    <ToolButton
+      floating={floating}
       onClick={selectedFold.toggle}
       disabled={!selectedFold.canFold}
       aria-pressed={selectedFold.isFolded}
       aria-label={selectedFoldLabel(selectedFold.isFolded)}
       aria-keyshortcuts="F"
       title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
-      className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
       data-testid="graph-fold-selected"
     >
       {selectedFoldLabel(selectedFold.isFolded)}
-    </button>
+    </ToolButton>
   );
 
   return (

@@ -9,9 +9,8 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**
  * Parse-or-refuse through the product's own ingest form, against the LIVE
- * devserver (DL-383 item 3). A repo holding a `.jl` file refuses
- * the whole ingest with an alert naming the file; the same call with `*.jl`
- * left out ingests. The type and prompt set start empty and required; the set
+ * devserver. A repo holding a `.jl` file refuses the whole ingest with an
+ * alert naming the file; the same call with `*.jl` left out ingests. The type and prompt set start empty and required; the set
  * fills only from the user's saved choice for the chosen type. Every file the
  * walk leaves out before routing is named, in the refusal and in the summary.
  *
@@ -64,6 +63,25 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
 
 const FORM = '[aria-label="Ingest a repository"]';
 
+/**
+ * Opens the ingest form. The graph lays out by its own width
+ * (`graphLayout.ts`): in the narrow and phone bands the form is a box behind
+ * the bar's "Ingest a repository" button; the wide band's docked column shows
+ * it already.
+ */
+async function openIngest(page: Page): Promise<void> {
+  await expect(page.getByTestId("graph-frame")).toBeVisible({
+    timeout: 30_000,
+  });
+  const bar = page.getByRole("toolbar", { name: "Graph boxes" });
+  if ((await bar.count()) === 0) return;
+  // A running ingest adds its state to the name.
+  const button = bar.getByRole("button", { name: /^Ingest a repository/ });
+  if ((await button.getAttribute("aria-expanded")) !== "true")
+    await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+}
+
 test.describe("ingest refuses what it cannot parse", () => {
   // Made and removed per worker: a module-level tree would outlive its own
   // removal within one worker.
@@ -96,6 +114,7 @@ test.describe("ingest refuses what it cannot parse", () => {
   }, testInfo) => {
     await allowCors(page);
     await page.goto(GRAPH_URL);
+    await openIngest(page);
     const type = page.getByRole("combobox", { name: "Type", exact: true });
     const set = page.getByRole("combobox", { name: "Prompt set", exact: true });
     await expect(type).toBeVisible({ timeout: 30_000 });
@@ -126,6 +145,7 @@ test.describe("ingest refuses what it cannot parse", () => {
 
     await allowCors(page);
     await page.goto(GRAPH_URL);
+    await openIngest(page);
     const type = page.getByRole("combobox", { name: "Type", exact: true });
     await expect(type).toBeEnabled({ timeout: 30_000 });
     await type.selectOption("code");
@@ -150,6 +170,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await allowCors(page);
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
+    await openIngest(page);
     const type = page.getByRole("combobox", { name: "Type", exact: true });
     await expect(type).toBeEnabled({ timeout: 30_000 });
 
@@ -180,7 +201,7 @@ test.describe("ingest refuses what it cannot parse", () => {
       "Not read: 2 files.",
       "Read another way: 1 file.",
     ]);
-    // The plain-text opt-in (DL-386) heads nothing, so it is a plain line.
+    // The plain-text opt-in heads nothing, so it is a plain line.
     // The CLI's paste line is absent: the form's own box is the remedy.
     await expect(alert.getByTestId("ingest-error-line")).toHaveText([
       "Or split the unsupported text files as plain text, a weaker result: declare plain_text on this call.",

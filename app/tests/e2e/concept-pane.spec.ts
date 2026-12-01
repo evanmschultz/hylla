@@ -25,13 +25,15 @@ import { expect, type Locator, type Page, test } from "./protocol-capture";
 const GRAPH_URL =
   "/graph.html?artifact_id=hylla-fixture%2Fe2e-seed&branch=main";
 
-/** The surfaces the concept pane is forbidden to touch, by testid. */
+/** The surfaces the concept pane is forbidden to touch, by testid: in the
+ * narrow and phone bands the bar too, whose buttons stay in reach while a box
+ * is open under it. */
 const MUST_STAY_CLEAR = [
   "search-pane",
   "graph-hud",
   "graph-legend",
   "artifact-pane",
-  "artifact-pane-mobile-toggle",
+  "graph-bar",
 ] as const;
 
 /** Every HUD counter row a prior attempt hid. */
@@ -168,7 +170,7 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
     // one, so its disclosure is never under the pane.
     const inBar = (await page.getByTestId("graph-bar").count()) > 0;
     // The HUD's height moves: "laying out…" adds a row while a layout runs,
-    // and below `md` its disclosure opens in flow. The running-layout row is
+    // and its disclosure opens in flow. The running-layout row is
     // timing-bound; the open disclosure is the deterministic worst case.
     for (const phase of [
       "collapsed",
