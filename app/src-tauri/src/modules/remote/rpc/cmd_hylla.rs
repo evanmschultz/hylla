@@ -205,6 +205,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_board_mark(),
         settings_cmds::hylla_kanban_card("cardId"),
         settings_cmds::hylla_kanban_card_graph("cardId"),
+        settings_cmds::hylla_kanban_board_graph("includeArchived"),
         // The lazy board: the light list then only changes, the Archived lane
         // when it is opened, and how often to ask. Nothing heavier crosses.
         settings_cmds::hylla_kanban_board_since("request"),
@@ -1636,6 +1637,18 @@ mod tests {
                 "no card holds the id, so no graph: {r:?}"
             );
             pairs.push(("hylla_kanban_card_graph", r, d));
+            let r = p
+                .call(
+                    "hylla_kanban_board_graph",
+                    json!({"includeArchived": false}),
+                )
+                .await;
+            let d = seen(settings_cmds::hylla_kanban_board_graph(st(), false).await);
+            assert!(
+                matches!(&r, Ok(v) if v["cards"].is_array() && v["left_out"]["archived"].is_u64()),
+                "{r:?}"
+            );
+            pairs.push(("hylla_kanban_board_graph", r, d));
             // The lazy board's reads: the light list, the Archived lane on
             // opening, and how often to ask; the phone's answers are the desktop's.
             let whole = json!({"since": 0});

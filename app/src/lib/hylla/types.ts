@@ -1759,7 +1759,21 @@ export interface KanbanCardGraph {
   left_out: KanbanCardGraphLeftOut;
 }
 
-/** One card of a {@link KanbanCardGraph}. */
+/**
+ * Every card of the board the person sees now, and the edges between them —
+ * mirror of `hylla_fe_api::KanbanBoardGraph`. The core read decides what is
+ * in it and what is left out.
+ */
+export interface KanbanBoardGraph {
+  /** The cards shown, in id order. */
+  cards: KanbanGraphCard[];
+  /** The edges between those cards, by kind, then `from`, then `to`; no edge names an entry. */
+  edges: KanbanCardEdge[];
+  /** What the read left out; `not_shown` is always zero. */
+  left_out: KanbanCardGraphLeftOut;
+}
+
+/** One card of a {@link KanbanCardGraph} or a {@link KanbanBoardGraph}. */
 export interface KanbanGraphCard {
   /** Work-graph node id of the card. */
   id: string;
@@ -1776,7 +1790,7 @@ export interface KanbanGraphCard {
  */
 export type KanbanCardEdgeKind = "parent" | "link" | "wait";
 
-/** One edge of a {@link KanbanCardGraph}, its ends by node id. */
+/** One edge of a {@link KanbanCardGraph} or a {@link KanbanBoardGraph}, its ends by node id. */
 export interface KanbanCardEdge {
   from: string;
   to: string;
@@ -1795,7 +1809,10 @@ export interface KanbanCardEdge {
  */
 export type KanbanWaitsOnFocus = "not_read";
 
-/** What a {@link KanbanCardGraph} left out. All zero and false means complete. */
+/**
+ * What a {@link KanbanCardGraph} or a {@link KanbanBoardGraph} left out. All
+ * zero and false means complete.
+ */
 export interface KanbanCardGraphLeftOut {
   /** Cards the reader may see past the read's bound. */
   cards: number;
@@ -1811,6 +1828,16 @@ export interface KanbanCardGraphLeftOut {
   waits_out_of_sight: number;
   /** Duty rows that could not be read. */
   duties_unreadable: number;
+  /**
+   * Archived cards the reader may see, left out of a board graph that does
+   * not take them in. Always zero in a card graph.
+   */
+  archived: number;
+  /**
+   * Parent and link edges, in a board graph, from a shown card into a card
+   * the graph left out. Always zero in a card graph.
+   */
+  ties: number;
 }
 
 /** How a board search matches its words — mirror of `hylla_work::SearchMode`. */

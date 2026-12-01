@@ -38,15 +38,15 @@ use hylla_config::{AlgoModelSetting, ProviderSetting};
 use hylla_fe_api::board_control;
 use hylla_fe_api::board_search::BoardSearchRefusalWire;
 use hylla_fe_api::work_board::{
-    kanban_board, kanban_board_mark, kanban_card_archive, kanban_card_delete_settled,
-    kanban_card_graph, kanban_card_move, kanban_card_now,
+    kanban_board, kanban_board_graph, kanban_board_mark, kanban_card_archive,
+    kanban_card_delete_settled, kanban_card_graph, kanban_card_move, kanban_card_now,
 };
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
     CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveOutcome,
-    CardMoveRequest, CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark,
-    KanbanCardGraph, KanbanCardRead, KanbanCardVersion, KanbanColumn, WorkflowEvent,
-    WorkflowEventPage,
+    CardMoveRequest, CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardGraph,
+    KanbanBoardMark, KanbanCardGraph, KanbanCardRead, KanbanCardVersion, KanbanColumn,
+    WorkflowEvent, WorkflowEventPage,
 };
 use hylla_settings::{
     model_setting_key, strip_model_setting_prefix, AgentRouteRow, ApiAuthMode,
@@ -610,6 +610,19 @@ pub async fn hylla_kanban_card_graph(
     card_id: String,
 ) -> Result<Option<KanbanCardGraph>, String> {
     kanban_card_graph(state.work(), state.settings(), &card_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `GET /kanban_board_graph`: every card of
+/// the board the person sees and the edges between them; archived cards only
+/// when `include_archived` asks.
+#[tauri::command]
+pub async fn hylla_kanban_board_graph(
+    state: State<'_, HyllaState>,
+    include_archived: bool,
+) -> Result<KanbanBoardGraph, String> {
+    kanban_board_graph(state.work(), state.settings(), include_archived)
         .await
         .map_err(|e| e.to_string())
 }

@@ -1630,7 +1630,22 @@ pub struct KanbanCardGraph {
     pub left_out: KanbanCardGraphLeftOut,
 }
 
-/// One card of a [`KanbanCardGraph`].
+/// Every card of the board the person sees now, and the edges between them:
+/// the read the board's whole flow view draws. The core read decides what is
+/// in it and what is left out; this carries it as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardGraph {
+    /// The cards shown, in id order.
+    pub cards: Vec<KanbanGraphCard>,
+    /// The edges between those cards, by kind, then `from`, then `to`. No
+    /// edge names an entry.
+    pub edges: Vec<KanbanCardEdge>,
+    /// What the read left out. `not_shown` is always zero: a card the person
+    /// may not see is never counted.
+    pub left_out: KanbanCardGraphLeftOut,
+}
+
+/// One card of a [`KanbanCardGraph`] or a [`KanbanBoardGraph`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanGraphCard {
     /// Work-graph node id of the card, as [`KanbanCard::id`].
@@ -1658,7 +1673,7 @@ pub enum KanbanCardEdgeKind {
     Wait,
 }
 
-/// One edge of a [`KanbanCardGraph`].
+/// One edge of a [`KanbanCardGraph`] or a [`KanbanBoardGraph`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanCardEdge {
     /// The sub-card, the linking card, or the waiting card, by node id.
@@ -1682,8 +1697,8 @@ pub enum KanbanWaitsOnFocus {
     NotRead,
 }
 
-/// What a [`KanbanCardGraph`] left out. All zero and `false` means the graph
-/// is complete.
+/// What a [`KanbanCardGraph`] or a [`KanbanBoardGraph`] left out. All zero
+/// and `false` means the graph is complete.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanCardGraphLeftOut {
     /// Cards the reader may see past the read's bound.
@@ -1702,6 +1717,13 @@ pub struct KanbanCardGraphLeftOut {
     pub waits_out_of_sight: usize,
     /// Duty rows that could not be read.
     pub duties_unreadable: usize,
+    /// Archived cards the reader may see, left out of a board graph that does
+    /// not take them in. Always zero in a card graph.
+    pub archived: usize,
+    /// Parent and link edges, in a board graph, from a shown card into a card
+    /// the graph left out: archived and not taken in, or past the card bound.
+    /// Always zero in a card graph.
+    pub ties: usize,
 }
 
 /// The fingerprints of the board's declarations a reader holds. Each one that

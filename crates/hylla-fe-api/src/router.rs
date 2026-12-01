@@ -414,6 +414,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board_mark", get(kanban_board_mark_route))
         .route("/kanban_card", get(kanban_card_route))
         .route("/kanban_card_graph", get(kanban_card_graph_route))
+        .route("/kanban_board_graph", get(kanban_board_graph_route))
         .route("/kanban_board_since", post(kanban_board_since_route))
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
@@ -854,6 +855,26 @@ async fn kanban_card_graph_route(
 ) -> Result<Json<Option<crate::dto::KanbanCardGraph>>, SettingsHttpError> {
     Ok(Json(
         crate::work_board::kanban_card_graph(&state.work, &state.settings, &q.id).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct BoardGraphQuery {
+    /// `includeArchived` is the name the Tauri command's argument takes, so
+    /// one client call asks the same on either leg.
+    #[serde(default, alias = "includeArchived")]
+    include_archived: bool,
+}
+
+/// `GET /kanban_board_graph?include_archived=`: every card of the board the
+/// person sees and the edges between them; archived cards only when asked.
+async fn kanban_board_graph_route(
+    State(state): State<RouterState>,
+    Query(q): Query<BoardGraphQuery>,
+) -> Result<Json<crate::dto::KanbanBoardGraph>, SettingsHttpError> {
+    Ok(Json(
+        crate::work_board::kanban_board_graph(&state.work, &state.settings, q.include_archived)
+            .await?,
     ))
 }
 
@@ -5846,6 +5867,140 @@ mod tests {
             "a comment is no card: {}",
             String::from_utf8_lossy(&bytes)
         );
+    }
+
+    /// `GET /kanban_board_graph` carries the core's board graph as it is:
+    /// every card the person sees and the edges between them, an archived card
+    /// and the tie into it counted as left out unless archived cards are asked
+    /// for, and drawn when they are.
+    #[tokio::test]
+    async fn board_graph_route_carries_the_core_read() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let work = empty_work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("cols");
+        let cascade = {
+            let mut c = hylla_config::Cascade::new();
+            c.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                    .expect("limits"),
+            );
+            c
+        };
+        let limits = hylla_work::WorkLimits::resolve(&cascade).expect("limits");
+        let new = |key: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: hylla_work::Author::new("dev").expect("author"),
+            title: key.into(),
+            column: "todo".into(),
+            body: "b".into(),
+            to: Vec::new(),
+        };
+        let parent = work.create_card(new("parent"), &cols).await.expect("card");
+        let old = work.create_card(new("old"), &cols).await.expect("card");
+        work.create_card_referencing(
+            new("child"),
+            &cols,
+            &limits,
+            Vec::new(),
+            std::slice::from_ref(&old.id),
+            Some(&parent.id),
+        )
+        .await
+        .expect("child");
+        work.archive_card(&old, hylla_work::Author::new("dev").expect("author"))
+            .await
+            .expect("archived");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(RouterState::new(api, settings, work).await.expect("state"));
+        let get = |uri: &str| {
+            let app = app.clone();
+            let uri = uri.to_owned();
+            async move {
+                let request = axum::http::Request::get(uri)
+                    .body(Body::empty())
+                    .expect("request");
+                let response = oneshot(app, request).await.expect("infallible");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body");
+                (status, bytes)
+            }
+        };
+        use crate::dto::KanbanCardEdgeKind as K;
+        let cases: [(&str, &str, &[&str], &[(&str, &str, K)], (usize, usize)); 3] = [
+            (
+                "archived cards left out by default",
+                "/kanban_board_graph",
+                &["child", "parent"],
+                &[("child", "parent", K::Parent)],
+                (1, 1),
+            ),
+            (
+                "archived cards left out when not asked",
+                "/kanban_board_graph?include_archived=false",
+                &["child", "parent"],
+                &[("child", "parent", K::Parent)],
+                (1, 1),
+            ),
+            (
+                "archived cards taken in when asked",
+                "/kanban_board_graph?include_archived=true",
+                &["child", "old", "parent"],
+                &[("child", "old", K::Link), ("child", "parent", K::Parent)],
+                (0, 0),
+            ),
+        ];
+        for (name, uri, want_cards, want_edges, (archived, ties)) in cases {
+            let (status, bytes) = get(uri).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{name}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let graph: crate::dto::KanbanBoardGraph =
+                serde_json::from_slice(&bytes).expect("graph json");
+            let mut keys: Vec<&str> = graph.cards.iter().map(|c| c.key.as_str()).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, want_cards, "{name}");
+            let key_of = |id: &str| {
+                graph
+                    .cards
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.key.as_str())
+                    .expect("an edge joins shown cards")
+            };
+            let mut edges: Vec<(&str, &str, K)> = graph
+                .edges
+                .iter()
+                .map(|e| (key_of(&e.from), key_of(&e.to), e.kind))
+                .collect();
+            edges.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            assert_eq!(edges, want_edges, "{name}");
+            assert_eq!(
+                graph.left_out,
+                crate::dto::KanbanCardGraphLeftOut {
+                    archived,
+                    ties,
+                    ..Default::default()
+                },
+                "{name}"
+            );
+            let wire: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+            assert_eq!(
+                (&wire["left_out"]["archived"], &wire["left_out"]["ties"]),
+                (&serde_json::json!(archived), &serde_json::json!(ties)),
+                "{name}: the counts cross under the core's names"
+            );
+        }
     }
 
     /// The lazy board's routes: the light list then only changes, the Archived

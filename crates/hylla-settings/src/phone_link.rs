@@ -1221,6 +1221,7 @@ mod tests {
             "hylla_notice_read_sync_get",
             "hylla_notice_read_sync_set",
             "hylla_kanban_card_graph",
+            "hylla_kanban_board_graph",
         ]
         .map(|c| before_this.remove(c));
         assert_eq!(
@@ -1231,7 +1232,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (22, 22, true, [true; 3], true)
+            (22, 22, true, [true; 4], true)
         );
     }
 
@@ -1452,6 +1453,7 @@ mod tests {
             FullAppFollow::Updated {
                 added: vec![
                     "hylla_kanban_card_graph".to_owned(),
+                    "hylla_kanban_board_graph".to_owned(),
                     "hylla_notice_read_sync_get".to_owned(),
                     "hylla_notice_read_sync_set".to_owned(),
                 ]
