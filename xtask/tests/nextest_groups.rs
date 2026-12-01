@@ -8,6 +8,10 @@
 //! nextest matches a filter that names a missing binary or test as nothing, with no warning, so a
 //! renamed test would leave its group silently. Each exact name these overrides carry is checked
 //! against the tree here.
+//!
+//! A test file is its own program, `binary(=foo)` for `tests/foo.rs`, or a module of a crate's
+//! one program `it`, `binary(=it) & test(/^foo::/)` or `binary(=it) & test(=foo::name)` for
+//! `tests/it/foo.rs`. Both forms are read here as the suite `foo`.
 
 use std::path::{Path, PathBuf};
 
@@ -55,28 +59,138 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// What is wrong with the exact names one weighted override carries, for a package at `dir`.
+/// The one program a crate's test files are modules of.
+const ONE_PROGRAM: &str = "it";
+
+/// What one filter selects by name: the programs it names, the test files it names (as programs,
+/// or as modules of [`ONE_PROGRAM`]), and its exact tests, each with the module it sits in when it
+/// is a test of [`ONE_PROGRAM`] and its name inside that module.
+#[derive(Debug, Default, PartialEq)]
+struct Selection {
+    binaries: Vec<String>,
+    suites: Vec<String>,
+    tests: Vec<(Option<String>, String)>,
+}
+
+/// Adds the test file `name` to `s` once.
+fn suite(s: &mut Selection, name: &str) {
+    if !s.suites.iter().any(|x| x == name) {
+        s.suites.push(name.to_owned());
+    }
+}
+
+/// Reads `filter`'s selector terms in the order it writes them. A `test(=…)` or `test(/^m::/)`
+/// belongs to the program the nearest `binary(=…)` or `kind(…)` before it names, as every filter
+/// here writes them: `binary(=it) & (test(=m::a) | test(=m::b))`.
+fn selection(filter: &str) -> Selection {
+    let mut terms: Vec<(usize, &str, &str)> = ["binary(=", "kind(", "test(=", "test(/"]
+        .into_iter()
+        .flat_map(|call| {
+            filter.match_indices(call).map(move |(at, _)| {
+                let rest = &filter[at + call.len()..];
+                (at, call, &rest[..rest.find(')').expect("a closed call")])
+            })
+        })
+        .collect();
+    terms.sort_unstable_by_key(|(at, _, _)| *at);
+    let mut s = Selection::default();
+    let mut in_one = false;
+    for (_, call, arg) in terms {
+        match call {
+            "binary(=" => {
+                in_one = arg == ONE_PROGRAM;
+                s.binaries.push(arg.to_owned());
+                if !in_one {
+                    suite(&mut s, arg);
+                }
+            }
+            "kind(" => in_one = false,
+            "test(=" => match arg.split_once("::").filter(|_| in_one) {
+                Some((module, name)) => {
+                    suite(&mut s, module);
+                    s.tests.push((Some(module.to_owned()), name.to_owned()));
+                }
+                None => s.tests.push((None, arg.to_owned())),
+            },
+            _ => {
+                let module = arg
+                    .strip_prefix('^')
+                    .and_then(|m| m.strip_suffix("::/"))
+                    .filter(|m| in_one && !m.is_empty() && !m.contains([':', '/', '(', '|']));
+                if let Some(module) = module {
+                    suite(&mut s, module);
+                }
+            }
+        }
+    }
+    s
+}
+
+/// The test files `filter` names, as programs or as modules of [`ONE_PROGRAM`].
+fn suites(filter: &str) -> Vec<String> {
+    selection(filter).suites
+}
+
+/// `filter`'s exact tests, each named as it is inside its test file.
+fn test_names(filter: &str) -> Vec<String> {
+    selection(filter)
+        .tests
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect()
+}
+
+/// What is wrong with the exact names one weighted override carries, for a package at `dir`. A
+/// program must be `tests/<name>.rs` or `tests/<name>/main.rs`; a module of [`ONE_PROGRAM`] must
+/// be `tests/it/<name>.rs` or `tests/it/<name>/mod.rs`, and its exact tests must be declared in it.
 fn missing_names(dir: &Path, filter: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    for binary in exact(filter, "binary(=") {
-        let tests = dir.join("tests");
+    let tests = dir.join("tests");
+    let one = tests.join(ONE_PROGRAM);
+    let s = selection(filter);
+    for binary in &s.binaries {
         if !tests.join(format!("{binary}.rs")).is_file()
             && !tests.join(binary).join("main.rs").is_file()
         {
             problems.push(format!("no test target `{binary}` in {}", tests.display()));
         }
     }
+    for module in s.suites.iter().filter(|m| !s.binaries.contains(m)) {
+        if !one.join(format!("{module}.rs")).is_file() && !one.join(module).join("mod.rs").is_file()
+        {
+            problems.push(format!("no test module `{module}` in {}", one.display()));
+        }
+    }
+    let read = |files: &[PathBuf]| -> Vec<String> {
+        files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect()
+    };
     let mut files = Vec::new();
     sources(dir, &mut files);
-    let text: Vec<String> = files
-        .iter()
-        .map(|f| std::fs::read_to_string(f).unwrap())
-        .collect();
-    for test in exact(filter, "test(=") {
+    let text = read(&files);
+    for (module, test) in &s.tests {
         let name = test.rsplit("::").next().unwrap();
         let declared = format!("fn {name}(");
-        if !text.iter().any(|t| t.contains(&declared)) {
-            problems.push(format!("no `{declared}` under {}", dir.display()));
+        let found = match module {
+            Some(module) => {
+                let mut files = Vec::new();
+                if one.join(module).is_dir() {
+                    sources(&one.join(module), &mut files);
+                }
+                files.push(one.join(format!("{module}.rs")));
+                files.retain(|f| f.is_file());
+                read(&files).iter().any(|t| t.contains(&declared))
+            }
+            None => text.iter().any(|t| t.contains(&declared)),
+        };
+        if !found {
+            let place = module.as_ref().map_or_else(
+                || dir.display().to_string(),
+                |m| format!("test module `{m}` of {}", one.display()),
+            );
+            problems.push(format!("no `{declared}` in {place}"));
         }
     }
     problems
@@ -152,43 +266,43 @@ fn the_deadline_tests_are_their_own_group_and_the_measures_are_timing() {
         "[test-groups] deadline"
     );
     let deadline = members(&config, "deadline");
-    let mut tests: Vec<&str> = deadline.iter().flat_map(|f| exact(f, "test(=")).collect();
+    let mut tests: Vec<String> = deadline.iter().flat_map(|f| test_names(f)).collect();
     tests.sort_unstable();
     let mut want = DEADLINE_TESTS.to_vec();
     want.sort_unstable();
     assert_eq!(tests, want, "the deadline group's tests");
-    let binaries: Vec<&str> = deadline
+    let whole: Vec<String> = deadline
         .iter()
-        .filter(|f| exact(f, "test(=").is_empty())
-        .flat_map(|f| exact(f, "binary(="))
+        .filter(|f| test_names(f).is_empty())
+        .flat_map(|f| suites(f))
         .collect();
     assert_eq!(
-        binaries,
+        whole,
         [DEADLINE_BINARY],
         "the deadline group's whole targets"
     );
     let timing = members(&config, "timing");
     for filter in &timing {
-        for test in exact(filter, "test(=") {
+        for test in test_names(filter) {
             assert!(
-                !DEADLINE_TESTS.contains(&test),
+                !DEADLINE_TESTS.contains(&test.as_str()),
                 "{test} is in timing: {filter}"
             );
         }
         assert!(
-            !exact(filter, "binary(=").contains(&DEADLINE_BINARY),
+            !suites(filter).iter().any(|s| s == DEADLINE_BINARY),
             "{DEADLINE_BINARY} is in timing: {filter}"
         );
     }
-    let timing_binaries: Vec<&str> = timing
+    let timing_suites: Vec<String> = timing
         .iter()
         .filter(|f| exact(f, "package(=") == ["hylla-cli"])
-        .flat_map(|f| exact(f, "binary(="))
+        .flat_map(|f| suites(f))
         .collect();
     for measure in HYLLA_MEASURES {
         assert!(
-            timing_binaries.contains(&measure),
-            "{measure} is not in timing: {timing_binaries:?}"
+            timing_suites.iter().any(|s| s == measure),
+            "{measure} is not in timing: {timing_suites:?}"
         );
     }
 }
@@ -246,7 +360,7 @@ fn the_tauri_timing_group_holds_the_app_serve_probe() {
         .find(|o| {
             o["filter"]
                 .as_str()
-                .is_some_and(|f| exact(f, "binary(=") == ["app_serve"])
+                .is_some_and(|f| suites(f) == ["app_serve"])
         })
         .expect("an override for the app-serve probe");
     assert_eq!(probe["test-group"].as_str(), Some("timing"));
@@ -322,4 +436,87 @@ fn a_filter_naming_a_missing_binary_or_test_is_named() {
         "{problems:?}"
     );
     assert!(missing_names(&dir, "binary(=board_size_budget)").is_empty());
+}
+
+/// Both forms of a filter name the same suite and the same tests; a test under `kind(lib)` or a
+/// program of its own keeps its whole name.
+#[test]
+fn both_filter_forms_read_as_the_same_suites_and_tests() {
+    let file = selection(
+        "package(=p) & ((binary(=hardening) & test(=a)) | binary(=measure) \
+         | (kind(lib) & test(=m::tests::b)))",
+    );
+    let module = selection(
+        "package(=p) & ((binary(=it) & test(=hardening::a)) | (binary(=it) & test(/^measure::/)) \
+         | (kind(lib) & test(=m::tests::b)))",
+    );
+    assert_eq!(file.suites, ["hardening", "measure"]);
+    assert_eq!(module.suites, file.suites);
+    assert_eq!(module.binaries, ["it", "it"]);
+    let names = |s: &Selection| s.tests.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&file), ["a", "m::tests::b"]);
+    assert_eq!(names(&module), names(&file));
+    assert_eq!(
+        module.tests[0],
+        (Some("hardening".to_owned()), "a".to_owned())
+    );
+    assert_eq!(module.tests[1].0, None);
+    // A regex that is no module prefix names no suite.
+    assert!(suites("package(=p) & kind(lib) & test(/^lsp::pool::tests::/)").is_empty());
+    assert!(suites("package(=p) & binary(=it) & test(/measure/)").is_empty());
+}
+
+/// A crate whose test files are modules of one program: a module or a test the filter names that
+/// is not there is named, a misspelled module too, and a filter left in the program form after
+/// its file became a module is named as well.
+#[test]
+fn a_filter_naming_a_missing_module_of_the_one_program_is_named() {
+    let crate_dir = tempfile::tempdir().unwrap();
+    let one = crate_dir.path().join("tests/it");
+    std::fs::create_dir_all(one.join("nested")).unwrap();
+    std::fs::write(one.join("main.rs"), "mod flat;\nmod nested;\n").unwrap();
+    std::fs::write(one.join("flat.rs"), "#[test]\nfn a_flat_test() {}\n").unwrap();
+    std::fs::write(
+        one.join("nested/mod.rs"),
+        "#[test]\nfn a_nested_test() {}\n",
+    )
+    .unwrap();
+    let dir = crate_dir.path();
+    for good in [
+        "package(=p) & binary(=it) & test(/^flat::/)",
+        "package(=p) & binary(=it) & test(/^nested::/)",
+        "package(=p) & binary(=it) & (test(=flat::a_flat_test) | test(=nested::a_nested_test))",
+    ] {
+        assert_eq!(missing_names(dir, good), Vec::<String>::new(), "{good}");
+    }
+    for (bad, why) in [
+        (
+            "package(=p) & binary(=it) & test(/^flta::/)",
+            "no test module `flta`",
+        ),
+        (
+            "package(=p) & binary(=it) & test(=flta::a_flat_test)",
+            "no test module `flta`",
+        ),
+        (
+            "package(=p) & binary(=it) & test(=flat::a_nested_test)",
+            "no `fn a_nested_test(` in test module `flat`",
+        ),
+        ("package(=p) & binary(=flat)", "no test target `flat`"),
+    ] {
+        let problems = missing_names(dir, bad);
+        assert!(
+            problems.iter().any(|p| p.contains(why)),
+            "{bad}: {problems:?}"
+        );
+    }
+    // A crate with no one program refuses a filter that names it.
+    let problems = missing_names(
+        &repo().join("crates/hylla-work"),
+        "binary(=it) & test(/^board_size_budget::/)",
+    );
+    assert!(
+        problems.iter().any(|p| p.contains("no test target `it`")),
+        "{problems:?}"
+    );
 }

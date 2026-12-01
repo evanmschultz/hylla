@@ -1122,6 +1122,11 @@ pub fn classify_nextest(kind: &str, text: &str, inner: Option<Result<Report>>) -
     }
 }
 
+/// A test's name without the module path a program of several test files gives it.
+fn short_name(test: &str) -> &str {
+    test.rsplit("::").next().unwrap_or(test)
+}
+
 /// The inner vitest run a real-app test kept in `dir`, if it kept one.
 fn kept_inner(dir: &Path, test: &str) -> Option<Result<Report>> {
     let json = dir.join(format!("{test}.json"));
@@ -1145,10 +1150,13 @@ pub fn read_junit(doc: &str, inner: &Path) -> Result<Report> {
     let mut r = Report::default();
     let mut errors = 0;
     let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut shorts: BTreeMap<&str, usize> = BTreeMap::new();
     for suite in &root.children {
         for case in &suite.children {
             if case.name == "testcase" {
-                *names.entry(case.attr("name").unwrap_or("")).or_default() += 1;
+                let name = case.attr("name").unwrap_or("");
+                *names.entry(name).or_default() += 1;
+                *shorts.entry(short_name(name)).or_default() += 1;
             }
         }
     }
@@ -1208,10 +1216,18 @@ pub fn read_junit(doc: &str, inner: &Path) -> Result<Report> {
                 .filter(|c| c.name.starts_with("system-"))
                 .map(|c| c.text.as_str())
                 .collect();
-            // A name two binaries share cannot say whose inner run was kept.
+            // A name two binaries share cannot say whose inner run was kept. A test that is a
+            // module of one program (`real_app_x::t`) may have kept its run under its own `t`,
+            // which counts only when no other test ends in that `t`.
+            let short = short_name(test);
             let kept = (names.get(test) == Some(&1))
                 .then(|| kept_inner(inner, test))
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    (short != test && shorts.get(short) == Some(&1))
+                        .then(|| kept_inner(inner, short))
+                        .flatten()
+                });
             let cause = if f.name == "error" {
                 Cause::Real(format!("nextest error {kind}"))
             } else {
@@ -2663,7 +2679,14 @@ mod tests {
     /// Tauri crate's nextest declares the profile whose JUnit report it reads.
     #[test]
     fn the_real_app_harness_and_profile_speak_this_steps_names() {
-        let harness = include_str!("../../app/src-tauri/tests/real_app/mod.rs");
+        // The harness is a helper of each real-app test file, or of the one program they share.
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src-tauri/tests");
+        let path = ["real_app/mod.rs", "it/real_app/mod.rs"]
+            .map(|p| tests.join(p))
+            .into_iter()
+            .find(|p| p.is_file())
+            .expect("the real-app harness in tests/real_app/ or tests/it/real_app/");
+        let harness = std::fs::read_to_string(&path).unwrap();
         for want in [
             format!("pub const REPORT_DIR_ENV: &str = \"{REALAPP_REPORT_DIR}\";"),
             format!("pub const GATE_REPORTER_ENV: &str = \"{REALAPP_REPORTER}\";"),
@@ -4920,6 +4943,55 @@ exit "$CODE"
         let e = format!("{:#}", fake.step_real().unwrap_err());
         assert!(e.contains("second vitest report"), "{e}");
         assert_eq!(fake.calls().len(), 1);
+    }
+
+    /// A real-app test that is a module of one program is named `module::test` in the report,
+    /// while its kept inner run may be under its own name: either is read, the short one only
+    /// when no other test ends in it.
+    #[test]
+    fn a_kept_inner_run_is_found_under_a_module_tests_own_name() {
+        let lead = panicked(BOARD_SPECS.1, "vitest exited exit status: 1");
+        let full = format!("real_app_board_specs::{}", BOARD_SPECS.1);
+        let one = junit(&[(("hylla-app::it", &full), Some((FAILED, &lead)))]);
+        let keep = |dir: &Path, name: &str| {
+            for (file, key) in [
+                (format!("{name}.json"), "timeout-once-first"),
+                (format!("{name}.gate.json"), "timeout-once-first-extra"),
+            ] {
+                let v = probe(VITEST_PROBES, key);
+                std::fs::write(dir.join(file), serde_json::to_string(&v).unwrap()).unwrap();
+            }
+        };
+        let cause = |doc: &str, dir: &Path| {
+            let r = read_junit(doc, dir).unwrap();
+            r.failures
+                .into_iter()
+                .find(|f| {
+                    f.id == TestId::Nextest {
+                        binary: "hylla-app::it".to_owned(),
+                        test: full.clone(),
+                    }
+                })
+                .unwrap()
+                .cause
+        };
+        for name in [full.as_str(), BOARD_SPECS.1] {
+            let dir = tempfile::tempdir().unwrap();
+            keep(dir.path(), name);
+            assert!(
+                matches!(cause(&one, dir.path()), Cause::Timeout(_)),
+                "{name}"
+            );
+        }
+        // Another module's test of the same own name: the short file is no longer this test's.
+        let dir = tempfile::tempdir().unwrap();
+        keep(dir.path(), BOARD_SPECS.1);
+        let other = format!("real_app_board::{}", BOARD_SPECS.1);
+        let two = junit(&[
+            (("hylla-app::it", &full), Some((FAILED, &lead))),
+            (("hylla-app::it", &other), None),
+        ]);
+        assert!(matches!(cause(&two, dir.path()), Cause::Real(_)));
     }
 
     /// A report whose counts disagree with its tests, a report that is missing, and a failing

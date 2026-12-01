@@ -3793,19 +3793,26 @@ mod tests {
     #[test]
     fn declared_embedded_tests_exist() {
         assert!(!REAL_APP_EMBEDDED.is_empty());
-        let tests = root().join("app/src-tauri/tests");
+        fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(&root().join("app/src-tauri/tests"), &mut files);
+        let text: Vec<String> = files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect();
         for (name, _) in REAL_APP_EMBEDDED {
             let declaration = format!("fn {name}(");
             assert!(
-                std::fs::read_dir(&tests)
-                    .unwrap()
-                    .filter_map(Result::ok)
-                    .any(|entry| {
-                        entry.path().extension().is_some_and(|ext| ext == "rs")
-                            && std::fs::read_to_string(entry.path())
-                                .unwrap()
-                                .contains(&declaration)
-                    }),
+                text.iter().any(|t| t.contains(&declaration)),
                 "declared embedded test {name} does not exist"
             );
         }
@@ -3901,46 +3908,111 @@ GATE_FLAKES=/owned/flakes
         );
     }
 
-    /// The real-app filter carries the card-text binary.
+    /// The suite one `|` term of a real-app filter selects, and the term. A suite is a test file:
+    /// its own program, `binary(x)` or `binary(=x)`; a module of the crate's one program `it`,
+    /// `binary(=it) & test(/^x::/)`; or every test whose name holds it, `test(x)`.
+    fn real_app_suite(term: &str) -> Option<&str> {
+        let term = term.trim();
+        if let Some(rest) = term.strip_prefix("binary(=it) & test(/^") {
+            return rest.split_once("::/)").map(|(suite, _)| suite);
+        }
+        let first = term.split(" & ").next()?;
+        let suite = first
+            .strip_prefix("binary(")
+            .or_else(|| first.strip_prefix("test("))?
+            .strip_suffix(')')?
+            // `=` asks nextest for an exact name; the suite is the same.
+            .trim_start_matches('=');
+        (suite != "it" && !suite.starts_with('/')).then_some(suite)
+    }
+
+    /// Each `|` term of [`REAL_APP_FILTER`] with the suite it selects; a term this cannot read
+    /// fails.
+    fn real_app_terms(filter: &str) -> Vec<(&str, &str)> {
+        filter
+            .split(" | ")
+            .map(|term| {
+                let suite = real_app_suite(term)
+                    .unwrap_or_else(|| panic!("an unknown filter term {term:?} in {filter}"));
+                (suite, term)
+            })
+            .collect()
+    }
+
+    /// Whether `term`, the term of `suite`, leaves out the test `name`, by its own name or by its
+    /// name inside the module `suite`.
+    fn leaves_out(term: &str, suite: &str, name: &str) -> bool {
+        term.contains(&format!(" & not test(={name})"))
+            || term.contains(&format!(" & not test(={suite}::{name})"))
+    }
+
+    /// Both forms of a suite's term read as the same suite.
+    #[test]
+    fn a_real_app_term_reads_as_its_suite_in_either_layout() {
+        for (term, suite) in [
+            ("binary(real_app_x)", "real_app_x"),
+            ("binary(=real_app_x)", "real_app_x"),
+            ("test(real_app_x)", "real_app_x"),
+            ("binary(=it) & test(/^real_app_x::/)", "real_app_x"),
+            ("binary(real_app_x) & not test(=t)", "real_app_x"),
+            (
+                "binary(=it) & test(/^real_app_x::/) & not test(=real_app_x::t)",
+                "real_app_x",
+            ),
+        ] {
+            assert_eq!(real_app_suite(term), Some(suite), "{term}");
+        }
+        for term in ["binary(=it)", "binary(=it) & test(real_app_x)", "kind(lib)"] {
+            assert_eq!(real_app_suite(term), None, "{term}");
+        }
+        let term = "binary(=it) & test(/^real_app_x::/) & not test(=real_app_x::t)";
+        assert!(leaves_out(term, "real_app_x", "t"));
+        assert!(!leaves_out(term, "real_app_x", "u"));
+    }
+
+    /// The real-app filter carries the card-text suite.
     #[test]
     fn the_real_app_filter_runs_the_card_text_binary() {
         assert!(
-            REAL_APP_FILTER.split(" | ").any(|term| matches!(
-                term.trim(),
-                "binary(real_app_card_text)" | "binary(=real_app_card_text)"
-            )),
+            real_app_terms(REAL_APP_FILTER)
+                .iter()
+                .any(|(suite, _)| *suite == "real_app_card_text"),
             "the real-app filter leaves out real_app_card_text: {REAL_APP_FILTER}"
         );
     }
 
+    /// The board specs' term.
+    fn board_specs_term(filter: &str) -> &str {
+        real_app_terms(filter)
+            .into_iter()
+            .find(|(suite, _)| *suite == "real_app_board_specs")
+            .map(|(_, term)| term)
+            .expect("the board suite's term")
+    }
+
     #[test]
     fn the_real_app_filter_does_not_repeat_cases_in_the_board_suite() {
-        let filter = REAL_APP_FILTER;
+        let board = board_specs_term(REAL_APP_FILTER);
         for diagnostic in [
             "real_app_board_column_readiness_passes_against_the_real_desktop",
             "real_app_links_pass_against_the_real_desktop",
             "real_app_links_show_more_passes_against_the_real_desktop",
         ] {
             assert!(
-                filter.contains(&format!("not test(={diagnostic})")),
-                "the full board suite already runs this diagnostic's cases: {diagnostic}; {filter}"
+                leaves_out(board, "real_app_board_specs", diagnostic),
+                "the full board suite already runs this diagnostic's cases: {diagnostic}; {board}"
             );
         }
-        assert!(filter.contains("binary(real_app_board_specs)"));
     }
 
     /// The real-app tier runs `#[ignore]`d tests on purpose, so a declared skip in a suite it
     /// selects stays out only by name in the filter.
     #[test]
     fn the_real_app_filter_leaves_out_each_declared_skip() {
-        let filter = REAL_APP_FILTER;
-        let board = filter
-            .split(" | ")
-            .find(|term| term.starts_with("binary(real_app_board_specs)"))
-            .expect("the board suite's term");
+        let board = board_specs_term(REAL_APP_FILTER);
         let skipped = "real_app_quit_at_once_keeps_a_burst_of_stored_writes";
         assert!(
-            board.contains(&format!(" & not test(={skipped})")),
+            leaves_out(board, "real_app_board_specs", skipped),
             "a declared skip the tier would still run: {skipped}; {board}"
         );
         assert!(
@@ -3951,9 +4023,10 @@ GATE_FLAKES=/owned/flakes
 
     #[test]
     fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
-        let inventory: BTreeSet<&str> = REAL_APP_FILTER.split(" | ").collect();
         assert!(
-            inventory.contains("binary(real_app_exit_failure_visual)"),
+            real_app_terms(REAL_APP_FILTER)
+                .iter()
+                .any(|(suite, _)| *suite == "real_app_exit_failure_visual"),
             "the exit-failure visual tests must run: {REAL_APP_FILTER}"
         );
     }
@@ -3976,27 +4049,26 @@ GATE_FLAKES=/owned/flakes
         ),
     ];
 
-    /// The real-app filter names every `app/src-tauri/tests/real_app_*.rs` suite, or the suite is in
+    /// The real-app filter names every `app/src-tauri/tests/real_app_*.rs` or
+    /// `app/src-tauri/tests/it/real_app_*.rs` suite, or the suite is in
     /// `REAL_APP_OUTSIDE_THE_GATE`; never both.
     #[test]
     fn the_real_app_filter_names_every_real_app_suite() {
         let filter = REAL_APP_FILTER;
-        let named: Vec<&str> = filter
-            .split(" | ")
-            .map(|term| {
-                let term = term.split(" & ").next().expect("a selection term");
-                term.strip_prefix("binary(")
-                    .or_else(|| term.strip_prefix("test("))
-                    .and_then(|t| t.strip_suffix(')'))
-                    // `=` asks nextest for an exact name; the suite is the same.
-                    .map(|t| t.trim_start_matches('='))
-                    .unwrap_or_else(|| panic!("an unknown filter term {term:?} in {filter}"))
-            })
+        let named: Vec<&str> = real_app_terms(filter)
+            .into_iter()
+            .map(|(suite, _)| suite)
             .collect();
         let dir = root().join("app/src-tauri/tests");
-        let mut suites: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        let mut suites: Vec<String> = [dir.clone(), dir.join("it")]
+            .into_iter()
+            .filter(|d| d.is_dir())
+            .flat_map(|d| {
+                std::fs::read_dir(&d)
+                    .unwrap_or_else(|e| panic!("{}: {e}", d.display()))
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
             .filter_map(|n| {
                 n.strip_suffix(".rs")
                     .filter(|s| s.starts_with("real_app_"))
@@ -4004,6 +4076,7 @@ GATE_FLAKES=/owned/flakes
             })
             .collect();
         suites.sort();
+        suites.dedup();
         assert!(
             suites.iter().any(|s| s == "real_app_terminal_paste"),
             "no real-app suites read from {}: {suites:?}",
