@@ -1988,7 +1988,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
 
 /// The acceptance test this unit exists for: two DIFFERENT artifacts submit
 /// the same concept slug (different casing even) — storage must converge on
-/// ONE physical corpus-scope node (SPEC §1.1.18), and the second submission
+/// ONE physical corpus-scope node, and the second submission
 /// must be reported as a converge (`created == false`), never a duplicate
 /// mint.
 #[tokio::test]
@@ -2046,7 +2046,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
     .await;
     assert_eq!(concept_nodes.len(), 1, "exactly one physical concept node");
 
-    // BC1 (DL-18/DL-25): the concept node lands at a COMMITTED-band
+    // The concept node lands at a COMMITTED-band
     // `version_start` (`% SCALE == 0`, `is_working() == false`), never a raw
     // band-0 working-looking value a GDD/reconcile residue sweep could destroy.
     let concept_vstart = concept_nodes[0]
@@ -2134,7 +2134,7 @@ async fn resubmitting_the_same_concept_is_idempotent() {
     );
 }
 
-/// E6/DL-89 durable summary home: a submitted concept persists its grounded
+/// Durable summary home: a submitted concept persists its grounded
 /// summary into the concept node's `NodeCore.content`, and a re-read returns
 /// that REAL prose (never `SmolStr::default()`). A second, cross-artifact
 /// submission of the same slug with a DIFFERENT summary converges and PRESERVES
@@ -2966,7 +2966,7 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
     );
     assert_eq!(edge.confidence_tier, ConfidenceTier::Inferred);
 
-    // BC1 (DL-18/DL-25): the analogy edge lands at a COMMITTED-band
+    // The analogy edge lands at a COMMITTED-band
     // `version_start`, never a raw band-0 working-looking value.
     let edge_vstart = edge.version.version_start;
     assert_eq!(
@@ -3168,7 +3168,7 @@ async fn link_corpus_writes_no_edge_when_the_judge_rejects_the_pair() {
     );
 }
 
-/// SPEC §4.3.2: a concept group is embeddings PREFILTER **plus** LLM pairwise
+/// A concept group is embeddings PREFILTER **plus** LLM pairwise
 /// VERDICT — never surface similarity alone. Two concepts sharing byte-identical
 /// summary text across domains are the strongest surface match the pipeline can
 /// see, and they still mint nothing unless the judge says yes; the recorder
@@ -3235,7 +3235,7 @@ async fn identical_summaries_still_need_the_judge_and_its_no_mints_nothing() {
 /// The human-curated-wins reconciliation QA flagged as untested end to end:
 /// an already-persisted human-curated `analogous-to` edge must survive a
 /// `link_corpus` re-run unchanged, and the LLM's competing verdict must be
-/// persisted as a DEMOTED `analogous-to-candidate` edge (SPEC §7), not
+/// persisted as a DEMOTED `analogous-to-candidate` edge, not
 /// discarded and not allowed to overwrite the human-curated canonical edge.
 #[tokio::test]
 async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candidate() {

@@ -1,9 +1,8 @@
 //! Cross-domain concept groups: exact graph-native concept-sense identities,
-//! candidate gating, and provenance-carrying analogy/expresses edge minting
-//! (SPEC §1.1.18, §1.1.21, §4.10, §7; DL-116).
+//! candidate gating, and provenance-carrying analogy/expresses edge minting.
 //!
 //! This crate is pure domain logic — no storage IO, no LLM calls. The
-//! embeddings-prefilter + LLM-pairwise-verdict pipeline (SPEC §4.3.2) is a
+//! embeddings-prefilter + LLM-pairwise-verdict pipeline is a
 //! separate unit (a future `analogy` module); this module provides the
 //! primitives that pipeline and the storage-backed submission handlers build
 //! on: exact corpus-node sense identities, immutable human/path slugs,
@@ -49,9 +48,10 @@ pub mod handlers {
 
     pub use extract_ready::{
         CONTAINER_EXTRACT_DONE_KIND, ContainerFrontier, ContainerGrounding, EXTRACT_DONE_KIND,
-        ExtractReadyError, ExtractReadyStatus, MarkExtractDoneOutcome, container_extract_marker_id,
-        container_grounding, extract_containers, extract_done_marker_id, extract_ready,
-        mark_container_extracted, mark_extract_done,
+        ExtractFeedError, ExtractReadyError, ExtractReadyStatus, MarkExtractDoneOutcome,
+        container_extract_marker_id, container_grounding, extract_containers,
+        extract_done_marker_id, extract_feed, extract_ready, mark_container_extracted,
+        mark_extract_done,
     };
     pub use link::{LinkConcept, LinkCorpusError, LinkCorpusOutcome, LinkSense, link_corpus};
     pub use refine::{RefineConceptsError, RefineOutcome, refine_concepts};
@@ -76,8 +76,8 @@ pub mod handlers {
 }
 
 /// Cross-domain concept analogy: embeddings PREFILTER + LLM pairwise
-/// VERDICT (SPEC §4.3.2), with per-model thresholds sourced from
-/// `hylla-config` (§1.1.25 — never a hardcoded constant).
+/// VERDICT, with per-model thresholds sourced from
+/// `hylla-config` (never a hardcoded constant).
 ///
 /// An inline module rather than a separate `analogy.rs`/`analogy/mod.rs`
 /// file: its three concerns (`prefilter`, `verdict`, `threshold`) are each
@@ -104,14 +104,14 @@ pub mod analogy {
     /// distinctly from a transport failure) rather than string-matching.
     #[derive(Debug, Error)]
     pub enum AnalogyError {
-        /// Per-model threshold lookup failed (SPEC §1.1.25) — no configured
+        /// Per-model threshold lookup failed — no configured
         /// threshold for the exact model id this pipeline ran with.
         #[error(transparent)]
         Config(#[from] hylla_config::ConfigError),
         /// The embedder or judge call itself failed.
         #[error(transparent)]
         Llm(#[from] hylla_llm::LlmError),
-        /// The §6.3.2.3 over-cap fallback phase matrix rejected the
+        /// The over-cap fallback phase matrix rejected the
         /// configured policy for the embedding phase (e.g. `resummarize` on a
         /// content embedding, or an unknown policy token) — a fail-loud typed
         /// invalidity, never a silent coercion.
@@ -155,7 +155,7 @@ use smol_str::SmolStr;
 /// A corpus-scoped concept node.
 ///
 /// The exact corpus `NodeId` carried by the graph node is authoritative sense
-/// identity (DL-116). This compatibility domain projection intentionally keeps
+/// identity. This compatibility domain projection intentionally keeps
 /// only the immutable human/path `slug`; storage-backed CS1 code pairs it with
 /// [`ConceptSenseId`] rather than reconstructing identity from the slug.
 /// `summary` remains REQUIRED and grounded — never just the display label.
@@ -171,7 +171,7 @@ pub struct Concept {
     /// The domain this concept instance was first extracted from (e.g.
     /// `"rust-source"`, `"paper-pdf"`) — analogy across domains is the
     /// point; same-domain matches are the "cheap floor" slug-match already
-    /// covers (SPEC §4.3.2).
+    /// covers.
     pub domain: SmolStr,
 }
 

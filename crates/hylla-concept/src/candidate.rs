@@ -1,5 +1,5 @@
 //! Candidate gating — rejects concept proposals that are not eligible to be
-//! minted (SPEC §1.1.21, §4.10, §7).
+//! minted.
 //!
 //! The killer feature's grounding requirement is that concept nodes carry
 //! REAL summaries, not labels (label-only-summary embeddings-as-verdict is
@@ -20,7 +20,7 @@ pub enum CandidateError {
     #[error("concept candidate name must not be empty")]
     EmptyName,
     /// The grounding requirement: a concept node must carry a real summary,
-    /// not just its own label restated (SPEC-delta CHANGE, the exact
+    /// not just its own label restated (the exact
     /// degenerate baseline the analogy design forbids).
     #[error("concept candidate summary must not be empty")]
     EmptySummary,
@@ -30,8 +30,7 @@ pub enum CandidateError {
     #[error("concept candidate summary must not merely restate its own name")]
     SummaryIsJustTheName,
     /// Every candidate must be attributed to the domain it was extracted
-    /// from — analogy is only meaningful when two domains can be compared
-    /// (SPEC §4.3.2).
+    /// from — analogy is only meaningful when two domains can be compared.
     #[error("concept candidate domain must not be empty")]
     EmptyDomain,
     /// The raw `name` is non-empty, but it contains no alphanumeric
@@ -39,12 +38,12 @@ pub enum CandidateError {
     /// `==`) — `ConceptSlug::derive` strips every non-alphanumeric,
     /// non-whitespace character, so such a name would derive no real
     /// identity of its own. `hylla_model::derive_slug` now has a stable
-    /// non-empty fallback for this case (SPEC §6.9), so this can no longer
+    /// non-empty fallback for this case, so this can no longer
     /// be detected as "the slug came out empty": every symbol-only name
     /// would instead derive the SAME fallback slug. Left unchecked, every
     /// such candidate would silently converge on ONE physical concept node
     /// under that fallback slug, violating the one-node-per-slug invariant
-    /// (SPEC §1.1.18) the mint path exists to guarantee — so this gate
+    /// the mint path exists to guarantee — so this gate
     /// rejects the input name directly, before slug derivation ever runs.
     #[error("concept candidate name \"{0}\" contains no alphanumeric characters")]
     DegenerateSlug(SmolStr),
