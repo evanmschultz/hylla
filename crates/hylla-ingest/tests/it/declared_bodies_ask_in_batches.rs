@@ -6,7 +6,7 @@
 //!
 //! The test needs `rust-analyzer` and `cargo` on the path.
 
-mod common;
+use crate::common;
 
 use hylla_ingest::lsp::bodies::{DECLARED_BODY_VERB, LSP_DECLARED_BODY_PROVENANCE};
 

@@ -530,7 +530,7 @@ async fn reject_refuses_over_cap_content_before_any_provider_request_or_write() 
 
 /// Real captured provider 400 for an over-length input.
 const LENGTH_REJECTION: &str =
-    include_str!("../../hylla-llm/tests/fixtures/openai_input_too_long_400.json");
+    include_str!("../../../hylla-llm/tests/fixtures/openai_input_too_long_400.json");
 
 /// An offender the provider isolates after the local preflight passed it is
 /// refused the same way: no terminal row, no candidate, no checkpoint. The

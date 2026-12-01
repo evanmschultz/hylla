@@ -305,20 +305,19 @@ threads-required = 2
 
 # Integration tests that ingest a fixture with a real rust-analyzer session.
 [[profile.default.overrides]]
-filter = '''package(=hylla-ingest) & (
-    (binary(=declared_bodies_ask_in_batches)
-        & test(=declared_bodies_keep_several_requests_in_flight_per_session))
-    | binary(=implements_ask_in_batches)
-    | binary(=imports_ask_in_batches)
-    | binary(=re_exports_ask_in_batches)
-    | binary(=reingest_parity)
+filter = '''package(=hylla-ingest) & binary(=it) & (
+    test(=declared_bodies_ask_in_batches::declared_bodies_keep_several_requests_in_flight_per_session)
+    | test(/^implements_ask_in_batches::/)
+    | test(/^imports_ask_in_batches::/)
+    | test(/^re_exports_ask_in_batches::/)
+    | test(/^reingest_parity::/)
 )'''
 threads-required = 2
 
 [[profile.default.overrides]]
-filter = '''package(=hylla-ingest) & binary(=pipeline) & (
-    test(=retained_caller_reversioned_target_full_route)
-    | test(=retained_caller_reversioned_target_update_route)
+filter = '''package(=hylla-ingest) & binary(=it) & (
+    test(=pipeline::retained_caller_reversioned_target_full_route)
+    | test(=pipeline::retained_caller_reversioned_target_update_route)
 )'''
 threads-required = 2
 
