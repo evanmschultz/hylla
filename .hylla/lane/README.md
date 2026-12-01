@@ -103,12 +103,7 @@ Nobody commits on `main` or in the main checkout.
      `gate-proof: tooling H <n> path(s)`, n above 0) goes on. Its exit 1 for H refuses with the
      reason; any other answer fails. Without `--docs-only`, xtask wants the changed-job receipt
      for H's exact tree, a tested base that H holds, and an `origin/main` that moved from that
-     base by docs or rules alone. It refuses while the gate's e2e job holds its mark
-     (`gate-e2e-running` beside the gate's build folder). That mark spans the e2e job only, not
-     the whole round; a landing during the round's other jobs moves main, and the round's own
-     receipt then fails the base check. A gate checkout whose `.hylla/cargo-build.toml` names no
-     build folder refuses too, since its mark cannot be found. With `--docs-only` it answers during the e2e job too, as
-     AGENTS.md lands docs and rules also while a gate round runs. With `--docs-only`, every
+     base by docs or rules alone. The gate's e2e mark holds no landing. With `--docs-only`, every
      path that differs from `origin/main` must be a docs or rules path: `AGENTS.md`,
      `.hylla/constitutions.json`, a skill's `SKILL.md`, or a prose `.md` no test reads (xtask's
      `receipt_docs_path`). No changed path is not docs only. The install script alone
