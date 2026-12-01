@@ -1498,7 +1498,7 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
 }
 
 /// The workspace packages whose sources or manifest hold a platform gate that sets macOS apart
-/// from Linux ([`MAC_GATES`]). The hosted gate's Linux partitions run only the Linux side of such a
+/// from Linux (`MAC_GATES`). The hosted gate's Linux partitions run only the Linux side of such a
 /// gate, so its `mac-crates` job runs these packages' tests on macOS.
 /// `every_package_with_a_macos_gate_runs_on_macos` keeps the list whole: a new gate in a package
 /// left off it fails xtask's own tests.
@@ -1518,6 +1518,7 @@ pub const MAC_PACKAGES: &[&str] = &[
 ];
 
 /// The words of a platform gate that sets macOS apart from Linux, with no spaces.
+#[cfg(test)]
 pub const MAC_GATES: [&str; 3] = [
     r#"target_os="macos""#,
     r#"target_vendor="apple""#,
@@ -1526,6 +1527,7 @@ pub const MAC_GATES: [&str; 3] = [
 
 /// The developer's own machine tools: no hosted job runs their tests, since they name programs at
 /// his Mac's paths.
+#[cfg(test)]
 pub const MAC_LEFT_OUT: &[&str] = &["hylla-lane", "hylla-build-clean"];
 
 /// The packages of [`MAC_PACKAGES`] the plan's test packages reach, space-separated: all of them
