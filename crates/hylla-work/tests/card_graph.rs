@@ -495,6 +495,57 @@ async fn card_graph_counts_a_gone_card_and_a_hidden_one_as_one() {
     assert_eq!(graph.cards.len(), 7);
 }
 
+/// A link out of a shown card to something that is neither a card nor an
+/// entry on one draws nothing and is counted, as one out of the focus is.
+#[tokio::test]
+async fn card_graph_counts_a_shown_cards_link_to_no_card() {
+    let (store, work) = memory().await;
+    let f = fixture(&work).await;
+    let before = graph(&work, &f.plan, &agent(), 50).await;
+    let artifact = work_artifact();
+    let thing = NodeIdBuilder::new(&artifact)
+        .segment("thing")
+        .segment("not-a-card")
+        .build();
+    assert_eq!(
+        WorkNodeKind::of_id(&thing),
+        None,
+        "neither a card nor an entry"
+    );
+    let scope = Scope::Artifact(artifact);
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: vec![Edge {
+                from: f.linked.id.clone(),
+                to: thing,
+                edge_family: EdgeFamily::DependsOn,
+                relation_kind: Some(WorkEdgeKind::RefersTo.as_str().into()),
+                scope,
+                algo_provenance: "card-graph-fixture@0".into(),
+                confidence: 1.0,
+                confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
+                span: None,
+                version: SnapshotWindow::open(next_pin(&work).await),
+            }],
+        })
+        .await
+        .expect("a link to no card");
+    let graph = graph(&work, &f.plan, &agent(), 50).await;
+    assert_eq!(graph.cards, before.cards);
+    assert_eq!(graph.edges, before.edges);
+    assert_eq!(
+        graph.left_out,
+        CardGraphLeftOut {
+            links_elsewhere: before.left_out.links_elsewhere + 1,
+            ..before.left_out.clone()
+        }
+    );
+}
+
 /// A graph at an older pin shows the board as it was then.
 #[tokio::test]
 async fn card_graph_at_a_past_pin_shows_the_board_then() {
@@ -826,8 +877,9 @@ async fn note_on(work: &WorkGraph, key: &str, card: &WorkNode, to: Option<&NodeI
 }
 
 /// A comment on another card that links a comment on the focus is a link to
-/// the focus, and its edge names the focus's comment. One on a card the reader
-/// may not see is counted, never named.
+/// the focus, and so is a card whose own text links it: each is one edge, and
+/// it names the focus's comment. One on a card the reader may not see is
+/// counted, never named.
 #[tokio::test]
 async fn card_graph_a_link_to_a_comment_on_the_focus_is_a_link_to_the_focus() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -837,19 +889,34 @@ async fn card_graph_a_link_to_a_comment_on_the_focus_is_a_link_to_the_focus() {
     let talker = card(&work, "talker", "ready", &[], None).await;
     let secret = card(&work, "secret", "vault", &[], None).await;
     note_on(&work, "talker-note", &talker, Some(&note.id)).await;
+    let linker = card(
+        &work,
+        "linker",
+        "ready",
+        std::slice::from_ref(&note.id),
+        None,
+    )
+    .await;
     let before = graph(&work, &f.plan, &agent(), 50).await;
     note_on(&work, "secret-note", &secret, Some(&note.id)).await;
     let graph = graph(&work, &f.plan, &agent(), 50).await;
 
-    assert!(keys(&graph).contains(&"talker"), "{:?}", keys(&graph));
-    assert!(
-        graph.edges.contains(&CardEdge {
-            entry: Some(note.id.clone()),
-            ..edge(&talker, &f.plan, CardEdgeKind::Link)
-        }),
-        "{:?}",
-        graph.edges
-    );
+    for (linking, key) in [(&talker, "talker"), (&linker, "linker")] {
+        assert!(keys(&graph).contains(&key), "{:?}", keys(&graph));
+        let out: Vec<&CardEdge> = graph
+            .edges
+            .iter()
+            .filter(|e| e.from == linking.id)
+            .collect();
+        assert_eq!(
+            out,
+            vec![&CardEdge {
+                entry: Some(note.id.clone()),
+                ..edge(linking, &f.plan, CardEdgeKind::Link)
+            }],
+            "one link, one edge, naming the comment"
+        );
+    }
     assert!(!keys(&graph).contains(&"secret"), "{:?}", keys(&graph));
     assert_eq!(
         graph.left_out.not_shown,

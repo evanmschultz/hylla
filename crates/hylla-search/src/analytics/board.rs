@@ -243,6 +243,9 @@ pub struct LeftOut {
     /// Edges whose far end, in the board's scope, is absent at the pin, so
     /// they count nowhere.
     pub missing: usize,
+    /// Children of the board's node absent at the pin, so neither the middle
+    /// column nor a chip shows them.
+    pub contents_missing: usize,
 }
 
 /// One board.
@@ -502,12 +505,13 @@ pub async fn board<R: BoardReads + ?Sized>(
         (ContentsLevel::Folders, folder_level(&places))
     };
     let chipped: HashSet<&NodeId> = chips.iter().flat_map(|chip| chip.members.iter()).collect();
-    let mut contents: Vec<BoardItem> = walk
-        .children
-        .iter()
-        .filter(|id| !chipped.contains(id))
-        .filter_map(|id| item(id, credited.get(id).copied().unwrap_or(0)))
-        .collect();
+    let mut contents: Vec<BoardItem> = Vec::new();
+    for id in walk.children.iter().filter(|id| !chipped.contains(id)) {
+        match item(id, credited.get(id).copied().unwrap_or(0)) {
+            Some(child) => contents.push(child),
+            None => left_out.contents_missing += 1,
+        }
+    }
     left_out.contents = contents.len().saturating_sub(cap);
     contents.truncate(cap);
 
@@ -1478,6 +1482,23 @@ mod tests {
             .expect("the external item");
         assert_eq!(item.name, far.as_str());
         assert!(item.external);
+    }
+
+    /// A `contains` child with no row at the pin is no item, and it is counted.
+    #[tokio::test]
+    async fn a_child_with_no_row_is_counted_not_dropped() {
+        let (nodes, mut edges) = three_packages();
+        edges.push(contains("a", "a/gone.rs"));
+        let storage = store(nodes, edges).await;
+        let board = board(&storage, &scope(), at(), &id("a"), &wide())
+            .await
+            .expect("board")
+            .expect("present");
+        assert_eq!(
+            names(&board.contents),
+            vec![("a/one.rs", 2), ("a/two.rs", 3)]
+        );
+        assert_eq!(board.left_out.contents_missing, 1, "{:?}", board.left_out);
     }
 
     #[tokio::test]

@@ -333,12 +333,25 @@ impl WorkGraph {
                     .map(|(card, edge)| (CardEdgeKind::Link, card, edge.to)),
             );
         for (kind, from, end) in between {
-            let Far::Card(to) = far(&end, &entry_cards) else {
-                continue;
+            let to = match far(&end, &entry_cards) {
+                Far::Card(to) => to,
+                // A link into a card the reader may not see is not counted
+                // here, so a link into an entry on no card is not either: the
+                // count would tell the two apart.
+                Far::Gone => continue,
+                Far::Elsewhere => {
+                    left_out.links_elsewhere += 1;
+                    continue;
+                }
             };
-            if to != from && shown.contains(&to) {
-                edges.insert((kind, from, to, None));
+            if to == from || !shown.contains(&to) {
+                continue;
             }
+            // A link into an entry on the focus names the entry, as the read
+            // around the focus names it, so the row both reads take is one
+            // edge.
+            let entry = (kind == CardEdgeKind::Link && to == *focus && end != to).then_some(end);
+            edges.insert((kind, from, to, entry));
         }
         for (id, duties) in seen.iter().zip(duties) {
             for on in waits_of(&duties, &entry_cards, &mut left_out) {
