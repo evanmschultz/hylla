@@ -335,7 +335,7 @@ impl HyllaServer {
     /// Lists the containers of an artifact owed a concept-extract agent.
     #[tool(
         name = "hylla_concept_extract_feed",
-        description = "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none until every summary is in, and a container once only. claim bounds the count; items are not leased."
+        description = "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none until every summary is in, and a container once only. It refuses and lists nothing when no concept analogy policy is set, or the policy has no thresholds for the embedding model in use. claim bounds the count; items are not leased."
     )]
     async fn hylla_concept_extract_feed_tool(
         &self,
@@ -788,7 +788,7 @@ impl From<ScopedPairError> for ConceptToolError {
 impl From<ExtractFeedError<ConceptToolError>> for ConceptToolError {
     fn from(err: ExtractFeedError<ConceptToolError>) -> Self {
         match err {
-            ExtractFeedError::Policy(err) => err.into(),
+            ExtractFeedError::Declaration(err) => err.into(),
             ExtractFeedError::Extract(err) => err.into(),
         }
     }
