@@ -126,10 +126,10 @@ pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
 };
 pub use unparseable::{
-    ArtifactTypeCover, PlainTextNeedsSplitSize, REFUSE_PLAIN_TEXT, Refused, TextRouteRefusal,
-    TypeDoesNotCover, TypeSplitMismatch, UncoveredKind, Unparseable, UnparseableFormat,
-    UnparseableReason, UnservedLayout, UnsupportedLanguage, UnsupportedLanguageFiles,
-    paste_ignores,
+    ArtifactTypeCover, NoSplitSize, PlainTextNeedsSplitSize, REFUSE_PLAIN_TEXT, Refused,
+    TextRouteRefusal, TypeDoesNotCover, TypeSplitMismatch, UncoveredKind, Unparseable,
+    UnparseableFormat, UnparseableReason, UnservedLayout, UnsupportedLanguage,
+    UnsupportedLanguageFiles, paste_ignores,
 };
 pub use walker::{
     Walk, WalkError, WalkedFile, folder_files, project_files, walk, walk_declared, walk_source,

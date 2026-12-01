@@ -1368,6 +1368,7 @@ fn not_read_reason_name(reason: hylla_ingest::NotReadReason) -> &'static str {
         hylla_ingest::NotReadReason::SkipList => "skip_list",
         hylla_ingest::NotReadReason::Hidden => "hidden",
         hylla_ingest::NotReadReason::NotText => "not_text",
+        hylla_ingest::NotReadReason::OverSizeLimit => "over_size_limit",
         hylla_ingest::NotReadReason::BuildSurface => "build_surface",
         hylla_ingest::NotReadReason::DependencyData => "dependency_data",
     }
@@ -4104,6 +4105,7 @@ mod tests {
         let missing = IngestToolError::from(IngestError::<DocLoadError>::PlainTextNeedsSplitSize(
             hylla_ingest::PlainTextNeedsSplitSize {
                 files: vec![Utf8PathBuf::from("notes.txt")],
+                why: hylla_ingest::NoSplitSize::NoEmbeddings,
                 not_read: hylla_ingest::NotRead::default(),
             },
         ));
@@ -4112,6 +4114,14 @@ mod tests {
         let data = wire.data.expect("typed data");
         assert_eq!(data["type"], "plain_text_needs_split_size", "{data}");
         assert_eq!(data["files"], serde_json::json!(["notes.txt"]), "{data}");
+        assert_eq!(data["why"], "no_embeddings", "{data}");
+        assert!(
+            wire.message
+                .contains(": add them to this call's ignore list")
+                && !wire.message.contains("split_max_chars"),
+            "{}",
+            wire.message
+        );
 
         let unit =
             NodeIdBuilder::new(&ArtifactRef::new("github.com/me/split", "main").expect("artifact"))

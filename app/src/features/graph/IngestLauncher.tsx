@@ -148,6 +148,7 @@ const NOT_READ_LABEL: Record<NotReadReason, string> = {
   skip_list: "On the skip list",
   hidden: "Dot paths",
   not_text: "Not text",
+  over_size_limit: "Over the plain-text size limit",
   build_surface: "As a build surface",
   dependency_data: "As dependency data",
 };

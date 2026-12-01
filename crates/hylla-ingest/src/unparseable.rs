@@ -90,25 +90,53 @@ impl fmt::Display for TextRouteRefusal {
 
 /// Files took the plain-text split, the default for a text file with no
 /// parser, but the ingest has no split size, so there is nothing to cut at.
-/// An ingest that writes no embeddings has none. The caller's to fix: declare
-/// a size, leave the files out, or declare the refusal switch. Raised before
-/// any write.
+/// The caller's to fix: leave the files out, or reach a size the way [`why`]
+/// allows. Raised before any write.
+///
+/// [`why`]: PlainTextNeedsSplitSize::why
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
 pub struct PlainTextNeedsSplitSize {
     /// Every file the plain-text route reached, in path order.
     pub files: Vec<Utf8PathBuf>,
+    /// Why the ingest has no split size, which decides what the refusal
+    /// offers: `split_max_chars` is named only where it can be set.
+    pub why: NoSplitSize,
     /// What the walk and the text screen left out, so the refusal hides
     /// nothing.
     pub not_read: crate::not_read::NotRead,
 }
 
+/// Why an ingest has no plain-text split size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoSplitSize {
+    /// The ingest writes no embeddings: no split size applies, and
+    /// `split_max_chars` is refused in that mode.
+    NoEmbeddings,
+    /// The content model's declared fallback is `reject`, which never splits,
+    /// and `split_max_chars` is refused under it.
+    FallbackRejects,
+    /// The ingest splits, but no size reached it.
+    Undeclared,
+}
+
 impl fmt::Display for PlainTextNeedsSplitSize {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} routed to the plain-text split, which cuts at the declared split size, and none is declared: declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally, or add them to this call's ignore list. Nothing was ingested.",
-            files_are(self.files.len())
-        )?;
+        let files = files_are(self.files.len());
+        match self.why {
+            NoSplitSize::NoEmbeddings => write!(
+                f,
+                "{files} text with no parser, which the plain-text split cuts for embedding, and this ingest writes no embeddings: add them to this call's ignore list, or ingest with embeddings. Nothing was ingested."
+            ),
+            NoSplitSize::FallbackRejects => write!(
+                f,
+                "{files} text with no parser, which the plain-text split cuts, and the declared content fallback is `reject`, which never splits: add them to this call's ignore list, or declare models.embed_content.fallback_policy = \"split\". Nothing was ingested."
+            ),
+            NoSplitSize::Undeclared => write!(
+                f,
+                "{files} routed to the plain-text split, which cuts at the declared split size, and none is declared: add them to this call's ignore list, or declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally. Nothing was ingested."
+            ),
+        }?;
         if !self.not_read.is_empty() {
             write!(f, "\n{}", self.not_read)?;
         }
@@ -840,6 +868,7 @@ mod tests {
         );
         let no_size = |not_read| PlainTextNeedsSplitSize {
             files: paths(&["notes.txt"]),
+            why: NoSplitSize::Undeclared,
             not_read,
         };
         let text_route = |not_read| TextRouteRefusal {
@@ -882,6 +911,53 @@ mod tests {
             reasons.contains(&&serde_json::json!("key_or_certificate")),
             "{json}"
         );
+    }
+
+    /// The no-size refusal leads with the ignore list, which works in every
+    /// mode, and names `split_max_chars` only where that field can be set:
+    /// never with no embeddings, nor under the `reject` fallback.
+    #[test]
+    fn the_no_size_refusal_names_split_max_chars_only_where_it_can_be_set() {
+        let cases = [
+            (NoSplitSize::NoEmbeddings, "ingest with embeddings", false),
+            (
+                NoSplitSize::FallbackRejects,
+                "fallback_policy = \"split\"",
+                false,
+            ),
+            (
+                NoSplitSize::Undeclared,
+                "`ingest.split.max_chars` globally",
+                true,
+            ),
+        ];
+        for (why, fix, names_the_field) in cases {
+            let text = PlainTextNeedsSplitSize {
+                files: paths(&["notes.txt"]),
+                why,
+                not_read: crate::not_read::NotRead::default(),
+            }
+            .to_string();
+            let (_, offer) = text.split_once(": ").expect("the refusal offers a fix");
+            assert!(
+                offer.starts_with("add them to this call's ignore list"),
+                "{why:?}: {text}"
+            );
+            assert!(text.contains(fix), "{why:?}: {text}");
+            assert_eq!(
+                text.contains("split_max_chars"),
+                names_the_field,
+                "{why:?}: {text}"
+            );
+            assert!(text.contains("Nothing was ingested."), "{why:?}: {text}");
+        }
+        let json = serde_json::to_value(PlainTextNeedsSplitSize {
+            files: paths(&["notes.txt"]),
+            why: NoSplitSize::NoEmbeddings,
+            not_read: crate::not_read::NotRead::default(),
+        })
+        .expect("serializes");
+        assert_eq!(json["why"], "no_embeddings", "{json}");
     }
 
     #[test]

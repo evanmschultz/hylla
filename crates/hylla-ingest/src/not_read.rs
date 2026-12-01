@@ -28,9 +28,15 @@ pub enum NotReadReason {
     SkipList,
     /// A dot-named file or directory.
     Hidden,
-    /// A file with no parser whose bytes are not UTF-8: not text, so it is
-    /// never split as text.
+    /// A file with no parser whose bytes are not UTF-8 or hold a NUL byte
+    /// (as git and ripgrep judge a binary): not text, so it is never split as
+    /// text.
     NotText,
+    /// A file with no parser larger than the declared plain-text size limit
+    /// (`ingest.skip.plain_text_max_bytes`), known from its size before any
+    /// read: never read in, so a multi-gigabyte log is neither read whole nor
+    /// embedded.
+    OverSizeLimit,
     /// Read by its build-surface reader (Dockerfile, CI workflow), not the
     /// main walk, so the two never mint one node twice.
     BuildSurface,
@@ -92,13 +98,17 @@ impl NotReadReason {
         matches!(self, Self::BuildSurface | Self::DependencyData)
     }
 
-    fn label(self) -> &'static str {
+    /// The reason as the report names it.
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::NeverIngested => "Never ingested (may hold secrets)",
             Self::KeyOrCertificate => "Private key or certificate (may hold secrets)",
             Self::SkipList => "On the skip list",
             Self::Hidden => "Dot paths",
-            Self::NotText => "Not text (not UTF-8)",
+            Self::NotText => "Not text (not UTF-8, or a NUL byte)",
+            Self::OverSizeLimit => {
+                "Over the plain-text size limit (`ingest.skip.plain_text_max_bytes`)"
+            }
             Self::BuildSurface => "As a build surface",
             Self::DependencyData => "As dependency data",
         }
@@ -532,20 +542,32 @@ mod tests {
         );
     }
 
-    /// A key and a file that is not text are named under "Not read", each
-    /// with its own reason, in report order.
+    /// A key, a file that is not text and one over the plain-text size
+    /// limit are named under "Not read", each with its own reason, in report
+    /// order; the size line names the setting that holds the limit.
     #[test]
-    fn keys_and_non_text_files_are_named_with_their_reason() {
+    fn keys_non_text_and_oversized_files_are_named_with_their_reason() {
         let mut not_read = NotRead::default();
+        not_read.push(NotReadReason::OverSizeLimit, "huge.log".into());
         not_read.push(NotReadReason::NotText, "blob.bin".into());
         not_read.push(NotReadReason::KeyOrCertificate, "server.pem".into());
-        assert!(!NotReadReason::NotText.is_read_another_way());
-        assert!(!NotReadReason::KeyOrCertificate.is_read_another_way());
+        for reason in [
+            NotReadReason::NotText,
+            NotReadReason::KeyOrCertificate,
+            NotReadReason::OverSizeLimit,
+        ] {
+            assert!(!reason.is_read_another_way(), "{reason:?}");
+        }
         assert_eq!(
             not_read.to_string(),
-            "Not read: 2 files.\n\
+            "Not read: 3 files.\n\
              - Private key or certificate (may hold secrets): 1 file: `server.pem`.\n\
-             - Not text (not UTF-8): 1 file: `blob.bin`."
+             - Not text (not UTF-8, or a NUL byte): 1 file: `blob.bin`.\n\
+             - Over the plain-text size limit (`ingest.skip.plain_text_max_bytes`): 1 file: `huge.log`."
+        );
+        assert_eq!(
+            serde_json::to_value(NotReadReason::OverSizeLimit).expect("serializes"),
+            "over_size_limit"
         );
     }
 

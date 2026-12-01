@@ -160,8 +160,10 @@ pub enum FileOutcome {
 ///
 /// The file's bytes come from `source` (the declared branch's blob, or the
 /// disk file for a non-git root) and are keyed on root-relative
-/// `walked.path`. `split` is the declared size a paged document's text is
-/// chunked at, under the type's `splitter`; `None` keeps each page one chunk.
+/// `walked.path`, unless `held` carries them: a text-route file the caller
+/// already read and checked is built from those bytes and not read again.
+/// `split` is the declared size a paged document's text is chunked at, under
+/// the type's `splitter`; `None` keeps each page one chunk.
 ///
 /// # Errors
 /// Propagates [`RunFileError`] from whichever builder this route dispatches
@@ -176,6 +178,7 @@ pub async fn run_file<R, L, B>(
     version: Snapshot,
     source: &SourceTree,
     walked: &WalkedFile,
+    held: Option<Vec<u8>>,
     split: Option<SplitSize>,
     splitter: Splitter,
 ) -> Result<FileOutcome, RunFileError<R::Error, L::Error>>
@@ -213,12 +216,15 @@ where
             run_bage_file(parser, code_reader, artifact, version, source, walked).await?,
         )),
         text_route @ (FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv) => {
-            let src = source
-                .read(&walked.path)
-                .map_err(|source| RunFileError::Read {
-                    path: walked.path.clone(),
-                    source,
-                })?;
+            let src = match held {
+                Some(src) => src,
+                None => source
+                    .read(&walked.path)
+                    .map_err(|source| RunFileError::Read {
+                        path: walked.path.clone(),
+                        source,
+                    })?,
+            };
             let out = match text_route {
                 FileBuilder::Jsonl => plain::build_jsonl(artifact, version, &walked.path, &src)?,
                 FileBuilder::Dotenv => plain::build_dotenv(artifact, version, &walked.path, &src)?,
@@ -563,6 +569,7 @@ mod tests {
             &SourceTree::dir(root.clone()),
             &walked,
             None,
+            None,
             Splitter::Lines,
         )
         .await
@@ -603,6 +610,7 @@ mod tests {
             &SourceTree::dir(root.clone()),
             &walked,
             None,
+            None,
             Splitter::Lines,
         )
         .await
@@ -622,6 +630,57 @@ mod tests {
             1,
             "the Markdown tree is built by the ingest's parser, once"
         );
+    }
+
+    /// A plain-text file the caller already read is built from those bytes,
+    /// with no read: the root holds no such file, so a read would fail.
+    /// Without them the same call reads the file, and fails here.
+    #[tokio::test]
+    async fn held_plain_text_bytes_are_built_with_no_read() {
+        let (_dir, root) = root();
+        let path = camino::Utf8PathBuf::from("notes.txt");
+        let reader = fresh_store().await;
+        let parser = FileParser::new();
+        let (blobs, _blob_dir) = blob_store();
+        let walked = WalkedFile {
+            path: path.clone(),
+            route: router::route_declared(&path, true).expect("plain text"),
+        };
+        assert_eq!(walked.route, Route::PlainText);
+        let size = SplitSize::checked_against_cap(
+            std::num::NonZeroUsize::new(40).expect("positive"),
+            1_000,
+        )
+        .expect("under the cap");
+        for (case, held) in [("held", Some(b"one\n\ntwo\n".to_vec())), ("not held", None)] {
+            let outcome = run_file::<_, NoLoader, _>(
+                &parser,
+                &reader,
+                None,
+                &blobs,
+                &artifact(),
+                Snapshot::new(1),
+                &SourceTree::dir(root.clone()),
+                &walked,
+                held.clone(),
+                Some(size),
+                Splitter::Lines,
+            )
+            .await;
+            match (held, outcome) {
+                (Some(_), Ok(FileOutcome::Built(out))) => assert!(
+                    out.nodes
+                        .iter()
+                        .any(|n| n.core.content.as_deref() == Some("one\n\ntwo\n")),
+                    "{case}: {:?}",
+                    out.nodes
+                ),
+                (None, Err(RunFileError::Read { path: named, .. })) => {
+                    assert_eq!(named, path, "{case}");
+                }
+                (_, other) => panic!("{case}: {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -648,6 +707,7 @@ mod tests {
             Snapshot::new(1),
             &SourceTree::dir(root.clone()),
             &walked,
+            None,
             None,
             Splitter::Lines,
         )

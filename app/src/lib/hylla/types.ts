@@ -429,6 +429,7 @@ export type NotReadReason =
   | "skip_list"
   | "hidden"
   | "not_text"
+  | "over_size_limit"
   | "build_surface"
   | "dependency_data";
 

@@ -425,6 +425,19 @@ impl SourceTree {
         }
     }
 
+    /// The size in bytes of root-relative `path`, under the same rules as
+    /// [`Self::read`], with no read of its bytes: its blob's length, or its
+    /// disk metadata.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn size(&self, path: &Utf8Path) -> io::Result<u64> {
+        match self.located(path)? {
+            Located::Blob(bytes) => Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
+            Located::Disk(path) => Ok(std::fs::metadata(path)?.len()),
+        }
+    }
+
     /// Where root-relative `path`'s bytes are, after the checks every read
     /// shares.
     fn located(&self, path: &Utf8Path) -> io::Result<Located<'_>> {
@@ -742,7 +755,14 @@ pub(crate) mod tests {
             source.read(Utf8Path::new("src/a.py")).unwrap(),
             b"committed\n"
         );
+        assert_eq!(
+            source.size(Utf8Path::new("src/a.py")).unwrap(),
+            10,
+            "the committed blob's size, not the edited disk file's"
+        );
         let absent = source.read(Utf8Path::new("untracked.py")).unwrap_err();
+        assert_eq!(absent.kind(), io::ErrorKind::NotFound);
+        let absent = source.size(Utf8Path::new("untracked.py")).unwrap_err();
         assert_eq!(absent.kind(), io::ErrorKind::NotFound);
     }
 
@@ -850,6 +870,8 @@ pub(crate) mod tests {
         assert!(matches!(source, SourceTree::Dir(_)));
         assert!(source.tracked_files().is_none());
         assert_eq!(source.read(Utf8Path::new("a.md")).unwrap(), b"# a\n");
+        assert_eq!(source.size(Utf8Path::new("a.md")).unwrap(), 4);
         assert!(source.read(Utf8Path::new("../a.md")).is_err());
+        assert!(source.size(Utf8Path::new("../a.md")).is_err());
     }
 }

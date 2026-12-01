@@ -1784,19 +1784,27 @@ where
             return Err(refused_error(refused));
         }
         // The text routes are chosen by name, not by reading, so their bytes
-        // are read here, once each, after every refusal that needs no file
-        // content: a key or a file that is not text is left out, and a file
-        // that is not what its route says refuses the ingest before anything
-        // is written.
+        // are read here, after every refusal that needs no file content: a
+        // key, a file that is not text or one over the plain-text size limit
+        // is left out, and a file that is not what its route says refuses the
+        // ingest before anything is written. A plain-text file's screened
+        // bytes are handed to the build, so the build reads only a file past
+        // the held budget again, and checks it again.
         let split_size = self.split_size();
+        let plain_text_max_bytes = self.skip_list.plain_text_max_bytes.bytes;
         let screen = {
             let source = Arc::clone(&source);
             tokio::task::spawn_blocking(move || {
                 screen_text_routes(
                     walked,
+                    |path| source.size(path),
                     |path, limit| source.read_head(path, limit),
                     |path| source.read(path),
                     split_size,
+                    TextLimits {
+                        max_bytes: plain_text_max_bytes,
+                        held_budget: HELD_TEXT_BUDGET,
+                    },
                 )
             })
             .await
@@ -1807,14 +1815,26 @@ where
             left_out.not_read.push(reason, path);
         }
         let walked = screen.kept;
+        let mut held = screen.held;
         let plain_text_files: Vec<Utf8PathBuf> = walked
             .iter()
             .filter(|file| file.route == Route::PlainText)
             .map(|file| file.path.clone())
             .collect();
         if !plain_text_files.is_empty() && split_size.is_none() {
+            use crate::unparseable::NoSplitSize;
+            let why = match self
+                .content_embedding
+                .as_ref()
+                .map(ContentEmbeddingRuntime::fallback)
+            {
+                None => NoSplitSize::NoEmbeddings,
+                Some(crate::embedding::ContentFallback::Reject) => NoSplitSize::FallbackRejects,
+                Some(crate::embedding::ContentFallback::Split) => NoSplitSize::Undeclared,
+            };
             return Err(crate::unparseable::PlainTextNeedsSplitSize {
                 files: plain_text_files,
+                why,
                 not_read: left_out.not_read.clone(),
             }
             .into());
@@ -2123,6 +2143,20 @@ where
             if cancel.is_cancelled() {
                 return Err(IngestError::CancelledAfterReconcile { reconcile });
             }
+            // Taken, so each file's held bytes are dropped once it is built.
+            let src = build_bytes(
+                file,
+                held.get_mut(idx).and_then(Option::take),
+                |path| source.size(path),
+                |path| source.read(path),
+                plain_text_max_bytes,
+            )
+            .map_err(|source| {
+                IngestError::Build(RunFileError::Read {
+                    path: file.path.clone(),
+                    source,
+                })
+            })?;
             let outcome = runner::run_file(
                 &self.parser,
                 reader.as_ref(),
@@ -2132,6 +2166,7 @@ where
                 version,
                 &source,
                 file,
+                src,
                 page_split,
                 splitter,
             )
@@ -3392,54 +3427,96 @@ struct TimingSummary {
 /// tell a binary from text.
 const TEXT_HEAD_BYTES: usize = 8 * 1024;
 
+/// The most screened plain-text bytes held for the build at once. A file past
+/// it is read again by the build, which checks those bytes as the screen did.
+/// Under the plain-text size limit the screen holds at most this plus the one
+/// file it is reading, and the build drops each file's bytes once it is built.
+const HELD_TEXT_BUDGET: usize = 64 * 1024 * 1024;
+
+/// What bounds the text screen's reads of plain-text files.
+#[derive(Debug, Clone, Copy)]
+struct TextLimits {
+    /// Bytes above which a plain-text file is left out unread
+    /// (`ingest.skip.plain_text_max_bytes`).
+    max_bytes: u64,
+    /// The most screened bytes held for the build at once.
+    held_budget: usize,
+}
+
 /// What the one read of every text-route file before the build found.
 #[derive(Debug, Default)]
 struct TextScreen {
     /// The walked files the build goes on with, in walk order.
     kept: Vec<WalkedFile>,
+    /// The screened bytes of each kept file, by its index in `kept`, so the
+    /// build does not read it again: a plain-text file's while the held total
+    /// stays within [`TextLimits::held_budget`], else `None`, as for every
+    /// other route.
+    held: Vec<Option<Vec<u8>>>,
     /// Plain-text files never read in, each with the reason the report names.
     left_out: Vec<(crate::not_read::NotReadReason, Utf8PathBuf)>,
     /// Text-route files that are not what their route builds, in walk order.
     failures: Vec<crate::builder::plain::TextRouteError>,
 }
 
-/// Reads every text-route file and sorts it. A plain-text file's first
-/// [`TEXT_HEAD_BYTES`] are read first: one whose head holds a private key or
-/// is not UTF-8 is left out with its reason and never read whole, so a large
-/// binary costs one small read. A plain-text file longer than its head is
-/// then read whole once, and one whose whole bytes hold a private key or are
-/// not UTF-8 is left out too, so nothing of a key anywhere in the file
-/// reaches a node, the keyword index or an embedding. A JSONL file or an env
-/// template is read whole once, with no head read. Every
-/// other text-route file is checked from those bytes exactly as the build
-/// will check it: UTF-8, one JSON value per `.jsonl`
-/// line, an assignment, comment or blank on every env template line, and, with
-/// a split size, no character longer than it in a plain-text file. Every
-/// failure is named, not just the first. A file of any other route is not read.
+/// Reads every text-route file and sorts it. A plain-text file's size comes
+/// first, from its metadata: one over [`TextLimits::max_bytes`] is left out
+/// and never read. Then its first [`TEXT_HEAD_BYTES`] are read: one whose
+/// head holds a private key, is not UTF-8 or holds a NUL byte is left out with
+/// its reason and never read whole, so a large binary costs one small read. A
+/// plain-text file longer than its head is then read whole once, and one whose
+/// whole bytes hold a private key, are not text or are over the limit is left
+/// out too, so nothing of a key anywhere in the file reaches a node, the
+/// keyword index or an embedding. The bytes of a kept plain-text file are held
+/// for the build, within [`TextLimits::held_budget`]. A JSONL file or an env
+/// template is read whole once, with no head read. Every other text-route file
+/// is checked from those bytes exactly as the build will check it: one JSON
+/// value per `.jsonl` line, an assignment, comment or blank on every env
+/// template line, and, with a split size, no character longer than it in a
+/// plain-text file. Every failure is named, not just the first. A file of any
+/// other route is not read.
 ///
 /// It reads the disk: call it on a blocking task.
 fn screen_text_routes(
     files: Vec<WalkedFile>,
+    size_of: impl Fn(&Utf8Path) -> std::io::Result<u64>,
     read_head: impl Fn(&Utf8Path, usize) -> std::io::Result<Vec<u8>>,
     read: impl Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
     split_size: Option<crate::split::SplitSize>,
+    limits: TextLimits,
 ) -> Result<TextScreen, (Utf8PathBuf, std::io::Error)> {
     use crate::builder::plain::{dotenv_entries, jsonl_records, plain_text_pieces};
     use crate::not_read::{NotReadReason, holds_private_key};
     let mut screen = TextScreen {
         kept: Vec::with_capacity(files.len()),
+        held: Vec::with_capacity(files.len()),
         ..TextScreen::default()
     };
+    let mut held_total = 0usize;
     for file in files {
         if !matches!(
             file.route,
             Route::PlainText | Route::Jsonl | Route::EnvTemplate
         ) {
             screen.kept.push(file);
+            screen.held.push(None);
             continue;
         }
         let read_whole = |path: &Utf8Path| read(path).map_err(|source| (path.to_owned(), source));
         let src = if file.route == Route::PlainText {
+            let size = size_of(&file.path).map_err(|source| (file.path.clone(), source))?;
+            if size > limits.max_bytes {
+                tracing::warn!(
+                    path = %file.path,
+                    size,
+                    limit = limits.max_bytes,
+                    "plain-text file over the size limit `ingest.skip.plain_text_max_bytes`: not read"
+                );
+                screen
+                    .left_out
+                    .push((NotReadReason::OverSizeLimit, file.path));
+                continue;
+            }
             let head = read_head(&file.path, TEXT_HEAD_BYTES)
                 .map_err(|source| (file.path.clone(), source))?;
             let whole = head.len() < TEXT_HEAD_BYTES;
@@ -3460,10 +3537,8 @@ fn screen_text_routes(
                 // The whole file, read again: a key past the head, cut by
                 // it, or written since the head read is found here.
                 let src = read_whole(&file.path)?;
-                if holds_private_key(&src) {
-                    screen
-                        .left_out
-                        .push((NotReadReason::KeyOrCertificate, file.path));
+                if let Some(reason) = plain_text_left_out(&src, limits.max_bytes) {
+                    screen.left_out.push((reason, file.path));
                     continue;
                 }
                 src
@@ -3472,10 +3547,6 @@ fn screen_text_routes(
             read_whole(&file.path)?
         };
         let checked = match (file.route, split_size) {
-            (Route::PlainText, _) if std::str::from_utf8(&src).is_err() => {
-                screen.left_out.push((NotReadReason::NotText, file.path));
-                continue;
-            }
             (Route::PlainText, Some(size)) => plain_text_pieces(&file.path, &src, size).map(drop),
             (Route::PlainText, None) => Ok(()),
             (Route::EnvTemplate, _) => dotenv_entries(&file.path, &src).map(drop),
@@ -3484,17 +3555,93 @@ fn screen_text_routes(
         if let Err(failure) = checked {
             screen.failures.push(failure);
         }
+        let held = (file.route == Route::PlainText
+            && held_total.saturating_add(src.len()) <= limits.held_budget)
+            .then(|| {
+                held_total += src.len();
+                src
+            });
         screen.kept.push(file);
+        screen.held.push(held);
     }
     Ok(screen)
 }
 
-/// Whether a file's first bytes are text: UTF-8 throughout, except that a
-/// head cut short of the file's end may stop inside a character.
+/// Whether a file's first bytes are text: no NUL byte, as git and ripgrep
+/// tell a binary, and UTF-8 throughout, except that a head cut short of the
+/// file's end may stop inside a character.
 fn head_is_text(head: &[u8], whole: bool) -> bool {
+    if head.contains(&0) {
+        return false;
+    }
     match std::str::from_utf8(head) {
         Ok(_) => true,
         Err(error) => !whole && error.error_len().is_none(),
+    }
+}
+
+/// Why a plain-text file's whole bytes keep it out of the build, if they do:
+/// a private key anywhere, more than `max_bytes`, or bytes that are not text.
+fn plain_text_left_out(src: &[u8], max_bytes: u64) -> Option<crate::not_read::NotReadReason> {
+    use crate::not_read::NotReadReason;
+    if crate::not_read::holds_private_key(src) {
+        Some(NotReadReason::KeyOrCertificate)
+    } else if u64::try_from(src.len()).unwrap_or(u64::MAX) > max_bytes {
+        Some(NotReadReason::OverSizeLimit)
+    } else if src.contains(&0) || std::str::from_utf8(src).is_err() {
+        Some(NotReadReason::NotText)
+    } else {
+        None
+    }
+}
+
+/// The bytes the build hands [`runner::run_file`] for one kept file: the
+/// screen's held bytes; else a plain-text file's, read and checked again by
+/// [`reread_plain_text`]; else none, and the runner reads the file itself.
+fn build_bytes(
+    file: &WalkedFile,
+    held: Option<Vec<u8>>,
+    size_of: impl Fn(&Utf8Path) -> std::io::Result<u64>,
+    read: impl Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
+    max_bytes: u64,
+) -> std::io::Result<Option<Vec<u8>>> {
+    match (file.route, held) {
+        (_, Some(src)) => Ok(Some(src)),
+        (Route::PlainText, None) => {
+            reread_plain_text(&file.path, size_of, read, max_bytes).map(Some)
+        }
+        (_, None) => Ok(None),
+    }
+}
+
+/// A plain-text file's bytes for the build when the screen did not hold
+/// them: read again, and checked as the screen checked them, since the file
+/// may have changed since. A file that the screen would now leave out refuses
+/// the ingest rather than reaching a node.
+fn reread_plain_text(
+    path: &Utf8Path,
+    size_of: impl Fn(&Utf8Path) -> std::io::Result<u64>,
+    read: impl Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
+    max_bytes: u64,
+) -> std::io::Result<Vec<u8>> {
+    use crate::not_read::NotReadReason;
+    let changed = |reason: NotReadReason| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "it changed since the text screen read it and is now left out as \"{}\"; nothing \
+                 was ingested, so run the ingest again",
+                reason.label()
+            ),
+        )
+    };
+    if size_of(path)? > max_bytes {
+        return Err(changed(NotReadReason::OverSizeLimit));
+    }
+    let src = read(path)?;
+    match plain_text_left_out(&src, max_bytes) {
+        Some(reason) => Err(changed(reason)),
+        None => Ok(src),
     }
 }
 
@@ -11502,13 +11649,17 @@ while True:
         }
     }
 
-    /// Before the build, each plain-text file's first bytes are read once:
-    /// the key check and the text check share that read, and a file that is
-    /// not text by them is left out with no full read. A file longer than
-    /// that head is read whole once more, and a key anywhere in those bytes
-    /// leaves it out too; a shorter one is never read again. A JSONL file or
-    /// an env template is read whole once, with no head read. A file of
-    /// another route is not read at all.
+    /// Before the build, each plain-text file's size is asked once, and one
+    /// over the limit is never read. Then its first bytes are read once: the
+    /// key check and the text check share that read, and a file that is not
+    /// text by them, a NUL byte included, is left out with no full read. A
+    /// file longer than that head is read whole once more, and a key, a NUL
+    /// byte or bytes that are not UTF-8 anywhere in it leave it out too; a
+    /// shorter one is never read again. A JSONL file or an env template is
+    /// read whole once, with no head read. A file of another route is not
+    /// read at all. The build then reads no plain-text file the screen held:
+    /// only one past the held budget is read again, so each plain-text file
+    /// is read whole at most once while the budget lasts.
     #[test]
     fn the_text_screen_reads_a_head_first_and_a_binary_never_whole() {
         use std::cell::RefCell;
@@ -11525,6 +11676,12 @@ while True:
             fake_openssh_key()
         )
         .into_bytes();
+        // Valid UTF-8 with a NUL byte: in the head, and past it.
+        let late_nul = format!("{}\0zeroed", "word ".repeat(2_000)).into_bytes();
+        let limits = TextLimits {
+            max_bytes: 4 * TEXT_HEAD_BYTES as u64,
+            held_budget: 12_000,
+        };
         let bytes: BTreeMap<&str, Vec<u8>> = [
             ("notes.txt", b"one\n\ntwo\n".to_vec()),
             ("deploy_key", fake_openssh_key().into_bytes()),
@@ -11532,6 +11689,9 @@ while True:
             ("cut_key", cut_key),
             ("blob", vec![0xff, 0xfe, 0x00, 0x01]),
             ("big.bin", vec![0xff; 3 * TEXT_HEAD_BYTES]),
+            ("disk.img", b"\0\0\0\0 zeroed sectors".to_vec()),
+            ("late_nul.txt", late_nul),
+            ("huge.log", vec![b'a'; 5 * TEXT_HEAD_BYTES]),
             ("big.txt", big_text),
             ("wide.txt", wide),
             ("rows.jsonl", b"{\"a\":1}\n".to_vec()),
@@ -11548,8 +11708,13 @@ while True:
                     .expect("every fixture has a route"),
             })
             .collect();
+        let sizes: RefCell<BTreeMap<String, usize>> = RefCell::default();
         let heads: RefCell<BTreeMap<String, usize>> = RefCell::default();
         let wholes: RefCell<BTreeMap<String, usize>> = RefCell::default();
+        let size_of = |path: &Utf8Path| -> std::io::Result<u64> {
+            *sizes.borrow_mut().entry(path.to_string()).or_default() += 1;
+            Ok(bytes[path.as_str()].len() as u64)
+        };
         let read_head = |path: &Utf8Path, limit: usize| -> std::io::Result<Vec<u8>> {
             *heads.borrow_mut().entry(path.to_string()).or_default() += 1;
             let all = &bytes[path.as_str()];
@@ -11565,62 +11730,67 @@ while True:
         )
         .expect("under the cap");
 
-        let screen =
-            screen_text_routes(files, read_head, read, Some(size)).expect("every read succeeds");
+        let screen = screen_text_routes(files, size_of, read_head, read, Some(size), limits)
+            .expect("every read succeeds");
 
-        let once = |paths: &[&str]| -> BTreeMap<String, usize> {
-            paths.iter().map(|p| ((*p).to_owned(), 1)).collect()
+        let counted = |paths: &[(&str, usize)]| -> BTreeMap<String, usize> {
+            paths.iter().map(|(p, n)| ((*p).to_owned(), *n)).collect()
         };
+        let plain_text = [
+            "big.bin",
+            "big.txt",
+            "blob",
+            "cut_key",
+            "deploy_key",
+            "disk.img",
+            "huge.log",
+            "late_key",
+            "late_nul.txt",
+            "notes.txt",
+            "wide.txt",
+        ];
         assert_eq!(
-            heads.into_inner(),
-            once(&[
-                "big.bin",
-                "big.txt",
-                "blob",
-                "cut_key",
-                "deploy_key",
-                "late_key",
-                "notes.txt",
-                "wide.txt",
-            ]),
-            "each plain-text file's head is read once, no other route's"
+            sizes.take(),
+            counted(&plain_text.map(|p| (p, 1))),
+            "each plain-text file's size is asked once, no other route's"
         );
         assert_eq!(
-            wholes.into_inner(),
-            once(&[
-                ".env.example",
-                "big.txt",
-                "cut_key",
-                "late_key",
-                "rows.jsonl",
-                "wide.txt"
-            ]),
-            "a plain-text file longer than its head is read whole, once, big.bin never; \
-             a JSONL file and an env template once"
+            heads.take(),
+            counted(
+                &plain_text
+                    .map(|p| (p, 1))
+                    .into_iter()
+                    .filter(|(p, _)| *p != "huge.log")
+                    .collect::<Vec<_>>()
+            ),
+            "each plain-text file's head is read once, none over the limit, no other route's"
         );
+        assert_eq!(
+            wholes.take(),
+            counted(&[
+                (".env.example", 1),
+                ("big.txt", 1),
+                ("cut_key", 1),
+                ("late_key", 1),
+                ("late_nul.txt", 1),
+                ("rows.jsonl", 1),
+                ("wide.txt", 1),
+            ]),
+            "a plain-text file longer than its head is read whole, once, big.bin, disk.img \
+             and huge.log never; a JSONL file and an env template once"
+        );
+        use crate::not_read::NotReadReason::{KeyOrCertificate, NotText, OverSizeLimit};
         assert_eq!(
             screen.left_out,
             [
-                (
-                    crate::not_read::NotReadReason::NotText,
-                    Utf8PathBuf::from("big.bin")
-                ),
-                (
-                    crate::not_read::NotReadReason::NotText,
-                    Utf8PathBuf::from("blob")
-                ),
-                (
-                    crate::not_read::NotReadReason::KeyOrCertificate,
-                    Utf8PathBuf::from("cut_key")
-                ),
-                (
-                    crate::not_read::NotReadReason::KeyOrCertificate,
-                    Utf8PathBuf::from("deploy_key")
-                ),
-                (
-                    crate::not_read::NotReadReason::KeyOrCertificate,
-                    Utf8PathBuf::from("late_key")
-                ),
+                (NotText, Utf8PathBuf::from("big.bin")),
+                (NotText, Utf8PathBuf::from("blob")),
+                (KeyOrCertificate, Utf8PathBuf::from("cut_key")),
+                (KeyOrCertificate, Utf8PathBuf::from("deploy_key")),
+                (NotText, Utf8PathBuf::from("disk.img")),
+                (OverSizeLimit, Utf8PathBuf::from("huge.log")),
+                (KeyOrCertificate, Utf8PathBuf::from("late_key")),
+                (NotText, Utf8PathBuf::from("late_nul.txt")),
             ]
         );
         let kept: Vec<&str> = screen.kept.iter().map(|f| f.path.as_str()).collect();
@@ -11636,6 +11806,121 @@ while True:
             ]
         );
         assert!(screen.failures.is_empty(), "{:?}", screen.failures);
+        // The held budget takes big.txt and notes.txt; wide.txt is past it.
+        let held: Vec<(&str, bool)> = screen
+            .kept
+            .iter()
+            .zip(&screen.held)
+            .map(|(file, held)| {
+                if let Some(src) = held {
+                    assert_eq!(src, &bytes[file.path.as_str()], "{}", file.path);
+                }
+                (file.path.as_str(), held.is_some())
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (".env.example", false),
+                ("big.txt", true),
+                ("notes.txt", true),
+                ("rows.jsonl", false),
+                ("src/lib.rs", false),
+                ("wide.txt", false),
+            ]
+        );
+
+        // The build: held bytes go to the runner unread; only wide.txt, past
+        // the budget, is read again, and every plain-text file reaches the
+        // runner with its bytes.
+        for (file, held) in screen.kept.iter().zip(screen.held) {
+            let src = build_bytes(file, held, size_of, read, limits.max_bytes)
+                .expect("nothing changed since the screen");
+            assert_eq!(
+                src.is_some(),
+                file.route == Route::PlainText,
+                "{}",
+                file.path
+            );
+        }
+        assert_eq!(
+            sizes.take(),
+            counted(&[("wide.txt", 1)]),
+            "only the file past the budget is asked again"
+        );
+        assert_eq!(
+            wholes.take(),
+            counted(&[("wide.txt", 1)]),
+            "the build reads no held plain-text file again"
+        );
+    }
+
+    /// A plain-text file the build reads again is checked again on the bytes
+    /// it builds: one that grew past the limit, holds a key or a NUL byte
+    /// now refuses, and one over the limit by its size is never read.
+    #[test]
+    fn a_plain_text_file_read_again_is_checked_again() {
+        use std::cell::Cell;
+        let max_bytes = 64;
+        let cases: [(&str, u64, Vec<u8>, Option<crate::not_read::NotReadReason>); 5] = [
+            ("unchanged", 9, b"one\ntwo\n".to_vec(), None),
+            (
+                "over the limit by size",
+                max_bytes + 1,
+                Vec::new(),
+                Some(crate::not_read::NotReadReason::OverSizeLimit),
+            ),
+            (
+                "grew past the limit",
+                9,
+                vec![b'a'; 65],
+                Some(crate::not_read::NotReadReason::OverSizeLimit),
+            ),
+            (
+                "now holds a key",
+                9,
+                fake_openssh_key().into_bytes(),
+                Some(crate::not_read::NotReadReason::KeyOrCertificate),
+            ),
+            (
+                "now holds a NUL",
+                9,
+                b"one\0two".to_vec(),
+                Some(crate::not_read::NotReadReason::NotText),
+            ),
+        ];
+        for (case, size, src, refused) in cases {
+            let reads = Cell::new(0);
+            let got = reread_plain_text(
+                Utf8Path::new("notes.txt"),
+                |_| Ok(size),
+                |_| {
+                    reads.set(reads.get() + 1);
+                    Ok(src.clone())
+                },
+                max_bytes,
+            );
+            match (refused, got) {
+                (None, Ok(built)) => assert_eq!(built, src, "{case}"),
+                (Some(reason), Err(error)) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{case}");
+                    assert!(
+                        error.to_string().contains(reason.label()),
+                        "{case}: {error}"
+                    );
+                    assert!(
+                        error.to_string().contains("run the ingest again"),
+                        "{case}: {error}"
+                    );
+                }
+                (want, got) => panic!("{case}: wanted {want:?}, got {got:?}"),
+            }
+            assert_eq!(
+                reads.get(),
+                usize::from(size <= max_bytes),
+                "{case}: a file over the limit by its size is never read"
+            );
+        }
     }
 
     /// The refusal switch brings back the refusal: every text file with no
@@ -12052,45 +12337,57 @@ while True:
     /// The plain-text route cuts at the declared split size, so an ingest with
     /// plain-text files and no size has nothing to cut at: it refuses by file
     /// before any write rather than keeping each file whole under a size
-    /// nobody chose.
+    /// nobody chose. It leads with the ignore list, which works in every
+    /// mode, and never names `split_max_chars` where that field is refused:
+    /// with no embeddings, or under the `reject` fallback.
     #[tokio::test]
     async fn plain_text_without_a_split_size_refuses_before_any_write() {
+        use crate::unparseable::NoSplitSize;
         let key = fake_openssh_key();
         let repo = repo_with(&[("notes.txt", NOTES), ("deploy_key", key.as_str())]);
         std::fs::write(repo.path().join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).expect("binary");
-        let artifact = ArtifactRef::new("github.com/me/no-size", "main").unwrap();
-        let storage = embedding_store().await;
-        let observer = storage.clone();
-        let (blobs, _bd) = blob_store();
-        let err = embedding_pipeline(storage, blobs)
-            .ingest(
-                &utf8_root(&repo),
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-            )
-            .await
-            .expect_err("no size declared");
-        let IngestError::PlainTextNeedsSplitSize(refusal) = &err else {
-            panic!("expected PlainTextNeedsSplitSize, got {err:?}");
-        };
-        assert_eq!(refusal.files, [Utf8PathBuf::from("notes.txt")]);
-        assert_eq!(
-            left_out_files(&refusal.not_read),
-            ["blob.bin", "deploy_key"],
-            "the refusal names what was left out"
-        );
-        for part in [
-            "split_max_chars",
-            "ignore list",
-            "`deploy_key`",
-            "`blob.bin`",
+        for (case, structural, why) in [
+            ("no embeddings", true, NoSplitSize::NoEmbeddings),
+            ("reject fallback", false, NoSplitSize::FallbackRejects),
         ] {
-            assert!(
-                err.to_string().contains(part),
-                "{part:?} missing from {err}"
+            let artifact = ArtifactRef::new("github.com/me/no-size", "main").unwrap();
+            let storage = embedding_store().await;
+            let observer = storage.clone();
+            let (blobs, _bd) = blob_store();
+            let pipeline = if structural {
+                pipeline(storage, blobs).with_structural_only()
+            } else {
+                embedding_pipeline(storage, blobs)
+            };
+            let err = pipeline
+                .ingest(
+                    &utf8_root(&repo),
+                    artifact.clone(),
+                    Snapshot::committed(1).unwrap(),
+                )
+                .await
+                .expect_err("no size declared");
+            let IngestError::PlainTextNeedsSplitSize(refusal) = &err else {
+                panic!("{case}: expected PlainTextNeedsSplitSize, got {err:?}");
+            };
+            assert_eq!(refusal.files, [Utf8PathBuf::from("notes.txt")], "{case}");
+            assert_eq!(refusal.why, why, "{case}");
+            assert_eq!(
+                left_out_files(&refusal.not_read),
+                ["blob.bin", "deploy_key"],
+                "{case}: the refusal names what was left out"
             );
+            let text = err.to_string();
+            for part in [
+                ": add them to this call's ignore list",
+                "`deploy_key`",
+                "`blob.bin`",
+            ] {
+                assert!(text.contains(part), "{case}: {part:?} missing from {text}");
+            }
+            assert!(!text.contains("split_max_chars"), "{case}: {text}");
+            assert_untouched(&observer, &artifact).await;
         }
-        assert_untouched(&observer, &artifact).await;
     }
 
     /// Every `*.env` file is left out like `.env`, in any case spelling and

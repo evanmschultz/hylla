@@ -420,6 +420,7 @@ mod file_root_kind_lockstep_tests {
                 version,
                 &crate::source::SourceTree::dir(root),
                 file,
+                None,
                 Some(size),
                 hylla_model::Splitter::Lines,
             )

@@ -371,7 +371,7 @@ describe("IngestLauncher", () => {
     expect(screen.queryByTestId("ingest-not-read")).toBeNull();
   });
 
-  it("names a key and a file that is not text, each by its reason", async () => {
+  it("names a key, a file that is not text and one over the size limit, each by its reason", async () => {
     const ingestStart = vi.fn(async () => ({
       nodes_written: 1,
       not_read: {
@@ -382,6 +382,11 @@ describe("IngestLauncher", () => {
             files: ["server.pem"],
           },
           { reason: "not_text", group: "blob.bin", files: ["blob.bin"] },
+          {
+            reason: "over_size_limit",
+            group: "huge.log",
+            files: ["huge.log"],
+          },
         ],
       },
     }));
@@ -391,11 +396,14 @@ describe("IngestLauncher", () => {
     await ingest("/work/keys");
 
     const notRead = await screen.findByTestId("ingest-not-read");
-    expect(within(notRead).getByText("Not read: 2 files")).toBeTruthy();
+    expect(within(notRead).getByText("Not read: 3 files")).toBeTruthy();
     expect(notRead.textContent).toContain(
       "Private key or certificate, never read: server.pem",
     );
     expect(notRead.textContent).toContain("Not text: blob.bin");
+    expect(notRead.textContent).toContain(
+      "Over the plain-text size limit: huge.log",
+    );
     expect(notRead.textContent).not.toContain("undefined");
   });
 

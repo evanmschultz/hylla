@@ -3947,6 +3947,7 @@ mod tests {
                 "no split size",
                 IngestError::PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize {
                     files: vec!["notes.txt".into()],
+                    why: hylla_ingest::NoSplitSize::NoEmbeddings,
                     not_read: hylla_ingest::NotRead::default(),
                 }),
             ),
@@ -3979,6 +3980,16 @@ mod tests {
                 assert_eq!(
                     body["plain_text_needs_split_size"]["files"],
                     serde_json::json!(["notes.txt"]),
+                    "{body}"
+                );
+                assert_eq!(
+                    body["plain_text_needs_split_size"]["why"], "no_embeddings",
+                    "{body}"
+                );
+                let text = body["error"].as_str().expect("the refusal text");
+                assert!(
+                    text.contains(": add them to this call's ignore list")
+                        && !text.contains("split_max_chars"),
                     "{body}"
                 );
             }
