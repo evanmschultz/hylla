@@ -1161,3 +1161,165 @@ fn wait_needs_hosted_and_hosted_takes_no_other_proof() {
     assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
     assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
 }
+
+impl Land {
+    /// Pushes the lane's commit, moves origin's main, and merges it into the lane as lane sync
+    /// does; returns the lane's new head, a merge of main on top of the pushed one.
+    fn merge_main_on_top(&self) -> String {
+        self.push_by_hand(&self.head);
+        self.fx.advance_origin("d.txt", "d\n");
+        self.fx.git(&self.lane, &["fetch", "-q", "origin"]);
+        self.fx
+            .git(&self.lane, &["merge", "-q", "--no-edit", "origin/main"]);
+        self.fx.head(&self.lane)
+    }
+}
+
+fn hosted_proof(l: &Land, h: &str) -> String {
+    format!(
+        "{}|run --locked --quiet --package xtask -- gate-proof --hosted {REPO} {h}",
+        l.fx.main
+    )
+}
+
+#[test]
+fn a_lane_with_only_merges_of_main_on_its_pushed_head_lands_that_head_and_pushes_nothing() {
+    let l = Land::new();
+    let r = l.head.clone();
+    let local = l.merge_main_on_top();
+    assert_ne!(local, r);
+    l.proof(&format!("gate-proof: hosted {r} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert_eq!(
+        first_line(&out),
+        format!(
+            "judging the pushed head {r}, not the lane's head {local}: every commit between them is a merge of origin/main that git redoes to the same tree, so nothing is pushed"
+        )
+    );
+    assert_eq!(l.ref_updates("feat-l"), 1, "only the push by hand");
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(r.as_str()));
+    assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &r); 2]);
+    assert!(
+        l.gh_calls()
+            .contains(&format!("pr merge 1 --merge --match-head-commit={r}")),
+        "{:?}",
+        l.gh_calls()
+    );
+    let m = l.merged(1);
+    let second =
+        l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
+    assert_eq!(second.trim(), r);
+    assert!(
+        stdout(&out).contains(&format!("landed {r} as {m} (#1)")),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(l.fx.head(&l.lane), local, "the lane keeps its head");
+
+    // A second run finds the landing by the pushed head and writes nothing.
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains(&format!("already landed {r} as {m} (#1)")),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(l.ref_updates("feat-l"), 1);
+}
+
+#[test]
+fn a_pending_check_on_the_pushed_head_exits_75_and_pushes_nothing() {
+    let l = Land::new();
+    let r = l.head.clone();
+    l.merge_main_on_top();
+    l.proof(
+        &format!("gate-proof: hosted-pending {r}: the gate check is in_progress; run {RUN}"),
+        3,
+    );
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 75, "{}\n{}", stdout(&out), stderr(&out));
+    assert_eq!(l.ref_updates("feat-l"), 1);
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(r.as_str()));
+    assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &r)]);
+}
+
+#[test]
+fn a_lane_with_more_than_clean_merges_of_main_on_its_pushed_head_pushes_its_head() {
+    // A real commit after the merge, and a merge that holds a hand-made change.
+    for amend in [false, true] {
+        let l = Land::new();
+        l.merge_main_on_top();
+        if amend {
+            l.fx.write(&l.lane, "e.txt", "e\n");
+            l.fx.git(&l.lane, &["add", "e.txt"]);
+            l.fx.git(&l.lane, &["commit", "-q", "--amend", "--no-edit"]);
+        } else {
+            l.fx.commit_in(&l.lane, "e.txt", "e\n");
+        }
+        let local = l.fx.head(&l.lane);
+        l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
+        let out = l.land(&["--as", "orch", "--hosted"]);
+        assert_eq!(code(&out), 0, "{amend}: {}\n{}", stdout(&out), stderr(&out));
+        assert!(
+            !stdout(&out).contains("pushed head"),
+            "{amend}: {}",
+            stdout(&out)
+        );
+        assert_eq!(l.ref_updates("feat-l"), 2, "{amend}");
+        assert_eq!(l.origin_ref("feat-l").as_deref(), Some(local.as_str()));
+        assert_eq!(
+            l.cargo_calls(),
+            vec![hosted_proof(&l, &local); 2],
+            "{amend}"
+        );
+        let m = l.merged(1);
+        let second =
+            l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
+        assert_eq!(second.trim(), local, "{amend}");
+    }
+}
+
+#[test]
+fn a_pushed_head_whose_check_did_not_pass_gives_way_to_the_lanes_head() {
+    let l = Land::new();
+    let r = l.head.clone();
+    let local = l.merge_main_on_top();
+    l.proof_at(
+        1,
+        &format!("gate-proof: not-hosted {r}: origin/main moved by more than docs or rules"),
+        1,
+    );
+    l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains(&format!(
+            "the pushed head {r} has no passing hosted gate (origin/main moved by more than docs or rules); pushing the lane's head {local}"
+        )),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(l.ref_updates("feat-l"), 2);
+    assert_eq!(
+        l.cargo_calls(),
+        vec![
+            hosted_proof(&l, &r),
+            hosted_proof(&l, &local),
+            hosted_proof(&l, &local)
+        ]
+    );
+    assert!(
+        l.gh_calls()
+            .contains(&format!("pr merge 1 --merge --match-head-commit={local}")),
+        "{:?}",
+        l.gh_calls()
+    );
+    assert_eq!(
+        l.gh_calls()
+            .iter()
+            .filter(|c| c.starts_with("pr create"))
+            .count(),
+        1
+    );
+}
