@@ -685,17 +685,21 @@ mod tests {
             })
         }
 
-        /// Runs `work` on the host and waits for its answer.
-        fn block<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> T {
+        /// Runs `work`, named `job` in a failure, on the host and waits for its answer.
+        fn block<T: Send + 'static>(
+            &self,
+            job: &'static str,
+            work: impl Future<Output = T> + Send + 'static,
+        ) -> T {
             let (answer, heard) = mpsc::channel();
             self.queue
                 .send(Box::pin(async move {
                     let _ = answer.send(work.await);
                 }))
                 .expect("the host takes jobs");
-            heard
-                .recv_timeout(BOUND)
-                .unwrap_or_else(|e| panic!("waited {BOUND:?} for the host to run a job: {e}"))
+            heard.recv_timeout(BOUND).unwrap_or_else(|e| {
+                panic!("waited {BOUND:?} for the host to run the job {job:?}: {e}")
+            })
         }
     }
 
@@ -769,7 +773,9 @@ mod tests {
         }
     }
 
-    /// A real settings database under the check's data root, with the shipped rows.
+    /// A settings database in memory, with the shipped rows, and the check's data root. Nothing
+    /// here reads the settings file by its path, so none is made: a new file's first open runs
+    /// every migration with a disk flush each, which is set-up and not what a check measures.
     struct Store {
         dirs: DataDirs,
         settings: SettingsDb,
@@ -793,12 +799,11 @@ mod tests {
                 settings_db: under("settings.db"),
                 blobs: under("blobs"),
             };
-            let path = dirs.settings_db.path.to_string();
             let settings = exec
-                .block(async move { SettingsDb::open(path.as_str()).await })
+                .block("open the settings database", SettingsDb::open_in_memory())
                 .expect("open the settings database");
             let seeded = settings.clone();
-            let type_id = exec.block(async move {
+            let type_id = exec.block("seed the shipped rows", async move {
                 seeded
                     .seed_default_start_rows()
                     .await
@@ -826,7 +831,7 @@ mod tests {
         fn type_with_profile(&self, exec: &Exec, name: &str, profile: &str) -> String {
             let settings = self.settings.clone();
             let (name, profile) = (name.to_owned(), profile.to_owned());
-            exec.block(async move {
+            exec.block("store a type with a profile", async move {
                 let mut declared = settings
                     .agent_type_get_by_name(TYPE_NAME)
                     .await
@@ -847,7 +852,7 @@ mod tests {
         /// prompt, and gives its id.
         fn quiet_type(&self, exec: &Exec) -> String {
             let settings = self.settings.clone();
-            exec.block(async move {
+            exec.block("store a profile with no place for a prompt", async move {
                 let only_program = StartEntry {
                     component: ProfileName::parse("claude-program").expect("a name"),
                     optional: false,
@@ -895,9 +900,11 @@ mod tests {
         /// How many short ids were ever given.
         fn given(&self, exec: &Exec) -> usize {
             let settings = self.settings.clone();
-            exec.block(async move { settings.agent_short_ids_given().await })
-                .expect("read the given short ids")
-                .len()
+            exec.block("read the given short ids", async move {
+                settings.agent_short_ids_given().await
+            })
+            .expect("read the given short ids")
+            .len()
         }
     }
 
@@ -1059,7 +1066,7 @@ mod tests {
         let exec = Exec::new();
         let store = Store::new(&exec, &place.root);
         let settings = store.settings.clone();
-        exec.block(async move {
+        exec.block("store the wrapped program component", async move {
             let word = |text: &str| vec![StartPart::Text(text.to_owned())];
             settings
                 .start_component_update(
@@ -1128,7 +1135,7 @@ mod tests {
             Err(StartRefused::LineNotFilled)
         );
         let settings = store.settings.clone();
-        let no_model = exec.block(async move {
+        let no_model = exec.block("store a type with no model", async move {
             let mut declared = settings
                 .agent_type_get_by_name(TYPE_NAME)
                 .await
