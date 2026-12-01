@@ -38,9 +38,12 @@
 # just before the signing and deleted at the job's end whatever happened. Each secret reaches
 # only the step that needs it, by env. No secret is a command's argument: printf, a shell
 # builtin, pipes the certificate to base64; openssl reads the certificate's password from env;
-# awk reads the identity's name from its environment. Two values are arguments, and neither is a
-# secret of the repository: the team id (every signature carries it) and the password of the
-# job's own keychain, made in the job with openssl, which `security` takes only as an argument.
+# awk reads the identity's name from its environment. The password of the job's own keychain, made
+# in the job with openssl, is no argument either: `security` takes it only as a `-p` word of a
+# command, or else asks a person for it, so each command that needs it is sent on the input of `security -i`, one command per call, and the
+# call's exit code is that command's. One value is an argument, and it is no secret: the team id
+# (every signature carries it). The private key is imported non-extractable (`-x`), so nothing
+# can export it from the job's keychain.
 # The Tauri build gets no secret, so Tauri signs nothing; sign-stable.sh alone signs. After it,
 # each of the three programs must meet the Developer ID requirement for the team, which only a
 # certificate that Apple issued meets; scripts/update-from-github.sh checks the same.
@@ -54,15 +57,23 @@
 # release only when there is none, and moves the tag to its commit. Only the signing job writes to
 # the repository (`contents: write`, for the release), with the job's own token.
 #
-# ONE RUN AT A TIME. The concurrency group queues a newer run behind the one in progress and never
-# cancels it: a build that started finishes, and only the head check above keeps it from
-# publishing.
+# ONE RUN AT A TIME. The concurrency group, one per branch, queues a newer run behind the one in
+# progress and never cancels it: a build that started finishes, and only the head check above keeps
+# it from publishing. A run by hand on another branch is in a group of its own, so it never takes
+# the place of a waiting run of main.
 #
 # THE BUILD CACHE works as hosted-gate.yml's header says ("THE BUILD CACHE", "Source times"), under
-# its own key: this job builds the release profile, which no gate job shares. Its key holds the
-# lock files but no commit, so the cache keeps one entry per set of locks: only a push to main
-# saves it, only when the build passed, and only when no entry of that key exists yet. A later
-# push restores it and builds what changed since.
+# its own key: this job builds the release profile, which no gate job shares. Every crate of ours
+# that takes the shared version rebuilds on every run, because the version step changes that
+# version each run; so in practice only the third-party crates (and the crates of ours that keep
+# their own version) come from the cache. Its key holds the lock files but no commit, so the cache
+# keeps one entry per set of locks: only a push to main saves it, and only when no entry of that
+# key exists yet. As in hosted-gate.yml it is saved whenever the run was not cancelled, a failed
+# build too, so a cold build that runs out of time still leaves its third-party crates for the next
+# run. A job that reaches its own timeout counts as cancelled and saves nothing, so each build step
+# has a step timeout that ends it, as a failure, early enough for the save. An entry saved by a
+# build that did not finish stays partial until the locks change: later runs restore it and build
+# the rest, but do not save again.
 #
 # FREE ONLY WHILE THE REPOSITORY IS PUBLIC: the guard nightly.yml explains. macos-26 is a standard
 # runner (3 Apple M1 cores, 7 GB); never name a larger one.
@@ -83,7 +94,7 @@ permissions: {}
 
 # See "ONE RUN AT A TIME" in the header.
 concurrency:
-    group: app-update
+    group: app-update-${{ github.ref }}
     cancel-in-progress: false
 
 env:
@@ -246,11 +257,14 @@ jobs:
                   echo "version=$to" >> "$GITHUB_OUTPUT"
                   echo "the shared version of this build: $to (committed: $from, run ${RUN_NUMBER}); packages that move:$inherit"
 
+            # The step timeouts leave time for the save: see "THE BUILD CACHE" in the header.
             - name: Build the hylla program
+              timeout-minutes: 90
               run: cargo build --release --locked -p hylla-cli
 
             # Its beforeBuildCommand builds the front end the app embeds. Arguments after `--` go to cargo.
             - name: Build the Mac app
+              timeout-minutes: 60
               working-directory: app
               run: node_modules/.bin/tauri build --bundles app -- --locked
 
@@ -282,17 +296,17 @@ jobs:
 
             # See "THE BUILD CACHE" in the header.
             - name: Trim before the save
-              if: ${{ success() && env.SAVE_CACHE == 'true' && steps.cache.outputs.cache-hit != 'true' }}
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.cache.outputs.cache-hit != 'true' }}
               run: |
                   cargo xtask build-trim target --delete
                   cargo xtask build-trim app/src-tauri/target --delete
 
             - name: Record the built commit
-              if: ${{ success() && env.SAVE_CACHE == 'true' && steps.cache.outputs.cache-hit != 'true' }}
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.cache.outputs.cache-hit != 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ success() && env.SAVE_CACHE == 'true' && steps.cache.outputs.cache-hit != 'true' }}
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.cache.outputs.cache-hit != 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -349,14 +363,33 @@ jobs:
                   name: unsigned-mac-parts
                   path: ${{ runner.temp }}/in
 
+            # Into a folder of RUNNER_TEMP, outside the checkout. ditto turns an entry that climbs out
+            # (`../`, or a leading `/`) into one inside the folder, and keeps a link as a link without
+            # writing through it; still, every entry must lie under hylla-update/ and none may be a
+            # link, before and after the unpack.
             - name: Unpack the unsigned parts
               env:
                   VERSION: ${{ needs.build.outputs.version }}
               run: |
                   set -euo pipefail
-                  mkdir -p "$RUNNER_TEMP/out"
-                  ditto -x -k "$RUNNER_TEMP/in/unsigned.zip" "$RUNNER_TEMP/out"
-                  stage="$RUNNER_TEMP/out/hylla-update"
+                  zip="$RUNNER_TEMP/in/unsigned.zip"
+                  out="$RUNNER_TEMP/out"
+                  while IFS= read -r name; do
+                      case "/$name/" in
+                          */../*|*/./*) echo "::error::the parts hold the entry $name, which climbs out"; exit 1 ;;
+                          /hylla-update/*) ;;
+                          *) echo "::error::the parts hold the entry $name, outside hylla-update/"; exit 1 ;;
+                      esac
+                  done < <(/usr/bin/zipinfo -1 "$zip")
+                  if /usr/bin/zipinfo "$zip" | grep -q '^l'; then
+                      echo "::error::the parts hold a link"; exit 1
+                  fi
+                  mkdir -p "$out"
+                  ditto -x -k "$zip" "$out"
+                  test "$(ls -A "$out")" = hylla-update || { echo "::error::the unpack made more than hylla-update: $(ls -A "$out")"; exit 1; }
+                  links="$(find "$out" -type l)"
+                  test -z "$links" || { echo "::error::the unpacked parts hold a link: $links"; exit 1; }
+                  stage="$out/hylla-update"
                   { test -d "$stage/Hylla.app" && ! test -L "$stage/Hylla.app"; } || { echo "::error::the parts hold no Hylla.app"; exit 1; }
                   { test -f "$stage/hylla" && ! test -L "$stage/hylla"; } || { echo "::error::the parts hold no hylla program"; exit 1; }
                   test -f "$stage/Hylla.app/Contents/MacOS/hylla-sessions" || { echo "::error::the bundle carries no hylla-sessions"; exit 1; }
@@ -385,12 +418,18 @@ jobs:
                   /usr/bin/openssl pkcs12 -in "$dir/given.p12" -passin env:APPLE_CERTIFICATE_PASSWORD -nodes \
                       | /usr/bin/openssl pkcs12 -export -passout env:KC_PASSWORD -out "$dir/signing.p12"
                   rm -f "$dir/given.p12"
-                  security create-keychain -p "$KC_PASSWORD" "$kc"
+                  # The keychain's password goes on the input of `security -i`, never as an argument:
+                  # one command per call, so the exit code is that command's. The interactive mode
+                  # splits a line at spaces, so no path here may hold a space or a quote.
+                  case "$kc$dir" in *[[:space:]\"\']*) echo "::error::RUNNER_TEMP holds a space or a quote"; exit 1 ;; esac
+                  with_password() { printf '%s\n' "$1" | security -i > /dev/null; }
+                  with_password "create-keychain -p $KC_PASSWORD $kc"
                   security set-keychain-settings -lut 3600 "$kc"
-                  security unlock-keychain -p "$KC_PASSWORD" "$kc"
-                  security import "$dir/signing.p12" -k "$kc" -P "$KC_PASSWORD" -T /usr/bin/codesign
+                  with_password "unlock-keychain -p $KC_PASSWORD $kc"
+                  # -x: the private key is not extractable from the keychain.
+                  with_password "import $dir/signing.p12 -k $kc -P $KC_PASSWORD -x -T /usr/bin/codesign"
                   rm -f "$dir/signing.p12"
-                  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASSWORD" "$kc" > /dev/null
+                  with_password "set-key-partition-list -S apple-tool:,apple:,codesign: -s -k $KC_PASSWORD $kc"
                   # codesign finds an identity only in a keychain of the search list.
                   existing=()
                   while IFS= read -r line; do
@@ -423,6 +462,8 @@ jobs:
             - name: Receipt and archive
               run: |
                   set -euo pipefail
+                  # The receipt is written here alone: none from the parts survives.
+                  rm -f "$STAGE/release.json"
                   /bin/bash scripts/stable-release-receipt.sh "$GITHUB_SHA" "$STAGE/hylla" "$STAGE/Hylla.app" 0 > "$STAGE/release.json"
                   cd "$RUNNER_TEMP/out"
                   ditto -c -k --keepParent hylla-update hylla-mac-arm64.zip

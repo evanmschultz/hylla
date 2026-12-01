@@ -2,7 +2,7 @@
 # Each test is a subshell on purpose, and its stand-ins replace script functions.
 # shellcheck source-path=SCRIPTDIR disable=SC2329,SC2030,SC2031
 # Tests for scripts/update-from-github.sh: the version order, the sum check, the unpack, the
-# Developer ID requirement, the commit order, and that main hands the unpacked parts to
+# Developer ID requirement, the commit order, the install script's match, and that main hands the unpacked parts to
 # stable-install.sh only when all of them pass, and removes its temporary folder on every way out.
 # Plain bash on macOS; it needs what the script needs (shasum, ditto, xattr, plutil, codesign, csreq,
 # git). Stand-ins replace the download (`fetch_release`), the installed app's version, the
@@ -51,17 +51,23 @@ setup() {
 }
 
 # make_repo: main's history as two commits in "origin", with a clone (the checkout the script runs
-# from) that knows only the first. Sets C1 and C2 and points the script at the clone.
+# from) that knows only the first. Both commits hold the same scripts/stable-install.sh, and the
+# script's INSTALL_SCRIPT is a copy of it. Sets C1 and C2 and points the script at the clone.
 make_repo() {
   test -d "$CASE/origin" && return
   local g=(git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false)
   "${g[@]}" init -q -b main "$CASE/origin" || exit 99
-  "${g[@]}" -C "$CASE/origin" commit -q --allow-empty -m one || exit 99
+  mkdir "$CASE/origin/scripts" || exit 99
+  printf 'the install script\n' > "$CASE/origin/scripts/stable-install.sh" || exit 99
+  "${g[@]}" -C "$CASE/origin" add scripts/stable-install.sh || exit 99
+  "${g[@]}" -C "$CASE/origin" commit -q -m one || exit 99
   C1="$(git -C "$CASE/origin" rev-parse HEAD)" || exit 99
   git clone -q "$CASE/origin" "$CASE/checkout" || exit 99
   "${g[@]}" -C "$CASE/origin" commit -q --allow-empty -m two || exit 99
   C2="$(git -C "$CASE/origin" rev-parse HEAD)" || exit 99
   CHECKOUT="$CASE/checkout"
+  INSTALL_SCRIPT="$CASE/stable-install.sh"
+  cp -- "$CASE/origin/scripts/stable-install.sh" "$INSTALL_SCRIPT" || exit 99
 }
 
 # installed_receipt <program's commit> <app's commit>: the receipt stable-install.sh keeps.
@@ -265,6 +271,29 @@ t_main_refuses_a_commit_unknown_after_the_fetch() (
   want_rc "$(run_main ABCDE12345 "$CASE/install.log")" 23
   want_out "is not known here, even after a fetch of main"
   ! grep -q '^install' "$CALLS" || fail "an install ran for an unknown commit"
+  want_tmp_empty
+)
+
+# A commit this checkout knows that is after the installed one but not on origin's main.
+t_main_refuses_a_commit_not_on_main() (
+  setup
+  stand_ins 0.0.17 0.0.16
+  git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
+    -C "$CHECKOUT" commit -q --allow-empty -m side || exit 99
+  NEW_COMMIT="$(git -C "$CHECKOUT" rev-parse HEAD)" || exit 99
+  want_rc "$(run_main ABCDE12345 "$CASE/install.log")" 23
+  want_out "the downloaded build's commit $NEW_COMMIT is not on origin's main"
+  ! grep -q '^install' "$CALLS" || fail "an install ran for a commit not on main"
+  want_tmp_empty
+)
+
+t_main_refuses_an_install_script_that_differs_from_the_builds() (
+  setup
+  stand_ins 0.0.17 0.0.16
+  printf 'an older install script\n' > "$INSTALL_SCRIPT" || exit 99
+  want_rc "$(run_main ABCDE12345 "$CASE/install.log")" 24
+  want_out "is not the one of the build's commit $C2; update this checkout"
+  ! grep -q '^install' "$CALLS" || fail "an install ran with another install script"
   want_tmp_empty
 )
 
