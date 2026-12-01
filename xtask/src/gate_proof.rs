@@ -16,7 +16,7 @@
 //!   `gate-proof: not-tooling <H>: <reason>`, exit 1;
 //! - with `--hosted`: `gate-proof: hosted <H> run <url>`, exit 0,
 //!   `gate-proof: not-hosted <H>: <reason>`, exit 1, or, while the hosted gate has no verdict yet
-//!   (no run, or its fan-in check queued or running), `gate-proof: hosted-pending <H>: <state>`,
+//!   (no run, its fan-in check queued or running, or its run not yet completed), `gate-proof: hosted-pending <H>: <state>`,
 //!   exit 3.
 //!
 //! `--hosted` asks no receipt: it reads, with `gh`, the check runs GitHub holds for the exact commit
@@ -508,6 +508,15 @@ pub(crate) fn read_hosted(
         )));
     }
     let conclusion = gate["conclusion"].as_str().unwrap_or("none");
+    // A re-run puts the run back in flight before its new attempt makes a new gate check, which
+    // waits on every other job, so the newest gate check is then an older attempt's verdict.
+    // Check runs name no attempt; the run's own status tells it.
+    if run["status"] != "completed" {
+        return Ok(Hosted::Pending(format!(
+            "a run for this commit is still in flight (the hosted gate's run is {}), so its last {HOSTED_CHECK} check, {conclusion}, is not its verdict yet; run {url}",
+            run["status"].as_str().unwrap_or("unknown")
+        )));
+    }
     match conclusion {
         "success" => Ok(Hosted::Landable(format!("run {url}"))),
         "skipped" => Ok(Hosted::Refused(format!(
@@ -1192,6 +1201,38 @@ mod tests {
             ],
         );
         assert!(matches!(v, Hosted::Landable(_)), "{v:?}");
+    }
+
+    #[test]
+    fn a_finished_gate_check_counts_only_once_its_run_is_completed() {
+        // (gate conclusion, run status, run conclusion, verdict kind)
+        for (gate, status, run_end, want) in [
+            ("failure", "in_progress", None, "pending"),
+            ("failure", "queued", None, "pending"),
+            ("cancelled", "in_progress", None, "pending"),
+            ("success", "in_progress", None, "pending"),
+            ("failure", "completed", Some("failure"), "refused"),
+            ("success", "completed", Some("success"), "landable"),
+        ] {
+            let v = verdict(
+                HH,
+                &[wf_run(HH, status, run_end)],
+                &[check(2, HOSTED_CHECK, HH, "completed", Some(gate))],
+            );
+            let got = match &v {
+                Hosted::Pending(s) => {
+                    assert!(
+                        s.contains("a run for this commit is still in flight")
+                            && s.contains(&format!("is {status}")),
+                        "{gate} {status}: {s}"
+                    );
+                    "pending"
+                }
+                Hosted::Refused(_) => "refused",
+                Hosted::Landable(_) => "landable",
+            };
+            assert_eq!(got, want, "{gate} {status}: {v:?}");
+        }
     }
 
     #[test]
