@@ -351,6 +351,23 @@ pub(super) struct SlotState {
     /// Every check of a slot's line fails, as one of a lock folder left with no holder file,
     /// until a test clears it.
     pub(super) holds_fails: bool,
+    /// The hold each build volume's own check reads, as a volume under its floor, until a test
+    /// clears it; a run on any other volume reads the plain hold. A hold on `disk` holds a run on
+    /// every volume, as the real slots read `disk`'s floor first.
+    pub(super) volume_holds: BTreeMap<PathBuf, String>,
+    /// The config's `disk`, which the harness sets as the service starts.
+    pub(super) disk: Option<PathBuf>,
+}
+
+impl SlotState {
+    /// The hold a test set that holds a run on `volume`: `disk`'s first, then the volume's own.
+    fn volume_hold(&self, volume: &Path) -> Option<&String> {
+        let disk = self
+            .disk
+            .as_ref()
+            .and_then(|disk| self.volume_holds.get(disk));
+        disk.or_else(|| self.volume_holds.get(volume))
+    }
 }
 
 pub(super) fn slot_path(i: usize) -> PathBuf {
@@ -358,6 +375,36 @@ pub(super) fn slot_path(i: usize) -> PathBuf {
 }
 
 impl Slots for TwoSlots {
+    fn hold_on(&self, volume: &Path) -> Option<Hold> {
+        let held = self.state.lock().unwrap().volume_hold(volume).cloned();
+        held.map(Hold::new).or_else(|| self.hold())
+    }
+
+    fn take_on(
+        &self,
+        holder: &str,
+        cap: Option<u32>,
+        volume: &Path,
+    ) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
+        if self.state.lock().unwrap().volume_hold(volume).is_some() {
+            return Ok(None);
+        }
+        match cap {
+            Some(cap) => self.take_within(holder, cap),
+            None => self.take(holder),
+        }
+    }
+
+    /// Both slots held, or the plain hold the slots' own words for every slot busy, whatever
+    /// hold a test set on a volume.
+    fn every_slot_busy(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.held.iter().all(Option::is_some)
+            || state.hold.as_ref().is_some_and(|reason| {
+                crate::heavy_queue::lock_slots::is_all_busy(&Hold::new(reason.clone()))
+            })
+    }
+
     fn hold(&self) -> Option<Hold> {
         let state = self.state.lock().unwrap();
         if let Some(reason) = &state.hold {
@@ -668,9 +715,16 @@ impl FactsReader for LaneFacts {
             self.gate.pass(request);
         }
         let checkout = request.checkout.canonicalize().ok();
-        let build_folder = checkout
-            .as_ref()
-            .and_then(|c| own_build_folder(&config.disk, c));
+        // The lane's own folder on the first build volume that holds it, else on `disk`.
+        let build_folder = checkout.as_ref().and_then(|c| {
+            let on = |volume: &Path| own_build_folder(volume, c);
+            config
+                .build_volumes()
+                .iter()
+                .filter_map(|volume| on(volume))
+                .find(|folder| folder.is_dir())
+                .or_else(|| on(&config.disk))
+        });
         let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
         let mut service_env = vec![("LANG".to_string(), self.lang.lock().unwrap().clone())];
         // An operator run's Cargo home must be known; the stand-in runner starts nothing, so no
@@ -961,6 +1015,7 @@ impl Harness {
     }
 
     pub(super) fn serve(&mut self) {
+        self.slots.state.lock().unwrap().disk = Some(self.config.disk.clone());
         // A stopped service's connection threads may hold its store or its outbox for a moment
         // after the stop.
         let service = once_free("the service never started", || {
@@ -2741,6 +2796,246 @@ fn a_take_that_finds_a_new_hold_shows_that_hold_not_no_free_slot() {
     ));
     let slots = h.slots.state.lock().unwrap();
     assert_eq!(slots.releases.len(), 1, "the one take is freed once");
+}
+
+#[test]
+fn a_build_volume_under_its_floor_holds_only_the_runs_that_build_on_it() {
+    let floor = "free space on the build volume is below the service's floor";
+    let h = Harness::start_edited(&["ada", "bo"], |root, config| {
+        // Bo's lane builds on the second volume, ada's on `disk`.
+        let gate = root.join("gate");
+        fs::create_dir_all(gate.join("hylla-build-bo")).unwrap();
+        fs::remove_dir(config.disk.join("hylla-build-bo")).unwrap();
+        config.build_volumes = Some(vec![config.disk.clone(), gate]);
+    });
+    let gate = h.config.disk.with_file_name("gate");
+    h.slots
+        .state
+        .lock()
+        .unwrap()
+        .volume_holds
+        .insert(gate, floor.into());
+    let b = h.submit("bo", "k1");
+    let deadline = Instant::now() + PATIENCE;
+    while h.list().hold.as_deref() != Some(floor) {
+        assert!(Instant::now() < deadline, "bo's volume never held it");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Ada, queued behind bo, builds on `disk`, which has room, so it goes first.
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    assert_eq!(h.list().hold.as_deref(), Some(floor), "bo still waits");
+    assert_eq!(h.runner.starts(), vec![a]);
+
+    h.slots.state.lock().unwrap().volume_holds.clear();
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish(id);
+        assert!(matches!(
+            h.wait(holder, id),
+            Reply::End {
+                state: State::Ok,
+                ..
+            }
+        ));
+    }
+}
+
+/// The floor holds of the harness's two build volumes, as the production slots word them.
+pub(super) const DISK_FLOOR: &str =
+    "free space on the build volume disk is below the service's floor";
+pub(super) const GATE_FLOOR: &str =
+    "free space on the build volume gate is below the service's floor";
+
+/// Bo's lane builds on a second build volume, `gate`; every other lane on `disk`.
+pub(super) fn bo_on_gate(root: &Path, config: &mut Config) {
+    let gate = root.join("gate");
+    fs::create_dir_all(gate.join("hylla-build-bo")).unwrap();
+    fs::remove_dir(config.disk.join("hylla-build-bo")).unwrap();
+    config.build_volumes = Some(vec![config.disk.clone(), gate]);
+}
+
+/// Sets the hold the slots read on the build volume `volume`, as one under its floor.
+pub(super) fn hold_volume(h: &Harness, volume: &Path, reason: &str) {
+    h.slots
+        .state
+        .lock()
+        .unwrap()
+        .volume_holds
+        .insert(volume.to_path_buf(), reason.into());
+}
+
+/// The queued runs, head first.
+pub(super) fn queue_of(h: &Harness) -> Vec<RunId> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    shared.lock().queue.iter().copied().collect()
+}
+
+/// One look at the queue's head, as the scheduler makes it, and the queue after it.
+pub(super) fn head_look(h: &Harness) -> (&'static str, Vec<RunId>) {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let look = match shared.head_to_read(&mut shared.lock()) {
+        Head::Read(_) => "read",
+        Head::Idle => "idle",
+        Head::Next => "next",
+    };
+    (look, queue_of(h))
+}
+
+/// Waits until `holder`'s run `id` ends ok.
+fn ends_ok(h: &Harness, holder: &str, id: RunId) {
+    assert!(matches!(
+        h.wait(holder, id),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+}
+
+/// Every `held` audit line for run `id` with `reason`.
+fn held_lines(h: &Harness, id: RunId, reason: &str) -> usize {
+    super::operator_job_tests::audit_lines(h, "held")
+        .into_iter()
+        .filter(|line| line["id"] == id.to_string() && line["reason"] == reason)
+        .count()
+}
+
+#[test]
+fn a_held_head_is_audited_once_however_many_runs_move_ahead_and_again_when_disk_holds_it() {
+    let h = Harness::start_edited(&["ada", "bo"], bo_on_gate);
+    let gate = h.config.disk.with_file_name("gate");
+    hold_volume(&h, &gate, GATE_FLOOR);
+    let b = h.submit("bo", "k1");
+    until_hold(&h, GATE_FLOOR);
+    // Ada builds on `disk`, which has room, so each of its runs moves ahead of bo's and starts.
+    let mut started = Vec::new();
+    for key in ["k1", "k2", "k3"] {
+        let a = h.submit("ada", key);
+        started.push(a);
+        assert_eq!(h.wait_starts(started.len()), started);
+        h.runner.finish(a);
+        ends_ok(&h, "ada", a);
+        until_hold(&h, GATE_FLOOR);
+    }
+    assert_eq!(
+        held_lines(&h, b, GATE_FLOOR),
+        1,
+        "one line for bo's one hold"
+    );
+
+    // `disk` goes short too, which holds a run on every volume: bo's head gets a line for that
+    // hold, and ada's next run waits behind it.
+    hold_volume(&h, &h.config.disk, DISK_FLOOR);
+    until_hold(&h, DISK_FLOOR);
+    let a = h.submit("ada", "k4");
+    assert_eq!(head_look(&h), ("idle", vec![b, a]));
+    assert_eq!(held_lines(&h, b, DISK_FLOOR), 1);
+    assert_eq!(held_lines(&h, b, GATE_FLOOR), 1);
+    h.slots.state.lock().unwrap().volume_holds.clear();
+    started.extend([b, a]);
+    assert_eq!(h.wait_starts(started.len()), started);
+    for (holder, id) in [("bo", b), ("ada", a)] {
+        h.runner.finish(id);
+        ends_ok(&h, holder, id);
+    }
+}
+
+/// Waits until the list shows `reason` as the hold.
+fn until_hold(h: &Harness, reason: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    while h.list().hold.as_deref() != Some(reason) {
+        assert!(
+            Instant::now() < deadline,
+            "the hold never read {reason:?}: {:?}",
+            h.list().hold
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A hold every run shares, beside bo's own volume under its floor.
+#[derive(Debug, Clone, Copy)]
+enum SharedHold {
+    /// The 1-minute load, which the measured slots read for every volume.
+    Load,
+    /// Both slots taken by other holders' runs.
+    EverySlotBusy,
+}
+
+#[test]
+fn a_run_on_another_volume_stays_put_under_a_hold_every_run_shares() {
+    for shared in [SharedHold::Load, SharedHold::EverySlotBusy] {
+        let h = Harness::start_edited(&["ada", "bo", "cy", "dee"], bo_on_gate);
+        let mut first = Vec::new();
+        match shared {
+            SharedHold::Load => {
+                h.slots.state.lock().unwrap().hold =
+                    Some("the 1-minute load is at or over the service's limit".into());
+            }
+            SharedHold::EverySlotBusy => {
+                first = vec![h.submit("cy", "k1"), h.submit("dee", "k1")];
+                assert_eq!(h.wait_starts(2), first, "{shared:?}");
+            }
+        }
+        hold_volume(&h, &h.config.disk.with_file_name("gate"), GATE_FLOOR);
+        let b = h.submit("bo", "k1");
+        until_hold(&h, GATE_FLOOR);
+        let a = h.submit("ada", "k1");
+        assert_eq!(head_look(&h), ("idle", vec![b, a]), "{shared:?}");
+        assert_eq!(h.runner.starts(), first, "{shared:?}: nothing more started");
+
+        // Once the shared hold lifts, ada's run moves ahead of bo's, which its volume still holds.
+        match shared {
+            SharedHold::Load => h.slots.state.lock().unwrap().hold = None,
+            SharedHold::EverySlotBusy => {
+                h.runner.finish(first[0]);
+                ends_ok(&h, "cy", first[0]);
+            }
+        }
+        let mut started = first.clone();
+        started.push(a);
+        assert_eq!(h.wait_starts(started.len()), started, "{shared:?}");
+        assert_eq!(queue_of(&h), vec![b], "{shared:?}");
+        h.slots.state.lock().unwrap().volume_holds.clear();
+        if let SharedHold::EverySlotBusy = shared {
+            h.runner.finish(first[1]);
+            ends_ok(&h, "dee", first[1]);
+        }
+        started.push(b);
+        assert_eq!(h.wait_starts(started.len()), started, "{shared:?}");
+        for (holder, id) in [("ada", a), ("bo", b)] {
+            h.runner.finish(id);
+            ends_ok(&h, holder, id);
+        }
+    }
+}
+
+#[test]
+fn with_no_run_queued_the_list_shows_the_hold_of_each_build_volume() {
+    let h = Harness::start_edited(&["ada", "bo"], bo_on_gate);
+    let gate = h.config.disk.with_file_name("gate");
+    assert_eq!(h.list().hold, None);
+    hold_volume(&h, &gate, GATE_FLOOR);
+    assert_eq!(
+        h.list().hold.as_deref(),
+        Some(GATE_FLOOR),
+        "a volume short alone"
+    );
+    hold_volume(&h, &h.config.disk, DISK_FLOOR);
+    assert_eq!(
+        h.list().hold.as_deref(),
+        Some(DISK_FLOOR),
+        "`disk`'s floor holds a run on every volume, so it is the one hold shown"
+    );
+    h.slots.state.lock().unwrap().hold =
+        Some("the 1-minute load is at or over the service's limit".into());
+    h.slots.state.lock().unwrap().volume_holds.clear();
+    assert_eq!(
+        h.list().hold.as_deref(),
+        Some("the 1-minute load is at or over the service's limit"),
+        "a hold every volume shares, once"
+    );
 }
 
 #[test]
