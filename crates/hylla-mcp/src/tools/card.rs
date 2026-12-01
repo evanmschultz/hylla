@@ -11296,6 +11296,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn card_read_bounds_the_encoded_reply_and_keeps_serving() {
+        use serde_json::{Value, json};
+
+        const BUDGET: usize = 4096;
+        const LARGE: &str = "quote-card";
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        // The body alone fits. Escaping it in even one JSON string does not.
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Card,
+                key: LARGE.into(),
+                author: Author::new("orchestrator").expect("author"),
+                body: "\"".repeat(2100),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("quote card");
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .setting_set(
+                hylla_settings::BOARD_REPLY_KEY,
+                &json!({"max_wire_bytes": BUDGET}),
+            )
+            .await
+            .expect("reply settings");
+        let bound = server(Some(work), None)
+            .await
+            .with_settings(settings.clone());
+        let (running, mut client) = crate::tests_session_end::serve_fixture(bound, 64 * 1024).await;
+        let read = |id: &str, key: &str| {
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": "hylla_card_get", "arguments": {"card_id": key}}
+            })
+        };
+        let mut card_frame = 0;
+        for (id, key) in [("before", CARD), ("oversize", LARGE), ("after", CARD)] {
+            client.send(&read(id, key)).await;
+            let (bytes, reply) = client.frame().await.expect("card read answered");
+            assert_eq!(reply["id"], id);
+            assert!(bytes <= BUDGET, "{id}: {bytes} bytes exceeds {BUDGET}");
+            if key == LARGE {
+                let error = &reply["error"];
+                assert!(reply.get("result").is_none() && error["code"].is_i64());
+                let details = &error["data"];
+                assert_eq!(details["hylla_error"], "board-reply-item-too-large");
+                assert_eq!(details["card_id"], LARGE);
+                assert_eq!(details["field"], "body");
+                assert_eq!(details["max_wire_bytes"], BUDGET);
+            } else {
+                let text = reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("card result");
+                let card: Value = serde_json::from_str(text).expect("card JSON");
+                assert_eq!(card["card_id"], CARD);
+                assert_eq!(card["body"], "card");
+                card_frame = bytes;
+            }
+        }
+
+        // The counted length is the frame's real length: a budget of exactly that many
+        // bytes serves it, and one byte less refuses it with that count.
+        for (id, budget, served) in [
+            ("exact", card_frame, true),
+            ("under", card_frame - 1, false),
+        ] {
+            settings
+                .setting_set(
+                    hylla_settings::BOARD_REPLY_KEY,
+                    &json!({"max_wire_bytes": budget}),
+                )
+                .await
+                .expect("reply settings");
+            client.send(&read(id, CARD)).await;
+            let (bytes, reply) = client.frame().await.expect("card read answered");
+            assert_eq!(reply["id"], id);
+            if served {
+                assert_eq!(bytes, budget, "{reply}");
+                assert!(reply.get("result").is_some(), "{reply}");
+            } else {
+                assert_eq!(
+                    reply["error"]["data"]["hylla_error"],
+                    "board-reply-too-large"
+                );
+                assert_eq!(reply["error"]["data"]["wire_bytes"], card_frame);
+            }
+        }
+
+        // A malformed row refuses the read and names the row.
+        settings
+            .setting_set(
+                hylla_settings::BOARD_REPLY_KEY,
+                &json!({"max_wire_byte": BUDGET}),
+            )
+            .await
+            .expect("raw write");
+        client.send(&read("malformed", CARD)).await;
+        let (_, reply) = client.frame().await.expect("card read answered");
+        let message = reply["error"]["message"].as_str().expect("error message");
+        assert!(
+            message.contains(hylla_settings::BOARD_REPLY_KEY),
+            "{message}"
+        );
+        drop(client);
+        running.waiting().await.expect("serve joined");
+    }
+
+    #[tokio::test]
     async fn pending_reports_corrupt_projection_without_hiding_unrelated_items() {
         use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
         use hylla_work::ReceiptStage;

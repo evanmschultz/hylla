@@ -15,6 +15,7 @@ pub mod authority;
 pub mod authority_gate;
 pub mod board_channel;
 pub mod board_columns;
+mod board_reply;
 pub mod error;
 pub mod filter;
 mod input_schema;
@@ -1466,8 +1467,23 @@ impl HyllaServer {
                 .ask_for_settings_change(vec![call], None, context)
                 .await;
         }
+        let board_read = board_reply::read_name(request.name.as_ref());
+        let id = context.id.clone();
+        let version = context.protocol_version();
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        Self::route_call(tcc).await
+        let mut result = Self::route_call(tcc).await?;
+        if let (Some(name), Some(settings)) = (board_read, self.settings.as_ref())
+            && let Some(policy) = settings.board_reply().await.map_err(|e| {
+                rmcp::ErrorData::internal_error(
+                    format!("cannot read the board reply budget: {e}"),
+                    None,
+                )
+            })?
+        {
+            board_reply::wire_shape(&mut result, version.as_ref());
+            board_reply::check(name, &id, &result, policy.max_wire_bytes.get())?;
+        }
+        Ok(result)
     }
 
     /// Runs one call through the router and takes its finished result
@@ -5326,7 +5342,7 @@ mod tests_session_end {
     }
 
     impl Client {
-        async fn send(&mut self, line: &serde_json::Value) {
+        pub(crate) async fn send(&mut self, line: &serde_json::Value) {
             let writes = self.writes.as_mut().expect("client still writing");
             writes
                 .write_all(format!("{line}\n").as_bytes())
@@ -5337,15 +5353,22 @@ mod tests_session_end {
 
         /// The next line the serve wrote; `None` once it closed its end.
         pub(crate) async fn line(&mut self) -> Option<serde_json::Value> {
-            let mut raw = String::new();
+            self.frame().await.map(|(_, value)| value)
+        }
+
+        pub(crate) async fn frame(&mut self) -> Option<(usize, serde_json::Value)> {
+            let mut raw = Vec::new();
             let read = self
                 .reads
                 .as_mut()
                 .expect("client still reading")
-                .read_line(&mut raw)
+                .read_until(b'\n', &mut raw)
                 .await
                 .expect("read from the serve");
-            (read > 0).then(|| serde_json::from_str(&raw).expect("a JSON-RPC line"))
+            (read > 0).then(|| {
+                assert_eq!(raw.last(), Some(&b'\n'), "incomplete JSON-RPC frame");
+                (read, serde_json::from_slice(&raw).expect("a JSON-RPC line"))
+            })
         }
     }
 
@@ -5365,6 +5388,13 @@ mod tests_session_end {
     pub(crate) async fn served_through(
         capacity: usize,
     ) -> (RunningService<RoleServer, HyllaServer>, Client) {
+        serve_fixture(server().await, capacity).await
+    }
+
+    pub(crate) async fn serve_fixture(
+        server: HyllaServer,
+        capacity: usize,
+    ) -> (RunningService<RoleServer, HyllaServer>, Client) {
         use rmcp::ServiceExt as _;
         let (client_writes, server_reads) = tokio::io::duplex(capacity);
         let (server_writes, client_reads) = tokio::io::duplex(capacity);
@@ -5372,7 +5402,6 @@ mod tests_session_end {
             writes: Some(client_writes),
             reads: Some(BufReader::new(client_reads)),
         };
-        let server = server().await;
         let (running, ()) = tokio::join!(server.serve((server_reads, server_writes)), async {
             client
                 .send(&serde_json::json!({
