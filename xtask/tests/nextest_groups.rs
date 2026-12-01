@@ -1,8 +1,9 @@
 //! The nextest limits the gate relies on: `default` is capped and `gate` takes the whole
 //! machine, the `timing` and `deadline` groups each run their members one at a time, and a test
 //! that starts a language server or a compile takes two slots. `timing`, which no gate round
-//! runs, holds only the board cost and speed tests and the `hylla` program's three measures;
-//! `deadline`, which every round runs, holds the tests of behaviour with a time limit.
+//! runs, holds the board cost and speed tests, the `hylla` program's three measures, and the
+//! front-end API's link and picker scale measures; `deadline`, which every round runs, holds the
+//! tests of behaviour with a time limit, the run service tests' helper deadline among them.
 //!
 //! nextest matches a filter that names a missing binary or test as nothing, with no warning, so a
 //! renamed test would leave its group silently. Each exact name these overrides carry is checked
@@ -118,14 +119,17 @@ fn members(config: &toml::Value, group: &str) -> Vec<String> {
 
 /// The deadline behaviours the developer kept in every round: the session daemon's open time
 /// limits, a dead daemon's typed error, the agent start deadline and stop, the land-forward retry
-/// wait, and the search that answers while work.db is held (a whole test target).
-const DEADLINE_TESTS: [&str; 6] = [
+/// wait, and the search that answers while work.db is held (a whole test target). The run service
+/// tests' helper deadline joins them: it measures no cost, so it stays in the round too.
+const DEADLINE_TESTS: [&str; 8] = [
     "a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout",
     "a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout",
     "a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang",
     "agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process",
     "agent_start::tests::a_stop_through_the_handle_ends_the_agent_and_leaves_no_process",
     "tests::land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared",
+    "a_child_that_writes_nothing_before_the_deadline_fails_as_no_output_before_deadline",
+    "a_child_that_writes_and_then_hangs_fails_as_client_did_not_finish",
 ];
 const DEADLINE_BINARY: &str = "board_search_held_lock";
 
@@ -189,6 +193,15 @@ fn the_deadline_tests_are_their_own_group_and_the_measures_are_timing() {
     }
 }
 
+/// Where the package `name` of a root-workspace override lives: the tool crate sits at the top.
+fn package_dir(name: &str) -> PathBuf {
+    if name == "xtask" {
+        repo().join(name)
+    } else {
+        repo().join("crates").join(name)
+    }
+}
+
 /// The root workspace: one `timing` group of one thread, at least one member, at least one
 /// two-slot override, and every exact name a member of `timing` or `deadline` or a two-slot
 /// override carries is in the tree.
@@ -217,10 +230,7 @@ fn the_workspace_timing_group_runs_alone_and_names_real_tests() {
             1,
             "one package per weighted filter: {filter}"
         );
-        problems.extend(missing_names(
-            &repo().join("crates").join(packages[0]),
-            &filter,
-        ));
+        problems.extend(missing_names(&package_dir(packages[0]), &filter));
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

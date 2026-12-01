@@ -50,7 +50,7 @@
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
 //!   ci-job     <job|all|changed|nightly|release-check|list>: local check groups (ci_job.rs);
 //!              `changed` runs the groups the gate map selects for the change set;
-//!              `nightly` runs `real-app` and `timing` on HEAD whatever changed;
+//!              `nightly` runs `real-app`, `timing` and `hook-suites` on HEAD whatever changed;
 //!              `release-check` runs all per-push groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
 //!   object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]
@@ -134,6 +134,7 @@ mod size;
 mod test_doubles_guard;
 mod tree_leaks;
 mod ts_imports;
+mod version_bump;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
