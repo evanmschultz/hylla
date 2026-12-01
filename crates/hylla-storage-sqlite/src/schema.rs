@@ -1288,7 +1288,8 @@ fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, Sqlite
 ///    step left a checkpoint.
 ///
 /// Version 4's step, the rename of the snapshot columns, runs before the open's
-/// other DDL ([`ensure_snapshot_column_names`]), so here it is only stamped.
+/// other DDL ([`ensure_snapshot_column_names`]), which stamps a file at
+/// version 3 itself; here a file below 3 is stamped after its other steps.
 ///
 /// A file already at its version takes no lock. Otherwise the version is read
 /// again under the write lock, so two handles opening one legacy file cannot
@@ -1620,9 +1621,13 @@ const SNAPSHOT_COLUMN_RENAMES: [(&str, &str); 2] = [
 ///
 /// It runs before any other DDL of the open, because this build's indexes and
 /// triggers name the new columns, and outside [`stamp_schema_version`], whose
-/// steps run after them. A file with nothing to rename takes no lock; one with
-/// something is read again under the write lock, so two handles cannot both
-/// rename it.
+/// steps run after them. A file stamped version 3 owes no other step, so the
+/// same transaction stamps it version 4: a build that knows only version 3
+/// then refuses the renamed file, even when the rest of this open fails. A file
+/// below 3 keeps its stamp, so [`stamp_schema_version`] still runs its owed
+/// steps; a Compact file is never below 4. A file with nothing to rename takes
+/// no lock; one with something is read again under the write lock, so two
+/// handles cannot both rename it.
 ///
 /// # Errors
 /// [`SqliteError::Backend`] on any SQL failure; the file is left unchanged.
@@ -1636,6 +1641,12 @@ pub(crate) fn ensure_snapshot_column_names(conn: &mut Connection) -> Result<(), 
             &format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}"),
             (),
         )?;
+    }
+    let found: i64 = tx.query_row("PRAGMA user_version", (), |row| row.get(0))?;
+    if found == CORPUS_SCHEMA_VERSION - 1 {
+        // `PRAGMA user_version` takes no bound parameter; the value is this
+        // crate's own constant.
+        tx.execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))?;
     }
     Ok(tx.commit()?)
 }
@@ -5377,6 +5388,66 @@ mod tests {
             schema_objects(&conn),
             fresh_objects,
             "a second open changes nothing"
+        );
+    }
+
+    /// A file at version 3 whose open fails after the rename, here on a vector
+    /// width the file does not hold, is still stamped version 4, so a build
+    /// that knows only version 3 refuses it rather than failing at its first
+    /// query on a renamed column.
+    #[tokio::test]
+    async fn a_renamed_file_is_stamped_4_even_when_the_open_fails_after_the_rename() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let open_at = |dim: u32| {
+            let path = path.clone();
+            async move {
+                let storage = SqliteStorage::open_local(&path).await.expect("open");
+                storage
+                    .configure_embedding_dim(std::num::NonZeroU32::new(dim).expect("dim"))
+                    .expect("dim");
+                let opened = storage.ensure_schema().await;
+                (storage, opened)
+            }
+        };
+        let (storage, opened) = open_at(8).await;
+        opened.expect("schema");
+        storage.ensure_vector_schema().await.expect("vector schema");
+        drop(storage);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        for table in SNAPSHOT_COLUMN_TABLES {
+            for (old, new) in SNAPSHOT_COLUMN_RENAMES {
+                if has_column(&conn, table, new).expect("column") {
+                    conn.execute(
+                        &format!("ALTER TABLE {table} RENAME COLUMN {new} TO {old}"),
+                        (),
+                    )
+                    .expect("rename back");
+                }
+            }
+        }
+        conn.execute_batch("PRAGMA user_version = 3")
+            .expect("stamp 3");
+        drop(conn);
+
+        let (storage, opened) = open_at(16).await;
+        let err = opened.expect_err("a width the file does not hold fails the open");
+        assert!(
+            matches!(err, SqliteError::VectorDimMismatch { .. }),
+            "{err:?}"
+        );
+        drop(storage);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let stamp: i64 = conn
+            .query_row("PRAGMA user_version", (), |row| row.get(0))
+            .expect("stamp");
+        assert_eq!(stamp, CORPUS_SCHEMA_VERSION);
+        assert!(
+            !table_columns(&conn, "nodes")
+                .expect("columns")
+                .iter()
+                .any(|c| c == "version_start" || c == "version_end"),
+            "control: the rename ran before the failure"
         );
     }
 

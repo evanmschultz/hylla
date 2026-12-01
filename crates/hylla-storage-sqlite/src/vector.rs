@@ -53,16 +53,16 @@ use crate::{
 /// `NonZeroU32` (`> 0` by type) rendered directly into the DDL, so no
 /// SQL-injection surface exists (an integer literal, not caller text).
 ///
-/// WG6 version window: `version_start` (NOT NULL, in the PK) + nullable
-/// `version_end` mirror the `nodes`-table half-open window semantics
+/// WG6 snapshot window: `snapshot_start` (NOT NULL, in the PK) + nullable
+/// `snapshot_end` mirror the `nodes`-table half-open window semantics
 /// (`crate::schema`, `snapshot_end IS NULL` = open at HEAD). `snapshot_start` is
 /// in the PK so re-embedding at a LATER snapshot can CLOSE the prior row and
 /// OPEN a new one WITHOUT clobbering history (a second embedding for the same
 /// identity leaves BOTH rows physically present) — exactly the `nodes`
 /// composite-PK time-travel idiom. `top_k` then filters `snapshot_end IS NULL`
-/// so a stale-window vector never surfaces at HEAD. Embeddings stamp SNAPSHOT
-/// windows (ingest-count bands); the `version_*` column NAMES keep the Phase A
-/// legacy naming shared with `nodes`/`edges`.
+/// so a stale-window vector never surfaces at HEAD. Embeddings stamp snapshot
+/// windows (ingest-count bands), under the same column names as `nodes` and
+/// `edges`.
 ///
 /// `facet` is in the key so one node holds a content AND a summary window,
 /// each advancing on its own. It carries no DEFAULT: a writer that forgets to

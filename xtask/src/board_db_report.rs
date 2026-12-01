@@ -124,6 +124,21 @@ fn has_table(conn: &Connection, name: &str) -> Result<bool> {
     )?)
 }
 
+/// The name of `table`'s snapshot window end column: `snapshot_end`, or
+/// `version_end` in a copy made before the column was renamed, which this
+/// report reads as it is and never migrates.
+fn end_column(conn: &Connection, table: &str) -> Result<&'static str> {
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info(?1)")?
+        .query_map([table], |r| r.get(0))?
+        .collect::<Result<_, _>>()
+        .with_context(|| format!("the columns of {table}"))?;
+    ["snapshot_end", "version_end"]
+        .into_iter()
+        .find(|name| columns.iter().any(|c| c == name))
+        .with_context(|| format!("{table} has no snapshot_end or version_end column"))
+}
+
 /// `(group, rows, open rows, content bytes)` for each row `sql` returns.
 fn counts(conn: &Connection, sql: &str) -> Result<BTreeMap<String, Counts>> {
     let mut statement = conn.prepare(sql).with_context(|| sql.to_owned())?;
@@ -200,19 +215,28 @@ pub fn read(path: &Path) -> Result<Report> {
         .context("dbstat")?;
     let kinds = counts(
         &conn,
-        "SELECT kind, count(*), sum(snapshot_end IS NULL), sum(length(content)) FROM nodes GROUP BY kind",
+        &format!(
+            "SELECT kind, count(*), sum({} IS NULL), sum(length(content)) FROM nodes GROUP BY kind",
+            end_column(&conn, "nodes")?
+        ),
     )?;
     let relations = counts(
         &conn,
-        "SELECT relation_kind, count(*), sum(snapshot_end IS NULL), 0 FROM edges GROUP BY relation_kind",
+        &format!(
+            "SELECT relation_kind, count(*), sum({} IS NULL), 0 FROM edges GROUP BY relation_kind",
+            end_column(&conn, "edges")?
+        ),
     )?;
     let embeddings = if has_table(&conn, "node_embeddings")? {
         let by_kind = counts(
             &conn,
-            "SELECT coalesce(n.kind, '(none)'), count(*), sum(e.snapshot_end IS NULL), sum(length(e.embedding)) \
-             FROM node_embeddings e \
-             LEFT JOIN (SELECT DISTINCT node_id, kind FROM nodes) n ON n.node_id = e.node_id \
-             GROUP BY 1",
+            &format!(
+                "SELECT coalesce(n.kind, '(none)'), count(*), sum(e.{} IS NULL), sum(length(e.embedding)) \
+                 FROM node_embeddings e \
+                 LEFT JOIN (SELECT DISTINCT node_id, kind FROM nodes) n ON n.node_id = e.node_id \
+                 GROUP BY 1",
+                end_column(&conn, "node_embeddings")?
+            ),
         )?;
         let all = by_kind.values().fold(Counts::default(), |a, c| Counts {
             rows: a.rows + c.rows,
@@ -499,6 +523,55 @@ mod tests {
             "FTS5 integrity-check: ok",
         ] {
             assert!(printed.contains(line), "{line} in\n{printed}");
+        }
+    }
+
+    /// A copy made before the snapshot window columns were renamed names them
+    /// `version_start` and `version_end`; the report reads either shape and
+    /// counts the same rows open and closed.
+    #[tokio::test]
+    async fn the_report_reads_a_copy_in_either_column_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = fixture(dir.path()).await;
+        let older_dir = dir.path().join("older");
+        std::fs::create_dir(&older_dir).unwrap();
+        let older = older_dir.join("work.db");
+        std::fs::copy(&current, &older).unwrap();
+        let conn = Connection::open(&older).unwrap();
+        for table in ["nodes", "edges", "node_embeddings"] {
+            for (new, old) in [
+                ("snapshot_start", "version_start"),
+                ("snapshot_end", "version_end"),
+            ] {
+                conn.execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN {new} TO {old}"))
+                    .unwrap();
+            }
+        }
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        drop(conn);
+
+        let mut reports = Vec::new();
+        for (shape, path) in [("current", &current), ("older", &older)] {
+            let report = read(&refuse_live(path).unwrap())
+                .unwrap_or_else(|error| panic!("{shape}: {error:#}"));
+            reports.push((shape, report));
+        }
+        let (_, current) = &reports[0];
+        assert_eq!(
+            current.kinds["work.column"],
+            Counts {
+                rows: CARDS,
+                open: 1,
+                closed: CARDS - 1,
+                content_bytes: current.kinds["work.column"].content_bytes,
+            },
+            "control: the fixture holds closed rows"
+        );
+        for (shape, report) in &reports[1..] {
+            assert_eq!(report.kinds, current.kinds, "{shape}");
+            assert_eq!(report.relations, current.relations, "{shape}");
+            assert_eq!(report.embeddings, current.embeddings, "{shape}");
         }
     }
 
