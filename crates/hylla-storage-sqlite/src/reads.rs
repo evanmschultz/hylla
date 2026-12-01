@@ -1778,12 +1778,21 @@ impl SqliteStorage {
         &self,
         q: NodeQuery,
     ) -> BoxStream<'static, Result<GraphNodeRow, SqliteError>> {
+        self.graph_nodes_chunked(q, STREAM_CHUNK_ROWS)
+    }
+
+    /// [`SqliteStorage::graph_nodes`] fetching `chunk_rows` rows per statement.
+    pub(crate) fn graph_nodes_chunked(
+        &self,
+        q: NodeQuery,
+        chunk_rows: NonZeroU32,
+    ) -> BoxStream<'static, Result<GraphNodeRow, SqliteError>> {
         let read = node_keyset_read(&q, GRAPH_NODE_COLUMNS);
         Box::pin(row_stream(
             self.conn.clone(),
             read,
             row_to_graph_node,
-            STREAM_CHUNK_ROWS,
+            chunk_rows,
         ))
     }
 
@@ -1795,11 +1804,20 @@ impl SqliteStorage {
         &self,
         q: EdgeQuery,
     ) -> BoxStream<'static, Result<GraphEdgeRow, SqliteError>> {
+        self.graph_edges_chunked(q, STREAM_CHUNK_ROWS)
+    }
+
+    /// [`SqliteStorage::graph_edges`] fetching `chunk_rows` rows per statement.
+    pub(crate) fn graph_edges_chunked(
+        &self,
+        q: EdgeQuery,
+        chunk_rows: NonZeroU32,
+    ) -> BoxStream<'static, Result<GraphEdgeRow, SqliteError>> {
         Box::pin(row_stream(
             self.conn.clone(),
             graph_edge_keyset_read(&q),
             row_to_graph_edge,
-            STREAM_CHUNK_ROWS,
+            chunk_rows,
         ))
     }
 
@@ -7915,6 +7933,70 @@ mod tests {
         );
     }
 
+    /// The graph reads decode and check only the columns they select. A row
+    /// broken in a column they do not take (a node's locator, an edge's
+    /// confidence tier) still answers there, while the full reads refuse it:
+    /// the difference is the narrow read's contract, held here on purpose.
+    #[tokio::test]
+    async fn graph_reads_answer_a_row_broken_only_in_a_column_they_do_not_read() {
+        use futures::TryStreamExt;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut changes = make_changeset(
+            scope.clone(),
+            vec![
+                make_node(&artifact, "root", 1),
+                make_node(&artifact, "leaf", 1),
+            ],
+        );
+        changes.edges = vec![edge_between(&artifact, "root", "leaf", 1)];
+        apply(&storage, changes).await;
+        storage
+            .conn
+            .execute("UPDATE nodes SET locator_json = '{'", ())
+            .await
+            .expect("break every node's locator");
+        storage
+            .conn
+            .execute("UPDATE edges SET confidence_tier = 'NOT_A_TIER'", ())
+            .await
+            .expect("break every edge's tier");
+
+        let by_trait: &dyn hylla_storage::Storage = &storage;
+        let node_q = NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let edge_q = EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let graph_nodes: Vec<GraphNodeRow> = by_trait
+            .graph_nodes(node_q.clone())
+            .try_collect()
+            .await
+            .expect("the graph node read takes no locator");
+        assert_eq!(graph_nodes.len(), 2);
+        let graph_edges: Vec<GraphEdgeRow> = by_trait
+            .graph_edges(edge_q.clone())
+            .try_collect()
+            .await
+            .expect("the graph edge read takes no confidence tier");
+        assert_eq!(graph_edges.len(), 1);
+
+        let rows: Result<Vec<Node>, _> = by_trait.nodes(node_q).try_collect().await;
+        assert!(
+            rows.is_err(),
+            "the full node read must refuse the broken locator: {rows:?}"
+        );
+        let edges: Result<Vec<Edge>, _> = by_trait.edges(edge_q).try_collect().await;
+        assert!(
+            edges.is_err(),
+            "the full edge read must refuse the broken tier: {edges:?}"
+        );
+    }
+
     #[tokio::test]
     async fn payload_observer_counts_identity_buffered_and_page_lookahead_rows() {
         use futures::TryStreamExt;
@@ -11304,5 +11386,234 @@ mod tests {
         );
         assert_eq!(nodes as i64, rows);
         assert_eq!(edges as i64, rows);
+    }
+
+    /// The cost of drawing a large scope, printed: a file store of 100,000
+    /// nodes with bodies of about 1 KB and 300,000 edges, drained through the
+    /// graph reads at several chunk sizes, with the full reads at the shipped
+    /// chunk beside them and the query plan of each graph chunk statement. It
+    /// measures, so it runs only when `HYLLA_GRAPH_READ_BENCH` is set; the plan
+    /// test above is the guard.
+    #[tokio::test]
+    async fn measure_graph_read_cost_of_a_large_view() {
+        const NODES: i64 = 100_000;
+        const EDGES_PER_NODE: i64 = 3;
+        const REPEATS: usize = 3;
+        if std::env::var_os("HYLLA_GRAPH_READ_BENCH").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let storage = SqliteStorage::open_local(dir.path().join("bench.db"))
+            .await
+            .expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let filled = std::time::Instant::now();
+        large_view_of(&storage, NODES, EDGES_PER_NODE).await;
+        println!("GRAPH_READ_BENCH fill={:?}", filled.elapsed());
+        let scope = Scope::Artifact(artifact());
+        let node_q = NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let edge_q = EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        };
+
+        for (name, read) in [
+            ("graph nodes", node_keyset_read(&node_q, GRAPH_NODE_COLUMNS)),
+            ("graph edges", graph_edge_keyset_read(&edge_q)),
+        ] {
+            let after: Vec<Value> = read
+                .keys
+                .iter()
+                .map(|key| {
+                    if *key == "version_start" {
+                        Value::Integer(1)
+                    } else {
+                        Value::Text("k".into())
+                    }
+                })
+                .collect();
+            for (chunk, (sql, params)) in [
+                ("first", read.chunk_sql(None, 256).expect("first chunk SQL")),
+                (
+                    "resumed",
+                    read.chunk_sql(Some(&after), 256).expect("chunk SQL"),
+                ),
+            ] {
+                let mut rows = storage
+                    .conn
+                    .query(
+                        &format!("EXPLAIN QUERY PLAN {sql}"),
+                        rusqlite::params_from_iter(params),
+                    )
+                    .await
+                    .expect("explain");
+                let mut plan = Vec::new();
+                while let Some(row) = rows.next().await.expect("plan row") {
+                    plan.push(row.get::<String>(3).expect("plan detail"));
+                }
+                println!("GRAPH_READ_BENCH plan {name} {chunk}: {plan:?}");
+            }
+        }
+
+        let best = |times: &mut Vec<std::time::Duration>| {
+            times.sort();
+            times[0]
+        };
+        for rows in [256, 2_048, 8_192] {
+            let mut node_times = Vec::new();
+            let mut edge_times = Vec::new();
+            let (mut nodes, mut edges, mut node_statements, mut edge_statements) = (0, 0, 0, 0);
+            for _ in 0..REPEATS {
+                let _ = take_issued_statements();
+                let started = std::time::Instant::now();
+                nodes = drain(storage.graph_nodes_chunked(node_q.clone(), chunk(rows)))
+                    .await
+                    .len();
+                node_times.push(started.elapsed());
+                node_statements = take_issued_statements().len();
+                let started = std::time::Instant::now();
+                edges = drain(storage.graph_edges_chunked(edge_q.clone(), chunk(rows)))
+                    .await
+                    .len();
+                edge_times.push(started.elapsed());
+                edge_statements = take_issued_statements().len();
+            }
+            assert_eq!(nodes as i64, NODES);
+            assert_eq!(edges as i64, NODES * EDGES_PER_NODE);
+            println!(
+                "GRAPH_READ_BENCH graph chunk={rows} nodes={nodes} node_statements={node_statements} \
+                 node_time={:?} edges={edges} edge_statements={edge_statements} edge_time={:?}",
+                best(&mut node_times),
+                best(&mut edge_times)
+            );
+        }
+        let mut node_times = Vec::new();
+        let mut edge_times = Vec::new();
+        for _ in 0..REPEATS {
+            let started = std::time::Instant::now();
+            let nodes = drain(storage.nodes(node_q.clone())).await.len();
+            node_times.push(started.elapsed());
+            let started = std::time::Instant::now();
+            let edges = drain(storage.edges(edge_q.clone())).await.len();
+            edge_times.push(started.elapsed());
+            assert_eq!(
+                (nodes as i64, edges as i64),
+                (NODES, NODES * EDGES_PER_NODE)
+            );
+        }
+        println!(
+            "GRAPH_READ_BENCH full chunk=256 node_time={:?} edge_time={:?}",
+            best(&mut node_times),
+            best(&mut edge_times)
+        );
+    }
+
+    /// One scope of `nodes` rows written straight into the tables, cloned from
+    /// one real row so every clone decodes, each with a body of about 1 KB and
+    /// every other one enriched, and `edges_per_node` edges out of each node
+    /// to the nodes after it.
+    async fn large_view_of(storage: &SqliteStorage, nodes: i64, edges_per_node: i64) {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut seed = make_many_nodes(&artifact, 2, 1);
+        seed[0].enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "a summary of about one line".to_string(),
+        });
+        apply(
+            storage,
+            ChangeSet {
+                edges: vec![edge_between(&artifact, "fn_0", "fn_1", 1)],
+                ..make_changeset(scope, seed)
+            },
+        )
+        .await;
+        storage
+            .conn
+            .execute_batch(&format!(
+                "CREATE TEMP TABLE n(i INTEGER PRIMARY KEY);
+                 WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i < {last})
+                 INSERT INTO n SELECT i FROM c;
+                 CREATE TEMP TABLE k(j INTEGER PRIMARY KEY);
+                 WITH RECURSIVE c(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM c WHERE j < {edges_per_node})
+                 INSERT INTO k SELECT j FROM c;
+                 CREATE TEMP TABLE seed_node AS SELECT * FROM nodes WHERE node_id LIKE '%/fn_0';
+                 CREATE TEMP TABLE seed_edge AS SELECT * FROM edges;
+                 DELETE FROM nodes; DELETE FROM edges;
+                 UPDATE seed_node SET node_id = replace(node_id, '/fn_0', '/g_');
+                 UPDATE seed_edge SET from_id = replace(from_id, '/fn_0', '/g_'),
+                                      to_id = replace(to_id, '/fn_1', '/g_');",
+                last = nodes - 1
+            ))
+            .await
+            .expect("scratch tables");
+        let mut node_columns = column_list(storage, "nodes").await;
+        node_columns.retain(|c| c != "uuid");
+        let mut edge_columns = column_list(storage, "edges").await;
+        edge_columns.retain(|c| c != "uuid");
+        let pick = |columns: &[String], renamed: &[(&str, &str)]| {
+            columns
+                .iter()
+                .map(|c| {
+                    renamed
+                        .iter()
+                        .find(|(name, _)| name == c)
+                        .map_or_else(|| c.clone(), |(_, expr)| (*expr).to_owned())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let node_id = "node_id || printf('%06d', n.i)";
+        let content = "printf('fn g_%06d() { %s }', n.i, hex(randomblob(500)))";
+        let enrichment = "CASE WHEN n.i % 2 = 0 THEN enrichment_json END";
+        storage
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO nodes ({}) SELECT {} FROM temp.seed_node, temp.n",
+                    node_columns.join(", "),
+                    pick(
+                        &node_columns,
+                        &[
+                            ("node_id", node_id),
+                            ("content", content),
+                            ("enrichment_json", enrichment)
+                        ]
+                    )
+                ),
+                (),
+            )
+            .await
+            .expect("clone nodes");
+        let from_id = "from_id || printf('%06d', n.i)";
+        let to_id = format!("to_id || printf('%06d', (n.i + k.j) % {nodes})");
+        storage
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO edges ({}) SELECT {} FROM temp.seed_edge, temp.n, temp.k",
+                    edge_columns.join(", "),
+                    pick(
+                        &edge_columns,
+                        &[("from_id", from_id), ("to_id", to_id.as_str())]
+                    )
+                ),
+                (),
+            )
+            .await
+            .expect("clone edges");
+        storage
+            .conn
+            .execute_batch("ANALYZE")
+            .await
+            .expect("analyze");
     }
 }

@@ -3642,6 +3642,14 @@ pub trait Storage: Send + Sync {
     /// discarded. The DEFAULT projects [`Storage::nodes`], so its answer cannot
     /// disagree with the rows; an adapter that can select the columns overrides
     /// it and owes the same rows in the same order.
+    ///
+    /// An override reads four things of each row: its id, its kind, its name
+    /// and whether an enrichment is stored. Nothing else of the row is decoded
+    /// or checked: not the body, the locator, the enrichment, the version
+    /// window or any other JSON column. So a row that [`Storage::nodes`]
+    /// refuses as corrupt in a column this read does not take still answers
+    /// here. That is on purpose: a drawing does not pay to check what it does
+    /// not show, and a read of the full row still refuses that row.
     fn graph_nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<GraphNodeRow, StorageError>> {
         Box::pin(futures::StreamExt::map(self.nodes(q), |row| {
             row.map(|node| GraphNodeRow {
@@ -3659,6 +3667,14 @@ pub trait Storage: Send + Sync {
     ///
     /// The DEFAULT projects [`Storage::edges`]; an adapter that can select the
     /// columns overrides it and owes the same rows in the same order.
+    ///
+    /// An override reads four things of each row: its two ends, its family and
+    /// its verb, and checks the family and verb against each other. Nothing
+    /// else of the row is decoded or checked: not the provenance, the
+    /// confidence or its tier, the veracity, the span or the version window.
+    /// So a row that [`Storage::edges`] refuses as corrupt in a column this
+    /// read does not take still answers here, on purpose, as for
+    /// [`Storage::graph_nodes`].
     fn graph_edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<GraphEdgeRow, StorageError>> {
         Box::pin(futures::StreamExt::map(self.edges(q), |row| {
             row.map(|edge| GraphEdgeRow {
