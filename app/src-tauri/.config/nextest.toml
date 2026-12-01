@@ -87,8 +87,8 @@ test-group = "real-app-window"
 # The gate's real-app step (`cargo xtask gate-flakes real-app`) reads which
 # tests failed, and how, from this report: console text is no contract. The
 # profile inherits `default`, its overrides and its 6-test cap included: the
-# tier's painting tests run one at a time in `real-app-window` and the rest of
-# its filter is the modules of the one `it` program, so the cap never binds and the gate needs no
+# tier's painting tests run one at a time in `real-app-window`, and `board_search_setup`
+# and `private_webkit_call` are each a suite of one test, so the cap never binds and the gate needs no
 # whole-machine copy of this profile. nextest writes the report in its store
 # under this crate, `target/nextest/gate-flakes/junit.xml`, whatever the cargo
 # target dir.

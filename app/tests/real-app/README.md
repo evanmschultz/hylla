@@ -72,7 +72,7 @@ HYLLA_REALAPP_BIN=/path/to/target-wdio/debug/hylla-app \
 HYLLA_REALAPP_DATA_DIR=/path/to/scratch/data \
 HYLLA_REALAPP_SHOT=/path/to/scratch/real-app.png \
 cargo nextest run --manifest-path app/src-tauri/Cargo.toml \
-  -E 'test(real_app_ipc)' --no-capture
+  -E 'test(=real_app_ipc::real_app_ipc_reports_the_real_corpus)' --no-capture
 ```
 
 `pnpm -C app test:real-app` does steps 2-4 for you once
