@@ -400,6 +400,20 @@ export interface IngestSummary {
   not_read: NotRead;
   /** The skip list applied; the files it dropped are in `not_read`. */
   skip_list: SkipListReport;
+  /** Markdown links that wrote no `links-to` edge, and links whose heading was not found. */
+  doc_links: DocLinkReport;
+}
+
+/** Markdown link counts from one ingest — `hylla_ingest::DocLinkReport`. */
+export interface DocLinkReport {
+  /** Links to a file that is not in the artifact. */
+  outside_artifact: number;
+  /** Links with a scheme (`https:`, `mailto:`): no file of the artifact. */
+  with_scheme: number;
+  /** Links to the very block that holds them. */
+  self_links: number;
+  /** Links whose fragment names no heading; each still links its file. */
+  anchor_misses: number;
 }
 
 /** Why the main walk left a file out — `hylla_ingest::NotReadReason`. */

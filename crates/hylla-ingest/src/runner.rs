@@ -5,6 +5,8 @@
 //! accumulate per-file output instead of re-deriving the
 //! bage-vs-markdown-vs-doc fork [`crate::router::route`] already decided.
 
+use bage::inspect::OpenedFile;
+use bage::markdown::{Link, extract_markdown_spans};
 use bage::parser::Lang;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_doc::DocLoader;
@@ -17,6 +19,7 @@ use crate::builder::doc::{DocBuildError, DocBuilder, MarkdownSection};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::plain::{self, TextRouteError};
 use crate::builder::registry::NodeLookup;
+use crate::doc_links::DocLinks;
 use crate::parser::{FileFacts, FileParser, ParseFileError, ParsedFile};
 use crate::plan::MintedKinds;
 use crate::router::Route;
@@ -138,6 +141,9 @@ pub struct FileBuildOutput {
     /// Each declaration node's name start, where a language server is asked
     /// about it (code route only).
     pub name_starts: Vec<(NodeId, u64)>,
+    /// A Markdown file's links, placed in its blocks; joined to their targets
+    /// once every file is built (Markdown route only).
+    pub doc_links: Option<DocLinks>,
 }
 
 /// One walked file's outcome. A file that cannot be built is an error, never
@@ -207,6 +213,7 @@ where
                 edges: out.edges,
                 blobs_stored,
                 name_starts: Vec::new(),
+                doc_links: None,
             }))
         }
         FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(
@@ -234,6 +241,7 @@ where
                 edges: out.edges,
                 blobs_stored: 0,
                 name_starts: Vec::new(),
+                doc_links: None,
             }))
         }
     }
@@ -361,10 +369,12 @@ pub(crate) enum ParsedBage {
         parsed: Box<ParsedFile>,
         facts: Option<FileFacts>,
     },
-    /// Markdown's bytes and the heading sections read off its one parse.
+    /// Markdown's bytes and the heading sections and links read off its one
+    /// parse.
     Section {
         src: Vec<u8>,
         sections: Vec<MarkdownSection>,
+        links: Vec<Link>,
     },
 }
 
@@ -385,6 +395,38 @@ impl ParsedBage {
             Self::Section { sections, .. } => crate::builder::doc::minted_kinds(sections),
         }
     }
+}
+
+/// The heading sections and the links of the Markdown `src` at `path`, read
+/// off one tree parsed through `parser`, so it is counted with every other the
+/// ingest builds.
+fn markdown_read<RE>(
+    parser: &FileParser,
+    path: &Utf8Path,
+    src: &[u8],
+) -> Result<(Vec<MarkdownSection>, Vec<Link>), DocBuildError<RE>>
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
+    let tree = parser
+        .markdown_tree(src)
+        .map_err(|source| DocBuildError::Parse {
+            path: path.to_owned(),
+            source,
+        })?;
+    let sections = crate::builder::doc::sections_of_tree(&tree, src);
+    let opened = OpenedFile {
+        path: path.to_string(),
+        lang: Lang::Markdown,
+        tree,
+    };
+    let links = extract_markdown_spans(&opened)
+        .map_err(|source| DocBuildError::Links {
+            path: path.to_owned(),
+            source,
+        })?
+        .links;
+    Ok((sections, links))
 }
 
 /// The heading sections of the Markdown `src`, read through `parser` so the
@@ -428,8 +470,12 @@ where
                     path: walked.path.clone(),
                     source,
                 })?;
-            let sections = markdown_sections(parser, &walked.path, &src)?;
-            Ok(ParsedBage::Section { src, sections })
+            let (sections, links) = markdown_read(parser, &walked.path, &src)?;
+            Ok(ParsedBage::Section {
+                src,
+                sections,
+                links,
+            })
         }
         FileBuilder::Code => {
             let parse_failed = |source| BageBuildError::Parse {
@@ -475,15 +521,23 @@ where
     R: NodeLookup,
 {
     match parsed {
-        ParsedBage::Section { src, sections } => {
+        ParsedBage::Section {
+            src,
+            sections,
+            links,
+        } => {
             let out = DocBuilder::new(code_reader)
                 .build_sections(artifact, version, &walked.path, src, sections)
                 .await?;
+            let file_id = crate::builder::code::file_node_id(artifact, walked.path.as_str());
+            let doc_links =
+                DocLinks::read(&walked.path, &file_id, sections, &out.section_ids, links);
             Ok(FileBuildOutput {
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored: 0,
                 name_starts: Vec::new(),
+                doc_links: Some(doc_links),
             })
         }
         ParsedBage::Code { parsed, .. } => {
@@ -495,6 +549,7 @@ where
                 edges: out.edges,
                 blobs_stored: 0,
                 name_starts: out.name_starts,
+                doc_links: None,
             })
         }
     }

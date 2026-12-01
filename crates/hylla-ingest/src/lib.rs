@@ -1,6 +1,5 @@
-//! bage-driven structural ingest for Hylla.
-//!
-//! Scaffold stub — the wave-2 build fills this crate.
+//! bage-driven structural ingest for Hylla: the walk, the builders, the
+//! language-server passes and the pipeline that applies their graph.
 
 pub mod ask_again;
 pub mod builder;
@@ -9,6 +8,7 @@ pub mod carryover;
 pub mod code_only;
 mod committed_ignore;
 pub mod content_runtime;
+pub mod doc_links;
 pub mod embedding;
 pub mod evict_inventory;
 pub mod git;
@@ -102,10 +102,10 @@ pub use refutation::{
     dependants_of, mark_refuted, review_due_nodes,
 };
 pub use report::{
-    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap,
-    ImplementsGapReason, IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap,
-    ReExportGapReason, STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
-    StructuralOnlyReport, UnchangedReport, UnservedLanguage,
+    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, DocLinkReport,
+    ImplementsGap, ImplementsGapReason, IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport,
+    ReExportGap, ReExportGapReason, STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason,
+    SkippedFile, StructuralOnlyReport, UnchangedReport, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,

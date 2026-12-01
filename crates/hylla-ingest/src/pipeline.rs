@@ -2180,15 +2180,24 @@ where
         let mut evict_file_paths: Vec<Utf8PathBuf> = Vec::new();
         let mut files_ingested = 0u64;
         let mut blobs_stored = 0u64;
+        let mut doc_links = Vec::new();
         for slot in per_file {
             let FileWork::Built { path, out } =
                 slot.expect("every walked file was processed on a non-cancelled run");
             nodes.extend(out.nodes);
             edges.extend(out.edges);
             blobs_stored += out.blobs_stored;
+            doc_links.extend(out.doc_links);
             evict_file_paths.push(path);
             files_ingested += 1;
         }
+
+        // Every walked file is built now, so each Markdown link finds its
+        // target among them; before the split, which re-points an edge whose
+        // end it divides.
+        let (link_edges, doc_links) =
+            crate::doc_links::resolve(&artifact, version, &evict_file_paths, &nodes, &doc_links);
+        edges.extend(link_edges);
 
         // Cross-file edges come from a language server and from nowhere else.
         // A walked code language with no server therefore gets
@@ -3043,6 +3052,7 @@ where
             .expect("usize write count fits stable u64 wire width"),
             unresolved_imports,
             unchanged,
+            doc_links,
             embedding_declaration: declaration.embedding,
             kept_against,
         };

@@ -1108,3 +1108,283 @@ async fn reingest_refuses_and_the_open_edit_session_survives_on_disk() {
         "a refused ingest advances nothing"
     );
 }
+
+/// The checked-in Markdown link fixture copied to a fresh directory, so an
+/// ingest never reads the repository it is part of and a test may edit it.
+fn doc_links_fixture() -> TempDir {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).expect("mkdir");
+        for entry in std::fs::read_dir(from).expect("read fixture dir") {
+            let entry = entry.expect("fixture entry");
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).expect("copy fixture file");
+            }
+        }
+    }
+    let dir = TempDir::new().expect("tempdir");
+    let fixture = std::path::Path::new(hylla_config::source_root::test_package_dir_str())
+        .join("tests/fixtures/doc_links");
+    copy(&fixture, dir.path());
+    dir
+}
+
+/// Every open `links-to` edge of `scope` as (from, to) labels, with the
+/// snapshot it opened at. A heading section is `path#Title:line`, any other
+/// node its name.
+async fn open_link_edges(
+    storage: &SqliteStorage,
+    scope: &hylla_model::Scope,
+) -> std::collections::BTreeMap<(String, String), i64> {
+    use futures::TryStreamExt;
+    use hylla_model::{EdgeQuery, NodeQuery};
+
+    let nodes: Vec<hylla_model::Node> = storage
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("open nodes");
+    let label: std::collections::HashMap<hylla_model::NodeId, String> = nodes
+        .into_iter()
+        .map(|n| {
+            let label = match (&n.core.locator, n.core.kind.as_str()) {
+                (Some(at), hylla_ingest::builder::MARKDOWN_SECTION_KIND) => {
+                    format!("{}#{}:{}", at.file_path, n.core.name, at.start_line)
+                }
+                _ => n.core.name.to_string(),
+            };
+            (n.core.id, label)
+        })
+        .collect();
+    let edges: Vec<hylla_model::Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("open edges");
+    edges
+        .into_iter()
+        .filter(|e| e.relation_kind.as_deref() == Some(hylla_model::edge::LINKS_TO_VERB))
+        .map(|e| {
+            assert_eq!(e.edge_family, hylla_model::EdgeFamily::DependsOn, "{e:?}");
+            assert_eq!(
+                e.confidence_tier,
+                hylla_model::ConfidenceTier::Extracted,
+                "{e:?}"
+            );
+            assert!((e.confidence - 1.0).abs() < f32::EPSILON, "{e:?}");
+            assert_eq!(
+                e.algo_provenance,
+                hylla_ingest::doc_links::DOC_LINKS_PROVENANCE,
+                "{e:?}"
+            );
+            let name = |id: &hylla_model::NodeId| {
+                label
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("an edge end with no open node: {id}"))
+            };
+            (
+                (name(&e.from), name(&e.to)),
+                e.version.version_start.value(),
+            )
+        })
+        .collect()
+}
+
+/// The fixture's links, each in its own row: the edges a first ingest writes.
+const FIXTURE_LINK_EDGES: &[(&str, &str, &str)] = &[
+    (
+        "a link before the first heading leaves the file node",
+        "README.md",
+        "docs/guide.md",
+    ),
+    (
+        "a root-relative path with a fragment names a heading",
+        "README.md#Project:3",
+        "docs/setup.md#Install:1",
+    ),
+    (
+        "a doc links a code file",
+        "README.md#Project:3",
+        "src/main.py",
+    ),
+    (
+        "a fragment no heading has keeps the file",
+        "README.md#Missing:7",
+        "docs/guide.md",
+    ),
+    (
+        "../ with a fragment",
+        "docs/guide.md#Guide:1",
+        "README.md#Project:3",
+    ),
+    (
+        "a fragment of a repeated heading names the first",
+        "docs/guide.md#Guide:1",
+        "docs/guide.md#Step:5",
+    ),
+    ("../ then back down", "docs/setup.md#Install:1", "README.md"),
+    (
+        "a nested folder",
+        "docs/setup.md#Install:1",
+        "docs/nested/deep.md",
+    ),
+    (
+        "two folders up to code",
+        "docs/nested/deep.md#Deep:1",
+        "src/main.py",
+    ),
+    (
+        "../ to a heading",
+        "docs/nested/deep.md#Deep:1",
+        "docs/guide.md#Guide:1",
+    ),
+];
+
+/// Each Markdown link that names a file of the artifact is one `links-to`
+/// edge from the block holding it; every other link is counted by reason:
+/// a missing file, a path out of the root and an image of a file the walk
+/// holds not (outside), `https:` and `mailto:` (scheme), a repeated
+/// heading's `#step-1` and `#deep` inside their own sections (self), and
+/// `#nowhere` (anchor miss).
+#[tokio::test]
+async fn markdown_links_become_links_to_edges_and_the_rest_are_counted() {
+    let storage = embedding_store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
+    let repo = doc_links_fixture();
+    let artifact = ArtifactRef::new("github.com/me/doc-links", "main").unwrap();
+    let report = pipeline
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("ingest");
+
+    let got: std::collections::BTreeSet<(String, String)> =
+        open_link_edges(&storage, &hylla_model::Scope::Artifact(artifact))
+            .await
+            .into_keys()
+            .collect();
+    let mut missing = Vec::new();
+    for (case, from, to) in FIXTURE_LINK_EDGES {
+        if !got.contains(&((*from).to_owned(), (*to).to_owned())) {
+            missing.push(*case);
+        }
+    }
+    assert!(missing.is_empty(), "no edge for {missing:?} in {got:#?}");
+    assert_eq!(
+        got.len(),
+        FIXTURE_LINK_EDGES.len(),
+        "no other edge: {got:#?}"
+    );
+    assert_eq!(
+        report.doc_links,
+        hylla_ingest::DocLinkReport {
+            outside_artifact: 3,
+            with_scheme: 2,
+            self_links: 2,
+            anchor_misses: 1,
+        }
+    );
+}
+
+/// The fixture's `docs/setup.md` with one link pointed elsewhere.
+fn retarget_setup_link(repo: &TempDir) {
+    std::fs::write(
+        repo.path().join("docs/setup.md"),
+        "# Install\n\nSee [the readme](../docs/../README.md) and [the guide](guide.md).\n",
+    )
+    .expect("edit setup.md");
+}
+
+/// A re-ingest after one link changed writes that doc's edges only: every
+/// other doc's `links-to` edge keeps the window it opened at the first
+/// ingest, and every other file is kept whole.
+#[tokio::test]
+async fn a_changed_link_rewrites_only_its_doc_s_edges() {
+    let storage = embedding_store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
+    let repo = doc_links_fixture();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/doc-links-again", "main").unwrap();
+    let scope = hylla_model::Scope::Artifact(artifact.clone());
+    let first = pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .await
+        .expect("first ingest");
+    retarget_setup_link(&repo);
+    let second = pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+        .await
+        .expect("second ingest");
+
+    let one = Snapshot::committed(1).unwrap().value();
+    let two = Snapshot::committed(2).unwrap().value();
+    let edges = open_link_edges(&storage, &scope).await;
+    let rewritten: Vec<&(String, String)> = edges
+        .iter()
+        .filter(|(_, at)| **at != one)
+        .map(|(edge, _)| edge)
+        .collect();
+    assert!(
+        rewritten
+            .iter()
+            .all(|(from, _)| from.starts_with("docs/setup.md")),
+        "a doc whose links did not change was rewritten: {rewritten:#?}"
+    );
+    assert_eq!(
+        edges.get(&(
+            "docs/setup.md#Install:1".to_owned(),
+            "docs/guide.md".to_owned()
+        )),
+        Some(&two),
+        "the new link's edge: {edges:#?}"
+    );
+    assert_eq!(
+        second.unchanged.files,
+        first.files_ingested - 1,
+        "every file but setup.md is kept: {second:?}"
+    );
+}
+
+/// A link a re-ingest no longer reads leaves no edge open: the doc's restated
+/// block closes the `links-to` edge it no longer carries.
+#[tokio::test]
+async fn a_dropped_link_closes_its_edge() {
+    let storage = embedding_store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
+    let repo = doc_links_fixture();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/doc-links-dropped", "main").unwrap();
+    pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .await
+        .expect("first ingest");
+    retarget_setup_link(&repo);
+    pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+        .await
+        .expect("second ingest");
+
+    let edges = open_link_edges(&storage, &hylla_model::Scope::Artifact(artifact)).await;
+    assert!(
+        !edges.contains_key(&(
+            "docs/setup.md#Install:1".to_owned(),
+            "docs/nested/deep.md".to_owned()
+        )),
+        "the dropped link's edge is still open: {edges:#?}"
+    );
+}

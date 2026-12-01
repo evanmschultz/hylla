@@ -1471,6 +1471,10 @@ pub struct IngestReport {
     /// deserialize as zero: those binaries rewrote every row.
     #[serde(default)]
     pub unchanged: UnchangedReport,
+    /// The Markdown links this ingest wrote no edge for, counted by reason.
+    /// Older wire reports deserialize as zero: those binaries read no link.
+    #[serde(default)]
+    pub doc_links: DocLinkReport,
     /// The ignore patterns this call declared beyond `.gitignore`. A re-ingest
     /// without one refuses again on what it named; a file ignored now that an
     /// earlier ingest built is evicted like any file gone from the walk.
@@ -1508,6 +1512,25 @@ pub struct UnchangedReport {
     pub nodes: u64,
     /// Edge rows left open, not rewritten.
     pub edges: u64,
+}
+
+/// The Markdown links an ingest read but wrote no `links-to` edge for, and the
+/// links whose heading it could not find. Counts only: each link is in its
+/// file's bytes, and a count says how many a reader would miss in the graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DocLinkReport {
+    /// Links to a file that is not in the artifact: missing, left out of the
+    /// walk, a folder, outside the root, or a reference no definition names.
+    pub outside_artifact: u64,
+    /// Links with a scheme (`https:`, `mailto:`), an autolink, or a
+    /// `//host` link: they name no file of the artifact.
+    pub with_scheme: u64,
+    /// Links to the very block that holds them: an edge may not loop.
+    pub self_links: u64,
+    /// Links whose fragment names no heading of the target file. Each still
+    /// has its edge, to the file. The fragment itself is not kept: an edge has
+    /// no stored field for it, so this count is the only trace of the miss.
+    pub anchor_misses: u64,
 }
 
 /// What a structural-only ingest owes its reader: the graph
@@ -2127,6 +2150,12 @@ mod tests {
                 nodes: 4,
                 edges: 3,
             },
+            doc_links: DocLinkReport {
+                outside_artifact: 1,
+                with_scheme: 2,
+                self_links: 3,
+                anchor_misses: 4,
+            },
             ignore_patterns: vec!["*.jl".to_owned()],
             files_ignored_by_call: 1,
             not_read: {
@@ -2153,6 +2182,7 @@ mod tests {
         old_wire.as_object_mut().unwrap().remove("skip_list");
         old_wire.as_object_mut().unwrap().remove("plain_text");
         old_wire.as_object_mut().unwrap().remove("structural_only");
+        old_wire.as_object_mut().unwrap().remove("doc_links");
         old_wire
             .as_object_mut()
             .unwrap()
@@ -2171,6 +2201,11 @@ mod tests {
             "an older report came from an embedding ingest or a refusal"
         );
         assert_eq!(old.skip_list, SkipListReport::default());
+        assert_eq!(
+            old.doc_links,
+            DocLinkReport::default(),
+            "an older report read no link"
+        );
         assert_eq!(old.embedding, EmbeddingRunReport::default());
         assert!(
             old.content_splits.is_empty() && old.content_splits.limit_chars.is_none(),

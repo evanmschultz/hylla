@@ -845,6 +845,9 @@ pub struct IngestSummary {
     /// The skip list applied, each list with the layer that set it. The files
     /// it kept out are in `not_read`.
     pub skip_list: hylla_ingest::skiplist::SkipListReport,
+    /// Markdown links that wrote no `links-to` edge, counted by reason, and
+    /// links whose heading was not found.
+    pub doc_links: hylla_ingest::DocLinkReport,
 }
 
 /// One walked code language no language server served, and how many files of it

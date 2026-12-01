@@ -1584,6 +1584,32 @@ impl From<hylla_ingest::UnservedLanguage> for UnservedLanguageDto {
     }
 }
 
+/// The Markdown links an ingest wrote no `links-to` edge for, by reason, and
+/// the links whose heading it could not find — mirrors
+/// [`hylla_ingest::DocLinkReport`].
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DocLinksDto {
+    /// Links to a file that is not in the artifact.
+    pub outside_artifact: u64,
+    /// Links with a scheme (`https:`, `mailto:`): no file of the artifact.
+    pub with_scheme: u64,
+    /// Links to the very block that holds them.
+    pub self_links: u64,
+    /// Links whose fragment names no heading; each still links its file.
+    pub anchor_misses: u64,
+}
+
+impl From<hylla_ingest::DocLinkReport> for DocLinksDto {
+    fn from(d: hylla_ingest::DocLinkReport) -> Self {
+        Self {
+            outside_artifact: d.outside_artifact,
+            with_scheme: d.with_scheme,
+            self_links: d.self_links,
+            anchor_misses: d.anchor_misses,
+        }
+    }
+}
+
 /// One language server this ingest queried whose declaration names no ready
 /// signal, wire-shaped — mirrors [`hylla_ingest::ServerWithoutReadySignal`].
 ///
@@ -1873,6 +1899,9 @@ pub struct IngestOutput {
     /// Summary vectors written for summaries this ingest carried forward
     /// unchanged; not counted in `content_embedded`.
     pub carried_summary_vectors: u64,
+    /// Markdown links that wrote no `links-to` edge, counted by reason, and
+    /// links whose heading was not found.
+    pub doc_links: DocLinksDto,
     /// The ignore patterns this call declared, beyond `.gitignore`.
     pub ignore_patterns: Vec<String>,
     /// Files those patterns left out; not counted in `files_walked`.
@@ -1974,6 +2003,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .map(ContentSplitDto::from)
                 .collect(),
             carried_summary_vectors: r.carried_summary_vectors,
+            doc_links: r.doc_links.into(),
             ignore_patterns: r.ignore_patterns,
             files_ignored_by_call: r.files_ignored_by_call,
             not_read,
