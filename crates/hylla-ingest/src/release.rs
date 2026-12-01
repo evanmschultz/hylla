@@ -5,11 +5,13 @@
 //! so one ingest of one artifact lands on the same band and records the same
 //! release whichever host started it.
 
+use std::collections::HashSet;
+
 use camino::Utf8Path;
 use hylla_model::{ArtifactRef, ModelError, ReleaseStamp, Snapshot};
 use hylla_storage::{SnapshotVersion, Storage, StorageError};
 
-use crate::git::{CommitProvenance, GitError, head_provenance};
+use crate::git::{CommitDates, CommitProvenance, GitError, head_provenance, open_worktree};
 
 /// Why [`next_committed_snapshot`] could not name a snapshot. Each host maps
 /// it into its own error type.
@@ -145,6 +147,121 @@ pub fn release_matches(mapping: &SnapshotVersion, release: ReleaseStamp) -> bool
     mapping.version == Some(release) && mapping.label.is_none() && mapping.git_hash.is_none()
 }
 
+/// Where the commit a branch names stands against the commits already
+/// ingested on that branch line, judged by first-parent lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ancestry {
+    /// No recorded mapping names a commit, the root is not a git work tree,
+    /// or the newest ingested commit is on the tip's first-parent line.
+    Follows,
+    /// The tip is on the newest ingested commit's first-parent line, below it.
+    Older {
+        /// The commit the branch names.
+        tip: String,
+        /// The newest commit ingested on the branch line.
+        newest: String,
+    },
+    /// The tip's history holds the newest ingested commit only through a
+    /// merged side: the tip came from a side line, not from that commit.
+    Side {
+        /// The commit the branch names.
+        tip: String,
+        /// The newest commit ingested on the branch line.
+        newest: String,
+    },
+    /// The tip's history no longer holds the newest ingested commit: the
+    /// branch was amended, rebased or reset past it.
+    Rewritten {
+        /// The commit the branch names.
+        tip: String,
+        /// Every ingested commit off the tip's first-parent line, in the
+        /// order they were ingested.
+        lost: Vec<String>,
+    },
+}
+
+/// Where `branch`'s tip in `root` stands against the commits `recorded` names
+/// for its branch line. Reads no git when no recorded row names a commit.
+///
+/// # Errors
+/// Any [`GitError`] but [`GitError::NotAGitRepo`], a shallow clone included:
+/// a cut history cannot say which line a commit is on.
+pub fn ancestry(
+    root: &Utf8Path,
+    branch: &str,
+    recorded: &[SnapshotVersion],
+) -> Result<Ancestry, GitError> {
+    let Some(newest) = recorded
+        .iter()
+        .filter(|row| row.git_hash.is_some())
+        .max_by_key(|row| row.snapshot)
+        .and_then(|row| row.git_hash.as_deref())
+    else {
+        return Ok(Ancestry::Follows);
+    };
+    let mut dates = match CommitDates::open(root) {
+        Ok(dates) => dates,
+        Err(GitError::NotAGitRepo { .. }) => return Ok(Ancestry::Follows),
+        Err(other) => return Err(other),
+    };
+    let line = dates.first_parent_dates(&format!("refs/heads/{branch}"))?;
+    let on_line: HashSet<&str> = line.iter().map(|commit| commit.hash.as_str()).collect();
+    if on_line.contains(newest) {
+        return Ok(Ancestry::Follows);
+    }
+    let tip = line
+        .last()
+        .expect("a first-parent line holds its tip")
+        .hash
+        .clone();
+
+    let git = open_worktree(root)?;
+    let held = gix::ObjectId::from_hex(newest.as_bytes())
+        .ok()
+        .filter(|id| git.has_object(id));
+    if let Some(newest_id) = held {
+        if dates.is_on_first_parent_line(newest, &tip)? {
+            return Ok(Ancestry::Older {
+                tip,
+                newest: newest.to_owned(),
+            });
+        }
+        if reaches(&git, &tip, newest_id)? {
+            return Ok(Ancestry::Side {
+                tip,
+                newest: newest.to_owned(),
+            });
+        }
+    }
+
+    let mut ingested: Vec<&SnapshotVersion> = recorded.iter().collect();
+    ingested.sort_by_key(|row| row.snapshot);
+    let mut lost: Vec<String> = Vec::new();
+    for hash in ingested.iter().filter_map(|row| row.git_hash.as_deref()) {
+        if !on_line.contains(hash) && !lost.iter().any(|seen| seen == hash) {
+            lost.push(hash.to_owned());
+        }
+    }
+    Ok(Ancestry::Rewritten { tip, lost })
+}
+
+/// Whether `wanted` is in the history of `tip`, through any parent.
+fn reaches(git: &gix::Repository, tip: &str, wanted: gix::ObjectId) -> Result<bool, GitError> {
+    let walk_failed = |cause: &dyn std::fmt::Display| GitError::Command {
+        args: format!("rev-walk {tip}"),
+        code: None,
+        stderr: cause.to_string(),
+    };
+    let tip = gix::ObjectId::from_hex(tip.as_bytes()).map_err(|e| walk_failed(&e))?;
+    let walk = git.rev_walk([tip]).all().map_err(|e| walk_failed(&e))?;
+    for info in walk {
+        if info.map_err(|e| walk_failed(&e))?.id == wanted {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -157,6 +274,203 @@ mod tests {
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/release", "main").unwrap()
+    }
+
+    /// A work tree on `main` whose commits are written by hand, so a test
+    /// shapes any history and moves the branch anywhere.
+    struct History {
+        _dir: tempfile::TempDir,
+        root: camino::Utf8PathBuf,
+        repo: gix::Repository,
+        clock: i64,
+    }
+
+    impl History {
+        fn new() -> Self {
+            let dir = tempfile::TempDir::new().unwrap();
+            let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+            let repo = gix::init(root.as_std_path()).unwrap();
+            std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            Self {
+                _dir: dir,
+                root,
+                repo,
+                clock: 1_700_000_000,
+            }
+        }
+
+        /// A new commit with `parents`, each one a second later than the last.
+        fn commit(&mut self, parents: &[gix::ObjectId]) -> gix::ObjectId {
+            self.clock += 1;
+            let who = gix::actor::Signature {
+                name: "T".into(),
+                email: "t@t.test".into(),
+                time: gix::date::Time {
+                    seconds: self.clock,
+                    offset: 0,
+                },
+            };
+            let tree = self
+                .repo
+                .write_object(gix::objs::Tree::empty())
+                .unwrap()
+                .detach();
+            let commit = gix::objs::Commit {
+                message: format!("at {}", self.clock).into(),
+                tree,
+                author: who.clone(),
+                committer: who,
+                encoding: None,
+                parents: parents.iter().copied().collect(),
+                extra_headers: Vec::new(),
+            };
+            self.repo.write_object(&commit).unwrap().detach()
+        }
+
+        /// Points `main` at `tip`, whatever it pointed at before.
+        fn main_at(&self, tip: gix::ObjectId) {
+            self.repo
+                .reference(
+                    "refs/heads/main",
+                    tip,
+                    gix::refs::transaction::PreviousValue::Any,
+                    "test",
+                )
+                .unwrap();
+        }
+
+        fn ancestry(&self, recorded: &[SnapshotVersion]) -> Ancestry {
+            ancestry(&self.root, "main", recorded).unwrap()
+        }
+    }
+
+    /// The rows an ingest of each commit in turn records, band 1 first.
+    fn ingested(commits: &[gix::ObjectId]) -> Vec<SnapshotVersion> {
+        commits
+            .iter()
+            .zip(1..)
+            .map(|(commit, band)| SnapshotVersion {
+                snapshot: Snapshot::committed(band).unwrap(),
+                version: None,
+                label: None,
+                git_hash: Some(commit.to_string()),
+            })
+            .collect()
+    }
+
+    /// A commit after the newest ingested one on its first-parent line
+    /// follows it, a merge whose first parent is that line included.
+    #[test]
+    fn a_descendant_on_the_first_parent_line_follows() {
+        let mut h = History::new();
+        let c1 = h.commit(&[]);
+        let c2 = h.commit(&[c1]);
+        let side = h.commit(&[c1]);
+        let merge = h.commit(&[c2, side]);
+        let c3 = h.commit(&[merge]);
+        h.main_at(c3);
+        for recorded in [ingested(&[c1]), ingested(&[c1, c2]), ingested(&[c3])] {
+            assert_eq!(h.ancestry(&recorded), Ancestry::Follows, "{recorded:?}");
+        }
+    }
+
+    /// With no recorded commit there is nothing to follow, and no git is read:
+    /// a root that is no repository at all follows too.
+    #[test]
+    fn nothing_recorded_or_no_repository_follows() {
+        let mut h = History::new();
+        let c1 = h.commit(&[]);
+        h.main_at(c1);
+        let unhashed = SnapshotVersion {
+            git_hash: None,
+            ..ingested(&[c1])[0].clone()
+        };
+        assert_eq!(h.ancestry(&[]), Ancestry::Follows);
+        assert_eq!(h.ancestry(&[unhashed]), Ancestry::Follows);
+        let plain = tempfile::TempDir::new().unwrap();
+        let plain = camino::Utf8Path::from_path(plain.path()).unwrap();
+        assert_eq!(
+            ancestry(plain, "main", &ingested(&[c1])).unwrap(),
+            Ancestry::Follows
+        );
+    }
+
+    /// A tip that reaches the newest ingested commit only through a merge's
+    /// second parent came from a side line, and is named.
+    #[test]
+    fn a_side_commit_is_named() {
+        let mut h = History::new();
+        let c1 = h.commit(&[]);
+        let c2 = h.commit(&[c1]);
+        let feature = h.commit(&[c1]);
+        let merged_in = h.commit(&[feature, c2]);
+        h.main_at(merged_in);
+        assert_eq!(
+            h.ancestry(&ingested(&[c1, c2])),
+            Ancestry::Side {
+                tip: merged_in.to_string(),
+                newest: c2.to_string(),
+            }
+        );
+    }
+
+    /// An amended or rebased tip names every ingested commit that left its
+    /// first-parent line, in the order they were ingested.
+    #[test]
+    fn an_amended_tip_names_the_lost_commits() {
+        let mut h = History::new();
+        let c1 = h.commit(&[]);
+        let c2 = h.commit(&[c1]);
+        let c3 = h.commit(&[c2]);
+        let amended = h.commit(&[c1]);
+        h.main_at(amended);
+        assert_eq!(
+            h.ancestry(&ingested(&[c1, c2, c3])),
+            Ancestry::Rewritten {
+                tip: amended.to_string(),
+                lost: vec![c2.to_string(), c3.to_string()],
+            }
+        );
+    }
+
+    /// An ingested commit this repository no longer holds has left the line.
+    #[test]
+    fn an_ingested_commit_the_repository_no_longer_holds_is_lost() {
+        let mut h = History::new();
+        let c1 = h.commit(&[]);
+        h.main_at(c1);
+        let gone = "0123456789abcdef0123456789abcdef01234567".to_owned();
+        let mut recorded = ingested(&[c1]);
+        recorded.push(SnapshotVersion {
+            snapshot: Snapshot::committed(2).unwrap(),
+            version: None,
+            label: None,
+            git_hash: Some(gone.clone()),
+        });
+        assert_eq!(
+            h.ancestry(&recorded),
+            Ancestry::Rewritten {
+                tip: c1.to_string(),
+                lost: vec![gone],
+            }
+        );
+    }
+
+    /// A tip below the newest ingested commit on its own line is older.
+    #[test]
+    fn an_older_ancestor_is_older() {
+        let mut h = History::new();
+        let c1 = h.commit(&[]);
+        let c2 = h.commit(&[c1]);
+        let c3 = h.commit(&[c2]);
+        h.main_at(c1);
+        assert_eq!(
+            h.ancestry(&ingested(&[c3])),
+            Ancestry::Older {
+                tip: c1.to_string(),
+                newest: c3.to_string(),
+            }
+        );
     }
 
     /// A first ingest finds no artifact row and takes band 1.
