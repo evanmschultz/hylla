@@ -1,6 +1,6 @@
 //! Lockfile surface: `Cargo.lock`, `package-lock.json`, `npm-shrinkwrap.json`,
-//! `pnpm-lock.yaml`, `yarn.lock` (v1 and berry), `go.sum`, `poetry.lock`,
-//! `uv.lock` and `pdm.lock`.
+//! `pnpm-lock.yaml`, `yarn.lock` (v1 and berry), `bun.lock`, `go.sum`,
+//! `poetry.lock`, `uv.lock`, `pdm.lock` and `Pipfile.lock`.
 //!
 //! A lockfile is dependency data, not source: the main structural walk leaves
 //! it to this walker ([`super::classify`]), which mints its `build.Lockfile`
@@ -12,9 +12,9 @@ use std::collections::HashMap;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_deps::{
-    CargoManifestParser, DepGraphReport, GoManifestParser, ManifestError, ManifestParser,
-    NpmManifestParser, PdmManifestParser, PnpmManifestParser, PoetryManifestParser,
-    UvManifestParser, YarnManifestParser, build_dependency_graph,
+    BunManifestParser, CargoManifestParser, DepGraphReport, GoManifestParser, ManifestError,
+    ManifestParser, NpmManifestParser, PdmManifestParser, PipenvManifestParser, PnpmManifestParser,
+    PoetryManifestParser, UvManifestParser, YarnManifestParser, build_dependency_graph,
 };
 use hylla_model::{
     ArtifactRef, Edge, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot,
@@ -39,10 +39,12 @@ const LOCKFILES: &[(&str, &str)] = &[
     ("npm-shrinkwrap.json", "Npm"),
     ("pnpm-lock.yaml", "Pnpm"),
     ("yarn.lock", "Yarn"),
+    ("bun.lock", "Bun"),
     ("go.sum", "Go"),
     ("poetry.lock", "Poetry"),
     ("uv.lock", "Uv"),
     ("pdm.lock", "Pdm"),
+    ("Pipfile.lock", "Pipenv"),
 ];
 
 /// The ecosystem tag for `name`, or `None` if it is not a recognized
@@ -63,21 +65,24 @@ pub(crate) fn is_lockfile_name(name: &str) -> bool {
 /// WITHIN-CORPUS dependency graph, or `None` when this crate has no edge
 /// parser for it yet.
 ///
-/// Every lockfile in [`LOCKFILES`] has one. `Pnpm` (`pnpm-lock.yaml`) is read
-/// under the `npm` ecosystem, as `Yarn` is, since both install from the npm
-/// registry; `npm-shrinkwrap.json` has `package-lock.json`'s shape, so both
-/// are `Npm`. `Uv` and `Pdm` are read under `pypi`, as `Poetry` is. `go.sum`
-/// records no intra-lock edges, so it yields package nodes with zero edges.
+/// Every lockfile in [`LOCKFILES`] has one. `Pnpm` (`pnpm-lock.yaml`), `Yarn`
+/// and `Bun` are read under the `npm` ecosystem, since all three install from
+/// the npm registry; `npm-shrinkwrap.json` has `package-lock.json`'s shape, so
+/// both are `Npm`. `Uv`, `Pdm` and `Pipenv` are read under `pypi`, as
+/// `Poetry` is. `go.sum` and `Pipfile.lock` record no intra-lock edges, so
+/// they yield package nodes with zero edges.
 fn dependency_parser(ecosystem: &str) -> Option<Box<dyn ManifestParser>> {
     match ecosystem {
         "Cargo" => Some(Box::new(CargoManifestParser)),
         "Npm" => Some(Box::new(NpmManifestParser)),
         "Pnpm" => Some(Box::new(PnpmManifestParser)),
         "Yarn" => Some(Box::new(YarnManifestParser)),
+        "Bun" => Some(Box::new(BunManifestParser)),
         "Go" => Some(Box::new(GoManifestParser)),
         "Poetry" => Some(Box::new(PoetryManifestParser)),
         "Uv" => Some(Box::new(UvManifestParser)),
         "Pdm" => Some(Box::new(PdmManifestParser)),
+        "Pipenv" => Some(Box::new(PipenvManifestParser)),
         _ => None,
     }
 }
@@ -629,10 +634,13 @@ mod tests {
         assert_eq!(ecosystem_for("npm-shrinkwrap.json"), Some("Npm"));
         assert_eq!(ecosystem_for("pnpm-lock.yaml"), Some("Pnpm"));
         assert_eq!(ecosystem_for("yarn.lock"), Some("Yarn"));
+        assert_eq!(ecosystem_for("bun.lock"), Some("Bun"));
+        assert_eq!(ecosystem_for("bun.lockb"), None);
         assert_eq!(ecosystem_for("go.sum"), Some("Go"));
         assert_eq!(ecosystem_for("poetry.lock"), Some("Poetry"));
         assert_eq!(ecosystem_for("uv.lock"), Some("Uv"));
         assert_eq!(ecosystem_for("pdm.lock"), Some("Pdm"));
+        assert_eq!(ecosystem_for("Pipfile.lock"), Some("Pipenv"));
         assert_eq!(ecosystem_for("Cargo.toml"), None);
         assert_eq!(ecosystem_for("go.mod"), None);
         assert_eq!(ecosystem_for("pyproject.toml"), None);
@@ -865,6 +873,36 @@ mod tests {
             "nine packages plus the workspace"
         );
         assert_eq!(graph.edges_written, 9);
+        assert_eq!(graph.edges_unresolved, 0);
+    }
+
+    /// bun's own `bun.lock` becomes `npm` packages and edges.
+    #[test]
+    fn bun_lock_becomes_npm_packages_and_resolved_edges() {
+        let surface = surface_of("bun.lock", "bun/bun.lock");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Bun", "deps.Package.npm"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "npm");
+        assert_eq!(graph.packages_written, 43);
+        assert_eq!(graph.edges_written, 38);
+        assert_eq!(graph.edges_unresolved, 0);
+    }
+
+    /// `Pipfile.lock` records no dependency graph: `pypi` packages, no edge.
+    #[test]
+    fn pipfile_lock_becomes_pypi_packages_with_no_edges() {
+        let surface = surface_of("Pipfile.lock", "pipenv/Pipfile.lock");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Pipenv", "deps.Package.pypi"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "pypi");
+        assert_eq!(graph.packages_written, 14);
+        assert_eq!(graph.edges_written, 0);
         assert_eq!(graph.edges_unresolved, 0);
     }
 

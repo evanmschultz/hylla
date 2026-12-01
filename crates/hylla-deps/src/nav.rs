@@ -367,7 +367,6 @@ version = "0.1.0"
 [[package]]
 name = "p"
 version = "1.0.0"
-dependencies = ["shared"]
 
 [[package]]
 name = "shared"
@@ -378,7 +377,12 @@ name = "shared"
 version = "2.0.0"
 "#;
         let packages = CargoManifestParser.parse_lock(lock).unwrap();
-        let edges = CargoManifestParser.parse_lock_edges(lock).unwrap();
+        let edges = [LockEdge {
+            from_package: "p".into(),
+            from_version: "1.0.0".into(),
+            to_package: "shared".into(),
+            to_version: None,
+        }];
         let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
         assert_eq!(graph.report.edges_written, 0);
         assert_eq!(

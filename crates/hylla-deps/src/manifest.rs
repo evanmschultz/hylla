@@ -1,14 +1,17 @@
-//! [`ManifestParser`] — reads one ecosystem's two dependency surfaces (the
-//! manifest's declared requirements, the lockfile's resolved versions) into
-//! plain data, so [`crate::drift::DriftChecker`] never has to know Cargo
-//! TOML shape from npm JSON shape from Go's line-oriented `go.mod`/`go.sum`.
+//! [`ManifestParser`] reads one ecosystem's two dependency surfaces into
+//! plain data: the manifest's declared requirements, and the lockfile's
+//! resolved packages with the dependency edges the lock records between them.
+//! [`crate::drift::DriftChecker`] and [`crate::nav`] read that data and never
+//! need to know Cargo's TOML from npm's JSON from Go's line-oriented
+//! `go.mod`/`go.sum`.
 //!
-//! Each parser is deliberately narrow: it extracts `(package, version)`
-//! pairs and nothing else (no dependency graphs, no feature flags, no
-//! transitive-vs-direct distinction beyond what each ecosystem's lockfile
-//! already encodes) — that is exactly the surface the drift JOIN needs, and
-//! anything richer would be speculative structure this unit was never asked
-//! to build.
+//! An edge goes to the exact version the lock resolves the dependency to. A
+//! required dependency the lock does not settle gives no edge: it is an
+//! [`UnresolvedDep`] the caller counts. Feature flags and target-conditional
+//! tables are not read.
+//!
+//! This module holds the readers for Cargo, Go, yarn v1 and poetry, and npm's
+//! manifest; each other lock format has its own module.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -152,6 +155,14 @@ pub enum ManifestError {
         /// The version the lockfile declared.
         version: String,
     },
+    /// A lockfile in a binary format no reader reads.
+    #[error("{format} is binary and is not read: {remedy}")]
+    BinaryLock {
+        /// The lockfile format, e.g. `"bun.lockb"`.
+        format: &'static str,
+        /// What writes a lockfile that is read.
+        remedy: &'static str,
+    },
     /// bage's YAML parser returned no tree.
     #[error("YAML parser failed: {0}")]
     YamlParser(#[from] bage::parser::ParseError),
@@ -211,10 +222,8 @@ pub struct CargoManifestParser;
 /// The `Cargo.toml` dependency tables scanned for declared requirements.
 ///
 /// `dependencies` alone would miss real drift on a dev/build-only crate, so
-/// all three standard tables are scanned; Cargo also allows
-/// target-conditional `[target.'cfg(...)'.dependencies]` tables, which are
-/// out of scope here (a speculative extension this unit was not asked to
-/// build — see the crate doc's "deliberately narrow" note).
+/// all three standard tables are scanned. Target-conditional
+/// `[target.'cfg(...)'.dependencies]` tables are not read.
 const CARGO_DEP_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 
 impl ManifestParser for CargoManifestParser {
@@ -242,65 +251,138 @@ impl ManifestParser for CargoManifestParser {
     }
 
     fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
-        #[derive(Deserialize)]
-        struct CargoLock {
-            #[serde(default)]
-            package: Vec<CargoLockPackage>,
-        }
-        #[derive(Deserialize)]
-        struct CargoLockPackage {
-            name: String,
-            version: String,
-        }
-
-        let lock: CargoLock = toml::from_str(content)?;
-        Ok(lock
-            .package
-            .into_iter()
-            .map(|p| LockedDep {
-                package: p.name,
-                version: p.version,
-            })
-            .collect())
+        Ok(self.parse_lock_graph(content)?.packages)
     }
 
     fn parse_lock_edges(&self, content: &str) -> Result<Vec<LockEdge>, ManifestError> {
-        // Re-parses with the `dependencies` array (absent from `parse_lock`'s
-        // shape, which needs only name+version). Cargo writes a dependency as
-        // `"name"` or `"name version"` — the version ONLY when several
-        // versions of the child are locked and it must disambiguate; splitting
-        // on the first whitespace token yields `(name, Some(version)?)`
-        // exactly.
-        #[derive(Deserialize)]
-        struct CargoLock {
-            #[serde(default)]
-            package: Vec<CargoLockPackage>,
-        }
-        #[derive(Deserialize)]
-        struct CargoLockPackage {
-            name: String,
-            version: String,
-            #[serde(default)]
-            dependencies: Vec<String>,
-        }
+        Ok(self.parse_lock_graph(content)?.edges)
+    }
 
-        let lock: CargoLock = toml::from_str(content)?;
-        let mut edges = Vec::new();
-        for pkg in &lock.package {
-            for dep in &pkg.dependencies {
+    /// Cargo writes a dependency as `name`, `name version` or `name version
+    /// (source)`: the version only when several versions of the child are
+    /// locked, the source only when one version comes from two sources.
+    fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
+        let packages = cargo_lock_packages(content)?;
+        let mut versions: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for p in &packages {
+            versions.entry(&p.name).or_default().push(&p.version);
+        }
+        let mut graph = GraphBuilder::default();
+        for p in &packages {
+            graph.pin(&p.name, &p.version);
+            for dep in &p.dependencies {
                 let mut parts = dep.split_whitespace();
-                let Some(to_package) = parts.next() else {
+                let Some(name) = parts.next() else {
                     continue;
                 };
-                edges.push(LockEdge {
-                    from_package: pkg.name.clone(),
-                    from_version: pkg.version.clone(),
-                    to_package: to_package.to_string(),
-                    to_version: parts.next().map(str::to_string),
-                });
+                let locked = versions.get(name).map(Vec::as_slice).unwrap_or_default();
+                let to_version = match parts.next() {
+                    Some(stated) => locked.contains(&stated).then_some(stated),
+                    None => match locked {
+                        [only] => Some(*only),
+                        _ => None,
+                    },
+                };
+                match to_version {
+                    Some(v) => graph.edge(&p.name, &p.version, name, v),
+                    None => graph.unresolved(&p.name, &p.version, name),
+                }
             }
         }
-        Ok(edges)
+        Ok(graph.finish())
+    }
+}
+
+#[derive(Deserialize)]
+struct CargoLockPackage {
+    name: String,
+    version: String,
+    #[serde(default)]
+    dependencies: Vec<String>,
+}
+
+/// The packages of a `Cargo.lock`. Versions 1 and 2 write no `version` key;
+/// 3 and 4 are read; any other is refused.
+fn cargo_lock_packages(content: &str) -> Result<Vec<CargoLockPackage>, ManifestError> {
+    #[derive(Deserialize)]
+    struct CargoLock {
+        version: Option<toml::Value>,
+        #[serde(default)]
+        package: Vec<CargoLockPackage>,
+    }
+
+    let lock: CargoLock = toml::from_str(content)?;
+    match lock.version {
+        None | Some(toml::Value::Integer(3 | 4)) => Ok(lock.package),
+        Some(other) => Err(ManifestError::UnsupportedLockVersion {
+            format: "Cargo.lock",
+            version: other.to_string(),
+        }),
+    }
+}
+
+/// Gathers one lock's pins, edges and unresolved requests, each free of
+/// repeats, into a [`LockGraph`]. Every edge it gives names its child's
+/// version.
+#[derive(Default)]
+pub(crate) struct GraphBuilder {
+    packages: BTreeSet<(String, String)>,
+    edges: BTreeSet<(String, String, String, String)>,
+    unresolved: BTreeSet<(String, String, String)>,
+}
+
+impl GraphBuilder {
+    pub(crate) fn pin(&mut self, package: &str, version: &str) {
+        self.packages
+            .insert((package.to_owned(), version.to_owned()));
+    }
+
+    pub(crate) fn edge(&mut self, from: &str, from_version: &str, to: &str, to_version: &str) {
+        self.edges.insert((
+            from.to_owned(),
+            from_version.to_owned(),
+            to.to_owned(),
+            to_version.to_owned(),
+        ));
+    }
+
+    pub(crate) fn unresolved(&mut self, from: &str, from_version: &str, dependency: &str) {
+        self.unresolved.insert((
+            from.to_owned(),
+            from_version.to_owned(),
+            dependency.to_owned(),
+        ));
+    }
+
+    pub(crate) fn finish(self) -> LockGraph {
+        LockGraph {
+            packages: self
+                .packages
+                .into_iter()
+                .map(|(package, version)| LockedDep { package, version })
+                .collect(),
+            edges: self
+                .edges
+                .into_iter()
+                .map(
+                    |(from_package, from_version, to_package, to_version)| LockEdge {
+                        from_package,
+                        from_version,
+                        to_package,
+                        to_version: Some(to_version),
+                    },
+                )
+                .collect(),
+            unresolved: self
+                .unresolved
+                .into_iter()
+                .map(|(from_package, from_version, dependency)| UnresolvedDep {
+                    from_package,
+                    from_version,
+                    dependency,
+                })
+                .collect(),
+        }
     }
 }
 
@@ -455,9 +537,10 @@ impl ManifestParser for GoManifestParser {
 ///
 /// Yarn installs from the npm registry, so its packages share the `npm`
 /// ecosystem: one package-version is one node whichever lockfile pinned it.
-/// Both formats share one indentation grammar — a column-0 descriptor list,
-/// fields at two spaces, dependency entries at four — so one line reader
-/// serves both, which is why no YAML crate is needed.
+/// The content tells the two formats apart: a berry lock is read by
+/// [`crate::yarn_berry`], and a v1 lock by the line reader here, since v1 is
+/// not YAML: a column-0 descriptor list, fields at two spaces, dependency
+/// entries at four.
 pub struct YarnManifestParser;
 
 /// One `yarn.lock` entry: every descriptor that resolved to it, the version it
@@ -485,44 +568,47 @@ impl ManifestParser for YarnManifestParser {
     }
 
     fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
-        Ok(parse_yarn_lock(content)?
-            .entries
-            .into_iter()
-            .map(|e| LockedDep {
-                package: e.package,
-                version: e.version,
-            })
-            .collect())
+        Ok(self.parse_lock_graph(content)?.packages)
     }
 
     fn parse_lock_edges(&self, content: &str) -> Result<Vec<LockEdge>, ManifestError> {
+        Ok(self.parse_lock_graph(content)?.edges)
+    }
+
+    /// A request resolves to the entry whose header lists its descriptor; a
+    /// request no header lists is unresolved.
+    fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
+        if crate::yarn_berry::is_berry(content) {
+            return crate::yarn_berry::read(content);
+        }
         let lock = parse_yarn_lock(content)?;
-        let mut edges = Vec::new();
+        let mut graph = GraphBuilder::default();
         for entry in &lock.entries {
+            graph.pin(&entry.package, &entry.version);
             for (name, range) in &entry.requests {
                 let target = yarn_request_keys(name, range)
                     .iter()
                     .find_map(|key| lock.resolved.get(key));
-                // An alias request names the alias; the edge keys on the package
-                // it installs, so a join on the real name reaches it.
-                let (to_package, to_version) = match target {
-                    Some((package, version)) => (package.clone(), Some(version.clone())),
-                    None => (yarn_alias_target(range).unwrap_or(name).to_owned(), None),
-                };
-                edges.push(LockEdge {
-                    from_package: entry.package.clone(),
-                    from_version: entry.version.clone(),
-                    to_package,
-                    to_version,
-                });
+                match target {
+                    Some((package, version)) => {
+                        graph.edge(&entry.package, &entry.version, package, version);
+                    }
+                    // An alias request names the alias; the package it would
+                    // install is the one to report.
+                    None => graph.unresolved(
+                        &entry.package,
+                        &entry.version,
+                        yarn_alias_target(range).unwrap_or(name),
+                    ),
+                }
             }
         }
-        Ok(edges)
+        Ok(graph.finish())
     }
 }
 
-/// Dependency blocks whose requests the entry itself resolves. Peer requests
-/// are satisfied by the dependant's tree, never by this entry.
+/// v1 dependency blocks whose requests the entry itself resolves. Peer
+/// requests are met by the dependant's tree, never by this entry.
 const YARN_EDGE_BLOCKS: [&str; 2] = ["dependencies", "optionalDependencies"];
 
 fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
@@ -536,7 +622,6 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
         header_line: usize,
         descriptors: Vec<String>,
         version: Option<String>,
-        resolution: Option<String>,
         tarball: Option<String>,
         requests: Vec<(String, String)>,
     }
@@ -549,14 +634,12 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
         let version = open
             .version
             .ok_or_else(|| malformed(open.header_line, "entry has no `version`"))?;
-        // The header names what was ASKED for, and an alias sorts first; berry's
-        // `resolution` and v1's registry tarball name what was installed.
+        // The header names what was ASKED for, and an alias sorts first; the
+        // registry tarball names what was installed.
         let package = open
-            .resolution
+            .tarball
             .as_deref()
-            .and_then(yarn_descriptor_name)
-            .map(str::to_owned)
-            .or_else(|| open.tarball.as_deref().and_then(yarn_tarball_name))
+            .and_then(yarn_tarball_name)
             .or_else(|| {
                 open.descriptors
                     .first()
@@ -577,7 +660,6 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
     };
 
     let mut open: Option<Open> = None;
-    let mut skipping_metadata = false;
     let mut block: Option<String> = None;
     for (index, raw) in content.lines().enumerate() {
         let line_no = index + 1;
@@ -600,19 +682,14 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
                     .map(|d| d.trim().trim_matches('"').to_owned())
                     .filter(|d| !d.is_empty())
                     .collect();
-                skipping_metadata = descriptors.iter().any(|d| d == "__metadata");
-                if !skipping_metadata {
-                    open = Some(Open {
-                        header_line: line_no,
-                        descriptors,
-                        version: None,
-                        resolution: None,
-                        tarball: None,
-                        requests: Vec::new(),
-                    });
-                }
+                open = Some(Open {
+                    header_line: line_no,
+                    descriptors,
+                    version: None,
+                    tarball: None,
+                    requests: Vec::new(),
+                });
             }
-            _ if skipping_metadata => {}
             2 => {
                 let current = open
                     .as_mut()
@@ -621,7 +698,6 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
                 block = None;
                 match (key.as_str(), value) {
                     ("version", Some(v)) => current.version = Some(v),
-                    ("resolution", Some(v)) => current.resolution = Some(v),
                     ("resolved", Some(v)) => current.tarball = Some(v),
                     (name, None) => block = Some(name.to_owned()),
                     _ => {}
@@ -650,9 +726,9 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
     Ok(lock)
 }
 
-/// Splits a yarn field into key and optional value, for both `key "value"`
-/// (v1) and `key: value` (berry), with either side optionally quoted. `None`
-/// when the key opens a nested block.
+/// Splits a v1 field into key and optional value: `key "value"`, with either
+/// side optionally quoted, or `key:`, which opens a nested block and has
+/// `None`.
 fn yarn_key_value(text: &str) -> (String, Option<String>) {
     let (key, rest) = match text.strip_prefix('"') {
         Some(quoted) => match quoted.split_once('"') {
@@ -675,20 +751,20 @@ fn yarn_key_value(text: &str) -> (String, Option<String>) {
 
 /// The package a descriptor names: everything before the `@` that opens its
 /// range. A scoped name's own leading `@` is not that one.
-fn yarn_descriptor_name(descriptor: &str) -> Option<&str> {
+pub(crate) fn yarn_descriptor_name(descriptor: &str) -> Option<&str> {
     let at = descriptor.get(1..)?.find('@')? + 1;
     Some(&descriptor[..at]).filter(|name| !name.is_empty())
 }
 
 /// The package an `npm:real@range` alias range installs, if `range` is one.
 /// A plain berry range (`npm:^1.0.0`) names no package and is `None`.
-fn yarn_alias_target(range: &str) -> Option<&str> {
+pub(crate) fn yarn_alias_target(range: &str) -> Option<&str> {
     yarn_descriptor_name(range.strip_prefix("npm:")?)
 }
 
 /// The package a descriptor installs: the alias target for
 /// `alias@npm:real@range`, else the name it opens with.
-fn yarn_installed_name(descriptor: &str) -> Option<&str> {
+pub(crate) fn yarn_installed_name(descriptor: &str) -> Option<&str> {
     let name = yarn_descriptor_name(descriptor)?;
     Some(yarn_alias_target(&descriptor[name.len() + 1..]).unwrap_or(name))
 }
@@ -696,7 +772,7 @@ fn yarn_installed_name(descriptor: &str) -> Option<&str> {
 /// Header descriptors one request can be keyed under. v1 and berry v8 key it
 /// verbatim; berry before v8 prefixed a bare range with `npm:`; berry writes
 /// an alias's inner range with `npm:` too.
-fn yarn_request_keys(name: &str, range: &str) -> Vec<String> {
+pub(crate) fn yarn_request_keys(name: &str, range: &str) -> Vec<String> {
     let mut keys = vec![format!("{name}@{range}"), format!("{name}@npm:{range}")];
     if let Some(real) = yarn_alias_target(range) {
         let inner = &range["npm:".len() + real.len() + 1..];
@@ -785,31 +861,52 @@ impl ManifestParser for PoetryManifestParser {
     }
 
     fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
-        Ok(poetry_packages(content)?
-            .into_iter()
-            .map(|p| LockedDep {
-                package: pep503_normalize(&p.name),
-                version: p.version,
-            })
-            .collect())
+        Ok(self.parse_lock_graph(content)?.packages)
     }
 
     fn parse_lock_edges(&self, content: &str) -> Result<Vec<LockEdge>, ManifestError> {
-        let mut edges = Vec::new();
-        for pkg in poetry_packages(content)? {
-            let from_package = pep503_normalize(&pkg.name);
-            // A dependency's value is only a constraint; the child is the one
-            // version this lock pins for that name.
-            for child in pkg.dependencies.keys() {
-                edges.push(LockEdge {
-                    from_package: from_package.clone(),
-                    from_version: pkg.version.clone(),
-                    to_package: pep503_normalize(child),
-                    to_version: None,
-                });
+        Ok(self.parse_lock_graph(content)?.edges)
+    }
+
+    /// A dependency's value is a constraint, an inline table, or a list of
+    /// tables that each hold one. The child is the one version this lock pins
+    /// for that name; with several pinned, the one a constraint names exactly.
+    /// An optional or marker-bound dependency the lock does not pin is no
+    /// edge and not unresolved: poetry leaves those out when no install of
+    /// the project needs them.
+    fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
+        let packages = poetry_packages(content)?;
+        let mut versions: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for p in &packages {
+            versions
+                .entry(pep503_normalize(&p.name))
+                .or_default()
+                .push(&p.version);
+        }
+        let mut graph = GraphBuilder::default();
+        for p in &packages {
+            let from = pep503_normalize(&p.name);
+            graph.pin(&from, &p.version);
+            for (child, value) in &p.dependencies {
+                let child = pep503_normalize(child);
+                let locked = versions.get(&child).map(Vec::as_slice).unwrap_or_default();
+                for constraint in poetry_constraints(value) {
+                    let to_version = match locked {
+                        [only] => Some(*only),
+                        many => constraint.version.and_then(|c| {
+                            let exact = c.trim().trim_start_matches("==").trim();
+                            many.iter().copied().find(|v| *v == exact)
+                        }),
+                    };
+                    match to_version {
+                        Some(v) => graph.edge(&from, &p.version, &child, v),
+                        None if locked.is_empty() && constraint.conditional => {}
+                        None => graph.unresolved(&from, &p.version, &child),
+                    }
+                }
             }
         }
-        Ok(edges)
+        Ok(graph.finish())
     }
 }
 
@@ -821,13 +918,63 @@ struct PoetryPackage {
     dependencies: BTreeMap<String, toml::Value>,
 }
 
+/// One constraint of a poetry dependency: its version requirement, and true
+/// when it is optional or bound to markers.
+struct PoetryConstraint<'a> {
+    version: Option<&'a str>,
+    conditional: bool,
+}
+
+fn poetry_constraints(value: &toml::Value) -> Vec<PoetryConstraint<'_>> {
+    fn of_table(t: &toml::Table) -> PoetryConstraint<'_> {
+        PoetryConstraint {
+            version: t.get("version").and_then(toml::Value::as_str),
+            conditional: t.get("optional").and_then(toml::Value::as_bool) == Some(true)
+                || t.contains_key("markers"),
+        }
+    }
+    match value {
+        toml::Value::String(s) => vec![PoetryConstraint {
+            version: Some(s),
+            conditional: false,
+        }],
+        toml::Value::Table(t) => vec![of_table(t)],
+        toml::Value::Array(items) => items
+            .iter()
+            .filter_map(toml::Value::as_table)
+            .map(of_table)
+            .collect(),
+        _ => vec![PoetryConstraint {
+            version: None,
+            conditional: false,
+        }],
+    }
+}
+
+/// The packages of a `poetry.lock`. Lock versions 1.0, 1.1, 2.0 and 2.1 are
+/// read, and a lock that names none (written before poetry 1.0); any other is
+/// refused.
 fn poetry_packages(content: &str) -> Result<Vec<PoetryPackage>, ManifestError> {
     #[derive(Deserialize)]
     struct PoetryLock {
         #[serde(default)]
         package: Vec<PoetryPackage>,
+        #[serde(default)]
+        metadata: Option<toml::Table>,
     }
-    Ok(toml::from_str::<PoetryLock>(content)?.package)
+    let lock: PoetryLock = toml::from_str(content)?;
+    let version = lock
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("lock-version"))
+        .and_then(toml::Value::as_str);
+    match version {
+        None | Some("1.0" | "1.1" | "2.0" | "2.1") => Ok(lock.package),
+        Some(other) => Err(ManifestError::UnsupportedLockVersion {
+            format: "poetry.lock",
+            version: other.to_owned(),
+        }),
+    }
 }
 
 /// PEP 503: lowercase, with every run of `-`, `_` and `.` collapsed to `-`.
@@ -932,10 +1079,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         );
     }
 
+    /// `dep-a` names `shared` with no version while two are locked, which
+    /// Cargo never writes: the lock does not settle it, so it is unresolved.
+    /// `dep-b` names `shared 2.0.0`, and `dep-c` the source form.
     #[test]
-    fn cargo_lock_edges_read_dependency_arrays_with_and_without_versions() {
-        // `dep-a` depends on `shared` (no version → single locked version) and
-        // on `dep-b`; `dep-b` disambiguates a second `shared 2.0.0`.
+    fn cargo_lock_edges_go_to_the_exact_version_or_stay_unresolved() {
         let lock = r#"
 [[package]]
 name = "dep-a"
@@ -945,7 +1093,12 @@ dependencies = ["shared", "dep-b 0.5.0"]
 [[package]]
 name = "dep-b"
 version = "0.5.0"
-dependencies = ["shared 2.0.0"]
+dependencies = ["shared 2.0.0", "missing"]
+
+[[package]]
+name = "dep-c"
+version = "0.1.0"
+dependencies = ["shared 1.1.0 (registry+https://github.com/rust-lang/crates.io-index)", "dep-a"]
 
 [[package]]
 name = "shared"
@@ -955,33 +1108,54 @@ version = "1.1.0"
 name = "shared"
 version = "2.0.0"
 "#;
-        let mut edges = CargoManifestParser.parse_lock_edges(lock).unwrap();
-        edges.sort_by(|a, b| {
-            (a.from_package.as_str(), a.to_package.as_str())
-                .cmp(&(b.from_package.as_str(), b.to_package.as_str()))
-        });
+        let graph = CargoManifestParser.parse_lock_graph(lock).unwrap();
         assert_eq!(
-            edges,
+            edges_of(graph.edges),
             vec![
-                LockEdge {
-                    from_package: "dep-a".into(),
-                    from_version: "1.0.0".into(),
-                    to_package: "dep-b".into(),
-                    to_version: Some("0.5.0".into()),
-                },
-                LockEdge {
-                    from_package: "dep-a".into(),
-                    from_version: "1.0.0".into(),
-                    to_package: "shared".into(),
-                    to_version: None,
-                },
-                LockEdge {
-                    from_package: "dep-b".into(),
-                    from_version: "0.5.0".into(),
-                    to_package: "shared".into(),
-                    to_version: Some("2.0.0".into()),
-                },
+                edge("dep-a", "dep-b", "0.5.0"),
+                edge("dep-b", "shared", "2.0.0"),
+                edge("dep-c", "dep-a", "1.0.0"),
+                edge("dep-c", "shared", "1.1.0"),
             ]
+        );
+        assert_eq!(
+            unresolved_of(graph.unresolved),
+            vec![
+                ("dep-a".into(), "shared".into()),
+                ("dep-b".into(), "missing".into())
+            ]
+        );
+    }
+
+    /// A trimmed real `Cargo.lock`: entries copied whole from this
+    /// repository's own lock, closed under their dependencies, with
+    /// `windows-sys` locked at two versions so `errno` names its version.
+    #[test]
+    fn a_real_cargo_lock_reads_every_pin_and_exact_edge() {
+        let graph = CargoManifestParser.parse_lock_graph(CARGO_REAL).unwrap();
+        assert_eq!(graph.packages.len(), 19);
+        assert_eq!(graph.edges.len(), 18);
+        assert!(graph.unresolved.is_empty(), "{:?}", graph.unresolved);
+        let edges = edges_of(graph.edges);
+        assert!(edges.contains(&edge("errno", "windows-sys", "0.61.2")));
+        assert!(edges.contains(&edge("windows-sys", "windows-targets", "0.52.6")));
+    }
+
+    #[test]
+    fn an_unknown_cargo_lock_version_is_refused_naming_it() {
+        let err = CargoManifestParser
+            .parse_lock(
+                "version = 9
+",
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                ManifestError::UnsupportedLockVersion { format: "Cargo.lock", version }
+                    if version == "9"
+            ),
+            "{err:?}"
         );
     }
 
@@ -1083,6 +1257,7 @@ require (
     const YARN_BERRY: &str = include_str!("../tests/fixtures/lockfiles/yarn-berry/yarn.lock");
     const POETRY: &str = include_str!("../tests/fixtures/lockfiles/poetry/poetry.lock");
     const GO_SUM: &str = include_str!("../tests/fixtures/lockfiles/go/go.sum");
+    const CARGO_REAL: &str = include_str!("../tests/fixtures/lockfiles/cargo/Cargo.lock");
 
     type Pin = (String, String);
     type Edge = (String, String, Option<String>);
@@ -1097,6 +1272,15 @@ require (
         let mut out: Vec<_> = edges
             .into_iter()
             .map(|e| (e.from_package, e.to_package, e.to_version))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn unresolved_of(unresolved: Vec<UnresolvedDep>) -> Vec<(String, String)> {
+        let mut out: Vec<_> = unresolved
+            .into_iter()
+            .map(|u| (u.from_package, u.dependency))
             .collect();
         out.sort();
         out
@@ -1227,15 +1411,17 @@ require (
         }
     }
 
-    /// An alias request that resolves to no entry still names the package it
-    /// would install, never the alias.
+    /// A request no header lists gives no edge, even when its name is locked
+    /// at one version: it is unresolved, and an alias request names the
+    /// package it would install, never the alias.
     #[test]
-    fn an_unresolved_alias_request_names_the_installed_package() {
-        let lock =
-            "a@^1.0.0:\n  version \"1.0.0\"\n  dependencies:\n    b-alias \"npm:b@^2.0.0\"\n";
+    fn an_unlisted_request_is_unresolved_naming_the_installed_package() {
+        let lock = "a@^1.0.0:\n  version \"1.0.0\"\n  dependencies:\n    b-alias \"npm:b@^2.0.0\"\n    c \"^3.0.0\"\n\nc@^2.0.0:\n  version \"2.0.0\"\n";
+        let graph = YarnManifestParser.parse_lock_graph(lock).unwrap();
+        assert!(graph.edges.is_empty(), "{:?}", graph.edges);
         assert_eq!(
-            edges_of(YarnManifestParser.parse_lock_edges(lock).unwrap()),
-            vec![("a".into(), "b".into(), None)]
+            unresolved_of(graph.unresolved),
+            vec![("a".into(), "b".into()), ("a".into(), "c".into())]
         );
     }
 
@@ -1306,22 +1492,93 @@ require (
         assert_eq!(
             edges_of(PoetryManifestParser.parse_lock_edges(POETRY).unwrap()),
             vec![
-                ("click".into(), "colorama".into(), None),
-                ("python-dateutil".into(), "six".into(), None),
+                edge("click", "colorama", "0.4.6"),
+                edge("python-dateutil", "six", "1.17.0"),
             ]
         );
     }
 
     #[test]
     fn poetry_names_normalize_so_a_respelled_dependency_still_matches() {
-        let lock = "[[package]]\nname = \"Foo_Bar\"\nversion = \"1.0\"\n\n[package.dependencies]\n\"Zope.Interface\" = \"*\"\n";
+        let lock = "[[package]]\nname = \"Foo_Bar\"\nversion = \"1.0\"\n\n[package.dependencies]\n\"Zope.Interface\" = \"*\"\n\n[[package]]\nname = \"zope.interface\"\nversion = \"7.2\"\n";
         assert_eq!(
             pins(PoetryManifestParser.parse_lock(lock).unwrap()),
-            vec![pin("foo-bar", "1.0")]
+            vec![pin("foo-bar", "1.0"), pin("zope-interface", "7.2")]
         );
         assert_eq!(
             edges_of(PoetryManifestParser.parse_lock_edges(lock).unwrap()),
-            vec![("foo-bar".into(), "zope-interface".into(), None)]
+            vec![edge("foo-bar", "zope-interface", "7.2")]
+        );
+    }
+
+    /// With two versions locked, the edge goes to the one a constraint names
+    /// exactly, one per constraint of a multi-constraint dependency; a range
+    /// does not settle it. A required dependency the lock does not pin is
+    /// unresolved; an optional or marker-bound one is skipped.
+    #[test]
+    fn poetry_edges_go_to_the_exact_version_or_stay_unresolved() {
+        let lock = r#"
+[[package]]
+name = "app"
+version = "1.0"
+
+[package.dependencies]
+numpy = [
+    {version = "1.26.4", markers = "python_version < \"3.13\""},
+    {version = "==2.1.0", markers = "python_version >= \"3.13\""},
+]
+scipy = ">=1"
+pysocks = {version = ">=1.5", optional = true}
+tomli = {version = ">=1", markers = "python_version < \"3.11\""}
+gone = "^1"
+
+[[package]]
+name = "scipy"
+version = "1.14.0"
+
+[package.dependencies]
+numpy = ">=1.23"
+
+[[package]]
+name = "numpy"
+version = "1.26.4"
+
+[[package]]
+name = "numpy"
+version = "2.1.0"
+
+[metadata]
+lock-version = "2.1"
+"#;
+        let graph = PoetryManifestParser.parse_lock_graph(lock).unwrap();
+        assert_eq!(
+            edges_of(graph.edges),
+            vec![
+                edge("app", "numpy", "1.26.4"),
+                edge("app", "numpy", "2.1.0"),
+                edge("app", "scipy", "1.14.0"),
+            ]
+        );
+        assert_eq!(
+            unresolved_of(graph.unresolved),
+            vec![
+                ("app".into(), "gone".into()),
+                ("scipy".into(), "numpy".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_poetry_lock_version_is_refused_naming_it() {
+        let lock = "[metadata]\nlock-version = \"3.0\"\n";
+        let err = PoetryManifestParser.parse_lock(lock).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                ManifestError::UnsupportedLockVersion { format: "poetry.lock", version }
+                    if version == "3.0"
+            ),
+            "{err:?}"
         );
     }
 
