@@ -308,9 +308,10 @@ jobs:
                       rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-
 
             # Not install-action: it has no manifest for this version, so cargo install --locked, as xtask's
-            # own hint says. A restored cache already holds it, and cargo install then does nothing.
+            # own hint says. A restored cache already holds the program but not cargo's install record,
+            # so the step installs only when the program is missing.
             - name: Install cargo-shear
-              run: cargo install --locked cargo-shear --version =1.14.1
+              run: test -x "$HOME/.cargo/bin/cargo-shear" || cargo install --locked cargo-shear --version =1.14.1
 
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -435,12 +436,14 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
-            # `TEST_BUILD`'s arguments, as an archive the partitions run from.
+            # `TEST_BUILD`'s arguments, as an archive the partitions run from, less the developer's own
+            # machine tools, whose tests the partitions leave out (see their test step).
             - name: Build the test archive
               id: build
               run: |
                   set -euo pipefail
                   cargo nextest archive --locked --all-features --workspace \
+                      --exclude hylla-lane --exclude hylla-build-clean \
                       --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
                   df -h /
 
@@ -536,6 +539,13 @@ jobs:
                   git config --global user.name ci
                   git config --global user.email ci@example.invalid
 
+            # Tests start /bin/zsh, the login shell of macOS; Ubuntu has none.
+            - name: Install zsh
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends zsh
+                  test -x /bin/zsh
+
             # Test helpers rebuild a program whose source is newer than its binary (build_bin in
             # crates/hylla-test-support/src/lib.rs). This job compiles nothing, so every tracked file gets
             # the one old time and none is marked changed; the archive's programs keep their build times.
@@ -560,10 +570,36 @@ jobs:
                   tool: cargo-nextest@0.9.146
                   fallback: none
 
-            - name: Install Node
+            # xtask's own tests ask for this exact CPython.
+            - name: Install Python
+              uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+              with:
+                  python-version: 3.14.10
+
+            # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
+            # setup-node's pnpm cache asks pnpm where its store is.
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            - name: Install Node, with the pnpm store cache
               uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
               with:
                   node-version: 26.8.2
+                  cache: pnpm
+                  cache-dependency-path: |
+                      app/pnpm-lock.yaml
+                      mobile/pnpm-lock.yaml
+
+            # xtask's tests probe pnpm in app/ and run app's playwright and mobile's vitest.
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
+            - name: Install mobile dependencies
+              working-directory: mobile
+              run: pnpm install --frozen-lockfile
 
             # The language servers the test job's prerequisites name (`TEST` in xtask/src/ci_job.rs):
             # TypeScript 7, whose `tsc --lsp` the seeded TS server is, and pyright. rust-analyzer comes
@@ -615,11 +651,14 @@ jobs:
                   # The packages the map reached, as the gate's `ci-job changed` narrows its test job
                   # (`gate_map::gate_filterset`), less the timing group. The profile's default-filter keeps
                   # hylla-foundation out; its known-red ratchet is not run here.
+                  # The developer's own machine tools name programs at his Mac's paths; they stay out until
+                  # they leave the repository.
+                  local_tools='not package(=hylla-lane) & not package(=hylla-build-clean)'
                   if [ -z "$PACKAGES" ] || [ "$PACKAGES" = "--workspace" ]; then
-                      filter='not group(=timing)'
+                      filter="not group(=timing) & $local_tools"
                   else
                       # shellcheck disable=SC2086
-                      filter="($(printf 'package(=%s) | ' $PACKAGES | sed 's/ | $//')) & not group(=timing)"
+                      filter="($(printf 'package(=%s) | ' $PACKAGES | sed 's/ | $//')) & not group(=timing) & $local_tools"
                   fi
                   echo "filter: $filter"
                   cargo nextest run --archive-file "$RUNNER_TEMP/archive/nextest-archive.tar.zst" \
@@ -729,6 +768,7 @@ jobs:
             # probe (hylla-harness), the daemon's take-over (hylla-core), the agent start (hylla-runtime),
             # the board's living-agent checks (hylla-work, hylla-fe-api, hylla-mcp, hylla-cli), and the
             # run service and the gate's own tools (xtask). The Linux partitions cannot see that code.
+            # hylla-lane and hylla-build-clean stay out: they are the developer's own machine tools.
             MAC_PACKAGES: hylla-sessions hylla-config hylla-harness hylla-core hylla-runtime hylla-work hylla-fe-api hylla-mcp hylla-cli xtask
         steps:
             - name: Checkout
@@ -759,10 +799,30 @@ jobs:
                   tool: cargo-nextest@0.9.146
                   fallback: none
 
-            - name: Install Node
+            # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
+            # setup-node's pnpm cache asks pnpm where its store is.
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            - name: Install Node, with the pnpm store cache
               uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
               with:
                   node-version: 26.8.2
+                  cache: pnpm
+                  cache-dependency-path: |
+                      app/pnpm-lock.yaml
+                      mobile/pnpm-lock.yaml
+
+            # xtask's tests probe pnpm in app/ and run app's playwright and mobile's vitest.
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
+            - name: Install mobile dependencies
+              working-directory: mobile
+              run: pnpm install --frozen-lockfile
 
             # The language servers the test job's prerequisites name (`TEST` in xtask/src/ci_job.rs):
             # TypeScript 7, whose `tsc --lsp` the seeded TS server is, and pyright. rust-analyzer comes
@@ -824,6 +884,11 @@ jobs:
                       git ls-files -z | xargs -0 touch -h -m --
                       echo "no usable cached build: every file marked changed"
                   fi
+
+            # A test gives /usr/bin/python3 two seconds to answer; its first start on a new runner may
+            # take longer, so it starts once here.
+            - name: Start Python once
+              run: /usr/bin/python3 --version
 
             # The packages of MAC_PACKAGES the map reached; all of them when it reached the workspace.
             - name: Tests
