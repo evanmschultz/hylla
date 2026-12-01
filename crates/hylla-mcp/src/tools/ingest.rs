@@ -1060,6 +1060,34 @@ impl Storage for StorageAdapter {
         self.0.graph_head(scope).await
     }
 
+    async fn node_counts(
+        &self,
+        q: NodeQuery,
+    ) -> Result<Vec<hylla_storage::NodeKindCount>, StorageError> {
+        self.0.node_counts(q).await
+    }
+
+    async fn edge_counts(
+        &self,
+        q: EdgeQuery,
+    ) -> Result<Vec<hylla_storage::EdgeLabelCount>, StorageError> {
+        self.0.edge_counts(q).await
+    }
+
+    fn graph_nodes(
+        &self,
+        q: NodeQuery,
+    ) -> BoxStream<'_, Result<hylla_storage::GraphNodeRow, StorageError>> {
+        self.0.graph_nodes(q)
+    }
+
+    fn graph_edges(
+        &self,
+        q: EdgeQuery,
+    ) -> BoxStream<'_, Result<hylla_storage::GraphEdgeRow, StorageError>> {
+        self.0.graph_edges(q)
+    }
+
     async fn high_water(&self, scope: &Scope) -> Result<hylla_model::Snapshot, StorageError> {
         self.0.high_water(scope).await
     }

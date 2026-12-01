@@ -1529,6 +1529,60 @@ pub struct GraphHead {
     pub max_snapshot: i64,
 }
 
+/// The rows of one node kind a count read selected, and how many of them
+/// carry an enrichment. [`Storage::node_counts`] answers one per kind present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeKindCount {
+    /// The structural kind (e.g. `code.Function`).
+    pub kind: String,
+    /// Rows of this kind.
+    pub nodes: u64,
+    /// Rows of this kind whose enrichment is present.
+    pub enriched: u64,
+}
+
+/// The edge rows a count read selected that share one label and one
+/// confidence tier. [`Storage::edge_counts`] answers one per pair present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeLabelCount {
+    /// [`Edge::label`]: the relation verb when present, else the family token.
+    pub label: String,
+    /// The tier every counted edge carries.
+    pub confidence_tier: ConfidenceTier,
+    /// Rows with this label and tier.
+    pub edges: u64,
+}
+
+/// What a graph drawing reads of one node row: its identity, its kind and
+/// name, and whether it carries an enrichment, never the row's body.
+/// [`Storage::graph_nodes`] streams one per row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphNodeRow {
+    /// The node's identity.
+    pub id: NodeId,
+    /// The structural kind (e.g. `code.Function`).
+    pub kind: String,
+    /// The display name.
+    pub name: String,
+    /// Whether the row's enrichment is present.
+    pub enriched: bool,
+}
+
+/// What a graph drawing reads of one edge row: its two ends, its family and
+/// its verb, never its provenance. [`Storage::graph_edges`] streams one per
+/// row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphEdgeRow {
+    /// The source node's identity.
+    pub from: NodeId,
+    /// The target node's identity.
+    pub to: NodeId,
+    /// The structural family.
+    pub edge_family: EdgeFamily,
+    /// The dependency verb; `Some` iff the family is `depends_on`.
+    pub relation_kind: Option<String>,
+}
+
 /// Receipt encoding understood by this version of the ingest pipeline.
 ///
 /// Storage carries receipt bytes opaquely, but records the version beside
@@ -3521,6 +3575,116 @@ pub trait Storage: Send + Sync {
     /// `graph_view` only when it moves, catching writes from ANY process
     /// sharing the db (which a process-lifetime `ingest_status` cannot).
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError>;
+
+    /// Counts the node rows `q` selects, the same rows [`Storage::nodes`]
+    /// streams, grouped by kind: one entry per kind present, in no promised
+    /// order.
+    ///
+    /// A count needs no row body. The DEFAULT counts [`Storage::nodes`], so
+    /// its answer cannot disagree with the rows; an adapter that can aggregate
+    /// overrides it and owes the same rows.
+    ///
+    /// # Errors
+    /// Whatever the read raises.
+    async fn node_counts(&self, q: NodeQuery) -> Result<Vec<NodeKindCount>, StorageError> {
+        use futures::TryStreamExt;
+        let mut by_kind: BTreeMap<String, NodeKindCount> = BTreeMap::new();
+        let mut nodes = self.nodes(q);
+        while let Some(node) = nodes.try_next().await? {
+            let kind = node.core.kind.to_string();
+            let count = by_kind.entry(kind.clone()).or_insert(NodeKindCount {
+                kind,
+                nodes: 0,
+                enriched: 0,
+            });
+            count.nodes += 1;
+            if node.enrichment.is_some() {
+                count.enriched += 1;
+            }
+        }
+        Ok(by_kind.into_values().collect())
+    }
+
+    /// Counts the edge rows `q` selects, the same rows [`Storage::edges`]
+    /// streams, grouped by label and confidence tier: one entry per pair
+    /// present, in no promised order.
+    ///
+    /// The DEFAULT counts [`Storage::edges`]; an adapter that can aggregate
+    /// overrides it and owes the same rows.
+    ///
+    /// # Errors
+    /// Whatever the read raises.
+    async fn edge_counts(&self, q: EdgeQuery) -> Result<Vec<EdgeLabelCount>, StorageError> {
+        use futures::TryStreamExt;
+        let mut counts: Vec<EdgeLabelCount> = Vec::new();
+        let mut edges = self.edges(q);
+        while let Some(edge) = edges.try_next().await? {
+            match counts.iter_mut().find(|count| {
+                count.label == edge.label() && count.confidence_tier == edge.confidence_tier
+            }) {
+                Some(count) => count.edges += 1,
+                None => counts.push(EdgeLabelCount {
+                    label: edge.label().to_owned(),
+                    confidence_tier: edge.confidence_tier,
+                    edges: 1,
+                }),
+            }
+        }
+        Ok(counts)
+    }
+
+    /// Streams, for every node row `q` selects, only what a graph drawing
+    /// reads of it: the same rows in the same order as [`Storage::nodes`],
+    /// with the same cursor-drained no-cap contract.
+    ///
+    /// A drawing of a whole scope keeps four fields of each row, so hydrating
+    /// every row's source body and JSON columns is memory and time spent to be
+    /// discarded. The DEFAULT projects [`Storage::nodes`], so its answer cannot
+    /// disagree with the rows; an adapter that can select the columns overrides
+    /// it and owes the same rows in the same order.
+    ///
+    /// An override reads four things of each row: its id, its kind, its name
+    /// and whether an enrichment is stored. Nothing else of the row is decoded
+    /// or checked: not the body, the locator, the enrichment, the version
+    /// window or any other JSON column. So a row that [`Storage::nodes`]
+    /// refuses as corrupt in a column this read does not take still answers
+    /// here. That is on purpose: a drawing does not pay to check what it does
+    /// not show, and a read of the full row still refuses that row.
+    fn graph_nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<GraphNodeRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(self.nodes(q), |row| {
+            row.map(|node| GraphNodeRow {
+                enriched: node.enrichment.is_some(),
+                kind: node.core.kind.to_string(),
+                name: node.core.name.to_string(),
+                id: node.core.id,
+            })
+        }))
+    }
+
+    /// Streams, for every edge row `q` selects, only its ends, family and
+    /// verb: the same rows in the same order as [`Storage::edges`], with the
+    /// same cursor-drained no-cap contract.
+    ///
+    /// The DEFAULT projects [`Storage::edges`]; an adapter that can select the
+    /// columns overrides it and owes the same rows in the same order.
+    ///
+    /// An override reads four things of each row: its two ends, its family and
+    /// its verb, and checks the family and verb against each other. Nothing
+    /// else of the row is decoded or checked: not the provenance, the
+    /// confidence or its tier, the veracity, the span or the version window.
+    /// So a row that [`Storage::edges`] refuses as corrupt in a column this
+    /// read does not take still answers here, on purpose, as for
+    /// [`Storage::graph_nodes`].
+    fn graph_edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<GraphEdgeRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(self.edges(q), |row| {
+            row.map(|edge| GraphEdgeRow {
+                from: edge.from,
+                to: edge.to,
+                edge_family: edge.edge_family,
+                relation_kind: edge.relation_kind.map(|verb| verb.to_string()),
+            })
+        }))
+    }
 
     /// The greatest snapshot any node or edge row in `scope` opened OR closed
     /// at, closed history included, or `0` for a scope with no rows.
