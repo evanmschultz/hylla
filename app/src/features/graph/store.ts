@@ -1,10 +1,14 @@
 /**
  * Zustand store for the graph window — the single source of truth the graph
  * UI subscribes to (narrow selectors, never the whole store). {@link useGraphData}
- * writes the data; the canvas and the panes write only the selection, its pin
- * and the open list, through the stage rules of `stage.ts`. WHY separate from the fetch hook: the
- * store is a plain state container (trivially unit-testable, StrictMode-safe —
- * `getState()` writes are idempotent), the effects/polling live in the hook.
+ * is the ONLY one that reads the backend and writes what it read. The canvas
+ * and the panes write only the selection, its pin and the open list, through
+ * the stage rules of `stage.ts`; the picker writes only a
+ * {@link GraphState.pick} and the page only a {@link GraphState.retry} or a
+ * {@link GraphState.hide}, and the hook acts on each. WHY separate from the
+ * fetch hook: the store is a plain state container (trivially unit-testable,
+ * StrictMode-safe — `getState()` writes are idempotent), the effects/polling
+ * live in the hook.
  */
 
 import type { GraphHead, GraphView, NodeId, Scope } from "@/lib/hylla";
@@ -17,6 +21,24 @@ import { outsidePick, type PinReach, type Stage, type StepList } from "./stage";
  * canvas (a blank canvas reads as a broken/loading view — a false state).
  */
 export type GraphStatus = "idle" | "loading" | "ready" | "empty" | "error";
+
+/**
+ * The graph read the page waits on. `stalled` is true once the wait given to
+ * the answer has run out while the read still runs, or while the page waits
+ * for an earlier read to end before its own starts: it is not an error, and
+ * the view is used when the read ends.
+ */
+export interface GraphRead {
+  /** When the page began to wait, in ms since the epoch. */
+  since: number;
+  stalled: boolean;
+  /** True while the page waits for an earlier read of another scope to end
+   * before its own starts. */
+  waiting?: boolean;
+  /** The words said once the page has waited too long, while the read still
+   * runs. */
+  overdue?: string;
+}
 
 /** The graph window's observable state + its (hook-only) mutators. */
 export interface GraphState {
@@ -50,9 +72,34 @@ export interface GraphState {
   status: GraphStatus;
   /** Human-readable failure message when `status === "error"`, else `null`. */
   error: string | null;
+  /** True while `error` is a graph read that failed: no read starts again
+   * until the person presses Retry or the head moves, so a failing read
+   * never runs in a loop. */
+  failedRead: boolean;
+  /** False while `error` is one Retry cannot mend (a broken scope link). */
+  retryable: boolean;
+  /** The graph read running now, else `null`. */
+  read: GraphRead | null;
+  /** The words said over the shown view when its refresh was given up: the
+   * view stays, and may be old. `null` otherwise. */
+  givenUp: string | null;
+  /** How many scopes the person has picked; `0` until the first pick. */
+  picks: number;
+  /** How many times the person has pressed Retry. */
+  retries: number;
 
-  /** Set the active scope (bootstrap / future scope picker). */
+  /** Set the active scope (the hook's bootstrap). */
   setScope: (scope: Scope | null) => void;
+  /** The person picked `scope`: it is the scope now, with no head marker yet,
+   * so the hook reads its view. A read of that same scope that runs now
+   * stays shown: its view serves the pick. */
+  pick: (scope: Scope) => void;
+  /** The person pressed Retry: the hook reads again at once, or uses the
+   * read that runs now, which stays shown. A shown view stays shown. */
+  retry: () => void;
+  /** The person hid the overdue alert of a first load: the read still runs,
+   * and the page shows its wait again. */
+  hide: () => void;
   /** A pick from outside the canvas (a search hit, a concept member, a row of
    * the info box), or `null` to clear: on the pinned chain it takes the pin;
    * anywhere else the pin is dropped. */
@@ -71,8 +118,26 @@ export interface GraphState {
   setLoading: () => void;
   /** No artifacts / no nodes → the explicit "ingest first" phase. */
   setEmpty: () => void;
-  /** Enter the error phase with a surfaced message. */
-  setError: (message: string) => void;
+  /** Record the graph read running now, or `null` when none runs. */
+  setRead: (read: GraphRead | null) => void;
+  /** Enter the error phase with a surfaced message. `failedRead` marks the
+   * failure of a graph read (or of building its view), which waits for Retry. */
+  setError: (message: string, failedRead?: boolean) => void;
+  /** The read that runs now is slow, and still runs: its view is used when it
+   * ends. Over a shown view the words go on the read, and the view stays;
+   * with no view to show they are the error. */
+  setOverdue: (message: string) => void;
+  /** The refresh of the shown view was given up: keep the view and say
+   * `message` over it. With no view to show it is a failed read, said in
+   * `message`. */
+  setGivenUp: (message: string) => void;
+  /** Enter the error phase for a broken scope link, which Retry cannot mend. */
+  setLinkError: (message: string) => void;
+}
+
+/** True while the page shows a view: a read then refreshes it in place. */
+function shownView(state: GraphState): boolean {
+  return state.status === "ready" && state.view !== null;
 }
 
 /**
@@ -95,8 +160,39 @@ export const useGraphStore = create<GraphState>((set) => ({
   revision: 0,
   status: "idle",
   error: null,
+  failedRead: false,
+  retryable: true,
+  read: null,
+  givenUp: null,
+  picks: 0,
+  retries: 0,
 
   setScope: (scope) => set({ scope }),
+  pick: (scope) =>
+    set((state) => ({
+      scope,
+      head: null,
+      status: "loading",
+      error: null,
+      failedRead: false,
+      retryable: true,
+      read:
+        JSON.stringify(state.scope) === JSON.stringify(scope)
+          ? state.read
+          : null,
+      givenUp: null,
+      picks: state.picks + 1,
+    })),
+  retry: () =>
+    set((state) => ({
+      status: shownView(state) ? "ready" : "loading",
+      error: null,
+      failedRead: false,
+      retryable: true,
+      givenUp: null,
+      retries: state.retries + 1,
+    })),
+  hide: () => set({ status: "loading", error: null }),
   select: (id) =>
     set((state) => outsidePick(stageOf(state), id, state.isDrawn)),
   setStage: (stage) =>
@@ -128,13 +224,77 @@ export const useGraphStore = create<GraphState>((set) => ({
         revision: state.revision + 1,
         status: view.nodes.length === 0 ? "empty" : "ready",
         error: null,
+        failedRead: false,
+        retryable: true,
+        read: null,
+        givenUp: null,
         selection: stillPresent ? state.selection : null,
         pinned: stillPresent && state.pinned,
         // The list names nodes of the old view; the new view may not hold them.
         list: null,
       };
     }),
-  setLoading: () => set({ status: "loading", error: null }),
-  setEmpty: () => set({ status: "empty", view: null, error: null }),
-  setError: (message) => set({ status: "error", error: message }),
+  setLoading: () =>
+    set({
+      status: "loading",
+      error: null,
+      failedRead: false,
+      retryable: true,
+      read: null,
+      givenUp: null,
+    }),
+  setEmpty: () =>
+    set({
+      status: "empty",
+      view: null,
+      error: null,
+      failedRead: false,
+      retryable: true,
+      read: null,
+      givenUp: null,
+    }),
+  setRead: (read) => set({ read }),
+  setError: (message, failedRead = false) =>
+    set({
+      status: "error",
+      error: message,
+      failedRead,
+      retryable: true,
+      read: null,
+      givenUp: null,
+    }),
+  setOverdue: (message) =>
+    set((state) => {
+      const read = state.read && { ...state.read, overdue: message };
+      if (shownView(state)) return { read };
+      return {
+        status: "error",
+        error: message,
+        failedRead: false,
+        retryable: true,
+        read,
+      };
+    }),
+  setGivenUp: (message) =>
+    set((state) =>
+      shownView(state)
+        ? { read: null, givenUp: message }
+        : {
+            status: "error",
+            error: message,
+            failedRead: true,
+            retryable: true,
+            read: null,
+            givenUp: null,
+          },
+    ),
+  setLinkError: (message) =>
+    set({
+      status: "error",
+      error: message,
+      failedRead: false,
+      retryable: false,
+      read: null,
+      givenUp: null,
+    }),
 }));
