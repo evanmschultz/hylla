@@ -1,6 +1,7 @@
 import { AxeBuilder } from "./a11y-scan";
 import { backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { openIngest } from "./graph-frame";
 import { pressOn } from "./press-on";
 import { expect, type Page, type Route, test } from "./protocol-capture";
 import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
@@ -23,7 +24,8 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /** Pinned to the seeded fixture, so the page never waits on a large corpus. */
 const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
-const FORM = '[aria-label="Ingest a repository"]';
+/** The ingest form, by its role: the bar's button has the same name. */
+const FORM = 'form[aria-label="Ingest a repository"]';
 /** Past the 10 s read deadline the ingest used to share. */
 const HOLD_MS = 12_000;
 
@@ -73,6 +75,7 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
 }
 
 async function fillForm(page: Page, path: string): Promise<void> {
+  await openIngest(page);
   const type = page.getByRole("combobox", { name: "Type", exact: true });
   await expect(type).toBeEnabled({ timeout: 30_000 });
   await page.getByTestId("ingest-repo-input").fill(path);
