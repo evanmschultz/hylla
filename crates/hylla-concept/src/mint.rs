@@ -1,6 +1,6 @@
 //! Concept minting: exact sense-targeted alias primitives, the legacy
 //! slug-addressed upsert decision, and provenance-carrying edge minting with
-//! the human-curated-wins rule (SPEC §4.1, §7; DL-116).
+//! the human-curated-wins rule.
 //!
 //! Both halves are pure functions over already-looked-up state (`Option<T>`
 //! for "does a node/edge already exist at this slug/pair"), never a storage
@@ -20,13 +20,13 @@ use crate::sense::{ConceptLabelRef, ConceptSenseId};
 use crate::slug::ConceptSlug;
 
 /// The reserved `algo_provenance` value marking a human-curated edge/concept
-/// (SPEC §4.1: `algo_provenance` is `<algo-name>@<semver>` or
+/// (`algo_provenance` is `<algo-name>@<semver>` or
 /// `human-curated`). Human-curated provenance is what makes the
-/// human-curated-wins rule (SPEC §7) recognizable without string-matching
+/// human-curated-wins rule recognizable without string-matching
 /// scattered across call sites.
 pub const HUMAN_CURATED_PROVENANCE: &str = "human-curated";
 
-/// The committed snapshot band every refine (E7a/§4.11.1(2)) window-close and
+/// The committed snapshot band every refine window-close and
 /// refine-opened row lands at — band 2 (`2 * SCALE`), STRICTLY forward of
 /// [`CONCEPT_VERSION`](crate::handlers::submit) (band 1, `SCALE`). The forward
 /// gap is load-bearing: time-travel reads see the pre-refine graph at band 1
@@ -34,7 +34,7 @@ pub const HUMAN_CURATED_PROVENANCE: &str = "human-curated";
 /// `SnapshotWindow::close` REQUIRES the close snapshot be strictly forward of a
 /// concept row opened at `CONCEPT_VERSION`.
 ///
-/// **BC1 (DL-18/DL-25): committed-band, never working-looking.** `2 * SCALE`
+/// **Committed-band, never working-looking.** `2 * SCALE`
 /// is committed-by-construction (`% SCALE == 0`, `is_working() == false`); a
 /// working-looking band would let a GDD/reconcile residue sweep strand refine
 /// output as abandoned working state — the identical rationale spelled out on
@@ -164,17 +164,17 @@ pub struct MintedEdges {
     pub canonical: Edge,
     /// When a human-curated edge already existed and the candidate lost,
     /// the candidate is not discarded outright — it is retained here as a
-    /// lower-confidence secondary record (SPEC §7: "the LLM result \[is\]
-    /// stored as a lower-confidence candidate", never silently dropped).
+    /// lower-confidence secondary record (the LLM result is
+    /// stored as a lower-confidence candidate, never silently dropped).
     pub demoted_candidate: Option<Edge>,
 }
 
 /// Reconciles an incoming candidate edge against an already-persisted edge
 /// for the same `(from, to, kind)` pair, applying the human-curated-wins
-/// rule (SPEC §7: "Human-curated override wins by default: confidence=1.0
+/// rule: human-curated override wins by default. Confidence=1.0
 /// is a ceiling; when re-review conflicts with an existing human-curated
 /// edge, the human-curated edge is preserved and the LLM result stored as a
-/// lower-confidence candidate").
+/// lower-confidence candidate.
 ///
 /// When there is no existing edge, or the existing edge is not
 /// human-curated, the candidate becomes canonical (a fresh mint, or a
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn human_curated_existing_edge_always_wins() {
-        // SPEC §7: human-curated override wins by default.
+        // Human-curated override wins by default.
         let human = edge(HUMAN_CURATED_PROVENANCE, 1.0, ConfidenceTier::Extracted);
         let candidate_edge = edge("llm-pairwise-analogy@v1", 0.95, ConfidenceTier::Inferred);
         let result = mint_or_resolve(Some(human.clone()), candidate_edge);
