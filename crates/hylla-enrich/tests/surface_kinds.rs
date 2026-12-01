@@ -94,9 +94,10 @@ const OTHER_LOCKS: [(&str, &str); 4] = [
 ];
 
 /// Kinds the surface builders mint over the fixture above.
-const SURFACE_KINDS: [&str; 8] = [
+const SURFACE_KINDS: [&str; 9] = [
     "build.Lockfile.Cargo",
     "deps.Package.cargo",
+    "deps.Package.npm",
     "ci.Workflow",
     "build.Dockerfile",
     "build.Lockfile.Bun",
@@ -324,10 +325,16 @@ async fn without_the_kind_rules_a_surface_kind_stops_the_frontier_by_name() {
     .await
     .expect_err("an undeclared surface kind must stop the frontier");
     match &refused {
-        HandlerError::Eligibility(EligibilityError::UnknownKind { kind, .. }) => assert!(
-            SURFACE_KINDS.contains(&kind.as_str()),
-            "the refusal names a surface kind: {refused}"
-        ),
+        HandlerError::Eligibility(EligibilityError::UnknownKind { kind, .. }) => {
+            assert!(
+                SURFACE_KINDS.contains(&kind.as_str()),
+                "the refusal names a surface kind: {refused}"
+            );
+            assert!(
+                refused.to_string().contains("hylla settings review"),
+                "the refusal names the command that fixes it: {refused}"
+            );
+        }
         other => panic!("expected a typed unknown-kind refusal, got {other:?}"),
     }
 }

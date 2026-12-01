@@ -77,6 +77,11 @@ pub struct DepGraphReport {
     /// silently dropped; the raw declaration survives on the `build.Lockfile`
     /// node.
     pub edges_self_referential: u64,
+    /// Optional dependencies the lock names but does not pin: no edge and
+    /// no fault, counted apart from [`Self::edges_unresolved`]. The ingest
+    /// adds the reader's count; a report written before it existed reads 0.
+    #[serde(default)]
+    pub optional_not_locked: u64,
 }
 
 /// The within-corpus dependency graph one lockfile encodes: `deps.Package.<Eco>`
@@ -184,6 +189,7 @@ pub fn build_dependency_graph(
         edges_written: graph_edges.len() as u64,
         edges_unresolved: unresolved,
         edges_self_referential: self_referential,
+        optional_not_locked: 0,
     };
     DependencyGraph {
         nodes,

@@ -296,11 +296,15 @@ impl Report {
                 // A refused lock keeps its node but gives no dependency graph,
                 // and an unresolved request gives no edge: both are invisible
                 // in the graph, so each is named here and not only in --json.
+                // A lock its package manager does not read either (shadowed)
+                // and optional dependencies left unpinned are no fault: they
+                // are in --json only.
                 let unread: Vec<_> = r
                     .ingest
                     .lockfile_dependencies
                     .iter()
                     .filter_map(|lock| lock.not_read.as_ref().map(|why| (lock, why)))
+                    .filter(|(_, why)| !why.shadowed)
                     .collect();
                 if !unread.is_empty() {
                     line.push_str(&format!(
@@ -1184,7 +1188,8 @@ mod tests {
     }
 
     /// A refused lock is named with its reader and reason, and a lock with
-    /// unresolved requests with their count; a clean lock adds no line.
+    /// unresolved requests with their count; a clean lock, a shadowed lock and
+    /// optional dependencies left unpinned add no line.
     #[test]
     fn ingest_human_output_names_refused_locks_and_unresolved_counts() {
         let locks: Vec<hylla_ingest::surfaces::lockfile::LockfileDependencyReport> =
@@ -1206,7 +1211,16 @@ mod tests {
                     "path": "Cargo.lock",
                     "ecosystem": "cargo",
                     "graph": {"packages_written": 2, "edges_written": 1,
-                              "edges_unresolved": 0, "edges_self_referential": 0}
+                              "edges_unresolved": 0, "edges_self_referential": 0,
+                              "optional_not_locked": 4}
+                },
+                {
+                    "path": "npm/package-lock.json",
+                    "ecosystem": "npm",
+                    "graph": {"packages_written": 0, "edges_written": 0,
+                              "edges_unresolved": 0, "edges_self_referential": 0},
+                    "not_read": {"reader": "Npm", "shadowed": true,
+                                 "reason": "npm reads npm-shrinkwrap.json in this folder and ignores this file"}
                 }
             ]))
             .expect("lock reports");
@@ -1232,6 +1246,10 @@ mod tests {
         assert!(
             !line.contains("Cargo.lock"),
             "a clean lock adds no line: {line}"
+        );
+        assert!(
+            !line.contains("package-lock.json"),
+            "a shadowed lock adds no line: {line}"
         );
     }
 

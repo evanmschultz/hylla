@@ -43,9 +43,10 @@ const OTHER_LOCKS: [(&str, &str); 4] = [
 ];
 
 /// Kinds the surface builders mint over the fixture above.
-const SURFACE_KINDS: [&str; 8] = [
+const SURFACE_KINDS: [&str; 9] = [
     "build.Lockfile.Cargo",
     "deps.Package.cargo",
+    "deps.Package.npm",
     "ci.Workflow",
     "build.Dockerfile",
     "build.Lockfile.Bun",

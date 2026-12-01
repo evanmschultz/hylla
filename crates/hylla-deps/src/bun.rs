@@ -19,7 +19,8 @@
 //! The pin is the name and the resolution: the version for a registry package,
 //! bun's own source text for the rest. A dependency resolves as bun resolves
 //! it: the nearest path up from the dependant that holds its name. A required
-//! dependency with no such path is unresolved; an optional one is skipped.
+//! dependency with no such path is unresolved; an optional one is counted in
+//! [`LockGraph::optional_not_locked`].
 //! bun binds a peer by version range before its path, which needs a semver
 //! check this reader does not make, so a peer gives no edge; a required peer
 //! with no copy of its name on that path is unresolved, with its range.
@@ -274,7 +275,7 @@ fn add_edges(
         match resolve(placed, path, dep) {
             Some(target) => graph.edge(name, version, &target.name, &target.resolution),
             None if *required => graph.unresolved(name, version, dep, range),
-            None => {}
+            None => graph.optional_not_locked(name, version, dep, range),
         }
     }
 }
@@ -498,8 +499,8 @@ mod tests {
 
     /// Each dependency goes to the nearest placed copy up from its dependant.
     /// A missing required dependency and a required peer with no placed copy
-    /// are unresolved; a missing optional dependency and an optional peer give
-    /// nothing.
+    /// are unresolved; a missing optional dependency is counted apart, and an
+    /// optional peer gives nothing.
     #[test]
     fn bun_edges_go_to_the_nearest_placed_copy() {
         let graph = read(LOCK).unwrap();
@@ -526,6 +527,7 @@ mod tests {
             unresolved,
             vec![("debug", "supports-color"), ("lib", "gone")]
         );
+        assert_eq!(graph.optional_not_locked, 1, "debug's fsevents");
     }
 
     /// bun's own lock, whole, from https://github.com/oven-sh/bun/blob/main/bun.lock.

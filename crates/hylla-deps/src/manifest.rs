@@ -64,8 +64,9 @@ pub struct LockEdge {
     pub to_version: String,
 }
 
-/// Everything one lockfile yields in one read: its pins, its edges, and the
-/// required dependencies it names but does not lock.
+/// Everything one lockfile yields in one read: its pins, its edges, the
+/// required dependencies it names but does not lock, and how many optional
+/// ones it names but does not lock.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LockGraph {
     /// The resolved packages, as [`ManifestParser::parse_lock`] gives them.
@@ -76,6 +77,11 @@ pub struct LockGraph {
     /// Required dependencies the lock resolves to no locked package. A warning
     /// for the caller to report, not a failure: the rest of the graph stands.
     pub unresolved: Vec<UnresolvedDep>,
+    /// Optional dependencies the lock names but does not pin: a package
+    /// manager installs an optional dependency only where it is wanted (an
+    /// extra, a platform), so one left out is no fault and gives no edge.
+    /// Counted apart from [`Self::unresolved`], each request once.
+    pub optional_not_locked: u64,
 }
 
 /// A required dependency that gives no edge: the lock resolves it to no
@@ -223,6 +229,7 @@ pub trait ManifestParser: Send + Sync {
             packages: self.parse_lock(content)?,
             edges: self.parse_lock_edges(content)?,
             unresolved: Vec::new(),
+            optional_not_locked: 0,
         })
     }
 }
@@ -261,9 +268,7 @@ impl ManifestParser for CargoManifestParser {
         Ok(deps)
     }
 
-    /// The pins in the lock's own order: Cargo writes a name's versions
-    /// oldest first, so a reader that keeps the last pin per name, as
-    /// [`crate::drift::DriftChecker`] does, keeps the newest.
+    /// The pins in the lock's own order, each once.
     fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
         let mut seen = std::collections::HashSet::new();
         Ok(cargo_lock_packages(content)?
@@ -352,6 +357,7 @@ pub(crate) struct GraphBuilder {
     packages: BTreeSet<(String, String)>,
     edges: BTreeSet<(String, String, String, String)>,
     unresolved: BTreeSet<UnresolvedDep>,
+    optional_not_locked: BTreeSet<UnresolvedDep>,
 }
 
 impl GraphBuilder {
@@ -377,6 +383,23 @@ impl GraphBuilder {
         requested: &str,
     ) {
         self.unresolved.insert(UnresolvedDep {
+            from_package: from.to_owned(),
+            from_version: from_version.to_owned(),
+            dependency: dependency.to_owned(),
+            requested: requested.to_owned(),
+        });
+    }
+
+    /// An optional dependency the lock does not pin: counted, never an edge
+    /// and never unresolved.
+    pub(crate) fn optional_not_locked(
+        &mut self,
+        from: &str,
+        from_version: &str,
+        dependency: &str,
+        requested: &str,
+    ) {
+        self.optional_not_locked.insert(UnresolvedDep {
             from_package: from.to_owned(),
             from_version: from_version.to_owned(),
             dependency: dependency.to_owned(),
@@ -414,6 +437,7 @@ impl GraphBuilder {
                 .collect(),
             edges,
             unresolved: self.unresolved.into_iter().collect(),
+            optional_not_locked: self.optional_not_locked.len() as u64,
         }
     }
 }
@@ -906,8 +930,9 @@ impl ManifestParser for PoetryManifestParser {
     /// for that name; with several pinned, the one a constraint names exactly.
     /// A marker-bound dependency the lock does not pin is no edge and not
     /// unresolved: poetry leaves those out when no install of the project
-    /// needs them. An optional one the lock does not pin is unresolved, with
-    /// its constraint as its request.
+    /// needs them. An optional one the lock does not pin is counted in
+    /// [`LockGraph::optional_not_locked`]: poetry lists every package's
+    /// extras and pins only those an install asked for.
     fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
         let packages = poetry_packages(content)?;
         let mut versions: BTreeMap<String, Vec<&str>> = BTreeMap::new();
@@ -934,6 +959,13 @@ impl ManifestParser for PoetryManifestParser {
                     };
                     match to_version {
                         Some(v) => graph.edge(&from, &p.version, &child, v),
+                        None if locked.is_empty() && constraint.optional => graph
+                            .optional_not_locked(
+                                &from,
+                                &p.version,
+                                &child,
+                                constraint.version.unwrap_or_default(),
+                            ),
                         None if locked.is_empty() && constraint.marker_bound => {}
                         None => graph.unresolved(
                             &from,
@@ -957,24 +989,27 @@ struct PoetryPackage {
     dependencies: BTreeMap<String, toml::Value>,
 }
 
-/// One constraint of a poetry dependency: its version requirement, and true
-/// when it is bound to markers and not optional.
+/// One constraint of a poetry dependency: its version requirement, whether
+/// it is optional, and true when it is bound to markers and not optional.
 struct PoetryConstraint<'a> {
     version: Option<&'a str>,
+    optional: bool,
     marker_bound: bool,
 }
 
 fn poetry_constraints(value: &toml::Value) -> Vec<PoetryConstraint<'_>> {
     fn of_table(t: &toml::Table) -> PoetryConstraint<'_> {
+        let optional = t.get("optional").and_then(toml::Value::as_bool) == Some(true);
         PoetryConstraint {
             version: t.get("version").and_then(toml::Value::as_str),
-            marker_bound: t.get("optional").and_then(toml::Value::as_bool) != Some(true)
-                && t.contains_key("markers"),
+            optional,
+            marker_bound: !optional && t.contains_key("markers"),
         }
     }
     match value {
         toml::Value::String(s) => vec![PoetryConstraint {
             version: Some(s),
+            optional: false,
             marker_bound: false,
         }],
         toml::Value::Table(t) => vec![of_table(t)],
@@ -985,6 +1020,7 @@ fn poetry_constraints(value: &toml::Value) -> Vec<PoetryConstraint<'_>> {
             .collect(),
         _ => vec![PoetryConstraint {
             version: None,
+            optional: false,
             marker_bound: false,
         }],
     }
@@ -1552,8 +1588,9 @@ require (
 
     /// With two versions locked, the edge goes to the one a constraint names
     /// exactly, one per constraint of a multi-constraint dependency; a range
-    /// does not settle it. A required or optional dependency the lock does
-    /// not pin is unresolved; a marker-bound one is skipped.
+    /// does not settle it. A required dependency the lock does not pin is
+    /// unresolved; an optional one is counted apart, and a marker-bound one
+    /// is skipped.
     #[test]
     fn poetry_edges_go_to_the_exact_version_or_stay_unresolved() {
         let lock = r#"
@@ -1602,23 +1639,17 @@ lock-version = "2.1"
             unresolved_of(graph.unresolved.clone()),
             vec![
                 ("app".into(), "gone".into()),
-                ("app".into(), "pysocks".into()),
                 ("scipy".into(), "numpy".into())
             ]
         );
-        let pysocks = graph
-            .unresolved
-            .iter()
-            .find(|u| u.dependency == "pysocks")
-            .expect("the optional dependency is counted");
-        assert_eq!(pysocks.requested, ">=1.5", "with its own constraint");
+        assert_eq!(graph.optional_not_locked, 1, "pysocks, counted apart");
     }
 
-    /// Two locked versions of one name come out in the lock's own order, so
-    /// the drift check, which keeps the last pin per name, compares the
-    /// manifest with 0.10.0, the newer, never with 0.9.0.
+    /// Two locked versions of one name come out in the lock's own order, and
+    /// the drift check compares the manifest with 0.10.0, the newer by
+    /// number, never with 0.9.0.
     #[test]
-    fn cargo_pins_keep_the_lock_order_so_drift_reads_the_newer_version() {
+    fn cargo_pins_keep_the_lock_order_and_drift_reads_the_newer_version() {
         let lock = "version = 4\n\n\
 [[package]]\nname = \"itoa\"\nversion = \"0.9.0\"\n\n\
 [[package]]\nname = \"itoa\"\nversion = \"0.10.0\"\n";

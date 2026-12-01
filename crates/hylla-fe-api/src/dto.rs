@@ -845,6 +845,10 @@ pub struct IngestSummary {
     /// The skip list applied, each list with the layer that set it. The files
     /// it kept out are in `not_read`.
     pub skip_list: hylla_ingest::skiplist::SkipListReport,
+    /// One entry per lock file a reader exists for: its graph's counts, or
+    /// why it was not read. A lock not read keeps its node, but none of its
+    /// packages is in the graph, and the rendered graph cannot show that.
+    pub lockfile_dependencies: Vec<hylla_ingest::surfaces::lockfile::LockfileDependencyReport>,
 }
 
 /// One walked code language no language server served, and how many files of it

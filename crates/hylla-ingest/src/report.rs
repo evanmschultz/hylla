@@ -2099,6 +2099,7 @@ mod tests {
                     edges_written: 2,
                     edges_unresolved: 1,
                     edges_self_referential: 1,
+                    optional_not_locked: 0,
                 },
                 not_read: None,
             }],

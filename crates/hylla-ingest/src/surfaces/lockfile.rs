@@ -8,7 +8,9 @@
 //! reader refuses (an unread format version, the binary `bun.lockb`, a
 //! malformed or non-UTF-8 file) keeps its node and stops nothing: the refusal
 //! is logged at WARN and named on that file's [`LockfileDependencyReport`],
-//! and the ingest goes on. See
+//! and the ingest goes on. A `package-lock.json` beside an
+//! `npm-shrinkwrap.json` is not read either, as npm does not read it: that is
+//! logged at INFO and marked [`LockfileNotRead::shadowed`]. See
 //! [`super::gh_actions::SurfaceWalker`] for why this is a separate flat
 //! walker rather than routing through [`crate::builder::code::CodeBuilder`].
 
@@ -172,6 +174,7 @@ pub enum LockfileError {
 /// per-file counts the ingest run report surfaces (unresolved children
 /// REPORTED, never silently dropped).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "LockfileDependencyReportWire")]
 pub struct LockfileDependencyReport {
     /// The lockfile this graph was read from.
     pub path: Utf8PathBuf,
@@ -195,6 +198,65 @@ pub struct LockfileNotRead {
     pub reader: String,
     /// The reader's refusal, or the file npm reads in this one's place.
     pub reason: String,
+    /// True when the file is rightly not read because its package manager
+    /// reads another file in its place (`npm-shrinkwrap.json` beside
+    /// `package-lock.json`): nothing is wrong, so it is logged at INFO and
+    /// the plain report leaves it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shadowed: bool,
+}
+
+/// The stored shape of [`LockfileDependencyReport`]. A checkpoint written
+/// before `not_read` existed holds the reason as one `warning` text; it is
+/// read into `not_read` so a resume keeps the refusal.
+#[derive(serde::Deserialize)]
+struct LockfileDependencyReportWire {
+    path: Utf8PathBuf,
+    ecosystem: String,
+    graph: DepGraphReport,
+    #[serde(default)]
+    not_read: Option<LockfileNotRead>,
+    #[serde(default)]
+    warning: Option<String>,
+}
+
+impl From<LockfileDependencyReportWire> for LockfileDependencyReport {
+    fn from(wire: LockfileDependencyReportWire) -> Self {
+        let not_read = wire.not_read.or_else(|| {
+            wire.warning
+                .map(|warning| not_read_from_warning(&warning, &wire.ecosystem))
+        });
+        LockfileDependencyReport {
+            path: wire.path,
+            ecosystem: wire.ecosystem,
+            graph: wire.graph,
+            not_read,
+        }
+    }
+}
+
+/// A `warning` text an older binary wrote, as a [`LockfileNotRead`]: `not
+/// read: the <reader> reader refused it: <reason>`, or the shrinkwrap text.
+/// A text in neither shape is kept whole as the reason, under the report's
+/// ecosystem.
+fn not_read_from_warning(warning: &str, ecosystem: &str) -> LockfileNotRead {
+    let text = warning.strip_prefix("not read: ").unwrap_or(warning);
+    if let Some((reader, reason)) = text
+        .strip_prefix("the ")
+        .and_then(|rest| rest.split_once(" reader refused it: "))
+    {
+        return LockfileNotRead {
+            reader: reader.to_owned(),
+            reason: reason.to_owned(),
+            shadowed: false,
+        };
+    }
+    let shadowed = text.starts_with(&format!("npm reads {NPM_SHRINKWRAP}"));
+    LockfileNotRead {
+        reader: if shadowed { "Npm" } else { ecosystem }.to_owned(),
+        reason: text.to_owned(),
+        shadowed,
+    }
 }
 
 /// [`LockfileWalker::walk_surface`] output: the flat `build.Lockfile` nodes
@@ -372,8 +434,9 @@ impl LockfileWalker {
     /// `trace-dependencies` skill and the `deps/ci-workflow-exposure` check
     /// then read back.
     ///
-    /// A lockfile whose reader refuses it gives a report with a warning and
-    /// no graph; it fails nothing.
+    /// A lockfile whose reader refuses it gives a report whose
+    /// [`LockfileDependencyReport::not_read`] names the reader and its reason,
+    /// and no graph; it fails nothing.
     ///
     /// # Errors
     /// - [`LockfileError::Read`]/[`LockfileError::Locator`]/[`LockfileError::Walk`]
@@ -465,13 +528,16 @@ impl LockfileWalker {
             let Some(parser) = dependency_parser(lockfile.ecosystem) else {
                 continue;
             };
-            let unread = |reason: String| not_read(&lockfile, parser.ecosystem(), reason);
+            let unread = |reason: String| not_read(&lockfile, parser.ecosystem(), reason, false);
             // npm reads `npm-shrinkwrap.json` and ignores `package-lock.json`
             // beside it, so the ignored file's pins are not the project's.
             if shrinkwrapped.contains(&lockfile.path) {
-                surface.dependency_reports.push(unread(format!(
-                    "npm reads {NPM_SHRINKWRAP} in this folder and ignores this file"
-                )));
+                surface.dependency_reports.push(not_read(
+                    &lockfile,
+                    parser.ecosystem(),
+                    format!("npm reads {NPM_SHRINKWRAP} in this folder and ignores this file"),
+                    true,
+                ));
                 continue;
             }
             // A non-UTF-8 body is never read: a lossy read would turn its bad
@@ -511,6 +577,7 @@ impl LockfileWalker {
             // with the edges the graph could not resolve.
             let mut report = graph.report;
             report.edges_unresolved += lock.unresolved.len() as u64;
+            report.optional_not_locked += lock.optional_not_locked;
             for node in graph.nodes {
                 fold_node(
                     &mut surface.output.nodes,
@@ -538,19 +605,31 @@ impl LockfileWalker {
     }
 }
 
-/// The report of a lockfile whose graph is not read, logged at WARN with the
-/// file, the reader and the reason, so a refusal is never seen only in JSON.
+/// The report of a lockfile whose graph is not read, logged with the file,
+/// the reader and the reason, so a refusal is never seen only in JSON: at WARN
+/// for a refusal, at INFO for a `shadowed` file its package manager does not
+/// read either.
 fn not_read(
     lockfile: &DiscoveredLockfile,
     ecosystem: &str,
     reason: String,
+    shadowed: bool,
 ) -> LockfileDependencyReport {
-    tracing::warn!(
-        path = %lockfile.path,
-        reader = lockfile.ecosystem,
-        %reason,
-        "lock file not read; its node is kept and its dependencies are not"
-    );
+    if shadowed {
+        tracing::info!(
+            path = %lockfile.path,
+            reader = lockfile.ecosystem,
+            %reason,
+            "lock file not read, as its package manager reads another; its node is kept"
+        );
+    } else {
+        tracing::warn!(
+            path = %lockfile.path,
+            reader = lockfile.ecosystem,
+            %reason,
+            "lock file not read; its node is kept and its dependencies are not"
+        );
+    }
     LockfileDependencyReport {
         path: lockfile.path.clone(),
         ecosystem: ecosystem.to_owned(),
@@ -558,6 +637,7 @@ fn not_read(
         not_read: Some(LockfileNotRead {
             reader: lockfile.ecosystem.to_owned(),
             reason,
+            shadowed,
         }),
     }
 }
@@ -1174,35 +1254,87 @@ mod tests {
         assert_eq!((&go.not_read, go.graph.packages_written), (&None, 4));
     }
 
+    /// Every event a walk logs, as `level=<LEVEL>;<field>=<value>;...`.
+    #[derive(Default)]
+    struct Events(std::sync::Mutex<Vec<String>>);
+    impl tracing::Subscriber for Events {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut line = format!("level={};", event.metadata().level());
+            event.record(
+                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    use std::fmt::Write;
+                    write!(&mut line, "{}={value:?};", field.name()).unwrap();
+                },
+            );
+            self.0.lock().unwrap().push(line);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A checkpoint an older binary wrote holds a refusal as one `warning`
+    /// text; it reads back as `not_read` with its reader and reason, so a
+    /// resume keeps the refusal. A report with neither reads as read.
+    #[test]
+    fn a_checkpointed_warning_reads_back_as_not_read() {
+        let graph = serde_json::json!({
+            "packages_written": 0, "edges_written": 0,
+            "edges_unresolved": 0, "edges_self_referential": 0
+        });
+        let read = |warning: Option<&str>| -> LockfileDependencyReport {
+            let mut wire = serde_json::json!({
+                "path": "a/pnpm-lock.yaml", "ecosystem": "npm", "graph": graph
+            });
+            if let Some(warning) = warning {
+                wire["warning"] = warning.into();
+            }
+            serde_json::from_value(wire).expect("an older report reads")
+        };
+        let refused = read(Some(
+            "not read: the Pnpm reader refused it: lockfileVersion 5.4 is not read",
+        ));
+        assert_eq!(
+            refused.not_read,
+            Some(LockfileNotRead {
+                reader: "Pnpm".into(),
+                reason: "lockfileVersion 5.4 is not read".into(),
+                shadowed: false,
+            })
+        );
+        let shadowed = read(Some(
+            "not read: npm reads npm-shrinkwrap.json in this folder and ignores this file",
+        ));
+        assert_eq!(
+            shadowed.not_read,
+            Some(LockfileNotRead {
+                reader: "Npm".into(),
+                reason: "npm reads npm-shrinkwrap.json in this folder and ignores this file".into(),
+                shadowed: true,
+            })
+        );
+        assert_eq!(read(None).not_read, None);
+        assert_eq!(refused.graph.optional_not_locked, 0, "an older graph reads");
+        let round = serde_json::to_value(&refused).expect("serializes");
+        assert!(round.get("warning").is_none(), "{round}");
+        assert_eq!(
+            serde_json::from_value::<LockfileDependencyReport>(round).expect("reads back"),
+            refused
+        );
+    }
+
     /// A lockfile that is not UTF-8 is refused, never read lossily into
     /// package names, and the refusal is a WARN event naming the file, the
     /// reader and the reason.
     #[test]
     fn a_non_utf8_lockfile_is_refused_and_logged_at_warn() {
-        #[derive(Default)]
-        struct Events(std::sync::Mutex<Vec<String>>);
-        impl tracing::Subscriber for Events {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn event(&self, event: &tracing::Event<'_>) {
-                let mut line = format!("level={};", event.metadata().level());
-                event.record(
-                    &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                        use std::fmt::Write;
-                        write!(&mut line, "{}={value:?};", field.name()).unwrap();
-                    },
-                );
-                self.0.lock().unwrap().push(line);
-            }
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-        }
         let dir = TempDir::new().unwrap();
         std::fs::write(
             dir.path().join("Cargo.lock"),
@@ -1268,9 +1400,12 @@ mod tests {
         std::fs::write(dir.path().join("npm-shrinkwrap.json"), lock("a")).unwrap();
         std::fs::write(dir.path().join("package-lock.json"), lock("stale")).unwrap();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let surface = LockfileWalker
-            .walk_surface(&root, &artifact(), Snapshot::new(1))
-            .expect("walk_surface");
+        let events = std::sync::Arc::new(Events::default());
+        let surface = tracing::subscriber::with_default(events.clone(), || {
+            LockfileWalker
+                .walk_surface(&root, &artifact(), Snapshot::new(1))
+                .expect("walk_surface")
+        });
         let report = |name: &str| {
             surface
                 .dependency_reports
@@ -1282,10 +1417,21 @@ mod tests {
         let ignored = report("package-lock.json");
         assert_eq!(ignored.graph, DepGraphReport::default());
         assert!(
-            ignored.not_read.as_ref().is_some_and(
-                |w| w.reader == "Npm" && w.reason.contains("npm reads npm-shrinkwrap.json")
-            ),
+            ignored.not_read.as_ref().is_some_and(|w| w.reader == "Npm"
+                && w.shadowed
+                && w.reason.contains("npm reads npm-shrinkwrap.json")),
             "{ignored:?}"
+        );
+        let events = events.0.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.starts_with("level=INFO;") && e.contains("path=package-lock.json;")),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.starts_with("level=WARN;")),
+            "a shadowed lock is no warning: {events:?}"
         );
         assert!(
             !surface

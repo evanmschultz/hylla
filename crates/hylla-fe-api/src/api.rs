@@ -449,6 +449,7 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
         files_ignored_by_call: report.files_ignored_by_call,
         not_read: report.not_read,
         skip_list: report.skip_list,
+        lockfile_dependencies: report.lockfile_dependencies,
     }
 }
 
@@ -6064,7 +6065,7 @@ mod tests {
             .expect("a zero-eligible ingest is never refused");
         assert_eq!(
             summary.nodes_written, 1,
-            "the artifact node is minted even when nothing is eligible (DL-348 item 2)"
+            "the artifact node is minted even when nothing is eligible"
         );
         assert_eq!(
             summary.embedded,
@@ -6186,7 +6187,32 @@ mod tests {
                 "files_ignored_by_call",
                 "not_read",
                 "skip_list",
+                "lockfile_dependencies",
             ]
+        );
+    }
+
+    /// A lock file not read reaches the app with its reader and reason.
+    #[test]
+    fn ingest_summary_names_a_lock_file_not_read() {
+        let report = hylla_ingest::IngestReport {
+            lockfile_dependencies: serde_json::from_value(serde_json::json!([{
+                "path": "old/pnpm-lock.yaml",
+                "ecosystem": "npm",
+                "graph": {"packages_written": 0, "edges_written": 0,
+                          "edges_unresolved": 0, "edges_self_referential": 0},
+                "not_read": {"reader": "Pnpm", "reason": "lockfileVersion 5.4 is not read"}
+            }]))
+            .expect("lock report"),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        let lock = &v["lockfile_dependencies"][0];
+        assert_eq!(lock["path"], "old/pnpm-lock.yaml", "{v}");
+        assert_eq!(lock["not_read"]["reader"], "Pnpm", "{v}");
+        assert_eq!(
+            lock["not_read"]["reason"], "lockfileVersion 5.4 is not read",
+            "{v}"
         );
     }
 

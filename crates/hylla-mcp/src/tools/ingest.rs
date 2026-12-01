@@ -1312,6 +1312,50 @@ impl From<SkippedFile> for SkippedFileDto {
     }
 }
 
+/// One lock file's dependency graph as the ingest read it — mirrors
+/// [`hylla_ingest::surfaces::lockfile::LockfileDependencyReport`].
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LockfileDependencyDto {
+    /// The lock file, root-relative.
+    pub path: String,
+    /// The package ecosystem its graph is read under (`cargo`, `npm`, ...).
+    pub ecosystem: String,
+    /// Set when the graph was not read: none of its packages is in the graph.
+    pub not_read: Option<LockfileNotReadDto>,
+    /// Dependency requests that gave no edge: the lock pins nothing for them.
+    pub edges_unresolved: u64,
+    /// Optional dependencies the lock names but does not pin; no fault.
+    pub optional_not_locked: u64,
+}
+
+/// Why one lock file's graph was not read.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LockfileNotReadDto {
+    /// The reader, by the lock kind's tag (`Pnpm`, `Bun`, ...).
+    pub reader: String,
+    /// The reader's refusal, or the file read in this one's place.
+    pub reason: String,
+    /// `true` when the package manager does not read this file either
+    /// (`package-lock.json` beside `npm-shrinkwrap.json`): nothing is wrong.
+    pub shadowed: bool,
+}
+
+impl From<hylla_ingest::surfaces::lockfile::LockfileDependencyReport> for LockfileDependencyDto {
+    fn from(lock: hylla_ingest::surfaces::lockfile::LockfileDependencyReport) -> Self {
+        Self {
+            path: lock.path.into_string(),
+            ecosystem: lock.ecosystem,
+            not_read: lock.not_read.map(|why| LockfileNotReadDto {
+                reader: why.reader,
+                reason: why.reason,
+                shadowed: why.shadowed,
+            }),
+            edges_unresolved: lock.graph.edges_unresolved,
+            optional_not_locked: lock.graph.optional_not_locked,
+        }
+    }
+}
+
 /// Files named per group before the rest are only counted, so a committed
 /// vendored tree of thousands of files cannot flood the tool result.
 const NOT_READ_FILES_NAMED: usize = 20;
@@ -1772,8 +1816,8 @@ impl From<hylla_ingest::SplitUnit> for ContentSplitDto {
 /// actually did — NO SILENT CAPS.
 ///
 /// A PROJECTION of [`hylla_ingest::IngestReport`], not a copy of it: the
-/// report's per-lockfile dependency results and per-language embedding-rule
-/// provenance have no MCP consumer and are not carried here. Every field that
+/// report's per-language embedding-rule provenance has no MCP consumer and is
+/// not carried here. Every field that
 /// IS here is a field an agent acts on, and dropping one of those is a silent
 /// cap however small it looks.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1882,6 +1926,10 @@ pub struct IngestOutput {
     /// Per reason, how many groups and files `not_read` does not list. Empty
     /// means `not_read` lists every group.
     pub not_read_folded: Vec<NotReadFoldedDto>,
+    /// One entry per lock file a reader exists for: whether its dependency
+    /// graph was read, and what of it gave no edge. A lock not read keeps its
+    /// node, but none of its packages is in the graph.
+    pub lockfile_dependencies: Vec<LockfileDependencyDto>,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -1977,6 +2025,11 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             files_ignored_by_call: r.files_ignored_by_call,
             not_read,
             not_read_folded,
+            lockfile_dependencies: r
+                .lockfile_dependencies
+                .into_iter()
+                .map(LockfileDependencyDto::from)
+                .collect(),
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
@@ -5007,6 +5060,56 @@ mod tests {
         assert_eq!(
             out["not_read"][0]["files"],
             serde_json::json!(["vendor/a.go"])
+        );
+    }
+
+    /// A lock not read reaches the agent with its reader and reason, and a
+    /// read one with what of it gave no edge.
+    #[test]
+    fn the_ingest_output_names_each_lock_file_and_why_one_was_not_read() {
+        let report = hylla_ingest::IngestReport {
+            lockfile_dependencies: serde_json::from_value(serde_json::json!([
+                {
+                    "path": "old/pnpm-lock.yaml",
+                    "ecosystem": "npm",
+                    "graph": {"packages_written": 0, "edges_written": 0,
+                              "edges_unresolved": 0, "edges_self_referential": 0},
+                    "not_read": {"reader": "Pnpm", "reason": "lockfileVersion 5.4 is not read"}
+                },
+                {
+                    "path": "poetry.lock",
+                    "ecosystem": "pypi",
+                    "graph": {"packages_written": 9, "edges_written": 7,
+                              "edges_unresolved": 2, "edges_self_referential": 0,
+                              "optional_not_locked": 3}
+                }
+            ]))
+            .expect("lock reports"),
+            ..Default::default()
+        };
+        let out = serde_json::to_value(IngestOutput::from(report)).expect("serialize");
+        assert_eq!(
+            out["lockfile_dependencies"],
+            serde_json::json!([
+                {
+                    "path": "old/pnpm-lock.yaml",
+                    "ecosystem": "npm",
+                    "not_read": {
+                        "reader": "Pnpm",
+                        "reason": "lockfileVersion 5.4 is not read",
+                        "shadowed": false
+                    },
+                    "edges_unresolved": 0,
+                    "optional_not_locked": 0
+                },
+                {
+                    "path": "poetry.lock",
+                    "ecosystem": "pypi",
+                    "not_read": null,
+                    "edges_unresolved": 2,
+                    "optional_not_locked": 3
+                }
+            ])
         );
     }
 

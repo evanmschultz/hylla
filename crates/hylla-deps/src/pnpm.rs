@@ -167,19 +167,31 @@ fn read_lock(content: &str) -> Result<PnpmLock, ManifestError> {
 /// tool itself (its importer holds `packageManagerDependencies`), the second
 /// locks the project. The tool's own pins are not the project's dependencies,
 /// so the first document is skipped. A lock with one document is the project's,
-/// unless that document is pnpm's own lock: then, as when the project's
-/// document is empty, the file pins nothing of the project and is refused
-/// with [`ManifestError::ToolOnlyLock`].
+/// unless that document is pnpm's own lock alone: it pins pnpm and no importer
+/// declares a dependency of the project. Then, as when the project's document
+/// is empty, the file pins nothing of the project and is refused with
+/// [`ManifestError::ToolOnlyLock`]. Its `packages` are not a sign of the
+/// project: pnpm's own lock lists pnpm and its platform binaries there.
 fn project_document(documents: &[yaml::Document]) -> Result<&yaml::Document, ManifestError> {
     let is_tool_lock = |doc: &yaml::Document| -> Result<bool, ManifestError> {
         Ok(section(&doc.body, "importers")?
             .iter()
             .any(|importer| importer.value.get("packageManagerDependencies").is_some()))
     };
+    let declares_project_dependencies = |doc: &yaml::Document| -> Result<bool, ManifestError> {
+        for importer in section(&doc.body, "importers")? {
+            for (block, _) in IMPORTER_BLOCKS {
+                if !section(&importer.value, block)?.is_empty() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
     let tool_only = || ManifestError::ToolOnlyLock { format: FORMAT };
     match documents {
         [] => Err(malformed(1, "no YAML document")),
-        [only] if is_tool_lock(only)? => Err(tool_only()),
+        [only] if is_tool_lock(only)? && !declares_project_dependencies(only)? => Err(tool_only()),
         [only] => Ok(only),
         [tool, project] => {
             if is_tool_lock(tool)? {
@@ -649,6 +661,21 @@ snapshots:
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    /// One document whose importer pins pnpm beside the project's own
+    /// dependencies is the project's lock: it is read, not refused.
+    #[test]
+    fn one_document_pinning_pnpm_beside_the_projects_dependencies_is_read() {
+        let lock = V9.replacen(
+            "  .:\n",
+            "  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: 12.4.1\n        version: 12.4.1\n",
+            1,
+        );
+        assert_ne!(lock, V9);
+        assert_eq!(pins(&lock), pins(V9));
+        assert_eq!(edges(&lock), edges(V9));
+        assert_eq!(importers(&lock), importers(V9));
     }
 
     #[test]

@@ -283,12 +283,20 @@ impl Reader<'_> {
         }
     }
 
-    /// The text of a scalar, unquoted and line-folded.
+    /// The text of a scalar, unquoted and line-folded. A CRLF break is one
+    /// line break, as YAML defines it, so it folds as LF does.
     fn scalar(&self, n: &Node) -> Result<String, ManifestError> {
         let raw = self
             .src
             .get(n.start_byte..n.end_byte)
             .ok_or_else(|| invalid(self.format, n, "a scalar outside the text"))?;
+        let normalized;
+        let raw = if raw.contains("\r\n") {
+            normalized = raw.replace("\r\n", "\n");
+            normalized.as_str()
+        } else {
+            raw
+        };
         let quoted = |quote: char| {
             raw.strip_prefix(quote)
                 .and_then(|r| r.strip_suffix(quote))
@@ -356,13 +364,27 @@ fn fold_double(s: &str) -> String {
     out
 }
 
-/// One stretch of a double-quoted scalar between escaped breaks, folded; a
-/// stretch after an escaped break loses the spaces that open it.
+/// One stretch of a double-quoted scalar between escaped breaks, folded. A
+/// stretch after an escaped break loses the spaces that open it, and each
+/// empty line that follows the escaped break is a line feed.
 fn fold_part(part: &str, first: bool) -> String {
     if first {
-        fold(part)
-    } else {
-        fold(part.trim_start_matches([' ', '\t']))
+        return fold(part);
+    }
+    let mut out = String::new();
+    let mut rest = part;
+    loop {
+        let line = rest.trim_start_matches([' ', '\t']);
+        match line.strip_prefix('\n') {
+            Some(after) => {
+                out.push('\n');
+                rest = after;
+            }
+            None => {
+                out.push_str(&fold(line));
+                return out;
+            }
+        }
     }
 }
 
@@ -540,6 +562,33 @@ mod tests {
                 entry("a", 1, text("  one two\nthree  ")),
                 entry("b", 5, text("x ")),
             ])
+        );
+    }
+
+    /// A file with CRLF line ends reads as with LF: the carriage return is
+    /// part of the break, in every scalar style and after an escape.
+    #[test]
+    fn crlf_breaks_fold_as_line_feeds() {
+        let src = "a: \"one\\\r\n   two\"\r\nb: 'x\r\n  y'\r\nc: long\r\n  folded\r\n";
+        let docs = documents(src, FORMAT).unwrap();
+        assert_eq!(
+            docs[0].body,
+            Yaml::Map(vec![
+                entry("a", 1, text("onetwo")),
+                entry("b", 3, text("x y")),
+                entry("c", 5, text("long folded")),
+            ])
+        );
+    }
+
+    /// Empty lines after an escaped break are line feeds, as in any fold.
+    #[test]
+    fn empty_lines_after_an_escaped_break_are_line_feeds() {
+        let src = "a: \"one\\\n\n  \n   two\"\n";
+        let docs = documents(src, FORMAT).unwrap();
+        assert_eq!(
+            docs[0].body,
+            Yaml::Map(vec![entry("a", 1, text("one\n\ntwo"))])
         );
     }
 

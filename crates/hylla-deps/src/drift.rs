@@ -86,8 +86,18 @@ impl DriftChecker {
                 .or_default()
                 .push(declared);
         }
-        let lock_by_name: std::collections::BTreeMap<&str, &LockedDep> =
-            lock.iter().map(|d| (d.package.as_str(), d)).collect();
+        let mut pins_by_name: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for pin in lock {
+            let versions = pins_by_name.entry(pin.package.as_str()).or_default();
+            if !versions.contains(&pin.version.as_str()) {
+                versions.push(pin.version.as_str());
+            }
+        }
+        let lock_by_name: std::collections::BTreeMap<&str, Vec<&str>> = pins_by_name
+            .into_iter()
+            .map(|(name, versions)| (name, compared_pins(versions)))
+            .collect();
 
         let all_names: BTreeSet<&str> = manifest_by_name
             .keys()
@@ -118,30 +128,41 @@ impl DriftChecker {
                         }
                     }
                 }
-                (None, Some(locked)) => drifts.push(DepDrift {
-                    package: name.to_string(),
-                    ecosystem: ecosystem.to_string(),
-                    kind: DriftKind::LockOnly,
-                    manifest_version: None,
-                    locked_version: Some(locked.version.clone()),
-                }),
+                (None, Some(locked)) => {
+                    for version in locked {
+                        drifts.push(DepDrift {
+                            package: name.to_string(),
+                            ecosystem: ecosystem.to_string(),
+                            kind: DriftKind::LockOnly,
+                            manifest_version: None,
+                            locked_version: Some((*version).to_string()),
+                        });
+                    }
+                }
                 (Some(declared_list), Some(locked)) => {
                     // Check EVERY declared requirement against the locked
                     // version, not just one — a package declared in two
                     // tables with two different requirements can have one
                     // requirement satisfied and the other genuinely
-                    // mismatched, and both outcomes must be visible.
+                    // mismatched, and both outcomes must be visible. With
+                    // several pins kept, a requirement one of them meets is
+                    // met; one none meets is named against each.
                     let mut seen_requirements = BTreeSet::new();
                     for declared in declared_list {
-                        if !requirement_matches(&declared.requirement, &locked.version)
-                            && seen_requirements.insert(declared.requirement.as_str())
+                        if locked
+                            .iter()
+                            .any(|version| requirement_matches(&declared.requirement, version))
+                            || !seen_requirements.insert(declared.requirement.as_str())
                         {
+                            continue;
+                        }
+                        for version in locked {
                             drifts.push(DepDrift {
                                 package: name.to_string(),
                                 ecosystem: ecosystem.to_string(),
                                 kind: DriftKind::VersionMismatch,
                                 manifest_version: Some(declared.requirement.clone()),
-                                locked_version: Some(locked.version.clone()),
+                                locked_version: Some((*version).to_string()),
                             });
                         }
                     }
@@ -151,6 +172,61 @@ impl DriftChecker {
         }
         drifts
     }
+}
+
+/// The pins of one name the manifest is compared with. A lock may pin a name
+/// at several versions; when every one is a plain release (dot-separated
+/// numbers, an optional leading `v`), the newest, compared number by number,
+/// stands for the name, whatever order the lock wrote them in. When one is not
+/// (a pre-release, a local or git source), no order is assumed: every pin
+/// is kept, and each finding names the pin it is about.
+fn compared_pins(versions: Vec<&str>) -> Vec<&str> {
+    if versions.len() < 2 {
+        return versions;
+    }
+    let releases: Option<Vec<(Vec<u64>, &str)>> = versions
+        .iter()
+        .map(|v| release_numbers(v).map(|numbers| (numbers, *v)))
+        .collect();
+    match releases {
+        Some(releases) => releases
+            .into_iter()
+            .max_by(|(a, _), (b, _)| compare_releases(a, b))
+            .map(|(_, v)| vec![v])
+            .unwrap_or_default(),
+        None => versions,
+    }
+}
+
+/// The numbers of a plain release version, or `None` for any other text.
+fn release_numbers(version: &str) -> Option<Vec<u64>> {
+    let version = version.trim();
+    let version = version.strip_prefix('v').unwrap_or(version);
+    version
+        .split('.')
+        .map(|part| {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                None
+            } else {
+                part.parse().ok()
+            }
+        })
+        .collect()
+}
+
+/// Release numbers compared one by one, a missing number counting as zero
+/// (`1.0` equals `1.0.0`).
+fn compare_releases(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+    let len = a.len().max(b.len());
+    (0..len)
+        .map(|i| {
+            a.get(i)
+                .copied()
+                .unwrap_or(0)
+                .cmp(&b.get(i).copied().unwrap_or(0))
+        })
+        .find(|o| o.is_ne())
+        .unwrap_or(std::cmp::Ordering::Equal)
 }
 
 /// Checks whether a manifest requirement is satisfied by a locked version.
@@ -329,6 +405,64 @@ mod tests {
                 manifest_version: Some("1.0.0".into()),
                 locked_version: None,
             }]
+        );
+    }
+
+    /// Two pins of one name: the newer, compared as numbers, is the locked
+    /// version, whichever order the lock wrote them in.
+    #[test]
+    fn of_two_pinned_releases_the_newer_by_number_is_compared() {
+        for ecosystem in ["npm", "pypi"] {
+            for lock in [
+                vec![locked("a", "9.0.0"), locked("a", "10.0.0")],
+                vec![locked("a", "10.0.0"), locked("a", "9.0.0")],
+            ] {
+                let manifest = vec![declared("a", "10.0.0")];
+                assert!(
+                    DriftChecker::check(ecosystem, &manifest, &lock).is_empty(),
+                    "{ecosystem} {lock:?}"
+                );
+                let manifest = vec![declared("a", "9.0.0")];
+                let drifts = DriftChecker::check(ecosystem, &manifest, &lock);
+                let found: Vec<_> = drifts
+                    .iter()
+                    .map(|d| (d.kind, d.locked_version.as_deref()))
+                    .collect();
+                assert_eq!(
+                    found,
+                    [(DriftKind::VersionMismatch, Some("10.0.0"))],
+                    "{ecosystem} {lock:?}"
+                );
+            }
+        }
+    }
+
+    /// Pins that are not all plain releases are not ordered: every one is
+    /// kept, a requirement one meets is met, and a finding names each pin.
+    #[test]
+    fn pins_that_cannot_be_ordered_are_all_kept_and_named() {
+        let lock = vec![locked("a", "2.0.0-beta.1"), locked("a", "1.0.0")];
+        let met = vec![declared("a", "1.0.0")];
+        assert!(DriftChecker::check("npm", &met, &lock).is_empty());
+        let unmet = vec![declared("a", "3.0.0")];
+        let found: Vec<_> = DriftChecker::check("npm", &unmet, &lock)
+            .into_iter()
+            .map(|d| d.locked_version)
+            .collect();
+        assert_eq!(
+            found,
+            [Some("2.0.0-beta.1".to_string()), Some("1.0.0".to_string())]
+        );
+        let lock_only: Vec<_> = DriftChecker::check("npm", &[], &lock)
+            .into_iter()
+            .map(|d| (d.kind, d.locked_version))
+            .collect();
+        assert_eq!(
+            lock_only,
+            [
+                (DriftKind::LockOnly, Some("2.0.0-beta.1".to_string())),
+                (DriftKind::LockOnly, Some("1.0.0".to_string())),
+            ]
         );
     }
 
