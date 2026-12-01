@@ -88,27 +88,52 @@ function triggerOf(box: BarBox): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[${TRIGGER}="${box}"]`);
 }
 
+/** Whether `element` is in sight and can take focus: nothing over it is
+ * hidden or inert, and it is not muted. */
+function canTakeFocus(element: HTMLElement): boolean {
+  if (element.closest("[hidden], .hidden, [inert]") !== null) return false;
+  return !(element as HTMLButtonElement).disabled;
+}
+
+/** What can take focus from the keyboard. */
+const FOCUSABLE =
+  'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
+/** The first element in `host` that is in sight and can take focus. */
+function firstFocusableIn(host: HTMLElement): HTMLElement | null {
+  return (
+    Array.from(host.querySelectorAll<HTMLElement>(FOCUSABLE)).find(
+      canTakeFocus,
+    ) ?? null
+  );
+}
+
 /**
  * The element in `host` that stands where `was` stood before the graph was
- * rebuilt: `was` itself while still there, else the one with its id, else
- * the one with its test id, else null. Only these name one element for sure;
- * a guess could put focus on a different control.
+ * rebuilt: `was` itself while still there, else the one with its id, its
+ * node id or its slug, in that order, the one in sight first where several
+ * share it; else the one element with its test id, when only one has it;
+ * else null. A test id shared by every row names no row, and a guess could
+ * put focus on a different control.
  */
 export function sameElementIn(
   host: HTMLElement,
   was: HTMLElement,
 ): HTMLElement | null {
   if (was.isConnected && host.contains(was)) return was;
-  const attribute = (name: string): HTMLElement | null => {
+  const withSame = (name: string): HTMLElement[] => {
     const value = was.getAttribute(name);
-    if (value === null || value === "") return null;
-    return (
-      Array.from(host.querySelectorAll<HTMLElement>(`[${name}]`)).find(
-        (element) => element.getAttribute(name) === value,
-      ) ?? null
+    if (value === null || value === "") return [];
+    return Array.from(host.querySelectorAll<HTMLElement>(`[${name}]`)).filter(
+      (element) => element.getAttribute(name) === value,
     );
   };
-  return attribute("id") ?? attribute("data-testid");
+  for (const name of ["id", "data-node-id", "data-slug"]) {
+    const found = withSame(name);
+    if (found.length > 0) return found.find(canTakeFocus) ?? found[0];
+  }
+  const byTestId = withSame("data-testid");
+  return byTestId.length === 1 ? byTestId[0] : null;
 }
 
 /** The name the bar's button for `box` reads: a running ingest says so. */
@@ -289,6 +314,18 @@ export function GraphShell({
 }): React.ReactElement {
   const [hosts] = React.useState(createGraphHosts);
   const [open, setOpenState] = React.useState<BarBox | null>(null);
+  // Kept here, not in the concept box, so a rebuild that remounts the box
+  // opens the same group again.
+  const [openConcept, setOpenConcept] = React.useState<string | null>(null);
+  const frameRef = React.useRef<HTMLDivElement | null>(null);
+  const setFrame = React.useCallback(
+    (element: HTMLDivElement | null) => {
+      frameRef.current = element;
+      if (typeof rootRef === "function") rootRef(element);
+      else if (rootRef) rootRef.current = element;
+    },
+    [rootRef],
+  );
   const [ingestRun, setIngestRun] = React.useState<string | null>(null);
   const [present, setPresent] = React.useState(false);
   const [canvasIn, setCanvasInState] = React.useState(false);
@@ -349,7 +386,9 @@ export function GraphShell({
   }, [hosts]);
   // The focus a rebuild took from a box comes back once the box is filled
   // and in sight, unless the person has put it somewhere since: to the same
-  // element, or else to the box's button.
+  // element; where that cannot take it, to the box's button; with no bar, to
+  // the first element in the box that can; else to the canvas. Focus that was
+  // in a box never ends on the page's body.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `drawings` is the signal that the box was filled again
   React.useLayoutEffect(() => {
     const held = heldRef.current;
@@ -361,8 +400,16 @@ export function GraphShell({
     const active = document.activeElement;
     if (active !== null && active !== document.body) return;
     const element = sameElementIn(host, held.focus.element);
-    if (element !== null) giveFocusBack({ ...held.focus, element });
-    else triggerOf(held.box)?.focus();
+    if (element !== null && canTakeFocus(element)) {
+      giveFocusBack({ ...held.focus, element });
+      if (document.activeElement === element) return;
+    }
+    const next =
+      triggerOf(held.box) ??
+      firstFocusableIn(host) ??
+      frameRef.current?.querySelector<HTMLElement>('[role="application"]') ??
+      null;
+    next?.focus();
   }, [drawings, shown, layout.bar, hosts]);
   // Focus in a box of the docked column as the frame narrows: that box opens
   // from the bar, so the focus and a field's caret move with it. A box that
@@ -372,6 +419,13 @@ export function GraphShell({
     null,
   );
   const [said, setSaid] = React.useState("");
+  const saidRef = React.useRef(said);
+  saidRef.current = said;
+  /** Each time words are to be said, even the same words again. */
+  const [saying, setSaying] = React.useState<{
+    readonly words: string;
+    readonly count: number;
+  }>({ words: "", count: 0 });
   if (wasBar !== layout.bar) {
     setWasBar(layout.bar);
     const box = layout.bar ? boxWithFocus(hosts) : null;
@@ -382,17 +436,26 @@ export function GraphShell({
     if (closedWithFocus === null) return;
     setClosedWithFocus(null);
     triggerOf(closedWithFocus)?.focus();
-    setSaid(
-      `${NAMES[closedWithFocus].name} is closed in the bar. Focus is on its button.`,
-    );
+    const words = `${NAMES[closedWithFocus].name} is closed in the bar. Focus is on its button.`;
+    setSaying((was) => ({ words, count: was.count + 1 }));
   }, [closedWithFocus]);
-  // The spoken line is cleared after a while, so the same words said again
-  // are read again.
+  // A line already there is emptied for one tick first, so words said again
+  // while it stands are heard as a change and read again. Each line stays its
+  // whole time, then is cleared.
   React.useEffect(() => {
-    if (said === "") return;
-    const timer = setTimeout(() => setSaid(""), SAID_MS);
-    return () => clearTimeout(timer);
-  }, [said]);
+    if (saying.count === 0) return;
+    let put: ReturnType<typeof setTimeout> | undefined;
+    if (saidRef.current === "") setSaid(saying.words);
+    else {
+      setSaid("");
+      put = setTimeout(() => setSaid(saying.words), 0);
+    }
+    const clear = setTimeout(() => setSaid(""), SAID_MS);
+    return () => {
+      clearTimeout(put);
+      clearTimeout(clear);
+    };
+  }, [saying]);
   const bar = React.useMemo<GraphBarState>(
     () => ({
       open: shown,
@@ -404,6 +467,8 @@ export function GraphShell({
       setCanvasIn,
       setGraphGone,
       holdBoxFocus,
+      openConcept,
+      setOpenConcept,
     }),
     [
       shown,
@@ -414,6 +479,7 @@ export function GraphShell({
       setCanvasIn,
       setGraphGone,
       holdBoxFocus,
+      openConcept,
     ],
   );
   const wide = !layout.bar;
@@ -427,7 +493,7 @@ export function GraphShell({
             {said}
           </span>
           <div
-            ref={rootRef}
+            ref={setFrame}
             className={`relative flex h-dvh w-full overflow-hidden ${
               wide ? "flex-row" : "flex-col"
             }`}

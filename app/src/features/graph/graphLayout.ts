@@ -221,6 +221,10 @@ export interface GraphBarState {
    * fills it is taken out to be rebuilt, so it can come back once the box is
    * filled again. */
   readonly holdBoxFocus: () => void;
+  /** The slug of the concept group open in the concept box, or null. Held
+   * by the frame, so a rebuild that remounts the box keeps it open. */
+  readonly openConcept: string | null;
+  readonly setOpenConcept: (slug: string | null) => void;
 }
 
 const NO_BAR: GraphBarState = {
@@ -233,6 +237,8 @@ const NO_BAR: GraphBarState = {
   setCanvasIn: () => {},
   setGraphGone: () => {},
   holdBoxFocus: () => {},
+  openConcept: null,
+  setOpenConcept: () => {},
 };
 
 /** The boxes the canvas fills: empty while it is out of the page. */

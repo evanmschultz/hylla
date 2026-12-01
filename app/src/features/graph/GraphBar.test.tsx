@@ -6,7 +6,7 @@
  * closes.
  */
 
-import type { SearchHit } from "@/lib/hylla";
+import type { GraphView, SearchHit } from "@/lib/hylla";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -19,12 +19,14 @@ import {
 } from "@testing-library/react";
 import { StrictMode, useEffect, useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConceptPane } from "./ConceptPane";
 import {
   barButtonName,
   GraphShell,
   NOT_DRAWN,
   NOT_DRAWN_CLASS,
   SAID_MS,
+  sameElementIn,
   UPDATING,
 } from "./GraphBar";
 import {
@@ -489,6 +491,212 @@ describe("a box open while the graph is rebuilt", () => {
   });
 });
 
+describe("the element a rebuild gives focus back to", () => {
+  /** A host holding `html`, and an element no longer in the page that
+   * carried `attributes`. */
+  function rebuilt(html: string, attributes: Record<string, string>) {
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    const was = document.createElement("button");
+    for (const [name, value] of Object.entries(attributes))
+      was.setAttribute(name, value);
+    return { host, was };
+  }
+
+  it("finds it by node id, never the first of a shared test id", () => {
+    const { host, was } = rebuilt(
+      '<button data-testid="m" data-node-id="a"></button><button data-testid="m" data-node-id="b"></button>',
+      { "data-testid": "m", "data-node-id": "b" },
+    );
+    expect(sameElementIn(host, was)).toBe(host.children[1]);
+  });
+
+  it("finds it by slug", () => {
+    const { host, was } = rebuilt(
+      '<button data-slug="one"></button><button data-slug="two"></button>',
+      { "data-slug": "two" },
+    );
+    expect(sameElementIn(host, was)).toBe(host.children[1]);
+  });
+
+  it("takes a test id only when one element in the box has it", () => {
+    const shared = rebuilt(
+      '<button data-testid="m"></button><button data-testid="m"></button>',
+      { "data-testid": "m" },
+    );
+    expect(sameElementIn(shared.host, shared.was)).toBeNull();
+    const one = rebuilt('<button data-testid="m"></button>', {
+      "data-testid": "m",
+    });
+    expect(sameElementIn(one.host, one.was)).toBe(one.host.children[0]);
+  });
+
+  it("prefers the one in sight when several share a node id", () => {
+    const { host, was } = rebuilt(
+      '<ul hidden><li><button data-node-id="a"></button></li></ul><ul><li><button data-node-id="a"></button></li></ul>',
+      { "data-node-id": "a" },
+    );
+    expect(sameElementIn(host, was)).toBe(host.querySelectorAll("button")[1]);
+  });
+});
+
+describe("focus a rebuild cannot give back to the same element", () => {
+  /** The canvas, whose rebuilt status box holds the button `kept`, muted
+   * when `off`, and another button when `other`. */
+  function Flaky({ off, other }: { off: boolean; other: boolean }) {
+    useGraphDrawn(true);
+    return (
+      <>
+        <div
+          role="application"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: the canvas takes focus as the real one does
+          tabIndex={0}
+          aria-label="Graph"
+        />
+        <InHost part="status">
+          <div id="graph-box-status">
+            <button type="button" id="kept" disabled={off}>
+              kept
+            </button>
+            {other && <button type="button">other</button>}
+          </div>
+        </InHost>
+      </>
+    );
+  }
+  const tree = (
+    layout: typeof WIDE,
+    build: number | null,
+    off = false,
+    other = false,
+  ) => (
+    <GraphShell layout={layout}>
+      {build !== null && <Flaky key={build} off={off} other={other} />}
+    </GraphShell>
+  );
+  /** Focuses `kept` in build 0 of `layout`, and rebuilds it as `off` and
+   * `other` say. */
+  function rebuildFrom(layout: typeof WIDE, off: boolean, other: boolean) {
+    const { rerender } = render(tree(layout, 0));
+    if (layout.bar) fireEvent.click(screen.getByTestId("graph-bar-status"));
+    screen.getByRole("button", { name: "kept" }).focus();
+    rerender(tree(layout, null));
+    rerender(tree(layout, 1, off, other));
+  }
+
+  it("goes to the box's button in the bar when the same element is muted", () => {
+    rebuildFrom(NARROW, true, true);
+    expect(document.activeElement).toBe(screen.getByTestId("graph-bar-status"));
+  });
+
+  it("goes to the first element in sight in the box with no bar", () => {
+    rebuildFrom(WIDE, true, true);
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "other" }),
+    );
+  });
+
+  it("goes to the canvas with no bar and nothing in the box to take it", () => {
+    rebuildFrom(WIDE, true, false);
+    expect(document.activeElement).toBe(
+      screen.getByRole("application", { name: "Graph" }),
+    );
+  });
+});
+
+describe("focus in the concept box across a rebuild", () => {
+  const ARTIFACT = "hylla-fixture/e2e-seed@main";
+  const SHARED = `${ARTIFACT}/src/pricing.rs/line_cents`;
+  const view = {
+    nodes: [
+      {
+        id: SHARED,
+        name: "line_cents",
+        kind: "code.function_item",
+        has_children: false,
+        enriched: false,
+      },
+    ],
+    edges: [],
+    node_total: 1,
+    edge_total: 0,
+    truncated: false,
+    excluded: {
+      nodes: 0,
+      nodes_by_kind: {},
+      edges_dangling_filtered: 0,
+      edges_dangling_unresolved: 0,
+    },
+    concept_groups: [
+      {
+        concept_id: "__corpus__@concepts/alpha-one",
+        slug: "alpha-one",
+        summary: "",
+        members: [SHARED, `${ARTIFACT}/src/a.rs/a`],
+      },
+      {
+        concept_id: "__corpus__@concepts/beta-two",
+        slug: "beta-two",
+        summary: "",
+        members: [SHARED, `${ARTIFACT}/src/b.rs/b`],
+      },
+    ],
+  } as GraphView;
+
+  /** The canvas: it fills the concept box while it is mounted. */
+  function ConceptCanvas(): React.ReactElement {
+    useGraphDrawn(true);
+    return <ConceptPane focusNode={() => true} />;
+  }
+  const tree = (layout: typeof WIDE, build: number | null) => (
+    <GraphShell layout={layout}>
+      {build !== null && <ConceptCanvas key={build} />}
+    </GraphShell>
+  );
+  /** The row of the group `slug`. */
+  const row = (slug: string): HTMLElement =>
+    document.querySelector<HTMLElement>(
+      `[data-testid="concept-row"][data-slug="${slug}"]`,
+    ) as HTMLElement;
+  const pressOf = (slug: string): HTMLElement =>
+    within(row(slug)).getByRole("button");
+
+  afterEach(() => {
+    useGraphStore.setState({ view: null, selection: null });
+  });
+
+  for (const layout of [WIDE, NARROW]) {
+    it(`gives it back to the same group's row (${layout.band})`, () => {
+      useGraphStore.setState({ view, selection: null });
+      const { rerender } = render(tree(layout, 0));
+      if (layout.bar) fireEvent.click(screen.getByTestId("graph-bar-concepts"));
+      pressOf("beta-two").focus();
+      rerender(tree(layout, null));
+      rerender(tree(layout, 1));
+      expect(document.activeElement).toBe(pressOf("beta-two"));
+    });
+
+    it(`keeps the open group open and gives focus back to the same member (${layout.band})`, () => {
+      useGraphStore.setState({ view, selection: null });
+      const { rerender } = render(tree(layout, 0));
+      if (layout.bar) fireEvent.click(screen.getByTestId("graph-bar-concepts"));
+      fireEvent.click(pressOf("beta-two"));
+      const member = (): HTMLElement =>
+        row("beta-two")
+          .closest("li")
+          ?.querySelector<HTMLElement>(
+            `[data-node-id="${SHARED}"]`,
+          ) as HTMLElement;
+      member().focus();
+      rerender(tree(layout, null));
+      rerender(tree(layout, 1));
+      expect(pressOf("beta-two").getAttribute("aria-expanded")).toBe("true");
+      expect(member().closest("[hidden]")).toBeNull();
+      expect(document.activeElement).toBe(member());
+    });
+  }
+});
+
 describe("a box's three states", () => {
   const tree = (build: number | null | "gone") => (
     <GraphShell layout={NARROW}>
@@ -624,6 +832,44 @@ describe("focus in a docked box as the frame narrows", () => {
       });
       expect(said.textContent, `cleared ${round}`).toBe("");
     }
+  });
+});
+
+describe("the same words said again", () => {
+  const tree = (layout: typeof WIDE) => (
+    <GraphShell layout={layout}>
+      <LegendBox drawn={false} />
+    </GraphShell>
+  );
+
+  it("are read again within the time a line stays, and stay their whole time", () => {
+    vi.useFakeTimers();
+    const { rerender } = render(tree(WIDE));
+    const said = screen.getByTestId("graph-said");
+    const words = "Colour legend is closed in the bar. Focus is on its button.";
+    screen.getByRole("button", { name: "inside the legend" }).focus();
+    rerender(tree(NARROW));
+    expect(said.textContent).toBe(words);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    rerender(tree(WIDE));
+    screen.getByRole("button", { name: "inside the legend" }).focus();
+    rerender(tree(NARROW));
+    // Emptied for one tick, so a screen reader hears a change.
+    expect(said.textContent).toBe("");
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(said.textContent).toBe(words);
+    act(() => {
+      vi.advanceTimersByTime(SAID_MS - 2);
+    });
+    expect(said.textContent, "stays its whole time").toBe(words);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(said.textContent).toBe("");
   });
 });
 

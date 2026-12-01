@@ -30,7 +30,7 @@
 import { FoldBar } from "@/components/ui/fold-bar";
 import type { ConceptGroup, NodeId } from "@/lib/hylla";
 import { useMemo, useState } from "react";
-import { barBoxId, InHost, useGraphHosts } from "./graphLayout";
+import { barBoxId, InHost, useGraphBar, useGraphHosts } from "./graphLayout";
 import { idSegments } from "./hitLocation";
 import { useGraphStore } from "./store";
 
@@ -82,8 +82,14 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
   const view = useGraphStore((s) => s.view);
   const select = useGraphStore((s) => s.select);
   const selection = useGraphStore((s) => s.selection);
-  const [open, setOpen] = useState<NodeId | null>(null);
   const framed = useGraphHosts() !== null;
+  // In a frame, the frame keeps which group is open, by slug, so a rebuild
+  // that mounts this box again opens the same group; with no frame the box
+  // keeps its own.
+  const bar = useGraphBar();
+  const [own, setOwn] = useState<string | null>(null);
+  const open = framed ? bar.openConcept : own;
+  const setOpen = framed ? bar.setOpenConcept : setOwn;
   const place = framed
     ? "flex min-h-0 flex-col gap-1"
     : "pointer-events-auto absolute top-28 left-3 z-10 flex max-h-[60%] min-h-0 w-80 flex-col gap-1 overflow-hidden rounded-md border bg-background/90 px-3 py-2 text-body shadow-sm backdrop-blur";
@@ -130,12 +136,12 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
           >
             {groups.map((group) => {
               const listId = memberListId(group.concept_id);
-              const expanded = open === group.concept_id;
+              const expanded = open === group.slug;
               return (
                 <li key={group.concept_id}>
                   <FoldBar
                     folded={!expanded}
-                    onToggle={() => setOpen(expanded ? null : group.concept_id)}
+                    onToggle={() => setOpen(expanded ? null : group.slug)}
                     what={`${conceptLabel(group.slug)}, ${group.members.length}`}
                     bodyId={listId}
                     // A whole row of a list that scrolls: its own padding keeps
@@ -144,6 +150,9 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
                     className="gap-x-2 pl-2"
                     data-testid="concept-row"
                     data-slug={group.slug}
+                    // One test id per group, so the row's button is found
+                    // again after a rebuild.
+                    pressTestId={`concept-row-press-${group.slug}`}
                   >
                     <span className="min-w-0 flex-1 break-words">
                       {conceptLabel(group.slug)}

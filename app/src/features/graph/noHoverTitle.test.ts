@@ -47,9 +47,9 @@ function titles(source: string): { tag: string; line: number }[] {
  * key, a spread of a variable named `title`, or `createElement`'s props. */
 function propTitles(source: string): number[] {
   const patterns = [
-    /\{\s*\.\.\.\s*\{[^{}]*(?<![\w-])title\b/g,
+    /\{\s*\.\.\.\s*\{[^{}]*(?<![\w$.-])title\b/g,
     /\{\s*\.\.\.\s*title\b/g,
-    /createElement\(\s*[^,()]+,\s*\{[^{}]*(?<![\w-])title\b/g,
+    /createElement\(\s*[^,()]+,\s*\{[^{}]*(?<![\w$.-])title\b/g,
   ];
   return patterns.flatMap((pattern) =>
     Array.from(
@@ -85,12 +85,22 @@ function sharedImports(source: string): string[] {
   );
 }
 
-/** The file a path under `components` names. */
-async function componentSource(name: string): Promise<string> {
+/** Reads one file as text. */
+type Read = (file: string) => Promise<string>;
+
+/** The file a path under `components` names. Only a file that is not there
+ * moves on to the next extension; any other failure to read fails the scan,
+ * so a file it could not read never passes as clean. */
+async function componentSource(
+  name: string,
+  read: Read = (file) => readFile(file, "utf8"),
+): Promise<string> {
   for (const ext of [".tsx", ".ts"]) {
     try {
-      return await readFile(path.join(SRC, "components", name + ext), "utf8");
-    } catch {}
+      return await read(path.join(SRC, "components", name + ext));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
   throw new Error(`no component file for ${name}`);
 }
@@ -115,6 +125,9 @@ describe("the graph shows nothing on hover", () => {
     expect(propTitles('return { title: "Search failed" };')).toEqual([]);
     expect(propTitles("<AlertTitle>{error.title}</AlertTitle>")).toEqual([]);
     expect(propTitles('<div {...{ "data-title": 1 }} />')).toEqual([]);
+    // A value read from an object, not a prop named title.
+    expect(propTitles("<div {...{ x: a.title }} />")).toEqual([]);
+    expect(propTitles("createElement(Row, { x: a.title })")).toEqual([]);
   });
 
   it("has no title in any of its own files, in any folder", async () => {
@@ -139,6 +152,21 @@ describe("the graph shows nothing on hover", () => {
     for (const name of SHARED)
       tooltips.push(...tooltipsIn(name, await componentSource(name)));
     expect(tooltips).toEqual([]);
+  });
+
+  it("fails on a file that cannot be read, not counting it as missing", async () => {
+    const denied = Object.assign(new Error("EACCES: permission denied"), {
+      code: "EACCES",
+    });
+    await expect(
+      componentSource("ui/button", () => Promise.reject(denied)),
+    ).rejects.toBe(denied);
+    const missing = Object.assign(new Error("ENOENT: no such file"), {
+      code: "ENOENT",
+    });
+    await expect(
+      componentSource("ui/button", () => Promise.reject(missing)),
+    ).rejects.toThrow("no component file for ui/button");
   });
 
   it("does not draw with the fold toggle, which shows its name on hover", async () => {
