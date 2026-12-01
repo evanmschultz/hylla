@@ -1649,11 +1649,8 @@ fn a_launch_line_of_hundreds_of_bytes_is_typed_narrow_and_runs_once_with_its_wor
     );
     let mut open = shell(SESSION, &folder);
     open.cols = 40;
-    for (key, value) in &mut open.env {
-        if key == "TERM" {
-            *value = LAUNCH_TERM.into();
-        }
-    }
+    open.env.retain(|(key, _)| key != "TERM");
+    open.env.push(("TERM".into(), LAUNCH_TERM.into()));
 
     let (outcome, _) = call(&socket, open, &line, CALL);
     assert_eq!(

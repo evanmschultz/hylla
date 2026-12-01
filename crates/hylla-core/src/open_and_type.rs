@@ -3,9 +3,13 @@
 //! This is a client of the daemon over its socket. It sends one request that only creates: a
 //! session of that name that is already there is left as it is, and its client keeps it. Only
 //! when the daemon answers that it created the session, and only once the new shell has shown
-//! its first output, does it write the line, once, on that same connection. Any output counts,
-//! a banner too, and so does output the daemon's answer replays. So nothing is typed ahead of the
-//! shell, and its first prompt cannot land inside the line's echo. A shell that shows nothing
+//! its first output, does it write the line, once, on that same connection. Any output counts:
+//! what the daemon's answer replays, a banner, an rc file's text, zsh's end-of-line mark, a lone
+//! escape. So nothing is typed ahead of the shell. The wait makes it unlikely, not impossible,
+//! that the shell's first prompt lands inside the line's echo: where the terminal layer echoes
+//! typed input on its own time, a prompt written after that first output can still come between
+//! the echo's bytes. The proof then ends as unknown at the bound, unless a line editor draws the
+//! whole line again and proves it before then. A shell that shows nothing
 //! within the call's bound gets no line: the call asks the daemon to close that terminal. Once
 //! the terminal shows the line back and starts a new line, it lets go of the connection, and the
 //! shell runs on.
@@ -19,7 +23,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -49,6 +53,10 @@ const GIVEN_UP: u8 = 2;
 /// waits, and the line is not written. A caller whose bound ends here answers that the shell
 /// showed nothing, and the talking thread then closes the terminal.
 const HEARING: u8 = 3;
+/// The talking thread ended the wait for the shell's first output itself, so the line is never
+/// written. It sends its outcome next, before it reads or writes again, so a caller whose bound
+/// ends here waits for that outcome.
+const ENDED: u8 = 4;
 
 /// How one call of [`open_and_type()`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,9 +283,10 @@ pub(crate) fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
 /// - Until the line's write ends, each of its reads and writes waits at most the time the bound
 ///   had left when it connected. So it ends at most that long after the daemon last moved a
 ///   byte. A daemon that moves a byte within each such wait keeps it for as long as it goes on
-///   sending its answer or taking the line. The wait for the shell's first output is such a read,
-///   so the thread hears that the shell stayed silent, and sends the close, at most that long
-///   after the call began.
+///   sending its answer or taking the line. The wait for the shell's first output is such a read.
+///   It starts once the connect and the open's answer are done, and no new read starts after the
+///   bound. So the thread hears that the shell stayed silent, and sends the close, at most the
+///   time the bound had left at the connect after the bound ends.
 /// - Once the line is written, the thread hands the caller the connection before it reads.
 ///   The caller ends the connection at its bound, which ends any read the thread is in, a frame
 ///   that stops part way among them. A thread that hands the connection over only after the
@@ -298,9 +307,10 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
         thread::Builder::new()
             .name("hylla-core-open-and-type".into())
             .spawn(move || {
-                let outcome = talk(&socket, open, &typing, deadline, &state, &tx);
                 // The caller has gone only when its bound ended first.
-                let _ = tx.send(Word::Done(outcome));
+                if let Some(outcome) = talk(&socket, open, &typing, deadline, &state, &tx) {
+                    let _ = tx.send(Word::Done(outcome));
+                }
             })
     };
     if let Err(e) = talker {
@@ -316,6 +326,12 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
             Err(RecvTimeoutError::Timeout) => break,
         }
     }
+    after_bound(&state, &rx, armed)
+}
+
+/// How the call ends once its bound has ended and the talking thread has not said, given the
+/// connection the thread handed over, if it did.
+fn after_bound(state: &AtomicU8, rx: &Receiver<Word>, mut armed: Option<Arc<Writer>>) -> Outcome {
     // The bound has ended. The line is not written from here on, unless its write began already.
     if state
         .compare_exchange(WAITING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst)
@@ -329,6 +345,15 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
         .is_ok()
     {
         return Outcome::NotTyped(Reason::ShellSilent);
+    }
+    // The talking thread ended the wait itself, and nothing was written. Its outcome comes next,
+    // with no read or write before it, so this wait is short.
+    if state.load(Ordering::SeqCst) == ENDED {
+        return match rx.recv() {
+            Ok(Word::Done(outcome)) => outcome,
+            // No line was written, so no connection was handed over.
+            Ok(Word::Armed(_)) | Err(_) => Outcome::Unknown(Reason::TalkerLost),
+        };
     }
     // The write began. The talking thread may have ended as the bound did.
     loop {
@@ -345,7 +370,8 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
     Outcome::Unknown(Reason::Unfinished)
 }
 
-/// The whole exchange with the daemon, on the talking thread.
+/// The whole exchange with the daemon, on the talking thread. `None` when it has sent its
+/// outcome on `tx` itself.
 fn talk(
     socket: &Path,
     open: Open,
@@ -353,11 +379,11 @@ fn talk(
     deadline: Instant,
     state: &AtomicU8,
     tx: &Sender<Word>,
-) -> Outcome {
+) -> Option<Outcome> {
     // The caller has stopped waiting, so nothing is sent; it has answered already.
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() || state.load(Ordering::SeqCst) != WAITING {
-        return Outcome::Unknown(Reason::Unanswered);
+        return Some(Outcome::Unknown(Reason::Unanswered));
     }
     // The width bounds how many wraps the terminal can put inside the line's end.
     let cols = open.cols;
@@ -366,12 +392,12 @@ fn talk(
     drop(open);
     let mut client = match opened {
         Ok(Created::New(client)) => *client,
-        Ok(Created::AlreadyThere) => return Outcome::Existing,
-        Err(e) => return open_failed(&e),
+        Ok(Created::AlreadyThere) => return Some(Outcome::Existing),
+        Err(e) => return Some(open_failed(&e)),
     };
     if !client.attached().created {
         let_go(client);
-        return Outcome::Unknown(Reason::AttachedExisting);
+        return Some(Outcome::Unknown(Reason::AttachedExisting));
     }
     // The caller's bound ended first: it has answered already, and no line is written.
     if state
@@ -379,32 +405,35 @@ fn talk(
         .is_err()
     {
         let_go(client);
-        return Outcome::Unknown(Reason::Unanswered);
+        return Some(Outcome::Unknown(Reason::Unanswered));
     }
     let ended = first_output(&mut client, deadline, state).err();
-    let next = if ended.is_some() { GIVEN_UP } else { WRITING };
+    let next = if ended.is_some() { ENDED } else { WRITING };
     // A caller whose bound ended while the shell had shown nothing has answered that it stayed
     // silent, so its terminal is closed, whatever came after.
     if state
         .compare_exchange(HEARING, next, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        return silent(client);
+        return Some(silent(client));
     }
-    match ended {
-        None => {}
-        Some(Outcome::NotTyped(Reason::ShellSilent)) => return silent(client),
-        Some(outcome) => {
+    if let Some(outcome) = ended {
+        // A caller whose bound ends now waits for this word, so it goes before the close and the
+        // let-go, which can wait on the daemon.
+        let _ = tx.send(Word::Done(outcome));
+        if outcome == Outcome::NotTyped(Reason::ShellSilent) {
+            let _ = silent(client);
+        } else {
             let_go(client);
-            return outcome;
         }
+        return None;
     }
     // The one write of the line. A failure drops the client, which closes its connection.
     if client.send(&typing.typed).is_err() {
-        return Outcome::Unknown(Reason::LineNotWritten);
+        return Some(Outcome::Unknown(Reason::LineNotWritten));
     }
     let Ok(parts) = client.into_parts() else {
-        return Outcome::Unknown(Reason::Unchecked);
+        return Some(Outcome::Unknown(Reason::Unchecked));
     };
     let mut reader = parts.reader;
     let writer = Arc::new(parts.writer);
@@ -413,7 +442,7 @@ fn talk(
     let heard = shown_back(&mut reader, &typing.echo, cols, deadline);
     // Ends this connection only. The daemon detaches it, and the session keeps running.
     let _ = writer.disconnect();
-    heard.map_or(Outcome::Typed, Outcome::Unknown)
+    Some(heard.map_or(Outcome::Typed, Outcome::Unknown))
 }
 
 /// The outcome of an open that failed. Only a failed connect, or the daemon's words that it could
@@ -888,7 +917,7 @@ mod tests {
             &state,
             &tx,
         );
-        assert_eq!(outcome, Outcome::Unknown(Reason::Unanswered));
+        assert_eq!(outcome, Some(Outcome::Unknown(Reason::Unanswered)));
         let rest = stand_in.join().expect("the stand-in ran");
         assert!(
             rest.is_empty(),
@@ -946,7 +975,7 @@ mod tests {
             &state,
             &tx,
         );
-        assert_eq!(outcome, Outcome::NotTyped(Reason::ShellSilent));
+        assert_eq!(outcome, Some(Outcome::NotTyped(Reason::ShellSilent)));
         let frames = stand_in.join().expect("the stand-in ran");
         assert_eq!(frames, vec![(Tag::Close, Vec::new())]);
     }
@@ -966,11 +995,81 @@ mod tests {
             &state,
             &tx,
         );
-        assert_eq!(outcome, Outcome::Unknown(Reason::Unanswered));
+        assert_eq!(outcome, Some(Outcome::Unknown(Reason::Unanswered)));
         listener
             .set_nonblocking(true)
             .expect("ask the listener without waiting");
         assert!(listener.accept().is_err(), "the call connected");
+    }
+
+    /// It fails when a caller whose bound ends after the talking thread ended the wait for the
+    /// shell's first output itself, and before that thread's word came, answers anything but
+    /// that word. Nothing was written then, so the answer is not unknown.
+    #[test]
+    fn a_bound_that_ends_as_the_talker_ends_the_wait_gets_the_talker_s_word() {
+        let state = AtomicU8::new(ENDED);
+        let (tx, rx) = mpsc::channel();
+        let (open_tx, open_rx) = mpsc::channel::<()>();
+        // The talking thread, held between its end of the wait and its word until the caller
+        // has begun to answer.
+        let talker = thread::spawn(move || {
+            open_rx.recv().expect("the caller begins");
+            tx.send(Word::Done(Outcome::NotTyped(Reason::ShellEnded)))
+                .expect("the caller waits for the word");
+        });
+        open_tx.send(()).expect("the talker waits");
+        let outcome = after_bound(&state, &rx, None);
+        talker.join().expect("the talker ran");
+        assert_eq!(outcome, Outcome::NotTyped(Reason::ShellEnded));
+        assert_eq!(state.load(Ordering::SeqCst), ENDED);
+    }
+
+    /// It fails when the talking thread that ends the wait for the shell's first output itself
+    /// does not mark that end, does not send its word itself, or writes after the shell ended.
+    #[test]
+    fn a_talker_that_ends_the_wait_itself_marks_it_and_sends_its_word() {
+        let (_dir, socket, listener) = listener();
+        let state = Arc::new(AtomicU8::new(WAITING));
+        let (tx, rx) = mpsc::channel();
+        let stand_in = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept the call");
+            stream
+                .set_read_timeout(Some(BOUND))
+                .expect("bound the stand-in's reads");
+            for wanted in [Tag::Hello, Tag::Create] {
+                let frame = proto::read_frame(&mut stream).expect("read a frame");
+                assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
+            }
+            stream
+                .write_all(&created_answer())
+                .expect("answer the open");
+            proto::write_json(
+                &mut stream,
+                Tag::Exit,
+                &proto::Exited {
+                    code: None,
+                    signal: None,
+                },
+            )
+            .expect("end the shell");
+            let mut rest = Vec::new();
+            let _ = stream.read_to_end(&mut rest);
+            rest
+        });
+        let typing = Typing::new(b"echo typed");
+        let deadline = Instant::now() + BOUND;
+        let talker = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || talk(&socket, shell(), &typing, deadline, &state, &tx))
+        };
+        let word = rx.recv_timeout(BOUND).expect("the talker's word");
+        assert!(matches!(
+            word,
+            Word::Done(Outcome::NotTyped(Reason::ShellEnded))
+        ));
+        assert_eq!(state.load(Ordering::SeqCst), ENDED);
+        assert_eq!(talker.join().expect("the talker ran"), None);
+        assert!(stand_in.join().expect("the stand-in ran").is_empty());
     }
 
     /// It fails when the proof of the echo is not the line's last bytes, or when the typed bytes
