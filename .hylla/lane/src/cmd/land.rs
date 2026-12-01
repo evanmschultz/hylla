@@ -19,7 +19,9 @@
 //! is read before and after it, and a base that moved in between, or one GitHub shows other than
 //! it, refuses; a merge that then sits on another base fails. The hosted proof judges H alone:
 //! there main moving before, during or after it refuses nothing. Each step reads the state first and skips a write already done, so a second run
-//! after a lost reply repeats none. It never deletes a branch, never forces a push, and never
+//! after a lost reply repeats none; a lane head that adds only clean merges of origin/main holds
+//! nothing to land and pushes nothing. An open pull request from the branch into another base
+//! refuses before any push. It never deletes a branch, never forces a push, and never
 //! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
 //! never picks another remote.
 
@@ -223,14 +225,20 @@ pub fn run(
         match remote.as_deref() {
             Some(r) if r == local => {}
             // tip_under found it unknown here or not below HEAD: a push would refuse the same way.
-            Some(_) => return Err(Refusal::RemoteDiverged { branch }.into()),
+            Some(r) => return Err(diverged(git, &branch, r, &local)?.into()),
             None => return Err(Refusal::NoPushedHead { branch }.into()),
         }
     }
     // Where the lane's HEAD stands once `landed` has landed; read only after the head that lands
     // is known, since --push-head may land HEAD in place of the head picked first.
     let kept = |landed: &str| Kept::of(landed, &local, pushed.is_some());
-    let head = picked.clone().unwrap_or_else(|| local.clone());
+    // A lane head that origin/main holds is what landed, whichever head was picked first, so no
+    // line calls its commits unlanded.
+    let head = if git.is_ancestor(&local, &base)? {
+        local.clone()
+    } else {
+        picked.clone().unwrap_or_else(|| local.clone())
+    };
     if git.is_ancestor(&head, &base)? {
         let (done, landed) = already_landed(&gh, &branch, &head)?;
         // A run whose reply was lost may have ended before the work after the merge; it is
@@ -240,6 +248,25 @@ pub fn run(
             None => done,
         };
         return Ok((done, landed));
+    }
+    // A lane head that adds only clean merges of origin/main holds nothing main lacks: a push
+    // would open an empty pull request, as after a landing whose reply was lost and whose
+    // branch GitHub deleted on the merge.
+    if head == local && only_clean_merges(git, &local, &base)? {
+        return Ok(match landed_under(&gh, git, &branch, &local, &base)? {
+            Some((landed_head, landed)) => {
+                let merge = landed.merge.clone().unwrap_or_default();
+                let done = after_merge(
+                    &here,
+                    &main,
+                    &merge,
+                    &landed_head,
+                    Kept::CleanMerges(&local),
+                );
+                (done, landed)
+            }
+            None => (Done::All, Landed::default()),
+        });
     }
     main_ready(&main_git, &base)?;
     // The hosted gate runs on the pull request, so its proof can only be read after step 4.
@@ -407,6 +434,9 @@ fn open_pr(git: &Git, gh: &Gh<'_>, branch: &str, head: &str, mode: Mode) -> Resu
         .run(&["log", "-1", "--format=%s", head])?
         .trim()
         .to_owned();
+    // A push moves the head of every open pull request from the branch, one into another base
+    // too: that one refuses first.
+    gh.ours(branch)?;
     push(git, branch, head)?;
     let number = pull_request(gh, branch, head, &subject, mode)?;
     let pr = gh.view(number)?;
@@ -787,7 +817,9 @@ fn already_landed(gh: &Gh<'_>, branch: &str, head: &str) -> Result<(Done, Landed
     let merged: Vec<Pr> = gh
         .list(branch, "merged")?
         .into_iter()
-        .filter(|p| !p.is_cross_repository && p.head_ref_oid == head)
+        .filter(|p| {
+            !p.is_cross_repository && p.base_ref_name == DEFAULT_BRANCH && p.head_ref_oid == head
+        })
         .collect();
     if let [pr] = merged.as_slice()
         && let Some(m) = &pr.merge_commit
@@ -803,6 +835,51 @@ fn already_landed(gh: &Gh<'_>, branch: &str, head: &str) -> Result<(Done, Landed
     }
     println!("already in origin/main: {head}");
     Ok((Done::All, Landed::default()))
+}
+
+/// The lane's head `local` adds only clean merges of origin/main: names the newest merged pull
+/// request of the branch whose head both `local` and origin/main hold, with that head, or says
+/// that nothing is left to land.
+fn landed_under(
+    gh: &Gh<'_>,
+    git: &Git,
+    branch: &str,
+    local: &str,
+    base: &str,
+) -> Result<Option<(String, Landed)>> {
+    let mut found = None;
+    for pr in gh.list(branch, "merged")? {
+        if pr.is_cross_repository || pr.base_ref_name != DEFAULT_BRANCH {
+            continue;
+        }
+        let Some(m) = &pr.merge_commit else { continue };
+        let h = &pr.head_ref_oid;
+        let held = git.test(&["cat-file", "-e", &format!("{h}^{{commit}}")])?
+            && git.is_ancestor(h, local)?
+            && git.is_ancestor(h, base)?;
+        let newer = found
+            .as_ref()
+            .is_none_or(|(_, number, _): &(String, u64, String)| pr.number > *number);
+        if held && newer {
+            found = Some((h.clone(), pr.number, m.oid.clone()));
+        }
+    }
+    let Some((head, number, merge)) = found else {
+        println!(
+            "already in origin/main: the lane's head {local} adds only clean merges of origin/main, so nothing is left to land"
+        );
+        return Ok(None);
+    };
+    println!(
+        "already landed {head} as {merge} (#{number}); the lane's head {local} adds only clean merges of origin/main to it"
+    );
+    Ok(Some((
+        head,
+        Landed {
+            merge: Some(merge),
+            pr: Some(number),
+        },
+    )))
 }
 
 /// The main checkout runs the proof, so its xtask must be main's: on `main`, at or behind
@@ -1088,10 +1165,7 @@ fn push(git: &Git, branch: &str, head: &str) -> Result<()> {
         Some(r) => {
             let known = git.test(&["cat-file", "-e", &format!("{r}^{{commit}}")])?;
             if !known || !git.is_ancestor(r, head)? {
-                return Err(Refusal::RemoteDiverged {
-                    branch: branch.to_owned(),
-                }
-                .into());
+                return Err(diverged(git, branch, r, head)?.into());
             }
         }
     }
@@ -1110,6 +1184,43 @@ fn push(git: &Git, branch: &str, head: &str) -> Result<()> {
     }
 }
 
+/// The refusal for origin's branch at `remote` that `local` does not hold: how many commits each
+/// side holds that the other lacks, or that origin's tip was never fetched here.
+fn diverged(git: &Git, branch: &str, remote: &str, local: &str) -> Result<Refusal> {
+    let known = git.test(&["cat-file", "-e", &format!("{remote}^{{commit}}")])?;
+    let found = if known {
+        let count = |range: String| -> Result<String> {
+            let n: u64 = git
+                .run(&["rev-list", "--count", &range])?
+                .trim()
+                .parse()
+                .map_err(|_| Error::Parse {
+                    what: format!("git rev-list --count {range}"),
+                    detail: "not a number".into(),
+                })?;
+            Ok(match n {
+                0 => "no commit".to_owned(),
+                1 => "1 commit".to_owned(),
+                n => format!("{n} commits"),
+            })
+        };
+        let theirs = count(format!("{local}..{remote}"))?;
+        let ours = count(format!("{remote}..{local}"))?;
+        format!(
+            "origin's {branch} holds {theirs} the lane's head {local} lacks, and the lane's head holds {ours} origin's {branch} lacks"
+        )
+    } else {
+        format!(
+            "origin's {branch} is at {remote}, a commit this repository has not fetched, so it holds commits the lane's head {local} lacks"
+        )
+    };
+    Ok(Refusal::RemoteDiverged {
+        branch: branch.to_owned(),
+        local: local.to_owned(),
+        found,
+    })
+}
+
 /// The commit origin's branch points at, read from origin itself.
 fn remote_tip(git: &Git, branch: &str) -> Result<Option<String>> {
     let full = format!("refs/heads/{branch}");
@@ -1123,11 +1234,7 @@ fn remote_tip(git: &Git, branch: &str) -> Result<Option<String>> {
 /// The number of the pull request that lands H: a merged or open one whose head is H, or a new
 /// one. One closed for H refuses, and so does an open one that shows another head.
 fn pull_request(gh: &Gh<'_>, branch: &str, head: &str, subject: &str, mode: Mode) -> Result<u64> {
-    let ours: Vec<Pr> = gh
-        .list(branch, "all")?
-        .into_iter()
-        .filter(|p| !p.is_cross_repository)
-        .collect();
+    let ours = gh.ours(branch)?;
     let for_head = |state: &str| -> Vec<&Pr> {
         ours.iter()
             .filter(|p| p.head_ref_oid == head && p.state == state)
@@ -1319,11 +1426,7 @@ impl Gh<'_> {
     /// What pull requests from `branch` in this repository say about the pushed head `head`:
     /// any open one, whatever head GitHub shows on it yet, comes first.
     fn branch_prs(&self, branch: &str, head: &str) -> Result<BranchPrs> {
-        let ours: Vec<Pr> = self
-            .list(branch, "all")?
-            .into_iter()
-            .filter(|p| !p.is_cross_repository)
-            .collect();
+        let ours = self.ours(branch)?;
         if ours.iter().any(|p| p.state == "OPEN") {
             return Ok(BranchPrs::Open);
         }
@@ -1331,6 +1434,31 @@ impl Gh<'_> {
             .iter()
             .find(|p| p.state == "CLOSED" && p.head_ref_oid == head)
             .map_or(BranchPrs::None, |p| BranchPrs::ClosedFor(p.number)))
+    }
+
+    /// The pull requests from `branch` in this repository into main. An open one into another
+    /// base refuses: lane land lands only into main, and a push would move that one's head too.
+    /// A merged or closed one into another base is not main's and is left out.
+    fn ours(&self, branch: &str) -> Result<Vec<Pr>> {
+        let ours: Vec<Pr> = self
+            .list(branch, "all")?
+            .into_iter()
+            .filter(|p| !p.is_cross_repository)
+            .collect();
+        if let Some(p) = ours
+            .iter()
+            .find(|p| p.state == "OPEN" && p.base_ref_name != DEFAULT_BRANCH)
+        {
+            return Err(Refusal::PrNotMain {
+                number: p.number,
+                base: p.base_ref_name.clone(),
+            }
+            .into());
+        }
+        Ok(ours
+            .into_iter()
+            .filter(|p| p.base_ref_name == DEFAULT_BRANCH)
+            .collect())
     }
 
     fn list(&self, branch: &str, state: &str) -> Result<Vec<Pr>> {

@@ -92,7 +92,14 @@ Nobody commits on `main` or in the main checkout.
   1. Read `origin`'s URL as `host/owner/name`; every gh call passes it as `--repo`, so gh never
      picks another remote. Fetch `origin`. If `origin/main` holds H already, print the merged pull request whose head
      is H (`already landed H as M (#N)`) and go on at step 7, or print `already in origin/main: H`
-     and stop.
+     and stop. A lane HEAD that `origin/main` holds is H, whichever head `--hosted` picked. When H
+     is HEAD and every commit it holds that `origin/main` lacks is a merge git redoes with no
+     conflict to the same tree, the lane holds nothing to land and nothing is pushed: it prints
+     `already landed R as M (#N); the lane's head L adds only clean merges of origin/main to it`
+     for the newest merged pull request into `main` whose head both hold, and goes on at step 7,
+     or prints `already in origin/main: the lane's head L adds only clean merges of origin/main,
+     so nothing is left to land` and stops. So a second run after a lost reply, on a repository
+     that deletes a head branch on its merge, opens no empty pull request.
   2. The proof: check that the main checkout is on `main`, at or behind `origin/main`, with no
      change to a tracked file anywhere and no untracked file under `xtask/`, `.hylla/launcher/`,
      `crates/` or `.cargo/`, where xtask builds from; else it refuses. An untracked file
@@ -126,11 +133,17 @@ Nobody commits on `main` or in the main checkout.
      reason, and a change that also touches app or core code lands after a gate round. No
      changed path refuses in both modes, as for `--docs-only`.
   3. Push H to `origin`'s branch by its hash, unless the branch is H already. A remote branch with
-     commits H does not hold refuses; the push is never forced. If a pre-push hook is installed,
+     commits H does not hold refuses; the push is never forced. The refusal says how many commits
+     each side holds that the other lacks (`origin's <branch> holds 1 commit the lane's head L
+     lacks, and the lane's head holds 2 commits origin's <branch> lacks`), or that origin's tip
+     was never fetched, and names `git log --oneline L..origin/<branch>` to read them. If a pre-push hook is installed,
      git runs it.
   4. Pick the pull request by head commit, never by the first row: a merged or open one from this
      repository whose head is H, else a new one (`gh pr create`, title the commit's subject). One
-     closed for H refuses, and so does an open one from the branch that shows another head.
+     closed for H refuses, and so does an open one from the branch that shows another head. An
+     open pull request from the branch into another base than `main` refuses before the push of
+     step 3, since a push would move its head too: `Pull request #N from this lane's branch
+     targets <base>, not main, ...`. A merged or closed one into another base is not counted.
   5. Check the pull request targets `main` and shows H, fetch, check the main checkout again, read
      `origin/main` (P), ask for the proof again, and read `origin/main` again: if it moved during
      the proof, as another session's fetch can move it, it refuses. Then read the pull request again: it must still show H, and its

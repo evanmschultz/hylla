@@ -172,11 +172,15 @@ pub enum Refusal {
     )]
     NoPushedHead { branch: String },
     #[error(
-        "origin's {branch} holds commits this lane does not; bring them in or pick a new branch, and never force a push."
+        "{found}; nothing was pushed: after git fetch origin, read origin's commits with git log --oneline {local}..origin/{branch}, then merge them into the lane if they belong or land the lane from a new branch, and never force a push."
     )]
-    RemoteDiverged { branch: String },
+    RemoteDiverged {
+        branch: String,
+        local: String,
+        found: String,
+    },
     #[error(
-        "Pull request #{number} targets {base}, not main; retarget or close it on GitHub, then run lane land again."
+        "Pull request #{number} from this lane's branch targets {base}, not main, and lane land lands only into main; retarget it to main or close it on GitHub, then run lane land again."
     )]
     PrNotMain { number: u64, base: String },
     #[error(
@@ -412,7 +416,11 @@ mod tests {
                 reason: "r".into(),
             },
             Refusal::NoPushedHead { branch: "a".into() },
-            Refusal::RemoteDiverged { branch: "a".into() },
+            Refusal::RemoteDiverged {
+                branch: "a".into(),
+                local: "l".into(),
+                found: "origin's a holds 1 commit the lane's head l lacks".into(),
+            },
             Refusal::PrNotMain {
                 number: 1,
                 base: "b".into(),
