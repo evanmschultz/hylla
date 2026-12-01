@@ -381,15 +381,28 @@ export function IngestLauncher({
   const layout = useGraphLayout();
   const bar = useGraphBar();
   const { setIngestRun } = bar;
-  const run = busy
-    ? `running, ${spokenDuration(now - startedAt)} so far`
-    : null;
+  // The frame hears only that a run goes on: the clock stays in this box.
   React.useEffect(() => {
-    setIngestRun(run);
-  }, [run, setIngestRun]);
-  React.useEffect(() => () => setIngestRun(null), [setIngestRun]);
+    setIngestRun(busy);
+  }, [busy, setIngestRun]);
+  React.useEffect(() => () => setIngestRun(false), [setIngestRun]);
   const [inside, setInside] = React.useState(false);
   const rootRef = React.useRef<HTMLDivElement | null>(null);
+  /** A press inside the form is under way: the blur it causes (WebKit focuses
+   * no button on a click) is not focus leaving the form. */
+  const pressingRef = React.useRef(false);
+  // A press ends at its release, wherever that is.
+  React.useEffect(() => {
+    const release = (): void => {
+      pressingRef.current = false;
+    };
+    window.addEventListener("pointerup", release, { capture: true });
+    window.addEventListener("pointercancel", release, { capture: true });
+    return () => {
+      window.removeEventListener("pointerup", release, { capture: true });
+      window.removeEventListener("pointercancel", release, { capture: true });
+    };
+  }, []);
   const refusal = error ? splitRefusal(error) : null;
   const whole = layout.bar || inside || repo !== "" || busy;
   const selectClass =
@@ -405,8 +418,12 @@ export function IngestLauncher({
       >
         <form
           onSubmit={submit}
+          onPointerDown={() => {
+            pressingRef.current = true;
+          }}
           onFocus={() => setInside(true)}
           onBlur={(event) => {
+            if (pressingRef.current) return;
             const next = event.relatedTarget;
             if (next instanceof Node && rootRef.current?.contains(next)) return;
             setInside(false);

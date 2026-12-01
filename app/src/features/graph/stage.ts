@@ -748,9 +748,9 @@ export const PICK_FULL_WIDTH_REM = 30;
 /**
  * The zoom of a pick on a canvas `widthPx` wide, with one rem `remPx`
  * pixels: {@link PICK_ZOOM}, less in proportion on a narrower canvas, so a
- * phone shows as much of the graph around the pick as a wider pane and the
- * names near it are not cut at its edges; never past `maxZoom`, the zoom
- * ceiling. On the phone's 269 px canvas at 16 px a rem that is 3 x 269 / 480,
+ * phone shows as much of the graph around the pick as a wider pane
+ * ({@link pickZoomForNames} eases it out further where a name near the pick
+ * would still be cut); never past `maxZoom`, the zoom ceiling. On the phone's 269 px canvas at 16 px a rem that is 3 x 269 / 480,
  * about 1.7.
  */
 export function pickZoom(
@@ -766,18 +766,72 @@ export function pickZoom(
   return Math.min(PICK_ZOOM * share, maxZoom);
 }
 
+/** A name drawn over a point near a pick: where the point lies from the
+ * picked point, in space units, and the name's size in pixels. */
+export interface NearName {
+  readonly dx: number;
+  readonly dy: number;
+  readonly widthPx: number;
+  /** From the point up to the name's top edge: the name is drawn centred
+   * above its point. */
+  readonly heightPx: number;
+}
+
 /**
- * The closest a fit takes the camera: the zoom ceiling `maxZoom`, and on the
- * phone no closer than a pick there ({@link pickZoom}), so a pinned chain of a
- * few points is not drawn so large that its names run off the canvas.
+ * The zoom a pick takes so that the names of the picked point and of the
+ * drawn points one edge from it lie in the part of the canvas left free:
+ * `zoom` when they all do, else less, the camera easing out until they do.
+ * The pick puts its point at `target`; `kx` and `ky` are the screen pixels
+ * per space unit at zoom 1, signed by each axis's direction. A covered edge
+ * keeps the view's margin; the canvas's own edges keep none. A name that no
+ * zoom brings inside, one wider than the room on its side, is left out of the
+ * reckoning, so it never takes the camera out to nothing.
  */
-export function fitZoomCeiling(
-  band: string,
-  widthPx: number,
-  remPx: number,
-  maxZoom: number,
+export function pickZoomForNames(
+  zoom: number,
+  target: { readonly x: number; readonly y: number },
+  names: readonly NearName[],
+  view: SheetView,
+  kx: number,
+  ky: number,
 ): number {
-  return band === "phone" ? pickZoom(widthPx, remPx, maxZoom) : maxZoom;
+  const gap = Math.max(view.marginPx ?? SHEET_MARGIN_PX, 0);
+  const share = (v: number): number => clamp(v, 0, 1);
+  const margin = (covered: number): number => (covered > 0 ? gap : 0);
+  const left =
+    view.width * share(view.covered.left) + margin(view.covered.left);
+  const right =
+    view.width * (1 - share(view.covered.right)) - margin(view.covered.right);
+  const top = view.height * share(view.covered.top) + margin(view.covered.top);
+  const bottom =
+    view.height * (1 - share(view.covered.bottom)) -
+    margin(view.covered.bottom);
+  let fitted = zoom;
+  // On one axis the name's edges move with the zoom as `at + c * z`: moving
+  // toward `high` they bound the zoom by the room left there; a name that
+  // already fails at zoom 0 cannot be helped.
+  const bound = (
+    at: number,
+    c: number,
+    low: number,
+    high: number,
+    lowEdge: number,
+    highEdge: number,
+  ): void => {
+    if (c > 0) {
+      const room = high - highEdge - at;
+      if (room > 0) fitted = Math.min(fitted, room / c);
+    } else if (c < 0) {
+      const room = at + lowEdge - low;
+      if (room > 0) fitted = Math.min(fitted, room / -c);
+    }
+  };
+  for (const name of names) {
+    const half = name.widthPx / 2;
+    bound(target.x, name.dx * kx, left, right, -half, half);
+    bound(target.y, name.dy * ky, top, bottom, -name.heightPx, 0);
+  }
+  return fitted;
 }
 
 /**

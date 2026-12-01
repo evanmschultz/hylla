@@ -12,21 +12,23 @@ import {
   fitFrame,
   fitPadding,
   fitTarget,
-  fitZoomCeiling,
   focusTarget,
   frameBox,
   frameKey,
   labelSideMarginPx,
   MAX_LABEL_SIDE_SHARE,
+  type NearName,
   outsidePick,
   PHONE_PINNED_SHARE,
   PHONE_SHEET_SHARE,
   PICK_ZOOM,
   pickZoom,
+  pickZoomForNames,
   refitsOnClear,
   reframeFor,
   SHEET_AT_CAP,
   SHEET_MARGIN_PX,
+  type SheetView,
   type Sides,
   type Stage,
   type StageNav,
@@ -1080,25 +1082,122 @@ describe("the zoom of a pick", () => {
     expect(pickZoom(480, REM, 2)).toBe(2);
     expect(pickZoom(0, REM, MAX_ZOOM)).toBe(PICK_ZOOM);
   });
+});
 
-  it("caps a fit on the phone at the pick there; elsewhere at the ceiling", () => {
-    expect(fitZoomCeiling("phone", 269, REM, MAX_ZOOM)).toBe(
-      pickZoom(269, REM, MAX_ZOOM),
+describe("a pinned chain on the phone", () => {
+  const W = 269;
+  const H = 600;
+
+  it("fills the part of the canvas above the pinned sheet, a few close points too", () => {
+    const view = fitFrame(
+      {
+        width: W,
+        height: H,
+        pxPerUnitAtZoom1: 1,
+        maxZoom: MAX_ZOOM,
+        reserveBelow: 1,
+        reserveShare: PHONE_PINNED_SHARE,
+      },
+      24,
     );
-    expect(fitZoomCeiling("narrow", 592, REM, MAX_ZOOM)).toBe(MAX_ZOOM);
-    expect(fitZoomCeiling("wide", 1177, REM, MAX_ZOOM)).toBe(MAX_ZOOM);
+    // Three points 18 units apart from end to end: at zoom 1, 18 px.
+    const box = fitTarget(
+      { pointSizes: [1, 1, 1], positions: [0, 0, 9, 3, 18, 0] },
+      view,
+    );
+    const pad = fitPadding(view.padding ?? 0, view);
+    // The zoom cosmos.gl's fit takes for that box and padding.
+    const zoom = Math.min(
+      (W * (1 - 2 * pad)) / (box[2] - box[0]),
+      (H * (1 - 2 * pad)) / (box[3] - box[1]),
+    );
+    // The chain spans the free width less its margins, not a clump.
+    expect(18 * zoom).toBeGreaterThan((W - 2 * 24) * 0.9);
+    expect(zoom).toBeLessThanOrEqual(MAX_ZOOM);
+  });
+});
+
+describe("the names near a pick", () => {
+  const W = 269;
+  const H = 600;
+  const OPEN: SheetView = {
+    width: W,
+    height: H,
+    covered: { top: 0, right: 0, bottom: 0, left: 0 },
+    marginPx: 24,
+  };
+  const CENTRE = { x: W / 2, y: H / 2 };
+
+  /** Where a name's box lies on screen at `zoom`. */
+  function placed(
+    name: NearName,
+    zoom: number,
+    kx = 1,
+    ky = 1,
+    target = CENTRE,
+  ): { left: number; right: number; top: number; bottom: number } {
+    const x = target.x + name.dx * kx * zoom;
+    const y = target.y + name.dy * ky * zoom;
+    return {
+      left: x - name.widthPx / 2,
+      right: x + name.widthPx / 2,
+      top: y - name.heightPx,
+      bottom: y,
+    };
+  }
+
+  it("keeps the pick zoom when every name already lies inside", () => {
+    const names: NearName[] = [
+      { dx: 0, dy: 0, widthPx: 60, heightPx: 24 },
+      { dx: 20, dy: 10, widthPx: 60, heightPx: 24 },
+    ];
+    expect(pickZoomForNames(1.7, CENTRE, names, OPEN, 1, 1)).toBe(1.7);
   });
 
-  it("frames one point on the phone no closer than the pick zoom", () => {
-    const view: FrameView = {
-      width: 269,
-      height: 400,
-      pxPerUnitAtZoom1: 1,
-      maxZoom: fitZoomCeiling("phone", 269, REM, MAX_ZOOM),
+  it("eases out until the name of a neighbour at the right edge lies inside", () => {
+    const near: NearName = { dx: 60, dy: 0, widthPx: 100, heightPx: 24 };
+    // At the pick zoom the name runs past the right edge.
+    expect(placed(near, 1.7).right).toBeGreaterThan(W);
+    const zoom = pickZoomForNames(
+      1.7,
+      CENTRE,
+      [{ dx: 0, dy: 0, widthPx: 80, heightPx: 24 }, near],
+      OPEN,
+      1,
+      1,
+    );
+    expect(zoom).toBeLessThan(1.7);
+    expect(placed(near, zoom).right).toBeLessThanOrEqual(W + 1e-9);
+    expect(placed(near, zoom).left).toBeGreaterThanOrEqual(0);
+  });
+
+  it("follows the axis's direction, and keeps names above the sheet", () => {
+    const sheet: SheetView = {
+      ...OPEN,
+      covered: { top: 0, right: 0, bottom: PHONE_SHEET_SHARE, left: 0 },
     };
-    const [x0, , x1] = frameBox([5, 5], view);
-    // The box is at least as wide as the canvas shows at that zoom.
-    expect((x1 - x0) * view.maxZoom).toBeGreaterThanOrEqual(269 - 1e-6);
+    const target = { x: W / 2, y: (H * (1 - PHONE_SHEET_SHARE)) / 2 };
+    // Space x grows left and space y grows up the screen.
+    const names: NearName[] = [
+      { dx: 50, dy: 0, widthPx: 90, heightPx: 20 },
+      { dx: 0, dy: -100, widthPx: 40, heightPx: 20 },
+    ];
+    const zoom = pickZoomForNames(3, target, names, sheet, -1, -1);
+    expect(zoom).toBeLessThan(3);
+    const left = placed(names[0], zoom, -1, -1, target);
+    expect(left.left).toBeGreaterThanOrEqual(-1e-9);
+    const low = placed(names[1], zoom, -1, -1, target);
+    expect(low.bottom).toBeLessThanOrEqual(
+      H * (1 - PHONE_SHEET_SHARE) - 24 + 1e-9,
+    );
+  });
+
+  it("leaves a name wider than any room alone, never zooming out to nothing", () => {
+    const names: NearName[] = [
+      { dx: 0, dy: 0, widthPx: 400, heightPx: 24 },
+      { dx: 10, dy: 0, widthPx: 300, heightPx: 24 },
+    ];
+    expect(pickZoomForNames(1.7, CENTRE, names, OPEN, 1, 1)).toBe(1.7);
   });
 });
 

@@ -173,11 +173,9 @@ export function sameElementIn(
 }
 
 /** The name the bar's button for `box` reads: a running ingest says so. */
-export function barButtonName(box: BarBox, ingestRun: string | null): string {
+export function barButtonName(box: BarBox, ingestRun: boolean): string {
   const { name } = NAMES[box];
-  return box === "ingest" && ingestRun !== null
-    ? `${name}: ${ingestRun}`
-    : name;
+  return box === "ingest" && ingestRun ? `${name}: running` : name;
 }
 
 /**
@@ -255,7 +253,7 @@ export function GraphBar({
       <div role="toolbar" aria-label="Graph boxes" className="flex gap-1">
         {BAR_BOXES.map((box) => {
           const name = barButtonName(box, ingestRun);
-          const running = box === "ingest" && ingestRun !== null;
+          const running = box === "ingest" && ingestRun;
           // A box the graph fills has nothing with no graph: its button
           // stays in reach, muted, and says why instead of opening. While the
           // graph is rebuilt the box opens and says so.
@@ -403,7 +401,7 @@ export function GraphShell({
     },
     [rootRef],
   );
-  const [ingestRun, setIngestRun] = React.useState<string | null>(null);
+  const [ingestRun, setIngestRun] = React.useState(false);
   const [present, setPresent] = React.useState(false);
   const [canvasIn, setCanvasInState] = React.useState(false);
   /** Counts each mounting of the canvas, so a box filled again gives its

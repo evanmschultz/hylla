@@ -393,9 +393,22 @@ export function NodeDetailPanel({
           className="flex shrink-0 flex-col gap-3 px-4 pt-4 pb-2"
           data-testid="node-detail-header"
         >
-          <div className="flex items-center justify-between">
-            <h2 data-panel-title="" className="text-panel">
-              Node detail
+          <div className="flex items-center justify-between gap-2">
+            {/* A sheet is titled by its node, as on the phone; the box at the
+                right edge keeps its fixed title. The panel's label says what
+                the box is either way. */}
+            <h2
+              data-panel-title=""
+              className={
+                layout.sheet
+                  ? "line-clamp-2 min-w-0 break-words text-panel"
+                  : "text-panel"
+              }
+              data-testid={layout.sheet ? "node-detail-title" : undefined}
+            >
+              {layout.sheet
+                ? (shown?.node.core.name ?? "Node detail")
+                : "Node detail"}
             </h2>
             {closeButton}
           </div>

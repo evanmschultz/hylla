@@ -962,7 +962,7 @@ describe("focus when a box closes", () => {
 
 describe("a running ingest on the bar", () => {
   /** Reports a run the way the ingest box does. */
-  function Running({ run }: { run: string | null }): null {
+  function Running({ run }: { run: boolean }): null {
     const { setIngestRun } = useGraphBar();
     useEffect(() => setIngestRun(run), [run, setIngestRun]);
     return null;
@@ -971,22 +971,20 @@ describe("a running ingest on the bar", () => {
   it("names the run on the Ingest button and marks it, while the box is closed", () => {
     render(
       <GraphShell layout={PHONE}>
-        <Running run="running, 40 seconds so far" />
+        <Running run />
       </GraphShell>,
     );
     const button = screen.getByTestId("graph-bar-ingest");
     expect(button.getAttribute("aria-label")).toBe(
-      "Ingest a repository: running, 40 seconds so far",
+      "Ingest a repository: running",
     );
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByTestId("graph-bar-ingest-running")).toBeTruthy();
   });
 
   it("is the plain name with no run", () => {
-    expect(barButtonName("ingest", null)).toBe("Ingest a repository");
-    expect(barButtonName("legend", "running, 1 second so far")).toBe(
-      "Colour legend",
-    );
+    expect(barButtonName("ingest", false)).toBe("Ingest a repository");
+    expect(barButtonName("legend", true)).toBe("Colour legend");
   });
 });
 

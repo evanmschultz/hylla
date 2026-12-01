@@ -208,9 +208,10 @@ export interface GraphBarState {
   readonly setOpen: (box: BarBox | null) => void;
   /** Closes the open box and gives focus back to its button. */
   readonly closeBox: () => void;
-  /** A running ingest's state in words, for the Ingest button, or null. */
-  readonly ingestRun: string | null;
-  readonly setIngestRun: (run: string | null) => void;
+  /** An ingest runs. Steady for the whole run, so the frame and the Ingest
+   * button's name keep still while the ingest box counts the time. */
+  readonly ingestRun: boolean;
+  readonly setIngestRun: (running: boolean) => void;
   /** What the graph gives the boxes it fills ({@link boxState}). */
   readonly graph: BoxState;
   /** The canvas is mounted in the frame (true), or taken out (false). */
@@ -231,7 +232,7 @@ const NO_BAR: GraphBarState = {
   open: null,
   setOpen: () => {},
   closeBox: () => {},
-  ingestRun: null,
+  ingestRun: false,
   setIngestRun: () => {},
   graph: "absent",
   setCanvasIn: () => {},

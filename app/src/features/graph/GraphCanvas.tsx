@@ -56,14 +56,15 @@ import {
   fitFrame,
   fitPadding,
   fitTarget,
-  fitZoomCeiling,
   focusTarget,
   frameKey,
   type GraphKey,
   isComposingKey,
   labelSideMarginPx,
+  type NearName,
   type PinReach,
   pickZoom,
+  pickZoomForNames,
   refitsOnClear,
   reframeFor,
   type SheetView,
@@ -339,18 +340,26 @@ const LABEL_VIEWPORT_MARGIN_PX = 40;
 const LABEL_CLASS =
   "absolute max-w-[14rem] -translate-x-1/2 -translate-y-full truncate rounded-sm bg-background/85 px-1 text-small leading-tight text-foreground data-[pinned=true]:ring-1 data-[pinned=true]:ring-primary";
 
-/** The widths, in pixels, the names of points `indices` take when drawn over
- * the canvas `host`: measured in the names' own layer, in their own look. */
-function labelWidthsPx(
+/** The size, in pixels, of a point's name drawn over the canvas. */
+interface LabelSize {
+  readonly index: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** The sizes the names of points `indices` take when drawn over the canvas
+ * `host`: measured in the names' own layer, in their own look. A point with
+ * no name has none. */
+function labelSizesPx(
   host: HTMLElement,
   input: CosmosInput,
   indices: readonly number[],
-): number[] {
+): LabelSize[] {
   const layer = host.parentElement?.querySelector<HTMLElement>(
     '[data-testid="graph-labels"]',
   );
   if (layer == null) return [];
-  const widths: number[] = [];
+  const sizes: LabelSize[] = [];
   for (const index of indices) {
     const text = input.pointLabels[index] ?? "";
     if (text === "") continue;
@@ -359,10 +368,53 @@ function labelWidthsPx(
     probe.style.visibility = "hidden";
     probe.textContent = text;
     layer.appendChild(probe);
-    widths.push(probe.getBoundingClientRect().width);
+    const rect = probe.getBoundingClientRect();
+    sizes.push({ index, width: rect.width, height: rect.height });
     probe.remove();
   }
-  return widths;
+  return sizes;
+}
+
+/**
+ * The names a pick of point `index` keeps in sight: its own and those of the
+ * drawn points one edge from it, each placed from the picked point in space
+ * units, with its size and its height above its point.
+ */
+function nearNames(
+  cosmos: Graph,
+  host: HTMLElement,
+  input: CosmosInput,
+  graph: HyllaGraph,
+  index: number,
+): NearName[] {
+  const id = input.indexToId[index];
+  if (id === undefined) return [];
+  const indices = [index];
+  if (graph.hasNode(id))
+    for (const neighbor of graph.neighbors(id)) {
+      const at = visiblePointIndex(input, neighbor);
+      if (at !== undefined && !indices.includes(at)) indices.push(at);
+    }
+  const positions = cosmos.getPointPositions();
+  const px = positions[index * 2];
+  const py = positions[index * 2 + 1];
+  const names: NearName[] = [];
+  for (const size of labelSizesPx(host, input, indices)) {
+    const x = positions[size.index * 2];
+    const y = positions[size.index * 2 + 1];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const radius = cosmos.spaceToScreenRadius(
+      (cosmos.getPointRadiusByIndex(size.index) ?? 0) / 2,
+    );
+    names.push({
+      dx: x - px,
+      dy: y - py,
+      widthPx: size.width,
+      heightPx:
+        size.height + LABEL_OFFSET_PX + (Number.isFinite(radius) ? radius : 0),
+    });
+  }
+  return names;
 }
 
 /** One name drawn over the canvas. */
@@ -409,7 +461,7 @@ function fitDrawn(
   if (selected !== undefined && !named.includes(selected)) named.push(selected);
   const sideMarginPx = labelSideMarginPx(
     marginPx,
-    labelWidthsPx(host, input, named),
+    labelSizesPx(host, input, named).map((size) => size.width),
     bounds.width,
   );
   const frame: FrameView = fitFrame(
@@ -417,7 +469,7 @@ function fitDrawn(
       width: bounds.width,
       height: bounds.height,
       pxPerUnitAtZoom1,
-      maxZoom: fitZoomCeiling(layout.band, bounds.width, remPx, MAX_ZOOM),
+      maxZoom: MAX_ZOOM,
       reserveBelow: below > 0 ? (uy > oy ? 1 : -1) : 0,
       reserveShare: below,
       reserveRight: beside > 0 ? (ux > ox ? 1 : -1) : 0,
@@ -510,7 +562,9 @@ function pickScaleOf(host: HTMLElement | null): number {
 /**
  * A focus: point `index` to the canvas's centre at zoom `scale`. A centre
  * under info box `box` ends the least pan out from under it instead
- * ({@link focusTarget}), in the same glide.
+ * ({@link focusTarget}), in the same glide. With `names`, the names near a
+ * pick, the zoom eases out until each lies in the part left free
+ * ({@link pickZoomForNames}).
  */
 function focusPoint(
   cosmos: Graph,
@@ -520,17 +574,29 @@ function focusPoint(
   scale: number,
   durationMs: number,
   layout: GraphLayout,
+  names: readonly NearName[] = [],
 ): void {
   const sheet = host === null ? null : sheetViewOf(host, box, layout);
   const target = sheet === null ? null : focusTarget(sheet, sheet);
   const dx = sheet === null || target === null ? 0 : target.x - sheet.width / 2;
   const dy =
     sheet === null || target === null ? 0 : target.y - sheet.height / 2;
+  let zoom = scale;
+  if (sheet !== null && target !== null && names.length > 0) {
+    const level = cosmos.getZoomLevel();
+    const [ox, oy] = cosmos.spaceToScreenPosition([0, 0]);
+    const [ux] = cosmos.spaceToScreenPosition([1, 0]);
+    const [, uy] = cosmos.spaceToScreenPosition([0, 1]);
+    const kx = (ux - ox) / level;
+    const ky = (uy - oy) / level;
+    if (Number.isFinite(kx) && Number.isFinite(ky))
+      zoom = pickZoomForNames(scale, target, names, sheet, kx, ky);
+  }
   if (dx === 0 && dy === 0) {
-    cosmos.zoomToPointByIndex(index, durationMs, scale, true, false);
+    cosmos.zoomToPointByIndex(index, durationMs, zoom, true, false);
     return;
   }
-  centreWithOffset(cosmos, index, scale, dx, dy, durationMs);
+  centreWithOffset(cosmos, index, zoom, dx, dy, durationMs);
 }
 
 /**
@@ -647,6 +713,9 @@ export function GraphCanvas({
   /** Read by the camera, which runs outside a render. */
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  /** Read by the camera, which runs outside a render. */
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
   /** Drawn in a frame, which places each box by band. */
   const framed = useGraphHosts() !== null;
   // The boxes this canvas fills open from the bar only while it is drawn.
@@ -1321,6 +1390,9 @@ export function GraphCanvas({
         pickScaleOf(host),
         motionMs(FOCUS_DURATION_MS),
         layoutRef.current,
+        host === null
+          ? []
+          : nearNames(cosmos, host, input, graphRef.current, pendingIndex),
       );
       zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
       moved = true;
@@ -1529,9 +1601,10 @@ export function GraphCanvas({
     // The pick comes before the info box renders for it: the move aims above
     // the box shown now only when it already shows this node, else above the
     // sheet's cap.
+    const host = hostRef.current;
     focusPoint(
       cosmos,
-      hostRef.current,
+      host,
       aimedBox({
         mounted: mountedBox(sheetRef.current),
         shown: shownSelectionRef.current,
@@ -1539,9 +1612,12 @@ export function GraphCanvas({
         sheetGiven: sheetRef.current !== undefined,
       }),
       index,
-      pickScaleOf(hostRef.current),
+      pickScaleOf(host),
       motionMs(FOCUS_DURATION_MS),
       layoutRef.current,
+      host === null
+        ? []
+        : nearNames(cosmos, host, currentInput, graphRef.current, index),
     );
     zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
     pickFocusedRef.current = id;
@@ -2165,8 +2241,11 @@ export function GraphCanvas({
       data-testid="graph-legend"
     >
       {/* A real heading, not an aria-label on a div: the name a screen
-                reader gets is then the same words a reader sees. */}
-      <h2 className="font-normal text-muted-foreground">Colour = kind</h2>
+                reader gets is then the same words a reader sees. In a frame
+                the box's place draws the one heading. */}
+      {floating && (
+        <h2 className="font-normal text-muted-foreground">Colour = kind</h2>
+      )}
       {legendShown.map((entry) => (
         <p key={entry.kind} className="flex items-center gap-1.5">
           <span

@@ -18,9 +18,9 @@
  * rows an `IntersectionObserver` reports visible, so cost tracks what a user
  * actually SEES (viewport-bounded, ~5-8 rows) rather than total corpus size.
  *
- * The list is read again on {@link reload}: the picker calls it when an
- * ingest ends and whenever the graph's head moves, so an artifact a new ingest
- * made shows up with no poll of its own.
+ * The list is read again on {@link reload}, with no poll of its own: the
+ * picker calls it when the app stops waiting for its ingest, when the graph's
+ * head moves and when the picker is opened from the bar.
  *
  * KNOWN GAP: {@link useGraphData}'s background poller tracks its OWN
  * bootstrap-resolved scope in a closure and can refetch/overwrite the store if

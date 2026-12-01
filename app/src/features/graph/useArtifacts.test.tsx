@@ -2,14 +2,15 @@
 
 /**
  * The artifact picker keeps up with the corpus: the list is read again when
- * an ingest ends and when the graph's head moves, and the picker never says
- * there are no artifacts beside a drawn graph of one.
+ * the app stops waiting for an ingest, when the graph's head moves and when
+ * the picker is opened, and the picker never says there are no artifacts
+ * beside a drawn graph of one.
  */
 
 import { desktop } from "@/features/kanban/desktop.test-support";
 import type { ArtifactRef, ArtifactSummary } from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ArtifactPane from "./ArtifactPane";
@@ -33,7 +34,7 @@ function summary(ref: ArtifactRef): ArtifactSummary {
 }
 
 /** Reports a run the way the ingest box does. */
-function Running({ run }: { run: string | null }): null {
+function Running({ run }: { run: boolean }): null {
   const { setIngestRun } = useGraphBar();
   useEffect(() => setIngestRun(run), [run, setIngestRun]);
   return null;
@@ -42,13 +43,13 @@ function Running({ run }: { run: string | null }): null {
 /** The desktop's artifact list, which a test changes as an ingest would. */
 let listed: ArtifactSummary[] = [];
 
-async function renderPicker(run: string | null = null) {
+async function renderPicker(run = false) {
   const { client, calls } = desktop({
     hylla_list_artifacts: () => listed,
     hylla_graph_stats: () => ({ node_count: 1, edge_count: 0 }),
     hylla_enrichment_coverage: () => ({ coverage_ratio: 1 }),
   });
-  const tree = (now: string | null) => (
+  const tree = (now: boolean) => (
     <GraphShell layout={NARROW}>
       <Running run={now} />
       <ArtifactPane client={client} />
@@ -58,12 +59,16 @@ async function renderPicker(run: string | null = null) {
   await act(async () => {
     result = render(tree(run));
   });
-  const rerun = async (now: string | null): Promise<void> => {
+  const rerun = async (now: boolean): Promise<void> => {
     await act(async () => {
       result?.rerender(tree(now));
     });
   };
-  return { rerun, reads: () => calls("hylla_list_artifacts").length };
+  return {
+    rerun,
+    reads: () => calls("hylla_list_artifacts").length,
+    statReads: () => calls("hylla_graph_stats").length,
+  };
 }
 
 beforeEach(() => {
@@ -91,13 +96,62 @@ afterEach(() => {
   });
 });
 
+/** An observer that finds every row it watches in sight at once. */
+function allInSight(): void {
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(
+        private readonly report: (
+          entries: { isIntersecting: boolean; target: Element }[],
+        ) => void,
+      ) {}
+      observe(target: Element): void {
+        this.report([{ isIntersecting: true, target }]);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    },
+  );
+}
+
 describe("the artifact list", () => {
+  it("is read again when the picker is opened, so an ingest that outlived the wait shows up", async () => {
+    const { reads } = await renderPicker();
+    const before = reads();
+    listed = [summary(NEW)];
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("graph-bar-artifacts"));
+    });
+    expect(reads()).toBe(before + 1);
+    expect(screen.getByTestId("artifact-row-grown")).toBeTruthy();
+  });
+
+  it("refreshes every row's counts when the whole corpus's head moves", async () => {
+    allInSight();
+    listed = [summary(SEED), summary(NEW)];
+    await act(async () => {
+      useGraphStore.setState({ scope: "Corpus", status: "ready" });
+    });
+    const { statReads } = await renderPicker();
+    await act(async () => {});
+    const before = statReads();
+    expect(before).toBe(2);
+    await act(async () => {
+      useGraphStore.setState({
+        head: { node_count: 9, edge_count: 4, max_snapshot: 2 },
+      });
+    });
+    await act(async () => {});
+    expect(statReads()).toBe(before + 2);
+  });
+
   it("is read again when an ingest ends, and shows the new artifact", async () => {
-    const { rerun, reads } = await renderPicker("running, 2 seconds so far");
+    const { rerun, reads } = await renderPicker(true);
     expect(screen.getByTestId("artifact-pane-empty")).toBeTruthy();
     const before = reads();
     listed = [summary(NEW)];
-    await rerun(null);
+    await rerun(false);
     expect(reads()).toBe(before + 1);
     expect(screen.getByTestId("artifact-row-grown")).toBeTruthy();
     expect(screen.queryByTestId("artifact-pane-empty")).toBeNull();

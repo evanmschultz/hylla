@@ -24,7 +24,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GraphShell } from "./GraphBar";
 import { IngestLauncher } from "./GraphPage";
-import { graphLayoutFor } from "./graphLayout";
+import { graphLayoutFor, useGraphBar } from "./graphLayout";
 import {
   MAX_WAIT_MS,
   raiseWaitCommand,
@@ -874,8 +874,8 @@ describe("a running ingest in the bar's bands", () => {
     await ingest("/work/repo");
     const button = screen.getByTestId("graph-bar-ingest");
     expect(button.getAttribute("aria-expanded")).toBe("false");
-    expect(button.getAttribute("aria-label")).toMatch(
-      /^Ingest a repository: running, .+ so far$/,
+    expect(button.getAttribute("aria-label")).toBe(
+      "Ingest a repository: running",
     );
     expect(screen.getByTestId("graph-bar-ingest-running")).toBeTruthy();
     await act(async () => {
@@ -883,5 +883,76 @@ describe("a running ingest in the bar's bands", () => {
     });
     expect(button.getAttribute("aria-label")).toBe("Ingest a repository");
     expect(screen.queryByTestId("graph-bar-ingest-running")).toBeNull();
+  });
+});
+
+describe("the clock of a running ingest", () => {
+  it("stays in the ingest box: the frame's other parts and the button's name keep still", async () => {
+    vi.useFakeTimers();
+    try {
+      let renders = 0;
+      /** Reads the bar's state, as the graph's body does. */
+      function Reader(): null {
+        useGraphBar();
+        renders += 1;
+        return null;
+      }
+      const d = desktopWith(() => new Promise(() => {}));
+      await act(async () => {
+        render(
+          <GraphShell layout={graphLayoutFor(375, 667)}>
+            <Reader />
+            <IngestLauncher client={d.client} />
+          </GraphShell>,
+        );
+      });
+      await choose("ingest-type", "code");
+      await ingest("/work/slow");
+      const button = screen.getByTestId("graph-bar-ingest");
+      const name = button.getAttribute("aria-label");
+      const before = renders;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(screen.getByTestId("ingest-elapsed").textContent).toBe(
+        "5 s so far",
+      );
+      expect(renders).toBe(before);
+      expect(button.getAttribute("aria-label")).toBe(name);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the ingest form in the wide band's column", () => {
+  it("stays whole while a press on one of its toggles takes focus from the path", async () => {
+    const d = desktopWith();
+    await act(async () => {
+      render(
+        <GraphShell layout={graphLayoutFor(1280, 800)}>
+          <IngestLauncher client={d.client} />
+        </GraphShell>,
+      );
+    });
+    const more = screen.getByTestId("ingest-more");
+    expect(more.className).toBe("hidden");
+    const path = screen.getByLabelText("Repository path to ingest");
+    fireEvent.focusIn(path);
+    expect(more.className).toBe("contents");
+    for (const title of ["Leave files out", "Do not ingest untrusted code."]) {
+      const toggle = within(more).getByText(title);
+      // WebKit focuses no button on a click: the path's blur names nothing.
+      fireEvent.pointerDown(toggle);
+      fireEvent.focusOut(path, { relatedTarget: null });
+      expect(more.className, title).toBe("contents");
+      fireEvent.pointerUp(toggle);
+      fireEvent.click(toggle);
+      expect(more.className, title).toBe("contents");
+      fireEvent.focusIn(path);
+    }
+    // Focus that leaves with no press inside rests the form again.
+    fireEvent.focusOut(path, { relatedTarget: null });
+    expect(more.className).toBe("hidden");
   });
 });

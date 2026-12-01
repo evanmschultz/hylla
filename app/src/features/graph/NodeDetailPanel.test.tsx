@@ -233,6 +233,39 @@ describe("an edge row", () => {
   });
 });
 
+describe("the sheet's title", () => {
+  const detail = {
+    node: {
+      core: { id: "Z", kind: "code.function_item", name: "handle_request" },
+      enrichment: null,
+    },
+    incoming: [],
+    outgoing: [],
+  } as unknown as NodeDetail;
+  const ready = {
+    nodeDetail: () => Promise.resolve(detail),
+  } as unknown as HyllaClient;
+
+  it("is the node's name in the narrow band and on the phone; its label still says what the box is", async () => {
+    for (const layout of [PANE, PHONE]) {
+      render(
+        <GraphLayoutProvider value={layout}>
+          <NodeDetailPanel client={ready} selectedFold={selectedFold} />
+        </GraphLayoutProvider>,
+      );
+      const title = await screen.findByText("handle_request", {
+        selector: "[data-testid='node-detail-title']",
+      });
+      expect(title.tagName, layout.band).toBe("H2");
+      expect(
+        screen.getByRole("region", { name: "Node detail" }),
+        layout.band,
+      ).toBeTruthy();
+      cleanup();
+    }
+  });
+});
+
 describe("focus when the info box closes", () => {
   it("goes to the canvas when Close closes the sheet with focus in it", () => {
     const canvas = document.createElement("div");

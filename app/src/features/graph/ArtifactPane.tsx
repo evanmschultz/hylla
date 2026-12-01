@@ -81,11 +81,15 @@ export default function ArtifactPane({
   // error all count — only `idle`/`loading` gate the picker's own fetches).
   const graphSettled = graphStatus !== "idle" && graphStatus !== "loading";
 
-  // The list is read again when an ingest ends, and whenever the graph's head
-  // moves (the signal the view itself is read again on): a new artifact shows
-  // up with no poll of its own. A moved head makes only its artifact's stats
-  // stale; an ingest that ended may have changed any.
-  const ingesting = bar.ingestRun !== null;
+  // The list has no poll of its own. It is read again on the signals the page
+  // already has: the app stops waiting for its ingest, which is when the
+  // ingest ended or when the wait ran out; the graph's head moves, in any
+  // scope; and the picker is opened from the bar. An ingest that outlives the
+  // wait, of an artifact the graph does not draw, moves no head the page
+  // watches: its artifact shows up when the picker is opened, or with the
+  // next head move. A moved head of one artifact makes only its stats stale;
+  // of the whole corpus, every row's.
+  const ingesting = bar.ingestRun;
   const wasIngestingRef = React.useRef(ingesting);
   React.useEffect(() => {
     const was = wasIngestingRef.current;
@@ -98,8 +102,15 @@ export default function ArtifactPane({
     lastHeadRef.current = head;
     if (head === null) return;
     const { scope } = useGraphStore.getState();
-    reload(scope === null || scope === "Corpus" ? [] : [scope.Artifact]);
+    reload(scope === null || scope === "Corpus" ? "all" : [scope.Artifact]);
   }, [head, reload]);
+  const pickerOpen = bar.open === "artifacts";
+  const wasOpenRef = React.useRef(pickerOpen);
+  React.useEffect(() => {
+    const was = wasOpenRef.current;
+    wasOpenRef.current = pickerOpen;
+    if (!was && pickerOpen) reload("all");
+  }, [pickerOpen, reload]);
 
   // A drawn graph of an artifact the list does not hold means the list is
   // older than the graph: it is read once more, and never says "none".
