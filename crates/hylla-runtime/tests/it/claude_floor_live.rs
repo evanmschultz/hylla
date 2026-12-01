@@ -30,7 +30,7 @@
 //!
 //! ```text
 //! env -u ANTHROPIC_API_KEY HYLLA_TEST_HARNESS=1 cargo test -p hylla-runtime \
-//!   --test claude_floor_live -- --ignored
+//!   --test it -- claude_floor_live:: --ignored
 //! ```
 //!
 //! `cargo test`, not nextest: seven real model turns outrun nextest's 90s kill, and each spawn
