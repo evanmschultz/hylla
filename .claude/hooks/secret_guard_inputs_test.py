@@ -1,7 +1,7 @@
 """secret_guard reads nothing but the event on its input, so its suite runs only when one of INPUTS changed.
 
 `cargo xtask ci-job changed` skips `secret_guard_test.py` unless a path in its inputs changed, and
-this file is what makes that skip safe: it runs in every lint run. It watches Python's own audit
+this file is what makes that skip safe: it runs in every lint that reaches a hook input, and in the nightly run. It watches Python's own audit
 events while it loads the suite and while the suite judges every correctness case in this process,
 the hook's stdin contract included. Loading may open only the files of INPUTS (or their bytecode)
 and the pinned interpreter's standard library, whose version the skip also watches; a folder may
