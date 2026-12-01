@@ -118,6 +118,31 @@ describe("watchedCardRead", () => {
     await expect(settled).resolves.toBeUndefined();
   });
 
+  it("keeps the card's duties and what each waits on", async () => {
+    const held = heldDesktop();
+    const { read } = watchedCardRead({ kind: "tauri" }, "k");
+    const duties = [
+      {
+        owner: "orch",
+        state: "waiting",
+        blocked_by: ["hylla.work@main/card/other"],
+        blocked_out_of_sight: 1,
+      },
+    ];
+    held[0].resolve({
+      card: null,
+      free_card: null,
+      duties,
+      duties_unreadable: 2,
+    });
+    await expect(read).resolves.toEqual({
+      card: null,
+      free_card: null,
+      duties,
+      duties_unreadable: 2,
+    });
+  });
+
   it("over HTTP, settles when the request does", async () => {
     const fetch = vi
       .spyOn(globalThis, "fetch")

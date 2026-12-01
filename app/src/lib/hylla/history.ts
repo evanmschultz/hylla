@@ -86,6 +86,7 @@ export function boardApart(board: KanbanBoard): KanbanBoard {
 /** A whole card read with its history apart. */
 export function cardReadApart(read: KanbanCardRead): KanbanCardRead {
   return {
+    ...read,
     card: read.card === null ? null : historyApart(read.card),
     free_card: read.free_card === null ? null : historyApart(read.free_card),
   };
