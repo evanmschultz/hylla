@@ -1148,6 +1148,56 @@ impl Storage for Faulty {
         self.inner.graph_head(scope).await
     }
 
+    async fn node_counts(
+        &self,
+        q: NodeQuery,
+    ) -> Result<Vec<hylla_storage::NodeKindCount>, StorageError> {
+        self.inner.node_counts(q).await
+    }
+
+    async fn edge_counts(
+        &self,
+        q: EdgeQuery,
+    ) -> Result<Vec<hylla_storage::EdgeLabelCount>, StorageError> {
+        self.inner.edge_counts(q).await
+    }
+
+    // The graph reads select the same rows as `nodes`/`edges`, so they meet the
+    // same faults, refusals and bulk count: a caller cannot dodge a guard by
+    // reading the narrow columns instead.
+    fn graph_nodes(
+        &self,
+        q: NodeQuery,
+    ) -> BoxStream<'_, Result<hylla_storage::GraphNodeRow, StorageError>> {
+        if q.kinds.is_empty() || q.kinds.iter().any(|kind| kind == "work.card") {
+            self.bulk_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        if self.refuse_closed_reads.load(SeqCst)
+            && matches!(
+                q.snapshot,
+                Some(hylla_model::SnapshotPredicate::ClosedAfter(_))
+            )
+        {
+            self.closed_reads_refused.fetch_add(1, SeqCst);
+            return Box::pin(futures::stream::iter([Err(StorageError::ReadOnlyView {
+                method: "graph_nodes",
+            })]));
+        }
+        faulted(self.inner.graph_nodes(q), self.nodes.as_ref())
+    }
+
+    fn graph_edges(
+        &self,
+        q: EdgeQuery,
+    ) -> BoxStream<'_, Result<hylla_storage::GraphEdgeRow, StorageError>> {
+        if q.from.is_none() && q.to.is_none() {
+            self.bulk_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.graph_edges(q)
+    }
+
     async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
         run_one_shot(&self.at_high_water).await;
         let pin = self.inner.high_water(scope).await;
@@ -1329,6 +1379,63 @@ mod tests {
             rows,
             Err(StorageError::ReadOnlyView { method: "nodes" })
         ));
+    }
+
+    /// The graph reads meet the faults, refusals and bulk count `nodes` and
+    /// `edges` meet, so a guard proven with this wrapper holds for them too.
+    #[tokio::test]
+    async fn the_fault_wrapper_guards_the_graph_reads_as_the_row_reads() {
+        use futures::TryStreamExt;
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let mut faulty = Faulty::over(Arc::new(storage));
+
+        let _: Vec<_> = faulty
+            .graph_nodes(NodeQuery::default())
+            .try_collect()
+            .await
+            .expect("an empty store answers");
+        let _: Vec<_> = faulty
+            .graph_edges(EdgeQuery::default())
+            .try_collect()
+            .await
+            .expect("an empty store answers");
+        assert_eq!(
+            faulty.bulk_reads.load(SeqCst),
+            2,
+            "both whole-graph reads count"
+        );
+
+        faulty.refuse_closed_reads.store(true, SeqCst);
+        let closed: Result<Vec<_>, _> = faulty
+            .graph_nodes(NodeQuery {
+                snapshot: Some(hylla_model::SnapshotPredicate::ClosedAfter(Snapshot::new(
+                    1,
+                ))),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await;
+        assert!(
+            matches!(
+                closed,
+                Err(StorageError::ReadOnlyView {
+                    method: "graph_nodes"
+                })
+            ),
+            "{closed:?}"
+        );
+        assert_eq!(faulty.closed_reads_refused.load(SeqCst), 1);
+
+        faulty.nodes = Some(RowFault::Refuse("nodes"));
+        let refused: Result<Vec<_>, _> =
+            faulty.graph_nodes(NodeQuery::default()).try_collect().await;
+        assert!(
+            matches!(refused, Err(StorageError::ReadOnlyView { method: "nodes" })),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test]
