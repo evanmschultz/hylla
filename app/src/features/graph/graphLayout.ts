@@ -126,8 +126,10 @@ function sameLayout(a: GraphLayout, b: GraphLayout): boolean {
 
 /**
  * The layout for the element `ref` holds, read before the first paint and
- * again whenever it changes size. A container with no width (behind a tab,
- * or not laid out) keeps the layout it had.
+ * again whenever it changes size or the root's text size changes (the text
+ * size setting writes the root's own style, which moves no container's size).
+ * A container with no width (behind a tab, or not laid out) keeps the layout
+ * it had.
  */
 export function useContainerLayout(
   ref: React.RefObject<HTMLElement | null>,
@@ -143,10 +145,21 @@ export function useContainerLayout(
       setLayout((prev) => (sameLayout(prev, next) ? prev : next));
     };
     read();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(read);
-    observer.observe(element);
-    return () => observer.disconnect();
+    const resize =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(read);
+    resize?.observe(element);
+    const textSize =
+      typeof MutationObserver === "undefined"
+        ? null
+        : new MutationObserver(read);
+    textSize?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style"],
+    });
+    return () => {
+      resize?.disconnect();
+      textSize?.disconnect();
+    };
   }, [ref]);
   return layout;
 }
@@ -169,9 +182,10 @@ export function barBoxId(box: BarBox): string {
 }
 
 /** The look of a box opened from the bar: the app's popover look, under the
- * bar, at the right, never taller than the graph. */
+ * bar, at the right, never taller than the graph. A box with nothing drawn
+ * into it (the graph being rebuilt) takes no room, and stays open. */
 export const BAR_BOX_CLASS =
-  "absolute top-2 right-2 left-2 z-40 ml-auto flex max-h-[calc(100%-1rem)] max-w-md flex-col gap-2 overflow-y-auto rounded-3xl bg-popover p-4 text-body text-popover-foreground shadow-lg ring-1 ring-foreground/5 dark:ring-foreground/10";
+  "absolute top-2 right-2 left-2 z-40 ml-auto flex max-h-[calc(100%-1rem)] max-w-md flex-col gap-2 overflow-y-auto rounded-3xl bg-popover p-4 text-body text-popover-foreground shadow-lg ring-1 ring-foreground/5 has-[>:empty]:hidden dark:ring-foreground/10";
 
 /** The look of a box in the wide band's docked column: a card in a stack.
  * A box with nothing drawn into it takes no room. */
@@ -187,9 +201,13 @@ export interface GraphBarState {
   /** A running ingest's state in words, for the Ingest button, or null. */
   readonly ingestRun: string | null;
   readonly setIngestRun: (run: string | null) => void;
-  /** The graph is drawn, so the boxes it fills have something to show. */
+  /** The graph is drawn, so the boxes it fills have something to show. A
+   * graph being rebuilt from a newer view still counts as drawn. */
   readonly drawn: boolean;
   readonly setDrawn: (drawn: boolean) => void;
+  /** Notes the focus inside a box, before the drawn graph that fills it is
+   * taken out to be rebuilt, so it can come back once the box is filled. */
+  readonly holdBoxFocus: () => void;
 }
 
 const NO_BAR: GraphBarState = {
@@ -200,6 +218,7 @@ const NO_BAR: GraphBarState = {
   setIngestRun: () => {},
   drawn: false,
   setDrawn: () => {},
+  holdBoxFocus: () => {},
 };
 
 /** The boxes the drawn graph fills: while the graph is empty or loading they
@@ -223,6 +242,31 @@ export const GraphBarProvider = GraphBarContext.Provider;
 /** The bar's state: which box is open, and a running ingest. */
 export function useGraphBar(): GraphBarState {
   return React.useContext(GraphBarContext);
+}
+
+/**
+ * Marks the graph drawn while the calling canvas is mounted in a frame
+ * (`framed`). A canvas taken out to be rebuilt from a newer view leaves the
+ * mark, so a box open from the bar stays open across the rebuild; it notes
+ * the focus inside the box first. {@link useGraphPresent} takes the mark away
+ * when there is no graph at all.
+ */
+export function useGraphDrawn(framed: boolean): void {
+  const { setDrawn, holdBoxFocus } = useGraphBar();
+  React.useLayoutEffect(() => {
+    if (!framed) return;
+    setDrawn(true);
+    return holdBoxFocus;
+  }, [framed, setDrawn, holdBoxFocus]);
+}
+
+/** Takes the drawn mark away while `present` is false: the graph is empty,
+ * failed, or has no view yet. */
+export function useGraphPresent(present: boolean): void {
+  const { setDrawn } = useGraphBar();
+  React.useLayoutEffect(() => {
+    if (!present) setDrawn(false);
+  }, [present, setDrawn]);
 }
 
 /**
@@ -281,6 +325,13 @@ export function InHost({
 }): React.ReactNode {
   const hosts = useGraphHosts();
   return hosts === null ? children : createPortal(children, hosts[part]);
+}
+
+/** The box whose host holds the focus now, or null. */
+export function boxWithFocus(hosts: GraphHosts): BarBox | null {
+  const active = document.activeElement;
+  if (active === null || active === document.body) return null;
+  return BAR_BOXES.find((box) => hosts[box].contains(active)) ?? null;
 }
 
 /** What had focus inside a host, with a text field's caret. */
@@ -358,6 +409,10 @@ export function HostSlot({
         heldFocus.delete(host);
         element.appendChild(host);
         if (held !== null) giveFocusBack(held);
+      } else {
+        // The same place taken again (a ref run twice) moved nothing, so
+        // the focus noted when it was let go is no longer owed.
+        heldFocus.delete(host);
       }
       // React lets go of this place before it takes it out of the page, so
       // the focus inside the host is still there to note.

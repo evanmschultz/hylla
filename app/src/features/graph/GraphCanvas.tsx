@@ -32,7 +32,7 @@ import {
   type GraphLayout,
   InHost,
   rootRemPx,
-  useGraphBar,
+  useGraphDrawn,
   useGraphHosts,
   useGraphLayout,
 } from "./graphLayout";
@@ -596,12 +596,7 @@ export function GraphCanvas({
   /** Drawn in a frame, which places each box by band. */
   const framed = useGraphHosts() !== null;
   // The boxes this canvas fills open from the bar only while it is drawn.
-  const { setDrawn } = useGraphBar();
-  useLayoutEffect(() => {
-    if (!framed) return;
-    setDrawn(true);
-    return () => setDrawn(false);
-  }, [framed, setDrawn]);
+  useGraphDrawn(framed);
   const cosmosRef = useRef<Graph | null>(null);
   const inputRef = useRef<CosmosInput | null>(null);
   const cameraRef = useRef<CameraState>({ x: 0, y: 0, k: 1 });
@@ -2156,7 +2151,6 @@ export function GraphCanvas({
       aria-pressed={selectedFold.isFolded}
       aria-label={selectedFoldLabel(selectedFold.isFolded)}
       aria-keyshortcuts="F"
-      title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
       data-testid="graph-fold-selected"
     >
       {selectedFoldLabel(selectedFold.isFolded)}

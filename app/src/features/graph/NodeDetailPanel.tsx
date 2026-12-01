@@ -87,9 +87,8 @@ function EdgeRow({
     <li>
       <button
         type="button"
-        className={`${touch ? "min-h-11" : ""} w-full truncate rounded-sm px-2 py-1 text-left text-body hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`}
+        className={`${touch ? "min-h-11" : ""} w-full break-all rounded-sm px-2 py-1 text-left text-body hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`}
         onClick={() => onSelect(peer)}
-        title={peer}
       >
         <span className="text-muted-foreground">{label}</span> {peer}
       </button>
@@ -141,7 +140,6 @@ function StepListBox({
           role="option"
           tabIndex={-1}
           aria-selected={index === list.active}
-          title={item.id}
           onClick={() => onChoose(index)}
           // Enter and the arrows belong to the graph's one key handler; Space
           // picks the row as a click does.
@@ -326,7 +324,6 @@ export function NodeDetailPanel({
             onClick={pinToggle}
             disabled={pinRefused}
             aria-keyshortcuts="P"
-            title={pinned ? "Unpin (P)" : "Pin (P)"}
             className={`${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60`}
             data-testid="node-detail-pin"
           >
@@ -340,7 +337,6 @@ export function NodeDetailPanel({
               aria-pressed={selectedFold.isFolded}
               aria-label={selectedFoldLabel(selectedFold.isFolded)}
               aria-keyshortcuts="F"
-              title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
               className={`${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60`}
               data-testid="node-detail-fold-selected"
             >

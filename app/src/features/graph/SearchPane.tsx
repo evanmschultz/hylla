@@ -421,7 +421,6 @@ export function SearchPane({
                         className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
                         data-testid="search-hit"
                         data-node-id={hit.id}
-                        title={hit.id}
                         aria-label={`${hit.name}, ${hit.kind}, in ${where.head}${where.tail}`}
                       >
                         <span className="flex w-full min-w-0 items-baseline gap-2">

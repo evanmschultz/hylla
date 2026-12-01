@@ -11,14 +11,13 @@ import {
 } from "node:fs/promises";
 import { arch, cpus, platform, release } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import { graphLayoutFor } from "../../src/features/graph/graphLayout";
 import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 import { skipUnlessDogfoodCorpus } from "./corpus-scope";
+import { expectCanvasFillsItsArea } from "./graph-frame";
 import { pickCandidateNode } from "./hover-sweep";
 import {
   type APIRequestContext,
   expect,
-  type Locator,
   type Page,
   type TestInfo,
   test,
@@ -1194,40 +1193,6 @@ function parseCountLine(text: string): number {
 }
 
 /** Reads a `data-testid` count line as its own observation of the page. */
-/**
- * The canvas fills the frame's canvas area to the viewport's right and bottom
- * edges: right of the docked column and under the search row in the wide
- * band, under the bar in the narrow and phone bands (`graphLayout.ts`).
- */
-async function expectCanvasFillsItsArea(
-  page: Page,
-  root: Locator,
-): Promise<void> {
-  const viewport = page.viewportSize();
-  expect(viewport).not.toBeNull();
-  if (viewport === null) return;
-  const band = graphLayoutFor(viewport.width, viewport.height).band;
-  await expect(page.getByTestId("graph-frame")).toHaveAttribute(
-    "data-graph-band",
-    band,
-  );
-  const box = await root.boundingBox();
-  const above = await page
-    .getByTestId(band === "wide" ? "graph-search-row" : "graph-bar")
-    .boundingBox();
-  const dock =
-    band === "wide" ? await page.getByTestId("graph-dock").boundingBox() : null;
-  expect(box).not.toBeNull();
-  expect(above).not.toBeNull();
-  if (box === null || above === null) return;
-  expect(box.x).toBeLessThanOrEqual(
-    (dock === null ? 0 : dock.x + dock.width) + 1,
-  );
-  expect(box.y).toBeLessThanOrEqual(above.y + above.height + 1);
-  expect(box.x + box.width).toBeGreaterThanOrEqual(viewport.width - 1);
-  expect(box.y + box.height).toBeGreaterThanOrEqual(viewport.height - 1);
-}
-
 async function hudCount(page: Page, testid: string): Promise<number> {
   return parseCountLine((await page.getByTestId(testid).textContent()) ?? "");
 }

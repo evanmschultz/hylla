@@ -1,11 +1,11 @@
-import { graphLayoutFor } from "../../src/features/graph/graphLayout";
 import {
   collectBrowserErrors,
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
+import { expectCanvasFillsItsArea } from "./graph-frame";
 import { awaitHoverPick, pickCandidateNode } from "./hover-sweep";
-import { expect, type Locator, type Page, test } from "./protocol-capture";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * FE1c — GraphCanvas render + nav vs the LIVE devserver's exact 65,275-
@@ -139,40 +139,6 @@ async function livePointInvariant(
 // fetch the 65,275-declaration hylla@main graph_view concurrently and saturate the single-conn
 // devserver, tipping the 30s per-test budget (ENV-2 lineage). Cross-project
 // (3 viewport-fill runs) stays parallel — that's the FE1b-proven load.
-/**
- * The canvas fills the frame's canvas area to the viewport's right and bottom
- * edges: right of the docked column and under the search row in the wide
- * band, under the bar in the narrow and phone bands (`graphLayout.ts`).
- */
-async function expectCanvasFillsItsArea(
-  page: Page,
-  root: Locator,
-): Promise<void> {
-  const viewport = page.viewportSize();
-  expect(viewport).not.toBeNull();
-  if (viewport === null) return;
-  const band = graphLayoutFor(viewport.width, viewport.height).band;
-  await expect(page.getByTestId("graph-frame")).toHaveAttribute(
-    "data-graph-band",
-    band,
-  );
-  const box = await root.boundingBox();
-  const above = await page
-    .getByTestId(band === "wide" ? "graph-search-row" : "graph-bar")
-    .boundingBox();
-  const dock =
-    band === "wide" ? await page.getByTestId("graph-dock").boundingBox() : null;
-  expect(box).not.toBeNull();
-  expect(above).not.toBeNull();
-  if (box === null || above === null) return;
-  expect(box.x).toBeLessThanOrEqual(
-    (dock === null ? 0 : dock.x + dock.width) + 1,
-  );
-  expect(box.y).toBeLessThanOrEqual(above.y + above.height + 1);
-  expect(box.x + box.width).toBeGreaterThanOrEqual(viewport.width - 1);
-  expect(box.y + box.height).toBeGreaterThanOrEqual(viewport.height - 1);
-}
-
 test.describe.configure({ mode: "serial" });
 
 test.describe("graph canvas render + nav (live devserver)", () => {

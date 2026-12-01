@@ -582,6 +582,20 @@ describe("a fit keeps 1.5rem from every edge of the part left free", () => {
       MARGIN / 100,
     );
   });
+
+  it("keeps the padding under half a side on a canvas 2rem high", () => {
+    const tiny = { ...base, width: 375, height: 32 };
+    for (const reserve of [
+      {},
+      { reserveBelow: 1 as const, reserveShare: 0.5 },
+      { reserveRight: 1 as const, reserveRightShare: 0.85 },
+    ]) {
+      const frame = fitFrame({ ...tiny, ...reserve }, MARGIN);
+      const where = JSON.stringify(reserve);
+      expect(frame.padding, where).toBeLessThan(0.5);
+      expect(fitPadding(frame.padding ?? 0, frame), where).toBeLessThan(0.5);
+    }
+  });
 });
 
 describe("fitTarget", () => {

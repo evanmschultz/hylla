@@ -131,7 +131,7 @@ export default function ArtifactPane({
               type="button"
               className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
               onClick={closePicker}
-              data-testid="artifact-pane-mobile-close"
+              data-testid="artifact-pane-close"
             >
               Close
             </button>

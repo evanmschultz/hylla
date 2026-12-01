@@ -311,9 +311,9 @@ export function IngestLauncher({
   }, [loadChoices]);
 
   const serving = servingSets(choices, type);
-  const saved = choices?.artifact_types.find(
-    (t) => t.name === type,
-  )?.default_prompt_set;
+  const chosenType = choices?.artifact_types.find((t) => t.name === type);
+  const saved = chosenType?.default_prompt_set;
+  const typeDescription = chosenType?.description ?? "";
 
   const saveDefault = React.useCallback(async () => {
     try {
@@ -468,7 +468,7 @@ export function IngestLauncher({
                     Choose a type
                   </option>
                   {(choices?.artifact_types ?? []).map((t) => (
-                    <option key={t.name} value={t.name} title={t.description}>
+                    <option key={t.name} value={t.name}>
                       {t.name}
                     </option>
                   ))}
@@ -502,6 +502,15 @@ export function IngestLauncher({
                 </select>
               </label>
             </div>
+            {/* What the chosen type means, in sight rather than on hover. */}
+            {typeDescription && (
+              <p
+                className="text-small text-muted-foreground"
+                data-testid="ingest-type-description"
+              >
+                {typeDescription}
+              </p>
+            )}
             {setChosen && promptSet && promptSet !== saved && (
               <Button
                 type="button"

@@ -278,6 +278,10 @@ export interface FrameView {
 /** The most of the canvas a reserve may cover, so a frame never collapses. */
 const MAX_RESERVE_SHARE = 0.9;
 
+/** The most padding a fit takes on each side, as a share of the canvas: under
+ * half, so the two sides never meet and the fit never turns over. */
+export const MAX_FIT_PADDING = 0.45;
+
 /** The covered share a frame keeps free of the chain. */
 function reserveShareOf(view: FrameView): number {
   return Math.min(Math.max(view.reserveShare ?? 0.5, 0), MAX_RESERVE_SHARE);
@@ -358,8 +362,9 @@ export function frameBox(
 /**
  * The frame a fit aims at so that what it frames keeps `marginPx` from every
  * edge of the part of the canvas left free: the margin is added to the share
- * the info box covers, and it is the least padding on every side. A free part
- * too small to hold the margin on both sides keeps what room it has.
+ * the info box covers, and it is the least padding on every side. On a canvas
+ * too small to hold the margin on both sides the padding stops at
+ * {@link MAX_FIT_PADDING}, so the frame keeps some room in every case.
  */
 export function fitFrame(view: FrameView, marginPx: number): FrameView {
   if (!(view.width > 0 && view.height > 0)) return view;
@@ -371,7 +376,7 @@ export function fitFrame(view: FrameView, marginPx: number): FrameView {
     (view.reserveRight ?? 0) !== 0 && (view.reserveRightShare ?? 0) > 0;
   return {
     ...view,
-    padding: Math.max(view.padding ?? 0, mx, my),
+    padding: Math.min(Math.max(view.padding ?? 0, mx, my), MAX_FIT_PADDING),
     ...(below ? { reserveShare: reserveShareOf(view) + my } : {}),
     ...(side ? { reserveRightShare: (view.reserveRightShare ?? 0) + mx } : {}),
   };

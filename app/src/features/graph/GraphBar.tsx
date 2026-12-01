@@ -31,13 +31,17 @@ import {
   barBoxClass,
   barBoxId,
   boxReady,
+  boxWithFocus,
   createGraphHosts,
   DOCK_BOX_CLASS,
+  focusIn,
   GraphBarProvider,
   type GraphBarState,
   GraphHostsProvider,
   type GraphLayout,
   GraphLayoutProvider,
+  giveFocusBack,
+  type HeldFocus,
   HostSlot,
   useGraphBar,
 } from "./graphLayout";
@@ -50,12 +54,16 @@ const NAMES: Readonly<
   concepts: { name: "Concepts", icon: Idea01Icon },
   status: { name: "Graph status", icon: Activity01Icon },
   legend: { name: "Colour legend", icon: PaintBoardIcon },
-  ingest: { name: "Ingest a repository", icon: FileImportIcon },
+  ingest: { name: "Open the ingest form", icon: FileImportIcon },
 };
 
 /** Why a box the graph fills does not open while the graph is empty or
  * loading. */
 const NOT_DRAWN = "Nothing to show until the graph is drawn.";
+
+/** The elements a box's focus may go to when the one that had it is gone. */
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Marks a bar button, so a click on one is not a click outside its box. */
 const TRIGGER = "data-graph-bar-trigger";
@@ -63,6 +71,39 @@ const TRIGGER = "data-graph-bar-trigger";
 /** The bar's button for `box`, while the bar is drawn. */
 function triggerOf(box: BarBox): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[${TRIGGER}="${box}"]`);
+}
+
+/**
+ * The element in `host` that stands where `was` stood before the graph was
+ * rebuilt: `was` itself while still there, else the one with its id, test id
+ * or name, else the one of its kind with its words, else the first that
+ * takes focus.
+ */
+export function sameElementIn(
+  host: HTMLElement,
+  was: HTMLElement,
+): HTMLElement | null {
+  if (was.isConnected && host.contains(was)) return was;
+  const attribute = (name: string): HTMLElement | null => {
+    const value = was.getAttribute(name);
+    if (value === null) return null;
+    return (
+      Array.from(host.querySelectorAll<HTMLElement>(`[${name}]`)).find(
+        (element) => element.getAttribute(name) === value,
+      ) ?? null
+    );
+  };
+  const tag = was.tagName.toLowerCase();
+  const words = was.textContent ?? "";
+  return (
+    attribute("id") ??
+    attribute("data-testid") ??
+    attribute("aria-label") ??
+    Array.from(host.querySelectorAll<HTMLElement>(tag)).find(
+      (element) => element.textContent === words,
+    ) ??
+    host.querySelector<HTMLElement>(FOCUSABLE)
+  );
 }
 
 /** The name the bar's button for `box` reads: a running ingest says so. */
@@ -137,10 +178,6 @@ export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
         className={two ? "flex min-w-0 flex-1" : "flex w-28 shrink-0"}
       />
       <div role="toolbar" aria-label="Graph boxes" className="flex gap-1">
-        {/* Why a box's button does nothing yet, read with the button. */}
-        <span id={notDrawnId} className="sr-only">
-          {NOT_DRAWN}
-        </span>
         {BAR_BOXES.map((box) => {
           const name = barButtonName(box, ingestRun);
           const running = box === "ingest" && ingestRun !== null;
@@ -155,7 +192,6 @@ export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
               size="icon"
               className="relative"
               aria-label={name}
-              title={ready ? name : `${name}: ${NOT_DRAWN}`}
               aria-expanded={ready && open === box}
               aria-controls={ready ? barBoxId(box) : undefined}
               aria-disabled={ready ? undefined : true}
@@ -183,6 +219,17 @@ export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
           );
         })}
       </div>
+      {!drawn && (
+        // Why the muted buttons do nothing yet: in sight, and read with each
+        // of them.
+        <span
+          id={notDrawnId}
+          className="text-small text-muted-foreground"
+          data-testid="graph-bar-not-drawn"
+        >
+          {NOT_DRAWN}
+        </span>
+      )}
     </div>
   );
 }
@@ -202,23 +249,78 @@ export function GraphShell({
   children: React.ReactNode;
 }): React.ReactElement {
   const [hosts] = React.useState(createGraphHosts);
-  const [open, setOpen] = React.useState<BarBox | null>(null);
+  const [open, setOpenState] = React.useState<BarBox | null>(null);
   const [ingestRun, setIngestRun] = React.useState<string | null>(null);
-  const [drawn, setDrawn] = React.useState(false);
-  // A box the graph fills closes when the graph goes, never left open empty,
-  // and does not open again by itself when the graph comes back.
+  const [drawn, setDrawnState] = React.useState(false);
+  /** Counts each drawing of the graph, so a rebuilt one that keeps `drawn`
+   * true still gives its box's focus back. */
+  const [drawings, setDrawings] = React.useState(0);
+  const setDrawn = React.useCallback((next: boolean) => {
+    setDrawnState(next);
+    if (next) setDrawings((n) => n + 1);
+  }, []);
+  /** The focus inside a box whose graph was taken out, until the box is
+   * filled and in sight again. */
+  const heldRef = React.useRef<{ box: BarBox; focus: HeldFocus } | null>(null);
+  // A person's choice of box ends any focus still owed to an earlier one.
+  const setOpen = React.useCallback((box: BarBox | null) => {
+    heldRef.current = null;
+    setOpenState(box);
+  }, []);
+  // A box the graph fills stays open while the graph is gone, and is only
+  // not shown until it is drawn again.
   const shown =
     layout.bar && open !== null && boxReady(open, drawn) ? open : null;
-  React.useEffect(() => {
-    if (open !== null && !boxReady(open, drawn)) setOpen(null);
-  }, [open, drawn]);
   const shownRef = React.useRef(shown);
   shownRef.current = shown;
   const closeBox = React.useCallback(() => {
     const was = shownRef.current;
     setOpen(null);
     if (was !== null) triggerOf(was)?.focus();
-  }, []);
+  }, [setOpen]);
+  const holdBoxFocus = React.useCallback(() => {
+    const box = boxWithFocus(hosts);
+    const focus = box === null ? null : focusIn(hosts[box]);
+    if (box !== null && focus !== null) heldRef.current = { box, focus };
+  }, [hosts]);
+  // The focus a rebuild took from a box comes back once the box is filled
+  // and in sight, unless the person has put it somewhere since.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `drawings` is the signal that the box was filled again
+  React.useLayoutEffect(() => {
+    const held = heldRef.current;
+    if (held === null) return;
+    const inSight = !layout.bar || shown === held.box;
+    const host = hosts[held.box];
+    if (!inSight || host.childElementCount === 0) return;
+    heldRef.current = null;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    const element = sameElementIn(host, held.focus.element);
+    if (element !== null) giveFocusBack({ ...held.focus, element });
+    else triggerOf(held.box)?.focus();
+  }, [drawings, shown, layout.bar, hosts]);
+  // Focus in a box of the docked column as the frame narrows: that box opens
+  // from the bar, so the focus and a field's caret move with it. A box that
+  // cannot open hands the focus to its button, and says so.
+  const [wasBar, setWasBar] = React.useState(layout.bar);
+  const [closedWithFocus, setClosedWithFocus] = React.useState<BarBox | null>(
+    null,
+  );
+  const [said, setSaid] = React.useState("");
+  if (wasBar !== layout.bar) {
+    setWasBar(layout.bar);
+    const box = layout.bar ? boxWithFocus(hosts) : null;
+    if (box !== null && boxReady(box, drawn)) setOpenState(box);
+    else if (box !== null) setClosedWithFocus(box);
+  }
+  React.useLayoutEffect(() => {
+    if (closedWithFocus === null) return;
+    setClosedWithFocus(null);
+    triggerOf(closedWithFocus)?.focus();
+    setSaid(
+      `${NAMES[closedWithFocus].name} is closed in the bar. Focus is on its button.`,
+    );
+  }, [closedWithFocus]);
   const bar = React.useMemo<GraphBarState>(
     () => ({
       open: shown,
@@ -228,8 +330,9 @@ export function GraphShell({
       setIngestRun,
       drawn,
       setDrawn,
+      holdBoxFocus,
     }),
-    [shown, closeBox, ingestRun, drawn],
+    [shown, setOpen, closeBox, ingestRun, drawn, setDrawn, holdBoxFocus],
   );
   const wide = !layout.bar;
   return (
@@ -237,6 +340,10 @@ export function GraphShell({
       <GraphHostsProvider value={hosts}>
         <GraphBarProvider value={bar}>
           <BarDismiss />
+          {/* Says where focus went when a move of the frame took it. */}
+          <span className="sr-only" role="status" data-testid="graph-said">
+            {said}
+          </span>
           <div
             ref={rootRef}
             className={`relative flex h-dvh w-full overflow-hidden ${

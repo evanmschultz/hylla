@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { openIngest } from "./graph-frame";
 import { pressOn } from "./press-on";
 import { expect, type Page, test } from "./protocol-capture";
 import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
@@ -62,25 +63,6 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
 }
 
 const FORM = '[aria-label="Ingest a repository"]';
-
-/**
- * Opens the ingest form. The graph lays out by its own width
- * (`graphLayout.ts`): in the narrow and phone bands the form is a box behind
- * the bar's "Ingest a repository" button; the wide band's docked column shows
- * it already.
- */
-async function openIngest(page: Page): Promise<void> {
-  await expect(page.getByTestId("graph-frame")).toBeVisible({
-    timeout: 30_000,
-  });
-  const bar = page.getByRole("toolbar", { name: "Graph boxes" });
-  if ((await bar.count()) === 0) return;
-  // A running ingest adds its state to the name.
-  const button = bar.getByRole("button", { name: /^Ingest a repository/ });
-  if ((await button.getAttribute("aria-expanded")) !== "true")
-    await button.click();
-  await expect(button).toHaveAttribute("aria-expanded", "true");
-}
 
 test.describe("ingest refuses what it cannot parse", () => {
   // Made and removed per worker: a module-level tree would outlive its own

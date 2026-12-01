@@ -14,12 +14,23 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
-import { useEffect } from "react";
+import { StrictMode, useEffect, useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { barButtonName, GraphShell } from "./GraphBar";
-import { graphLayoutFor, InHost, useGraphBar } from "./graphLayout";
+import {
+  createGraphHosts,
+  GraphHostsProvider,
+  graphLayoutFor,
+  HostSlot,
+  InHost,
+  useContainerLayout,
+  useGraphBar,
+  useGraphDrawn,
+  useGraphPresent,
+} from "./graphLayout";
 import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
 import { SEARCH_DEBOUNCE_MS } from "./useSearch";
@@ -47,11 +58,13 @@ afterEach(() => {
 
 /** Says the graph is drawn, the way the canvas does while it is mounted. */
 function Drawn(): null {
-  const { setDrawn } = useGraphBar();
-  useEffect(() => {
-    setDrawn(true);
-    return () => setDrawn(false);
-  }, [setDrawn]);
+  useGraphDrawn(true);
+  return null;
+}
+
+/** Says there is no graph, the way the graph's body does with no view. */
+function Gone(): null {
+  useGraphPresent(false);
   return null;
 }
 
@@ -60,7 +73,7 @@ function Drawn(): null {
 function LegendBox({ drawn = true }: { drawn?: boolean }): React.ReactElement {
   return (
     <>
-      {drawn && <Drawn />}
+      {drawn ? <Drawn /> : <Gone />}
       <InHost part="legend">
         <div id="graph-box-legend">
           <button type="button">inside the legend</button>
@@ -234,21 +247,185 @@ describe("the boxes the graph fills, while it is empty or loading", () => {
     }
   });
 
-  it("open once the graph is drawn, and close when it goes", () => {
+  it("say why in sight, never by a tooltip", () => {
+    render(tree(false));
+    const reason = screen.getByTestId("graph-bar-not-drawn");
+    expect(reason.textContent).toBe(
+      "Nothing to show until the graph is drawn.",
+    );
+    expect(reason.className.split(/\s+/)).not.toContain("sr-only");
+    for (const button of screen
+      .getByRole("toolbar", { name: "Graph boxes" })
+      .querySelectorAll("button"))
+      expect(button.hasAttribute("title"), button.dataset.testid).toBe(false);
+  });
+
+  it("open once the graph is drawn, stay open while it goes, and show again when it is back", () => {
     const { rerender } = render(tree(true));
     const button = screen.getByTestId("graph-bar-legend");
     expect(button.hasAttribute("aria-disabled")).toBe(false);
     expect(button.getAttribute("aria-controls")).toBe("graph-box-legend");
+    expect(screen.queryByTestId("graph-bar-not-drawn")).toBeNull();
     fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
     rerender(tree(false));
+    // Not shown with no graph to fill it.
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(
       document.getElementById("graph-box-legend")?.closest(".hidden"),
     ).not.toBeNull();
-    // Back again, it stays closed until a person opens it.
+    // Still open: back again, it shows with no click.
     rerender(tree(true));
-    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      document.getElementById("graph-box-legend")?.closest(".hidden"),
+    ).toBeNull();
+  });
+});
+
+describe("a box open while the graph is rebuilt", () => {
+  /** The canvas: it fills the status box while it is mounted. */
+  function Canvas(): React.ReactElement {
+    useGraphDrawn(true);
+    return (
+      <InHost part="status">
+        <div id="graph-box-status">
+          <button type="button">inside the status</button>
+        </div>
+      </InHost>
+    );
+  }
+
+  /** The frame with the canvas of build `build`, or none while it builds. */
+  const tree = (layout: typeof WIDE, build: number | null) => (
+    <GraphShell layout={layout}>
+      {build !== null && <Canvas key={build} />}
+    </GraphShell>
+  );
+
+  for (const layout of [NARROW, PHONE]) {
+    it(`stays open across ten rebuilds, with focus kept (${layout.band})`, () => {
+      const { rerender } = render(tree(layout, 0));
+      const button = screen.getByTestId("graph-bar-status");
+      fireEvent.click(button);
+      screen.getByRole("button", { name: "inside the status" }).focus();
+      for (let build = 1; build <= 10; build += 1) {
+        // A poll found a newer view: the canvas goes while it is rebuilt.
+        rerender(tree(layout, null));
+        expect(button.getAttribute("aria-expanded"), `gone ${build}`).toBe(
+          "true",
+        );
+        rerender(tree(layout, build));
+        expect(button.getAttribute("aria-expanded"), `back ${build}`).toBe(
+          "true",
+        );
+        expect(
+          document.getElementById("graph-box-status")?.closest(".hidden"),
+          `shown ${build}`,
+        ).toBeNull();
+        expect(document.activeElement, `focus ${build}`).toBe(
+          screen.getByRole("button", { name: "inside the status" }),
+        );
+      }
+    });
+  }
+
+  it("leaves focus the person moved elsewhere where it is", () => {
+    const { rerender } = render(tree(NARROW, 0));
+    const button = screen.getByTestId("graph-bar-status");
+    fireEvent.click(button);
+    screen.getByRole("button", { name: "inside the status" }).focus();
+    rerender(tree(NARROW, null));
+    button.focus();
+    rerender(tree(NARROW, 1));
+    expect(document.activeElement).toBe(button);
+  });
+});
+
+describe("focus in a docked box as the frame narrows", () => {
+  const tree = (layout: typeof WIDE, drawn: boolean) => (
+    <GraphShell layout={layout}>
+      <LegendBox drawn={drawn} />
+    </GraphShell>
+  );
+
+  it("opens that box from the bar, so focus stays in it", () => {
+    const { rerender } = render(tree(WIDE, true));
+    const inside = screen.getByRole("button", { name: "inside the legend" });
+    inside.focus();
+    rerender(tree(NARROW, true));
+    expect(
+      screen.getByTestId("graph-bar-legend").getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      document.getElementById("graph-box-legend")?.closest(".hidden"),
+    ).toBeNull();
+    expect(document.activeElement).toBe(inside);
+  });
+
+  it("gives focus to the box's button, and says so, when the box cannot open", () => {
+    const { rerender } = render(tree(WIDE, false));
+    screen.getByRole("button", { name: "inside the legend" }).focus();
+    rerender(tree(NARROW, false));
+    expect(document.activeElement).toBe(screen.getByTestId("graph-bar-legend"));
+    expect(screen.getByTestId("graph-said").textContent).toBe(
+      "Colour legend is closed in the bar. Focus is on its button.",
+    );
+  });
+});
+
+describe("a place that takes its host again", () => {
+  it("owes no focus after a ref run twice, so a later move takes none", () => {
+    const hosts = createGraphHosts();
+    const tree = (place: string) => (
+      <StrictMode>
+        <GraphHostsProvider value={hosts}>
+          <HostSlot key={place} part="search" />
+          <InHost part="search">
+            <input aria-label="Typed" />
+          </InHost>
+        </GraphHostsProvider>
+      </StrictMode>
+    );
+    const { rerender } = render(tree("a"));
+    const input = screen.getByLabelText("Typed") as HTMLInputElement;
+    input.focus();
+    // The new place's ref runs, is let go and runs again on the same element.
+    rerender(tree("b"));
+    expect(document.activeElement).toBe(input);
+    input.blur();
+    rerender(tree("c"));
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe("the frame's band and the text size", () => {
+  function Probe(): React.ReactElement {
+    const ref = useRef<HTMLDivElement>(null);
+    const layout = useContainerLayout(ref);
+    return <div ref={ref} data-testid="probe" data-band={layout.band} />;
+  }
+
+  it("is read again when the root's text size changes", async () => {
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ width: 500, height: 700 } as DOMRect);
+    const root = document.documentElement;
+    try {
+      root.style.fontSize = "16px";
+      const { unmount } = render(<Probe />);
+      const probe = screen.getByTestId("probe");
+      expect(probe.dataset.band).toBe("narrow");
+      // 500px at 20px a rem is 25rem: the phone's band.
+      await act(async () => {
+        root.style.fontSize = "20px";
+      });
+      await waitFor(() => expect(probe.dataset.band).toBe("phone"));
+      unmount();
+    } finally {
+      root.style.fontSize = "";
+      rect.mockRestore();
+    }
   });
 });
 
@@ -300,14 +477,14 @@ describe("a running ingest on the bar", () => {
     );
     const button = screen.getByTestId("graph-bar-ingest");
     expect(button.getAttribute("aria-label")).toBe(
-      "Ingest a repository: running, 40 seconds so far",
+      "Open the ingest form: running, 40 seconds so far",
     );
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByTestId("graph-bar-ingest-running")).toBeTruthy();
   });
 
   it("is the plain name with no run", () => {
-    expect(barButtonName("ingest", null)).toBe("Ingest a repository");
+    expect(barButtonName("ingest", null)).toBe("Open the ingest form");
     expect(barButtonName("legend", "running, 1 second so far")).toBe(
       "Colour legend",
     );

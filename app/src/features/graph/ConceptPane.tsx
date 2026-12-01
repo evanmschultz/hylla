@@ -138,7 +138,6 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
                     onToggle={() => setOpen(expanded ? null : group.concept_id)}
                     what={`${conceptLabel(group.slug)}, ${group.members.length}`}
                     bodyId={listId}
-                    title={group.slug}
                     // A whole row of a list that scrolls: its own padding keeps
                     // the focus ring off the words.
                     bleed={false}
@@ -177,7 +176,6 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
                               select(member);
                               focusNode(member);
                             }}
-                            title={member}
                             aria-current={
                               selection === member ? "true" : undefined
                             }

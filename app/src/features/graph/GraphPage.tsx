@@ -5,7 +5,11 @@ import * as React from "react";
 import ArtifactPane from "./ArtifactPane";
 import { GraphShell } from "./GraphBar";
 import { GraphCanvas } from "./GraphCanvas";
-import { useContainerLayout, useGraphLayout } from "./graphLayout";
+import {
+  useContainerLayout,
+  useGraphLayout,
+  useGraphPresent,
+} from "./graphLayout";
 import { IngestLauncher } from "./IngestLauncher";
 import { NodeDetailPanel } from "./NodeDetailPanel";
 import { useGraphStore } from "./store";
@@ -42,6 +46,9 @@ function GraphBody(): React.ReactElement {
   const revision = useGraphStore((s) => s.revision);
   const scope = useGraphStore((s) => s.scope);
   const selection = useGraphStore((s) => s.selection);
+  // The bar's boxes the graph fills count it gone only with no graph at all,
+  // never while a newer view rebuilds it.
+  useGraphPresent(view !== null && status !== "empty" && status !== "error");
   const [rendererReady, setRendererReady] = React.useState(false);
   const markRendererReady = React.useCallback(() => setRendererReady(true), []);
   /** The node's info box, set while it is mounted. The canvas reads it as a
