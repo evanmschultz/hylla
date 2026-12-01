@@ -29,6 +29,8 @@ export interface FoldControls {
   foldedCount: number;
   /** Count of hidden descendants (DOM-surfaced; expand ⇒ returns to 0). */
   hiddenCount: number;
+  /** Expands every folded root above `node`, so a pinned node is drawn. */
+  reveal: (node: string) => void;
 }
 
 /** Narrow selected-node action shared by the mutually exclusive responsive controls. */
@@ -75,6 +77,32 @@ export function collectDescendants(
 }
 
 /**
+ * The folded roots above `node`: every one reached going up its `contains`
+ * edges, over every container it has. Expanding them draws `node` again.
+ * Each node is visited once, so a malformed cycle ends.
+ */
+export function foldsAbove(
+  graph: HyllaGraph,
+  folded: ReadonlySet<string>,
+  node: string,
+): Set<string> {
+  const found = new Set<string>();
+  if (!graph.hasNode(node)) return found;
+  const visited = new Set([node]);
+  const stack = [node];
+  while (stack.length > 0) {
+    const at = stack.pop() as string;
+    graph.forEachInEdge(at, (_edge, attrs, source) => {
+      if (attrs.edgeFamily !== "contains" || visited.has(source)) return;
+      visited.add(source);
+      if (folded.has(source)) found.add(source);
+      stack.push(source);
+    });
+  }
+  return found;
+}
+
+/**
  * Fold state bound to `graph`. Resets on graph identity change (a refetch
  * replaces the model wholesale — stale ids must not linger and hide nothing /
  * dangle). `null` graph ⇒ empty controls (pre-mount / loading).
@@ -109,6 +137,18 @@ export function useFold(graph: HyllaGraph | null): FoldControls {
     [graph],
   );
 
+  const reveal = useCallback(
+    (node: string) => {
+      if (graph === null) return;
+      setFolded((prev) => {
+        const above = foldsAbove(graph, prev, node);
+        if (above.size === 0) return prev;
+        return new Set([...prev].filter((root) => !above.has(root)));
+      });
+    },
+    [graph],
+  );
+
   const isFolded = useCallback(
     (node: string | null) => node !== null && folded.has(node),
     [folded],
@@ -124,7 +164,8 @@ export function useFold(graph: HyllaGraph | null): FoldControls {
       isFolded,
       foldedCount: folded.size,
       hiddenCount: hidden.size,
+      reveal,
     }),
-    [hidden, toggle, isFolded, folded],
+    [hidden, toggle, isFolded, folded, reveal],
   );
 }

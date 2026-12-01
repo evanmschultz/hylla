@@ -1,3 +1,4 @@
+import { graphLayoutFor } from "../../src/features/graph/graphLayout";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -169,25 +170,46 @@ test.describe("artifact pane (live devserver)", () => {
       `${GRAPH_URL}?artifact_id=${SCOPE_ARTIFACT.artifact_id}&branch=${SCOPE_ARTIFACT.branch}`,
     );
 
-    if (testInfo.project.name === "mobile-375x667") {
-      const toggle = page.getByTestId("artifact-pane-mobile-toggle");
-      await expect(toggle).toBeVisible();
-      await expect(toggle).toHaveAttribute("aria-expanded", "false");
-      await expect(page.getByTestId("artifact-pane")).toBeHidden();
-      await toggle.click();
-      await expect(toggle).toHaveAttribute("aria-expanded", "true");
-      await expect(page.getByTestId("artifact-pane")).toBeVisible();
-      await page.getByTestId("artifact-pane-mobile-close").click();
-      await expect(page.getByTestId("artifact-pane")).toBeHidden();
-      await expect(toggle).toHaveAttribute("aria-expanded", "false");
-      await toggle.click();
-      await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    } else {
+    // The graph lays out by its own width (`graphLayout.ts`): the phone and
+    // the narrow band hold the picker behind the Artifacts button of the bar,
+    // as a box that opens over the canvas; the wide band shows it in the
+    // docked column at the left.
+    const viewport = page.viewportSize();
+    if (viewport === null) throw new Error("no viewport");
+    const band = graphLayoutFor(viewport.width, viewport.height).band;
+    await expect(page.getByTestId("graph-frame")).toHaveAttribute(
+      "data-graph-band",
+      band,
+    );
+    const pane = page.getByTestId("artifact-pane");
+    const bar = page.getByRole("toolbar", { name: "Graph boxes" });
+    const artifactsButton = bar.getByRole("button", {
+      name: "Artifacts",
+      exact: true,
+    });
+    if (band === "wide") {
+      await expect(bar).toHaveCount(0);
       await expect(
-        page.getByTestId("artifact-pane-mobile-toggle"),
-      ).toBeHidden();
-      await expect(page.getByTestId("artifact-pane")).toBeVisible();
+        page
+          .getByRole("complementary", { name: "Graph tools" })
+          .getByTestId("artifact-pane"),
+      ).toBeVisible();
+    } else {
+      await expect(artifactsButton).toHaveAttribute("aria-expanded", "false");
+      await expect(pane).toBeHidden();
+      await artifactsButton.click();
+      await expect(artifactsButton).toHaveAttribute("aria-expanded", "true");
+      await expect(pane).toBeVisible();
+      // The box's own Close button closes it and hands focus back to the
+      // button that opened it.
+      await pane.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(pane).toBeHidden();
+      await expect(artifactsButton).toHaveAttribute("aria-expanded", "false");
+      await expect(artifactsButton).toBeFocused();
+      await artifactsButton.click();
+      await expect(artifactsButton).toHaveAttribute("aria-expanded", "true");
     }
+    await expect(pane).toBeVisible();
     const list = page.getByTestId("artifact-pane-list");
     await expect(list).toBeVisible({ timeout: 30_000 });
     const rows = list.locator("li");
@@ -231,11 +253,11 @@ test.describe("artifact pane (live devserver)", () => {
       .first();
     await expect(inactiveRow).toBeVisible({ timeout: 15_000 });
     await inactiveRow.locator("button").click();
-    if (testInfo.project.name === "mobile-375x667") {
-      await expect(page.getByTestId("artifact-pane")).toBeHidden();
-      await expect(
-        page.getByTestId("artifact-pane-mobile-toggle"),
-      ).toHaveAttribute("aria-expanded", "false");
+    // A pick from the bar's box closes the box; the docked column stays.
+    if (band === "wide") await expect(pane).toBeVisible();
+    else {
+      await expect(pane).toBeHidden();
+      await expect(artifactsButton).toHaveAttribute("aria-expanded", "false");
     }
 
     await expect

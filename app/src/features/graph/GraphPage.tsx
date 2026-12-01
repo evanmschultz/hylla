@@ -1,9 +1,17 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import * as React from "react";
 import ArtifactPane from "./ArtifactPane";
+import { GraphShell } from "./GraphBar";
 import { GraphCanvas } from "./GraphCanvas";
+import {
+  useContainerLayout,
+  useGraphBar,
+  useGraphLayout,
+  useGraphPresent,
+} from "./graphLayout";
 import { IngestLauncher } from "./IngestLauncher";
 import { NodeDetailPanel } from "./NodeDetailPanel";
 import { useGraphStore } from "./store";
@@ -20,9 +28,9 @@ export { IngestLauncher };
  * testids are retained sr-only so the data-layer acceptance stays assertable
  * alongside the live canvas (no second visible HUD — GraphCanvas owns that).
  * GraphBody owns the single fold state for each built graph and passes one
- * selected-node action to both responsive surfaces: GraphCanvas renders it at
- * `md`+, while NodeDetailPanel renders it below `md`, where that full-screen
- * inspector would otherwise occlude the canvas control.
+ * selected-node action to both surfaces: GraphCanvas renders it in the wide
+ * band's docked column, while NodeDetailPanel renders it where the info box
+ * is a sheet.
  *
  * NEVER a blank canvas: `empty` → an explicit "ingest first" affordance,
  * `error` → a `[role="alert"]`/`[data-tone="error"]` surface, `loading` → a
@@ -31,6 +39,8 @@ export { IngestLauncher };
  */
 function GraphBody(): React.ReactElement {
   useGraphData();
+  const layout = useGraphLayout();
+  const bar = useGraphBar();
 
   const status = useGraphStore((s) => s.status);
   const view = useGraphStore((s) => s.view);
@@ -39,8 +49,23 @@ function GraphBody(): React.ReactElement {
   const revision = useGraphStore((s) => s.revision);
   const scope = useGraphStore((s) => s.scope);
   const selection = useGraphStore((s) => s.selection);
+  // The bar's boxes the graph fills count it gone only with no graph at all,
+  // never while a newer view rebuilds it.
+  useGraphPresent(view !== null && status !== "empty" && status !== "error");
   const [rendererReady, setRendererReady] = React.useState(false);
   const markRendererReady = React.useCallback(() => setRendererReady(true), []);
+  /** The node's info box, set while it is mounted. The canvas reads it as a
+   * ref, so it measures a box mounted in the same commit as its selection. */
+  const sheetRef = React.useRef<HTMLElement | null>(null);
+  const canvasRootRef = React.useRef<HTMLDivElement | null>(null);
+  /** Where focus goes when the info box closes with focus inside it. */
+  const canvasElement = React.useCallback(
+    (): HTMLElement | null =>
+      canvasRootRef.current?.querySelector<HTMLElement>(
+        '[role="application"]',
+      ) ?? null,
+    [],
+  );
 
   // Build the graphology model from the current view OFF a single frame: at
   // dogfood scale (~65k nodes) a synchronous `toGraphology` froze the main thread
@@ -100,7 +125,7 @@ function GraphBody(): React.ReactElement {
 
   if (status === "error") {
     return (
-      <div className="flex min-h-dvh items-center justify-center p-6">
+      <div className="flex h-full items-center justify-center p-6">
         <Alert variant="destructive" data-tone="error" className="max-w-md">
           <AlertTitle>Graph unavailable</AlertTitle>
           <AlertDescription>
@@ -114,18 +139,17 @@ function GraphBody(): React.ReactElement {
   if (status === "empty") {
     // "Ingest a repository" is only the correct affordance when NOTHING is
     // ingested. `scope === "Corpus"` is a user-chosen whole-corpus PROJECTION
-    // (ArtifactPane's "Whole corpus" toggle, FE3) that can legitimately land
+    // (ArtifactPane's "Whole corpus" toggle) that can legitimately land
     // here even on a populated corpus — the decl-level view is a REDUCTION of
     // raw storage counts, not a 1:1 mirror (live-confirmed: a non-zero corpus
     // `graph_stats.node_count` can still yield `graph_view.node_total === 0`
     // for the same scope). Telling the user to re-ingest a corpus that
     // already has data is actively misleading, so the corpus case gets its
-    // own honest copy instead of reusing the "nothing ingested" message.
+    // own honest copy, which names the way back: an artifact from the picker,
+    // opened from here where the picker sits behind the bar.
     const isCorpusScope = scope === "Corpus";
-    // Bottom padding lifts the message clear of the ingest form, which floats
-    // over the bottom of the pane and covered it in a docked pane.
     return (
-      <div className="flex min-h-dvh items-center justify-center p-6 pb-24">
+      <div className="flex h-full items-center justify-center p-6">
         <div
           className="text-center text-body text-muted-foreground"
           role="status"
@@ -136,17 +160,34 @@ function GraphBody(): React.ReactElement {
               <p className="text-section text-foreground">
                 No nodes in the whole-corpus view
               </p>
-              <p>
-                This scope's rendered projection is empty — try an individual
-                artifact from the picker.
+              <p data-testid="graph-empty-corpus-next">
+                {layout.bar
+                  ? "Pick an artifact under Artifacts in the bar above."
+                  : "Pick an artifact under Artifacts in the column at the left."}
               </p>
+              {layout.bar && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => bar.setOpen("artifacts")}
+                  data-testid="graph-empty-show-artifacts"
+                >
+                  Show artifacts
+                </Button>
+              )}
             </>
           ) : (
             <>
               <p className="text-section text-foreground">
                 Nothing ingested yet
               </p>
-              <p>Ingest a repository below.</p>
+              <p>
+                {layout.bar
+                  ? "Ingest a repository from the bar above."
+                  : "Ingest a repository from the column at the left."}
+              </p>
             </>
           )}
         </div>
@@ -157,7 +198,7 @@ function GraphBody(): React.ReactElement {
   if (status === "idle" || status === "loading" || !view || !graph) {
     return (
       <div
-        className="flex min-h-dvh items-center justify-center"
+        className="flex h-full items-center justify-center"
         role="status"
         aria-label="Loading graph"
       >
@@ -167,8 +208,9 @@ function GraphBody(): React.ReactElement {
   }
 
   return (
-    <div className="relative flex h-dvh w-full overflow-hidden">
+    <div className="relative flex h-full w-full overflow-hidden">
       <div
+        ref={canvasRootRef}
         className="relative h-full min-w-0 flex-1 overflow-hidden"
         data-testid="graph-canvas-root"
       >
@@ -180,6 +222,7 @@ function GraphBody(): React.ReactElement {
           fold={fold}
           selectedFold={selectedFold}
           onReady={markRendererReady}
+          sheet={sheetRef}
         />
         {/* FE1b data-layer acceptance testids retained sr-only (screen-reader +
             Playwright assertable) — the visible HUD lives in GraphCanvas. */}
@@ -198,29 +241,33 @@ function GraphBody(): React.ReactElement {
           </p>
         </div>
       </div>
-      {/* Panel OVERLAYS the canvas (md+ `absolute right-0`), never a width-
-          consuming flex dock. WHY (DL-29 FC2, live-proven): docking `md:w-80`
-          shrinks the `flex-1` canvas 320px → the renderer re-fits → the just-selected
-          node JUMPS ~half the panel width off the click pixel, so the fold
-          dblclick's 2nd click (and any select-then-dblclick) misses the node
-          → `doubleClickNode` never fires. Overlaying keeps the canvas full-
-          width + node coords STABLE across select, so same-pixel fold works;
-          the canvas stays full-viewport at rest (fills-viewport acceptance).
-          NodeDetailPanel's own `md:static` fills this absolute wrapper; its
-          `<md` `fixed inset-0` overlay escapes the wrapper unchanged.
-          SCROLL OWNERSHIP (DL-29 FC2 fix-round regression): a `md:static` child
-          takes content-driven height, so the panel's own `overflow-y-auto` is
-          DEAD (it never overflows itself) and tall detail (edge lists) fell
-          below the fold under GraphBody's `overflow-hidden`. The wrapper — NOT
-          the panel — carries the md+ scroll: `md:inset-y-0` pins it to the
-          viewport height, `md:overflow-y-auto` scrolls the overflowing panel
-          in place. Single scrollbar (panel height==content → no inner scroll).
-          `<md` unaffected: wrapper is class-less there, panel escapes via
-          `fixed`. */}
-      <div className="md:absolute md:inset-y-0 md:right-0 md:z-30 md:overflow-y-auto">
-        <NodeDetailPanel selectedFold={selectedFold} />
-      </div>
+      {/* The info box OVERLAYS the canvas, never a width-consuming dock: a
+          dock would shrink the canvas, the renderer would refit, and the node
+          just clicked would jump from under the pointer, so the second click
+          that pins it would miss. It sits in this box, so it is never taller
+          than the graph. */}
+      <NodeDetailPanel
+        selectedFold={selectedFold}
+        sheetRef={sheetRef}
+        returnFocusTo={canvasElement}
+      />
     </div>
+  );
+}
+
+/**
+ * The graph's frame: it measures its own container and lays the graph out by
+ * it ({@link useContainerLayout}), never by the window.
+ */
+function GraphFrame(): React.ReactElement {
+  const rootRef = React.useRef<HTMLDivElement | null>(null);
+  const layout = useContainerLayout(rootRef);
+  return (
+    <GraphShell layout={layout} rootRef={rootRef}>
+      <GraphBody />
+      <ArtifactPane />
+      <IngestLauncher />
+    </GraphShell>
   );
 }
 
@@ -250,11 +297,5 @@ export default function GraphPage(): React.ReactElement {
       </div>
     );
   }
-  return (
-    <>
-      <GraphBody />
-      <ArtifactPane />
-      <IngestLauncher />
-    </>
-  );
+  return <GraphFrame />;
 }
