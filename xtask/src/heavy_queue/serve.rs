@@ -407,11 +407,13 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
         ),
         format!(
             "heavy: admits up to {} runs, the plain heavy-run locks counted, while the 1-minute \
-             load is under {}, memory pressure is not critical, the build volume of the run's \
-             own build folder ({}) has {} GiB free and {} is absent or at least {}s old by its \
-             modified time; past that limit it no longer holds and stays in place",
+             load is under {}, memory pressure is not critical, {} and the build volume of the \
+             run's own build folder ({}) each have {} GiB free, the same floor on each volume, \
+             and {} is absent or at least {}s old by its modified time; past that limit it no \
+             longer holds and stays in place",
             config.max_runs,
             config.max_load_1m,
+            config.disk.display(),
             config
                 .build_volumes()
                 .iter()

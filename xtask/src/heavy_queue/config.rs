@@ -53,11 +53,14 @@ pub struct Config {
     /// The build volume the lock root lies on, and, when `build_volumes` is absent, the one
     /// build volume every admitted build folder lies under.
     pub disk: PathBuf,
-    /// Free space below which nothing is admitted: judged on the build volume a run's own build
-    /// folder lies on, so a volume under its floor holds only the lanes that build on it.
+    /// Free space below which nothing is admitted, the same floor on each volume: judged on
+    /// `disk`, which holds every run's output, and on the build volume a run's own build folder
+    /// lies on. `disk` under it holds every run; another volume under it holds only the lanes
+    /// that build on it.
     pub floor_gib: u64,
     /// Every build volume a lane's own build folder may lie on, read through
-    /// [`Config::build_volumes`]. Absent means `disk` alone. A lane's own build folder is
+    /// [`Config::build_volumes`], `disk` among them, each judged by the same floor. Absent means
+    /// `disk` alone. A lane's own build folder is
     /// `hylla-build-<worktree folder name>` on one of them; the service's own state stays where
     /// `state_dir` and the lock root put it. A binary older than this key refuses a config that
     /// names it, as an unknown field: add the key only after the binary swap.
@@ -430,7 +433,7 @@ impl Config {
         }
         self.check_tool("cargo", &self.cargo)?;
         if let Some(volumes) = &self.build_volumes {
-            check_build_volumes(volumes)?;
+            check_build_volumes(volumes, &self.disk)?;
         }
         if let Some(common) = &self.git_common_dir {
             check_path("git_common_dir", common)?;
@@ -538,8 +541,9 @@ impl Config {
 }
 
 /// Checks `build_volumes`: at least one, each an absolute path as every config path is, none
-/// named twice and none inside another, so each lane's own build folder lies on exactly one.
-fn check_build_volumes(volumes: &[PathBuf]) -> Result<(), String> {
+/// named twice and none inside another, so each lane's own build folder lies on exactly one, and
+/// `disk` among them.
+fn check_build_volumes(volumes: &[PathBuf], disk: &Path) -> Result<(), String> {
     if volumes.is_empty() {
         return Err("has an empty `build_volumes`; leave it out for `disk` alone".into());
     }
@@ -557,6 +561,12 @@ fn check_build_volumes(volumes: &[PathBuf]) -> Result<(), String> {
                 ));
             }
         }
+    }
+    if !volumes.iter().any(|volume| volume == disk) {
+        return Err(format!(
+            "has `build_volumes` without `disk` ({}): the lock root and every run's output lie              on `disk`, so list it among the build volumes too",
+            disk.display()
+        ));
     }
     Ok(())
 }
@@ -988,6 +998,10 @@ lane_notice_card = "lanes-card"
             (
                 r#"build_volumes = "/Volumes/HyllaGate""#,
                 "cannot be parsed",
+            ),
+            (
+                r#"build_volumes = ["/Volumes/HyllaGate"]"#,
+                "has `build_volumes` without `disk` (/Volumes/HyllaBuild)",
             ),
         ] {
             let err = Config::parse(&format!("{line}\n{GOOD}")).unwrap_err();

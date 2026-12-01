@@ -149,7 +149,7 @@
 //! removes nothing from a folder made again. An unconfirmed name changes nothing. Raced against
 //! heavy-run's own free of the same folder, exactly one of the two removes it.
 
-use super::admission_tests::{Harness, HoldProbe, OutputProbe, closed_pipe, slot_path};
+use super::admission_tests::{DISK_FLOOR, Harness, HoldProbe, OutputProbe, closed_pipe, slot_path};
 use super::console::{FreeLocked, IN_FLIGHT, MAYBE_OWN};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
 use super::lock_slots_tests::{refuse_remove_dir, start_with, write_half_then_fail};
@@ -1353,6 +1353,32 @@ fn claims_unread_for_the_waiting_limit_with_every_slot_busy_refuse_runs_until_on
     let shared = &h.service.as_ref().unwrap().shared;
     assert!(shared.lock().claims_unread.is_none());
     h.runner.finish(d);
+}
+
+#[test]
+fn claims_unread_past_the_limit_refuse_runs_while_a_floor_holds_first_and_every_slot_is_busy() {
+    let h = counted();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        // The hold on `disk` is its floor, read before the slots are counted; both slots are
+        // busy beneath it.
+        slots.hold = Some(DISK_FLOOR.into());
+        slots.held = [Some("zed pid=7".into()), Some("zed pid=8".into())];
+    }
+    let c = h.submit("cy", "k1");
+    let unlistable = plant_unlistable_runs(&h);
+    until("the first failed read", || unread_lines(&h).len() == 1);
+    move_unread_since(&h, unix_now() - waiting_limit(&h));
+    match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(CLAIMS_UNREAD));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    assert_eq!(events(&h, "slot-claims-unread-refused").len(), 1);
+    assert!(h.runner.starts().is_empty(), "nothing started");
+    drop(unlistable);
 }
 
 #[test]
@@ -4095,6 +4121,27 @@ fn other_locks_in_every_slot_keep_the_head_queued_to_a_second_before_the_limit_t
     assert_eq!(slots.held[0], Some(foreign_line(RunId(900), "cy")));
     assert_eq!(slots.held[1], Some(foreign_line(RunId(901), "cy")));
     assert!(slots.releases.is_empty(), "the limit frees nothing");
+}
+
+#[test]
+fn other_locks_past_the_limit_end_the_head_while_a_floor_holds_first() {
+    let h = listed();
+    let t0 = unix_now() - LIMIT + MARGIN;
+    others_fill_the_slots(&h, Some(t0));
+    // The hold on `disk` is its floor, read before the slots are counted.
+    h.slots.state.lock().unwrap().hold = Some(DISK_FLOOR.into());
+    let c = h.submit("cy", "k1");
+    assert_eq!(head_looks_at(&h, t0 + LIMIT - 1), ["idle", "idle"]);
+    assert_eq!(head_looks_at(&h, t0 + LIMIT), ["idle", "next"]);
+    match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(OTHERS_PAST_LIMIT));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    assert_eq!(other_episodes(&h).len(), 1);
+    assert!(h.runner.starts().is_empty(), "nothing started");
 }
 
 #[test]

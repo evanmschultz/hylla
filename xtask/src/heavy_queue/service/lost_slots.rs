@@ -125,7 +125,8 @@
 //! started. Runs already queued stay queued while they cannot be read; a new submit may fail on the
 //! store's own read until they read again. Every session's hold says since when ([`Unread`]). The
 //! stretch gets one `slot-claims-unread` audit line with the error and one console line. Once it
-//! has lasted the limit, while the slots say every slot is busy ([`is_all_busy`]), no run this
+//! has lasted the limit, while the slots count every slot busy ([`Slots::every_slot_busy`]), counted
+//! apart from any volume's floor, no run this
 //! service started is live and no claim the tick frees by itself is within its own waiting limit,
 //! each submit and each queued head is refused with [`CLAIMS_UNREAD`]: the busy slots may hold
 //! ended runs' claims or the old locks' own holders, and the service cannot tell which. A live run
@@ -1477,7 +1478,7 @@ impl Shared {
         };
         let refused = now >= since.saturating_add(limit)
             && inner.live.is_empty()
-            && matches!(self.slots_hold(), Ok(Some(hold)) if is_all_busy(&hold))
+            && self.slots_all_busy()
             && !self.leftover_waits(inner, now);
         let Some(unread) = inner.claims_unread.as_mut() else {
             return false;
@@ -1630,7 +1631,9 @@ impl Shared {
 
     /// [`Shared::with_slots_wait`] at unix second `now`, which every limit is measured on.
     pub(super) fn with_slots_wait_at(&self, inner: &mut Inner, mut hold: Hold, now: u64) -> Hold {
-        let all_busy = is_all_busy(&hold);
+        // Counted apart from the volumes too, so a floor hold read first never hides every slot
+        // busy beneath it.
+        let all_busy = is_all_busy(&hold) || self.slots_all_busy();
         let read_by_wait = self.frees_leftovers && !inner.leftovers.is_empty();
         if let Some(wait) = self.slots_wait_at(inner, now) {
             hold.reason = format!("{}; {}", hold.reason, wait.shown());
@@ -1746,7 +1749,8 @@ impl Shared {
 
     /// The episode `claims` and the other holders' locks show at unix second `now`: the lost
     /// claims fall short of the number of slots, the locks past the limit make up the rest, and the
-    /// slots say every slot is busy (`busy`, or the slots' hold read now when it is `None`); with
+    /// slots count every slot busy (`busy`, or the slots' count read now, apart from any volume's
+    /// hold, when it is `None`); with
     /// whether the locks were read whole, so only a whole read that finds none ends an episode.
     fn others_past(
         &self,
@@ -1763,8 +1767,7 @@ impl Shared {
         if past.is_empty() || lost >= count || lost + past.len() < count {
             return (None, whole);
         }
-        let busy = busy
-            .unwrap_or_else(|| matches!(self.slots_hold(), Ok(Some(hold)) if is_all_busy(&hold)));
+        let busy = busy.unwrap_or_else(|| self.slots_all_busy());
         let found = busy.then(|| OthersLost {
             folders: past.iter().map(|clock| clock.folder.slot.clone()).collect(),
             lost: claims.lost.clone(),

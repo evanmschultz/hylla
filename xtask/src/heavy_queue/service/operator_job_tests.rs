@@ -56,7 +56,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use super::admission_tests::Harness;
+use super::admission_tests::{DISK_FLOOR, Harness, bo_on_gate, head_look, hold_volume, queue_of};
 use super::operator_act_tests::set_aside_run;
 use super::reconcile_tests::{OTHER as OTHER_CLAIM, console};
 use super::*;
@@ -162,7 +162,7 @@ pub(super) fn harness_job(
     marker: bool,
     edit: impl FnOnce(&Path, &mut OperatorJob),
 ) -> Harness {
-    harness_granted(argv, marker, edit, None)
+    harness_granted(argv, marker, edit, None, |_, _| {})
 }
 
 /// As [`harness_job`], with `check` as the service's grant check when one is given.
@@ -171,8 +171,10 @@ fn harness_granted(
     marker: bool,
     edit: impl FnOnce(&Path, &mut OperatorJob),
     check: Option<Arc<dyn GrantCheck>>,
+    edit_config: impl FnOnce(&Path, &mut Config),
 ) -> Harness {
     let configure = |root: &Path, config: &mut Config| {
+        edit_config(root, config);
         config.run_env = RunEnv::Operator;
         for name in [ORCH, OTHER] {
             let assignment = Assignment {
@@ -381,7 +383,7 @@ fn an_operator_wait_whose_credential_comes_to_name_another_grant_is_denied_and_t
         card: format!("card-{ORCH}-grant"),
     };
     let check = Arc::new(HoldsAll) as Arc<dyn GrantCheck>;
-    let mut h = harness_granted(gated, false, |_, _| {}, Some(check));
+    let mut h = harness_granted(gated, false, |_, _| {}, Some(check), |_, _| {});
     let credential = h.issue_granted(&format!("{ORCH}-session"), ORCH, grant(1));
     h.creds
         .insert(ORCH.into(), Requester::Credential(credential.clone()));
@@ -2390,6 +2392,57 @@ fn a_plain_run_queued_behind_a_held_tauri_run_is_admitted_beside_the_gate_job() 
     assert_eq!(h.wait_starts(2), vec![plain, tauri]);
     h.runner.finish(plain);
     h.runner.finish(tauri);
+}
+
+#[test]
+fn a_run_on_another_volume_stays_put_while_an_operator_job_holds_every_run() {
+    let h = harness_granted(gated, false, |_, _| {}, None, bo_on_gate);
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    hold_volume(&h, &h.config.disk, DISK_FLOOR);
+    let a = h.submit("ada", "k1");
+    let b = h.submit("bo", "k1");
+    assert_eq!(head_look(&h), ("idle", vec![a, b]));
+    assert!(h.runner.starts().is_empty());
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    // With the job ended, bo's run moves ahead of ada's, which its volume still holds.
+    assert_eq!(h.wait_starts(1), vec![b]);
+    assert_eq!(queue_of(&h), vec![a]);
+    h.slots.state.lock().unwrap().volume_holds.clear();
+    assert_eq!(h.wait_starts(2), vec![b, a]);
+    h.runner.finish(a);
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_tauri_run_on_another_volume_never_moves_ahead_during_the_gate_job() {
+    let h = harness_granted(gated, true, |_, job| job.beside = true, None, bo_on_gate);
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    hold_volume(&h, &h.config.disk, DISK_FLOOR);
+    let a = h.submit("ada", "k1");
+    until("ada's volume hold", || {
+        h.list_as("ada").hold.as_deref() == Some(DISK_FLOOR)
+    });
+    let b = submit_tauri(&h, "bo", "k1");
+    assert_eq!(head_look(&h), ("idle", vec![a, b]));
+    assert!(h.runner.starts().is_empty());
+    // Ada's volume has room again: ada's run starts, and bo's Tauri run waits for the gate's job.
+    h.slots.state.lock().unwrap().volume_holds.clear();
+    assert_eq!(h.wait_starts(1), vec![a]);
+    until("the gate's hold", || held_for_the_gate(&h, "bo"));
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    h.runner.finish(a);
+    h.runner.finish(b);
 }
 
 #[test]

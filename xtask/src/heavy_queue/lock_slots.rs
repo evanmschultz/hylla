@@ -30,9 +30,12 @@
 //!
 //! Admission is held while the gate's marker exists within its time limit (below), while `disk`
 //! or the run's own build volume is not mounted, while the lock root cannot be written, while free
-//! space on the run's own build volume is below the config's floor, and while every slot is taken.
-//! A volume under its floor so holds only the runs that build on it; [`Slots::hold`] and
-//! [`Slots::take`] judge a run on `disk`. A take checks the marker, the mounts, the root and the
+//! space on `disk` or on the run's own build volume is below the config's floor, the same floor
+//! on each volume, and while every slot is taken. `disk` holds the lock root, the service's own
+//! state and every run's output, so its floor holds every run; a run on `disk` is judged once.
+//! Another volume under its floor holds only the runs that build on it; [`Slots::hold`] and
+//! [`Slots::take`] judge a run on `disk`. Whether every slot is taken is also counted apart
+//! from these checks ([`Slots::every_slot_busy`]), so a hold read first never hides it. A take checks the marker, the mounts, the root and the
 //! floor again just before its first folder creation, since each can change between a hold check
 //! and the take, so the floor holds at the take itself: exactly the floor admits. A
 //! check that cannot answer (a missing or unreadable volume, lock root or lock folder, or a failed
@@ -41,7 +44,8 @@
 //! read. There is no load or CPU check.
 //! A hold reason is shown to every session, so it is fixed words naming the check, never a path,
 //! holder, line, measured value or system error; the operator's audit keeps those as the hold's
-//! detail.
+//! detail. The one name in a reason is the floor hold's: it names the short build volume by its
+//! folder name, never its path, so a session knows which volume to free.
 //!
 //! The gate's marker holds for a time limit only, [`Config::gate_marker_limit_secs`], counted from
 //! the marker file's own modified time: a marker left by a gate program that died would otherwise
@@ -508,7 +512,7 @@ impl LockSlots {
     fn floor_hold(&self, volume: &Path) -> Option<Hold> {
         let floor = self.floor_gib.saturating_mul(GIB);
         match (self.probe.free_bytes)(volume) {
-            Ok(free) if free < floor => Some(below_floor(free)),
+            Ok(free) if free < floor => Some(below_floor(volume, free)),
             Ok(_) => None,
             Err(e) => Some(failed_check(
                 "free space on the build volume",
@@ -529,8 +533,9 @@ impl LockSlots {
 
     /// Why admission of a run whose own build folder lies on `volume` is held, if it is, before
     /// the slots are counted: the gate, the `disk` volume with the lock root on it, `volume`'s
-    /// own mount, the lock root and `volume`'s floor, the floor last so a take reads it just
-    /// before its first creation.
+    /// own mount, the lock root, then the floor on `disk` and on `volume`, the same floor on
+    /// each volume, the floors last so a take reads them just before its first creation. A run
+    /// on `disk` reads its floor once.
     pub(super) fn admission_hold_on(&self, volume: &Path) -> Option<Hold> {
         if let Some(reason) = self.gate_hold() {
             return Some(reason);
@@ -546,7 +551,31 @@ impl LockSlots {
         if let Some(reason) = self.root_hold() {
             return Some(reason);
         }
+        // `disk` holds the lock root, the service's own state and every run's output, so a run
+        // on another volume must not fill it either.
+        if let Some(reason) = self.floor_hold(&self.disk) {
+            return Some(reason);
+        }
+        if volume == self.disk {
+            return None;
+        }
         self.floor_hold(volume)
+    }
+
+    /// How many of the slots' lock folders stand, whoever made them, or the hold of a slot that
+    /// cannot be read.
+    fn taken(&self) -> Result<usize, Hold> {
+        let mut taken = 0;
+        for dir in self.dirs() {
+            match fs::symlink_metadata(&dir) {
+                Ok(_) => taken += 1,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                // A denial on the root is named by the root check before this count; this names
+                // any other failure to read a slot.
+                Err(e) => return Err(failed_check("a slot's lock", UNREADABLE, &e)),
+            }
+        }
+        Ok(taken)
     }
 
     /// The build volume `volume` is a mounted folder: it lies on another device than its parent
@@ -598,20 +627,15 @@ impl Slots for LockSlots {
         if let Some(reason) = self.admission_hold_on(volume) {
             return Some(reason);
         }
-        let mut taken = 0;
-        for dir in self.dirs() {
-            match fs::symlink_metadata(&dir) {
-                Ok(_) => taken += 1,
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                // A denial on the root is named by the root check above; this names any other
-                // failure to read a slot.
-                Err(e) => return Some(failed_check("a slot's lock", UNREADABLE, &e)),
-            }
+        match self.taken() {
+            Err(hold) => Some(hold),
+            Ok(taken) if taken < LOCK_DIRS.len() => None,
+            Ok(_) => Some(all_busy(LOCK_DIRS.len() as u64)),
         }
-        if taken < LOCK_DIRS.len() {
-            return None;
-        }
-        Some(all_busy(LOCK_DIRS.len() as u64))
+    }
+
+    fn every_slot_busy(&self) -> bool {
+        self.taken().is_ok_and(|taken| taken >= LOCK_DIRS.len())
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
@@ -1208,13 +1232,21 @@ fn unreadable(e: &io::Error) -> Why {
     (UNREADABLE, Some(e.to_string()))
 }
 
-/// Every session's list and wait lines show this fixed text: the measured free space would be a
-/// bound on the floor, which is the service's setting, so only the operator's audit keeps it.
-fn below_floor(free: u64) -> Hold {
-    Hold::with_detail(
-        "free space on the build volume is below the service's floor",
-        format!("{} GiB free", free / GIB),
-    )
+/// Every session's list and wait lines show this text, which names the build volume `volume` by
+/// its folder name alone: the measured free space would be a bound on the floor, which is the
+/// service's setting, so only the operator's audit keeps it.
+fn below_floor(volume: &Path, free: u64) -> Hold {
+    Hold::with_detail(floor_reason(volume), format!("{} GiB free", free / GIB))
+}
+
+/// The reason of the hold of a build volume `volume` under the floor: its folder name, never
+/// its path.
+pub(super) fn floor_reason(volume: &Path) -> String {
+    let name = volume.file_name().map_or_else(
+        || volume.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    format!("free space on the build volume {name} is below the service's floor")
 }
 
 /// The modified time of the file at `path`, not following a symbolic link.
@@ -1451,7 +1483,7 @@ mod tests {
         assert!(!is_all_busy(&Hold::new(GATE_ON)));
         assert!(!is_all_busy(&Hold::new("all  slots busy")));
         assert!(!is_all_busy(&Hold::new("all 2 slots busy; more")));
-        assert!(!is_all_busy(&below_floor(0)));
+        assert!(!is_all_busy(&below_floor(Path::new("/Volumes/disk"), 0)));
     }
 
     #[test]
@@ -2318,7 +2350,7 @@ mod tests {
         let reason = hold_of(&p, &slots(&p).with_probe(probe(scarce))).unwrap();
         assert_eq!(
             reason,
-            "free space on the build volume is below the service's floor"
+            "free space on the build volume disk is below the service's floor"
         );
         // The measured space would bound the floor, so only the operator's detail holds it.
         let detail = slots(&p).with_probe(probe(scarce)).hold().unwrap().detail;
@@ -2370,7 +2402,7 @@ mod tests {
             free_bytes: gate_scarce,
             device: two_mounted,
         });
-        let floor = "free space on the build volume is below the service's floor";
+        let floor = "free space on the build volume gate is below the service's floor";
         for (volume, held) in [
             (&p.disk, None),
             (&gate, Some(floor)),
@@ -2396,6 +2428,95 @@ mod tests {
         assert_eq!(s.hold(), None);
         let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
         s.release(&slot, &line).unwrap();
+    }
+
+    thread_local! {
+        /// Every volume a free-space read of this test thread asked for, in order.
+        static FREE_READS: std::cell::RefCell<Vec<PathBuf>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
+    }
+
+    /// `disk` one byte short of the floor, every other volume plenty; each read is noted in
+    /// [`FREE_READS`].
+    fn disk_scarce_noted(path: &Path) -> io::Result<u64> {
+        FREE_READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
+        if path.ends_with("disk") {
+            scarce(path)
+        } else {
+            plenty(path)
+        }
+    }
+
+    /// The volumes the free-space reads of this thread asked for since the last call.
+    fn free_reads() -> Vec<PathBuf> {
+        FREE_READS.with(|reads| std::mem::take(&mut *reads.borrow_mut()))
+    }
+
+    #[test]
+    fn the_floor_on_disk_holds_a_run_on_every_volume_and_disk_is_read_once() {
+        let p = place();
+        let gate = p.root.join("gate");
+        fs::create_dir(&gate).unwrap();
+        let s = slots(&p).with_probe(Probe {
+            free_bytes: disk_scarce_noted,
+            device: two_mounted,
+        });
+        let floor = "free space on the build volume disk is below the service's floor";
+        for (volume, reads) in [(&p.disk, 1), (&gate, 1)] {
+            free_reads();
+            let hold = s.hold_on(volume).unwrap();
+            assert_eq!(hold.reason, floor, "{}", volume.display());
+            assert_eq!(
+                free_reads(),
+                vec![p.disk.clone(); reads],
+                "{}",
+                volume.display()
+            );
+            assert_eq!(s.take_on("ada run=r1", None, volume), Ok(None));
+            assert_eq!(
+                fs::read_dir(&p.locks).unwrap().count(),
+                0,
+                "nothing was made"
+            );
+        }
+        // With room on `disk`, a run on `disk` reads it once and a run on `gate` reads both.
+        let s = slots(&p).with_probe(Probe {
+            free_bytes: |path| {
+                FREE_READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
+                plenty(path)
+            },
+            device: two_mounted,
+        });
+        free_reads();
+        assert_eq!(s.hold_on(&p.disk), None);
+        assert_eq!(free_reads(), vec![p.disk.clone()]);
+        assert_eq!(s.hold_on(&gate), None);
+        assert_eq!(free_reads(), vec![p.disk.clone(), gate.clone()]);
+    }
+
+    #[test]
+    fn every_slot_busy_is_counted_apart_from_a_floor_that_holds_first() {
+        let p = place();
+        let s = slots(&p).with_probe(probe(scarce));
+        let free = slots(&p);
+        let taken: Vec<(PathBuf, String)> = LOCK_DIRS
+            .iter()
+            .map(|_| free.take("ada run=r1").unwrap().unwrap())
+            .collect();
+        let hold = s.hold().unwrap();
+        assert!(
+            !is_all_busy(&hold),
+            "the floor is read first: {}",
+            hold.reason
+        );
+        assert!(s.every_slot_busy(), "every slot is busy beneath the floor");
+        let (slot, line) = &taken[0];
+        free.release(slot, line).unwrap();
+        assert!(!s.every_slot_busy());
+        for (slot, line) in &taken[1..] {
+            free.release(slot, line).unwrap();
+        }
     }
 
     #[test]
