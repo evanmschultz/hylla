@@ -11,7 +11,9 @@ use camino::Utf8Path;
 use hylla_model::{ArtifactRef, ModelError, ReleaseStamp, Snapshot};
 use hylla_storage::{SnapshotVersion, Storage, StorageError};
 
-use crate::git::{CommitDates, CommitProvenance, GitError, head_provenance, open_worktree};
+use crate::git::{
+    CommitDates, CommitProvenance, GitError, head_provenance, open_worktree, reaches,
+};
 
 /// Why [`next_committed_snapshot`] could not name a snapshot. Each host maps
 /// it into its own error type.
@@ -243,23 +245,6 @@ pub fn ancestry(
         }
     }
     Ok(Ancestry::Rewritten { tip, lost })
-}
-
-/// Whether `wanted` is in the history of `tip`, through any parent.
-fn reaches(git: &gix::Repository, tip: &str, wanted: gix::ObjectId) -> Result<bool, GitError> {
-    let walk_failed = |cause: &dyn std::fmt::Display| GitError::Command {
-        args: format!("rev-walk {tip}"),
-        code: None,
-        stderr: cause.to_string(),
-    };
-    let tip = gix::ObjectId::from_hex(tip.as_bytes()).map_err(|e| walk_failed(&e))?;
-    let walk = git.rev_walk([tip]).all().map_err(|e| walk_failed(&e))?;
-    for info in walk {
-        if info.map_err(|e| walk_failed(&e))?.id == wanted {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 #[cfg(test)]
