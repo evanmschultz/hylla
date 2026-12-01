@@ -19,6 +19,8 @@ pub(crate) enum ProbeState {
     /// Its exit has not been posted: it holds its pid.
     Running,
     /// Its exit was posted, or it was gone when the watch was set.
+    // Only the macOS probe constructs it; the shared readers and the tests match and build it everywhere.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Exited,
     /// The watch failed; nothing is known, and nothing may be assumed.
     Unknown(String),

@@ -10,7 +10,7 @@
 //! on for its own thread with `real_syncs`.
 //!
 //! Outside the test build both functions are the plain sync, unless a test harness in this
-//! process called `service::skip_syncs_for_this_test_process` ([`skip_syncs`]). The integration
+//! process called `service::skip_syncs_for_this_test_process` (`skip_syncs`). The integration
 //! tests under `xtask/tests` link the library built without `cfg(test)` and start their service
 //! in process, so that call is their way to skip the syncs; the `heavy` children they spawn are
 //! clients, or a `serve` that is refused before it opens any state, so none of them writes a

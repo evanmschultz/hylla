@@ -116,7 +116,7 @@
 //! itself as its stdout and stderr, and the held pipe the command runner gives a run beside it. The
 //! service opens the file before the spawn and never reads it, so a stopped service cannot break
 //! the job's writes. The file's size is bounded as a run's is (see the module doc of
-//! [`super::command_runner`]): once it passes the bound, the job is stopped (below). The file is
+//! `super::command_runner`): once it passes the bound, the job is stopped (below). The file is
 //! made new with mode 0600: that keeps other users out, not other sessions, which all run as this
 //! one user. The environment is the operator's own, as `run_env = "operator"` builds it
 //! ([`JobEnv::new`]): the [`BASE_ENV`] and [`OPERATOR_ENV`] keys the service has, `PATH` from the
@@ -158,7 +158,7 @@
 //! The job ends when its program is reaped, with the program's own exit code (128 plus the signal
 //! for a death by signal). The service then waits up to two seconds for the job's held pipe to
 //! reach end of file and for its output file's lock to be free, which together say no process
-//! holds what the job inherited (see the module doc of [`super::command_runner`]), and,
+//! holds what the job inherited (see the module doc of `super::command_runner`), and,
 //! when the job declares a marker, reads the marker every [`MARKER_POLL`] for at most
 //! `marker_wait_secs`. When the held pipe closed and the marker is gone, the run's record and
 //! its audit line say [`ENDED_BY_EXIT_AND_MARKER`], and the hold lifts.
@@ -218,7 +218,7 @@
 //! A job's program gets at most one SIGTERM to the group it leads, from the console's
 //! `stop-job`, typed twice, from an operator's `stop-job` act over the socket, or by itself once
 //! the job's `max_secs` pass or its output file passes the bound
-//! ([`super::command_runner::OUTPUT_MAX`]).
+//! (`super::command_runner::OUTPUT_MAX`).
 //! The SIGTERM is sent only while the program is unreaped and the process table still shows it as
 //! this service's child, leading its own group, with the start time read at the spawn. The job's
 //! thread watches the exit through kqueue and reaps the child only under the same lock a stop
@@ -233,14 +233,14 @@
 //! bound's SIGTERM is sent, the service appends one last line to the output file,
 //! `[heavy queue: output passed <N> bytes; the run was stopped]`; the job's processes may still
 //! write a little after it. The job's thread reads the file's size every
-//! [`super::command_runner::OUTPUT_POLL`], so the file can pass the bound by what the job writes
+//! `super::command_runner::OUTPUT_POLL`, so the file can pass the bound by what the job writes
 //! between two reads and after the signal. The SIGTERM reaches only the processes still in the
 //! group. No requester can stop a job; only the console and an operator's act can.
 //!
 //! An operator's `stop-job` act also frees a job that ignores its SIGTERM, as `stop-run` frees an
 //! ordinary run. Once the program has had its one SIGTERM, from that act or before it, the act
 //! arms one SIGKILL to the program's own group, after
-//! [`super::command_runner::RUN_KILL_GRACE`]. The job's thread, which holds the child and alone
+//! `super::command_runner::RUN_KILL_GRACE`. The job's thread, which holds the child and alone
 //! reaps it, looks for an armed SIGKILL at least once a grace, or once every `EXIT_POLL` when the
 //! grace is shorter, so it does not depend on the act's wake. It sends it then, once, and only on
 //! the proof the command runner's SIGKILL needs, read again at that moment: the program is not yet reaped and no exit is pending, its pid is above 1
@@ -1103,12 +1103,12 @@ impl Active {
 
 /// Whether, once the job's program was reaped, no process held what it inherited: its held pipe
 /// reached end of file and no descriptor of its output file's description was left open (see
-/// the module doc of [`super::command_runner`]).
+/// the module doc of `super::command_runner`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
     /// Neither is held any more.
     Closed,
-    /// A process of the job still holds one of them; [`OutputOpen`] waits for it.
+    /// A process of the job still holds one of them; `OutputOpen` waits for it.
     Open,
     /// Its watch failed, so whether a process still holds it is not known.
     Unknown,
