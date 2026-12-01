@@ -1692,6 +1692,125 @@ export interface KanbanBoardMark {
 export interface KanbanCardRead {
   card: KanbanCard | null;
   free_card: KanbanFreeCard | null;
+  /**
+   * The card's duties, as the person may see them; empty when it has none.
+   * Absent when no duty was read: a card that is not there, or a read that
+   * does not read them.
+   */
+  duties?: KanbanCardDuty[];
+  /**
+   * How many of the card's duty rows could not be read and are left out of
+   * `duties`. Absent when every one was read.
+   */
+  duties_unreadable?: number;
+}
+
+/**
+ * One duty on a card — mirror of `hylla_fe_api::KanbanCardDuty`. Its blockers
+ * and their count are the ones the queue's row for the same duty shows.
+ */
+export interface KanbanCardDuty {
+  /** Which duty, where one card holds several; absent for the card's one. */
+  duty?: string;
+  /** Who answers for it, by current name. */
+  owner?: string;
+  /** Who holds it and does the work, by current name. */
+  assignee?: string;
+  /** Its state, one the board's queue declares. */
+  state: string;
+  /** What it waits on, by node id, that the person may be told of. */
+  blocked_by: string[];
+  /** How many more it waits on that the person may not be told of. */
+  blocked_out_of_sight: number;
+  /** That an agent it named as owner or assignee has ended. */
+  holder_ended?: KanbanHolderEnded;
+}
+
+/** That an agent a duty named has ended — mirror of `hylla_fe_api::KanbanHolderEnded`. */
+export interface KanbanHolderEnded {
+  /** The ended agent's board name, as current when the duty was marked. */
+  name: string;
+  /** The token of that one ending, such as the agent's short id. */
+  ending: string;
+  /** Who was told; empty when no notice could be written. */
+  told: string[];
+  /** Whether nobody held the queue, so the work has no one to answer for it. */
+  orphaned: boolean;
+  /** When it was marked, RFC 3339. */
+  at: string;
+}
+
+/**
+ * One card and the cards around it, as the person sees them now — mirror of
+ * `hylla_fe_api::KanbanCardGraph`. The core read decides what is in it and
+ * what is left out.
+ */
+export interface KanbanCardGraph {
+  /**
+   * The focus first, then the cards around it: its parent, its sub-cards,
+   * the cards it links, the cards that link it and the cards it waits on.
+   */
+  cards: KanbanGraphCard[];
+  /** The edges between those cards, by kind, then `from`, then `to`. */
+  edges: KanbanCardEdge[];
+  /** Whether the cards that wait on the focus were read. */
+  waits_on_focus: KanbanWaitsOnFocus;
+  /** What the read left out. */
+  left_out: KanbanCardGraphLeftOut;
+}
+
+/** One card of a {@link KanbanCardGraph}. */
+export interface KanbanGraphCard {
+  /** Work-graph node id of the card. */
+  id: string;
+  key: string;
+  title: string | null;
+  column: string | null;
+  archived: boolean;
+}
+
+/**
+ * What an edge between two cards means: `parent` (`from` is a sub-card of
+ * `to`), `link` (`from` or an entry on it links `to`), or `wait` (a duty
+ * on `from` waits on `to`; a wait never decides a level or a column).
+ */
+export type KanbanCardEdgeKind = "parent" | "link" | "wait";
+
+/** One edge of a {@link KanbanCardGraph}, its ends by node id. */
+export interface KanbanCardEdge {
+  from: string;
+  to: string;
+  kind: KanbanCardEdgeKind;
+  /**
+   * The thread entry on the focus that a link from another card names.
+   * Absent for every other edge.
+   */
+  entry?: string;
+}
+
+/**
+ * Whether the cards that wait on the focus were read. `not_read`: a card
+ * that waits on the focus shows only when it is in the graph for another
+ * reason, so no such card is no proof that none waits.
+ */
+export type KanbanWaitsOnFocus = "not_read";
+
+/** What a {@link KanbanCardGraph} left out. All zero and false means complete. */
+export interface KanbanCardGraphLeftOut {
+  /** Cards the reader may see past the read's bound. */
+  cards: number;
+  /** Ids around the focus the reader is not shown, as one count. */
+  not_shown: number;
+  /** A tie read stopped at its bound, so more ties exist. */
+  ties_unread: boolean;
+  /** Links to or from something that is neither a card nor an entry on one. */
+  links_elsewhere: number;
+  /** Waits on a card outside the graph, or on something that is no card. */
+  waits_elsewhere: number;
+  /** Waits the reader may not be told of. */
+  waits_out_of_sight: number;
+  /** Duty rows that could not be read. */
+  duties_unreadable: number;
 }
 
 /** How a board search matches its words — mirror of `hylla_work::SearchMode`. */

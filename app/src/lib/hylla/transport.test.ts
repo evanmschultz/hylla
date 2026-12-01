@@ -23,7 +23,7 @@ import {
  * demand: a hung or dropped IPC reply, a torn or malformed HTTP body.
  *
  * The IPC side goes through Tauri's documented boundary mock (`mockIPC`), the
- * one stand-in DL-435 names for front-end tests; the HTTP side through a
+ * one stand-in for front-end tests; the HTTP side through a
  * plain server on a real socket, so the real `fetch` reads real bytes. What
  * each Hylla route and command answers is proven against the real devserver
  * (`tests/e2e/client-routes.spec.ts`) and the real app
@@ -164,6 +164,86 @@ describe("ingestStart over IPC waits the declared time", () => {
     });
     await vi.advanceTimersByTimeAsync(2_000);
     await assertion;
+  });
+});
+
+/**
+ * The card graph read crosses as the core gives it: over IPC the command and
+ * its `cardId`, over HTTP the route and its `id`, and `null` for an id no
+ * card holds.
+ */
+describe("kanbanCardGraph on each leg", () => {
+  const GRAPH = {
+    cards: [
+      {
+        id: "c-focus",
+        key: "focus",
+        title: "Focus",
+        column: "todo",
+        archived: false,
+      },
+      {
+        id: "c-blocker",
+        key: "blocker",
+        title: null,
+        column: null,
+        archived: true,
+      },
+    ],
+    edges: [{ from: "c-focus", to: "c-blocker", kind: "wait" }],
+    waits_on_focus: "not_read",
+    left_out: {
+      cards: 0,
+      not_shown: 1,
+      ties_unread: false,
+      links_elsewhere: 0,
+      waits_elsewhere: 0,
+      waits_out_of_sight: 0,
+      duties_unreadable: 0,
+    },
+  };
+
+  it("over IPC, asks the graph command for the card and answers its graph", async () => {
+    const asked: [string, unknown][] = [];
+    mockIPC((cmd, args) => {
+      asked.push([cmd, args]);
+      return (args as { cardId?: string }).cardId === "c-focus" ? GRAPH : null;
+    });
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(client.kanbanCardGraph("c-focus")).resolves.toEqual(GRAPH);
+    await expect(client.kanbanCardGraph("c-none")).resolves.toBeNull();
+    expect(asked).toEqual([
+      ["hylla_kanban_card_graph", { cardId: "c-focus" }],
+      ["hylla_kanban_card_graph", { cardId: "c-none" }],
+    ]);
+  });
+
+  it("over HTTP, asks the graph route for the card and answers its graph", async () => {
+    const seen: { method?: string; url?: string }[] = [];
+    const { base, server } = await serve((req, _body, res) => {
+      seen.push({ method: req.method, url: req.url });
+      const id = new URL(req.url ?? "", "http://x").searchParams.get("id");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(id === "c-focus" ? GRAPH : null));
+    });
+    try {
+      const client = createHyllaClient({
+        transport: { kind: "http", baseUrl: base },
+      });
+      await expect(client.kanbanCardGraph("c-focus")).resolves.toEqual(GRAPH);
+      await expect(client.kanbanCardGraph("c-none")).resolves.toBeNull();
+      expect(
+        seen.map(({ method, url }) => {
+          const at = new URL(url ?? "", base);
+          return [method, at.pathname, at.searchParams.get("id")];
+        }),
+      ).toEqual([
+        ["GET", "/kanban_card_graph", "c-focus"],
+        ["GET", "/kanban_card_graph", "c-none"],
+      ]);
+    } finally {
+      await close(server);
+    }
   });
 });
 
@@ -312,7 +392,7 @@ describe("httpRequest transport primitive", () => {
 });
 
 /**
- * The `invoke` leg's hard deadline (DL-27 F1): a hung command rejects as a
+ * The `invoke` leg's hard deadline: a hung command rejects as a
  * typed `tauri` error rather than pending forever and latching a poller.
  */
 describe("tauriInvoke deadline and refusals", () => {
