@@ -74,14 +74,21 @@ const UPPER_IS_FROM: Record<KanbanCardEdgeKind, boolean> = {
   wait: true,
 };
 
-export function fromBoard(read: FlowRead): BoardFlowInput {
+/**
+ * @param columnLabel the words a column is said by, as the columns show it;
+ *   absent, a box says the column's id.
+ */
+export function fromBoard(
+  read: FlowRead,
+  columnLabel: (column: string) => string = (column) => column,
+): BoardFlowInput {
   const whole = !isCardRead(read);
   const index = new Map<string, number>();
   const nodes: FlowNodeContent[] = [];
   for (const card of read.cards) {
     if (index.has(card.id)) continue;
     index.set(card.id, nodes.length);
-    const where = card.column ?? "No column";
+    const where = card.column === null ? "No column" : columnLabel(card.column);
     nodes.push({
       id: card.id,
       title: card.title ?? card.key,
@@ -129,6 +136,32 @@ export function fromBoard(read: FlowRead): BoardFlowInput {
     whole,
     dropped,
   };
+}
+
+/**
+ * The read with only the cards `keep` names, and the edges between them;
+ * `left` counts the read's cards it leaves out. One pass over the cards and
+ * one over the edges. The read's own
+ * `left_out` and kind stay as they were: they say what the core left out,
+ * not what the board's choices did.
+ */
+export function narrowRead(
+  read: FlowRead,
+  keep: ReadonlySet<string>,
+): { readonly read: FlowRead; readonly left: number } {
+  const all = new Set(read.cards.map((card) => card.id));
+  const cards = read.cards.filter((card) => keep.has(card.id));
+  const kept = new Set(cards.map((card) => card.id));
+  // An edge goes out with a card it ties; an end that is no card of the read
+  // stays, so the view still says that tie could not be drawn.
+  const out = (id: string) => all.has(id) && !kept.has(id);
+  const edges = read.edges.filter((edge) => !out(edge.from) && !out(edge.to));
+  return { read: { ...read, cards, edges }, left: all.size - kept.size };
+}
+
+/** How many cards the board's search, filters and run choice leave out. */
+export function narrowedWords(left: number): string {
+  return `${count(left, "card", "cards")} the board's search, filters and run choice leave out.`;
 }
 
 /**

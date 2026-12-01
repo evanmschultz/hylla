@@ -35,6 +35,19 @@ await vi.hoisted(async () => {
   });
 });
 
+// The test's engine has no worker: each layout asked is recorded by its
+// box and tie counts, and fails as it would without one.
+const { laidOut } = vi.hoisted(() => ({ laidOut: [] as string[] }));
+vi.mock("@/features/flow/layout/levelLayoutClient", () => ({
+  createLevelLayoutClient: () => ({
+    layout: (graph: { width: Float64Array; upper: Int32Array }) => {
+      laidOut.push(`${graph.width.length} boxes, ${graph.upper.length} ties`);
+      return Promise.reject(new Error("no worker in the test"));
+    },
+    dispose: () => {},
+  }),
+}));
+
 const ID = (key: string) => `hylla.work@main/card/${key}`;
 
 let board: KanbanBoard;
@@ -141,7 +154,11 @@ beforeEach(() => {
             column: c.column,
             archived: false,
           })),
-          edges: [],
+          edges: board.free_cards.flatMap((c) =>
+            c.parent === undefined
+              ? []
+              : [{ from: c.id, to: c.parent, kind: "parent" }],
+          ),
           left_out: {
             cards: 0,
             not_shown: 0,
@@ -184,6 +201,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearMocks();
+  laidOut.length = 0;
 });
 
 function page() {
@@ -938,6 +956,36 @@ describe("the board's layout", () => {
     await screen.findByRole("region", { name: "Backlog" });
     expect(screen.queryByTestId("flow-status")).toBeNull();
     expect(kept.get("kanban.layout")).toBe("board");
+  });
+
+  it("draws in Flow every card and tie read, and only the columns' cards while a search narrows the board", async () => {
+    board.free_cards.push(
+      { ...card("s", "backlog", 60, null), parent: ID("a") },
+      card("h", "later", 70, null),
+    );
+    kept.set("kanban.layout", "flow");
+    page();
+    // A sub-card, its tie to its parent, and a card in a hidden column too.
+    await waitFor(() =>
+      expect(laidOut[laidOut.length - 1]).toBe("6 boxes, 1 ties"),
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Search cards" }),
+    );
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "Card c " },
+    });
+    await waitFor(() =>
+      expect(laidOut[laidOut.length - 1]).toBe("1 boxes, 0 ties"),
+    );
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "" },
+    });
+    await waitFor(() =>
+      expect(laidOut[laidOut.length - 1]).toBe("6 boxes, 1 ties"),
+    );
   });
 
   it("opens on the layout saved on this device", async () => {

@@ -29,7 +29,7 @@ import {
   levelLayout,
   type PackedLevelGraph,
 } from "./layout/levelLayout";
-import { boardFlowState } from "./useBoardFlow";
+import { type BoardFlowState, boardFlowState } from "./useBoardFlow";
 
 /** Each layout asked of the worker; the test lays it out on the page. */
 const { laidOut } = vi.hoisted(() => ({
@@ -107,8 +107,14 @@ const BOARD: KanbanBoardGraph = {
   },
 };
 
-function Held({ opened }: { opened: string[] }) {
-  const [flow] = useState(() => boardFlowState(BOARD));
+function Held({
+  opened,
+  flow: given,
+}: {
+  opened: string[];
+  flow?: BoardFlowState;
+}) {
+  const [flow] = useState(() => given ?? boardFlowState(BOARD));
   const [direction, setDirection] = useState<FlowDirection>(
     DEFAULT_FLOW_DIRECTION,
   );
@@ -125,10 +131,10 @@ function Held({ opened }: { opened: string[] }) {
   );
 }
 
-async function setup(width = 1200) {
+async function setup(width = 1200, flow?: BoardFlowState) {
   vi.stubGlobal("ResizeObserver", observerOf(width));
   const opened: string[] = [];
-  render(<Held opened={opened} />);
+  render(<Held opened={opened} flow={flow} />);
   await screen.findAllByRole("button", { name: "Card a" });
   // A box's name says it is selected or pinned, so it is found by its index.
   const box = (id: string) =>
@@ -154,6 +160,43 @@ const directions = () =>
     .map((r) => `${r.textContent} ${r.getAttribute("aria-checked")}`);
 
 describe("BoardFlowPane", () => {
+  it("keeps the last graph drawn when a later read failed, and says so in its own status line", async () => {
+    const ready = boardFlowState(BOARD);
+    if (ready.state !== "ready") throw new Error(ready.state);
+    const why =
+      "Could not read the board's cards and ties: the link dropped — the last graph read stays shown.";
+    const { box } = await setup(1200, { ...ready, error: why });
+    expect(box("a")).not.toBeNull();
+    const line = screen.getByRole("status", {
+      name: "Latest flow unavailable",
+    });
+    expect(line.textContent).toBe(why);
+    expect(screen.getByTestId("flow-status").textContent).toBe(
+      "4 cards · 2 ties",
+    );
+  });
+
+  it("says no failure line while the graph is current", async () => {
+    await setup();
+    expect(
+      screen.queryByRole("status", { name: "Latest flow unavailable" }),
+    ).toBeNull();
+  });
+
+  it("says in the count line how many cards the board's choices leave out", async () => {
+    const narrowed = boardFlowState(BOARD, {
+      keep: new Set(["a", "b", "c"]),
+      columnLabel: (id) => id,
+    });
+    if (narrowed.state !== "ready") throw new Error(narrowed.state);
+    await setup(1200, narrowed);
+    await waitFor(() =>
+      expect(screen.getByTestId("flow-status").textContent).toBe(
+        "3 cards · 2 ties 1 card the board's search, filters and run choice leave out.",
+      ),
+    );
+  });
+
   it("lights the chain on a first click and pins on the second, never on hover", async () => {
     const { box, marks } = await setup();
     expect(marks()).toBe("a: b: c: d:");

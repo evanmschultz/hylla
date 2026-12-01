@@ -26,7 +26,11 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { BoardFlowPane } from "@/features/flow/BoardFlowPane";
-import { BOARD_FLOW_WORDS, useBoardFlow } from "@/features/flow/useBoardFlow";
+import {
+  BOARD_FLOW_WORDS,
+  type FlowShape,
+  useBoardFlow,
+} from "@/features/flow/useBoardFlow";
 import { useBoardHome } from "@/lib/boardHome";
 import {
   type BoardSearchMode,
@@ -93,10 +97,13 @@ import { BoardContexts, type BoardSessions } from "./boardNames";
 import {
   type BoardFilter,
   cardAuthors,
+  columnsShown,
   compareCards,
+  isFiltered,
   NO_FILTER,
   type ShownSort,
   SORT_LABEL,
+  shownCardIds,
   viewBoard,
 } from "./boardView";
 import { namesInWords } from "./Composer";
@@ -356,7 +363,6 @@ export default function KanbanPage({
         : null,
     [layout, boardHere, seam],
   );
-  const flow = useBoardFlow(readFlow, BOARD_FLOW_WORDS, reads);
   const [flowDirection, chooseFlowDirection] = useBoardFlowDirection();
   // Every picker on the board lists these sessions and may take one off the
   // list; the board reads again so every picker shows the list as it is,
@@ -845,6 +851,25 @@ export default function KanbanPage({
     () => (board === null ? [] : cardAuthors(board, shownRunId, filter.text)),
     [board, shownRunId, filter.text],
   );
+  // The flow is the board as a graph: every card and tie read, sub-cards and
+  // hidden columns too. While a search or a filter narrows the board, it
+  // draws only the cards the columns draw for it and the chosen run. Each
+  // column is said by the words the columns use.
+  const columns = board?.columns;
+  const narrowed = isFiltered(filter);
+  const flowShape = useMemo<FlowShape>(
+    () => ({
+      keep:
+        view === null || !narrowed
+          ? null
+          : shownCardIds(
+              columnsShown(view.board, shownRunId, filter.column, view.within),
+            ),
+      columnLabel: (id) => columnLabel(columns ?? [], id),
+    }),
+    [view, narrowed, shownRunId, filter.column, columns],
+  );
+  const flow = useBoardFlow(readFlow, BOARD_FLOW_WORDS, reads, flowShape);
 
   // A board read before the tap may lack the question, so that one is refreshed
   // and only a read taken after the tap can say the question is gone.

@@ -193,7 +193,7 @@ describe("useBoardFlow", () => {
     expect(f.asked).toEqual(["a", "b"]);
   });
 
-  it("reads again each time the board changes, keeps the last graph shown meanwhile, and ignores a stale answer", async () => {
+  it("reads one at a time, and once more after it when the board changed meanwhile", async () => {
     const f = fakeReads();
     const { result, rerender } = renderHook(
       ({ version }: { version: number }) =>
@@ -207,25 +207,110 @@ describe("useBoardFlow", () => {
     rerender({ version: 1 });
     expect(f.asked).toEqual(["board"]);
 
-    // Two changes before either read answers: the older read is stale.
+    // Three changes while one read runs: no read starts beside it, the last
+    // graph stays shown, and its answer is shown when it comes.
     rerender({ version: 2 });
     rerender({ version: 3 });
-    expect(f.asked).toEqual(["board", "board", "board"]);
-    expect(ids(result.current)).toEqual(["a"]);
-    await f.answer("board", boardOf("a", "b", "c"), 1);
-    expect(ids(result.current)).toEqual(["a", "b", "c"]);
-    await f.answer("board", boardOf("a", "b"), 0);
-    expect(ids(result.current)).toEqual(["a", "b", "c"]);
-
-    // A failed read says so; the next change that reads clears it.
     rerender({ version: 4 });
+    expect(f.asked).toEqual(["board", "board"]);
+    expect(ids(result.current)).toEqual(["a"]);
+    await f.answer("board", boardOf("a", "b"));
+    expect(ids(result.current)).toEqual(["a", "b"]);
+
+    // Then exactly one more read, for all three changes.
+    expect(f.asked).toEqual(["board", "board", "board"]);
+    await f.answer("board", boardOf("a", "b", "c"));
+    expect(ids(result.current)).toEqual(["a", "b", "c"]);
+    expect(f.asked).toEqual(["board", "board", "board"]);
+  });
+
+  it("waits for the read on its way before it reads another graph, and shows only the newest graph", async () => {
+    const f = fakeReads();
+    const { result, rerender } = renderHook(
+      ({ id }: { id: string }) => useBoardFlow(f.of(id), CARD_FLOW_WORDS),
+      { initialProps: { id: "a" } },
+    );
+    rerender({ id: "b" });
+    rerender({ id: "c" });
+    expect(f.asked).toEqual(["a"]);
+    await f.answer("a", graphOf("a"));
+    expect(result.current.state).toBe("loading");
+    expect(f.asked).toEqual(["a", "c"]);
+    await f.answer("c", graphOf("c"));
+    expect(ids(result.current)).toEqual(["c"]);
+  });
+
+  it("keeps the last graph drawn when a later read fails, and says the failure beside it", async () => {
+    const f = fakeReads();
+    const { result, rerender } = renderHook(
+      ({ version }: { version: number }) =>
+        useBoardFlow(f.of("board"), BOARD_FLOW_WORDS, version),
+      { initialProps: { version: 1 } },
+    );
+    await f.answer("board", boardOf("a"));
+    expect(result.current.state === "ready" && result.current.error).toBe(null);
+
+    rerender({ version: 2 });
     await f.refuse("board", new Error("the link dropped"));
-    expect(result.current).toEqual({
-      state: "error",
-      words: "Could not read the board's cards and ties: the link dropped",
-    });
-    rerender({ version: 5 });
+    expect(ids(result.current)).toEqual(["a"]);
+    expect(result.current.state === "ready" && result.current.error).toBe(
+      "Could not read the board's cards and ties: the link dropped — the last graph read stays shown.",
+    );
+
+    // The next read that lands clears it.
+    rerender({ version: 3 });
     await f.answer("board", boardOf("d"));
     expect(ids(result.current)).toEqual(["d"]);
+    expect(result.current.state === "ready" && result.current.error).toBe(null);
+  });
+
+  it("shows only the cards it is told to keep, and says how many it leaves out", async () => {
+    const f = fakeReads();
+    const label = (id: string) => (id === "Ready" ? "Ready to start" : id);
+    const { result, rerender } = renderHook(
+      ({ keep }: { keep: ReadonlySet<string> | null }) =>
+        useBoardFlow(f.of("board"), BOARD_FLOW_WORDS, 1, {
+          keep,
+          columnLabel: label,
+        }),
+      {
+        initialProps: {
+          keep: new Set(["a", "c"]) as ReadonlySet<string> | null,
+        },
+      },
+    );
+    await f.answer("board", {
+      ...boardOf("a", "b", "c"),
+      edges: [
+        { from: "b", to: "a", kind: "parent" },
+        { from: "c", to: "a", kind: "link" },
+      ],
+    });
+    const first = result.current;
+    if (first.state !== "ready") throw new Error(first.state);
+    expect(ids(first)).toEqual(["a", "c"]);
+    expect(first.input.edges.map((e) => e.id)).toEqual(["link:c->a"]);
+    expect(first.input.nodes[0].detail).toBe("Ready to start");
+    expect(first.leftOut).toEqual([
+      "1 card the board's search, filters and run choice leave out.",
+    ]);
+
+    // The same cards kept again, in a new set, map nothing again.
+    rerender({ keep: new Set(["c", "a"]) });
+    expect(result.current.state === "ready" && result.current.input).toBe(
+      first.input,
+    );
+
+    // A narrower set maps the same read again, with no new read.
+    rerender({ keep: new Set(["b"]) });
+    expect(ids(result.current)).toEqual(["b"]);
+    rerender({ keep: new Set() });
+    expect(result.current).toEqual({
+      state: "empty",
+      words: `${EMPTY_WORDS} 3 cards the board's search, filters and run choice leave out.`,
+    });
+    rerender({ keep: null });
+    expect(ids(result.current)).toEqual(["a", "b", "c"]);
+    expect(f.asked).toEqual(["board"]);
   });
 });

@@ -42,10 +42,10 @@ import {
   attachmentCount,
   columnLabel,
   layoutBoard,
-  onBoardFace,
   subCardCounts,
 } from "./board";
 import {
+  columnsShown,
   DEFAULT_SORT,
   MATCH_MARK,
   type MatchMark,
@@ -904,20 +904,9 @@ export function KanbanBoardView({
   const layout = layoutBoard(board, runId);
   const shownBoard =
     shown ?? viewBoard(board, runId, DEFAULT_SORT, NO_FILTER).board;
-  const shownColumns = layoutBoard(shownBoard, runId).columns;
-  const drawnColumns = shownColumns.filter(
-    (c) => onlyColumn === null || c.name === onlyColumn,
-  );
-  // A sub-card is drawn on a column only as a search result named in
-  // `within`, whatever `shown` holds; otherwise it shows only in its parent's
-  // opened card ({@link onBoardFace}). The filter runs before the window is
-  // cut, so the count and every page are of the cards the column shows.
-  const columns = drawnColumns.map((c) => {
-    const boardCards = c.boardCards.filter(
-      (card) => onBoardFace(card) || within?.has(card.id) === true,
-    );
-    return { ...c, count: c.cards.length + boardCards.length, boardCards };
-  });
+  // The filter runs before the window is cut, so the count and every page
+  // are of the cards the column shows.
+  const columns = columnsShown(shownBoard, runId, onlyColumn, within);
   const subCards = useMemo(() => subCardCounts(board), [board]);
   const kinds = useSteady(board.card_kinds ?? NO_KINDS, sameKinds);
   // What each card is handed stays the same while it shows the same, so a

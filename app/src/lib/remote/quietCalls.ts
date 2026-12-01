@@ -17,6 +17,10 @@ export const QUIET_CALLS: ReadonlyMap<string, string> = new Map([
     "the board reader asks it only after a mark moved, or on its own refresh",
   ],
   [
+    "hylla_kanban_board_graph",
+    "the board's Flow layout asks it after each board read, one at a time",
+  ],
+  [
     "hylla_workflow_events",
     "the runs feed's timer asks it, at the desktop's declared cadence",
   ],

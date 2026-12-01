@@ -11,7 +11,8 @@
  * The header holds the direction choice; a new direction lays the same graph
  * out again and keeps what is picked. A newer graph keeps the last drawing on
  * screen until its own layout is done, and keeps what is picked while the
- * graph still holds it.
+ * graph still holds it. When a later read fails, the graph read last stays
+ * drawn and a status line of its own says the failure.
  */
 
 import {
@@ -51,6 +52,8 @@ type Laid =
     };
 
 export const LAYING_OUT_WORDS = "Laying out the cards…";
+/** The name of the line that says a later read failed. */
+export const FLOW_OLD = "Latest flow unavailable";
 
 export function BoardFlowPane({
   flow,
@@ -156,6 +159,17 @@ export function BoardFlowPane({
         </p>
         <FlowDirectionChoice value={direction} onChange={onDirectionChange} />
       </div>
+      {flow.state === "ready" && flow.error !== null && (
+        <p
+          className="px-4 pb-2 text-body text-destructive"
+          role="status"
+          aria-label={FLOW_OLD}
+          data-tone="error"
+          data-testid="flow-read-error"
+        >
+          {flow.error}
+        </p>
+      )}
       {/* Sized by the pane, not by its drawing: the surface fills it whole. */}
       <div className="relative min-h-80 flex-1">
         {flow.state === "ready" && drawn !== null && (

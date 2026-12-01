@@ -9,6 +9,7 @@ import {
   type FlowRead,
   fromBoard,
   leftOutWords,
+  narrowRead,
   shownWords,
 } from "./fromBoard";
 import { levelLayout } from "./layout/levelLayout";
@@ -305,6 +306,91 @@ describe("fromBoard", () => {
         );
       });
     }
+  });
+});
+
+describe("a box's column", () => {
+  it("says the column by the words the columns show, and says no column in words", () => {
+    const g = read(
+      [card("a", { column: "in_progress" }), card("b", { column: null })],
+      [],
+    );
+    const labels = new Map([["in_progress", "Running"]]);
+    const label = (id: string) => labels.get(id) ?? id;
+    expect(fromBoard(g, label).nodes.map((n) => n.detail)).toEqual([
+      "Running",
+      "No column",
+    ]);
+    expect(
+      fromBoard(
+        read([card("a", { column: "in_progress", archived: true })], []),
+        label,
+      ).nodes[0].detail,
+    ).toBe("Running · archived");
+    // With no labels given, the id is all there is to say.
+    expect(fromBoard(g).nodes[0].detail).toBe("in_progress");
+  });
+});
+
+describe("narrowRead", () => {
+  it("keeps the cards named and the ties among them, and counts the cards it leaves out", () => {
+    const g = read(
+      [card("a"), card("b"), card("c"), card("d")],
+      [
+        { from: "b", to: "a", kind: "parent" },
+        { from: "c", to: "b", kind: "parent" },
+        { from: "d", to: "a", kind: "wait" },
+        { from: "a", to: "gone", kind: "link" },
+      ],
+    );
+    const cases: {
+      name: string;
+      keep: string[];
+      cards: string[];
+      edges: string[];
+      left: number;
+    }[] = [
+      {
+        name: "every card kept",
+        keep: ["a", "b", "c", "d"],
+        cards: ["a", "b", "c", "d"],
+        edges: ["b>a", "c>b", "d>a", "a>gone"],
+        left: 0,
+      },
+      {
+        name: "one card of a chain left out",
+        keep: ["a", "c", "d"],
+        cards: ["a", "c", "d"],
+        edges: ["d>a", "a>gone"],
+        left: 1,
+      },
+      {
+        name: "a kept id the read does not hold",
+        keep: ["a", "zz"],
+        cards: ["a"],
+        edges: ["a>gone"],
+        left: 3,
+      },
+      { name: "nothing kept", keep: [], cards: [], edges: [], left: 4 },
+    ];
+    for (const c of cases) {
+      const out = narrowRead(g, new Set(c.keep));
+      expect(
+        out.read.cards.map((k) => k.id),
+        c.name,
+      ).toEqual(c.cards);
+      expect(
+        out.read.edges.map((e) => `${e.from}>${e.to}`),
+        c.name,
+      ).toEqual(c.edges);
+      expect(out.left, c.name).toBe(c.left);
+      // The read's own counts and kind are kept as they were.
+      expect(out.read.left_out, c.name).toBe(g.left_out);
+      expect("waits_on_focus" in out.read, c.name).toBe(true);
+    }
+    expect("waits_on_focus" in narrowRead(wholeBoard(g), new Set()).read).toBe(
+      false,
+    );
   });
 });
 
