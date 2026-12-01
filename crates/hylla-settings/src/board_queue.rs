@@ -438,7 +438,9 @@ impl BoardQueue {
 
     /// The one name an escalation goes to: the first entry of `holds_by` that names one
     /// name, by its current name. With none, the bound session `holds_by` matches that was
-    /// seen last, else the words of [`HoldsBy::describe`].
+    /// seen last, else the words of [`HoldsBy::describe`]. "Last" compares the parsed
+    /// times ([`crate::rfc3339_instant`]), then the names; a time that does not parse never
+    /// wins over one that does.
     #[must_use]
     pub fn escalation_name(&self, names: &BoardNames) -> String {
         if let Some(first) = self.holds_by.literals().first() {
@@ -447,7 +449,7 @@ impl BoardQueue {
         names
             .identities()
             .filter(|identity| self.holds(names, &identity.name))
-            .max_by(|a, b| a.last_seen.cmp(&b.last_seen))
+            .max_by_key(|identity| (crate::rfc3339_instant(&identity.last_seen), &identity.name))
             .map_or_else(
                 || self.holds_by.describe(),
                 |identity| identity.name.clone(),
@@ -936,6 +938,47 @@ mod tests {
             only.escalation_name(&BoardNames::default()),
             "`orch{n}` (orch1, orch2, …)"
         );
+    }
+
+    /// The clock writes a time with its trailing zeros cut, so two times within one
+    /// second can differ in length and their text order is not their time order. The
+    /// session seen last wins by its time; on one instant the name last in order wins;
+    /// a time that does not parse never wins over one that does. Each case's older
+    /// session has the larger name, so a pick that missed the time would choose it.
+    #[test]
+    fn an_escalation_goes_to_the_session_seen_last_by_time_not_by_text() {
+        let at = |nanos: u32| {
+            time::OffsetDateTime::new_utc(
+                time::Date::from_calendar_date(2026, time::Month::December, 1).expect("date"),
+                time::Time::from_hms_nano(10, 0, 0, nanos).expect("time"),
+            )
+            .format(&time::format_description::well_known::Rfc3339)
+            .expect("format")
+        };
+        assert!(
+            at(123_450_000).ends_with(":00.12345Z"),
+            "the clock cuts zeros"
+        );
+        let queue = queue_held_by(HoldsBy::patterns(["orch{n}"]));
+        for (case, older, newer) in [
+            (
+                "a whole second, then half a second on",
+                at(0),
+                at(500_000_000),
+            ),
+            (
+                "a microsecond that ends in zero",
+                at(123_450_000),
+                at(123_457_000),
+            ),
+            ("one nanosecond apart", at(100), at(101)),
+            ("a time that does not parse", "not a time".to_owned(), at(0)),
+        ] {
+            let names = bound(vec![identity("orch9", &older), identity("orch2", &newer)]);
+            assert_eq!(queue.escalation_name(&names), "orch2", "{case}");
+        }
+        let names = bound(vec![identity("orch2", &at(7)), identity("orch9", &at(7))]);
+        assert_eq!(queue.escalation_name(&names), "orch9", "one instant");
     }
 
     /// Every name that may hold the queue: each entry naming one name, then each bound

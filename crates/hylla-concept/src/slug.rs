@@ -1,14 +1,13 @@
-//! `ConceptSlug` — the concept identity that doubles as `concept_id`
-//! (SPEC §1.1.18, §4.10, §7).
+//! `ConceptSlug` — the concept identity that doubles as `concept_id`.
 //!
 //! Concept slugs use the same lowercase-kebab normalization as document
 //! section slugs (`hylla_model::slug::derive_slug`), but deliberately do
 //! NOT go through the section-slug deduper: "this same-title
 //! disambiguation rule does NOT apply to concept `slug`s ... concept names
 //! are unique within the registry by design, so concept slugs never get a
-//! disambiguation suffix" (SPEC §6.9 note). A name that collides with an
+//! disambiguation suffix". A name that collides with an
 //! existing concept's slug is exactly the ONE-global-physical-node-per-slug
-//! case (SPEC §1.1.18) — it must resolve to the SAME identity, not a
+//! case — it must resolve to the SAME identity, not a
 //! disambiguated new one.
 
 use std::fmt;
@@ -18,7 +17,7 @@ use smol_str::SmolStr;
 
 /// A stable, corpus-unique concept identity — the exclusive cross-artifact
 /// join key (`external_refs` are auxiliary navigation metadata only, never
-/// join keys per SPEC §1.1.18).
+/// join keys).
 ///
 /// Newtype over `SmolStr` (not `String`) to match the workspace's identity-
 /// key conventions (e.g. `hylla_model::NodeId`) — concept slugs are short
@@ -30,10 +29,10 @@ impl ConceptSlug {
     /// Derives a `ConceptSlug` from a raw concept name using the same
     /// lowercase-kebab normalization as document section slugs
     /// (`hylla_model::derive_slug`), but WITHOUT the section-slug deduper:
-    /// concept slugs never get a disambiguation suffix (SPEC §6.9 note) —
+    /// concept slugs never get a disambiguation suffix —
     /// two artifacts proposing "Binary Search" and "binary search" must
     /// collapse to the identical slug so the ONE-global-node-per-slug
-    /// upsert (SPEC §1.1.18) can recognize them as the same concept.
+    /// upsert can recognize them as the same concept.
     pub fn derive(name: &str) -> Self {
         Self(SmolStr::from(hylla_model::derive_slug(name)))
     }
@@ -73,7 +72,7 @@ mod tests {
 
     #[test]
     fn different_casing_and_spacing_collapse_to_the_same_slug() {
-        // This is the whole point of §1.1.18's one-node-per-slug rule: two
+        // This is the whole point of the one-node-per-slug rule: two
         // artifacts proposing superficially different names for the same
         // concept must resolve to one identity.
         let a = ConceptSlug::derive("Binary Search");
