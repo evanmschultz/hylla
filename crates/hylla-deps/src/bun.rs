@@ -211,7 +211,8 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
         }
     }
     // The root project is a package only when it declares a name and a
-    // version; without both, its required requests are each unresolved.
+    // version; without both it starts no edge, and only a required request
+    // the lock does not pin is unresolved.
     if let Some(root) = members.get("") {
         let needs = workspace_needs(Some(root));
         match (&root.name, &root.version) {
@@ -223,7 +224,9 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
                 let name = name.as_deref().unwrap_or_default();
                 for (dep, (required, range)) in &needs {
                     if *required {
-                        graph.unresolved(name, "", dep, range);
+                        let target = resolve(&placed, "", dep)
+                            .map(|t| (t.name.as_str(), t.resolution.as_str()));
+                        graph.required(name, "", dep, range, target);
                     }
                 }
             }
@@ -531,28 +534,14 @@ mod tests {
     }
 
     /// bun's own lock, whole, from https://github.com/oven-sh/bun/blob/main/bun.lock.
-    /// Its root declares no version, so its eleven requests give no edge and
-    /// are each unresolved, from the root with no version.
+    /// Its root declares no version, so its requests give no edge; the lock
+    /// pins each of them, so none is unresolved.
     #[test]
     fn a_real_bun_lock_reads_every_pin_and_exact_edge() {
         let graph = read(include_str!("../tests/fixtures/lockfiles/bun/bun.lock")).unwrap();
         assert_eq!(graph.packages.len(), 43);
         assert_eq!(graph.edges.len(), 38);
-        assert_eq!(graph.unresolved.len(), 11, "{:?}", graph.unresolved);
-        assert!(
-            graph
-                .unresolved
-                .iter()
-                .all(|u| u.from_package == "bun" && u.from_version.is_empty()),
-            "{:?}",
-            graph.unresolved
-        );
-        assert!(
-            graph
-                .unresolved
-                .iter()
-                .any(|u| u.dependency == "react" && u.requested == "18.3.1")
-        );
+        assert!(graph.unresolved.is_empty(), "{:?}", graph.unresolved);
         let edges = edges(&graph);
         assert!(edges.contains(&edge("bun-types", "@types/node", "26.2.0")));
         assert!(edges.contains(&edge("esbuild", "@esbuild/linux-x64", "0.21.5")));

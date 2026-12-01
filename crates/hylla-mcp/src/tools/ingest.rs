@@ -1600,6 +1600,7 @@ impl From<&hylla_ingest::report::EmbeddingOmission> for IneligibleOmissionDto {
                 hylla_ingest::report::EmbeddingOmissionReason::DeclaredNotUnit => {
                     "declared_not_unit"
                 }
+                hylla_ingest::report::EmbeddingOmissionReason::LockFile => "lock_file",
             },
         }
     }

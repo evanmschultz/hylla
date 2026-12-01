@@ -6,8 +6,8 @@
 //! `optional-dependencies` and `dev-dependencies`. The root project is the
 //! package whose source is `{ editable = "." }` or `{ virtual = "." }`; its
 //! `[package.metadata]` records what it declares. A package with no version
-//! (a project whose version is dynamic) pins nothing: each dependency it
-//! requires is unresolved, from it with an empty version.
+//! (a project whose version is dynamic) pins nothing and starts no edge; a
+//! dependency it requires that the lock pins is resolved.
 //!
 //! uv writes a dependency's `version` only when several versions of that
 //! name are locked; with none written, the dependency is the one version
@@ -130,10 +130,8 @@ impl ManifestParser for UvManifestParser {
                     (None, [only]) => Some(*only),
                     (None, _) => None,
                 };
-                match to_version {
-                    Some(v) if !version.is_empty() => graph.edge(&name, version, &to_package, v),
-                    _ => graph.unresolved(&name, version, &to_package, &requested(dep)),
-                }
+                let target = to_version.map(|v| (to_package.as_str(), v));
+                graph.required(&name, version, &to_package, &requested(dep), target);
             }
         }
         Ok(graph.finish())
@@ -410,17 +408,14 @@ source = { registry = "https://pypi.org/simple" }
         );
     }
 
-    /// A root with no version pins nothing, yet it declares, and each
-    /// dependency it requires is unresolved from it with an empty version.
+    /// A root with no version pins nothing and starts no edge, yet it
+    /// declares, and a dependency it requires that the lock pins is resolved.
     #[test]
-    fn a_root_with_no_version_pins_nothing_and_its_requests_are_unresolved() {
+    fn a_root_with_no_version_pins_nothing_and_its_pinned_requests_are_resolved() {
         let lock = "version = 1\n\n[[package]]\nname = \"ws\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"Six\" }]\n\n[package.metadata]\nrequires-dist = [{ name = \"Six\", specifier = \"==1.17.0\" }]\n\n[[package]]\nname = \"six\"\nversion = \"1.17.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n";
         assert_eq!(pins(lock), vec![pin("six", "1.17.0")]);
         assert!(edges(lock).is_empty());
-        assert_eq!(
-            unresolved(lock),
-            vec![("ws".into(), String::new(), "six".into(), String::new())]
-        );
+        assert!(unresolved(lock).is_empty(), "{:?}", unresolved(lock));
         assert_eq!(
             UvManifestParser.parse_lock_declared(lock).unwrap(),
             vec![DeclaredDep {

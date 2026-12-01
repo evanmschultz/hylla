@@ -5235,6 +5235,164 @@ mod tests {
         assert_eq!(lockfile_nodes, want, "every lockfile keeps its node");
     }
 
+    /// The developer's rule: a lock file is never embedded or summarized,
+    /// only navigated. An ingest of a lock file of each kind family, on the
+    /// embedding pipeline at a split size each lock file exceeds, sends no byte
+    /// of any of them to the provider, splits none of them, and plans no
+    /// vector for a lock file or a package node.
+    #[tokio::test]
+    async fn no_lock_file_byte_reaches_the_embedding_provider() {
+        let locks: [(&str, Vec<u8>); 10] = [
+            ("Cargo.lock", lockfile_fixture("cargo/lock.toml")),
+            (
+                "npm/package-lock.json",
+                br#"{ "lockfileVersion": 3, "packages": { "": { "name": "app", "version": "1.0.0", "dependencies": { "left-pad": "^1.3.0" } }, "node_modules/left-pad": { "version": "1.3.0", "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz" } } }"#
+                    .to_vec(),
+            ),
+            (
+                "pnpm/pnpm-lock.yaml",
+                lockfile_fixture("pnpm-tool-only/lock.yaml"),
+            ),
+            ("yarn/yarn.lock", lockfile_fixture("yarn-berry-real/yarn.lock")),
+            ("bun/bun.lock", lockfile_fixture("bun/bun.lock")),
+            ("go/go.sum", lockfile_fixture("go/go.sum")),
+            ("poetry/poetry.lock", lockfile_fixture("poetry/poetry.lock")),
+            (
+                "uv/uv.lock",
+                b"version = 1\n\n[[package]]\nname = \"app\"\nversion = \"1.0.0\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"six\" }]\n\n[[package]]\nname = \"six\"\nversion = \"1.17.0\"\nsource = { registry = \"https://pypi.org/simple\" }\nsdist = { url = \"https://files.pythonhosted.org/packages/six-1.17.0.tar.gz\" }\n"
+                    .to_vec(),
+            ),
+            (
+                "pdm/pdm.lock",
+                b"[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\ncontent_hash = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n\n[[package]]\nname = \"six\"\nversion = \"1.17.0\"\nrequires_python = \">=2.7\"\nsummary = \"Python 2 and 3 compatibility utilities\"\ngroups = [\"default\"]\n"
+                    .to_vec(),
+            ),
+            ("pipenv/Pipfile.lock", lockfile_fixture("pipenv/Pipfile.lock")),
+        ];
+        const SPLIT_CHARS: usize = 120;
+        let dir = TempDir::new().expect("tempdir");
+        for (at, body) in &locks {
+            assert!(body.len() > SPLIT_CHARS, "{at} exceeds the split size");
+            let path = dir.path().join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+            std::fs::write(path, body).expect("write lockfile");
+        }
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "pub fn only_code_is_embedded() -> u32 {\n    7\n}\n",
+        )
+        .expect("lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/locks-never-embedded", "main").unwrap();
+
+        let (base_url, calls) =
+            hylla_test_support::fixture_server::spawn_embeddings_server(|call| {
+                hylla_test_support::fixture_server::EmbeddingsReply::Vectors(
+                    call.inputs
+                        .iter()
+                        .map(|t| crate::testing::text_vector(t))
+                        .collect(),
+                )
+            });
+        let embedder = hylla_llm::OpenAiCompat::bounded(
+            format!("{base_url}/v1"),
+            crate::testing::MODEL,
+            None,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(5),
+            hylla_llm::DeclaredWidth {
+                width: crate::testing::dimension(),
+                request: false,
+            },
+        )
+        .expect("a loopback client builds");
+        let runtime = ContentEmbeddingRuntime::new(
+            embedder,
+            GuardConfig {
+                max_input_tokens: 8_192,
+                margin: 0,
+                batch: crate::testing::one_request_limits(),
+            },
+            TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
+            crate::testing::MODEL,
+            crate::testing::dimension(),
+            FallbackPolicy::Split,
+        )
+        .expect("validated runtime")
+        .with_split_size(std::num::NonZeroUsize::new(SPLIT_CHARS).unwrap())
+        .expect("split size under the cap");
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let report = pipeline(storage.clone(), blobs)
+            .with_content_embedding(runtime)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest");
+
+        let inputs: Vec<String> = calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .flat_map(|call| call.inputs.clone())
+            .collect();
+        assert!(
+            inputs.iter().any(|i| i.contains("only_code_is_embedded")),
+            "the code reached the provider, so the provider was asked: {inputs:?}"
+        );
+        for (at, body) in &locks {
+            let text = String::from_utf8_lossy(body);
+            let first_line = text.lines().find(|l| l.trim().len() >= 8).expect("a line");
+            for input in &inputs {
+                assert!(
+                    !text.contains(input.as_str()) && !input.contains(first_line),
+                    "bytes of {at} reached the provider: {input:?}"
+                );
+            }
+        }
+        assert!(
+            report.content_splits.units.is_empty(),
+            "no lock file is split for embedding: {:?}",
+            report.content_splits.units
+        );
+
+        let ineligible: HashMap<String, crate::report::EmbeddingOmissionReason> = report
+            .embedding
+            .ineligible()
+            .expect("the content pass ran")
+            .iter()
+            .map(|o| (o.node().to_owned(), o.reason()))
+            .collect();
+        let mut lock_nodes = 0;
+        let mut package_nodes = 0;
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            let node = node.expect("node row");
+            let kind = node.core.kind.as_str();
+            let id = node.core.id.to_string();
+            if kind.starts_with("build.Lockfile.") {
+                lock_nodes += 1;
+                assert_eq!(
+                    ineligible.get(&id),
+                    Some(&crate::report::EmbeddingOmissionReason::LockFile),
+                    "{id} ({kind}) is refused as a lock file"
+                );
+            } else if kind.starts_with("deps.") {
+                package_nodes += 1;
+                assert_eq!(
+                    ineligible.get(&id),
+                    Some(&crate::report::EmbeddingOmissionReason::NoContent),
+                    "{id} ({kind}) carries no text, so it is planned no vector"
+                );
+            }
+        }
+        assert_eq!(lock_nodes, locks.len(), "every lock file keeps its node");
+        assert!(package_nodes > 0, "the readable locks gave package nodes");
+    }
+
     /// The files `report` names as left out for `reason`, in report order.
     fn not_read_as(report: &IngestReport, reason: crate::not_read::NotReadReason) -> Vec<&str> {
         report

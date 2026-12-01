@@ -9,12 +9,13 @@
 //! malformed or non-UTF-8 file) keeps its node and stops nothing: the refusal
 //! is logged at WARN and named on that file's [`LockfileDependencyReport`],
 //! and the ingest goes on. A `package-lock.json` beside an
-//! `npm-shrinkwrap.json` is not read either, as npm does not read it: that is
-//! logged at INFO and marked [`LockfileNotRead::shadowed`]. See
+//! `npm-shrinkwrap.json`, or a `bun.lockb` beside a `bun.lock`, is not read
+//! either, as its package manager does not read it: that is logged at INFO
+//! and marked [`LockfileNotRead::shadowed`]. See
 //! [`super::gh_actions::SurfaceWalker`] for why this is a separate flat
 //! walker rather than routing through [`crate::builder::code::CodeBuilder`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_deps::{
@@ -23,8 +24,8 @@ use hylla_deps::{
     PoetryManifestParser, UvManifestParser, YarnManifestParser, build_dependency_graph,
 };
 use hylla_model::{
-    ArtifactRef, Edge, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot,
-    SnapshotWindow,
+    ArtifactRef, Edge, LOCKFILE_KIND_PREFIX, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder,
+    Scope, Snapshot, SnapshotWindow,
 };
 use ignore::WalkBuilder;
 use smol_str::SmolStr;
@@ -54,9 +55,12 @@ const LOCKFILES: &[(&str, &str)] = &[
     ("Pipfile.lock", "Pipenv"),
 ];
 
-/// npm's lockfile, and the one it reads instead when both sit in one folder.
-const NPM_LOCK: &str = "package-lock.json";
-const NPM_SHRINKWRAP: &str = "npm-shrinkwrap.json";
+/// A lockfile its package manager ignores when another sits in the same
+/// folder: the ignored file, the file read in its place, the package manager.
+const SHADOWED: &[(&str, &str, &str)] = &[
+    ("package-lock.json", "npm-shrinkwrap.json", "npm"),
+    ("bun.lockb", "bun.lock", "bun"),
+];
 
 /// The ecosystem tag for `name`, or `None` if it is not a recognized
 /// lockfile.
@@ -195,12 +199,13 @@ pub struct LockfileNotRead {
     /// The reader that did not read it, by the lockfile kind's tag (`Pnpm`,
     /// `Bun`, ...).
     pub reader: String,
-    /// The reader's refusal, or the file npm reads in this one's place.
+    /// The reader's refusal, or the file its package manager reads in this
+    /// one's place.
     pub reason: String,
     /// True when the file is rightly not read because its package manager
     /// reads another file in its place (`npm-shrinkwrap.json` beside
-    /// `package-lock.json`): nothing is wrong, so it is logged at INFO and
-    /// the plain report leaves it out.
+    /// `package-lock.json`, `bun.lock` beside `bun.lockb`): nothing is
+    /// wrong, so it is logged at INFO and the plain report leaves it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shadowed: bool,
 }
@@ -354,7 +359,7 @@ impl LockfileWalker {
             core: NodeCore {
                 id,
                 scope: Scope::Artifact(artifact.clone()),
-                kind: format!("build.Lockfile.{}", lockfile.ecosystem).into(),
+                kind: format!("{LOCKFILE_KIND_PREFIX}{}", lockfile.ecosystem).into(),
                 name: name.into(),
                 locator: Some(locator),
                 content: None,
@@ -457,10 +462,18 @@ impl LockfileWalker {
         // is a real producer conflict → fail loud naming both lockfiles.
         let mut node_origin: HashMap<NodeId, NodeOrigin> = HashMap::new();
         let mut edge_origin: HashMap<EdgeIdentity, EdgeOrigin> = HashMap::new();
-        let shrinkwrapped: HashSet<Utf8PathBuf> = discovered
+        // Each ignored file's path, with why it is ignored.
+        let shadowed: HashMap<Utf8PathBuf, String> = discovered
             .iter()
-            .filter(|l| l.path.file_name() == Some(NPM_SHRINKWRAP))
-            .map(|l| l.path.with_file_name(NPM_LOCK))
+            .filter_map(|l| {
+                let name = l.path.file_name()?;
+                let (ignored, read, manager) =
+                    SHADOWED.iter().find(|(_, read, _)| *read == name)?;
+                Some((
+                    l.path.with_file_name(ignored),
+                    format!("{manager} reads {read} in this folder and ignores this file"),
+                ))
+            })
             .collect();
         for lockfile in discovered {
             let lockfile_node = self.lockfile_node(artifact, version, &lockfile)?;
@@ -475,13 +488,13 @@ impl LockfileWalker {
                 continue;
             };
             let unread = |reason: String| not_read(&lockfile, parser.ecosystem(), reason, false);
-            // npm reads `npm-shrinkwrap.json` and ignores `package-lock.json`
-            // beside it, so the ignored file's pins are not the project's.
-            if shrinkwrapped.contains(&lockfile.path) {
+            // A file its package manager ignores for another beside it pins
+            // nothing of the project's.
+            if let Some(reason) = shadowed.get(&lockfile.path) {
                 surface.dependency_reports.push(not_read(
                     &lockfile,
                     parser.ecosystem(),
-                    format!("npm reads {NPM_SHRINKWRAP} in this folder and ignores this file"),
+                    reason.clone(),
                     true,
                 ));
                 continue;
@@ -1006,8 +1019,8 @@ mod tests {
         assert_eq!(graph.packages_written, 43);
         assert_eq!(graph.edges_written, 38);
         assert_eq!(
-            graph.edges_unresolved, 11,
-            "the root declares no version, so its eleven requests are unresolved"
+            graph.edges_unresolved, 0,
+            "the root declares no version, yet the lock pins each of its requests"
         );
     }
 
@@ -1336,6 +1349,66 @@ mod tests {
                 .iter()
                 .any(|n| n.core.name.as_str() == "stale 1.0.0"),
             "the ignored file's pins are not written"
+        );
+    }
+
+    /// bun reads `bun.lock` and ignores `bun.lockb` beside it: the binary
+    /// file keeps its node, is marked shadowed and is no warning, as its
+    /// advice to write a text lock is already followed.
+    #[test]
+    fn a_bun_lockb_beside_a_bun_lock_is_shadowed_and_no_warning() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("bun.lock"),
+            r#"{ "lockfileVersion": 1, "workspaces": { "": { "name": "app", "dependencies": { "a": "^1.0.0" } } }, "packages": { "a": ["a@1.0.0"] } }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("bun.lockb"),
+            b"#!/usr/bin/env bun\nbun-lockfile-format-v0\n\x00\x01\xff",
+        )
+        .unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let events = std::sync::Arc::new(Events::default());
+        let surface = tracing::subscriber::with_default(events.clone(), || {
+            LockfileWalker
+                .walk_surface(&root, &artifact(), Snapshot::new(1))
+                .expect("walk_surface")
+        });
+        let report = |name: &str| {
+            surface
+                .dependency_reports
+                .iter()
+                .find(|r| r.path == name)
+                .unwrap_or_else(|| panic!("{name} has a report"))
+        };
+        assert_eq!(report("bun.lock").graph.packages_written, 1);
+        let ignored = report("bun.lockb");
+        assert_eq!(ignored.graph, DepGraphReport::default());
+        assert!(
+            ignored.not_read.as_ref().is_some_and(|w| w.reader == "Bun"
+                && w.shadowed
+                && w.reason.contains("bun reads bun.lock")),
+            "{ignored:?}"
+        );
+        assert!(
+            surface
+                .output
+                .nodes
+                .iter()
+                .any(|n| n.core.name.as_str() == "bun.lockb"),
+            "the shadowed file keeps its node"
+        );
+        let events = events.0.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.starts_with("level=INFO;") && e.contains("path=bun.lockb;")),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.starts_with("level=WARN;")),
+            "a shadowed lock is no warning: {events:?}"
         );
     }
 

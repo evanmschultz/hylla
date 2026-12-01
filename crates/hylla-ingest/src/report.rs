@@ -134,6 +134,7 @@ impl EmbeddingReceiptSeed {
                     EmbeddingOmissionReason::DeclaredNotUnit => {
                         EmbeddingOmissionReasonWire::DeclaredNotUnit
                     }
+                    EmbeddingOmissionReason::LockFile => EmbeddingOmissionReasonWire::LockFile,
                 },
             })
             .collect();
@@ -498,6 +499,8 @@ pub enum EmbeddingOmissionReason {
     NonUtf8Source,
     /// The language's declaration classes the kind container or graph-only.
     DeclaredNotUnit,
+    /// A lock file: navigated as a package graph, never embedded.
+    LockFile,
 }
 
 impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
@@ -507,6 +510,7 @@ impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
             EmbeddingIneligibleReason::NoContent => Self::NoContent,
             EmbeddingIneligibleReason::NonUtf8Source => Self::NonUtf8Source,
             EmbeddingIneligibleReason::DeclaredNotUnit => Self::DeclaredNotUnit,
+            EmbeddingIneligibleReason::LockFile => Self::LockFile,
         }
     }
 }
@@ -904,6 +908,7 @@ pub(crate) enum EmbeddingOmissionReasonWire {
     NoContent,
     NonUtf8Source,
     DeclaredNotUnit,
+    LockFile,
     #[serde(other)]
     Unknown,
 }
@@ -998,6 +1003,9 @@ impl EmbeddingRunReport {
                             EmbeddingOmissionReason::DeclaredNotUnit => {
                                 EmbeddingOmissionReasonWire::DeclaredNotUnit
                             }
+                            EmbeddingOmissionReason::LockFile => {
+                                EmbeddingOmissionReasonWire::LockFile
+                            }
                         },
                     })
                     .collect(),
@@ -1071,6 +1079,7 @@ impl EmbeddingRunReport {
                 EmbeddingOmissionReasonWire::DeclaredNotUnit => {
                     EmbeddingOmissionReason::DeclaredNotUnit
                 }
+                EmbeddingOmissionReasonWire::LockFile => EmbeddingOmissionReason::LockFile,
                 EmbeddingOmissionReasonWire::Unknown => return Ok(Self::unknown()),
             };
             projected_omissions.push(EmbeddingOmission {

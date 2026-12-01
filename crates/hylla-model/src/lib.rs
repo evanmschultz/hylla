@@ -53,8 +53,9 @@ pub use ids::{NodeId, NodeIdBuilder, escape_name_segment, unescape_name_segment}
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use never_ingested::{ENV_TEMPLATE_NAME, NEVER_INGESTED_NAME, is_never_ingested};
 pub use node::{
-    EmbeddingEligibility, EmbeddingIneligibleReason, ExternalCall, Node, NodeCore, NodeError,
-    PLAIN_TEXT_LABEL, SLOT_ANCHOR_KIND, SplitLabel, Validate, content_fingerprint, validate_all,
+    EmbeddingEligibility, EmbeddingIneligibleReason, ExternalCall, LOCKFILE_KIND_PREFIX, Node,
+    NodeCore, NodeError, PLAIN_TEXT_LABEL, SLOT_ANCHOR_KIND, SplitLabel, Validate,
+    content_fingerprint, validate_all,
 };
 pub use page::Page;
 pub use query::{EdgeQuery, NodeQuery, SnapshotPredicate};

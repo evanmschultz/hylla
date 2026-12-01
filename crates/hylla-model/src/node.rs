@@ -137,6 +137,14 @@ pub const SLOT_ANCHOR_KIND: &str = "registry.SlotAnchor";
 /// [`EmbeddingIneligibleReason::NoContent`] for a file that HAS bytes.
 pub const SOURCE_FILE_KIND: &str = "file.Source";
 
+/// The kind prefix of every lock file node, `build.Lockfile.<tag>`.
+///
+/// Public because the lock file surface mints its kinds under it and
+/// [`NodeCore::embedding_eligibility`] refuses every one of them: the developer
+/// ruled that a lock file is never enriched, with no embedding and no summary,
+/// only graph navigation.
+pub const LOCKFILE_KIND_PREFIX: &str = "build.Lockfile.";
+
 /// Whether a node may enter the structural-exit content-embedding pass.
 ///
 /// Purely STRUCTURAL: derived from `kind`/`content`/`locator` alone — no model,
@@ -208,6 +216,10 @@ pub enum EmbeddingIneligibleReason {
     /// would be a confident falsehood; the omission is a decode failure and is
     /// reported as one.
     NonUtf8Source,
+    /// A lock file, by its kind (`LOCKFILE_KIND_PREFIX`): read as a package
+    /// graph, never embedded however much text it holds. Like `Bookkeeping`,
+    /// it wins over content and locator.
+    LockFile,
     /// The node's language declares its parser kind a container or graph-only,
     /// so its raw content never becomes a content vector however much text it
     /// holds. Decided by the per-language declaration, never by
@@ -557,18 +569,20 @@ impl NodeCore {
     /// 1. `kind ==` [`SLOT_ANCHOR_KIND`], by exact full-kind equality and never
     ///    a prefix match ⇒ `Ineligible(Bookkeeping)` ALWAYS, even for a
     ///    malformed anchor carrying content and/or a locator.
-    /// 2. `content: Some(non-whitespace)` ⇒ `Eligible`.
-    /// 3. `content: Some(empty | whitespace-only)` ⇒ `Ineligible(NoContent)`
+    /// 2. `kind` under [`LOCKFILE_KIND_PREFIX`] ⇒ `Ineligible(LockFile)`
+    ///    ALWAYS: a lock file's whole-file locator never reaches the provider.
+    /// 3. `content: Some(non-whitespace)` ⇒ `Eligible`.
+    /// 4. `content: Some(empty | whitespace-only)` ⇒ `Ineligible(NoContent)`
     ///    EVEN IF a locator exists: `Some("")` explicitly asserts the node's own
     ///    text IS empty, so falling through to the locator would embed bytes the
     ///    node declared it does not carry.
-    /// 4. `content: None` + locator with `start_byte < end_byte` ⇒ `Eligible`
+    /// 5. `content: None` + locator with `start_byte < end_byte` ⇒ `Eligible`
     ///    (the mainline `doc.Section` shape); no locator, or an
     ///    empty/degenerate range ⇒ `Ineligible(NoContent)` — EXCEPT for
     ///    [`SOURCE_FILE_KIND`], whose producer blanks `content` only on a UTF-8
     ///    decode failure ⇒ `Ineligible(NonUtf8Source)`.
     ///
-    /// **Caller obligations (B1R).** Arm-4 `Eligible` REQUIRES resolving the
+    /// **Caller obligations (B1R).** Arm-5 `Eligible` REQUIRES resolving the
     /// EXACT locator-range bytes as embed input; `name`/`kind` substitution
     /// would persist a fabricated vector, and non-UTF-8 bytes there MUST yield a
     /// typed reported per-item outcome, never `from_utf8_lossy` (see
@@ -579,10 +593,13 @@ impl NodeCore {
     #[must_use]
     pub fn embedding_eligibility(&self) -> EmbeddingEligibility {
         use EmbeddingEligibility::{Eligible, Ineligible};
-        use EmbeddingIneligibleReason::{Bookkeeping, NoContent, NonUtf8Source};
+        use EmbeddingIneligibleReason::{Bookkeeping, LockFile, NoContent, NonUtf8Source};
 
         if self.kind == SLOT_ANCHOR_KIND {
             return Ineligible(Bookkeeping);
+        }
+        if self.kind.starts_with(LOCKFILE_KIND_PREFIX) {
+            return Ineligible(LockFile);
         }
         match self.content.as_deref() {
             Some(c) if !c.trim().is_empty() => Eligible,
@@ -1419,6 +1436,54 @@ mod tests {
             let node = shaped(kind, content, range);
             assert_eq!(node.embedding_eligibility(), expected, "{why}");
         }
+    }
+
+    #[test]
+    fn lock_file_kinds_are_never_embedded_table() {
+        // Rows: (kind, content, locator byte range, expected, why). Every
+        // `build.Lockfile.<tag>` is refused whatever it carries, by the
+        // prefix with its dot; a package node carries no text, so it is
+        // `NoContent`; a kind that only looks like a lock file keeps its
+        // structural answer.
+        const LOCK_FILE: EmbeddingEligibility =
+            EmbeddingEligibility::Ineligible(EmbeddingIneligibleReason::LockFile);
+        type Case = (&'static str, Option<&'static str>, Option<(u64, u64)>);
+        let cases: [(Case, EmbeddingEligibility, &str); 9] = [
+            (
+                ("build.Lockfile.Cargo", None, Some((0, 10))),
+                LOCK_FILE,
+                "whole file",
+            ),
+            (
+                ("build.Lockfile.Npm", None, Some((0, 10))),
+                LOCK_FILE,
+                "npm",
+            ),
+            (
+                ("build.Lockfile.Bun", Some("x"), None),
+                LOCK_FILE,
+                "content",
+            ),
+            (
+                ("build.Lockfile.Uv", Some("x"), Some((0, 10))),
+                LOCK_FILE,
+                "both",
+            ),
+            (("build.Lockfile.Pdm", None, None), LOCK_FILE, "nothing"),
+            (("deps.Package.npm", None, None), NO_CONTENT, "package"),
+            (("build.LockfileX", None, Some((0, 10))), ELIGIBLE, "no dot"),
+            (("build.Dockerfile", None, Some((0, 10))), ELIGIBLE, "other"),
+            (
+                ("Build.Lockfile.Cargo", None, Some((0, 10))),
+                ELIGIBLE,
+                "case",
+            ),
+        ];
+        for ((kind, content, range), expected, why) in cases {
+            let node = shaped(kind, content, range);
+            assert_eq!(node.embedding_eligibility(), expected, "{why}");
+        }
+        assert_eq!(LOCKFILE_KIND_PREFIX, "build.Lockfile.");
     }
 
     #[test]

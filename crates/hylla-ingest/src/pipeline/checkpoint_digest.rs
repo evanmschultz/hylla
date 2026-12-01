@@ -334,6 +334,7 @@ fn encode_prepared_batch(
             EmbeddingIneligibleReason::NoContent => 1,
             EmbeddingIneligibleReason::NonUtf8Source => 2,
             EmbeddingIneligibleReason::DeclaredNotUnit => 3,
+            EmbeddingIneligibleReason::LockFile => 4,
         });
     }
 

@@ -16,7 +16,8 @@
 //! refused with [`ManifestError::UnsupportedLockVersion`].
 //!
 //! A project (the root or a workspace) that declares no version is no
-//! package: each dependency it requires is unresolved, from the project with
+//! package and starts no edge. A dependency it requires that the lock pins is
+//! resolved; one the lock does not pin is unresolved, from the project with
 //! an empty version.
 
 use std::collections::BTreeMap;
@@ -313,7 +314,7 @@ fn graph(folders: &BTreeMap<String, Folder>) -> LockGraph {
         let Some(version) = version else {
             for (dep, (required, spec)) in needs {
                 if *required {
-                    graph.unresolved(name, "", dep, spec);
+                    graph.required(name, "", dep, spec, resolve(folders, path, dep));
                 }
             }
             continue;
@@ -584,10 +585,12 @@ mod tests {
     }
 
     /// A project with no version, or no name anywhere, is read, never
-    /// refused: it pins nothing, and each dependency it requires is
-    /// unresolved from it with an empty version.
+    /// refused: it pins nothing and starts no edge. A dependency it requires
+    /// that the lock pins is resolved; one the lock does not pin (here the
+    /// workspace with no version) is unresolved from it with an empty version.
     #[test]
-    fn a_project_with_no_version_or_no_name_is_read_and_its_requests_are_unresolved() {
+    fn a_project_with_no_version_or_no_name_is_read_and_only_its_unpinned_requests_are_unresolved()
+    {
         let lock = r#"{
           "lockfileVersion": 3,
           "packages": {
@@ -610,14 +613,7 @@ mod tests {
                 spec.to_owned(),
             )
         };
-        assert_eq!(
-            unresolved_of(lock),
-            vec![
-                req("", "a", "^1.0.0"),
-                req("", "lib", "*"),
-                req("lib", "a", "^1.0.0")
-            ]
-        );
+        assert_eq!(unresolved_of(lock), vec![req("", "lib", "*")]);
     }
 
     /// npm reads peer, then required, then optional dependencies, a later

@@ -84,9 +84,9 @@ pub struct LockGraph {
     pub optional_not_locked: u64,
 }
 
-/// A required dependency that gives no edge: the lock resolves it to no
-/// locked package, or the package that requests it is not locked itself (a
-/// project that declares no version).
+/// A required dependency the lock resolves to no locked package, or an edge
+/// a reader named with an end the lock does not pin. A dependency the lock
+/// pins is resolved whatever the version of the project that requests it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UnresolvedDep {
     /// Name of the depending package.
@@ -388,6 +388,28 @@ impl GraphBuilder {
             dependency: dependency.to_owned(),
             requested: requested.to_owned(),
         });
+    }
+
+    /// A required dependency of `from`, resolved to `target` when the lock
+    /// pins it. A package (`from_version` not empty) gets its edge. A project
+    /// that declares no version is no package, so it starts no edge, yet a
+    /// dependency the lock pins is still resolved: only a missing `target` is
+    /// unresolved.
+    pub(crate) fn required(
+        &mut self,
+        from: &str,
+        from_version: &str,
+        dependency: &str,
+        requested: &str,
+        target: Option<(&str, &str)>,
+    ) {
+        match target {
+            Some((to, to_version)) if !from_version.is_empty() => {
+                self.edge(from, from_version, to, to_version);
+            }
+            Some(_) => {}
+            None => self.unresolved(from, from_version, dependency, requested),
+        }
     }
 
     /// An optional dependency the lock does not pin: counted, never an edge
@@ -1367,6 +1389,73 @@ require (
 
     fn edge(from: &str, to: &str, v: &str) -> Edge {
         (from.into(), to.into(), v.into())
+    }
+
+    /// The rule each reader applies to a required request: an edge from a
+    /// package, nothing from a project with no version, unresolved only when
+    /// the lock pins no target.
+    #[test]
+    fn a_required_request_is_an_edge_nothing_or_unresolved() {
+        type Target<'a> = Option<(&'a str, &'a str)>;
+        let cases: [(&str, Target, (usize, usize), &str); 4] = [
+            ("1.0.0", Some(("a", "1.0.0")), (1, 0), "package, pinned"),
+            ("", Some(("a", "1.0.0")), (0, 0), "no version, pinned"),
+            ("1.0.0", None, (0, 1), "package, not pinned"),
+            ("", None, (0, 1), "no version, not pinned"),
+        ];
+        for (from_version, target, want, why) in cases {
+            let mut graph = GraphBuilder::default();
+            graph.pin("a", "1.0.0");
+            if !from_version.is_empty() {
+                graph.pin("app", from_version);
+            }
+            graph.required("app", from_version, "a", "^1.0.0", target);
+            let lock = graph.finish();
+            assert_eq!((lock.edges.len(), lock.unresolved.len()), want, "{why}");
+        }
+    }
+
+    /// A required dependency the lock pins is resolved whatever the version
+    /// of the project that requests it; only one the lock does not pin is
+    /// unresolved. Each reader, with the root's version and without it.
+    #[test]
+    fn a_pinned_requirement_is_resolved_whatever_the_root_version() {
+        let bun = |version: &str| {
+            format!(
+                r#"{{ "lockfileVersion": 1, "workspaces": {{ "": {{ "name": "app", {version} "dependencies": {{ "a": "^1.0.0", "gone": "^1.0.0" }} }} }}, "packages": {{ "a": ["a@1.0.0"] }} }}"#
+            )
+        };
+        let npm = |version: &str| {
+            format!(
+                r#"{{ "lockfileVersion": 3, "packages": {{ "": {{ "name": "app", {version} "dependencies": {{ "a": "^1.0.0", "gone": "^1.0.0" }} }}, "node_modules/a": {{ "version": "1.0.0" }} }} }}"#
+            )
+        };
+        let uv = |version: &str| {
+            format!(
+                "version = 1\n\n[[package]]\nname = \"app\"\n{version}source = {{ virtual = \".\" }}\ndependencies = [{{ name = \"a\" }}, {{ name = \"gone\" }}]\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = {{ registry = \"https://pypi.org/simple\" }}\n"
+            )
+        };
+        type Lock<'a> = &'a dyn Fn(&str) -> String;
+        let readers: [(&str, &dyn ManifestParser, Lock, &str); 3] = [
+            (
+                "bun",
+                &crate::BunManifestParser,
+                &bun,
+                r#""version": "1.0.0","#,
+            ),
+            ("npm", &NpmManifestParser, &npm, r#""version": "1.0.0","#),
+            ("uv", &crate::UvManifestParser, &uv, "version = \"1.0.0\"\n"),
+        ];
+        for (reader, parser, lock, version) in readers {
+            for (root, stated) in [("with a version", version), ("with no version", "")] {
+                let graph = parser.parse_lock_graph(&lock(stated)).unwrap();
+                assert_eq!(
+                    unresolved_of(graph.unresolved),
+                    vec![("app".to_owned(), "gone".to_owned())],
+                    "{reader}, root {root}"
+                );
+            }
+        }
     }
 
     /// The nine packages both real yarn fixtures lock, and the seven requests
