@@ -299,10 +299,12 @@ pub struct IngestArgs {
     /// Maximum queued trace events. Required with the trace path.
     #[arg(long, requires = "request_trace_path")]
     pub request_trace_capacity: Option<NonZeroUsize>,
-    /// Split otherwise unparseable text files as plain text. The result is weaker:
-    /// chunks do not preserve the file's structure. Reports name every such file.
+    /// Refuse the whole ingest on a text file Hylla has no parser for. Without
+    /// it (the default) such a file is split as plain text, at blank lines
+    /// first, then line breaks: a weaker result whose pieces do not follow the
+    /// file's own structure. Reports name every such file.
     #[arg(long)]
-    pub plain_text: bool,
+    pub refuse_plain_text: bool,
 }
 
 /// A per-ingest `--split-max-chars` this run has nowhere to apply.
@@ -476,7 +478,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
             .with_embedding_units(embedding_units)
             .with_call_ignore(call_ignore)
             .with_skip_list(skip_list)
-            .with_plain_text(args.plain_text),
+            .with_plain_text(!args.refuse_plain_text),
     );
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
@@ -941,7 +943,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await
@@ -1002,7 +1004,7 @@ mod tests {
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
-            plain_text: false,
+            refuse_plain_text: false,
         }
     }
 
@@ -1178,7 +1180,7 @@ mod tests {
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await
@@ -1259,7 +1261,7 @@ mod tests {
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await;
@@ -1305,7 +1307,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await
@@ -1439,7 +1441,7 @@ mod tests {
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
-            plain_text: false,
+            refuse_plain_text: false,
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
@@ -1494,7 +1496,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await
@@ -1543,7 +1545,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await
@@ -1587,7 +1589,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await
@@ -1631,7 +1633,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await
@@ -1695,7 +1697,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await
@@ -2078,7 +2080,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
-                plain_text: false,
+                refuse_plain_text: false,
             },
         )
         .await
@@ -2649,7 +2651,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_is_an_explicit_boolean_opt_in() {
+    fn refuse_plain_text_is_an_explicit_boolean_switch() {
         let base = [
             "hylla",
             "ingest",
@@ -2662,7 +2664,7 @@ mod tests {
             "--prompt-profile",
             "default",
         ];
-        for (extra, expected) in [(&[][..], false), (&["--plain-text"][..], true)] {
+        for (extra, expected) in [(&[][..], false), (&["--refuse-plain-text"][..], true)] {
             let cli = crate::cmd::Cli::try_parse_from(base.iter().chain(extra))
                 .expect("parse the plain-text choice");
             let crate::cmd::Commands::Ingest {
@@ -2671,14 +2673,16 @@ mod tests {
             else {
                 panic!("expected ingest repo");
             };
-            assert_eq!(args.plain_text, expected);
+            assert_eq!(args.refuse_plain_text, expected);
             assert_eq!(args.artifact_type, "code");
             assert_eq!(args.prompt_profile, "default");
         }
         assert!(
-            crate::cmd::Cli::try_parse_from(base.iter().chain(["--plain-text", "false"].iter()))
-                .is_err(),
-            "plain-text is a flag, not a string-valued option"
+            crate::cmd::Cli::try_parse_from(
+                base.iter().chain(["--refuse-plain-text", "false"].iter())
+            )
+            .is_err(),
+            "refuse-plain-text is a flag, not a string-valued option"
         );
     }
 

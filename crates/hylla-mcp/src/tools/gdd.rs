@@ -14745,6 +14745,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("ingest the markdown checkout");

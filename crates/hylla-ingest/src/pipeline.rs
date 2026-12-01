@@ -831,7 +831,7 @@ where
             call_ignore: CallIgnore::none(),
             artifact_type: None,
             skip_list: SkipList::shipped(),
-            plain_text: false,
+            plain_text: true,
             structural_only: false,
             #[cfg(feature = "test-doubles")]
             every_pass_in_full: false,
@@ -879,13 +879,15 @@ where
         self.every_pass_in_full
     }
 
-    /// This ingest's plain-text declaration. With it, a file
-    /// Hylla has no parser for is split as plain text at the declared split
-    /// size, every such node is labelled, and the report warns loudly;
-    /// without it (the default) such a file refuses the whole ingest.
+    /// This ingest's plain-text declaration. With it (the default), a text
+    /// file Hylla has no parser for is split as plain text at the declared
+    /// split size, cut at blank lines first, then line breaks; every such node
+    /// is labelled, and the report names every such file. A file with no
+    /// parser whose bytes are not UTF-8 is left out and named as not read.
+    /// `false` is the refusal switch: such a file refuses the whole ingest.
     #[must_use]
-    pub fn with_plain_text(mut self, opt_in: bool) -> Self {
-        self.plain_text = opt_in;
+    pub fn with_plain_text(mut self, plain_text: bool) -> Self {
+        self.plain_text = plain_text;
         self
     }
 
@@ -1651,7 +1653,7 @@ where
 
         // Every refusal about what the walk found leaves the store untouched.
         let phase = PhaseClock::start(timings, &artifact, "walk");
-        let walk = walker::walk_source_routed(
+        let mut walk = walker::walk_source_routed(
             &source,
             &self.skip_list,
             &self.call_ignore,
@@ -1661,6 +1663,7 @@ where
             repo: repo.to_owned(),
             source,
         })?;
+        leave_out_non_text::<L::Error>(&mut walk, &source)?;
         *left_out = LeftOut {
             ignored_by_call: walk.ignored_by_call,
             not_read: walk.not_read.clone(),
@@ -1683,7 +1686,8 @@ where
         let unparseable = Unparseable::from_files(&walk.unsupported, &need_reader)
             .map(|refusal| refusal.with_not_read(walk.not_read.clone()));
         // Parsable, but in a language the settings do not declare: no unit
-        // rule or server stands behind its graph, and no opt-in reaches it.
+        // rule or server stands behind its graph, and the plain-text route never
+        // reaches it.
         let unsupported = UnsupportedLanguage::from_files(
             walked.iter().filter_map(|file| match file.route {
                 Route::Bage(lang) => Some((lang.name(), &file.path)),
@@ -1723,9 +1727,10 @@ where
         if let Some(refused) = crate::unparseable::Refused::of(unparseable, unsupported, unserved) {
             return Err(refused_error(refused));
         }
-        // The text routes are chosen by declaration, not by reading, so their
-        // bytes are read and checked here: a file that is not what its route
-        // says refuses the ingest before anything is written.
+        // The text routes are chosen by name, not by reading, so their bytes
+        // are read and checked here: a file that is not what its route says
+        // refuses the ingest before anything is written. A plain-text file
+        // that is not text was already left out above.
         let split_size = self.split_size();
         let plain_text_files: Vec<Utf8PathBuf> = walked
             .iter()
@@ -1755,9 +1760,9 @@ where
         // the declared type must cover too.
         let surfaces = self.walk_surfaces(repo, &source, &artifact, version)?;
         if let Some(cover) = &self.artifact_type {
-            // The plain-text opt-in is itself this call's declaration for the
-            // files it reaches, so it is honoured under any type;
-            // every other kind must be one the type covers.
+            // The plain-text route is the call's own default for files with
+            // no parser, so it is honoured under any type; every other kind
+            // must be one the type covers.
             cover.check(
                 walked
                     .iter()
@@ -3298,6 +3303,34 @@ struct TimingSummary {
     embedding_ms: u64,
     /// Every phase, in the order it ended.
     phases: Vec<(&'static str, u64)>,
+}
+
+/// Moves every plain-text file whose bytes are not UTF-8 out of `walk` and
+/// into its not-read list: it is not text, so it is never split as text, and
+/// the report names it.
+fn leave_out_non_text<E>(walk: &mut walker::Walk, source: &SourceTree) -> Result<(), IngestError<E>>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let mut kept = Vec::with_capacity(walk.files.len());
+    for file in std::mem::take(&mut walk.files) {
+        if file.route == Route::PlainText {
+            let bytes = source.read(&file.path).map_err(|source| {
+                IngestError::Build(RunFileError::Read {
+                    path: file.path.clone(),
+                    source,
+                })
+            })?;
+            if std::str::from_utf8(&bytes).is_err() {
+                walk.not_read
+                    .push(crate::not_read::NotReadReason::NotText, file.path);
+                continue;
+            }
+        }
+        kept.push(file);
+    }
+    walk.files = kept;
+    Ok(())
 }
 
 /// What the walk kept out of the build, for the report.
@@ -5206,7 +5239,7 @@ mod tests {
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
         // Go declared as needing no server: the one way its code ingests with
-        // none. `go.mod` has no parse route, so the call ignores it.
+        // none. `go.mod` has no parser, so the call leaves it out.
         let pl = embedding_pipeline(storage, blobs)
             .with_language_servers(
                 LanguageServers::default().with_language_requirements([("go".to_owned(), false)]),
@@ -6210,8 +6243,9 @@ mod tests {
         );
     }
 
-    /// A walk that finds a format Hylla cannot parse, code in an undeclared
-    /// language AND code no server could load refuses ONCE, naming all three
+    /// A walk that finds, under the refusal switch, a format Hylla cannot
+    /// parse, code in an undeclared language AND code no server could load
+    /// refuses ONCE, naming all three
     /// and one ignore list that leaves every file out, so fixing one refusal
     /// never reveals the next.
     #[tokio::test]
@@ -6234,6 +6268,7 @@ mod tests {
         let mut requirements = shipped_requirements();
         requirements.remove("go");
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_plain_text(false)
             .with_language_servers(
                 server("sleep", &["3600"])
                     .with_language_requirements(requirements)
@@ -9572,6 +9607,8 @@ while True:
             .await
     }
 
+    /// Under the refusal switch, a file with no parser refuses the whole
+    /// ingest before any write.
     #[tokio::test]
     async fn an_unsupported_file_refuses_the_whole_ingest_before_any_write() {
         let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("solver.jl", "f(x) = x\n")]);
@@ -9580,6 +9617,7 @@ while True:
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
         let err = embedding_pipeline(storage, blobs)
+            .with_plain_text(false)
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),
@@ -9616,8 +9654,9 @@ while True:
         ("src/Main.java", "class Main { void run() {} }\n"),
     ];
 
-    /// Code in a format bage does not parse refuses the whole ingest through
-    /// the unparseable path, before any write, naming the file and the fix.
+    /// Under the refusal switch, code in a format bage does not parse refuses
+    /// the whole ingest through the unparseable path, before any write, naming
+    /// the file and the fix.
     #[tokio::test]
     async fn code_bage_does_not_parse_refuses_the_whole_ingest_before_any_write() {
         let repo = repo_with(UNPARSED_CODE_REPO);
@@ -9626,6 +9665,7 @@ while True:
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
         let err = embedding_pipeline(storage, blobs)
+            .with_plain_text(false)
             .with_language_servers(shipped_languages_serverless_rust())
             .ingest(
                 &utf8_root(&repo),
@@ -10020,7 +10060,8 @@ while True:
         let artifact = ArtifactRef::new("github.com/me/unchanged-reingest", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        // Hylla reads no `go.mod`; the call leaves it out, as a user would.
+        // Hylla has no parser for `go.mod`; the call leaves it out, as a user
+        // would.
         let pl = embedding_pipeline(storage.clone(), blobs)
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"));
         pl.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -10563,6 +10604,7 @@ while True:
         )])
         .with_language_requirements(shipped_requirements());
         let pl = embedding_pipeline(storage, blobs)
+            .with_plain_text(false)
             .with_language_servers(absent)
             .with_plan_gate(gate.clone());
         let err = pl
@@ -10651,11 +10693,11 @@ while True:
         assert_untouched(&observer, &artifact).await;
     }
 
-    /// The plain-text opt-in is its own declaration: a type that does not
+    /// The plain-text route is the call's own default: a type that does not
     /// name `plain-text` still takes the files it reaches, while every other
     /// kind the type does not cover still refuses.
     #[tokio::test]
-    async fn the_plain_text_opt_in_is_honoured_under_any_type() {
+    async fn the_plain_text_route_is_honoured_under_any_type() {
         let paper = || ArtifactTypeCover {
             name: "paper".into(),
             covers: BTreeSet::from(["pdf".to_owned()]),
@@ -10670,7 +10712,6 @@ while True:
             let result = pipeline(storage, blobs)
                 .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
                 .with_embedding_units(crate::testing::shipped_embedding_units())
-                .with_plain_text(true)
                 .with_artifact_type(paper())
                 .ingest(
                     &utf8_root(&repo),
@@ -10682,7 +10723,7 @@ while True:
         };
 
         let (result, nodes) = run(&[("notes.txt", NOTES)], "github.com/me/paper-notes").await;
-        result.expect("the opt-in declares notes.txt");
+        result.expect("the default declares notes.txt");
         assert!(
             nodes
                 .iter()
@@ -11006,11 +11047,157 @@ while True:
     const NOTES: &str = "Plain notes, first paragraph.\n\nA second paragraph that runs \
                          long enough to need more than one piece at the size.\nLast line.\n";
 
-    /// With no opt-in, a text file Hylla has no parser for refuses the whole
-    /// ingest before any write, and the refusal names the declaration that
-    /// would split it instead.
+    /// The paragraphs of the default ingest's `notes.txt`: each holds a line
+    /// break, and no two fit in one piece at the size, so every cut falls at a
+    /// blank line.
+    const PARAGRAPHS: [&str; 3] = [
+        "Alpha one.\nAlpha two.\n\n",
+        "Beta one.\nBeta two, longer.\n\n",
+        "Gamma one.\nGamma two.\n",
+    ];
+
+    /// A repo of files Hylla has no parser for, beside a binary with no
+    /// skip-listed extension and a private key.
+    fn repo_with_unparsed_text() -> TempDir {
+        let notes = PARAGRAPHS.concat();
+        let repo = repo_with(&[
+            ("README.md", "# Doc\n\nBody.\n"),
+            ("LICENSE", "Permission is hereby granted.\n"),
+            ("notes.txt", notes.as_str()),
+            ("go.mod", "module example.com/demo\n\ngo 1.22\n"),
+            ("justfile", "build:\n    cargo build\n"),
+            (
+                "server.pem",
+                "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\n",
+            ),
+        ]);
+        std::fs::write(repo.path().join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).expect("binary");
+        repo
+    }
+
+    /// With no flag, every text file Hylla has no parser for is split as plain
+    /// text at blank lines and named in the report; a file that is not UTF-8
+    /// and a private key are never read, and the report names each with its
+    /// reason.
     #[tokio::test]
-    async fn a_text_file_without_the_opt_in_refuses_naming_the_flag() {
+    async fn text_with_no_parser_is_plain_text_by_default_and_binaries_and_keys_are_not_read() {
+        const SIZE: usize = 40;
+        let repo = repo_with_unparsed_text();
+        let artifact = ArtifactRef::new("github.com/me/plain-by-default", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let report = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("no flag: text with no parser is split as plain text");
+
+        let plain = report
+            .plain_text
+            .as_ref()
+            .expect("the report names the split");
+        assert_eq!(
+            plain.files,
+            ["LICENSE", "go.mod", "justfile", "notes.txt"].map(Utf8PathBuf::from)
+        );
+        let not_read: Vec<(String, &str)> = report
+            .not_read
+            .groups
+            .iter()
+            .flat_map(|g| {
+                let reason = serde_json::to_value(g.reason).expect("reason serializes");
+                let reason = reason.as_str().expect("a reason name").to_owned();
+                g.files.iter().map(move |f| (reason.clone(), f.as_str()))
+            })
+            .collect();
+        assert_eq!(
+            not_read,
+            [
+                ("key_or_certificate".to_owned(), "server.pem"),
+                ("not_text".to_owned(), "blob.bin"),
+            ]
+        );
+        let said = report.not_read.to_string();
+        for part in ["`server.pem`", "`blob.bin`", "Private key", "Not text"] {
+            assert!(said.contains(part), "{part:?} missing from {said}");
+        }
+
+        let nodes = artifact_nodes(&observer, &artifact).await;
+        let notes: Vec<&str> = pieces_of(&nodes, "notes.txt", "plain-text.Chunk")
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        assert_eq!(notes, PARAGRAPHS, "notes.txt is cut at its blank lines");
+        for node in &nodes {
+            let file = node.core.locator.as_ref().map(|l| l.file_path.as_str());
+            assert!(
+                !matches!(file, Some("server.pem" | "blob.bin"))
+                    && !node.core.name.ends_with("server.pem")
+                    && !node
+                        .core
+                        .content
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("secret"),
+                "{} carries a file the report calls not read",
+                node.core.id
+            );
+        }
+    }
+
+    /// The refusal switch brings back the refusal: every text file with no
+    /// parser, the binary too, refuses the whole ingest before any write, and
+    /// the refusal names the switch to drop. A private key is never read either
+    /// way.
+    #[tokio::test]
+    async fn the_refusal_switch_refuses_text_with_no_parser_naming_the_switch() {
+        let repo = repo_with_unparsed_text();
+        let artifact = ArtifactRef::new("github.com/me/plain-refused", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(false)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("the switch refuses text with no parser");
+        let IngestError::Unparseable(refusal) = &err else {
+            panic!("expected Unparseable, got {err:?}");
+        };
+        let mut refused: Vec<&str> = refusal
+            .formats
+            .iter()
+            .flat_map(|f| f.files.iter().map(|p| p.as_str()))
+            .collect();
+        refused.sort_unstable();
+        assert_eq!(
+            refused,
+            ["LICENSE", "blob.bin", "go.mod", "justfile", "notes.txt"]
+        );
+        assert_eq!(refusal.plain_text_opt_in, Some("refuse_plain_text"));
+        let said = err.to_string();
+        assert!(said.contains("drop `refuse_plain_text`"), "{said}");
+        assert!(said.contains("`server.pem`"), "{said}");
+        assert_untouched(&observer, &artifact).await;
+    }
+
+    /// Under the refusal switch, a text file Hylla has no parser for refuses
+    /// the whole ingest before any write, and the refusal names the switch to
+    /// drop so it is split instead.
+    #[tokio::test]
+    async fn a_text_file_under_the_refusal_switch_refuses_naming_it() {
         let repo = repo_with(&[("README.md", "# Doc\n\nBody.\n"), ("notes.txt", NOTES)]);
         let artifact = ArtifactRef::new("github.com/me/no-opt-in", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
@@ -11019,28 +11206,32 @@ while True:
         let err = pipeline(storage, blobs)
             .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
             .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(false)
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
             )
             .await
-            .expect_err("no opt-in, no parser");
+            .expect_err("the refusal switch, no parser");
         let IngestError::Unparseable(refusal) = &err else {
             panic!("expected Unparseable, got {err:?}");
         };
         assert_eq!(refusal.formats[0].files, [Utf8PathBuf::from("notes.txt")]);
-        assert_eq!(refusal.plain_text_opt_in, Some("plain_text"));
-        assert!(err.to_string().contains("declare `plain_text`"), "{err}");
+        assert_eq!(refusal.plain_text_opt_in, Some("refuse_plain_text"));
+        assert!(
+            err.to_string().contains("drop `refuse_plain_text`"),
+            "{err}"
+        );
         assert_untouched(&observer, &artifact).await;
     }
 
-    /// With the opt-in, every text file with no parser is split at the declared
+    /// By default, every text file with no parser is split at the declared
     /// size into labelled pieces that tile it byte for byte and are embedded,
     /// the report warns loudly and names the splitter version and size, and a
     /// `.jsonl` file lands one record per line.
     #[tokio::test]
-    async fn the_opt_in_splits_labels_embeds_and_warns() {
+    async fn plain_text_splits_labels_embeds_and_warns() {
         const SIZE: usize = 40;
         let license = "Permission is hereby granted, free of charge, to any person \
                        obtaining a copy of this software.\n";
@@ -11058,14 +11249,13 @@ while True:
         let report = pipeline(storage, blobs)
             .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
             .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(true)
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
             )
             .await
-            .expect("the opt-in ingests the text files");
+            .expect("the default ingests the text files");
 
         let plain = report
             .plain_text
@@ -11158,7 +11348,7 @@ while True:
         );
     }
 
-    /// An env template ingests by its own declared rule with no opt-in, one
+    /// An env template ingests by its own declared rule, one
     /// entry per variable, beside a `.env` that is never read.
     /// And the artifact's label follows the latest ingest: one that splits
     /// nothing as plain text clears it.
@@ -11177,8 +11367,7 @@ while True:
         let (blobs, _bd) = blob_store();
         let pipeline = pipeline(storage, blobs)
             .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(true);
+            .with_embedding_units(crate::testing::shipped_embedding_units());
 
         let report = pipeline
             .ingest(
@@ -11252,10 +11441,10 @@ while True:
         );
     }
 
-    /// `.jsonl` is a declared file rule, not the opt-in: it ingests without it,
-    /// and the report owes no plain-text warning.
+    /// `.jsonl` is a declared file rule, not the plain-text route: it ingests
+    /// one record per line, and the report owes no plain-text warning.
     #[tokio::test]
-    async fn a_jsonl_file_ingests_without_the_opt_in() {
+    async fn a_jsonl_file_ingests_by_its_own_rule() {
         let repo = repo_with(&[("rows.jsonl", "{\"a\":1}\r\n[true]\n")]);
         let artifact = ArtifactRef::new("github.com/me/jsonl-only", "main").unwrap();
         let storage = embedding_store().await;
@@ -11282,12 +11471,12 @@ while True:
 
     /// A text-route file that is not what its route builds refuses the whole
     /// ingest before any write, and every such file is named, not just the
-    /// first: a zip under the opt-in is not text, and a `.jsonl` line that is
+    /// first: a `.jsonl` that is not UTF-8 is not text, and a `.jsonl` line that is
     /// not one JSON value names its line.
     #[tokio::test]
     async fn a_text_route_file_that_is_not_what_its_route_says_refuses_before_any_write() {
         let dir = repo_with(&[("notes.txt", NOTES), ("rows.jsonl", "{\"a\":1}\n{\"b\":\n")]);
-        std::fs::write(dir.path().join("book.epub"), b"PK\x03\x04\xff\xfe\x00").expect("zip");
+        std::fs::write(dir.path().join("bad.jsonl"), b"PK\x03\x04\xff\xfe\x00").expect("zip");
         let artifact = ArtifactRef::new("github.com/me/bad-text", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let observer = storage.clone();
@@ -11295,21 +11484,20 @@ while True:
         let err = pipeline(storage, blobs)
             .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
             .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(true)
             .ingest(
                 &utf8_root(&dir),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
             )
             .await
-            .expect_err("a zip is not text and the jsonl is broken");
+            .expect_err("bad.jsonl is not text and rows.jsonl is broken");
         let IngestError::TextRoute(refusal) = &err else {
             panic!("expected TextRoute, got {err:?}");
         };
         assert_eq!(refusal.failures.len(), 2, "{refusal}");
         assert!(matches!(
             &refusal.failures[0],
-            crate::builder::plain::TextRouteError::NotText { path, .. } if path == "book.epub"
+            crate::builder::plain::TextRouteError::NotText { path, .. } if path == "bad.jsonl"
         ));
         assert!(matches!(
             &refusal.failures[1],
@@ -11317,14 +11505,14 @@ while True:
                 if path == "rows.jsonl"
         ));
         let text = err.to_string();
-        for part in ["Nothing was ingested", "book.epub", "rows.jsonl line 2"] {
+        for part in ["Nothing was ingested", "bad.jsonl", "rows.jsonl line 2"] {
             assert!(text.contains(part), "{part:?} missing from {text}");
         }
         assert_untouched(&observer, &artifact).await;
     }
 
     /// An env template with a line that is not a variable refuses the whole
-    /// ingest before any write, naming the line, with no opt-in declared.
+    /// ingest before any write, naming the line.
     #[tokio::test]
     async fn an_env_template_that_is_not_one_refuses_before_any_write() {
         let dir = repo_with(&[
@@ -11359,18 +11547,18 @@ while True:
         assert_untouched(&observer, &artifact).await;
     }
 
-    /// The opt-in cuts at the declared split size, so an ingest declaring the
-    /// opt-in and no size has nothing to cut at: it refuses by file before any
-    /// write rather than keeping each file whole under a size nobody chose.
+    /// The plain-text route cuts at the declared split size, so an ingest with
+    /// plain-text files and no size has nothing to cut at: it refuses by file
+    /// before any write rather than keeping each file whole under a size
+    /// nobody chose.
     #[tokio::test]
-    async fn the_opt_in_without_a_split_size_refuses_before_any_write() {
+    async fn plain_text_without_a_split_size_refuses_before_any_write() {
         let repo = repo_with(&[("notes.txt", NOTES)]);
         let artifact = ArtifactRef::new("github.com/me/no-size", "main").unwrap();
         let storage = embedding_store().await;
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
         let err = embedding_pipeline(storage, blobs)
-            .with_plain_text(true)
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),
@@ -11382,15 +11570,20 @@ while True:
             matches!(&err, IngestError::PlainTextNeedsSplitSize(refusal) if refusal.files == [Utf8PathBuf::from("notes.txt")]),
             "{err:?}"
         );
-        assert!(err.to_string().contains("split_max_chars"), "{err}");
+        for part in ["split_max_chars", "ignore list"] {
+            assert!(
+                err.to_string().contains(part),
+                "{part:?} missing from {err}"
+            );
+        }
         assert_untouched(&observer, &artifact).await;
     }
 
     /// Every `*.env` file is left out like `.env`, in any case spelling and
-    /// under the plain-text opt-in: the ingest goes on, no node
+    /// under the plain-text route: the ingest goes on, no node
     /// carries its bytes, and the report names each one as never ingested.
     #[tokio::test]
-    async fn the_opt_in_never_ingests_an_env_file() {
+    async fn plain_text_never_ingests_an_env_file() {
         let repo = repo_with(&[
             ("notes.txt", NOTES),
             ("prod.env", "API_KEY=secret\n"),
@@ -11403,7 +11596,6 @@ while True:
         let report = pipeline(storage, blobs)
             .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
             .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(true)
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),
@@ -11450,7 +11642,7 @@ while True:
     /// file, so no node may carry it, and the report's "never ingested" must
     /// be true of the graph.
     #[tokio::test]
-    async fn dl408_a_surface_reader_never_ingests_a_star_env_file() {
+    async fn a_surface_reader_never_ingests_a_star_env_file() {
         let repo = repo_with(&[
             ("notes.txt", NOTES),
             ("Dockerfile.env", "FROM scratch\nENV API_KEY=secret\n"),
@@ -11462,7 +11654,6 @@ while True:
         let report = pipeline(storage, blobs)
             .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
             .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(true)
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),
@@ -11525,7 +11716,6 @@ while True:
         let report = pipeline(storage, blobs)
             .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
             .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(true)
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),
@@ -11572,7 +11762,7 @@ while True:
 
     /// An env file named as the ingest root is never read either: its path
     /// relative to itself is empty, so a name check on the walked path alone
-    /// cannot see it, and under the plain-text opt-in its bytes would reach
+    /// cannot see it, and under the plain-text route its bytes would reach
     /// the embedding provider before anything refuses.
     #[tokio::test]
     async fn an_env_file_given_as_the_ingest_root_is_never_read() {
@@ -11593,7 +11783,6 @@ while True:
         let result = pipeline(storage, blobs)
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(true)
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await;
         let calls = calls.load(std::sync::atomic::Ordering::SeqCst);
@@ -11643,7 +11832,6 @@ while True:
         let result = pipeline(storage, blobs)
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_plain_text(true)
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await;
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);

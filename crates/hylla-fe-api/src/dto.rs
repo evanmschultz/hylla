@@ -845,6 +845,10 @@ pub struct IngestSummary {
     /// The skip list applied, each list with the layer that set it. The files
     /// it kept out are in `not_read`.
     pub skip_list: hylla_ingest::skiplist::SkipListReport,
+    /// The plain-text split this ingest took: every text file Hylla has no
+    /// parser for, named, with the warning that the result is weaker. `None`
+    /// when no file went that way.
+    pub plain_text: Option<hylla_ingest::PlainTextReport>,
 }
 
 /// One walked code language no language server served, and how many files of it

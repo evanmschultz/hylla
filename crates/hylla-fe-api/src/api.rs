@@ -426,6 +426,7 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
         files_ignored_by_call: report.files_ignored_by_call,
         not_read: report.not_read,
         skip_list: report.skip_list,
+        plain_text: report.plain_text,
     }
 }
 
@@ -6163,6 +6164,7 @@ mod tests {
                 "files_ignored_by_call",
                 "not_read",
                 "skip_list",
+                "plain_text",
             ]
         );
     }

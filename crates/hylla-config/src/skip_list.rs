@@ -25,7 +25,7 @@ pub const SKIP_LIST_ROW: &str = "ingest.skip";
 pub const SKIP_LIST_SHIPPED_JSON: &str = r#"{
   "filenames": [".DS_Store", "Thumbs.db"],
   "dirs": ["node_modules", "vendor", "target", "dist", "build", ".git", ".cache", "__pycache__", "graphify-out", ".hylla"],
-  "extensions": ["exe", "dll", "so", "dylib", "a", "o", "class", "pyc", "zip", "tar", "gz", "7z", "rar", "png", "jpg", "jpeg", "gif", "ico", "bmp"]
+  "extensions": ["exe", "dll", "so", "dylib", "a", "o", "class", "pyc", "wasm", "mo", "db", "zip", "tar", "gz", "tgz", "7z", "rar", "png", "jpg", "jpeg", "gif", "ico", "icns", "bmp", "woff", "woff2", "ttf", "otf"]
 }"#;
 
 /// Field name of the exact-file-name list.
@@ -160,6 +160,20 @@ mod tests {
             );
         }
         assert!(list.dirs.value.iter().any(|d| d == "node_modules"));
+    }
+
+    /// Common binary kinds are skipped by name, so none is ever read as text.
+    #[test]
+    fn shipped_definition_skips_the_common_binary_kinds() {
+        let list = resolve_skip_list(None).expect("shipped definition resolves");
+        for ext in [
+            "mo", "tgz", "gz", "zip", "woff", "woff2", "ttf", "otf", "wasm", "icns", "db",
+        ] {
+            assert!(
+                list.extensions.value.iter().any(|e| e == ext),
+                "{ext} is not on the shipped skip list"
+            );
+        }
     }
 
     #[test]

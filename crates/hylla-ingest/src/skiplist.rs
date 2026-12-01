@@ -10,8 +10,8 @@
 //! Literal matching only — an exact file name, a directory name at any depth,
 //! an extension ignoring ASCII case — so what a declaration matches is
 //! readable off the declaration itself. Dependency manifests are on no shipped
-//! list: one Hylla parses is ingested, one it cannot (`go.mod`) refuses the
-//! ingest like any other unparseable file.
+//! list: one Hylla parses is ingested, one it cannot (`go.mod`) is split as
+//! plain text like any other text file with no parser.
 
 use camino::Utf8Path;
 use hylla_config::{ConfigError, Provenance, Resolved, SkipListDeclaration, resolve_skip_list};

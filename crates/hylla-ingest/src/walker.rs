@@ -108,7 +108,8 @@ pub fn walk(root: &Utf8Path) -> Result<Walk, WalkError> {
 
 /// Walks `root`, honoring `.gitignore`/`.ignore`/global git excludes and the
 /// call's `ignore` list, records what [`NotReadReason::of`] leaves out under
-/// the declared `skip` list, and routes every other file via [`router::route`].
+/// the declared `skip` list, and routes every other file via [`router::route`]:
+/// a file with no parser takes the plain-text route, the ingest default.
 ///
 /// Entries are sorted by file name so ingest order is deterministic across
 /// runs on the same tree — downstream builders rely on stable source-order
@@ -123,7 +124,7 @@ pub fn walk_declared(
     skip: &SkipList,
     ignore: &CallIgnore,
 ) -> Result<Walk, WalkError> {
-    walk_dir(root, skip, ignore, false)
+    walk_dir(root, skip, ignore, true)
 }
 
 fn walk_dir(
@@ -184,7 +185,8 @@ pub fn walk_source(source: &SourceTree) -> Result<Walk, WalkError> {
 /// whatever `.gitignore` says, and untracked ones never appear. The branch's
 /// own committed `.ignore` files leave files out as they do on a directory
 /// walk, and the same not-read, skip-list and call-ignore rules as
-/// [`walk_declared`] apply.
+/// [`walk_declared`] apply, and a file with no parser takes the plain-text
+/// route, the ingest default.
 ///
 /// # Errors
 /// As [`walk_declared`] for a directory source; a git source cannot fail here.
@@ -193,12 +195,13 @@ pub fn walk_source_declared(
     skip: &SkipList,
     ignore: &CallIgnore,
 ) -> Result<Walk, WalkError> {
-    walk_source_routed(source, skip, ignore, false)
+    walk_source_routed(source, skip, ignore, true)
 }
 
 /// [`walk_source_declared`] under this ingest's plain-text declaration: with
-/// `plain_text`, a file Hylla has no parser for is routed to the plain-text
-/// split instead of collected as unsupported.
+/// `plain_text` (the default), a file Hylla has no parser for is routed to the
+/// plain-text split; without it (the refusal switch) it is collected as
+/// unsupported.
 ///
 /// # Errors
 /// As [`walk_source_declared`].
@@ -705,7 +708,8 @@ mod tests {
     }
 
     /// A file with no parse route is collected by name, never routed and
-    /// never dropped.
+    /// never dropped: a paged document with no reader always, and a file with
+    /// no parser under the refusal switch. By default that file is plain text.
     #[test]
     fn unsupported_files_are_collected_not_routed() {
         let dir = TempDir::new().expect("tempdir");
@@ -719,12 +723,32 @@ mod tests {
             found
                 .files
                 .iter()
+                .map(|f| (f.path.as_str(), f.route))
+                .collect::<Vec<_>>(),
+            [
+                ("lib.rs", Route::Bage(Lang::Rust)),
+                ("solver.jl", Route::PlainText)
+            ]
+        );
+        assert_eq!(found.unsupported, ["book.epub"]);
+        assert_eq!(found.ignored_by_call, 0);
+
+        let refused = walk_source_routed(
+            &SourceTree::dir(root.clone()),
+            &SkipList::shipped(),
+            &CallIgnore::none(),
+            false,
+        )
+        .expect("walk");
+        assert_eq!(
+            refused
+                .files
+                .iter()
                 .map(|f| f.path.as_str())
                 .collect::<Vec<_>>(),
             ["lib.rs"]
         );
-        assert_eq!(found.unsupported, ["book.epub", "solver.jl"]);
-        assert_eq!(found.ignored_by_call, 0);
+        assert_eq!(refused.unsupported, ["book.epub", "solver.jl"]);
     }
 
     /// Every file Hylla leaves out before routing is named, on a directory

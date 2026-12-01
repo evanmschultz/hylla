@@ -1270,6 +1270,12 @@ pub struct IngestParams {
     /// cannot parse, or a kind the type does not cover, is left out.
     #[serde(default)]
     pub ignore: Vec<String>,
+    /// Refuse the whole ingest on a text file Hylla has no parser for.
+    /// Omitted (the default): such a file is split as plain text, at blank
+    /// lines first, then line breaks, a weaker result named in the output's
+    /// `plain_text`.
+    #[serde(default)]
+    pub refuse_plain_text: bool,
     /// Content-split size in characters for THIS ingest, overriding the size
     /// this server's content-embedding declaration carries (settable
     /// globally AND per ingest).
@@ -1321,8 +1327,9 @@ const NOT_READ_FILES_NAMED: usize = 20;
 /// mirrors [`hylla_ingest::NotReadGroup`], with the file list folded.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NotReadGroupDto {
-    /// `never_ingested` (an env file), `skip_list`, `hidden`, `build_surface` or
-    /// `dependency_data` (a lockfile).
+    /// `never_ingested` (an env file), `key_or_certificate`, `skip_list`,
+    /// `hidden`, `not_text` (not UTF-8), `build_surface` or `dependency_data`
+    /// (a lockfile).
     pub reason: &'static str,
     /// `true` when another reader ingests these files (`build_surface`,
     /// `dependency_data`); `false` when nothing reads them.
@@ -1357,8 +1364,10 @@ pub struct NotReadFoldedDto {
 fn not_read_reason_name(reason: hylla_ingest::NotReadReason) -> &'static str {
     match reason {
         hylla_ingest::NotReadReason::NeverIngested => "never_ingested",
+        hylla_ingest::NotReadReason::KeyOrCertificate => "key_or_certificate",
         hylla_ingest::NotReadReason::SkipList => "skip_list",
         hylla_ingest::NotReadReason::Hidden => "hidden",
+        hylla_ingest::NotReadReason::NotText => "not_text",
         hylla_ingest::NotReadReason::BuildSurface => "build_surface",
         hylla_ingest::NotReadReason::DependencyData => "dependency_data",
     }
@@ -1893,6 +1902,37 @@ pub struct IngestOutput {
     /// meaning. Every node it wrote, and the artifact, carry
     /// `structural_only: true`. `None` on every embedding ingest.
     pub structural_only: Option<String>,
+    /// The plain-text split this ingest took: every text file Hylla has no
+    /// parser for, named. `None` when no file went that way.
+    pub plain_text: Option<PlainTextDto>,
+}
+
+/// The plain-text split one ingest took — mirrors
+/// [`hylla_ingest::PlainTextReport`] field for field.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PlainTextDto {
+    /// The warning, in words a reader acts on.
+    pub warning: String,
+    /// The label every such node, and the artifact, carries.
+    pub label: String,
+    /// Version of the splitting rule that cut them.
+    pub splitter_version: u32,
+    /// The size, in characters, they were cut at.
+    pub size_chars: usize,
+    /// Every file split this way, root-relative, in path order.
+    pub files: Vec<String>,
+}
+
+impl From<hylla_ingest::PlainTextReport> for PlainTextDto {
+    fn from(p: hylla_ingest::PlainTextReport) -> Self {
+        Self {
+            warning: p.warning,
+            label: p.label,
+            splitter_version: p.splitter_version,
+            size_chars: p.size_chars,
+            files: p.files.into_iter().map(|f| f.into_string()).collect(),
+        }
+    }
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -1982,6 +2022,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             // what the caller declared and this crate resolved.
             prompt_profile: None,
             structural_only: r.structural_only.map(|s| s.warning),
+            plain_text: r.plain_text.map(PlainTextDto::from),
         }
     }
 }
@@ -2001,8 +2042,12 @@ impl HyllaServer {
         description = "Privileged: ingests an artifact into the graph (full tier only). \
                        WARNING: ingestion runs language servers, which EXECUTE code from the \
                        ingested source. Ingest only trusted code. \
-                       Every call names artifact_type and prompt_profile. A file Hylla cannot \
-                       parse refuses the whole ingest before any write; leave it out with ignore. \
+                       Every call names artifact_type and prompt_profile. A text file Hylla has \
+                       no parser for is split as plain text, at blank lines then line breaks, \
+                       and named in plain_text; refuse_plain_text refuses it instead. A file \
+                       that is not UTF-8, a private key or a certificate is not read and is \
+                       named in not_read. Any other file Hylla cannot parse refuses the whole \
+                       ingest before any write; leave it out with ignore. \
                        Mode structural writes NO embeddings and NO summaries: vector search \
                        cannot find its nodes, and every node and the artifact say \
                        structural_only: true. Hylla does not check language project-config \
@@ -2149,7 +2194,8 @@ impl HyllaServer {
                 .with_language_containers(language_containers)
                 .with_embedding_units(embedding_units)
                 .with_call_ignore(call_ignore)
-                .with_skip_list(skip_list),
+                .with_skip_list(skip_list)
+                .with_plain_text(!params.refuse_plain_text),
         );
         // Withholding the embedder AND declaring structural-only is what makes
         // `structural` structural: eligible content publishes vector-less under
@@ -2852,6 +2898,7 @@ mod tests {
             split_max_chars: None,
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
         }
     }
 
@@ -2902,6 +2949,7 @@ mod tests {
             split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
             ..split_params(&repo, &blob_dir)
         };
         let err = server
@@ -2939,6 +2987,7 @@ mod tests {
                 split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
                 ..split_params(&repo, &blob_dir)
             })
             .await
@@ -2973,6 +3022,7 @@ mod tests {
                 split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
                 ..split_params(&repo, &blob_dir)
             })
             .await
@@ -3115,6 +3165,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await;
         // SAFETY: see above.
@@ -3243,6 +3294,7 @@ mod tests {
                 split_max_chars: Some(NonZeroUsize::new(500).expect("positive")),
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
                 ..split_params(&repo, &blob_dir)
             })
             .await
@@ -3274,6 +3326,7 @@ mod tests {
             split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
             ..split_params(&repo, &blob_dir)
         };
 
@@ -3294,6 +3347,7 @@ mod tests {
                 split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
                 ..split_params(&repo, &reject_blobs)
             })
             .await
@@ -3738,6 +3792,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("ingest a real fixture repo");
@@ -3793,6 +3848,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("ingest eligible content through the MCP surface");
@@ -3910,6 +3966,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("a zero-eligible ingest is a pass, never a failure");
@@ -3986,6 +4043,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -4119,6 +4177,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -4259,6 +4318,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await;
         // SAFETY: see above.
@@ -4312,6 +4372,7 @@ mod tests {
             split_max_chars: None,
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
         };
 
         // Caller supplies release identity 0.0.5 — the SNAPSHOT ignores it,
@@ -4396,6 +4457,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("ingest");
@@ -4530,6 +4592,7 @@ mod tests {
             split_max_chars: None,
             request_trace_path: None,
             request_trace_capacity: None,
+            refuse_plain_text: false,
         };
         server.run_ingest(params("0.0.1")).await.expect("ingest");
 
@@ -4648,6 +4711,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("ingest");
@@ -4696,6 +4760,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect_err("malformed release version must be a loud reject");
@@ -4755,6 +4820,7 @@ mod tests {
                     split_max_chars: None,
                     request_trace_path: None,
                     request_trace_capacity: None,
+                    refuse_plain_text: false,
                 })
                 .await
                 .expect("ingest");
@@ -4836,6 +4902,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("an invalid-UTF-8 omission is a reported outcome, never a failure");
@@ -5144,6 +5211,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("an explicitly declared narrow ingest is not refused");
@@ -5172,6 +5240,7 @@ mod tests {
                 split_max_chars: None,
                 request_trace_path: None,
                 request_trace_capacity: None,
+                refuse_plain_text: false,
             })
             .await
             .expect("structural publishes eligible content under a label");

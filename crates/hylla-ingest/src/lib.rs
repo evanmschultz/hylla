@@ -126,7 +126,7 @@ pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
 };
 pub use unparseable::{
-    ArtifactTypeCover, PLAIN_TEXT_OPT_IN, PlainTextNeedsSplitSize, Refused, TextRouteRefusal,
+    ArtifactTypeCover, PlainTextNeedsSplitSize, REFUSE_PLAIN_TEXT, Refused, TextRouteRefusal,
     TypeDoesNotCover, TypeSplitMismatch, UncoveredKind, Unparseable, UnparseableFormat,
     UnparseableReason, UnservedLayout, UnsupportedLanguage, UnsupportedLanguageFiles,
     paste_ignores,

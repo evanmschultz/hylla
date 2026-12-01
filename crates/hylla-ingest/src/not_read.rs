@@ -19,10 +19,16 @@ pub enum NotReadReason {
     /// `.env`, any `*.env` or any `.env.*` file but `.env.example`: may hold
     /// secrets, so it is never ingested.
     NeverIngested,
+    /// A private key or a certificate (`.pem`, `.key`, `.crt`, `.p12`,
+    /// `.pfx`): may hold secrets, so it is never read.
+    KeyOrCertificate,
     /// On the declared skip list (`ingest.skip`, over the shipped definition).
     SkipList,
     /// A dot-named file or directory.
     Hidden,
+    /// A file with no parser whose bytes are not UTF-8: not text, so it is
+    /// never split as text.
+    NotText,
     /// Read by its build-surface reader (Dockerfile, CI workflow), not the
     /// main walk, so the two never mint one node twice.
     BuildSurface,
@@ -60,6 +66,8 @@ impl NotReadReason {
         let lockfile = name.is_some_and(crate::surfaces::lockfile::is_lockfile_name);
         if hylla_model::is_never_ingested(path) {
             Some(Self::NeverIngested)
+        } else if is_key_or_certificate(path) {
+            Some(Self::KeyOrCertificate)
         } else if !lockfile
             && crate::surfaces::classify::is_surface_owned(path)
             && !(hidden && name.is_some_and(crate::surfaces::dockerfile::is_dockerfile_name))
@@ -85,12 +93,29 @@ impl NotReadReason {
     fn label(self) -> &'static str {
         match self {
             Self::NeverIngested => "Never ingested (may hold secrets)",
+            Self::KeyOrCertificate => "Private key or certificate (may hold secrets)",
             Self::SkipList => "On the skip list",
             Self::Hidden => "Dot paths",
+            Self::NotText => "Not text (not UTF-8)",
             Self::BuildSurface => "As a build surface",
             Self::DependencyData => "As dependency data",
         }
     }
+}
+
+/// Extensions of private keys and certificates, compared ignoring ASCII case.
+/// Never read under any declaration: unlike the skip list, no setting can
+/// bring them back.
+const KEY_OR_CERTIFICATE_EXTENSIONS: &[&str] = &["pem", "key", "crt", "p12", "pfx"];
+
+/// Whether `path` names a private key or a certificate by its extension.
+#[must_use]
+pub fn is_key_or_certificate(path: &Utf8Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        KEY_OR_CERTIFICATE_EXTENSIONS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(ext))
+    })
 }
 
 /// Files under one top-level entry left out for one reason.
@@ -275,6 +300,20 @@ mod tests {
         assert_eq!(of("logo.png"), Some(NotReadReason::SkipList));
         assert_eq!(of(".config/tool.jl"), Some(NotReadReason::Hidden));
         assert_eq!(of("src/lib.rs"), None);
+        for key in [
+            "server.pem",
+            "tls/site.KEY",
+            "ca.crt",
+            "id.p12",
+            "vendor/cert.pfx",
+        ] {
+            assert_eq!(
+                of(key),
+                Some(NotReadReason::KeyOrCertificate),
+                "{key} is never read, ahead of any skip reason"
+            );
+        }
+        assert_eq!(of(".env.pem"), Some(NotReadReason::NeverIngested));
     }
 
     /// Every lockfile the lockfile surface reads is reported as read; one it
@@ -395,6 +434,23 @@ mod tests {
         assert_eq!(
             read_only.to_string(),
             "Read another way: 1 file.\n- As dependency data: 1 file: `Cargo.lock`."
+        );
+    }
+
+    /// A key and a file that is not text are named under "Not read", each
+    /// with its own reason, in report order.
+    #[test]
+    fn keys_and_non_text_files_are_named_with_their_reason() {
+        let mut not_read = NotRead::default();
+        not_read.push(NotReadReason::NotText, "blob.bin".into());
+        not_read.push(NotReadReason::KeyOrCertificate, "server.pem".into());
+        assert!(!NotReadReason::NotText.is_read_another_way());
+        assert!(!NotReadReason::KeyOrCertificate.is_read_another_way());
+        assert_eq!(
+            not_read.to_string(),
+            "Not read: 2 files.\n\
+             - Private key or certificate (may hold secrets): 1 file: `server.pem`.\n\
+             - Not text (not UTF-8): 1 file: `blob.bin`."
         );
     }
 

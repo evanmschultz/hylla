@@ -1485,8 +1485,8 @@ pub struct IngestReport {
     /// [`Self::files_walked`].
     #[serde(default)]
     pub not_read: crate::not_read::NotRead,
-    /// The declared plain-text split, when this ingest took it. `None` when
-    /// no file went that way, which is every ingest without the opt-in.
+    /// The plain-text split, when this ingest took it: the default for a text
+    /// file with no parser. `None` when no file went that way.
     #[serde(default)]
     pub plain_text: Option<PlainTextReport>,
     /// Present when this ingest was declared structural-only:
