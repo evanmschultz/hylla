@@ -4064,11 +4064,22 @@ mod tests {
     }
 
     /// Whether `screen` comes to hold `needle` `times` times, counted as
-    /// [`occurrences`] counts them. A screen grows to megabytes, so each poll
-    /// reads only its new bytes.
+    /// [`occurrences`] counts them over the whole screen. Each poll reads only
+    /// the bytes the last poll had not seen.
     async fn shows(screen: &Screen, needle: &[u8], times: usize) -> bool {
+        shows_after(screen, 0, needle, times).await
+    }
+
+    /// [`shows`], counting only from byte `start` on. A caller passes the
+    /// screen's length read before it wrote a needle no earlier byte holds, so
+    /// no call scans the megabytes before it.
+    async fn shows_after(screen: &Screen, start: usize, needle: &[u8], times: usize) -> bool {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let mut counted = Counted::default();
+        let mut counted = Counted {
+            from: start,
+            seen: start,
+            count: 0,
+        };
         while counted.update(&screen.lock().unwrap(), needle) < times {
             if tokio::time::Instant::now() >= deadline {
                 return false;
@@ -4096,9 +4107,12 @@ mod tests {
             for line in 0..7 {
                 let marker = format!("replay-size-{turn:04}-{line}\n");
                 let input = format!("{padding}{marker}");
+                // Each marker is unique to its turn and line, so the bytes
+                // before this write cannot hold it.
+                let start = desktop.lock().unwrap().len();
                 desktop_write(PTY, input.as_bytes()).expect("write one bounded line to cat");
                 assert!(
-                    shows(&desktop, marker.replace('\n', "\r\n").as_bytes(), 2).await,
+                    shows_after(&desktop, start, marker.replace('\n', "\r\n").as_bytes(), 2).await,
                     "cat did not confirm output at sizing turn {turn}, line {line}"
                 );
             }
