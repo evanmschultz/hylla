@@ -1394,7 +1394,7 @@ mod tests {
     #[test]
     fn file_db_config_leaves_nothing_behind_after_release_version() {
         assert_file_db_config_leaves_nothing_behind(
-            "release_version_bitpacks_into_a_write_once_mapping_row",
+            "release_version_decimal_into_a_write_once_mapping_row",
         );
     }
 
@@ -1469,10 +1469,10 @@ mod tests {
     }
 
     /// `--release-version 1.2.3` on a NON-git fixture records ONE write-once
-    /// mapping row whose `version` is the bit-packed identity; `git_hash`/
+    /// mapping row whose `version` is the decimal identity; `git_hash`/
     /// `label` stay `None`, keyed at the auto ingest-count snapshot (band 1).
     #[tokio::test]
-    async fn release_version_bitpacks_into_a_write_once_mapping_row() {
+    async fn release_version_decimal_into_a_write_once_mapping_row() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
         let (_config_dir, config_path) =

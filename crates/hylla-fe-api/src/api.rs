@@ -5082,7 +5082,7 @@ mod tests {
     /// version` equals `Version::from_semver(..)` byte-for-byte, so one
     /// column never mixes encodings.
     #[tokio::test]
-    async fn fe_api_release_version_bitpacks_identically_to_cli() {
+    async fn fe_api_release_version_decimal_identically_to_cli() {
         use hylla_model::ReleaseStamp;
         use hylla_model::release::Version;
         let storage = embedding_store().await;

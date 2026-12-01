@@ -58,8 +58,9 @@ test.beforeAll(() => {
 test.afterAll(() => scopeRepo?.remove());
 
 /**
- * A release identity unique per millisecond. Each semver field is 21 bits in
- * the packed encoding, so the millisecond splits across minor and patch; a
+ * A release identity unique per millisecond. The semver number is decimal
+ * (minor below 10^6, patch below 10^9), so the millisecond splits across minor
+ * and patch with base 2^21 and both stay inside those limits; a
  * version that recurs re-maps an existing snapshot and the ingest is refused
  * as a mapping conflict.
  */
