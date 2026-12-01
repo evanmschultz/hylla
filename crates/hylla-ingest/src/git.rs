@@ -9,11 +9,12 @@
 //! first-parent [`ordinal`](CommitProvenance::ordinal) IS persisted into the
 //! `snapshot_versions.version` column as a scheme-tagged `GitOrdinal` release
 //! value. The per-row `scheme`
-//! discriminator keeps it from ever cross-comparing against a `SemverBitpack`
+//! discriminator keeps it from ever cross-comparing against a `SemverDecimal`
 //! value, so it is range-queryable AS a version within its own scheme, while the
 //! raw `git_hash` is kept alongside as provenance (V4 also resolves hash-ranges
 //! through it). An explicit `--release-version` takes precedence: it records
-//! a `SemverBitpack` value and the ordinal is dropped, the hash still kept. V7
+//! a `SemverDecimal` value (the decimal number `major*10^15 + minor*10^9 +
+//! patch`) and the ordinal is dropped, the hash still kept. V7
 //! consumes [`is_dirty`] for its dirty-tree guard.
 //!
 //! # Pure-Rust gitoxide, NEVER a subprocess, NEVER runs ingested code (V1c-gix)
@@ -322,7 +323,7 @@ pub fn head_hash(repo_root: &Utf8Path) -> Result<String, GitError> {
 /// `--release-version`, [`crate::release::build_release_mapping`] records the `ordinal` as the
 /// `GitOrdinal`-scheme `snapshot_versions.version` value and the `hash` as
 /// `git_hash`. An explicit `--release-version` takes precedence, recording a
-/// `SemverBitpack` value and dropping the ordinal (the hash still kept). Shares
+/// `SemverDecimal` value (decimal number) and dropping the ordinal (the hash still kept). Shares
 /// the fail-loud path of [`first_parent_ordinal`], so a shallow/absent history is
 /// a typed error, never a wrong ordinal.
 ///
