@@ -1259,13 +1259,16 @@ pub(crate) fn shutdown(stream: &UnixStream) {
     }
 }
 
-/// Ends a connection with a frame that says why. The caller has already
-/// taken the stream out of the sink, so no output frame can interleave.
-fn end_with(id: u64, mut stream: UnixStream, tag: Tag, payload: &[u8]) {
-    if let Err(e) = proto::write_frame(&mut stream, tag, payload) {
+/// Ends a connection with a frame that says why, and says whether the frame
+/// went out. The caller has already taken the stream out of the sink, so no
+/// output frame can interleave.
+fn end_with(id: u64, mut stream: UnixStream, tag: Tag, payload: &[u8]) -> bool {
+    let sent = proto::write_frame(&mut stream, tag, payload);
+    if let Err(e) = &sent {
         log!("hylla-sessions: client {id}: telling it {tag:?}: {e}");
     }
     shutdown(&stream);
+    sent.is_ok()
 }
 
 /// The first frame of a connection.
@@ -1283,6 +1286,8 @@ fn serve_client(id: u64, stream: UnixStream, core: &Arc<Core>) -> Result<(), Pro
 }
 
 fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result<(), ProtoError> {
+    // Named on the attach and end lines, so one descriptor in two roles shows.
+    let conn_fd = stream.as_raw_fd();
     // Before a single byte is read: another user's request is never parsed.
     if let Err(message) = check_peer(&stream, core.uid) {
         log!("hylla-sessions: client {id}: refused: {message}");
@@ -1325,7 +1330,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             return proto::write_json(&mut stream, Tag::Identity, &identity(core));
         }
         Ok(Some(Greeting::Handover(request))) => {
-            stream.set_write_timeout(Some(timeouts.client_write))?;
+            // An asker that already left must not stop the handover: macOS
+            // refuses to configure a socket its peer closed, and the answer's
+            // write then fails at once without blocking.
+            match stream.set_write_timeout(Some(timeouts.client_write)) {
+                Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {}
+                set => set?,
+            }
             let result = crate::handover::give(core, &request);
             if result.new_pid.is_some() {
                 // The new daemon holds the socket now: this one's kept value
@@ -1634,7 +1645,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         );
         (0, 0)
     });
-    let previous = {
+    let (previous, resumed) = {
         let mut sink = lock(&session.sink);
         // Under the sink lock, which a handover takes to move this session's
         // client: an attach either lands before and is moved, or is refused.
@@ -1688,14 +1699,16 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             input_timeout_ms: Some(u64::try_from(timeouts.input.as_millis()).unwrap_or(u64::MAX)),
             space: lock(&session.about).space.clone(),
         };
-        proto::write_json(&mut stream, Tag::Attached, &attached)?;
-        // The client reads frames until the declared length, so an empty ring
-        // after a header sends no frame of its own.
-        if !header.is_empty() {
-            proto::write_frame(&mut stream, Tag::Replay, &header)?;
-        }
-        if header.is_empty() || !replay.is_empty() {
-            proto::write_replay(&mut stream, replay)?;
+        if let Err(e) = send_attached(&mut stream, &attached, &header, replay) {
+            drop(sink);
+            log_attach(id, conn_fd, &held_name, created, from, resumed);
+            log_end(
+                id,
+                conn_fd,
+                &held_name,
+                &attach_failed_words("sending its attach", &e),
+            );
+            return Err(e);
         }
         // Nothing was read past this client's offset while it was away, so
         // the session may run on now that it holds it.
@@ -1704,18 +1717,39 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         // Told, and still kept: a client that hears this may go away before
         // its user sees it, so only a dismissal ends an ended session.
         if let Some(exit) = sink.exited {
-            return proto::write_json(&mut stream, Tag::Exit, &exit);
+            let told = proto::write_json(&mut stream, Tag::Exit, &exit);
+            // The log lines wait for the sink lock: stderr can block.
+            drop(sink);
+            log_attach(id, conn_fd, &held_name, created, from, resumed);
+            log_end(id, conn_fd, &held_name, &already_ended_words(&told));
+            return told;
         }
         // One client per session: a second window takes the session over.
-        sink.client.replace((id, stream.try_clone()?))
+        let kept = match stream.try_clone() {
+            Ok(kept) => kept,
+            Err(e) => {
+                drop(sink);
+                let e = ProtoError::from(e);
+                log_attach(id, conn_fd, &held_name, created, from, resumed);
+                log_end(
+                    id,
+                    conn_fd,
+                    &held_name,
+                    &attach_failed_words("keeping its connection", &e),
+                );
+                return Err(e);
+            }
+        };
+        (sink.client.replace((id, kept)), resumed)
     };
+    log_attach(id, conn_fd, &held_name, created, from, resumed);
     // Outside the sink lock: a previous client that stopped reading costs
     // this attach its write timeout, never the session's output.
     if let Some((previous_id, previous)) = previous {
         end_with(previous_id, previous, Tag::TakenOver, &[]);
     }
     let mut told_terminal_closed = false;
-    let ended = loop {
+    let (ended, ending) = loop {
         match proto::read_frame(&mut stream) {
             Ok(Some((Tag::Input, bytes))) => {
                 // Input leaves an assigned session hidden: it is news only once
@@ -1724,12 +1758,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 match written {
                     Ok(()) => {}
                     Err(InputError::Stalled { undelivered }) => {
-                        end_stalled(id, &session, undelivered, timeouts.input);
-                        break Ok(());
+                        let sent = end_stalled(id, &session, undelivered, timeouts.input);
+                        break (Ok(()), Ending::told(Tag::InputStalled, sent));
                     }
                     Err(InputError::Io(e)) => {
-                        if terminal_failed(id, &session, "writing input to", &e) {
-                            break Ok(());
+                        if let Some(ending) = terminal_failed(id, &session, "writing input to", &e)
+                        {
+                            break (Ok(()), ending);
                         }
                         if !told_terminal_closed {
                             told_terminal_closed = true;
@@ -1745,23 +1780,23 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             Ok(Some((Tag::Close, _))) => {
                 lock(&core.closed).insert(held_name.clone());
                 if let Err(e) = session.hang_up()
-                    && terminal_failed(id, &session, "hanging up", &e)
+                    && let Some(ending) = terminal_failed(id, &session, "hanging up", &e)
                 {
-                    break Ok(());
+                    break (Ok(()), ending);
                 }
             }
             Ok(Some((Tag::Resize, body))) => {
                 let size: Resize = match proto::parse(Tag::Resize, &body) {
                     Ok(size) => size,
-                    Err(e) => break refuse_frame(id, &session, e),
+                    Err(e) => break end_on_frame(id, &session, e),
                 };
                 match pty::set_size(&session.control, size.cols, size.rows) {
                     // Output the reader has not yet taken is counted at the
                     // new size; a shell redraws for the new size once told.
                     Ok(()) => lock(&session.sink).ring.resized(size.cols, size.rows),
                     Err(e) => {
-                        if terminal_failed(id, &session, "resizing", &e) {
-                            break Ok(());
+                        if let Some(ending) = terminal_failed(id, &session, "resizing", &e) {
+                            break (Ok(()), ending);
                         }
                     }
                 }
@@ -1771,18 +1806,23 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                     expected: Tag::Input,
                     got,
                 };
-                break refuse_frame(id, &session, e);
+                break end_on_frame(id, &session, e);
             }
-            Ok(None) => break Ok(()),
-            Err(e) => break refuse_frame(id, &session, e),
+            Ok(None) => break (Ok(()), Ending::End),
+            Err(e) => break end_on_frame(id, &session, e),
         }
     };
     // Detach only if this client still holds the session; the session keeps
     // running either way.
     let mut sink = lock(&session.sink);
-    if sink.client.as_ref().is_some_and(|(held, _)| *held == id) {
+    let holder = sink.client.as_ref().map(|(held, _)| *held);
+    if holder == Some(id) {
         sink.client = None;
     }
+    let exited = sink.exited.is_some();
+    drop(sink);
+    let holder = Holder::read(core, id, holder, exited);
+    log_end(id, conn_fd, &held_name, &ending_words(&ending, &holder));
     ended
 }
 
@@ -1800,7 +1840,8 @@ fn identity(core: &Core) -> Identity {
 
 /// Ends this client's connection with a frame that says why, if it still
 /// holds the session; a client already taken over has been told that instead.
-fn end_mine<T: serde::Serialize>(id: u64, session: &Session, tag: Tag, why: &T) {
+/// Says whether the frame went out.
+fn end_mine<T: serde::Serialize>(id: u64, session: &Session, tag: Tag, why: &T) -> bool {
     let mine = {
         let mut sink = lock(&session.sink);
         if sink.client.as_ref().is_some_and(|(held, _)| *held == id) {
@@ -1809,22 +1850,26 @@ fn end_mine<T: serde::Serialize>(id: u64, session: &Session, tag: Tag, why: &T) 
             None
         }
     };
-    let Some((_, stream)) = mine else { return };
+    let Some((_, stream)) = mine else {
+        return false;
+    };
     match serde_json::to_vec(why) {
         Ok(body) => end_with(id, stream, tag, &body),
         Err(e) => {
             log!("hylla-sessions: client {id}: encoding a {tag:?} notice: {e}");
             shutdown(&stream);
+            false
         }
     }
 }
 
-fn end_stalled(id: u64, session: &Session, undelivered: usize, waited: Duration) {
+/// [`end_mine`] with an `InputStalled`; says whether it went out.
+fn end_stalled(id: u64, session: &Session, undelivered: usize, waited: Duration) -> bool {
     let stalled = InputStalled {
         undelivered: undelivered as u64,
         waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
     };
-    end_mine(id, session, Tag::InputStalled, &stalled);
+    end_mine(id, session, Tag::InputStalled, &stalled)
 }
 
 /// Whether a failed call on the session's terminal ends this client. EIO is
@@ -1832,28 +1877,213 @@ fn end_stalled(id: u64, session: &Session, undelivered: usize, waited: Duration)
 /// waiter's `Exit` must still reach this client, so it stays attached. Any
 /// other failure ends it with a `Refused` naming the error, never a bare
 /// close, which the app reads as a dead daemon; the session keeps running.
-fn terminal_failed(id: u64, session: &Session, doing: &str, e: &io::Error) -> bool {
+/// `None` while it stays attached, else how it ended.
+fn terminal_failed(id: u64, session: &Session, doing: &str, e: &io::Error) -> Option<Ending> {
     if e.raw_os_error() == Some(libc::EIO) {
-        return false;
+        return None;
     }
     let message = format!(
         "{doing} the terminal of pid {} failed: {e}; the session is still running",
         session.pid
     );
     log!("hylla-sessions: client {id}: {message}");
-    end_mine(id, session, Tag::Refused, &Refused { message });
-    true
+    let sent = end_mine(id, session, Tag::Refused, &Refused { message });
+    Some(Ending::told(Tag::Refused, sent))
 }
 
 /// The daemon outlives the app by design, so a frame it cannot read most
 /// often comes from an app updated past it. A bare close would read as a dead
-/// daemon, so a client still attached is told which frame and why.
-fn refuse_frame(id: u64, session: &Session, e: ProtoError) -> Result<(), ProtoError> {
-    if unreadable(&e) {
-        let message = cannot_read(&e);
-        end_mine(id, session, Tag::Refused, &Refused { message });
+/// daemon, so a client still attached is told which frame and why. Says
+/// whether that frame went out.
+fn refuse_frame(id: u64, session: &Session, e: &ProtoError) -> bool {
+    if !unreadable(e) {
+        return false;
     }
-    Err(e)
+    let message = cannot_read(e);
+    end_mine(id, session, Tag::Refused, &Refused { message })
+}
+
+/// [`refuse_frame`], with how it ended the connection, for its last log line.
+fn end_on_frame(id: u64, session: &Session, e: ProtoError) -> (Result<(), ProtoError>, Ending) {
+    let sent = refuse_frame(id, session, &e);
+    let ending = Ending::of(&e, sent);
+    (Err(e), ending)
+}
+
+/// Writes an attach's `Attached` and its replay.
+fn send_attached(
+    stream: &mut UnixStream,
+    attached: &Attached,
+    header: &[u8],
+    replay: &[u8],
+) -> Result<(), ProtoError> {
+    proto::write_json(stream, Tag::Attached, attached)?;
+    // The client reads frames until the declared length, so an empty ring
+    // after a header sends no frame of its own.
+    if !header.is_empty() {
+        proto::write_frame(stream, Tag::Replay, header)?;
+    }
+    if header.is_empty() || !replay.is_empty() {
+        proto::write_replay(stream, replay)?;
+    }
+    Ok(())
+}
+
+/// Logs a client's attach with this daemon's pid and the connection's
+/// descriptor: the daemons of a handover share one stderr, and each attach is
+/// read against its connection's end. Ids and offsets only, never terminal
+/// content.
+fn log_attach(id: u64, fd: RawFd, name: &str, created: bool, from: Option<u64>, resumed: bool) {
+    log_line(&attach_words(id, fd, name, created, from, resumed));
+}
+
+fn attach_words(
+    id: u64,
+    fd: RawFd,
+    name: &str,
+    created: bool,
+    from: Option<u64>,
+    resumed: bool,
+) -> String {
+    let how = match from {
+        _ if created => "it made the session".to_owned(),
+        Some(from) if resumed => format!("following a move, from byte {from}"),
+        Some(from) => format!("following a move; byte {from} is gone, so all was replayed"),
+        None => "a fresh attach".to_owned(),
+    };
+    format!(
+        "hylla-sessions: client {id} attached to {name:?} in pid {}, descriptor {fd}: {how}",
+        std::process::id()
+    )
+}
+
+/// Logs how an attached connection ended, so no end goes unaccounted for:
+/// a bare close reads to the client as a dead daemon.
+fn log_end(id: u64, fd: RawFd, name: &str, how: &str) {
+    log_line(&end_words(id, fd, name, how));
+}
+
+fn end_words(id: u64, fd: RawFd, name: &str, how: &str) -> String {
+    format!(
+        "hylla-sessions: client {id} of {name:?} ended in pid {}, descriptor {fd}: {how}",
+        std::process::id()
+    )
+}
+
+/// The end words of an attach to a session that had already ended: the
+/// `Exit` it was told, or the write's error.
+fn already_ended_words(told: &Result<(), ProtoError>) -> String {
+    match told {
+        Ok(()) => "its session had already ended; told Exit".to_owned(),
+        Err(e) => format!("its session had already ended; telling it Exit failed: {e}"),
+    }
+}
+
+/// The end words of an attach that failed after its `Attached` may have
+/// reached the client.
+fn attach_failed_words(doing: &str, e: &ProtoError) -> String {
+    format!("{doing} failed: {e}")
+}
+
+/// How an attached connection's read loop ended.
+#[derive(Debug, PartialEq)]
+enum Ending {
+    /// Its read reached the connection's end, or this daemon's frame to end
+    /// it did not go out.
+    End,
+    /// Its read failed; the error's kind, never what was read.
+    ReadFailed(String),
+    /// This daemon ended it with this frame, sent while the connection still
+    /// held its session.
+    Told(Tag),
+}
+
+impl Ending {
+    /// `Told(tag)` when the frame went out. Otherwise the connection had
+    /// already lost its session, or the write failed, and the holder's words
+    /// say which.
+    fn told(tag: Tag, sent: bool) -> Self {
+        if sent { Self::Told(tag) } else { Self::End }
+    }
+
+    /// A read's error, and whether this daemon's `Refused` for it went out.
+    fn of(e: &ProtoError, sent: bool) -> Self {
+        if sent {
+            return Self::Told(Tag::Refused);
+        }
+        match e {
+            ProtoError::Io(io) => Self::ReadFailed(format!("{:?}", io.kind())),
+            other => Self::ReadFailed(other.to_string()),
+        }
+    }
+}
+
+/// Where the session's connection stood as an attached one's loop ended,
+/// which says who ended it when its read alone cannot.
+#[derive(Debug)]
+enum Holder {
+    /// This connection still held the session.
+    This,
+    /// It was told its session is moving.
+    Moved,
+    /// It was told so, and cut off at the move's deadline.
+    CutOff,
+    /// Another client took the session over.
+    Other(u64),
+    /// Nobody holds it, and the session has ended.
+    Exited,
+    /// Nobody holds it, and the session runs on.
+    Nobody,
+}
+
+impl Holder {
+    /// `holder` and `exited` as read under the sink lock. A move is looked
+    /// for before a cut-off: the deadline moves an id from one to the other.
+    fn read(core: &Core, id: u64, holder: Option<u64>, exited: bool) -> Self {
+        if holder == Some(id) {
+            return Self::This;
+        }
+        if lock(&core.moving).contains_key(&id) {
+            return Self::Moved;
+        }
+        if lock(&core.cut_off).contains(&id) {
+            return Self::CutOff;
+        }
+        match holder {
+            Some(other) => Self::Other(other),
+            None if exited => Self::Exited,
+            None => Self::Nobody,
+        }
+    }
+}
+
+/// An end with no frame of its own while nobody holds the session.
+const DROPPED_WORDS: &str = "dropped with no frame: a write to it failed, as the line before \
+                             says, or the client that took it over is gone too";
+
+fn ending_words(ending: &Ending, holder: &Holder) -> String {
+    let failed = match ending {
+        Ending::Told(tag) => return format!("this daemon ended it with {tag:?}"),
+        Ending::End => None,
+        Ending::ReadFailed(kind) => Some(kind),
+    };
+    let what = match holder {
+        Holder::This => {
+            return match failed {
+                None => "the client closed it".to_owned(),
+                Some(kind) => format!("a read failed: {kind}"),
+            };
+        }
+        Holder::Moved => "told Moving; it left to follow its session".to_owned(),
+        Holder::CutOff => "told Moving, then cut off at the move's deadline".to_owned(),
+        Holder::Other(other) => format!("client {other} now holds it"),
+        Holder::Exited => "its session has ended".to_owned(),
+        Holder::Nobody => DROPPED_WORDS.to_owned(),
+    };
+    match failed {
+        None => what,
+        Some(kind) => format!("{what}; then a read failed: {kind}"),
+    }
 }
 
 /// The code of the answer to a launch ask whose body did not read.
@@ -2725,6 +2955,33 @@ mod tests {
         assert!(!socket.exists(), "a refused config still bound {socket:?}");
     }
 
+    /// A handover whose asker closed before the daemon read its request still
+    /// runs: macOS refuses to configure a socket its peer closed, and that
+    /// refusal must not drop the handover. Only the answer cannot go out.
+    #[test]
+    fn a_handover_whose_asker_already_left_still_runs() {
+        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+        let request = Handover {
+            exe: "/nonexistent".into(),
+            timeout_ms: 1000,
+            client_write_timeout_ms: None,
+            open_timeout_ms: None,
+            input_timeout_ms: None,
+        };
+        proto::write_json(&mut client_end, Tag::Handover, &request).unwrap();
+        drop(client_end);
+        // No host: the handover itself fails at once, and nothing moves.
+        let core = Arc::new(Core::new(second(), None));
+        match serve_client(1, daemon_end, &core) {
+            Err(ProtoError::Io(e)) => assert_eq!(
+                e.kind(),
+                io::ErrorKind::BrokenPipe,
+                "the handover never ran: {e}"
+            ),
+            other => panic!("only the answer was meant to fail: {other:?}"),
+        }
+    }
+
     /// A terminal failure that is not the shell going away ends the client
     /// with the reason; a bare close would read as a dead daemon.
     #[test]
@@ -3052,13 +3309,14 @@ mod tests {
         crate::process::name(pid).as_deref() == Some("sleep")
     }
 
-    /// Ready once the shell's job runs `sleep` beside it in its session. The
-    /// job is forked by the shell's last exec, so the shell's instance is
-    /// settled too.
+    /// Ready once the leader itself runs `sleep` and its job runs `sleep`
+    /// beside it in its session: the job is forked before the leader's exec,
+    /// so both instances are settled.
     fn with_job(pid: u32) -> bool {
-        crate::process::session_members(pid)
-            .into_iter()
-            .any(|p| p != pid && sleeping(p))
+        sleeping(pid)
+            && crate::process::session_members(pid)
+                .into_iter()
+                .any(|p| p != pid && sleeping(p))
     }
 
     /// A session for shell `pid`, its terminal `/dev/null`, with no reader
@@ -3101,7 +3359,10 @@ mod tests {
     /// that lets a reaped or reaping shell's number be scanned.
     #[test]
     fn a_close_captures_only_while_its_shell_is_held_unreaped() {
-        let mut shell = leader("/bin/sleep 30 & wait", with_job);
+        // The leader execs a sleep of its own, so it ends only by the close's
+        // kill: a shell that waits on its job exits by itself when the job is
+        // killed before it, and then carries no signal.
+        let mut shell = leader("/bin/sleep 30 & exec /bin/sleep 31", with_job);
         let pid = shell.id();
         let listed = crate::process::session_members(pid).len();
         let reaped = Exited {
@@ -3124,7 +3385,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let ended = loop {
             if let Some(status) = shell.try_wait().unwrap() {
-                break status.signal();
+                break Some(status);
             }
             if Instant::now() >= deadline {
                 let _ = shell.kill(); // the close did not end it
@@ -3141,7 +3402,11 @@ mod tests {
         assert_eq!(busy, (0, Some("the lock its shell's reap takes was busy")));
         assert!(listed >= 2, "{listed}");
         assert_eq!(captured, (listed, None));
-        assert_eq!(ended, Some(libc::SIGKILL));
+        assert_eq!(
+            ended.and_then(|s| s.signal()),
+            Some(libc::SIGKILL),
+            "the shell's exit: {ended:?}"
+        );
         assert_eq!(crate::process::session_members(pid), Vec::<u32>::new());
     }
 
@@ -3341,5 +3606,131 @@ mod tests {
             None
         });
         assert_eq!((never, tries), (None, TOKEN_READ_TRIES));
+    }
+
+    /// Each way an attached connection ends reads as its own words, naming
+    /// the frame this daemon sent, the client that took over, or the read's
+    /// error kind. Catches: two ends that read alike, which leaves a bare
+    /// close with no account in the log.
+    #[test]
+    fn each_way_an_attached_connection_ends_has_its_own_words() {
+        let reset = Ending::of(
+            &ProtoError::Io(io::ErrorKind::ConnectionReset.into()),
+            false,
+        );
+        assert_eq!(reset, Ending::ReadFailed("ConnectionReset".into()));
+        assert_eq!(
+            Ending::of(&ProtoError::UnknownTag(200), true),
+            Ending::Told(Tag::Refused)
+        );
+        // A frame that did not go out is never told: the holder's words say
+        // what happened instead.
+        let unknown = Ending::of(&ProtoError::UnknownTag(200), false);
+        assert_eq!(unknown, Ending::ReadFailed("unknown frame tag 200".into()));
+        assert_eq!(
+            Ending::told(Tag::InputStalled, true),
+            Ending::Told(Tag::InputStalled)
+        );
+        assert_eq!(Ending::told(Tag::InputStalled, false), Ending::End);
+        assert_eq!(Ending::told(Tag::Refused, false), Ending::End);
+        let endings = [
+            Ending::End,
+            reset,
+            unknown,
+            Ending::Told(Tag::InputStalled),
+            Ending::Told(Tag::Refused),
+        ];
+        let holders = [
+            Holder::This,
+            Holder::Moved,
+            Holder::CutOff,
+            Holder::Other(7),
+            Holder::Exited,
+            Holder::Nobody,
+        ];
+        let words: HashSet<String> = endings
+            .iter()
+            .flat_map(|ending| holders.iter().map(|holder| ending_words(ending, holder)))
+            .collect();
+        // A frame this daemon sent names the end whoever holds the session;
+        // a read's end or failure reads apart for each holder.
+        assert_eq!(words.len(), 2 + 3 * holders.len(), "{words:#?}");
+        // Only a frame that went out reads as told.
+        for (ending, holder) in endings[..3]
+            .iter()
+            .flat_map(|ending| holders.iter().map(move |holder| (ending, holder)))
+        {
+            let said = ending_words(ending, holder);
+            assert!(!said.contains("ended it with"), "{said}");
+            assert!(!said.contains("told TakenOver"), "{said}");
+            assert!(!said.contains("told Exit"), "{said}");
+        }
+        let unknown_taken = ending_words(&endings[2], &Holder::Other(7));
+        assert!(
+            unknown_taken.contains("unknown frame tag 200"),
+            "{unknown_taken}"
+        );
+        assert_eq!(
+            ending_words(&Ending::End, &Holder::Exited),
+            "its session has ended"
+        );
+        assert_eq!(
+            ending_words(&Ending::End, &Holder::This),
+            "the client closed it"
+        );
+        let failed = ending_words(&endings[1], &Holder::This);
+        assert!(failed.contains("ConnectionReset"), "{failed}");
+        let taken = ending_words(&Ending::End, &Holder::Other(7));
+        assert_eq!(taken, "client 7 now holds it");
+        let stalled = ending_words(&endings[3], &Holder::This);
+        assert!(stalled.contains("InputStalled"), "{stalled}");
+    }
+
+    /// The attach and end lines name the daemon's pid and the connection's
+    /// descriptor beside the client's id. Catches: a line that drops the
+    /// descriptor, so one descriptor in two roles cannot be seen.
+    #[test]
+    fn the_attach_and_end_lines_name_the_connections_descriptor() {
+        let pid = std::process::id();
+        assert_eq!(
+            attach_words(1, 12, "count", false, Some(1904), true),
+            format!(
+                "hylla-sessions: client 1 attached to \"count\" in pid {pid}, descriptor 12: \
+                 following a move, from byte 1904"
+            )
+        );
+        assert_eq!(
+            end_words(1, 12, "count", "the client closed it"),
+            format!(
+                "hylla-sessions: client 1 of \"count\" ended in pid {pid}, descriptor 12: the \
+                 client closed it"
+            )
+        );
+    }
+
+    /// An attach that ends before its read loop reads as what happened: the
+    /// `Exit` it was told, or which write failed and how. Catches: a line
+    /// that claims a frame went out when its write failed, or two failed
+    /// attaches that read alike.
+    #[test]
+    fn an_attach_that_ends_early_says_what_went_out() {
+        let failed = || ProtoError::Io(io::ErrorKind::BrokenPipe.into());
+        let told = already_ended_words(&Ok(()));
+        let not_told = already_ended_words(&Err(failed()));
+        assert!(told.ends_with("told Exit"), "{told}");
+        assert!(!not_told.contains("told Exit"), "{not_told}");
+        assert!(not_told.contains("telling it Exit failed"), "{not_told}");
+        let sending = attach_failed_words("sending its attach", &failed());
+        let keeping = attach_failed_words("keeping its connection", &failed());
+        assert!(
+            sending.starts_with("sending its attach failed: "),
+            "{sending}"
+        );
+        assert!(
+            keeping.starts_with("keeping its connection failed: "),
+            "{keeping}"
+        );
+        let words: HashSet<&String> = [&told, &not_told, &sending, &keeping].into_iter().collect();
+        assert_eq!(words.len(), 4, "{words:#?}");
     }
 }
