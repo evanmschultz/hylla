@@ -60,7 +60,7 @@ fn codex_model() -> String {
 /// NO DENY LIST, on purpose. These are ISOLATION probes — what a spawned harness can see of parent
 /// config — and every one drives a live binary. Denying the builtin tools would block the very
 /// calls the probes make; what a DECLARED deny set stamps is locked in
-/// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs` instead. (codex additionally
+/// `hylla-runtime/tests/it/declared_deny_set_reaches_the_spawn.rs` instead. (codex additionally
 /// refuses a non-empty set outright: it has no per-tool deny surface.)
 ///
 /// The VOUCH SET is not optional, though — an empty one refuses the program itself. Each mirrors

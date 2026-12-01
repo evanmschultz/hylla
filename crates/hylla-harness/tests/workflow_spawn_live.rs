@@ -248,7 +248,7 @@ fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRo
         base_policy,
         // NO DENY LIST: this probe drives a live binary and asserts the SPAWN path, not the deny
         // set. What a declared set stamps is locked in
-        // `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
+        // `hylla-runtime/tests/it/declared_deny_set_reaches_the_spawn.rs`.
         //
         // The vouch set is NOT optional, though: an empty one refuses the program itself.
         deny_tools,
