@@ -47,7 +47,8 @@ scripts/stable-install.sh <signed Hylla.app> <signed hylla program> <log file> <
 ```
 
 GitHub builds, signs and publishes each push to main as the rolling prerelease (`.github/workflows/app-update.yml`).
-To install it, run the update script. It downloads the newest build, checks its sha256, refuses one that is not newer than the installed app, and hands it to the install script above:
+It reads the signing secrets from the GitHub Environment `app-update`; limit that environment's deployment branches to main.
+To install the build, run the update script from a checkout of this repository. It downloads the newest build and checks its sha256. It refuses a program that is not signed by a Developer ID certificate Apple issued to your team, a version that is not newer than the installed app's, and a commit that is not the installed build's commit or after it on main. Then it hands the build to the install script above:
 
 ```sh
 scripts/update-from-github.sh <signing team id> <log file>

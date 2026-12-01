@@ -1,9 +1,11 @@
 #!/bin/bash
 # Updates this Mac to the newest Hylla that GitHub built: the rolling prerelease of the workflow
 # .github/workflows/app-update.yml. It downloads the archive and its sha256 file into a new
-# temporary folder, checks the sum, unpacks the signed app, the signed `hylla` program and their
-# release receipt, and refuses unless the app's version is newer than the installed app's. Then
-# it hands the three to scripts/stable-install.sh, which keeps every install rule in one place:
+# temporary folder, checks the sum, and unpacks the signed app, the signed `hylla` program and their
+# release receipt. It refuses unless each of the three programs is signed by a Developer ID
+# certificate that Apple issued to the given team, unless the app's version is newer than the
+# installed app's, and unless the build's commit is the installed build's commit or comes after it
+# on main. Then it hands the three to scripts/stable-install.sh, which keeps every install rule in one place:
 # the signing check against the receipt, the quit, the backup, the swap, the reopen and the live
 # check. The temporary folder goes on every exit.
 #
@@ -15,16 +17,31 @@
 # must be signed in: it downloads the release.
 #
 # The sha256 file comes from the same release as the archive: it catches a broken or partial
-# download, not a forged one. What the release is, is proved by the install's signing check (the
-# team and the identifiers sign-stable.sh signs with) and its receipt check.
+# download, not a forged one. Who made the release is proved here, by Apple's anchor in each
+# signature (apple_signed): the install's own signing check reads only the team's name in the
+# signature, which a self-made certificate can carry. The install then checks the team and the
+# identifiers sign-stable.sh signs with, and the parts against the receipt.
+#
+# The version alone cannot order two builds: a local build and a GitHub build count their versions
+# in two ways. So the commit decides too (newer_commit). The installed commits come from the
+# receipt stable-install.sh keeps beside the installed program. This checkout fetches main from
+# origin to know the new commit; the fetch changes no branch and no file of the work tree.
 #
 # Exit codes: 64 usage; 20 nothing done: the download, its sum or its contents failed; 21 nothing
-# done: the downloaded version is not newer than the installed one, or a version cannot be read;
-# any other code is stable-install.sh's own, as its header says.
+# done: the downloaded version is not newer than the installed one, or a version cannot be read
+# (so on a first install too, with no /Applications/Hylla.app: use stable-install.sh for that); 22
+# nothing done: a program is not signed by a Developer ID certificate Apple issued to the team; 23
+# nothing done: the downloaded build's commit is not the installed one or after it on main, or a
+# commit cannot be read or found, or there is no installed receipt; any other code is
+# stable-install.sh's own, as its header says.
 set -uo pipefail
 
 UPDATE_SCRIPTS="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || exit 20
 INSTALLED_APP=/Applications/Hylla.app
+# Where stable-install.sh keeps the receipt of the installed build: its STATE folder.
+INSTALLED_RECEIPT="$HOME/.cargo/bin/.hylla-stable-install/installed-release.json"
+# The checkout this script runs from: it knows main's history.
+CHECKOUT="$UPDATE_SCRIPTS/.."
 RELEASE_TAG=rolling
 ASSET=hylla-mac-arm64.zip
 # The one folder inside the archive, as the workflow packs it.
@@ -113,6 +130,59 @@ unpack() {
   fi
 }
 
+# The requirement a Developer ID Application signature meets, in the form Apple documents
+# (TN3127, "Inside Code Signing: Requirements"): Apple's anchor; an issuer that is Apple's
+# Developer ID Certification Authority (6.2.6); a leaf that is a Developer ID Application
+# certificate (6.1.13); and the team in the leaf's subject.
+developer_id_requirement() {
+  printf 'anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "%s"' "$1"
+}
+
+# Production always uses Apple's verifier; a test replaces this function.
+codesign() { /usr/bin/codesign "$@"; }
+
+# apple_signed <team> <folder>: the sessions program, the app and the hylla program in the folder
+# each verify strictly against the Developer ID requirement for the team.
+apple_signed() {
+  local req f ok=0
+  req="$(developer_id_requirement "$1")"
+  for f in "$2/Hylla.app/Contents/MacOS/hylla-sessions" "$2/Hylla.app" "$2/hylla"; do
+    if ! codesign --verify --strict -R "=$req" "$f" 2>/dev/null; then
+      say "${f#"$2/"} is not signed by a Developer ID certificate Apple issued to team $1"
+      ok=1
+    fi
+  done
+  return "$ok"
+}
+
+# receipt_commit <receipt> <key>: the full commit the receipt names under the key.
+receipt_commit() {
+  local c
+  c="$(/usr/bin/plutil -extract "$2" raw -o - "$1" 2>/dev/null)" || return 1
+  [[ $c =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s\n' "$c"
+}
+
+repo_git() { git -C "$CHECKOUT" "$@"; }
+
+# newer_commit <downloaded receipt>: the downloaded build's commit is each installed commit (the
+# program's and the app's) or descends from it, as this checkout knows main after a fetch.
+newer_commit() {
+  local new old key
+  plain -f "$INSTALLED_RECEIPT" ||
+    { say "no installed release receipt at $INSTALLED_RECEIPT, so the installed build's commit is unknown"; return 1; }
+  new="$(receipt_commit "$1" source_commit)" || { say "the downloaded receipt names no commit"; return 1; }
+  repo_git fetch --quiet --no-tags origin main || { say "cannot fetch main from origin"; return 1; }
+  repo_git cat-file -e "$new^{commit}" 2>/dev/null ||
+    { say "the downloaded build's commit $new is not known here, even after a fetch of main"; return 1; }
+  for key in hylla_source_commit mac_source_commit; do
+    old="$(receipt_commit "$INSTALLED_RECEIPT" "$key")" || { say "the installed receipt names no $key"; return 1; }
+    repo_git cat-file -e "$old^{commit}" 2>/dev/null || { say "the installed build's commit $old is not known here"; return 1; }
+    repo_git merge-base --is-ancestor "$old" "$new" ||
+      { say "the downloaded build's commit $new is neither the installed $old nor after it"; return 1; }
+  done
+}
+
 run_install() { /bin/bash "$UPDATE_SCRIPTS/stable-install.sh" "$@"; }
 
 main() {
@@ -131,6 +201,7 @@ main() {
   check_sum "$WORK" || { say "nothing done"; exit 20; }
   unpack "$WORK" || { say "nothing done"; exit 20; }
   d="$WORK/unpacked/$PACKED"
+  apple_signed "$team" "$d" || { say "nothing done"; exit 22; }
   new="$(bundle_version "$d/Hylla.app")" || new=''
   old="$(bundle_version "$INSTALLED_APP")" || old=''
   version_newer "$new" "$old"
@@ -139,6 +210,7 @@ main() {
     1) say "the downloaded version $new is not newer than the installed $old; nothing done"; exit 21 ;;
     *) say "cannot read a version (downloaded '$new', installed '$old'); nothing done"; exit 21 ;;
   esac
+  newer_commit "$d/release.json" || { say "nothing done"; exit 23; }
   run_install "$d/Hylla.app" "$d/hylla" "$log" "$d/release.json" "$team"
   rc=$?
   exit "$rc"
