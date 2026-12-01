@@ -83,10 +83,11 @@ use hylla_model::{
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, ConceptRefineWrite, DoiBinding,
-    ExternalFact, GraphHead, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
-    IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
-    PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError, VectorIndex,
-    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingBandState, WorkingSetOp,
+    EdgeLabelCount, ExternalFact, GraphEdgeRow, GraphHead, GraphNodeRow, IngestCandidateApply,
+    IngestCandidateOutcome, IngestCheckpoint, IngestCheckpointState, IngestDigest, IngestFinalize,
+    IngestFinalizeOutcome, NodeKindCount, PromoteReport, PromoteWorking, ReconcileReport,
+    SnapshotVersion, Storage, StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceConflict,
+    WorkingAdvanceReport, WorkingBandState, WorkingSetOp,
 };
 use thiserror::Error;
 
@@ -2486,6 +2487,24 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    // Overrides the trait's `nodes`-projecting default: this adapter selects
+    // the four columns a drawing keeps, so a whole-scope drawing reads no body.
+    fn graph_nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<GraphNodeRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::graph_nodes(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    // Overrides the trait's `edges`-projecting default: the ends, family and
+    // verb only, with no provenance column read.
+    fn graph_edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<GraphEdgeRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::graph_edges(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
     // Overrides the trait's whole-scope default: the primary key leads with the
     // id inside a scope, so this seeks the range and never touches another row.
     fn open_nodes_with_id_prefix(
@@ -2534,6 +2553,20 @@ impl Storage for SqliteStorage {
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
         SqliteStorage::graph_head(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    // Overrides the trait's draining default: one aggregate, no row body read.
+    async fn node_counts(&self, q: NodeQuery) -> Result<Vec<NodeKindCount>, StorageError> {
+        SqliteStorage::node_counts(self, q)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    // Overrides the trait's draining default: one aggregate, no row read whole.
+    async fn edge_counts(&self, q: EdgeQuery) -> Result<Vec<EdgeLabelCount>, StorageError> {
+        SqliteStorage::edge_counts(self, q)
             .await
             .map_err(StorageError::from)
     }
