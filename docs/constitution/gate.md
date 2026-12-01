@@ -3,11 +3,14 @@
 > Detail tier of the constitution, same authority. "this file" below means the constitution. Read this before running the gate or any
 > Cargo command.
 
-> **Hosted CI runs two light jobs and holds no merge.** `.github/workflows/ci.yml` runs
+> **Hosted CI holds no merge.** `.github/workflows/ci.yml` runs
 > `format` (`cargo fmt --check` for the three cargo workspaces) and `dependencies`
 > (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each pull request
-> to main, on demand, and the dependencies job once a day. A red hosted run is a card. Nothing that
-> compiles the workspace or runs a test runs on GitHub. Composite actions, Dependabot
+> to main, on demand, and the dependencies job once a day. `.github/workflows/nightly.yml` runs
+> the nightly jobs once a night and on demand, never on a push or a pull request (see "Local entry
+> points" below). `.github/workflows/hosted-gate-trial.yml` is a measurement started by hand
+> (same section). A red hosted run is a card. Nothing that compiles the workspace or runs a test
+> runs on GitHub for a pull request. Composite actions, Dependabot
 > configuration and the upstream-advisory configuration are removed. The `ci-job changed` receipt
 > on the exact commit is the one merge proof. It is not a hosted check.
 > The other hosted, security and advisory duties remain owed; their replacement must be built and
@@ -888,7 +891,8 @@ rule), so the devserver cannot start undeclared and no compiled fallback may be 
 
 ## Local check ownership and owed automation
 
-**Hosted CI holds no merge.** It runs only the `format` and `dependencies` jobs; a red one is a
+**Hosted CI holds no merge.** It runs the `format` and `dependencies` jobs (`ci.yml`) and the
+nightly jobs (`nightly.yml`); a red one is a
 card. Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
 Hosted results, workflow YAML, workflow drift checks, hosted cache keys and hosted shard
 matrices are not merge evidence. The local producers are being rewired; a reference to deleted
@@ -897,7 +901,7 @@ configuration is a tooling defect, not permission to drop a local check or call 
 The following duties lost their hosted implementation and remain owed:
 - Dependency authorization.
 - Scheduled coverage and full browser runs.
-- Delivery of a red `cargo xtask ci-job nightly` result to a card.
+- Delivery of a red nightly result, hosted or local, to a card.
 - Upstream-repository advisory review and dependency-staleness signals.
 - Scheduled-failure delivery to the maintainer.
 - Release automation and its full-matrix prerequisite.
@@ -986,6 +990,21 @@ without the pinned CPython fails `hook-suites` and still runs `real-app`, `timin
   recorded and reused like `changed`'s, keyed by HEAD's tree and the resolved `origin/main`, with
   its own scope, so a nightly record never stands for a round's and a round's never for a
   nightly's. No one of these jobs runs before an app update.
+- **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
+  night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
+  or a pull request. It has four jobs, each on a free standard runner: `docs` (`cargo doc` with
+  warnings denied) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app` on
+  `macos-26`. Each job but `docs` calls `cargo xtask ci-job <job>`, the entry point a local run
+  uses; `docs` calls `cargo doc` directly until `ci-job docs` is in main. It holds no merge: a red night is a card. Every job is off while the repository is
+  private, where each runner minute is billed. `cargo xtask ci-job nightly` still runs the other
+  three jobs locally, by hand (it has no docs job yet), and the timer and the run service's job below still exist.
+- **A hosted gate trial is a measurement, started by hand.** `.github/workflows/hosted-gate-trial.yml`
+  runs only on demand (`workflow_dispatch`), on free standard `ubuntu-24.04` runners, and only
+  while the repository is public. It builds the gate's test build once as a nextest archive, runs it
+  as six hashed partitions side by side, runs `cargo xtask ci-job lint` beside the build, and writes
+  each job's result and wall time to the run's summary. It caches cargo's state and our own crates,
+  and incremental state for the build job only. It holds no merge: the local gate stays the one merge proof. It is removed
+  or replaced when the hosted gate is decided.
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
   it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer

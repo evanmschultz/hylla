@@ -14,8 +14,9 @@
 //! The local gate recipe (`docs/constitution/gate.md`) evaluates `--shell` and runs only what
 //! the plan selects, minus the heavy tiers a `ci-job changed` job carries ([`HEAVY`]).
 //! `ci-job changed` runs each job of [`TIER_JOBS`] when one of its tiers is selected, and each
-//! job of [`PATH_JOBS`] when its paths change. Hosted CI ([`GITHUB_JOBS`]) runs no tier: it runs
-//! the format check and the dependency scans on every pull request and holds no merge.
+//! job of [`PATH_JOBS`] when its paths change. Hosted CI ([`GITHUB_JOBS`]) runs no tier: a pull
+//! request gets only the format check and the dependency scans, and the nightly workflow
+//! (`.github/workflows/nightly.yml`) runs the nightly jobs on a schedule. Neither holds a merge.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1030,7 +1031,7 @@ impl Plan {
 }
 
 /// Why the push gate never runs coverage: it reruns every Rust test instrumented, so a push would
-/// run them twice. `cargo xtask ci` and `.github/workflows/coverage.yml` keep it.
+/// run them twice. `cargo xtask ci` keeps it.
 pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release (`cargo xtask ci`); \
      the push gate runs the Rust tests once";
 
@@ -1115,8 +1116,8 @@ pub const PATH_JOBS: &[PathJob] = &[PathJob {
     why: "a dependency manifest, a lockfile, the scanners' configuration or a workflow",
 }];
 
-/// The `ci-job` jobs the map does not select, each with when it runs instead. None is per push,
-/// and no hosted job runs any of them.
+/// The `ci-job` jobs the map does not select, each with when it runs instead. None is per push.
+/// Only the nightly workflow runs some of them on hosted runners, and it holds no merge.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
     ("coverage", "by name only"),
     (
@@ -1135,16 +1136,16 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     ),
     (
         "real-app",
-        "no hosted job: in a local round as the real-app tier, which calls this job, and in \
-         `ci-job nightly`, which runs the whole filter whatever changed",
+        "in a local round as the real-app tier, which calls this job, and in `ci-job nightly` and \
+         the hosted nightly workflow, which run the whole filter whatever changed",
     ),
     (
         "timing",
-        "no hosted job and never in a round: by name, and in `ci-job nightly`",
+        "never in a round: by name, in `ci-job nightly` and in the hosted nightly workflow",
     ),
     (
         "hook-suites",
-        "no hosted job: by name, and in `ci-job nightly`; `lint` runs the suites when a path under \
+        "by name, in `ci-job nightly` and in the hosted nightly workflow; `lint` runs the suites when a path under \
          `.claude/` or one of `xtask/src/ci_job.rs`, `xtask/src/gate_map.rs` and \
          `xtask/src/pinned_python.rs` changed, or the plan runs everything",
     ),
@@ -1154,8 +1155,8 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     ),
 ];
 
-/// The jobs hosted CI runs on GitHub, each with the local `ci-job` job it mirrors and how much of
-/// it. Both run on every pull request, whatever changed, and hold no merge: the map selects
+/// The jobs `ci.yml` runs on GitHub for a pull request, each with the local `ci-job` job it
+/// mirrors and how much of it. Both run on every pull request, whatever changed, and hold no merge: the map selects
 /// neither, and no tier is left to them. `.github/workflows/ci.yml` defines them.
 pub const GITHUB_JOBS: &[(&str, &str, &str)] = &[
     (
@@ -1197,7 +1198,8 @@ pub const REAL_APP_LOCAL: &str = "it drives the macOS desktop app, so it stays l
 /// The tiers too heavy for the gate recipe. One a `ci-job` job carries ([`TIER_JOBS`]) is
 /// skipped in the recipe and left to `ci-job changed`, the other local checkpoint; one no job
 /// carries stays in the recipe, since a check no gate runs is not one. No tier is left to hosted
-/// CI, which runs none ([`GITHUB_JOBS`]). `--heavy` runs any of them here on demand.
+/// CI, whose pull-request jobs run none ([`GITHUB_JOBS`]). `--heavy` runs any of them here on
+/// demand.
 pub const HEAVY: &[Tier] = &[
     Tier::TauriTest,
     Tier::MobileTest,
