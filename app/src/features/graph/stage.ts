@@ -780,7 +780,7 @@ export interface NearName {
 /**
  * The zoom a pick takes so that the names of the picked point and of the
  * drawn points one edge from it lie in the part of the canvas left free:
- * `zoom` when they all do, else less, the camera easing out until they do.
+ * `atZoom` when they all do, else less, the camera easing out until they do.
  * The pick puts its point at `target`; `kx` and `ky` are the screen pixels
  * per space unit at zoom 1, signed by each axis's direction. A covered edge
  * keeps the view's margin; the canvas's own edges keep none. A name that no
@@ -788,7 +788,7 @@ export interface NearName {
  * reckoning, so it never takes the camera out to nothing.
  */
 export function pickZoomForNames(
-  zoom: number,
+  atZoom: number,
   target: { readonly x: number; readonly y: number },
   names: readonly NearName[],
   view: SheetView,
@@ -806,7 +806,7 @@ export function pickZoomForNames(
   const bottom =
     view.height * (1 - share(view.covered.bottom)) -
     margin(view.covered.bottom);
-  let fitted = zoom;
+  let fitted = atZoom;
   // On one axis the name's edges move with the zoom as `at + c * z`: moving
   // toward `high` they bound the zoom by the room left there; a name that
   // already fails at zoom 0 cannot be helped.
