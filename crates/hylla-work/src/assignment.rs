@@ -9,7 +9,9 @@
 //! write adds its line, which is thread activity like any comment.
 //!
 //! Every read that lists a card's duties goes by the id, which starts with the
-//! card's, never by the edge. A duty also names its card in its own record. A
+//! card's. A read of several cards' duties at an older pin also joins the
+//! duties the edge finds, never the edge alone: a duty an older build wrote has
+//! no edge. A duty also names its card in its own record. A
 //! card's delete closes the edge with the card and leaves the duty naming
 //! nothing, for the queue's reads to report rather than hide, and for a write to
 //! close.
@@ -440,9 +442,11 @@ impl WorkGraph {
         Ok(rows.into_iter().map(|row| row.core.id).collect())
     }
 
-    /// The rows of the duties on `card` open now, by the card's own id range: a
-    /// duty's id starts with its card's, so the read costs this card's duties and
-    /// none of the board's others.
+    /// Every row of a duty on `card` open now, its main duty and each named
+    /// one, in id order, so the main duty comes first. The read is bounded by
+    /// the card's own id range alone: a duty's id starts with its card's, so it
+    /// costs this card's duties and none of the board's others. It has no row
+    /// cap: it returns as many rows as duties were written on the card.
     pub(crate) async fn assignment_nodes_on(&self, card: &NodeId) -> Result<Vec<Node>, WorkError> {
         let first = self.assignment_id(card, None)?;
         let rows: Vec<Node> = self
