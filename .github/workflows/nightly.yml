@@ -1,9 +1,10 @@
 # Nightly: the checks no gate round runs, on GitHub's free standard runners.
 #
 # The local gate (`cargo xtask ci-job changed --base origin/main`) is what a merge waits for. This
-# workflow holds no merge: a red night is a card. Each job calls the repository's own entry point
-# (`cargo xtask ci-job <job>`), so a hosted night and a local run do the same thing.
-# `cargo xtask ci-job nightly` still runs the same jobs locally, by hand.
+# workflow holds no merge: a red night is a card. Each job but `docs` calls the repository's own
+# entry point (`cargo xtask ci-job <job>`), so a hosted night and a local run do the same thing.
+# The `docs` job calls `cargo doc` directly until `ci-job docs` is in main, and the local
+# `cargo xtask ci-job nightly` has no docs job yet; it runs the other three by hand.
 #
 # IT RUNS ONLY ON A SCHEDULE AND BY HAND. Never on push or pull_request: a hosted build on every
 # pull request is what the paid minutes went to.
@@ -42,7 +43,8 @@ on:
 # No job writes to the repository; each job names the one read it needs.
 permissions: {}
 
-# One night at a time: a night that starts while the last one runs waits for it.
+# One night at a time: a night that starts while the last one runs waits for it. GitHub keeps one
+# waiting run per group, so a newer waiting run replaces an older waiting one.
 concurrency:
     group: nightly
     cancel-in-progress: false
@@ -165,7 +167,6 @@ jobs:
         if: github.event.repository.private == false && github.event.repository.visibility == 'public'
         runs-on: macos-26
         timeout-minutes: 240
-        continue-on-error: false
         permissions:
             contents: read
         steps:
@@ -173,6 +174,9 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
+
+            - name: Disk space
+              run: df -h /
 
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12

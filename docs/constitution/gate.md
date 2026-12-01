@@ -980,9 +980,9 @@ without the pinned CPython fails `hook-suites` and still runs `real-app` and `ti
   or a pull request. It has four jobs, each on a free standard runner: `docs` (`cargo doc` with
   warnings denied) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app` on
   `macos-26`. Each job but `docs` calls `cargo xtask ci-job <job>`, the entry point a local run
-  uses. It holds no merge: a red night is a card. Every job is off while the repository is
-  private, where each runner minute is billed. `cargo xtask ci-job nightly` still runs the same
-  jobs locally, by hand, and the timer and the run service's job below still exist.
+  uses; `docs` calls `cargo doc` directly until `ci-job docs` is in main. It holds no merge: a red night is a card. Every job is off while the repository is
+  private, where each runner minute is billed. `cargo xtask ci-job nightly` still runs the other
+  three jobs locally, by hand (it has no docs job yet), and the timer and the run service's job below still exist.
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
   it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer
