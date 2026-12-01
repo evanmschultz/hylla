@@ -429,6 +429,9 @@ pub struct Admitted {
     /// Whether the run is cargo on a Tauri crate's manifest, so it may start that crate's test
     /// apps, whose ids a gate round's own test apps share.
     pub tauri: bool,
+    /// The build volume of [`Config::build_volumes`] the lane's own build folder lies on, whose
+    /// free space alone holds or admits the run.
+    pub build_volume: PathBuf,
 }
 
 impl Admitted {
@@ -570,7 +573,7 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         return Err(Denied::unreadable(&facts.unreadable));
     }
     let checkout = check_checkout(config, request, facts)?;
-    let own = check_build_folder(config, checkout, facts)?;
+    let (own, build_volume) = check_build_folder(config, checkout, facts)?;
     let CheckedArgv {
         program,
         args,
@@ -620,6 +623,7 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         home: job.home.clone(),
         jobs,
         tauri: tauri.is_some(),
+        build_volume,
     })
 }
 
@@ -836,11 +840,16 @@ fn check_lane<'a>(
     Ok((checkout, name))
 }
 
-/// The checkout builds into its own folder on `disk`, the one the worktree hook claims for it
+/// The checkout builds into its own folder on one of the config's build volumes
+/// ([`Config::build_volumes`]), the one the worktree hook claims for it
 /// (`hylla-build-<worktree folder name>`), which exists, and its config chain sets a jobs cap
 /// from 1 to [`JOBS_MAX`]. Any other folder could be another lane's, main's, the gate's or this
-/// service's own state. Gives that folder.
-fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result<PathBuf, Denied> {
+/// service's own state. Gives that folder and the volume it lies on.
+fn check_build_folder(
+    config: &Config,
+    checkout: &Path,
+    facts: &Facts,
+) -> Result<(PathBuf, PathBuf), Denied> {
     let refuse = |why: String| deny(format!("no capped build folder on the build volume: {why}"));
     let Some(folder) = facts.build_folder.as_deref() else {
         return refuse(match &facts.config_jobs {
@@ -848,27 +857,34 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
             Ok(_) => "the checkout names no build folder".into(),
         });
     };
-    let Some(own) = own_build_folder(&config.disk, checkout) else {
+    let volumes = config.build_volumes();
+    let owns: Vec<PathBuf> = volumes
+        .iter()
+        .filter_map(|volume| own_build_folder(volume, checkout))
+        .collect();
+    if owns.len() != volumes.len() {
         return refuse("the checkout has no folder name".into());
-    };
-    // Both refusals below name the service's own build volume path, so only the audit log keeps
-    // it. The detail names the config key, never the folder it sets: that is a config value.
+    }
+    // Both refusals below name the service's own build volume paths, so only the audit log keeps
+    // them. The detail names the config key, never the folder it sets: that is a config value.
     let hidden = |why: &str, detail: String| {
         Err(Denied {
             reason: format!("no capped build folder on the build volume: {why}"),
             detail: Some(detail),
         })
     };
-    if folder != own {
+    let Some(at) = owns.iter().position(|own| own == folder) else {
+        let named: Vec<String> = owns.iter().map(|own| own.display().to_string()).collect();
         return hidden(
             "the checkout's build folder is not this worktree's own build folder",
             format!(
                 "the checkout's `.hylla/cargo-build.toml` [build] target-dir does not resolve to \
-                 this worktree's own build folder {}",
-                own.display()
+                 this worktree's own build folder on any build volume: {}",
+                named.join(", ")
             ),
         );
-    }
+    };
+    let (own, volume) = (owns[at].clone(), volumes[at].clone());
     if !facts.build_folder_is_dir {
         return hidden(
             "the checkout's build folder is not an existing folder",
@@ -882,7 +898,7 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
     match &facts.config_jobs {
         Err(why) => refuse(why.clone()),
         Ok(cap) if !(1..=JOBS_MAX).contains(&cap.jobs) => refuse(cap_not_allowed(cap)),
-        Ok(_) => Ok(own),
+        Ok(_) => Ok((own, volume)),
     }
 }
 
@@ -899,11 +915,12 @@ fn check_tauri_crate(
 ) -> Result<PathBuf, Denied> {
     let sibling = sibling_target_dir(own.as_os_str().to_owned(), suffix);
     // The reason names the folder by its place, never by its path on the service's volume.
-    if facts
-        .worktrees
-        .iter()
-        .any(|w| own_build_folder(&config.disk, w).as_deref() == Some(sibling.as_path()))
-    {
+    if facts.worktrees.iter().any(|w| {
+        config
+            .build_volumes()
+            .iter()
+            .any(|volume| own_build_folder(volume, w).as_deref() == Some(sibling.as_path()))
+    }) {
         return Err(Denied {
             reason: format!(
                 "the build folder beside this worktree's own for {manifest} is another \
@@ -928,6 +945,16 @@ fn check_tauri_crate(
 pub fn own_build_folder(disk: &Path, checkout: &Path) -> Option<PathBuf> {
     let name = checkout.file_name()?.to_str()?;
     Some(disk.join(format!("hylla-build-{name}")))
+}
+
+/// The build volume of [`Config::build_volumes`] on which `folder` is `checkout`'s own build
+/// folder, compared in memory, if any: the one volume the reader walks and the floor is judged on.
+pub fn own_volume<'a>(config: &'a Config, checkout: &Path, folder: &Path) -> Option<&'a Path> {
+    config
+        .build_volumes()
+        .iter()
+        .find(|volume| own_build_folder(volume, checkout).as_deref() == Some(folder))
+        .map(PathBuf::as_path)
 }
 
 /// The jobs cap cargo will use for `argv` run with `request_env` by a service whose own
@@ -4520,6 +4547,94 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The harness's two build volumes, the first the config's `disk`.
+    fn two_volumes() -> Config {
+        let mut two = config();
+        two.build_volumes = Some(
+            ["/Volumes/HyllaBuild", "/Volumes/HyllaGate"]
+                .map(PathBuf::from)
+                .to_vec(),
+        );
+        two
+    }
+
+    #[test]
+    fn a_lane_builds_on_any_build_volume_and_one_on_none_is_refused_naming_each() {
+        let own = "the checkout's build folder is not this worktree's own build folder";
+        for (config, folder, volume) in [
+            (config(), "/Volumes/HyllaBuild", Some("/Volumes/HyllaBuild")),
+            (config(), "/Volumes/HyllaGate", None),
+            (
+                two_volumes(),
+                "/Volumes/HyllaBuild",
+                Some("/Volumes/HyllaBuild"),
+            ),
+            (
+                two_volumes(),
+                "/Volumes/HyllaGate",
+                Some("/Volumes/HyllaGate"),
+            ),
+            (two_volumes(), "/Volumes/Other", None),
+        ] {
+            let facts = Facts {
+                build_folder: Some(PathBuf::from(folder).join("hylla-build-wt-ada")),
+                ..facts()
+            };
+            match (check(&config, &request(CARGO_OK), &facts), volume) {
+                (Ok(admitted), Some(volume)) => {
+                    assert_eq!(admitted.build_volume, PathBuf::from(volume), "{folder}");
+                }
+                (Err(denied), None) => {
+                    // The requester hears fixed words; only the operator's detail names paths.
+                    assert_eq!(
+                        denied.reason,
+                        format!("no capped build folder on the build volume: {own}"),
+                        "{folder}"
+                    );
+                    let detail = denied.detail.unwrap();
+                    for volume in config.build_volumes() {
+                        let named = volume.join("hylla-build-wt-ada");
+                        assert!(
+                            detail.contains(&named.display().to_string()),
+                            "{folder}: {detail}"
+                        );
+                    }
+                }
+                (got, want) => panic!("{folder}: {got:?}, wanted the volume {want:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_tauri_run_of_a_lane_on_the_second_volume_builds_beside_its_own_folder_there() {
+        let (manifest, suffix) = TAURI_MANIFESTS[0];
+        let argv = tauri_argv(&["build"], manifest, false);
+        let facts = Facts {
+            build_folder: Some("/Volumes/HyllaGate/hylla-build-wt-ada".into()),
+            ..facts()
+        };
+        let admitted = check(&two_volumes(), &tauri_request(&argv), &facts).unwrap();
+        assert_eq!(
+            admitted.env.get(TARGET_DIR_ENV),
+            Some(&format!("/Volumes/HyllaGate/hylla-build-wt-ada{suffix}"))
+        );
+        assert_eq!(admitted.build_volume, PathBuf::from("/Volumes/HyllaGate"));
+        // A sibling that is another worktree's own folder on any volume is refused.
+        let facts = Facts {
+            worktrees: [MAIN, ADA, BO, GATE]
+                .into_iter()
+                .map(PathBuf::from)
+                .chain([PathBuf::from(format!("/repo/lanes/wt-ada{suffix}"))])
+                .collect(),
+            ..facts
+        };
+        let why = denied(&two_volumes(), &tauri_request(&argv), &facts);
+        assert!(
+            why.contains("is another worktree's own build folder"),
+            "{why}"
+        );
     }
 
     #[test]

@@ -1,14 +1,15 @@
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { openIngest } from "./graph-frame";
 import { pressOn } from "./press-on";
 import { expect, type Page, test } from "./protocol-capture";
 import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**
  * Ingest has NO trust gate at MVP; the form says not to ingest untrusted code
- * instead, because that warning is the only control at the point of use
- * (DL-250). Drives the real {@link IngestLauncher} on `/graph.html` against the
- * LIVE devserver (never a binding-less build).
+ * instead, because that warning is the only control at the point of use.
+ * Drives the real {@link IngestLauncher} on `/graph.html` against the LIVE
+ * devserver (never a binding-less build).
  *
  * CORS: same passthrough as graph-data.spec — real backend bytes + added ACAO.
  */
@@ -51,6 +52,7 @@ test.describe("ingest needs no trust (live devserver)", () => {
     await allowCors(page);
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
+    await openIngest(page);
 
     const warning = page.getByTestId("ingest-untrusted-warning");
     await expect(warning).toBeVisible({ timeout: 30_000 });
@@ -64,7 +66,7 @@ test.describe("ingest needs no trust (live devserver)", () => {
     await page.screenshot({
       path: `.playwright-mcp/ingest-warning-${testInfo.project.name}.png`,
     });
-    // Its words open it, not only its arrow (DL-564).
+    // Its words open it, not only its arrow.
     await pressOn(page, warning.getByText("Do not ingest untrusted code."));
     await expect(reason).toBeVisible();
     await page.screenshot({
@@ -134,6 +136,7 @@ test.describe("ingest needs no trust (live devserver)", () => {
     );
     try {
       await page.goto(GRAPH_URL);
+      await openIngest(page);
       await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
         timeout: 30_000,
       });

@@ -91,16 +91,14 @@ describe("ConceptPane", () => {
     expect(screen.getByTestId("concept-row").textContent).toContain(
       "Money in minor units",
     );
-    // The slug survives only as the row's tooltip, never as visible copy.
+    // The slug is never shown: not as copy, and not on hover.
     expect(screen.getByTestId("concept-pane").textContent).not.toContain(
       "money-in-minor-units",
     );
     expect(screen.getByTestId("concept-pane").textContent).not.toContain(
       "money handled as whole minor units",
     );
-    expect(screen.getByTestId("concept-row").getAttribute("title")).toBe(
-      "money-in-minor-units",
-    );
+    expect(screen.getByTestId("concept-row").hasAttribute("title")).toBe(false);
   });
 
   it("points every aria-controls at an element that exists", () => {
@@ -125,7 +123,7 @@ describe("ConceptPane", () => {
       true,
     );
 
-    // The group's name opens it, not only its arrow (DL-564).
+    // The group's name opens it, not only its arrow.
     fireEvent.click(within(row).getByText("Money in minor units"));
     expect(pressOf(row).getAttribute("aria-expanded")).toBe("true");
     expect((screen.getByTestId("concept-members") as HTMLElement).hidden).toBe(

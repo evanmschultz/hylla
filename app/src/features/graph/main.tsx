@@ -37,11 +37,15 @@ const GraphPage = lazyWithRetry(
     import.meta.env.DEV &&
     new URLSearchParams(window.location.search).has("__forceGraphError")
       ? Promise.reject(new Error("forced graph chunk load failure"))
-      : import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true" &&
-          new URLSearchParams(window.location.search).get("inspection") ===
-            "compare"
-        ? import("./NodeInspectionComparison")
-        : import("./GraphPage"),
+      : // `?flowbench=<boxes>x<levels>`: the flow surface's bench, dev only.
+        import.meta.env.DEV &&
+          new URLSearchParams(window.location.search).has("flowbench")
+        ? import("../flow/FlowBench")
+        : import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true" &&
+            new URLSearchParams(window.location.search).get("inspection") ===
+              "compare"
+          ? import("./NodeInspectionComparison")
+          : import("./GraphPage"),
   { what: "the graph" },
 );
 
