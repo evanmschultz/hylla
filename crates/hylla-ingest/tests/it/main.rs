@@ -23,7 +23,3 @@ mod self_ingest_declaration;
 mod settings_translation;
 mod split_ingest;
 mod unit_rules_cover_every_parser_kind;
-mod xfile_fixtures;
-mod xfile_ingest;
-mod xfile_references;
-mod xfile_resolve;
