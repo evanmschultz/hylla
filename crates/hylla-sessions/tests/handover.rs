@@ -952,10 +952,15 @@ fn exit_codes_and_hang_ups_stay_right_across_a_chain_of_handovers() {
     closing.writer.close().expect("close after two moves");
     let exit = exited(&closing);
     assert_eq!(exit.signal, Some(libc::SIGHUP), "{exit:?}");
-    assert!(
-        !alive(closing_pid),
-        "a close after the handovers left pid {closing_pid} running"
-    );
+    // Reaped a moment after its exit is told, as the shell above.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(closing_pid) {
+        assert!(
+            Instant::now() < deadline,
+            "a close after the handovers left pid {closing_pid} running"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     listed_until(&socket, "the closed session gone", |l| {
         !l.iter().any(|s| s.session == "closing")
     });
