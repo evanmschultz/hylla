@@ -5,6 +5,10 @@ an iPhone and iPad app. Its kanban board is served over MCP. This file holds wha
 at every start. An orch is a session of the orch agent type; the board says which orch manages
 you ("Talking").
 
+
+> [!IMPORTANT]
+> Human dev can see everything done!
+
 ## Versions
 
 - Each app update bumps the shared version (the `hylla` program and the Mac app) by one patch
