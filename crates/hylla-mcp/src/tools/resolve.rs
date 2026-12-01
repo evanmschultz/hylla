@@ -23,16 +23,16 @@ use thiserror::Error;
 /// A caller-facing release-range endpoint PAIRED with its encoding (AC5).
 ///
 /// The `snapshot_versions.version` column holds two INCOMPARABLE i64 encodings
-/// (bit-packed semver vs git first-parent ordinal, [`VersionScheme`]). A bare
+/// (decimal semver vs git first-parent ordinal, [`VersionScheme`]). A bare
 /// `i64`/`Version` bound could be silently reinterpreted against the wrong axis
-/// — an ordinal `3` compared as a packed semver mis-orders every release. This
+/// — an ordinal `3` compared as a semver number mis-orders every release. This
 /// enum makes the endpoint's scheme EXPLICIT so it is checked against the query
 /// scheme ([`ReleaseBound::value_for_scheme`]) and a cross-scheme bound is a
 /// TYPED reject, never a silent reinterpretation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseBound {
-    /// A bit-packed semver bound — valid only against a
-    /// [`VersionScheme::SemverBitpack`] query.
+    /// A decimal semver bound — valid only against a
+    /// [`VersionScheme::SemverDecimal`] query.
     Semver(Version),
     /// A git first-parent ordinal bound — valid only against a
     /// [`VersionScheme::GitOrdinal`] query.
@@ -44,7 +44,7 @@ impl ReleaseBound {
     #[must_use]
     fn scheme(self) -> VersionScheme {
         match self {
-            Self::Semver(_) => VersionScheme::SemverBitpack,
+            Self::Semver(_) => VersionScheme::SemverDecimal,
             Self::Ordinal(_) => VersionScheme::GitOrdinal,
         }
     }
@@ -58,7 +58,7 @@ impl ReleaseBound {
     /// [`ResolveError::SchemeMismatch`] when `self.scheme() != scheme`.
     fn value_for_scheme(self, scheme: VersionScheme) -> Result<i64, ResolveError> {
         match (self, scheme) {
-            (Self::Semver(v), VersionScheme::SemverBitpack) => Ok(v.value()),
+            (Self::Semver(v), VersionScheme::SemverDecimal) => Ok(v.value()),
             (Self::Ordinal(n), VersionScheme::GitOrdinal) => Ok(n),
             (bound, query_scheme) => Err(ResolveError::SchemeMismatch {
                 bound_scheme: bound.scheme(),
@@ -122,14 +122,14 @@ pub enum ResolveError {
     /// exceeds the highest mapped `version`, or `max` is below the lowest.
     /// Fail-loud rather than returning an unbounded side that would silently
     /// widen the read. Carries `scheme` because the raw `requested` i64 is
-    /// AMBIGUOUS across schemes (ordinal `3` vs packed semver) — an
+    /// AMBIGUOUS across schemes (ordinal `3` vs semver number) — an
     /// operator-facing Display/log needs the axis to read the value.
     #[error("release bound {requested} (scheme {scheme}) is out of the recorded version range")]
     ReleaseOutOfRange {
         /// The offending release value (`ReleaseStamp::value`) in `scheme`.
         requested: i64,
         /// The query scheme `requested` was checked against — disambiguates the
-        /// raw i64 (ordinal vs bit-packed semver) for operator-facing errors.
+        /// raw i64 (ordinal vs decimal semver) for operator-facing errors.
         scheme: VersionScheme,
     },
 
@@ -552,7 +552,7 @@ mod tests {
 
     /// A MIXED-scheme fixture (first reachable VD3): a semver row (v1.2.3 @
     /// snap 1) AND a git-ordinal row (ordinal 3 @ snap 2). Semver row is FIRST
-    /// so `AmbiguousScheme` lists `[SemverBitpack, GitOrdinal]` in first-seen
+    /// so `AmbiguousScheme` lists `[SemverDecimal, GitOrdinal]` in first-seen
     /// order. Locks that a per-scheme query touches only its own rows.
     fn mixed_fixture() -> Vec<SnapshotVersion> {
         vec![
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn version_range_resolves_both_bounds_to_snapshots() {
         // [v1.5.0, v2.0.0] → lower=snapshot 2, upper=snapshot 3. scheme=None
-        // auto-infers SemverBitpack (fixture is single-scheme).
+        // auto-infers SemverDecimal (fixture is single-scheme).
         let bounds =
             resolve_version_range(&fixture(), None, Some(sem(1, 5, 0)), Some(sem(2, 0, 0)))
                 .unwrap();
@@ -632,7 +632,7 @@ mod tests {
             err,
             ResolveError::ReleaseOutOfRange {
                 requested: v(3, 0, 0).value(),
-                scheme: VersionScheme::SemverBitpack,
+                scheme: VersionScheme::SemverDecimal,
             }
         );
     }
@@ -644,7 +644,7 @@ mod tests {
             err,
             ResolveError::ReleaseOutOfRange {
                 requested: v(0, 1, 0).value(),
-                scheme: VersionScheme::SemverBitpack,
+                scheme: VersionScheme::SemverDecimal,
             }
         );
     }
@@ -871,14 +871,14 @@ mod tests {
 
     #[test]
     fn mixed_scheme_semver_query_ignores_ordinal_rows_and_vice_versa() {
-        // AC1: over a fixture MIXING ordinal 3 + bitpack v1.2.3, a per-scheme
+        // AC1: over a fixture MIXING ordinal 3 + semver v1.2.3, a per-scheme
         // query touches ONLY its own rows — the F1 cross-scheme mis-order
         // is structurally impossible.
-        // SemverBitpack query: resolves to the semver row (snap 1); the ordinal
+        // SemverDecimal query: resolves to the semver row (snap 1); the ordinal
         // row cannot mis-order it nor manufacture a false EmptyWindow.
         let sem_bounds = resolve_version_range(
             &mixed_fixture(),
-            Some(VersionScheme::SemverBitpack),
+            Some(VersionScheme::SemverDecimal),
             Some(sem(1, 2, 3)),
             Some(sem(1, 2, 3)),
         )
@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(
             err,
             ResolveError::AmbiguousScheme {
-                schemes: vec![VersionScheme::SemverBitpack, VersionScheme::GitOrdinal],
+                schemes: vec![VersionScheme::SemverDecimal, VersionScheme::GitOrdinal],
             }
         );
     }
@@ -1000,7 +1000,7 @@ mod tests {
         // NIT complement: a fully-open range naming an EXPLICIT scheme that IS
         // present resolves to unbounded (presence validated, no bound to order).
         let bounds =
-            resolve_version_range(&fixture(), Some(VersionScheme::SemverBitpack), None, None)
+            resolve_version_range(&fixture(), Some(VersionScheme::SemverDecimal), None, None)
                 .unwrap();
         assert_eq!(
             bounds,
@@ -1046,7 +1046,7 @@ mod tests {
         assert_eq!(
             err,
             ResolveError::SchemeMismatch {
-                bound_scheme: VersionScheme::SemverBitpack,
+                bound_scheme: VersionScheme::SemverDecimal,
                 query_scheme: VersionScheme::GitOrdinal,
             }
         );
