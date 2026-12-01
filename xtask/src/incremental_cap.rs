@@ -6,7 +6,7 @@
 //! limit, the least recently used variants go, one by one, until the rest fits. Either is safe:
 //! only the removed variants' next build is not incremental, so the warm ones stay warm. This
 //! never runs `cargo clean` or follows a symlink, and an error is reported, never raised, so it
-//! cannot fail a gate run.
+//! cannot fail a gate run. `build_trim` runs it under cargo's locks, as a dry run or for real.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -15,10 +15,15 @@ use std::time::{Duration, SystemTime};
 /// The environment variable that sets the size limit, a whole number of GiB; `0` turns it off.
 pub const CAP_ENV: &str = "XTASK_INCREMENTAL_CAP_GIB";
 
-/// The size limit when [`CAP_ENV`] is unset or unparsable. The size limit removes the least
-/// recently used variants first, so a limit below the whole saved state costs only a cold build
-/// of the coldest variants, never of the whole workspace.
-pub const DEFAULT_CAP_GIB: u64 = 60;
+/// The size limit when [`CAP_ENV`] is unset or unparsable. About 30 build folders share one
+/// volume, so each keeps its saved state small. The size limit removes the least recently used
+/// variants first, so a limit below the whole saved state costs only a cold build of the coldest
+/// variants, never of the whole workspace.
+pub const DEFAULT_CAP_GIB: u64 = 15;
+
+/// The size limit in the gate's checkout when [`CAP_ENV`] is unset. One gate round leaves about
+/// 25 GiB of saved state in its build folder, so the gate keeps one round's state warm.
+pub const GATE_CAP_GIB: u64 = 40;
 
 /// The environment variable that sets the age limit, a whole number of hours; `0` turns it off.
 pub const AGE_ENV: &str = "XTASK_INCREMENTAL_MAX_AGE_HOURS";
@@ -55,8 +60,14 @@ pub(crate) fn parse_whole(
 
 /// The size limit in bytes that [`CAP_ENV`]'s value `env` names: `None` when the cap is off. The
 /// second value is a warning for an unparsable value, which falls back to the default.
+#[cfg(test)]
 pub fn cap_bytes(env: Option<&OsStr>) -> (Option<u64>, Option<String>) {
-    let (gib, warning) = parse_whole(env, CAP_ENV, DEFAULT_CAP_GIB, "GiB");
+    cap_bytes_or(env, DEFAULT_CAP_GIB)
+}
+
+/// [`cap_bytes`] with `default_gib` in place of [`DEFAULT_CAP_GIB`].
+pub fn cap_bytes_or(env: Option<&OsStr>, default_gib: u64) -> (Option<u64>, Option<String>) {
+    let (gib, warning) = parse_whole(env, CAP_ENV, default_gib, "GiB");
     (gib.map(|g| g.saturating_mul(GIB)), warning)
 }
 
@@ -76,6 +87,8 @@ pub struct Removed {
 /// What one size-limit pass over a target dir found and did.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
+    /// A dry run: `removed` names what a real run would remove, and nothing was removed.
+    pub dry: bool,
     /// The bytes under every `<target>/<profile>/incremental` before anything was removed.
     pub total: u64,
     pub limit: u64,
@@ -92,6 +105,10 @@ pub struct Report {
 /// What one age prune over a target dir removed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Pruned {
+    /// A dry run: the counts are what a real run would remove, and nothing was removed.
+    pub dry: bool,
+    /// The variant folders removed, or that a real run would remove.
+    pub paths: Vec<PathBuf>,
     pub removed: usize,
     pub bytes: u64,
     /// One line per variant folder that could not be read or removed; such a folder is kept.
@@ -101,9 +118,24 @@ pub struct Pruned {
 /// Removes each variant folder `<target>/<profile>/incremental/<child>` whose newest mtime is
 /// more than `max_age` before `now`. Only real directories are removed; a symlink or file is
 /// left alone.
+#[cfg(test)]
 pub fn prune(target: &Path, max_age: Duration, now: SystemTime) -> Pruned {
-    let mut out = Pruned::default();
-    for inc in incremental_dirs(target) {
+    prune_with(&crate::build_trim::profile_dirs(target), max_age, now, true)
+}
+
+/// [`prune`] over the profile folders `profiles` (the ones the caller holds cargo's locks on),
+/// which only counts what it would remove when `delete` is false.
+pub fn prune_with(
+    profiles: &[PathBuf],
+    max_age: Duration,
+    now: SystemTime,
+    delete: bool,
+) -> Pruned {
+    let mut out = Pruned {
+        dry: !delete,
+        ..Pruned::default()
+    };
+    for inc in incremental_dirs(profiles) {
         let children = match std::fs::read_dir(&inc) {
             Ok(it) => it,
             Err(e) => {
@@ -118,7 +150,7 @@ pub fn prune(target: &Path, max_age: Duration, now: SystemTime) -> Pruned {
             match newest_mtime(&path) {
                 // A time after `now` is fresh: `duration_since` fails for it.
                 Ok(t) if now.duration_since(t).is_ok_and(|age| age > max_age) => {
-                    remove_variant(&path, &mut out);
+                    remove_variant(&path, delete, &mut out);
                 }
                 Ok(_) => {}
                 Err(e) => out.errors.push(failed("read", &path, e)),
@@ -145,11 +177,19 @@ fn newest_mtime(dir: &Path) -> std::io::Result<SystemTime> {
     Ok(newest)
 }
 
-/// Removes the variant folder `path`, counting the bytes it could read first.
-fn remove_variant(path: &Path, out: &mut Pruned) {
+/// Removes the variant folder `path` when `delete`, counting the bytes it could read first.
+fn remove_variant(path: &Path, delete: bool, out: &mut Pruned) {
     let bytes = dir_bytes(path, &mut None);
-    match std::fs::remove_dir_all(path) {
-        Ok(()) => (out.removed, out.bytes) = (out.removed + 1, out.bytes + bytes),
+    let removed = if delete {
+        std::fs::remove_dir_all(path)
+    } else {
+        Ok(())
+    };
+    match removed {
+        Ok(()) => {
+            (out.removed, out.bytes) = (out.removed + 1, out.bytes + bytes);
+            out.paths.push(path.to_path_buf());
+        }
         Err(e) => out.errors.push(failed("remove", path, e)),
     }
 }
@@ -170,11 +210,19 @@ struct Candidate {
 /// soon as the rest is at or under `limit`. Only real directories are removed; a stray file or
 /// symlink counts toward the sum but stays. A variant whose last use cannot be read is reported
 /// and kept, as the age prune keeps it: a running build may be changing it.
+#[cfg(test)]
 pub fn enforce(target: &Path, limit: u64) -> Report {
+    enforce_with(&crate::build_trim::profile_dirs(target), limit, &[], true)
+}
+
+/// [`enforce`] over the profile folders `profiles` (the ones the caller holds cargo's locks
+/// on), leaving out the variant folders in `gone` (an age prune already removed them, or would),
+/// and only counting what it would remove when `delete` is false.
+pub fn enforce_with(profiles: &[PathBuf], limit: u64, gone: &[PathBuf], delete: bool) -> Report {
     let mut total = 0;
     let mut errors = Vec::new();
     let mut candidates = Vec::new();
-    for inc in incremental_dirs(target) {
+    for inc in incremental_dirs(profiles) {
         let children = match std::fs::read_dir(&inc) {
             Ok(it) => it,
             Err(e) => {
@@ -190,6 +238,9 @@ pub fn enforce(target: &Path, limit: u64) -> Report {
                     continue;
                 }
             };
+            if gone.contains(&path) {
+                continue;
+            }
             match std::fs::symlink_metadata(&path) {
                 Ok(m) if m.file_type().is_dir() => {
                     let mut error = None;
@@ -216,7 +267,12 @@ pub fn enforce(target: &Path, limit: u64) -> Report {
             if left <= limit {
                 break;
             }
-            match std::fs::remove_dir_all(&c.path) {
+            let removal = if delete {
+                std::fs::remove_dir_all(&c.path)
+            } else {
+                Ok(())
+            };
+            match removal {
                 Ok(()) => {
                     left = left.saturating_sub(c.bytes);
                     removed.push(Removed {
@@ -234,6 +290,7 @@ pub fn enforce(target: &Path, limit: u64) -> Report {
         }
     }
     Report {
+        dry: !delete,
         total,
         limit,
         over,
@@ -243,20 +300,13 @@ pub fn enforce(target: &Path, limit: u64) -> Report {
     }
 }
 
-/// Each real directory `<target>/<profile>/incremental`, where both `<profile>` and
-/// `incremental` are real directories, not symlinks. Nothing deeper is looked at.
-fn incremental_dirs(target: &Path) -> Vec<PathBuf> {
-    let Ok(profiles) = std::fs::read_dir(target) else {
-        return Vec::new();
-    };
-    let mut out: Vec<PathBuf> = profiles
-        .flatten()
-        .filter(|p| p.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|p| p.path().join("incremental"))
+/// Each real directory `<profile>/incremental` of `profiles`, not a symlink.
+fn incremental_dirs(profiles: &[PathBuf]) -> Vec<PathBuf> {
+    profiles
+        .iter()
+        .map(|p| p.join("incremental"))
         .filter(|inc| is_real_dir(inc))
-        .collect();
-    out.sort();
-    out
+        .collect()
 }
 
 /// The sum of the file sizes under `dir`, walked without following a symlink. The first read
@@ -302,10 +352,11 @@ pub(crate) fn gib(bytes: u64) -> String {
 /// The plain lines an age prune prints: one summary line, then one line per error.
 pub fn prune_lines(p: &Pruned, hours: u64) -> Vec<String> {
     let (n, size) = (p.removed, gib(p.bytes));
+    let verb = if p.dry { "would prune" } else { "pruned" };
     let mut out = vec![if n == 0 {
         format!("incremental state: nothing unused for over {hours} hours")
     } else {
-        format!("incremental state: pruned {n} folders unused for over {hours} hours, {size} GiB")
+        format!("incremental state: {verb} {n} folders unused for over {hours} hours, {size} GiB")
     }];
     for e in &p.errors {
         out.push(format!("warning: incremental state: {e}"));
@@ -319,8 +370,9 @@ pub fn lines(r: &Report) -> Vec<String> {
     let summary = if r.over {
         let n = r.removed.len();
         let bytes = r.removed.iter().map(|v| v.bytes).sum::<u64>();
+        let verb = if r.dry { "would remove" } else { "removed" };
         format!(
-            "incremental state: {total} GiB over the {limit} GiB limit: removed {n} least \
+            "incremental state: {total} GiB over the {limit} GiB limit: {verb} {n} least \
              recently used variants, {} GiB; {left} GiB left",
             gib(bytes)
         )
@@ -332,30 +384,6 @@ pub fn lines(r: &Report) -> Vec<String> {
         .iter()
         .map(|e| format!("warning: incremental state: {e}"));
     std::iter::once(summary).chain(warnings).collect()
-}
-
-/// Applies the age prune from [`AGE_ENV`], then the size limit from [`CAP_ENV`], to each of
-/// `targets` and prints what each did.
-pub fn apply(targets: &[PathBuf]) {
-    let (hours, age_warning) = max_age_hours(std::env::var_os(AGE_ENV).as_deref());
-    let (limit, cap_warning) = cap_bytes(std::env::var_os(CAP_ENV).as_deref());
-    for w in [age_warning, cap_warning].into_iter().flatten() {
-        eprintln!("{w}");
-    }
-    let now = SystemTime::now();
-    for t in targets {
-        if let Some(hours) = hours {
-            let max_age = Duration::from_secs(hours.saturating_mul(3600));
-            for line in prune_lines(&prune(t, max_age, now), hours) {
-                println!("{line}");
-            }
-        }
-        if let Some(limit) = limit {
-            for line in lines(&enforce(t, limit)) {
-                println!("{line}");
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -674,6 +702,42 @@ mod tests {
         for k in keep {
             assert!(root.join(k).exists(), "{k}");
         }
+    }
+
+    #[test]
+    fn the_default_size_limit_is_15_gib() {
+        assert_eq!(DEFAULT_CAP_GIB, 15);
+        assert_eq!(cap_bytes(None).0, Some(15 * GIB));
+        assert_eq!(cap_bytes_or(None, GATE_CAP_GIB).0, Some(40 * GIB));
+        assert_eq!(
+            cap_bytes_or(Some(OsStr::new("9")), GATE_CAP_GIB).0,
+            Some(9 * GIB)
+        );
+    }
+
+    #[test]
+    fn a_dry_run_removes_nothing_and_names_what_a_real_run_would() {
+        let t = tempfile::tempdir().unwrap();
+        let inc = t.path().join("debug/incremental");
+        let b = base();
+        let old = variant(&inc, "a-1", 100, b + HOUR);
+        let warm = variant(&inc, "b-2", 100, b + 2 * HOUR);
+        let profiles = crate::build_trim::profile_dirs(t.path());
+        let r = enforce_with(&profiles, 150, &[], false);
+        assert_eq!(gone(&r), [(old.clone(), 100)]);
+        assert_eq!((r.total, r.left), (200, 100));
+        assert!(old.join("s-1/dep-graph.bin").exists() && warm.exists());
+        assert!(lines(&r)[0].contains("would remove 1 least recently used"));
+        // A folder an age prune took is left out, so the rest is under the limit.
+        let r = enforce_with(&profiles, 150, std::slice::from_ref(&old), false);
+        assert_eq!((r.over, r.total), (false, 100));
+        let p = prune_with(&profiles, MAX_AGE, b + 60 * HOUR, false);
+        assert_eq!(
+            (p.removed, p.bytes, p.paths.clone()),
+            (2, 200, vec![old.clone(), warm.clone()])
+        );
+        assert!(old.exists() && warm.exists());
+        assert!(prune_lines(&p, 48)[0].starts_with("incremental state: would prune 2 folders"));
     }
 
     #[test]
