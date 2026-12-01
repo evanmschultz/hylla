@@ -1,4 +1,4 @@
-//! Exact, graph-native concept-sense identity primitives (DL-116).
+//! Exact, graph-native concept-sense identity primitives.
 //!
 //! A sense is identified by its exact corpus [`NodeId`]. The human-facing
 //! [`ConceptSlug`] is a label/path key, not semantic identity: multiple live

@@ -71,10 +71,19 @@ impl NoticeKind {
     }
 }
 
-/// The bell's own order: newest first, then by key, as the Legacy list sorts.
-/// RFC 3339 in UTC from one clock sorts as text.
-fn newest_first(a: &Notice, b: &Notice) -> std::cmp::Ordering {
-    b.record.at.cmp(&a.record.at).then(b.key.cmp(&a.key))
+/// The bell's own order: newest first, then by key, on both board formats.
+/// Compared as instants: the clock cuts trailing zeros from a fraction, so two
+/// times of one second can differ in length and sort wrongly as text. A time
+/// that does not parse sorts last.
+fn sort_newest_first(all: &mut [Notice]) {
+    all.sort_by_cached_key(|n| {
+        let at = time::OffsetDateTime::parse(
+            &n.record.at,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .ok();
+        std::cmp::Reverse((at, n.key))
+    });
 }
 
 fn row_of(key: Uuid, uuid: Uuid, record: &NoticeRecord) -> WorkNoticeRow {
@@ -429,7 +438,7 @@ impl WorkGraph {
                 .into_iter()
                 .map(|row| self.notice_of_row(row))
                 .collect::<Result<Vec<_>, _>>()?;
-            all.sort_by(newest_first);
+            sort_newest_first(&mut all);
             return Ok(all);
         }
         let mut all = self
@@ -438,8 +447,7 @@ impl WorkGraph {
             .into_iter()
             .map(notice_of)
             .collect::<Result<Vec<_>, _>>()?;
-        // RFC 3339 in UTC from one clock sorts as text.
-        all.sort_by(|a, b| b.record.at.cmp(&a.record.at).then(b.key.cmp(&a.key)));
+        sort_newest_first(&mut all);
         Ok(all)
     }
 
@@ -660,5 +668,63 @@ mod tests {
         for code in [-1, 6, i64::MIN] {
             assert_eq!(NoticeKind::of_code(code), None, "{code}");
         }
+    }
+
+    fn kept_at(at: String, key: Uuid) -> Notice {
+        Notice {
+            id: serde_json::from_str(&format!("\"hylla.work@main/notice/{key}\""))
+                .expect("node id"),
+            key,
+            uuid: Uuid::new_v4(),
+            record: NoticeRecord {
+                source: NoticeSource::Terminal,
+                agent: "claude".to_owned(),
+                kind: NoticeKind::Finished,
+                tab_id: 0,
+                leaf_id: 0,
+                session: None,
+                shell_pid: None,
+                title: None,
+                question_id: None,
+                origin: None,
+                at,
+                read: false,
+            },
+        }
+    }
+
+    /// The clock writes a time with its trailing zeros cut, so two times
+    /// within one second can differ in length and their text order is not
+    /// their time order. Each case's older notice has the larger key, so a
+    /// sort that missed the time would put it first.
+    #[test]
+    fn notices_sort_newest_first_by_time_not_by_text() {
+        let at = |nanos: u32| {
+            time::OffsetDateTime::new_utc(
+                time::Date::from_calendar_date(2026, time::Month::December, 1).expect("date"),
+                time::Time::from_hms_nano(10, 0, 0, nanos).expect("time"),
+            )
+            .format(&time::format_description::well_known::Rfc3339)
+            .expect("format")
+        };
+        assert!(
+            at(123_450_000).ends_with(":00.12345Z"),
+            "the clock cuts zeros"
+        );
+        for (case, older, newer) in [
+            ("a whole second, then half a second on", 0, 500_000_000),
+            ("a microsecond that ends in zero", 123_450_000, 123_457_000),
+            ("one nanosecond apart", 100, 101),
+        ] {
+            let (older_key, newer_key) = (Uuid::max(), Uuid::nil());
+            let mut all = vec![kept_at(at(older), older_key), kept_at(at(newer), newer_key)];
+            sort_newest_first(&mut all);
+            let keys: Vec<Uuid> = all.iter().map(|n| n.key).collect();
+            assert_eq!(keys, vec![newer_key, older_key], "{case}");
+        }
+        // One instant: the larger key first, the same on every read.
+        let mut all = vec![kept_at(at(7), Uuid::nil()), kept_at(at(7), Uuid::max())];
+        sort_newest_first(&mut all);
+        assert_eq!(all[0].key, Uuid::max());
     }
 }

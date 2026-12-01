@@ -1,7 +1,7 @@
 //! Store-backed `hylla_concept_extract_ready` + `hylla_concept_extract_mark_done`
 //! — the per-artifact gate + close-the-loop marker for the concept EXTRACT
-//! phase (SPEC §4.11.1 phase 1: "Phases 1–2 fire per-artifact once ALL that
-//! artifact's summaries are done").
+//! phase, which fires per artifact once ALL that artifact's summaries are
+//! done.
 //!
 //! An artifact is READY for the extract phase when BOTH:
 //!   1. its summary FRONTIER is EMPTY — every eligible node is summarized, using
@@ -43,6 +43,7 @@ use smol_str::SmolStr;
 use thiserror::Error;
 
 use crate::handlers::submit::CONCEPT_VERSION;
+use crate::policy::{AnalogyPolicyError, SettingRows, analogy_policy};
 
 /// The structural kind of an extract-done marker node. A dedicated
 /// `concept.*` kind (distinct from `concept.Concept`) so a kind-filtered
@@ -271,7 +272,7 @@ fn parse_mark(node: &Node) -> Result<ContainerMark, ExtractReadyError> {
 /// grouping above files, or a kind the declared unit rules class
 /// `container` — never a unit, however much it holds. A container is owed an
 /// extract until a marker records the grounding it holds now. Nothing is
-/// ready until every summary in the artifact is in place (SPEC INV-125).
+/// ready until every summary in the artifact is in place.
 ///
 /// # Errors
 /// [`ExtractReadyError::Enrich`] if the summary frontier cannot be computed;
@@ -313,6 +314,40 @@ pub async fn extract_containers(
         }
     }
     Ok(frontier)
+}
+
+/// Why the extract feed handed out no work.
+#[derive(Debug, Error)]
+pub enum ExtractFeedError<E> {
+    /// The analogy policy is absent or unreadable, so the concepts an extract
+    /// agent would submit could not be compared.
+    #[error(transparent)]
+    Policy(#[from] AnalogyPolicyError<E>),
+    /// The containers owed an extract could not be read.
+    #[error(transparent)]
+    Extract(#[from] ExtractReadyError),
+}
+
+/// The extract feed: the containers of `artifact` owed an extract agent, AS
+/// OF `at`, as [`extract_containers`] finds them, once the declared analogy
+/// policy reads back.
+///
+/// Every concept an extract agent submits is compared against the corpus
+/// under that policy, and the submit refuses without it. So the feed refuses
+/// first: no agent spends tokens on an extract whose result would be refused.
+///
+/// # Errors
+/// [`ExtractFeedError::Policy`] when the policy row is absent, unparsable or
+/// unreadable; [`ExtractFeedError::Extract`] as [`extract_containers`].
+pub async fn extract_feed<R: SettingRows + ?Sized>(
+    rows: &R,
+    store: &dyn Storage,
+    policy: &dyn EligibilityPolicy,
+    artifact: &ArtifactRef,
+    at: SnapshotPredicate,
+) -> Result<ContainerFrontier, ExtractFeedError<R::Error>> {
+    analogy_policy(rows).await?;
+    Ok(extract_containers(store, policy, artifact, at).await?)
 }
 
 /// One container and the grounding it holds at a pin — what an extract of it
@@ -631,4 +666,205 @@ pub async fn mark_extract_done(
         marker_id,
         newly_marked,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+    use std::sync::Mutex;
+
+    use hylla_enrich::DeclaredEligibilityPolicy;
+    use hylla_model::{ConfidenceTier, EdgeFamily, Enrichment, Snapshot, UnitClass, UnitRules};
+    use hylla_storage_sqlite::SqliteStorage;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::policy::{CONCEPT_ANALOGY_POLICY_KEY, undeclared_policy_message};
+
+    /// Settings rows held in memory; every key read is recorded.
+    struct FakeRows {
+        policy: Option<serde_json::Value>,
+        read: Mutex<Vec<String>>,
+    }
+
+    impl FakeRows {
+        fn new(policy: Option<serde_json::Value>) -> Self {
+            Self {
+                policy,
+                read: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl SettingRows for FakeRows {
+        type Error = Infallible;
+
+        async fn setting_value(&self, key: &str) -> Result<Option<serde_json::Value>, Infallible> {
+            self.read.lock().expect("lock").push(key.to_owned());
+            Ok((key == CONCEPT_ANALOGY_POLICY_KEY)
+                .then(|| self.policy.clone())
+                .flatten())
+        }
+    }
+
+    fn eligibility() -> DeclaredEligibilityPolicy {
+        let rules =
+            UnitRules::new("fixture", [("function".to_string(), UnitClass::Unit)]).expect("rules");
+        DeclaredEligibilityPolicy::new([rules], |_| Some("fixture")).expect("one language")
+    }
+
+    fn pin() -> SnapshotPredicate {
+        SnapshotPredicate::at(Snapshot::committed(1).expect("snapshot"))
+    }
+
+    fn node(artifact: &ArtifactRef, segment: &str, kind: &str) -> Node {
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact.clone()),
+                kind: kind.into(),
+                name: segment.into(),
+                locator: None,
+                content: None,
+                veracity: None,
+                embedding_rejected: false,
+                external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+            enrichment: Some(Enrichment {
+                algo_provenance: "summarize@0.1.0".into(),
+                algo_version: "v1".into(),
+                review_due: false,
+                last_reviewed_at: None,
+                review_pass: 1,
+                status: EnrichmentStatus::Enriched,
+                summary: "a grounded summary".to_string(),
+            }),
+        }
+    }
+
+    /// One summarized file holding one summarized function: the file is owed
+    /// an extract.
+    async fn one_ready_file(artifact: &ArtifactRef) -> SqliteStorage {
+        let store = SqliteStorage::open_in_memory().await.expect("open");
+        store.ensure_schema().await.expect("schema");
+        let file = node(artifact, "f.rs", "file.Source");
+        let function = node(artifact, "f.rs/f", "code.function");
+        let contains = Edge {
+            from: file.core.id.clone(),
+            to: function.core.id.clone(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+        };
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![file, function],
+                edges: vec![contains],
+            })
+            .await
+            .expect("seed");
+        store
+    }
+
+    async fn corpus_nodes(store: &SqliteStorage) -> Vec<Node> {
+        store
+            .nodes(NodeQuery {
+                scope: Some(Scope::Corpus),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("corpus nodes")
+    }
+
+    /// With no policy row, the feed refuses a ready container, names the key
+    /// and how to set it, and hands out no work.
+    #[tokio::test]
+    async fn the_feed_refuses_without_a_declared_analogy_policy() {
+        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
+        let store = one_ready_file(&artifact).await;
+        let rows = FakeRows::new(None);
+
+        let err = extract_feed(&rows, &store, &eligibility(), &artifact, pin())
+            .await
+            .expect_err("no policy is declared");
+
+        assert!(
+            matches!(
+                err,
+                ExtractFeedError::Policy(AnalogyPolicyError::Undeclared {
+                    key: CONCEPT_ANALOGY_POLICY_KEY
+                })
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            undeclared_policy_message(CONCEPT_ANALOGY_POLICY_KEY)
+        );
+        let text = err.to_string();
+        assert!(text.contains("`concepts.analogy_policy`"), "{text}");
+        assert!(
+            text.contains("Settings > Models > Concept link thresholds"),
+            "{text}"
+        );
+        assert_eq!(
+            *rows.read.lock().expect("lock"),
+            vec![CONCEPT_ANALOGY_POLICY_KEY.to_owned()]
+        );
+        assert!(corpus_nodes(&store).await.is_empty());
+    }
+
+    /// A policy row that does not parse is refused the same way.
+    #[tokio::test]
+    async fn the_feed_refuses_an_unparsable_analogy_policy() {
+        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
+        let store = one_ready_file(&artifact).await;
+        let rows = FakeRows::new(Some(serde_json::json!({"budget": 4})));
+
+        let err = extract_feed(&rows, &store, &eligibility(), &artifact, pin())
+            .await
+            .expect_err("no thresholds");
+
+        assert!(
+            matches!(
+                err,
+                ExtractFeedError::Policy(AnalogyPolicyError::Corrupt { .. })
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// With the policy row present, the same feed hands out the ready file.
+    #[tokio::test]
+    async fn the_feed_returns_work_with_a_declared_analogy_policy() {
+        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
+        let store = one_ready_file(&artifact).await;
+        let rows = FakeRows::new(Some(serde_json::json!({
+            "thresholds": {"a-model": {"embed": 0.5, "judge": 0.5}},
+            "budget": 4,
+        })));
+
+        let frontier = extract_feed(&rows, &store, &eligibility(), &artifact, pin())
+            .await
+            .expect("a declared policy");
+
+        assert_eq!(
+            frontier.ready,
+            vec![NodeIdBuilder::new(&artifact).segment("f.rs").build()]
+        );
+        assert_eq!(frontier.summary_frontier_remaining, 0);
+    }
 }
