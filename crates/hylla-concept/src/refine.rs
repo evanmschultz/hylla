@@ -1,4 +1,4 @@
-//! Pure exact-sense refinement planning (SPEC §4.11.1(2), DL-116).
+//! Pure exact-sense refinement planning.
 //!
 //! Every endpoint is an authoritative [`ConceptSenseId`]. Human slugs never
 //! participate in identity, lookup, fallback, or reconstruction. The context

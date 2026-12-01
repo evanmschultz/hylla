@@ -1,6 +1,6 @@
 //! Fast (no-Docker, in-process SQLite) integration tier for the E6 concept
 //! EXTRACT-phase gate + marker (`extract_ready` / `mark_extract_done`), over a
-//! REAL `SqliteStorage` (SPEC §4.11.1 phase 1; no behavioral mocks).
+//! REAL `SqliteStorage` (no behavioral mocks).
 //!
 //! Locks: the summary-frontier gate (positive/negative), marker idempotence +
 //! ready flip, the corpus marker never polluting the artifact enrichment
