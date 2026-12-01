@@ -93,6 +93,18 @@
   stroke-opacity: 0.3;
 }
 
+/* An edge whose two ends share a level: straight between its boxes, dotted,
+   so a part under the boxes between them reads as one of these. The note
+   names the style. */
+.flow-line--flat {
+  stroke-opacity: 1;
+  stroke-dasharray: 1 3;
+}
+
+.flow-line--flat[data-dim] {
+  stroke-opacity: 0.3;
+}
+
 /* An edge from a box to itself: a small loop on the box's far side. */
 .flow-line--loop {
   stroke-opacity: 1;

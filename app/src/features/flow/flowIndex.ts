@@ -95,14 +95,26 @@ export function flowIndexBuffers(parts: FlowIndexParts): ArrayBuffer[] {
   return [...buffers];
 }
 
-/** The index again, over the layout and the box sizes it was built from. */
+/**
+ * The index again, over the layout and the box sizes it was built from. It
+ * gets marks and a query count of its own: another index joined from the same
+ * parts would leave marks its count meets again, and its queries would skip
+ * those runs.
+ */
 export function joinFlowIndex(
   parts: FlowIndexParts,
   layout: FlowLayout,
   boxWidth: ArrayLike<number>,
   boxHeight: ArrayLike<number>,
 ): FlowIndex {
-  return { ...parts, layout, boxWidth, boxHeight };
+  return {
+    ...parts,
+    seen: new Uint32Array(parts.seen.length),
+    query: 0,
+    layout,
+    boxWidth,
+    boxHeight,
+  };
 }
 
 /** What touches a rectangle: indices into the layout, boxes in level then across order. */

@@ -620,6 +620,7 @@ export function FlowSurface({
       if (style === "straight" || style === "waitStraight") {
         cls += " flow-line--straight";
       }
+      if (style === "flat") cls += " flow-line--flat";
       if (loop !== undefined) cls += " flow-line--loop";
       if (route === EdgeRoute.reversed) cls += " flow-line--reversed";
       let d: string;

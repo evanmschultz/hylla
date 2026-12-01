@@ -5,6 +5,7 @@ import {
   edgeNotes,
   edgeNotesText,
   edgeStyle,
+  FLAT_DASH,
   type OverviewInput,
   STRAIGHT_DASH,
   selfLoops,
@@ -146,16 +147,31 @@ function input(
 
 describe("edge notes", () => {
   it("says what the engine drew straight and what it could not draw, in plain words", () => {
-    expect(edgeNotesText({ straight: 3, notDrawn: 1 })).toBe(
+    expect(edgeNotesText({ straight: 3, flat: 0, notDrawn: 1 })).toBe(
       "3 edges drawn straight; 1 not drawn",
     );
-    expect(edgeNotesText({ straight: 1, notDrawn: 0 })).toBe(
+    expect(edgeNotesText({ straight: 1, flat: 0, notDrawn: 0 })).toBe(
       "1 edge drawn straight",
     );
-    expect(edgeNotesText({ straight: 0, notDrawn: 2 })).toBe(
+    expect(edgeNotesText({ straight: 0, flat: 0, notDrawn: 2 })).toBe(
       "2 edges not drawn",
     );
-    expect(edgeNotesText({ straight: 0, notDrawn: 0 })).toBe("");
+    expect(edgeNotesText({ straight: 0, flat: 0, notDrawn: 0 })).toBe("");
+  });
+
+  it("names the edges within one level and their dotted line, so none is silent", () => {
+    expect(edgeNotesText({ straight: 0, flat: 1, notDrawn: 0 })).toBe(
+      "1 edge within one level, dotted",
+    );
+    expect(edgeNotesText({ straight: 0, flat: 2, notDrawn: 0 })).toBe(
+      "2 edges within one level, dotted",
+    );
+    expect(edgeNotesText({ straight: 3, flat: 2, notDrawn: 1 })).toBe(
+      "3 edges drawn straight; 2 within one level, dotted; 1 not drawn",
+    );
+    expect(edgeNotesText({ straight: 0, flat: 2, notDrawn: 1 })).toBe(
+      "2 edges within one level, dotted; 1 not drawn",
+    );
   });
 
   it("takes the engine's own counts", () => {
@@ -171,8 +187,21 @@ describe("edge notes", () => {
     );
     expect(edgeNotes({ ...layout, unrouted: 2, waitsDirect: 1 })).toEqual({
       straight: 3,
+      flat: 0,
       notDrawn: 1,
     });
+  });
+
+  it("counts an edge whose two ends share a level", () => {
+    const layout = levelLayout(
+      ["a", "b", "c"].map((id) => ({ id, width: 100, height: 40, level: 0 })),
+      [
+        { id: "ac", upper: "a", lower: "c", kind: "level" },
+        { id: "ab", upper: "a", lower: "b", kind: "level" },
+      ],
+    );
+    expect([...layout.route]).toEqual([EdgeRoute.flat, EdgeRoute.flat]);
+    expect(edgeNotes(layout)).toEqual({ straight: 0, flat: 2, notDrawn: 0 });
   });
 
   it("styles an unrouted edge and a wait edge with no free route as straight", () => {
@@ -180,6 +209,10 @@ describe("edge notes", () => {
     expect(edgeStyle(EdgeRoute.waitDirect, "wait")).toBe("waitStraight");
     expect(edgeStyle(EdgeRoute.wait, "wait")).toBe("wait");
     expect(edgeStyle(EdgeRoute.routed, "level")).toBe("line");
+  });
+
+  it("styles an edge within one level as flat, a style of its own", () => {
+    expect(edgeStyle(EdgeRoute.flat, "level")).toBe("flat");
   });
 });
 
@@ -456,6 +489,29 @@ describe("the far-out canvas", () => {
     expect(litStroke?.moves).toBe(1);
   });
 
+  it("draws an edge within one level straight, in its own dotted line", () => {
+    const bench = benchGraph(400, 8);
+    const base = levelLayout(bench.graph);
+    const route = base.route.slice();
+    const flat = route.indexOf(EdgeRoute.routed);
+    route[flat] = EdgeRoute.flat;
+    const layout = { ...base, route };
+    const points = layout.pointStart[flat + 1] - layout.pointStart[flat];
+    const near = { cam: { k: 1, x: 0, y: 0 }, width: 1e6, height: 1e6 };
+    const rec = new Recorder();
+    drawOverview(rec, input(layout, bench, near));
+    const dotted = rec.strokes.filter(
+      (s) => s.color === "line" && s.dash.join() === FLAT_DASH.join(),
+    );
+    expect(dotted).toHaveLength(1);
+    expect(dotted[0]).toMatchObject({
+      moves: 1,
+      lines: points - 1,
+      curves: 0,
+    });
+    expect(FLAT_DASH.join()).not.toBe(STRAIGHT_DASH.join());
+  });
+
   it("draws a box under a third of a rem as one fill in its tone, a larger one as a card under it", () => {
     const bench = benchGraph(200, 5);
     const layout = levelLayout(bench.graph);
@@ -489,7 +545,7 @@ describe("the far-out canvas", () => {
     );
     // One stroke per edge style and one for the lit edges; one fill per
     // colour and strength, never one per box. Its time is in the opt-in bench.
-    expect(rec.strokes).toHaveLength(5);
+    expect(rec.strokes).toHaveLength(6);
     const colours = Object.keys(COLORS.tone).length + 2;
     expect(rec.fills.length).toBeLessThanOrEqual(2 + 6 * colours);
     const pointPairs = (layout.points.length + layout.trunkPoints.length) / 2;

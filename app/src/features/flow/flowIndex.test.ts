@@ -4,6 +4,8 @@ import {
   buildFlowIndex,
   edgeRun,
   type FlowLayout,
+  flowIndexParts,
+  joinFlowIndex,
   queryVisible,
 } from "./flowIndex";
 import type { Rect } from "./flowView";
@@ -167,6 +169,26 @@ describe("the visible set", () => {
     expect(
       queryVisible(index, { x0: -1e9, y0: -1e9, x1: -1e8, y1: -1e8 }).blocks,
     ).toHaveLength(0);
+  });
+
+  it("finds every edge and trunk in an index joined again from parts an earlier one queried", () => {
+    const bench = benchGraph(400, 8);
+    const layout = levelLayout(bench.graph);
+    const parts = flowIndexParts(
+      buildFlowIndex(layout, bench.width, bench.height),
+    );
+    const all: Rect = { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 };
+    const first = joinFlowIndex(parts, layout, bench.width, bench.height);
+    queryVisible(first, all);
+    queryVisible(first, { x0: 0, y0: 0, x1: 300, y1: 300 });
+    queryVisible(first, { x0: 200, y0: 100, x1: 900, y1: 700 });
+    const again = joinFlowIndex(parts, layout, bench.width, bench.height);
+    const want = bruteForce(layout, bench.width, bench.height, all);
+    for (let q = 0; q < 3; q += 1) {
+      const got = queryVisible(again, all);
+      expect(sorted(got.edges)).toEqual(want.edges);
+      expect(sorted(got.trunks)).toEqual(want.trunks);
+    }
   });
 
   it("reads a DOWN layout with the axes swapped", () => {

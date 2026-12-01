@@ -6,9 +6,11 @@
  *
  * Every edge the engine could not route well is drawn as such: a level edge
  * past the waypoint limit and a wait edge with no free route run straight
- * between their boxes, in a dash-dot of their own; an edge from a box to
- * itself is a small loop on the box's far side. The note says how many are
- * straight and how many name a box that is not there, so none is silent.
+ * between their boxes, in a dash-dot of their own; an edge whose two ends
+ * share a level runs straight between them, dotted, and may pass under the
+ * boxes between them; an edge from a box to itself is a small loop on the
+ * box's far side. The note says how many are straight, how many lie within one
+ * level and how many name a box that is not there, so none is silent.
  *
  * Far out, the lit, the selected and the pinned boxes stay in sight: drawn
  * last, in their own colours, never under a quarter rem on screen. The
@@ -32,7 +34,7 @@ import {
 } from "./layout/levelLayout";
 
 /** How an edge is drawn. */
-export type EdgeStyle = "line" | "wait" | "straight" | "waitStraight";
+export type EdgeStyle = "line" | "wait" | "straight" | "waitStraight" | "flat";
 
 /** The style of edge k: by its route, and a wait edge by its kind too. */
 export function edgeStyle(
@@ -41,6 +43,7 @@ export function edgeStyle(
 ): EdgeStyle {
   if (route === EdgeRoute.waitDirect) return "waitStraight";
   if (route === EdgeRoute.unrouted) return "straight";
+  if (route === EdgeRoute.flat) return "flat";
   if (route === EdgeRoute.wait || kind === "wait") return "wait";
   return "line";
 }
@@ -158,29 +161,43 @@ export function straightEnds(index: FlowIndex): Map<number, Float64Array> {
   return out;
 }
 
-/** The edges the engine drew straight, and those it could not draw. */
+/**
+ * The edges the engine drew straight, those within one level (straight and
+ * dotted, maybe under the boxes between their ends), and those it could not
+ * draw.
+ */
 export interface EdgeNotes {
   readonly straight: number;
+  readonly flat: number;
   readonly notDrawn: number;
 }
 
-/** The engine's own counts. */
+/** The engine's own counts, and its flat edges counted from their routes. */
 export function edgeNotes(layout: FlowIndex["layout"]): EdgeNotes {
+  let flat = 0;
+  for (const r of layout.route) if (r === EdgeRoute.flat) flat += 1;
   return {
     straight: layout.unrouted + layout.waitsDirect,
+    flat,
     notDrawn: layout.droppedEdges.length,
   };
 }
 
-/** The note in plain words: "3 edges drawn straight; 1 not drawn"; empty when there is nothing to say. */
+/**
+ * The note in plain words, its first count in edges: "3 edges drawn straight;
+ * 2 within one level, dotted; 1 not drawn". Empty when there is nothing to say.
+ */
 export function edgeNotesText(notes: EdgeNotes): string {
-  const edges = (n: number) => (n === 1 ? "1 edge" : `${n} edges`);
-  if (notes.straight > 0 && notes.notDrawn > 0) {
-    return `${edges(notes.straight)} drawn straight; ${notes.notDrawn} not drawn`;
-  }
-  if (notes.straight > 0) return `${edges(notes.straight)} drawn straight`;
-  if (notes.notDrawn > 0) return `${edges(notes.notDrawn)} not drawn`;
-  return "";
+  const parts: string[] = [];
+  const say = (n: number, words: string) => {
+    if (n <= 0) return;
+    const count = parts.length > 0 ? `${n}` : n === 1 ? "1 edge" : `${n} edges`;
+    parts.push(`${count} ${words}`);
+  };
+  say(notes.straight, "drawn straight");
+  say(notes.flat, "within one level, dotted");
+  say(notes.notDrawn, "not drawn");
+  return parts.join("; ");
 }
 
 /** A self edge's loop: one cubic from the box's far side back into it. */
@@ -302,6 +319,8 @@ export interface OverviewInput {
 
 /** The dash-dot of an edge drawn straight, in screen px. */
 export const STRAIGHT_DASH: readonly number[] = [6, 2, 1, 2];
+/** The dots of an edge within one level, in screen px. */
+export const FLAT_DASH: readonly number[] = [1, 3];
 const WAIT_DASH: readonly number[] = [2, 4];
 
 const everything = new WeakMap<FlowIndex, Visible>();
@@ -396,6 +415,7 @@ export function drawOverview(
     wait: [],
     straight: [],
     waitStraight: [],
+    flat: [],
   };
   const litShown: number[] = [];
   for (const e of now.edges) {
@@ -443,6 +463,9 @@ export function drawOverview(
   });
   stroke(colors.wait, shown ? 0.25 : 0.9, 1, STRAIGHT_DASH, () => {
     for (const e of byStyle.waitStraight) traceEdge(e);
+  });
+  stroke(colors.line, shown ? 0.25 : 0.9, 1, FLAT_DASH, () => {
+    for (const e of byStyle.flat) traceEdge(e);
   });
   stroke(colors.lit, 1, 2, [], () => {
     for (const e of litShown) {
