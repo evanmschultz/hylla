@@ -43,6 +43,7 @@ mod board_search_narrow_meaning;
 mod board_size_budget;
 mod card_duties;
 mod card_facts_reads;
+mod card_graph;
 mod card_places_reads;
 mod concurrent_create;
 mod concurrent_link_branch;
