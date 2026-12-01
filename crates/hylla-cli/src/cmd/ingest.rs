@@ -729,6 +729,8 @@ async fn bind_doi_to_single_root(
         kinds: vec!["doc.Doc".into()],
         file_path: None,
         snapshot: None,
+        version: None,
+        git: None,
     };
     // limit=2: enough to distinguish none / one / many without draining.
     let page = Storage::nodes_page(storage, query, NonZeroU32::new(2).unwrap(), None)

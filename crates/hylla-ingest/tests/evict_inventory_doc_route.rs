@@ -100,6 +100,8 @@ async fn locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_in
         kinds: vec!["doc.Page".into()],
         file_path: None,
         snapshot: None,
+        version: None,
+        git: None,
     });
     let mut page_count = 0_usize;
     while let Some(row) = pages.next().await {

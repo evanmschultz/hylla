@@ -90,6 +90,8 @@ async fn resolve_member(
         kinds: member.kind.iter().map(|k| k.as_str().into()).collect(),
         file_path: Some(member.file_path.clone()),
         snapshot: None,
+        version: None,
+        git: None,
     });
     let mut matched = Vec::new();
     let mut seen_in_file = 0usize;

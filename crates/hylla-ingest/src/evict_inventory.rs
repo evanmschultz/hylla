@@ -75,6 +75,8 @@ where
             kinds: vec![kind.clone()],
             file_path: None,
             snapshot: None,
+            version: None,
+            git: None,
         });
         let mut paths = Vec::new();
         while let Some(row) = rows.next().await {
@@ -117,6 +119,8 @@ where
         kinds: Vec::new(),
         file_path: None,
         snapshot: None,
+        version: None,
+        git: None,
     });
     let mut paths = BTreeSet::new();
     while let Some(row) = rows.next().await {

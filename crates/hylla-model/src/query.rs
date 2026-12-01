@@ -11,11 +11,16 @@
 //! (equality) — one variant of the comparator set (typed temporal
 //! predicates, F12: storage stays snapshot-domain; version/git-hash ranges
 //! resolve to these snapshot predicates at the MCP layer).
+//!
+//! The optional `version` and `git` fields filter by the version and git
+//! axes ([`crate::axes`]). A store that does not filter by one of them yet
+//! refuses a query that sets it.
 
 use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 
+use crate::axes::{GitPredicate, VersionPredicate};
 use crate::ids::NodeId;
 use crate::scope::Scope;
 use crate::snapshot::Snapshot;
@@ -97,6 +102,18 @@ pub struct NodeQuery {
     /// window). `None` reads current state; `Some(pred)` selects history per
     /// [`SnapshotPredicate`]. `as_of` = `Some(SnapshotPredicate::at(v))`.
     pub snapshot: Option<SnapshotPredicate>,
+    /// The version-axis filter, or `None` for no filter on that axis. A
+    /// store that does not yet filter by the version axis MUST refuse a query
+    /// that sets it, never ignore it: an unfiltered answer would pass for a
+    /// filtered one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<VersionPredicate>,
+    /// The git-axis filter, or `None` for no filter on that axis. A
+    /// store that does not yet filter by the git axis MUST refuse a query
+    /// that sets it, never ignore it: an unfiltered answer would pass for a
+    /// filtered one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitPredicate>,
 }
 
 /// Filters an `edges`/`edges_page` storage read.
@@ -120,6 +137,12 @@ pub struct EdgeQuery {
     /// The temporal comparator (time-travel), or `None` for HEAD — see
     /// [`NodeQuery::snapshot`].
     pub snapshot: Option<SnapshotPredicate>,
+    /// The version-axis filter — see [`NodeQuery::version`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<VersionPredicate>,
+    /// The git-axis filter — see [`NodeQuery::git`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitPredicate>,
 }
 
 #[cfg(test)]
@@ -128,6 +151,7 @@ mod tests {
 
     use super::*;
     use crate::artifact::ArtifactRef;
+    use crate::axes::{OPEN, TailRule, VersionPoint};
     use crate::ids::NodeIdBuilder;
 
     #[test]
@@ -213,6 +237,55 @@ mod tests {
             let back: SnapshotPredicate = serde_json::from_str(&json).unwrap();
             assert_eq!(back, pred);
         }
+    }
+
+    #[test]
+    fn queries_without_axis_filters_serialize_as_before() {
+        let node = NodeQuery {
+            kinds: vec![SmolStr::from("code.Function")],
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&node).unwrap(),
+            r#"{"scope":null,"kinds":["code.Function"],"file_path":null,"snapshot":{"At":1}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&EdgeQuery::default()).unwrap(),
+            r#"{"scope":null,"kinds":[],"from":null,"to":null,"snapshot":null}"#
+        );
+        let old: NodeQuery =
+            serde_json::from_str(r#"{"scope":null,"kinds":[],"file_path":null,"snapshot":null}"#)
+                .unwrap();
+        assert_eq!(old, NodeQuery::default());
+        let old: EdgeQuery = serde_json::from_str(
+            r#"{"scope":null,"kinds":[],"from":null,"to":null,"snapshot":null}"#,
+        )
+        .unwrap();
+        assert_eq!(old, EdgeQuery::default());
+    }
+
+    #[test]
+    fn queries_carry_and_round_trip_axis_filters() {
+        let node = NodeQuery {
+            version: Some(
+                VersionPredicate::range(VersionPoint::release(1), VersionPoint::OPEN)
+                    .with_tails(TailRule::StartsWith("rc".to_owned())),
+            ),
+            git: Some(GitPredicate::at(1_700_000_000).including_no_git()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&node).unwrap();
+        assert_eq!(serde_json::from_str::<NodeQuery>(&json).unwrap(), node);
+        let edge = EdgeQuery {
+            version: Some(VersionPredicate::at(VersionPoint::release(2))),
+            git: Some(GitPredicate::range(1, OPEN)),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&edge).unwrap();
+        assert_eq!(serde_json::from_str::<EdgeQuery>(&json).unwrap(), edge);
+        assert_eq!(NodeQuery::default().version, None);
+        assert_eq!(EdgeQuery::default().git, None);
     }
 
     #[test]
