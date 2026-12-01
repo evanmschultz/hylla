@@ -169,6 +169,7 @@ describe("levelLayout checks", () => {
     "nodeGap",
     "blockGap",
     "blockHeader",
+    "blockLabel",
     "waypointGap",
     "sweeps",
     "straighten",

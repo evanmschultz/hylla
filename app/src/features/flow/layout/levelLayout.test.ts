@@ -981,6 +981,85 @@ describe("levelLayout wait edges", () => {
     }
   });
 
+  it("never runs a wait edge over a block's header label", () => {
+    // A label is the header's first blockLabel units from its left, its whole
+    // height; a wait edge may pass over the rest of the header row. For DOWN
+    // a header sits right before its block's first boxes along the flow, so
+    // the last step into a box there passes its own header: that step, from
+    // the edge's last lane into the box with its rounded turn, is its entry
+    // and allowed.
+    const over: string[] = [];
+    // Labels and header sizes that make lanes meet labels today; a taller
+    // header for DOWN reaches into the gap before level 0, where lanes run.
+    for (const [direction, label, head] of [
+      ["RIGHT", 160, 24],
+      ["RIGHT", 400, 24],
+      ["DOWN", 160, 24],
+      ["DOWN", 400, 24],
+      ["DOWN", 160, 48],
+    ] as const) {
+      const along = direction === "RIGHT" ? 0 : 1;
+      for (const seed of [1, 2, 3, 4]) {
+        const { nodes, edges } = blockedGraph(seed);
+        const r = levelLayout(nodes, edges, {
+          direction,
+          blockHeader: head,
+          blockLabel: label,
+        });
+        const blockOf = new Int32Array(nodes.length);
+        for (let b = 0; b + 1 < r.blockStart.length; b += 1) {
+          for (let p = r.blockStart[b]; p < r.blockStart[b + 1]; p += 1)
+            blockOf[r.blockMembers[p]] = b;
+        }
+        const index = new Map(nodes.map((n, i) => [n.id, i]));
+        const h = r.blockHeader;
+        const rows: Box[] = [];
+        const labels: Box[] = [];
+        for (let b = 0; b + 1 < r.blockStart.length; b += 1) {
+          const row = {
+            x0: h[4 * b],
+            y0: h[4 * b + 1],
+            x1: h[4 * b] + h[4 * b + 2],
+            y1: h[4 * b + 1] + h[4 * b + 3],
+          };
+          rows.push(row);
+          labels.push({ ...row, x1: Math.min(row.x1, row.x0 + label) });
+        }
+        expect(h.length).toBe(4 * rows.length);
+        edges.forEach((e, k) => {
+          if (e.kind !== "wait" || r.route[k] !== EdgeRoute.wait) return;
+          const pts = pointsOf(r, k);
+          const own = blockOf[index.get(e.lower) ?? 0];
+          const lastLane = pts[pts.length - 2][along];
+          const endAcross = pts[pts.length - 1][1 - along];
+          const drawn = sampled(
+            r,
+            r.points,
+            r.pointStart[k],
+            r.pointStart[k + 1],
+          );
+          for (const line of [pts, drawn]) {
+            for (let s = 0; s + 1 < line.length; s += 1) {
+              const entry =
+                Math.abs(line[s][1 - along] - endAcross) <= r.bend.corner &&
+                Math.abs(line[s + 1][1 - along] - endAcross) <= r.bend.corner &&
+                line[s][along] >= lastLane - 1e-9 &&
+                line[s + 1][along] >= lastLane - 1e-9;
+              labels.forEach((box, b) => {
+                if (b === own && entry) return;
+                if (segmentEntersBox(line[s], line[s + 1], box))
+                  over.push(
+                    `${direction} ${label} ${head} ${seed} ${e.id} block ${b}`,
+                  );
+              });
+            }
+          }
+        });
+      }
+    }
+    expect([...new Set(over)]).toEqual([]);
+  });
+
   it("keeps its two end points, flagged and counted, when no row is free", () => {
     // With no gap between the bands a lane would run along the boxes.
     const r = levelLayout(
