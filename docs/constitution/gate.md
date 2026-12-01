@@ -3,11 +3,14 @@
 > Detail tier of the constitution, same authority. "this file" below means the constitution. Read this before running the gate or any
 > Cargo command.
 
-> **Hosted CI runs two light jobs and holds no merge.** `.github/workflows/ci.yml` runs
+> **Hosted CI holds no merge.** `.github/workflows/ci.yml` runs
 > `format` (`cargo fmt --check` for the three cargo workspaces) and `dependencies`
 > (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each pull request
-> to main, on demand, and the dependencies job once a day. A red hosted run is a card. Nothing that
-> compiles the workspace or runs a test runs on GitHub. Composite actions, Dependabot
+> to main, on demand, and the dependencies job once a day. `.github/workflows/nightly.yml` runs
+> the nightly jobs once a night and on demand, never on a push or a pull request (see "Local entry
+> points" below). `.github/workflows/hosted-gate-trial.yml` is a measurement started by hand
+> (same section). A red hosted run is a card. Nothing that compiles the workspace or runs a test
+> runs on GitHub for a pull request. Composite actions, Dependabot
 > configuration and the upstream-advisory configuration are removed. The `ci-job changed` receipt
 > on the exact commit is the one merge proof. It is not a hosted check.
 > The other hosted, security and advisory duties remain owed; their replacement must be built and
@@ -465,7 +468,7 @@ and runs only what it selects.
 - **Why the build is workspace-wide:** cargo unifies features over the selected packages only, so
   under `-p` a dependency can resolve to other features than under `--workspace` and build a
   second time. `ci-job changed` keeps its test build, clippy and rustdoc check `--workspace` for
-  the same reason, and its foundation ratchet runs inside the test build
+  the same reason (a gate round leaves the rustdoc check to the nightly, below), and its foundation ratchet runs inside the test build
   (`--workspace --all-features -E 'package(=hylla-foundation)'`). Measured in a gate round: the
   ratchet's own `-p hylla-foundation --all-features` build, right after the workspace test build,
   compiled 11 workspace crates again in 2 m 22 s. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves
@@ -483,7 +486,7 @@ and runs only what it selects.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
 **Before a ready call, a builder runs `cargo xtask ci-job lint` and the tests of the code it
-touched**, in its own checkout. `cargo xtask gate-plan --base main` alone prints what the lane
+touched**, in its own checkout. That lint builds the workspace docs, which a gate round leaves out. `cargo xtask gate-plan --base main` alone prints what the lane
 owes without running it.
 
 **LAND THROUGH A PULL REQUEST.** The one proof is `cargo xtask ci-job changed --base origin/main`
@@ -894,7 +897,8 @@ rule), so the devserver cannot start undeclared and no compiled fallback may be 
 
 ## Local check ownership and owed automation
 
-**Hosted CI holds no merge.** It runs only the `format` and `dependencies` jobs; a red one is a
+**Hosted CI holds no merge.** It runs the `format` and `dependencies` jobs (`ci.yml`) and the
+nightly jobs (`nightly.yml`); a red one is a
 card. Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
 Hosted results, workflow YAML, workflow drift checks, hosted cache keys and hosted shard
 matrices are not merge evidence. The local producers are being rewired; a reference to deleted
@@ -903,7 +907,7 @@ configuration is a tooling defect, not permission to drop a local check or call 
 The following duties lost their hosted implementation and remain owed:
 - Dependency authorization.
 - Scheduled coverage and full browser runs.
-- Delivery of a red `cargo xtask ci-job nightly` result to a card.
+- Delivery of a red nightly result, hosted or local, to a card.
 - Upstream-repository advisory review and dependency-staleness signals.
 - Scheduled-failure delivery to the maintainer.
 - Release automation and its full-matrix prerequisite.
@@ -925,6 +929,20 @@ Local properties that need care:
     (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
     whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace, and `tauri-suites` checks their own.
     `ci-job lint` and `all` keep both builds.
+  - **A gate round leaves the docs build out of `lint`.** In `ci-job changed` in the gate's
+    checkout, `lint` drops its whole-workspace rustdoc check (`cargo doc --locked --workspace
+    --all-features --no-deps` under `RUSTDOC_FLAGS`). It prints `lint: <step label> is not selected: not in a
+    gate round; a builder's lint and the nightly run build them`, and the summary names the step NOT SELECTED.
+    The check took 12 min 38 s in a cold round. `changed_selection` and `steps_not_selected` in
+    `xtask/src/ci_job.rs` decide it.
+  - A plain `ci-job lint` keeps the step in every checkout, the gate's too. So a builder's lint
+    before a ready call builds the docs, and so does the proof of a tooling landing: plain
+    `ci-job lint` on the exact commit. `all` and `release-check` keep it, and `changed` in a
+    lane keeps it.
+  - The `docs` job runs that one step, by name and in `ci-job nightly`. A doc link that only
+    the merge of two branches broke is found that night.
+  - The ledger keys every job's pass by its scope, and that scope (not the recipe's) holds `lint_workspace_doc`. A round's
+    lint pass never stands for a lane's full one, nor the reverse (`mark_lint_docs`).
 - **A recorded WHY for a cargo-shear finding is cargo-shear's own metadata, never a comment:**
   the name in `[package.metadata.cargo-shear] ignored` (a file pattern in `ignored-paths`), and its
   reason in the same table's `reasons`, keyed by that name. A missing reason fails the gate.
@@ -976,10 +994,10 @@ Local properties that need care:
 `changed [--base <rev>] [--keep-going] [--no-reuse]` (only the jobs the gate map selects) · `nightly` · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP. In `nightly` a missing tool fails only the jobs that need it: a night
-without the pinned CPython fails `hook-suites` and still runs `real-app` and `timing`.
+without the pinned CPython fails `hook-suites` and still runs `real-app`, `timing` and `docs`.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
-  `real-app` (the whole `REAL_APP_FILTER`), `timing`
-  and `hook-suites` (every hook suite), by name, with `--keep-going`. It runs no first steps. It
+  `real-app` (the whole `REAL_APP_FILTER`), `timing`, `hook-suites` (every hook suite) and
+  `docs` (lint's whole-workspace rustdoc check), by name, with `--keep-going`. It runs no first steps. It
   takes no argument and switches no branch. Its first line, `NIGHTLY_HEAD: <commit>; branch:
   <name>|detached; tree: clean|dirty; files differing from origin/main: <count>|unknown`, says
   exactly what it tested (the count is `git diff --name-only origin/main HEAD`'s). Its verdict is
@@ -987,6 +1005,21 @@ without the pinned CPython fails `hook-suites` and still runs `real-app` and `ti
   recorded and reused like `changed`'s, keyed by HEAD's tree and the resolved `origin/main`, with
   its own scope, so a nightly record never stands for a round's and a round's never for a
   nightly's. No one of these jobs runs before an app update.
+- **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
+  night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
+  or a pull request. It has four jobs, each on a free standard runner: `docs` (`cargo doc` with
+  warnings denied) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app` on
+  `macos-26`. Each job but `docs` calls `cargo xtask ci-job <job>`, the entry point a local run
+  uses; `docs` calls `cargo doc` directly until `ci-job docs` is in main. It holds no merge: a red night is a card. Every job is off while the repository is
+  private, where each runner minute is billed. `cargo xtask ci-job nightly` still runs the other
+  three jobs locally, by hand (it has no docs job yet), and the timer and the run service's job below still exist.
+- **A hosted gate trial is a measurement, started by hand.** `.github/workflows/hosted-gate-trial.yml`
+  runs only on demand (`workflow_dispatch`), on free standard `ubuntu-24.04` runners, and only
+  while the repository is public. It builds the gate's test build once as a nextest archive, runs it
+  as six hashed partitions side by side, runs `cargo xtask ci-job lint` beside the build, and writes
+  each job's result and wall time to the run's summary. It caches cargo's state and our own crates,
+  and incremental state for the build job only. It holds no merge: the local gate stays the one merge proof. It is removed
+  or replaced when the hosted gate is decided.
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
   it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer
@@ -1019,7 +1052,7 @@ without the pinned CPython fails `hook-suites` and still runs `real-app` and `ti
   writes its own under the build folder, `gate-flakes/real-app-<secs>-<pid>`, and prints its flake
   note; each such run first removes all but the newest 10 of those folders.
 - **In the gate's checkout, one run at a time.** `all`, `changed`, `release-check`, `nightly`
-  and a by-name `real-app`, `timing`, `e2e`, `e2e-full` or `tauri-suites` each hold
+  and a by-name `real-app`, `timing`, `e2e`, `e2e-full`, `tauri-suites` or `docs` each hold
   `gate-checkout-run.lock` beside the gate's build folder (`hold_checkout` in
   `xtask/src/gate_checkout.rs`). Whoever starts second waits up to 30 minutes, says once whom it
   waits for, then refuses, names the holder and says to send the run again when that run ends. The lock is held around the run's incremental-state
