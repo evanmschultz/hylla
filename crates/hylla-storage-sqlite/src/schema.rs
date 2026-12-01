@@ -524,24 +524,12 @@ CREATE TABLE IF NOT EXISTS edges "#,
 -- As for nodes: the primary key's index leads with the edge identity.
 DROP INDEX IF EXISTS idx_edges_identity;
 
--- Open-edge lookup by `to_id` (F-D1 MIN-2): eviction's incident-edge close
--- (crate::apply::close_incident_edges) probes per retired node on BOTH endpoints.
--- The `from_id` side rides the primary key's leading columns; the `to_id` side
--- had no index, forcing a full-scope open-edge scan under the write lock. This
--- partial index (open rows only) serves the indexed per-node `to_id` lookup.
-CREATE INDEX IF NOT EXISTS idx_edges_open_by_to
-    ON edges (scope_kind, artifact_id, branch, to_id)
-    WHERE "#,
-    window_open!(),
-    r#";
-
 CREATE TABLE IF NOT EXISTS snapshot_versions "#,
     snapshot_versions_columns!(),
     r#";
 
--- INJECTIVE hash->ordinal INVARIANT (structural backstop, DL-82(3); sol
--- BLOCKER): a git commit hash maps to AT MOST ONE committed snapshot per
--- (artifact, branch). The `record_snapshot_version` + `promote_working` doors
+-- INJECTIVE hash->ordinal INVARIANT (structural backstop): a git commit hash
+-- maps to AT MOST ONE committed snapshot per (artifact, branch). The `record_snapshot_version` + `promote_working` doors
 -- each pre-read for a duplicate hash and return a typed `DuplicateGitHash`, but
 -- a partial UNIQUE INDEX makes the invariant hold BY CONSTRUCTION — closing the
 -- pre-read->insert race and any FUTURE write door that forgets the pre-read.
@@ -556,9 +544,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshot_versions_git_hash
 
 -- One row per snapshot any window names: when it was made, in the one stored
 -- time form. Node, edge and embedding rows carry no time of their own; each
--- dates itself through the snapshot at either end of its window (DL-595 item
--- 1). `backfilled` marks a snapshot older than this table, whose time is only
--- when it was first seen here, an upper bound on when it was made.
+-- dates itself through the snapshot at either end of its window. `backfilled`
+-- marks a snapshot older than this table, whose time is only when it was first
+-- seen here, an upper bound on when it was made.
 CREATE TABLE IF NOT EXISTS snapshots (
     scope_kind TEXT NOT NULL,
     artifact_id TEXT NOT NULL,
@@ -691,6 +679,22 @@ CREATE INDEX IF NOT EXISTS idx_edges_closed
 "#
 );
 
+/// The name of [`OPEN_EDGE_INTO_INDEX_SQL`].
+const OPEN_EDGE_INTO_INDEX: &str = "idx_edges_open_by_to";
+
+/// One entry per open edge, keyed by its target and then the rest of its
+/// identity. Eviction's close of a retired node's edges seeks the edges into
+/// it here; the edges out of it ride the primary key. A HEAD read of the edges
+/// into one node walks them here in the stream's own key order: with only the
+/// target in the key, the planner walks the whole scope in primary-key order
+/// rather than sort. The text is what `sqlite_master` stores, so a current
+/// file compares equal and a narrower definition under the same name is
+/// written again ([`ensure_open_edge_into_index`]).
+const OPEN_EDGE_INTO_INDEX_SQL: &str = concat!(
+    "CREATE INDEX idx_edges_open_by_to\n    ON edges (scope_kind, artifact_id, branch, to_id, from_id, edge_family, relation_kind)\n    WHERE ",
+    window_open!()
+);
+
 /// One entry per open node window, so a read of an identity's open row seeks
 /// that row alone. The primary key's index holds every version of the
 /// identity and not `version_end`, so the same read through it walks the whole
@@ -762,6 +766,7 @@ impl SqliteStorage {
                 // Rebuilds replace the graph tables, so create their seek indexes after them.
                 conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
                 conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
+                ensure_open_edge_into_index(conn)?;
                 conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
                 ensure_search_schema_for(conn, format)?;
                 this.ensure_vector_schema_ungated(conn)?;
@@ -1663,6 +1668,43 @@ fn edges_checked(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(table_sql.contains(EDGE_SPAN_CHECK_SQL) && has_column(conn, "edges", "uuid")?)
 }
 
+/// Writes [`OPEN_EDGE_INTO_INDEX_SQL`] when the file holds no index of that
+/// name or another definition under it. An older build opening the file
+/// finds the name and keeps the wider index, so the two never rewrite it in
+/// turn.
+///
+/// One immediate transaction, checked again under the lock, so two handles
+/// opening one file cannot both write it.
+///
+/// # Errors
+/// [`SqliteError::Backend`] on any SQL failure.
+fn ensure_open_edge_into_index(conn: &mut Connection) -> Result<(), SqliteError> {
+    if open_edge_into_index_current(conn)? {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if open_edge_into_index_current(&tx)? {
+        return Ok(());
+    }
+    tx.execute_batch(&format!(
+        "DROP INDEX IF EXISTS {OPEN_EDGE_INTO_INDEX};\n{OPEN_EDGE_INTO_INDEX_SQL};"
+    ))?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Whether the stored definition of [`OPEN_EDGE_INTO_INDEX`] is this build's.
+fn open_edge_into_index_current(conn: &Connection) -> Result<bool, SqliteError> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [OPEN_EDGE_INTO_INDEX],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(stored.as_deref() == Some(OPEN_EDGE_INTO_INDEX_SQL))
+}
+
 /// Additively grows a pre-existing `nodes` table with the
 /// `embedding_rejected INTEGER NOT NULL DEFAULT 0` column (E4C-0 — the
 /// queryable "over-cap embed rejected" flag). Fresh
@@ -2019,6 +2061,58 @@ mod tests {
             })
             .await
             .expect("open-window index");
+    }
+
+    /// A file holding the open-edge index under its older, target-only
+    /// definition gains this build's on open, keeps its edges, and a second
+    /// open leaves the index as it is.
+    #[tokio::test]
+    async fn ensure_schema_widens_the_open_edge_index_of_an_existing_database() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch(
+                "DROP INDEX idx_edges_open_by_to;
+                 CREATE INDEX idx_edges_open_by_to
+                     ON edges (scope_kind, artifact_id, branch, to_id)
+                     WHERE version_end IS NULL;
+                 INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                     relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                 VALUES ('artifact', 'history', 'main', 'a', 'b', 'depends_on', 'calls', 'test',
+                     1, 'EXTRACTED', 1);",
+            )
+            .await
+            .expect("a file with the older index");
+        drop(storage);
+
+        let stored = |storage: SqliteStorage| async move {
+            storage
+                .conn
+                .with_read(|conn| {
+                    let sql: String = conn.query_row(
+                        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                        [OPEN_EDGE_INTO_INDEX],
+                        |row| row.get(0),
+                    )?;
+                    let edges: i64 =
+                        conn.query_row("SELECT count(*) FROM edges", (), |row| row.get(0))?;
+                    Ok((sql, edges))
+                })
+                .await
+                .expect("the index and the edges")
+        };
+        for open in ["upgrade", "idempotent reopen"] {
+            let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+            reopened.ensure_schema().await.expect(open);
+            assert_eq!(
+                stored(reopened).await,
+                (OPEN_EDGE_INTO_INDEX_SQL.to_owned(), 1),
+                "{open}"
+            );
+        }
     }
 
     /// A file written before the open-window index gains it on open, and the
