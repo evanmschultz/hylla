@@ -25,6 +25,16 @@ describe("the graph lays itself out by its own container", () => {
     });
   });
 
+  it("keeps the bar at the Mac app's widest graph frame at 1280x800, 937 px", () => {
+    // A docked column and the 320 px info box would leave the graph too
+    // little: the wide band starts at 68rem (1088 px).
+    expect(graphLayoutFor(937, 696)).toMatchObject({
+      band: "narrow",
+      bar: true,
+      barRows: 1,
+    });
+  });
+
   it("takes the wide band on a full page, whatever the pane's window", () => {
     expect(graphLayoutFor(1280, 800).band).toBe("wide");
     expect(graphLayoutFor(1280, 800).sheet).toBe(false);

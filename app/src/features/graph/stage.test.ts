@@ -5,18 +5,25 @@ import {
   clickNode,
   detailPanelShown,
   EMPTY_STAGE,
+  edgePoints,
   escapeStep,
   FREE_MARGIN_REM,
   type FrameView,
   fitFrame,
   fitPadding,
   fitTarget,
+  fitZoomCeiling,
   focusTarget,
   frameBox,
   frameKey,
+  labelSideMarginPx,
+  MAX_LABEL_SIDE_SHARE,
   outsidePick,
   PHONE_PINNED_SHARE,
   PHONE_SHEET_SHARE,
+  PICK_ZOOM,
+  pickZoom,
+  refitsOnClear,
   reframeFor,
   SHEET_AT_CAP,
   SHEET_MARGIN_PX,
@@ -1036,5 +1043,98 @@ describe("the camera after a resize or a band change", () => {
   it("keys a frame by the canvas's size and the band", () => {
     expect(frameKey(500.4, 400, "narrow")).toBe("500x400:narrow");
     expect(frameKey(500, 400, "wide")).not.toBe(frameKey(500, 400, "narrow"));
+  });
+});
+
+describe("the camera once the selection is cleared", () => {
+  it("frames the whole graph again, once: only on the step from a selection to none", () => {
+    // The second Escape clears what the first left selected.
+    const once = escapeStep(selected("B"));
+    expect(once).toEqual(EMPTY_STAGE);
+    expect(refitsOnClear("B", once?.selection ?? null)).toBe(true);
+    expect(refitsOnClear(null, null)).toBe(false);
+    expect(refitsOnClear("B", "B")).toBe(false);
+    expect(refitsOnClear("B", "C")).toBe(false);
+    expect(refitsOnClear(null, "B")).toBe(false);
+  });
+});
+
+describe("the zoom of a pick", () => {
+  const REM = 16;
+
+  it("is the pick zoom, 3, on a canvas 30rem wide or wider", () => {
+    expect(PICK_ZOOM).toBe(3);
+    expect(pickZoom(480, REM, MAX_ZOOM)).toBe(3);
+    expect(pickZoom(1177, REM, MAX_ZOOM)).toBe(3);
+  });
+
+  it("is less in proportion on the phone's narrower canvas, never more than the pick zoom", () => {
+    const phone = pickZoom(269, REM, MAX_ZOOM);
+    expect(phone).toBeCloseTo((3 * 269) / 480, 6);
+    expect(phone).toBeLessThan(PICK_ZOOM);
+    // Larger text makes the same pixels fewer rem: a smaller zoom still.
+    expect(pickZoom(269, 20, MAX_ZOOM)).toBeLessThan(phone);
+  });
+
+  it("never passes the zoom ceiling, and a canvas with no size takes the pick zoom", () => {
+    expect(pickZoom(480, REM, 2)).toBe(2);
+    expect(pickZoom(0, REM, MAX_ZOOM)).toBe(PICK_ZOOM);
+  });
+
+  it("caps a fit on the phone at the pick there; elsewhere at the ceiling", () => {
+    expect(fitZoomCeiling("phone", 269, REM, MAX_ZOOM)).toBe(
+      pickZoom(269, REM, MAX_ZOOM),
+    );
+    expect(fitZoomCeiling("narrow", 592, REM, MAX_ZOOM)).toBe(MAX_ZOOM);
+    expect(fitZoomCeiling("wide", 1177, REM, MAX_ZOOM)).toBe(MAX_ZOOM);
+  });
+
+  it("frames one point on the phone no closer than the pick zoom", () => {
+    const view: FrameView = {
+      width: 269,
+      height: 400,
+      pxPerUnitAtZoom1: 1,
+      maxZoom: fitZoomCeiling("phone", 269, REM, MAX_ZOOM),
+    };
+    const [x0, , x1] = frameBox([5, 5], view);
+    // The box is at least as wide as the canvas shows at that zoom.
+    expect((x1 - x0) * view.maxZoom).toBeGreaterThanOrEqual(269 - 1e-6);
+  });
+});
+
+describe("room at the edges for the names over the points", () => {
+  it("names the framed points of least and most x", () => {
+    const scene = {
+      pointSizes: [1, 0, 1, 1],
+      positions: [5, 0, -100, 0, -3, 1, 9, 2],
+    };
+    // Point 1 is not framed, so it is not the leftmost.
+    expect(edgePoints(scene)).toEqual([2, 3]);
+    expect(edgePoints({ pointSizes: [1], positions: [0, 0] })).toEqual([0]);
+    expect(edgePoints({ pointSizes: [0], positions: [0, 0] })).toEqual([]);
+  });
+
+  it("keeps half the widest name plus half the margin at the left and right", () => {
+    expect(labelSideMarginPx(24, [], 800)).toBe(24);
+    expect(labelSideMarginPx(24, [20], 800)).toBe(24);
+    expect(labelSideMarginPx(24, [120, 200], 800)).toBe(100 + 12);
+  });
+
+  it("never takes more than a quarter of the canvas on each side", () => {
+    expect(MAX_LABEL_SIDE_SHARE).toBe(0.25);
+    expect(labelSideMarginPx(24, [224], 269)).toBeCloseTo(269 * 0.25, 6);
+  });
+
+  it("is a fit's least padding at the left and right, the margin above and below", () => {
+    const view: FrameView = {
+      width: 800,
+      height: 600,
+      pxPerUnitAtZoom1: 1,
+      maxZoom: MAX_ZOOM,
+    };
+    const frame = fitFrame(view, 24, 112);
+    expect(frame.padding).toBeCloseTo(112 / 800, 6);
+    // With no name wider than the margin the padding is the margin's.
+    expect(fitFrame(view, 24).padding).toBeCloseTo(24 / 600, 6);
   });
 });

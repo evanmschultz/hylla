@@ -99,13 +99,49 @@ function canTakeFocus(element: HTMLElement): boolean {
 const FOCUSABLE =
   'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
+/** The elements in `host` that are in sight and take focus from Tab, in
+ * order. */
+function focusablesIn(host: HTMLElement): HTMLElement[] {
+  return Array.from(host.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+    (element) => element.tabIndex >= 0 && canTakeFocus(element),
+  );
+}
+
 /** The first element in `host` that is in sight and can take focus. */
 function firstFocusableIn(host: HTMLElement): HTMLElement | null {
-  return (
-    Array.from(host.querySelectorAll<HTMLElement>(FOCUSABLE)).find(
-      canTakeFocus,
-    ) ?? null
-  );
+  return focusablesIn(host)[0] ?? null;
+}
+
+/** The element of the box the bar shows as `box`. */
+function boxElementOf(box: BarBox): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[${BOX}="${box}"]`);
+}
+
+/**
+ * Where Tab goes while `open` is the box open from the bar, as if the box
+ * stood right after its button: from the button into the box, from the box's
+ * first control back to the button, from its last control on to the next
+ * button (or, after the last button, the canvas), and back from that next
+ * button into the box. Null where Tab keeps its own way.
+ */
+export function barTabTarget(
+  open: BarBox,
+  active: Element | null,
+  back: boolean,
+  canvas: HTMLElement | null,
+): HTMLElement | null {
+  const box = boxElementOf(open);
+  const trigger = triggerOf(open);
+  if (box === null || trigger === null || active === null) return null;
+  const inBox = focusablesIn(box);
+  if (inBox.length === 0) return null;
+  const after = BAR_BOXES[BAR_BOXES.indexOf(open) + 1];
+  const next = after === undefined ? canvas : triggerOf(after);
+  if (!back && active === trigger) return inBox[0];
+  if (back && active === inBox[0]) return trigger;
+  if (!back && active === inBox[inBox.length - 1]) return next;
+  if (back && next !== null && active === next) return inBox[inBox.length - 1];
+  return null;
 }
 
 /**
@@ -189,7 +225,15 @@ function BarDismiss(): null {
  * between them moves nothing. The reason line takes the last row in every
  * state, so the bar keeps its height as the graph comes and goes.
  */
-export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
+export function GraphBar({
+  rows,
+  openedByKey = () => {},
+}: {
+  rows: 1 | 2;
+  /** Notes a box a key press opened, so focus moves into it; null for a
+   * click. */
+  openedByKey?: (box: BarBox | null) => void;
+}): React.ReactElement {
   const { open, setOpen, ingestRun, graph } = useGraphBar();
   const two = rows === 2;
   const notDrawnId = React.useId();
@@ -228,8 +272,16 @@ export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
               aria-controls={ready ? barBoxId(box) : undefined}
               aria-disabled={ready ? undefined : true}
               aria-describedby={ready ? undefined : notDrawnId}
-              onClick={() => {
-                if (ready) setOpen(open === box ? null : box);
+              onClick={(event) => {
+                // WebKit on macOS does not focus a button on a click: the
+                // button a click used keeps the focus, as a key press leaves it.
+                event.currentTarget.focus();
+                if (!ready) return;
+                const opening = open !== box;
+                // A key press (a click with no pointer count) opens the box
+                // with focus inside it.
+                openedByKey(opening && event.detail === 0 ? box : null);
+                setOpen(opening ? box : null);
               }}
               data-testid={`graph-bar-${box}`}
               {...{ [TRIGGER]: box }}
@@ -274,14 +326,39 @@ function BoxPlace({
   state,
   className,
   live,
+  closable,
 }: {
   box: BarBox;
   state: BoxState;
   className: string;
   live: boolean;
+  /** Opened from the bar: the title line holds a Close. */
+  closable: boolean;
 }): React.ReactElement {
+  const { closeBox } = useGraphBar();
+  const { name } = NAMES[box];
   return (
     <div className={className} {...{ [BOX]: box }}>
+      {/* Every box has the same frame: its title line, and a Close where the
+        bar opened it. */}
+      <div
+        className="flex shrink-0 items-center justify-between gap-2"
+        data-testid="graph-box-title"
+        data-box={box}
+      >
+        <h2 className="text-section text-muted-foreground">{name}</h2>
+        {closable && (
+          <button
+            type="button"
+            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+            aria-label={`Close ${name}`}
+            onClick={closeBox}
+            data-testid={`graph-box-close-${box}`}
+          >
+            Close
+          </button>
+        )}
+      </div>
       {state === "rebuilding" && (
         <p
           id={barBoxId(box)}
@@ -456,6 +533,46 @@ export function GraphShell({
       clearTimeout(clear);
     };
   }, [saying]);
+  // A box a key press opened takes the focus, on its first control.
+  const openedByKeyRef = React.useRef<BarBox | null>(null);
+  const openedByKey = React.useCallback((box: BarBox | null) => {
+    openedByKeyRef.current = box;
+  }, []);
+  React.useLayoutEffect(() => {
+    const box = openedByKeyRef.current;
+    if (box === null || shown !== box) return;
+    openedByKeyRef.current = null;
+    const element = boxElementOf(box);
+    const content = hosts[box];
+    const first =
+      firstFocusableIn(content) ??
+      (element === null ? null : firstFocusableIn(element));
+    first?.focus();
+  }, [shown, hosts]);
+  // Tab reaches an open box right after its button, though the box is drawn
+  // over the canvas, after it in the page.
+  React.useEffect(() => {
+    if (shown === null || !layout.bar) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey)
+        return;
+      const canvas =
+        frameRef.current?.querySelector<HTMLElement>('[role="application"]') ??
+        null;
+      const target = barTabTarget(
+        shown,
+        document.activeElement,
+        event.shiftKey,
+        canvas,
+      );
+      if (target === null) return;
+      event.preventDefault();
+      target.focus();
+    };
+    document.addEventListener("keydown", onKey, { capture: true });
+    return () =>
+      document.removeEventListener("keydown", onKey, { capture: true });
+  }, [shown, layout.bar]);
   const bar = React.useMemo<GraphBarState>(
     () => ({
       open: shown,
@@ -513,11 +630,15 @@ export function GraphShell({
                     state={boxState(box, graph)}
                     className={dockBoxClass(boxState(box, graph))}
                     live={false}
+                    closable={false}
                   />
                 ))}
               </aside>
             ) : (
-              <GraphBar rows={layout.barRows === 2 ? 2 : 1} />
+              <GraphBar
+                rows={layout.barRows === 2 ? 2 : 1}
+                openedByKey={openedByKey}
+              />
             )}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
               {wide && (
@@ -539,6 +660,7 @@ export function GraphShell({
                       state={boxState(box, graph)}
                       className={barBoxClass(box, shown)}
                       live={shown === box}
+                      closable
                     />
                   ))}
               </div>

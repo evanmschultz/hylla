@@ -118,10 +118,12 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
         data-testid="concept-pane"
       >
         {/* A real heading, so the name a screen reader announces is the word on
-          screen. */}
-        <h2 className="shrink-0 text-section text-muted-foreground">
-          Concepts
-        </h2>
+          screen. In a frame the box's place draws it, as for every box. */}
+        {!framed && (
+          <h2 className="shrink-0 text-section text-muted-foreground">
+            Concepts
+          </h2>
+        )}
 
         {groups.length === 0 ? (
           // An empty box cannot be told from a broken one, so the empty case says

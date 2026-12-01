@@ -989,3 +989,133 @@ describe("a running ingest on the bar", () => {
     );
   });
 });
+
+describe("every box's frame", () => {
+  const NAMES = {
+    artifacts: "Artifacts",
+    concepts: "Concepts",
+    status: "Graph status",
+    legend: "Colour legend",
+    ingest: "Ingest a repository",
+  } as const;
+  const tree = (layout: typeof WIDE) => (
+    <GraphShell layout={layout}>
+      <LegendBox />
+    </GraphShell>
+  );
+
+  it("is a title line and a Close in the bar's bands", () => {
+    for (const layout of [NARROW, PHONE]) {
+      render(tree(layout));
+      for (const [box, name] of Object.entries(NAMES)) {
+        fireEvent.click(screen.getByTestId(`graph-bar-${box}`), {
+          detail: 1,
+        });
+        const title = document.querySelector<HTMLElement>(
+          `[data-testid="graph-box-title"][data-box="${box}"]`,
+        );
+        expect(title?.querySelector("h2")?.textContent, box).toBe(name);
+        expect(title?.closest(".hidden"), box).toBeNull();
+        const close = screen.getByTestId(`graph-box-close-${box}`);
+        expect(title?.contains(close), box).toBe(true);
+        expect(close.getAttribute("aria-label"), box).toBe(`Close ${name}`);
+        fireEvent.click(close);
+        expect(
+          screen.getByTestId(`graph-bar-${box}`).getAttribute("aria-expanded"),
+          box,
+        ).toBe("false");
+      }
+      cleanup();
+    }
+  });
+
+  it("is a title line with no Close in the docked column", () => {
+    render(tree(WIDE));
+    const dock = screen.getByRole("complementary", { name: "Graph tools" });
+    for (const [box, name] of Object.entries(NAMES)) {
+      const title = dock.querySelector<HTMLElement>(
+        `[data-testid="graph-box-title"][data-box="${box}"]`,
+      );
+      expect(title?.querySelector("h2")?.textContent, box).toBe(name);
+    }
+    expect(dock.querySelector('[data-testid^="graph-box-close-"]')).toBeNull();
+  });
+});
+
+describe("a click on a bar button", () => {
+  it("leaves focus on the button it closed the box with, as WebKit's click does not", () => {
+    render(
+      <GraphShell layout={NARROW}>
+        <LegendBox />
+      </GraphShell>,
+    );
+    const button = screen.getByTestId("graph-bar-legend");
+    const other = screen.getByTestId("graph-bar-ingest");
+    other.focus();
+    fireEvent.click(button, { detail: 1 });
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    screen.getByRole("button", { name: "inside the legend" }).focus();
+    fireEvent.click(button, { detail: 1 });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(button);
+  });
+});
+
+describe("Tab through an open box", () => {
+  /** The canvas the frame hands Tab on to after the last button. */
+  function CanvasHost(): React.ReactElement {
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: stands for the canvas, which takes keys
+    return <div role="application" tabIndex={0} aria-label="Graph" />;
+  }
+  const tree = () => (
+    <GraphShell layout={NARROW}>
+      <CanvasHost />
+      <LegendBox />
+      <IngestBox />
+    </GraphShell>
+  );
+  const tab = (shiftKey = false): void => {
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Tab",
+      shiftKey,
+    });
+  };
+
+  it("moves focus into a box a key press opened", () => {
+    render(tree());
+    const button = screen.getByTestId("graph-bar-legend");
+    button.focus();
+    fireEvent.click(button, { detail: 0 });
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "inside the legend" }),
+    );
+  });
+
+  it("goes from the button into the box, back to the button, and on to the next button", () => {
+    render(tree());
+    const button = screen.getByTestId("graph-bar-legend");
+    fireEvent.click(button, { detail: 1 });
+    expect(document.activeElement).toBe(button);
+    const close = screen.getByTestId("graph-box-close-legend");
+    const inside = screen.getByRole("button", { name: "inside the legend" });
+    tab();
+    expect(document.activeElement).toBe(close);
+    tab(true);
+    expect(document.activeElement).toBe(button);
+    inside.focus();
+    tab();
+    expect(document.activeElement).toBe(screen.getByTestId("graph-bar-ingest"));
+    tab(true);
+    expect(document.activeElement).toBe(inside);
+  });
+
+  it("goes on to the canvas from the last control of the last button's box", () => {
+    render(tree());
+    fireEvent.click(screen.getByTestId("graph-bar-ingest"), { detail: 1 });
+    screen.getByLabelText("Path").focus();
+    tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("application", { name: "Graph" }),
+    );
+  });
+});

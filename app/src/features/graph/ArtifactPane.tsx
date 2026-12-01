@@ -4,7 +4,8 @@
  * {@link useGraphStore.scope} via {@link useArtifacts}'s scope-switch actions.
  * Always mounted, as {@link IngestLauncher} is, so it is reachable in every
  * {@link GraphPage} lifecycle state: the first box of the wide band's docked
- * column, and behind its bar button in the narrow and phone bands.
+ * column, and behind its bar button in the narrow and phone bands. In a frame
+ * the box's place draws its title and Close; drawn alone it titles itself.
  *
  * Coverage renders `Math.round(ratio * 100)` — `0` is a HONEST reading (empty
  * scope or zero summarized nodes, `hylla_fe_api::EnrichmentCoverage` docs
@@ -30,7 +31,7 @@ import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import type { ArtifactRef, HyllaClient } from "@/lib/hylla";
 import * as React from "react";
-import { InHost, useGraphBar, useGraphLayout } from "./graphLayout";
+import { InHost, useGraphBar, useGraphHosts } from "./graphLayout";
 import { useGraphStore } from "./store";
 import { useArtifacts } from "./useArtifacts";
 
@@ -59,17 +60,65 @@ export default function ArtifactPane({
   /** Injected client (tests); defaults to auto-detect. */
   client?: HyllaClient;
 } = {}): React.ReactNode {
-  const { rows, status, error, requestStats, selectArtifact, selectCorpus } =
-    useArtifacts(client);
+  const {
+    rows,
+    status,
+    error,
+    requestStats,
+    selectArtifact,
+    selectCorpus,
+    reload,
+  } = useArtifacts(client);
   const scope = useGraphStore((s) => s.scope);
   const graphStatus = useGraphStore((s) => s.status);
-  const { bar: inBar } = useGraphLayout();
+  const head = useGraphStore((s) => s.head);
+  // In a frame the box's place draws its title and its Close.
+  const framed = useGraphHosts() !== null;
   const bar = useGraphBar();
   /** Closes the picker where it is the bar's box; its button takes focus. */
   const closePicker = (): void => bar.closeBox();
   // The main graph view has left its initial bootstrap window (ready/empty/
   // error all count — only `idle`/`loading` gate the picker's own fetches).
   const graphSettled = graphStatus !== "idle" && graphStatus !== "loading";
+
+  // The list is read again when an ingest ends, and whenever the graph's head
+  // moves (the signal the view itself is read again on): a new artifact shows
+  // up with no poll of its own. A moved head makes only its artifact's stats
+  // stale; an ingest that ended may have changed any.
+  const ingesting = bar.ingestRun !== null;
+  const wasIngestingRef = React.useRef(ingesting);
+  React.useEffect(() => {
+    const was = wasIngestingRef.current;
+    wasIngestingRef.current = ingesting;
+    if (was && !ingesting) reload("all");
+  }, [ingesting, reload]);
+  const lastHeadRef = React.useRef(head);
+  React.useEffect(() => {
+    if (lastHeadRef.current === head) return;
+    lastHeadRef.current = head;
+    if (head === null) return;
+    const { scope } = useGraphStore.getState();
+    reload(scope === null || scope === "Corpus" ? [] : [scope.Artifact]);
+  }, [head, reload]);
+
+  // A drawn graph of an artifact the list does not hold means the list is
+  // older than the graph: it is read once more, and never says "none".
+  const drawnArtifact =
+    graphStatus === "ready" && scope !== null && scope !== "Corpus"
+      ? scope.Artifact
+      : null;
+  const listMissesDrawn =
+    drawnArtifact !== null &&
+    status === "ready" &&
+    !rows.some((row) => isActiveArtifact(scope, row.ref));
+  const askedForRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!listMissesDrawn || drawnArtifact === null) return;
+    const key = `${drawnArtifact.artifact_id}@${drawnArtifact.branch}`;
+    if (askedForRef.current === key) return;
+    askedForRef.current = key;
+    reload([]);
+  }, [listMissesDrawn, drawnArtifact, reload]);
 
   const observerRef = React.useRef<IntersectionObserver | null>(null);
   const targetRefsRef = React.useRef<Map<Element, ArtifactRef>>(new Map());
@@ -124,19 +173,9 @@ export default function ArtifactPane({
         aria-label="Artifact picker"
         data-testid="artifact-pane"
       >
-        <div className="flex items-center justify-between">
+        {!framed && (
           <h2 className="text-section text-muted-foreground">Artifacts</h2>
-          {inBar && (
-            <button
-              type="button"
-              className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-              onClick={closePicker}
-              data-testid="artifact-pane-close"
-            >
-              Close
-            </button>
-          )}
-        </div>
+        )}
 
         {status === "loading" && rows.length === 0 && (
           <div
@@ -161,7 +200,7 @@ export default function ArtifactPane({
           </Alert>
         )}
 
-        {status === "ready" && rows.length === 0 && (
+        {status === "ready" && rows.length === 0 && drawnArtifact === null && (
           <p
             className="py-2 text-body text-muted-foreground"
             data-testid="artifact-pane-empty"

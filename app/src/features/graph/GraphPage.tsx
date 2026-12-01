@@ -1,4 +1,5 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import * as React from "react";
@@ -7,6 +8,7 @@ import { GraphShell } from "./GraphBar";
 import { GraphCanvas } from "./GraphCanvas";
 import {
   useContainerLayout,
+  useGraphBar,
   useGraphLayout,
   useGraphPresent,
 } from "./graphLayout";
@@ -38,6 +40,7 @@ export { IngestLauncher };
 function GraphBody(): React.ReactElement {
   useGraphData();
   const layout = useGraphLayout();
+  const bar = useGraphBar();
 
   const status = useGraphStore((s) => s.status);
   const view = useGraphStore((s) => s.view);
@@ -136,13 +139,14 @@ function GraphBody(): React.ReactElement {
   if (status === "empty") {
     // "Ingest a repository" is only the correct affordance when NOTHING is
     // ingested. `scope === "Corpus"` is a user-chosen whole-corpus PROJECTION
-    // (ArtifactPane's "Whole corpus" toggle, FE3) that can legitimately land
+    // (ArtifactPane's "Whole corpus" toggle) that can legitimately land
     // here even on a populated corpus — the decl-level view is a REDUCTION of
     // raw storage counts, not a 1:1 mirror (live-confirmed: a non-zero corpus
     // `graph_stats.node_count` can still yield `graph_view.node_total === 0`
     // for the same scope). Telling the user to re-ingest a corpus that
     // already has data is actively misleading, so the corpus case gets its
-    // own honest copy instead of reusing the "nothing ingested" message.
+    // own honest copy, which names the way back: an artifact from the picker,
+    // opened from here where the picker sits behind the bar.
     const isCorpusScope = scope === "Corpus";
     return (
       <div className="flex h-full items-center justify-center p-6">
@@ -156,10 +160,23 @@ function GraphBody(): React.ReactElement {
               <p className="text-section text-foreground">
                 No nodes in the whole-corpus view
               </p>
-              <p>
-                This scope's rendered projection is empty — try an individual
-                artifact from the picker.
+              <p data-testid="graph-empty-corpus-next">
+                {layout.bar
+                  ? "Pick an artifact under Artifacts in the bar above."
+                  : "Pick an artifact under Artifacts in the column at the left."}
               </p>
+              {layout.bar && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => bar.setOpen("artifacts")}
+                  data-testid="graph-empty-show-artifacts"
+                >
+                  Show artifacts
+                </Button>
+              )}
             </>
           ) : (
             <>

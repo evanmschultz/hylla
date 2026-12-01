@@ -362,14 +362,20 @@ export function frameBox(
 /**
  * The frame a fit aims at so that what it frames keeps `marginPx` from every
  * edge of the part of the canvas left free: the margin is added to the share
- * the info box covers, and it is the least padding on every side. On a canvas
+ * the info box covers, and it is the least padding on every side;
+ * `sideMarginPx`, where larger, is the least at the left and right (room for
+ * the names drawn over the points at those edges). On a canvas
  * too small to hold the margin on both sides the padding stops at
  * {@link MAX_FIT_PADDING}, so the frame keeps some room in every case.
  */
-export function fitFrame(view: FrameView, marginPx: number): FrameView {
+export function fitFrame(
+  view: FrameView,
+  marginPx: number,
+  sideMarginPx: number = marginPx,
+): FrameView {
   if (!(view.width > 0 && view.height > 0)) return view;
   const margin = Math.max(marginPx, 0);
-  const mx = margin / view.width;
+  const mx = Math.max(sideMarginPx, margin) / view.width;
   const my = margin / view.height;
   const below = (view.reserveBelow ?? 0) !== 0;
   const side =
@@ -685,4 +691,100 @@ export function focusTarget(
   const top = canvas.height * share(view.covered.top);
   const bottom = canvas.height * (1 - share(view.covered.bottom));
   return { x: (left + right) / 2, y: (top + bottom) / 2 };
+}
+
+/**
+ * The points a fit puts at the left and right edges of its frame: the framed
+ * points of least and most x. Their names, drawn centred over them, are the
+ * ones the canvas's edge would cut. Empty when no framed point has a position.
+ */
+export function edgePoints(scene: FitScene): number[] {
+  let least = -1;
+  let most = -1;
+  for (let i = 0; i < scene.pointSizes.length; i += 1) {
+    if (!(scene.pointSizes[i] > 0)) continue;
+    const x = scene.positions[i * 2];
+    if (!Number.isFinite(x) || !Number.isFinite(scene.positions[i * 2 + 1]))
+      continue;
+    if (least === -1 || x < scene.positions[least * 2]) least = i;
+    if (most === -1 || x > scene.positions[most * 2]) most = i;
+  }
+  if (least === -1) return [];
+  return least === most ? [least] : [least, most];
+}
+
+/** The most of a canvas's width the room for a name takes on each side, so a
+ * long name never shrinks the graph to a sliver. */
+export const MAX_LABEL_SIDE_SHARE = 0.25;
+
+/**
+ * The margin a fit keeps at the left and right of a canvas `widthPx` wide:
+ * `marginPx`, or half the widest of the names drawn centred over the points
+ * there and over the selection, plus half the margin, so none of them is cut
+ * by the canvas's edge; at most {@link MAX_LABEL_SIDE_SHARE} of the width.
+ */
+export function labelSideMarginPx(
+  marginPx: number,
+  labelWidthsPx: readonly number[],
+  widthPx: number,
+): number {
+  let widest = 0;
+  for (const width of labelWidthsPx)
+    if (Number.isFinite(width) && width > widest) widest = width;
+  if (widest === 0) return marginPx;
+  const room = widest / 2 + marginPx / 2;
+  const most = widthPx > 0 ? widthPx * MAX_LABEL_SIDE_SHARE : room;
+  return Math.max(marginPx, Math.min(room, most));
+}
+
+/** The zoom a pick from outside (a search hit) brings its node to, on a canvas
+ * at least {@link PICK_FULL_WIDTH_REM} wide. */
+export const PICK_ZOOM = 3;
+
+/** The canvas width, in rem, from which a pick zooms to {@link PICK_ZOOM}:
+ * the least free canvas of the wide band. */
+export const PICK_FULL_WIDTH_REM = 30;
+
+/**
+ * The zoom of a pick on a canvas `widthPx` wide, with one rem `remPx`
+ * pixels: {@link PICK_ZOOM}, less in proportion on a narrower canvas, so a
+ * phone shows as much of the graph around the pick as a wider pane and the
+ * names near it are not cut at its edges; never past `maxZoom`, the zoom
+ * ceiling. On the phone's 269 px canvas at 16 px a rem that is 3 x 269 / 480,
+ * about 1.7.
+ */
+export function pickZoom(
+  widthPx: number,
+  remPx: number,
+  maxZoom: number,
+): number {
+  const full = PICK_FULL_WIDTH_REM * remPx;
+  const share =
+    full > 0 && widthPx > 0 && Number.isFinite(widthPx)
+      ? Math.min(widthPx / full, 1)
+      : 1;
+  return Math.min(PICK_ZOOM * share, maxZoom);
+}
+
+/**
+ * The closest a fit takes the camera: the zoom ceiling `maxZoom`, and on the
+ * phone no closer than a pick there ({@link pickZoom}), so a pinned chain of a
+ * few points is not drawn so large that its names run off the canvas.
+ */
+export function fitZoomCeiling(
+  band: string,
+  widthPx: number,
+  remPx: number,
+  maxZoom: number,
+): number {
+  return band === "phone" ? pickZoom(widthPx, remPx, maxZoom) : maxZoom;
+}
+
+/**
+ * Whether the camera frames the whole graph again: the selection was just
+ * cleared (the second Escape, Close, or a click on the background), so the
+ * view zoomed onto it gives way to the whole graph, in one move.
+ */
+export function refitsOnClear(was: string | null, now: string | null): boolean {
+  return was !== null && now === null;
 }

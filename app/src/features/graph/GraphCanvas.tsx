@@ -50,16 +50,21 @@ import {
   aimedBox,
   clickBackground,
   clickNode,
+  edgePoints,
   FREE_MARGIN_REM,
   type FrameView,
   fitFrame,
   fitPadding,
   fitTarget,
+  fitZoomCeiling,
   focusTarget,
   frameKey,
   type GraphKey,
   isComposingKey,
+  labelSideMarginPx,
   type PinReach,
+  pickZoom,
+  refitsOnClear,
   reframeFor,
   type SheetView,
   type ShownBox,
@@ -113,7 +118,6 @@ const FIT_DURATION_MS = 0;
 const FOCUS_DURATION_MS = 500;
 /** The glide back to the ceiling after a pinch ends past it. */
 const CEILING_SNAP_MS = 650;
-const FOCUS_SCALE = 3;
 /** Where typing goes: the graph's keys leave these alone. */
 const TYPING_TARGETS =
   "input, textarea, select, [contenteditable='true'], [role='dialog']";
@@ -330,6 +334,36 @@ const LEGEND_ROWS = HUES.length;
 const LABEL_OFFSET_PX = 6;
 /** Off-canvas slack, so a label is not cut the instant its point leaves. */
 const LABEL_VIEWPORT_MARGIN_PX = 40;
+/** A name's look over the canvas; a fit measures names in it, so the room it
+ * keeps at the edges is the room a name takes. */
+const LABEL_CLASS =
+  "absolute max-w-[14rem] -translate-x-1/2 -translate-y-full truncate rounded-sm bg-background/85 px-1 text-small leading-tight text-foreground data-[pinned=true]:ring-1 data-[pinned=true]:ring-primary";
+
+/** The widths, in pixels, the names of points `indices` take when drawn over
+ * the canvas `host`: measured in the names' own layer, in their own look. */
+function labelWidthsPx(
+  host: HTMLElement,
+  input: CosmosInput,
+  indices: readonly number[],
+): number[] {
+  const layer = host.parentElement?.querySelector<HTMLElement>(
+    '[data-testid="graph-labels"]',
+  );
+  if (layer == null) return [];
+  const widths: number[] = [];
+  for (const index of indices) {
+    const text = input.pointLabels[index] ?? "";
+    if (text === "") continue;
+    const probe = document.createElement("span");
+    probe.className = LABEL_CLASS;
+    probe.style.visibility = "hidden";
+    probe.textContent = text;
+    layer.appendChild(probe);
+    widths.push(probe.getBoundingClientRect().width);
+    probe.remove();
+  }
+  return widths;
+}
 
 /** One name drawn over the canvas. */
 interface PlacedLabel {
@@ -362,25 +396,38 @@ function fitDrawn(
   const bounds = host.getBoundingClientRect();
   // The info box covers the lower part of the canvas (a sheet) or its right
   // edge (the wide box), so what is drawn is framed into the part left free,
-  // a margin clear of each of its edges.
+  // a margin clear of each of its edges. At the left and right the margin
+  // also holds the names of the points there and of the selection.
   const covered = sheetViewOf(host, sheet, layout)?.covered;
   const below = covered?.bottom ?? 0;
   const beside = covered?.right ?? 0;
+  const remPx = rootRemPx();
+  const marginPx = FREE_MARGIN_REM * remPx;
+  const scene = { pointSizes: input.pointSizes, positions };
+  const named = edgePoints(scene);
+  const selected = visiblePointIndex(input, useGraphStore.getState().selection);
+  if (selected !== undefined && !named.includes(selected)) named.push(selected);
+  const sideMarginPx = labelSideMarginPx(
+    marginPx,
+    labelWidthsPx(host, input, named),
+    bounds.width,
+  );
   const frame: FrameView = fitFrame(
     {
       width: bounds.width,
       height: bounds.height,
       pxPerUnitAtZoom1,
-      maxZoom: MAX_ZOOM,
+      maxZoom: fitZoomCeiling(layout.band, bounds.width, remPx, MAX_ZOOM),
       reserveBelow: below > 0 ? (uy > oy ? 1 : -1) : 0,
       reserveShare: below,
       reserveRight: beside > 0 ? (ux > ox ? 1 : -1) : 0,
       reserveRightShare: beside,
       padding,
     },
-    FREE_MARGIN_REM * rootRemPx(),
+    marginPx,
+    sideMarginPx,
   );
-  const box = fitTarget({ pointSizes: input.pointSizes, positions }, frame);
+  const box = fitTarget(scene, frame);
   if (box.length === 0) return;
   cosmos.fitViewByPointPositions(
     box,
@@ -452,6 +499,12 @@ function centreWithOffset(
     undefined,
     false,
   );
+}
+
+/** The zoom a pick takes the camera to on canvas `host` ({@link pickZoom}). */
+function pickScaleOf(host: HTMLElement | null): number {
+  const width = host?.getBoundingClientRect().width ?? 0;
+  return pickZoom(width, rootRemPx(), MAX_ZOOM);
 }
 
 /**
@@ -1227,6 +1280,22 @@ export function GraphCanvas({
     focusedNodeRef.current = applySelectionFocus(cosmos, input, selection);
     paintLabels();
     const host = hostRef.current;
+    // A cleared selection gives the view back: the whole graph, framed in one
+    // move into the canvas the closed info box leaves free.
+    if (refitsOnClear(shown, selection)) {
+      sheetCheckedRef.current = null;
+      pickFocusedRef.current = null;
+      if (host !== null)
+        fitNow(
+          cosmos,
+          host,
+          input,
+          cosmos.getPointPositions(),
+          motionMs(FOCUS_DURATION_MS),
+          FIT_PADDING,
+        );
+      return;
+    }
     // A new selection's info box is measured while it is still loading, or
     // still shows the last selection's detail: a move on it aims above the
     // sheet's cap, and only the same selection checked again uses the box as
@@ -1249,7 +1318,7 @@ export function GraphCanvas({
         host,
         aimed,
         pendingIndex,
-        FOCUS_SCALE,
+        pickScaleOf(host),
         motionMs(FOCUS_DURATION_MS),
         layoutRef.current,
       );
@@ -1341,7 +1410,7 @@ export function GraphCanvas({
         layoutRef.current,
       );
     }, wait);
-  }, [input, paintLabels, readyGeneration, selection]);
+  }, [input, paintLabels, readyGeneration, selection, fitNow]);
 
   // A pin frames its chain, once per pinned node, never past the zoom ceiling.
   useEffect(() => {
@@ -1470,7 +1539,7 @@ export function GraphCanvas({
         sheetGiven: sheetRef.current !== undefined,
       }),
       index,
-      FOCUS_SCALE,
+      pickScaleOf(hostRef.current),
       motionMs(FOCUS_DURATION_MS),
       layoutRef.current,
     );
@@ -2196,7 +2265,7 @@ export function GraphCanvas({
             // Width is a BACKSTOP, not the cut: `labelText` already bounds the
             // string, so a clip here would silently drop the tail that names
             // the node — which is the whole reason the cut lives in code.
-            className="absolute max-w-[14rem] -translate-x-1/2 -translate-y-full truncate rounded-sm bg-background/85 px-1 text-small leading-tight text-foreground data-[pinned=true]:ring-1 data-[pinned=true]:ring-primary"
+            className={LABEL_CLASS}
             style={{ left: label.x, top: label.y }}
           >
             {label.text}

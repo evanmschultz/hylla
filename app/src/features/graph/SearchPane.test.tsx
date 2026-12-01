@@ -22,6 +22,7 @@ import {
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { graphIgnoresKey } from "./GraphCanvas";
+import { GraphLayoutProvider, graphLayoutFor } from "./graphLayout";
 import { nearestInView, SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
 import { SEARCH_DEBOUNCE_MS } from "./useSearch";
@@ -288,12 +289,59 @@ describe("a search pick", () => {
     fireEvent.click(row);
     expect(focusNode).toHaveBeenCalledWith(FILE);
     expect(useGraphStore.getState().selection).toBe(FILE);
-    // The list stays, so the reader sees why another node is selected.
-    expect(screen.getByTestId("search-hit-stood-in").textContent).toContain(
-      "showing src/hub.rs",
+    // The list closes as after any pick; a line under the field says why
+    // another node is selected.
+    expect(screen.queryByTestId("search-results")).toBeNull();
+    const note = screen.getByTestId("search-pick-note");
+    expect(note.textContent).toContain("Not drawn in this view");
+    expect(note.textContent).toContain("showing src/hub.rs");
+    // The line goes once the selection moves on.
+    act(() => useGraphStore.setState({ selection: DRAWN }));
+    expect(screen.queryByTestId("search-pick-note")).toBeNull();
+  });
+
+  it("of a hit nothing in the view holds closes the list and says nothing is drawn", async () => {
+    const focusNode = vi.fn(() => false);
+    await searchWith(focusNode);
+    useGraphStore.setState({ view: { nodes: [] } as never });
+    const row = screen
+      .getAllByTestId("search-hit")
+      .find((el) => el.dataset.nodeId === UNDRAWN);
+    if (row === undefined) throw new Error("no undrawn hit");
+    fireEvent.click(row);
+    expect(screen.queryByTestId("search-results")).toBeNull();
+    expect(screen.getByTestId("search-pick-note").textContent).toContain(
+      "Not drawn in this view",
     );
-    // A press outside the box closes it, as a popover's does.
+  });
+
+  it("list closes when a press lands outside the box", async () => {
+    await searchWith(() => true);
+    expect(screen.getByTestId("search-results")).toBeTruthy();
     fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId("search-results")).toBeNull();
+  });
+
+  it("list closes when focus leaves the field and the list, and stays while it moves between them", async () => {
+    await searchWith(() => true);
+    const field = screen.getByLabelText("Search query");
+    const row = screen.getAllByTestId("search-hit")[0];
+    fireEvent.blur(field, { relatedTarget: row });
+    expect(screen.getByTestId("search-results")).toBeTruthy();
+    const kind = screen.getByTestId("search-kind");
+    fireEvent.blur(row, { relatedTarget: kind });
+    expect(screen.getByTestId("search-results")).toBeTruthy();
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    fireEvent.blur(kind, { relatedTarget: outside });
+    outside.remove();
+    expect(screen.queryByTestId("search-results")).toBeNull();
+  });
+
+  it("list closes on Escape in the field", async () => {
+    await searchWith(() => true);
+    const field = screen.getByLabelText("Search query") as HTMLInputElement;
+    fireEvent.keyDown(field, { key: "Escape" });
     expect(screen.queryByTestId("search-results")).toBeNull();
   });
 });
@@ -315,5 +363,31 @@ describe("the nearest part of the view that holds a node", () => {
   it("is null when no prefix is drawn", () => {
     expect(nearestInView("b@main/src/y.rs/g", has)).toBeNull();
     expect(nearestInView("", has)).toBeNull();
+  });
+});
+
+describe("the kind filter", () => {
+  it("shows its whole value on the phone: a short word in sight, the whole one read", () => {
+    desktop({ hits: [] });
+    render(
+      <GraphLayoutProvider value={graphLayoutFor(375, 667)}>
+        <SearchPane focusNode={() => true} />
+      </GraphLayoutProvider>,
+    );
+    const any = screen
+      .getByTestId("search-kind")
+      .querySelector<HTMLOptionElement>('option[value="__any__"]');
+    expect(any?.textContent).toBe("Any");
+    expect(any?.getAttribute("aria-label")).toBe("Any kind");
+    cleanup();
+    render(
+      <GraphLayoutProvider value={graphLayoutFor(514, 700)}>
+        <SearchPane focusNode={() => true} />
+      </GraphLayoutProvider>,
+    );
+    expect(
+      screen.getByTestId("search-kind").querySelector('option[value="__any__"]')
+        ?.textContent,
+    ).toBe("Any kind");
   });
 });

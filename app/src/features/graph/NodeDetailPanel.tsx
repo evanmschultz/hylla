@@ -9,7 +9,9 @@
  * box 20rem wide at the right edge, as tall as the graph; elsewhere a sheet
  * over the bottom of the graph, full width and at most 45% of its height,
  * with no backdrop. Its header (title, Close, Pin) stays put and only the
- * detail under it scrolls, so the box is never taller than the graph. Where
+ * detail under it scrolls, so the box is never taller than the graph. On the
+ * phone the header is one name and one row, and the body keeps at least 60%
+ * of the sheet. Where
  * it is a sheet the graph above it stays visible and takes taps: a node under
  * the sheet is panned just above it, so a second tap on the node lands on the
  * canvas and pins it, and a tap on empty canvas clears the selection. Focus
@@ -279,11 +281,76 @@ export function NodeDetailPanel({
 
   // A box opened from the bar lies over the sheet, as the thing just asked
   // for.
+  // The phone's sheet has a set height, so its body's floor (60% of it) holds.
   const place = !layout.sheet
     ? "inset-y-0 right-0 z-30 w-80 border-l"
     : pinned
       ? "inset-x-0 top-1/2 bottom-0 z-30 border-t shadow-xl"
-      : "inset-x-0 bottom-0 z-30 max-h-[45%] border-t shadow-xl";
+      : touch
+        ? "inset-x-0 bottom-0 z-30 h-[45%] max-h-[45%] border-t shadow-xl"
+        : "inset-x-0 bottom-0 z-30 max-h-[45%] border-t shadow-xl";
+
+  const controlClass = `${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`;
+  const closeButton = (
+    <button
+      type="button"
+      onClick={() => select(null)}
+      aria-label="Close node detail"
+      className={`${controlClass} shrink-0`}
+    >
+      Close
+    </button>
+  );
+  const pinButton = (
+    <button
+      type="button"
+      onClick={pinToggle}
+      disabled={pinRefused}
+      aria-keyshortcuts="P"
+      className={`${controlClass} shrink-0 disabled:opacity-60`}
+      data-testid="node-detail-pin"
+    >
+      {pinned ? "Unpin" : "Pin"}
+      <KeyHint>P</KeyHint>
+    </button>
+  );
+  const foldButton = layout.sheet && (
+    <button
+      type="button"
+      onClick={selectedFold.toggle}
+      disabled={!selectedFold.canFold}
+      aria-pressed={selectedFold.isFolded}
+      aria-label={selectedFoldLabel(selectedFold.isFolded)}
+      aria-keyshortcuts="F"
+      className={`${controlClass} disabled:opacity-60`}
+      data-testid="node-detail-fold-selected"
+    >
+      {selectedFoldLabel(selectedFold.isFolded)}
+      <KeyHint>F</KeyHint>
+    </button>
+  );
+  const notes = (
+    <>
+      {pinned && (
+        <p
+          className="text-small text-muted-foreground"
+          data-testid="node-detail-pinned"
+        >
+          Pinned: the graph shows only this chain. Esc or Unpin shows the rest.
+        </p>
+      )}
+      {pinRefused && (
+        <p
+          className="text-small text-muted-foreground"
+          data-testid="node-detail-pin-refused"
+        >
+          Can't pin: this node is filtered out of the graph, so it has no chain
+          to show.
+        </p>
+      )}
+    </>
+  );
+  const shown = status === "ready" ? detail : null;
 
   return (
     <section
@@ -295,75 +362,64 @@ export function NodeDetailPanel({
       className={`absolute flex flex-col bg-popover text-body ${place}`}
     >
       {/* The header stays put while the detail under it scrolls: the title,
-          Close and Pin are always in view. */}
-      <div
-        className="flex shrink-0 flex-col gap-3 px-4 pt-4 pb-2"
-        data-testid="node-detail-header"
-      >
-        <div className="flex items-center justify-between">
-          <h2 data-panel-title="" className="text-panel">
-            Node detail
+          Close and Pin are always in view. On the phone it is compact, so the
+          body keeps most of the sheet: the name (two lines at most; the whole
+          name is in the body), then the kind, Pin and Close on one row. */}
+      {touch ? (
+        <div
+          className="flex shrink-0 flex-col gap-1 px-4 pt-3 pb-2"
+          data-testid="node-detail-header"
+        >
+          <h2
+            data-panel-title=""
+            className="line-clamp-2 break-words text-panel"
+            data-testid="node-detail-title"
+          >
+            {shown?.node.core.name ?? "Node detail"}
           </h2>
-          <button
-            type="button"
-            onClick={() => select(null)}
-            aria-label="Close node detail"
-            className={`${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`}
-          >
-            Close
-          </button>
-        </div>
-        {pinned && (
-          <p
-            className="text-small text-muted-foreground"
-            data-testid="node-detail-pinned"
-          >
-            Pinned: the graph shows only this chain. Esc or Unpin shows the
-            rest.
-          </p>
-        )}
-        {pinRefused && (
-          <p
-            className="text-small text-muted-foreground"
-            data-testid="node-detail-pin-refused"
-          >
-            Can't pin: this node is filtered out of the graph, so it has no
-            chain to show.
-          </p>
-        )}
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={pinToggle}
-            disabled={pinRefused}
-            aria-keyshortcuts="P"
-            className={`${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60`}
-            data-testid="node-detail-pin"
-          >
-            {pinned ? "Unpin" : "Pin"}
-            <KeyHint>P</KeyHint>
-          </button>
-          {layout.sheet && (
-            <button
-              type="button"
-              onClick={selectedFold.toggle}
-              disabled={!selectedFold.canFold}
-              aria-pressed={selectedFold.isFolded}
-              aria-label={selectedFoldLabel(selectedFold.isFolded)}
-              aria-keyshortcuts="F"
-              className={`${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60`}
-              data-testid="node-detail-fold-selected"
+          <div className="flex items-center gap-2">
+            <span
+              className="min-w-0 flex-1 break-words text-small text-muted-foreground"
+              data-testid="node-detail-header-kind"
             >
-              {selectedFoldLabel(selectedFold.isFolded)}
-              <KeyHint>F</KeyHint>
-            </button>
-          )}
+              {shown ? shortKind(shown.node.core.kind) : ""}
+            </span>
+            {pinButton}
+            {closeButton}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div
+          className="flex shrink-0 flex-col gap-3 px-4 pt-4 pb-2"
+          data-testid="node-detail-header"
+        >
+          <div className="flex items-center justify-between">
+            <h2 data-panel-title="" className="text-panel">
+              Node detail
+            </h2>
+            {closeButton}
+          </div>
+          {notes}
+          <div className="flex flex-wrap gap-2">
+            {pinButton}
+            {foldButton}
+          </div>
+        </div>
+      )}
       <div
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4"
+        className={`flex flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4 ${
+          touch ? "min-h-[60%]" : "min-h-0"
+        }`}
         data-testid="node-detail-body"
       >
+        {touch && (
+          <>
+            {notes}
+            {foldButton && (
+              <div className="flex flex-wrap gap-2">{foldButton}</div>
+            )}
+          </>
+        )}
         {list !== null && (
           <StepListBox
             list={list}

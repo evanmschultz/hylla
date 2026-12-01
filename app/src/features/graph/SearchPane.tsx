@@ -7,12 +7,13 @@
  * It has no renderer-context dependency: GraphCanvas supplies a narrow
  * `focusNode(id): boolean` capability and owns the imperative cosmos instance.
  *
- * A pick that lands on its node closes the list, so the list never covers
- * the node it just brought into view, and so does a press outside the box;
- * focusing or clicking the box opens it again. A hit
- * the view does not draw (a kind the view filters out) selects its nearest
- * container the view does draw, and its row says so; with no such container
- * the hit is selected alone and the row says nothing is drawn to show. In a
+ * The list closes after any pick, so it never covers the node it just
+ * brought into view; it closes too on Escape, on a press outside the box, and
+ * when focus leaves the field, its kind filter and its list. Focusing or
+ * clicking the field opens it again. A hit the view does not draw (a kind the
+ * view filters out) selects its nearest container the view does draw, and a
+ * line under the field says so; with no such container the hit is selected
+ * alone and the line says nothing is drawn to show. In a
  * frame the field sits in the bar or the wide band's search row, the kind
  * filter in its own place beside it (on the phone, the bar's second row), and
  * the list opens under the row.
@@ -37,7 +38,7 @@ import { Spinner } from "@/components/ui/spinner";
 import type { NodeId } from "@/lib/hylla";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useGraphBar, useGraphHosts } from "./graphLayout";
+import { useGraphBar, useGraphHosts, useGraphLayout } from "./graphLayout";
 import {
   type HitWhereParts,
   hitWhere,
@@ -146,6 +147,22 @@ export function nearestInView(
   return null;
 }
 
+/**
+ * What a pick that did not land on its own node says: the part shown in its
+ * place, or that nothing is drawn to show.
+ */
+export function pickWords(
+  container: NodeId | null,
+  shown: boolean,
+  names: ReadonlyMap<NodeId, string>,
+): string {
+  if (container === null || !shown)
+    return "Not drawn in this view; selected, with nothing to show on the canvas.";
+  return `Not drawn in this view; showing ${
+    names.get(container) ?? container
+  }, which holds it.`;
+}
+
 export function SearchPane({
   focusNode,
   inBar = false,
@@ -154,21 +171,25 @@ export function SearchPane({
   const view = useGraphStore((s) => s.view);
   const select = useGraphStore((s) => s.select);
 
+  const selection = useGraphStore((s) => s.selection);
+
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<string>(ANY);
-  /** Set when the last clicked hit is absent from the current decl-level view
-   * (search spans the whole scope; the canvas renders a filtered subset) — the
-   * node is still selected, but there is nothing on-canvas to fly to. */
-  const [offCanvas, setOffCanvas] = useState<NodeId | null>(null);
-  /** A picked hit the view does not draw, and the container picked for it,
-   * or null when no container is drawn either. */
-  const [stoodIn, setStoodIn] = useState<{
-    readonly hit: NodeId;
-    readonly container: NodeId | null;
+  /** What the last pick could not show on the canvas, said in a line under
+   * the field once the list has closed; null when the pick landed on its
+   * node. `selected` is the node the pick selected: the line goes once the
+   * selection moves on. */
+  const [pickNote, setPickNote] = useState<{
+    readonly selected: NodeId;
+    readonly words: string;
   } | null>(null);
-  /** The list shows until a pick lands on its node. */
+  /** The list shows until a pick, Escape, or focus or a press outside. */
   const [listOpen, setListOpen] = useState(true);
+  /** A press inside the box is under way: the blur it causes (WebKit focuses
+   * no button on a click) is not focus leaving the box. */
+  const pressingRef = useRef(false);
   const bar = useGraphBar();
+  const phone = useGraphLayout().band === "phone";
   /** Where the kind filter is drawn, apart from the field, in a frame. */
   const kindHost = useGraphHosts()?.kind ?? null;
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -189,6 +210,27 @@ export function SearchPane({
     return () =>
       document.removeEventListener("pointerdown", onPress, { capture: true });
   }, [listOpen, kindHost]);
+  // A press ends at its release, wherever that is.
+  useEffect(() => {
+    const release = (): void => {
+      pressingRef.current = false;
+    };
+    window.addEventListener("pointerup", release, { capture: true });
+    window.addEventListener("pointercancel", release, { capture: true });
+    return () => {
+      window.removeEventListener("pointerup", release, { capture: true });
+      window.removeEventListener("pointercancel", release, { capture: true });
+    };
+  }, []);
+  /** Whether `node` is the box: its field, its list or its kind filter. */
+  const inBox = (node: unknown): boolean =>
+    node instanceof Node &&
+    (sectionRef.current?.contains(node) === true ||
+      kindHost?.contains(node) === true);
+  // The line about the last pick goes once the selection moves on.
+  useEffect(() => {
+    if (pickNote !== null && selection !== pickNote.selected) setPickNote(null);
+  }, [selection, pickNote]);
   const viewIds = useMemo(
     () => new Map((view?.nodes ?? []).map((n) => [n.id, n.name])),
     [view],
@@ -216,8 +258,7 @@ export function SearchPane({
       language: null,
       scope,
     });
-    setOffCanvas(null);
-    setStoodIn(null);
+    setPickNote(null);
   }, [query, kind, scope, submit]);
 
   // Kind options: distinct kinds visible in the current view PLUS any kind seen
@@ -231,23 +272,25 @@ export function SearchPane({
   }, [view, hits]);
 
   /**
-   * Select the hit in the store AND fly the camera to it. If the node is not in
-   * the current view (kind-filtered out), selection still records (the inspector
-   * can open it), but there is no on-canvas target — flag it {@link offCanvas} so
-   * the UI says so instead of silently doing nothing.
+   * Select the hit in the store AND fly the camera to it, then close the list.
+   * A node the view does not draw (kind-filtered out) still selects (the
+   * inspector can open it), and the line under the field says what the canvas
+   * shows instead, never silently nothing.
    */
   function focusHit(id: NodeId): void {
     const container = nearestInView(id, (at) => viewIds.has(at));
     const target = container ?? id;
     select(target);
-    setStoodIn(container === id ? null : { hit: id, container });
-    if (!focusNode(target)) {
-      setOffCanvas(id);
-      return;
-    }
-    setOffCanvas(null);
-    // The node is in view now: the list closes so it never covers it.
-    if (container === id) setListOpen(false);
+    const shown = focusNode(target);
+    setListOpen(false);
+    setPickNote(
+      container === id && shown
+        ? null
+        : {
+            selected: target,
+            words: pickWords(container, shown, viewIds),
+          },
+    );
   }
 
   // The artifact key is dropped only while every row carries the SAME one: a
@@ -277,11 +320,19 @@ export function SearchPane({
           setKind(e.target.value);
           setListOpen(true);
         }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !isComposingKey(e.nativeEvent))
+            setListOpen(false);
+        }}
         aria-label="Filter by kind"
         data-testid="search-kind"
         className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-label"
       >
-        <option value={ANY}>Any kind</option>
+        {/* The phone's row leaves the filter about four letters: the short
+          word in sight, the whole one read. */}
+        <option value={ANY} aria-label="Any kind">
+          {phone ? "Any" : "Any kind"}
+        </option>
         {kindOptions.map((k) => (
           <option key={k} value={k}>
             {k}
@@ -299,6 +350,13 @@ export function SearchPane({
           : "pointer-events-auto absolute top-3 left-1/2 z-20 flex w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 flex-col gap-2 rounded-md border border-border bg-background/95 p-2 shadow-lg backdrop-blur"
       }
       ref={sectionRef}
+      onPointerDown={() => {
+        pressingRef.current = true;
+      }}
+      onBlur={(event) => {
+        if (pressingRef.current || inBox(event.relatedTarget)) return;
+        setListOpen(false);
+      }}
       aria-label="Search the graph"
       data-testid="search-pane"
       data-in-bar={inBar}
@@ -320,13 +378,12 @@ export function SearchPane({
         // Esc clears a query first; with the box empty it reaches the graph,
         // which steps back (`data-graph-esc`). An Esc that ends a text
         // composition is the input method's.
+        // Esc closes the list; with a query it also clears it and keeps the
+        // key. With no query the key goes on to the graph.
         onKeyDown={(e) => {
-          if (
-            e.key !== "Escape" ||
-            query === "" ||
-            isComposingKey(e.nativeEvent)
-          )
-            return;
+          if (e.key !== "Escape" || isComposingKey(e.nativeEvent)) return;
+          setListOpen(false);
+          if (query === "") return;
           e.preventDefault();
           setQuery("");
         }}
@@ -337,6 +394,20 @@ export function SearchPane({
       />
 
       {kindHost === null ? kindFilter : createPortal(kindFilter, kindHost)}
+
+      {!showList && pickNote !== null && (
+        <p
+          className={
+            inBar
+              ? "absolute top-full right-2 left-2 z-50 mt-1 max-w-md rounded-md border border-border bg-popover px-2 py-1 text-small text-popover-foreground shadow-lg"
+              : "px-1 text-small text-muted-foreground"
+          }
+          role="status"
+          data-testid="search-pick-note"
+        >
+          {pickNote.words}
+        </p>
+      )}
 
       {showList && (
         <div
@@ -430,34 +501,11 @@ export function SearchPane({
                           </span>
                         </span>
                         <HitWhere head={where.head} tail={where.tail} />
-                        {stoodIn?.hit === hit.id && (
-                          <span
-                            className="text-small text-muted-foreground"
-                            data-testid="search-hit-stood-in"
-                          >
-                            {stoodIn.container === null
-                              ? "Not drawn in this view, and no part holding it is."
-                              : `Not drawn in this view; showing ${
-                                  viewIds.get(stoodIn.container) ??
-                                  stoodIn.container
-                                }, which holds it.`}
-                          </span>
-                        )}
                       </button>
                     </li>
                   );
                 })}
               </ul>
-              {offCanvas !== null && (
-                <p
-                  className="px-1 text-small text-muted-foreground"
-                  role="status"
-                  data-testid="search-offcanvas"
-                >
-                  Selected — not in the current view (filtered out); nothing to
-                  focus on canvas.
-                </p>
-              )}
               {nextCursor !== null && (
                 <Button
                   type="button"

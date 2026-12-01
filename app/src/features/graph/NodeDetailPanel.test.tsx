@@ -164,7 +164,11 @@ describe("the info box's header", () => {
       expect(panel.className.split(/\s+/)).not.toContain("overflow-y-auto");
       expect(header.className.split(/\s+/)).toContain("shrink-0");
       expect(body.className.split(/\s+/)).toEqual(
-        expect.arrayContaining(["min-h-0", "flex-1", "overflow-y-auto"]),
+        expect.arrayContaining([
+          layout === PHONE ? "min-h-[60%]" : "min-h-0",
+          "flex-1",
+          "overflow-y-auto",
+        ]),
       );
       expect(header.contains(screen.getByText("Node detail"))).toBe(true);
       expect(
@@ -278,5 +282,90 @@ describe("focus when the info box closes", () => {
       outside.remove();
       canvas.remove();
     }
+  });
+});
+
+describe("the phone sheet's compact header", () => {
+  const LONG =
+    "a_handler_with_a_name_long_enough_to_wrap_onto_more_than_two_lines_of_the_sheet";
+  const detail = {
+    node: {
+      core: {
+        id: `repo@main/src/hub.rs/${LONG}`,
+        kind: "code.function_item",
+        name: LONG,
+      },
+      enrichment: null,
+    },
+    incoming: [],
+    outgoing: [],
+  } as unknown as NodeDetail;
+  const ready = {
+    nodeDetail: () => Promise.resolve(detail),
+  } as unknown as HyllaClient;
+  const fold = { canFold: true, isFolded: false, toggle: () => {} };
+
+  async function renderPhone(): Promise<void> {
+    render(
+      <GraphLayoutProvider value={PHONE}>
+        <NodeDetailPanel client={ready} selectedFold={fold} />
+      </GraphLayoutProvider>,
+    );
+    await screen.findByTestId("node-detail-id");
+  }
+
+  it("is the name, two lines at most, over one row of kind, Pin and Close", async () => {
+    await renderPhone();
+    const header = screen.getByTestId("node-detail-header");
+    const title = screen.getByTestId("node-detail-title");
+    expect(title.textContent).toBe(LONG);
+    expect(title.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["line-clamp-2", "break-words"]),
+    );
+    const row = screen.getByTestId("node-detail-header-kind").parentElement;
+    expect(row?.textContent).toContain("function item");
+    expect(row?.contains(screen.getByTestId("node-detail-pin"))).toBe(true);
+    expect(
+      row?.contains(screen.getByRole("button", { name: "Close node detail" })),
+    ).toBe(true);
+    // Header: the title, then the row; nothing else.
+    expect(Array.from(header.children)).toEqual([title, row]);
+  });
+
+  it("moves the path, the counts, the fold and the pinned note into the scrolling body", async () => {
+    useGraphStore.setState({ pinned: true });
+    await renderPhone();
+    const header = screen.getByTestId("node-detail-header");
+    const body = screen.getByTestId("node-detail-body");
+    for (const id of [
+      "node-detail-pinned",
+      "node-detail-fold-selected",
+      "node-detail-id",
+      "node-detail-incoming",
+      "node-detail-outgoing",
+    ]) {
+      expect(body.contains(screen.getByTestId(id)), id).toBe(true);
+      expect(header.contains(screen.getByTestId(id)), id).toBe(false);
+    }
+    // In the body the note comes first, then the fold, then the detail.
+    const order = [
+      "node-detail-pinned",
+      "node-detail-fold-selected",
+      "node-detail-id",
+    ].map((id) => screen.getByTestId(id));
+    for (let i = 1; i < order.length; i += 1)
+      expect(
+        order[i - 1].compareDocumentPosition(order[i]) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+  });
+
+  it("gives the body at least 60% of a sheet of a set height", async () => {
+    await renderPhone();
+    const panel = screen.getByRole("region", { name: "Node detail" });
+    expect(panel.className.split(/\s+/)).toContain("h-[45%]");
+    const body = screen.getByTestId("node-detail-body");
+    expect(body.className.split(/\s+/)).toContain("min-h-[60%]");
+    expect(body.className.split(/\s+/)).not.toContain("min-h-0");
   });
 });
