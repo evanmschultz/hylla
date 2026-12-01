@@ -2,8 +2,6 @@
 //! edit to it. Drives the REAL binary over a bound socket: seeding is a startup property, so
 //! only a started process can show it.
 
-#![cfg(feature = "devserver")]
-
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;

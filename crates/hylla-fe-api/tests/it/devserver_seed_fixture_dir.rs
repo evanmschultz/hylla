@@ -2,8 +2,6 @@
 //! checkout seeds the checkout it serves: a front-end lane runs main's prebuilt devserver, whose
 //! compiled-in manifest dir is a build checkout that no longer exists.
 
-#![cfg(feature = "devserver")]
-
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 

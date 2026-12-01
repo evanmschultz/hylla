@@ -2,8 +2,6 @@
 //! tests call the functions directly and stay green with every `.route()`
 //! deleted, so this drives the REAL binary over a bound socket instead.
 
-#![cfg(feature = "devserver")]
-
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};

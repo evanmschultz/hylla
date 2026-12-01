@@ -6,8 +6,6 @@
 //! so every case here drives the REAL devserver binary over a bound loopback
 //! socket against that process's own isolated settings db.
 
-#![cfg(feature = "devserver")]
-
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};

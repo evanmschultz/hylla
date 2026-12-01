@@ -4,8 +4,6 @@
 //! call stays green with `deny_unknown_fields` deleted, and only the wire can
 //! show a dropped field.
 
-#![cfg(feature = "devserver")]
-
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};

@@ -11,8 +11,6 @@
 //! declaration survives the settings row, the translator and the session
 //! spawner, and a real server would answer that no better while making the
 //! suite depend on one being installed.
-#![cfg(feature = "work-board")]
-
 use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
