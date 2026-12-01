@@ -126,8 +126,12 @@
 # a whole answer, and the backup may then be the only good copy. Which exits count is said at
 # live_query; sqlite's error text is never read to decide. On proven damage the install writes the
 # held file (HELD_NAME) into its backup, with that line, so no later install removes it, and a
-# BACKUP HELD line on the terminal names the folder, why, and the command that removes it. A
-# failure to write it is said on the terminal and changes nothing else. A result that could not
+# BACKUP HELD line on the terminal names the folder, why, and the command that removes it. When
+# the held file cannot be written, the terminal says so, and the install holds the backup by a
+# hard link of its marker at the held name, or else by a new name for the folder (HELD_PREFIX
+# before its own) that no run reads as its own, so only a person removes it; the BACKUP HELD line
+# names the folder where it now is. Only when neither can be made does a BACKUP NOT HELD line say
+# that the next passed install may remove it. A result that could not
 # judge holds nothing: an app-level check, a live file that is a link or not a regular file, a
 # query stopped by the time limit or by another signal, sqlite3 that cannot run, a failed query on
 # the backup copy (it says nothing about the live file), and "cannot judge". A second line then
@@ -227,7 +231,9 @@
 #     holds it too, as does a sqlite3 first on PATH that is not sqlite and exits with an error, and
 #     a failure of the line tagging around sqlite3 (pipefail reports its status). Such a hold may be
 #     wrong, on the safe side: a person removes it with --clean-only. A held file that could not be
-#     written leaves its backup unheld, so the next passed install removes it as an older folder.
+#     written holds its backup by a link or a new name (LIVE CHECK above). A backup for which none
+#     of the three could be written (a folder that takes no new name in a backups folder that takes
+#     none either) is not held, so the next passed install removes it as an older folder.
 #     The backups of --recover, and of any install that does not end 0 after its backup folder
 #     was made, stay until the next passed install: no clean-up runs then.
 #   - A run killed while it removes this install's backup leaves a rest of it. The completion file
@@ -314,6 +320,8 @@ COMPLETE_NAME=.hylla-install-complete
 # install removes it.
 HELD_NAME=.hylla-install-held
 HELD_FORMAT=hylla-stable-install-held-1
+# The name a held backup takes, before its own, when not even a link can be made in it.
+HELD_PREFIX=held-
 # The command a person runs to remove a held folder, as the terminal names it.
 CLEAN_CMD='scripts/stable-install.sh --clean-only'
 LOCK_NAME=.hylla-stable-install.lock
@@ -583,6 +591,30 @@ held_write() {
     printf 'format=%s\ncheck=%s\n' "$HELD_FORMAT" "$line" > "./$name/$HELD_NAME.tmp" &&
       mv -f -- "./$name/$HELD_NAME.tmp" "./$name/$HELD_NAME"
   )
+}
+
+# held_fallback <backups folder id>: when the held file cannot be written (a full disk, a folder
+# that takes no new file), it holds this install's backup by a step that writes no bytes, with the
+# same checks as held_write. First a hard link of the marker at the held name: the folder then
+# counts as held by that name. Else a new name for the folder in the backups folder, HELD_PREFIX
+# before its own, which no run reads as its own, so it goes only by hand. Sets HF_HOW to held (a
+# held name is already there), link or renamed.
+held_fallback() {
+  local name="stable-$STAMP" how
+  how="$(
+    [[ $STAMP =~ $STAMP_RE ]] && test -n "$OWN_B_ID" && test -n "$1" || exit 1
+    cd -- "$BACKUPS_REAL" && test "$(stat_id .)" = "$1" || exit 1
+    real_dir "./$name" && test "$(stat_id "./$name")" = "$OWN_B_ID" || exit 1
+    test -f "./$name/$MARKER_NAME" && ! test -L "./$name/$MARKER_NAME" || exit 1
+    if present "./$name/$HELD_NAME" || present "./$name/$HELD_NAME.tmp"; then echo held; exit 0; fi
+    if ln -- "./$name/$MARKER_NAME" "./$name/$HELD_NAME" 2>/dev/null; then echo link; exit 0; fi
+    # mv into a folder already there would move the backup inside it.
+    if present "./$HELD_PREFIX$name"; then exit 1; fi
+    mv -n -- "./$name" "./$HELD_PREFIX$name" 2>/dev/null && ! present "./$name" &&
+      test "$(stat_id "./$HELD_PREFIX$name")" = "$OWN_B_ID" || exit 1
+    echo renamed
+  )" || return 1
+  HF_HOW="$how"
 }
 
 # held_reason <folder>: sets HR to the failed check its held file names, or to why it cannot be
@@ -1762,15 +1794,26 @@ live_damage_proven() {
 # live_failed <backups folder id>: the live check failed. Says so, and keeps this install's
 # backup. Only proven damage (live_damage_proven: a whole answer that fails, or sqlite3 answering a
 # query on the live file with an error) holds it, so that no later install removes it; a result
-# that could not judge leaves it for the next passed install to remove.
+# that could not judge leaves it for the next passed install to remove. When the held file cannot
+# be written, held_fallback holds it by a link or a new name; only when both fail does the terminal
+# say that the next passed install may remove it.
 live_failed() {
   live_tell "LIVE CHECK FAILED: $LF_DB: $LF_CHECK: $LF_WHY. The backup is kept: $B"
   if ! live_damage_proven; then
     live_tell "BACKUP NOT HELD: the check could not judge the data, so the next passed install removes this backup: $B"
-  elif ! held_write "$1" "$LF_DB: $LF_CHECK: $LF_WHY"; then
-    live_tell "HELD FILE NOT WRITTEN: $B/$HELD_NAME could not be written, so the next passed install may remove this backup"
-  else
+  elif held_write "$1" "$LF_DB: $LF_CHECK: $LF_WHY"; then
     live_tell "BACKUP HELD: $B ($LF_DB: $LF_CHECK: $LF_WHY). Only you remove it: $CLEAN_CMD"
+  else
+    live_tell "HELD FILE NOT WRITTEN: $B/$HELD_NAME could not be written"
+    if ! held_fallback "$1"; then
+      live_tell "BACKUP NOT HELD: nothing could mark $B as held, so the next passed install may remove it. Copy it elsewhere before the next install"
+    elif test "$HF_HOW" = renamed; then
+      live_tell "BACKUP HELD: renamed to $BACKUPS/$HELD_PREFIX${B##*/} ($LF_DB: $LF_CHECK: $LF_WHY), a name no install removes. Only you remove it, by hand"
+    elif test "$HF_HOW" = link; then
+      live_tell "BACKUP HELD: $B ($LF_DB: $LF_CHECK: $LF_WHY). Its held name is a link to its marker, so the clean-up cannot read why. Only you remove it: $CLEAN_CMD"
+    else
+      live_tell "BACKUP HELD: $B ($LF_DB: $LF_CHECK: $LF_WHY). Only you remove it: $CLEAN_CMD"
+    fi
   fi
 }
 
