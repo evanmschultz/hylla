@@ -42,6 +42,8 @@ let board: KanbanBoard;
 let archivedCards: KanbanFreeCard[];
 let sent: { cmd: string; args: Record<string, unknown> }[];
 let refuse: string | null;
+/** The app's `settings` store on this device, by key. */
+let kept: Map<string, unknown>;
 
 /** The lane's one page, as the desktop reads it. */
 function archivedPage(): KanbanArchivedPage {
@@ -88,6 +90,7 @@ beforeEach(() => {
   stubDraftStorage();
   refuse = null;
   sent = [];
+  kept = new Map();
   board = {
     columns: [
       {
@@ -124,6 +127,33 @@ beforeEach(() => {
       case "hylla_kanban_board_mark":
         mark += 1;
         return { mark: String(mark) };
+      case "hylla_app_store_get":
+        return kept.get(args.key as string) ?? null;
+      case "hylla_app_store_set":
+        kept.set(args.key as string, args.value);
+        return null;
+      case "hylla_kanban_board_graph":
+        return {
+          cards: board.free_cards.map((c) => ({
+            id: c.id,
+            key: c.id,
+            title: c.title,
+            column: c.column,
+            archived: false,
+          })),
+          edges: [],
+          left_out: {
+            cards: 0,
+            not_shown: 0,
+            ties_unread: false,
+            links_elsewhere: 0,
+            waits_elsewhere: 0,
+            waits_out_of_sight: 0,
+            duties_unreadable: 0,
+            archived: 1,
+            ties: 0,
+          },
+        };
       case "hylla_workflow_events":
         return { items: [], truncated: false };
       case "hylla_board_search":
@@ -787,8 +817,8 @@ describe("moving cards on the board", () => {
     expect(screen.queryByText("No cards yet.")).toBeNull();
   });
 
-  // A pin keeps a card at the top and nowhere else (DL-619 item 3), so a
-  // move of a pinned card says where it will be.
+  // A pin keeps a card at the top and nowhere else, so a move of a pinned
+  // card says where it will be.
   it("moving a pinned card says it stays at the top", async () => {
     board.free_cards = board.free_cards.map((c) =>
       c.id === ID("b") ? { ...c, pinned: true } : c,
@@ -804,7 +834,7 @@ describe("moving cards on the board", () => {
   });
 
   // A card leaving the person's own column is sent, so the move says to
-  // whom (DL-720 item 2).
+  // whom.
   it("moving a card out of the person's own column says it was sent, and to whom", async () => {
     board.columns = board.columns.map((c) =>
       c.name === "backlog" ? { ...c, private: true } : c,
@@ -869,5 +899,54 @@ describe("moving cards on the board", () => {
         screen.getByTestId("kanban-columns-open"),
       ),
     );
+  });
+});
+
+describe("the board's layout", () => {
+  const choices = () =>
+    within(screen.getByRole("radiogroup", { name: "Layout" }))
+      .getAllByRole("radio")
+      .map((r) => `${r.textContent} ${r.getAttribute("aria-checked")}`);
+
+  it("starts on the columns; Flow shows the whole board's flow and is remembered; Board brings the columns back", async () => {
+    page();
+    await screen.findByRole("region", { name: "Backlog" });
+    const header = screen.getByRole("banner");
+    expect(
+      within(header).getByRole("radiogroup", { name: "Layout" }),
+    ).toBeTruthy();
+    expect(choices()).toEqual(["Board true", "Flow false"]);
+    expect(calls("hylla_kanban_board_graph")).toEqual([]);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Flow" }));
+    expect(choices()).toEqual(["Board false", "Flow true"]);
+    await waitFor(() =>
+      expect(calls("hylla_kanban_board_graph")[0]).toEqual({
+        includeArchived: false,
+      }),
+    );
+    expect(screen.queryByRole("region", { name: "Backlog" })).toBeNull();
+    // The test's engine has no worker: the layout's failure is said in words.
+    await waitFor(() =>
+      expect(screen.getByTestId("flow-status").textContent).toMatch(
+        /^Could not lay out the cards: /,
+      ),
+    );
+    expect(kept.get("kanban.layout")).toBe("flow");
+
+    fireEvent.click(screen.getByRole("radio", { name: "Board" }));
+    await screen.findByRole("region", { name: "Backlog" });
+    expect(screen.queryByTestId("flow-status")).toBeNull();
+    expect(kept.get("kanban.layout")).toBe("board");
+  });
+
+  it("opens on the layout saved on this device", async () => {
+    kept.set("kanban.layout", "flow");
+    page();
+    await screen.findByTestId("flow-status");
+    await waitFor(() =>
+      expect(choices()).toEqual(["Board false", "Flow true"]),
+    );
+    expect(screen.queryByRole("region", { name: "Backlog" })).toBeNull();
   });
 });

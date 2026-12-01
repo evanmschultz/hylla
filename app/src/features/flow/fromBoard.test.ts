@@ -1,10 +1,16 @@
 import type {
+  KanbanBoardGraph,
   KanbanCardEdge,
   KanbanCardGraph,
   KanbanGraphCard,
 } from "@/lib/hylla";
 import { describe, expect, it, vi } from "vitest";
-import { fromBoard, leftOutWords, shownWords } from "./fromBoard";
+import {
+  type FlowRead,
+  fromBoard,
+  leftOutWords,
+  shownWords,
+} from "./fromBoard";
 import { levelLayout } from "./layout/levelLayout";
 
 const NONE_LEFT = {
@@ -15,6 +21,8 @@ const NONE_LEFT = {
   waits_elsewhere: 0,
   waits_out_of_sight: 0,
   duties_unreadable: 0,
+  archived: 0,
+  ties: 0,
 };
 
 function card(
@@ -36,6 +44,11 @@ function read(
   edges: KanbanCardEdge[],
 ): KanbanCardGraph {
   return { cards, edges, waits_on_focus: "not_read", left_out: NONE_LEFT };
+}
+
+/** The same cards and edges as the whole board's read, which has no focus. */
+function wholeBoard(g: KanbanCardGraph): KanbanBoardGraph {
+  return { cards: g.cards, edges: g.edges, left_out: g.left_out };
 }
 
 /** Each box's level after a real layout of the mapped graph, by card id. */
@@ -149,23 +162,30 @@ describe("fromBoard", () => {
       },
     ];
     for (const c of cases) {
-      const out = fromBoard(c.graph);
-      const ids = out.nodes.map((n) => n.id);
-      expect(ids, c.name).toEqual(c.nodes);
-      expect(out.focus, c.name).toBe(c.nodes[0] ?? null);
-      expect(out.dropped, c.name).toBe(c.dropped);
-      expect(out.graph.width.length, c.name).toBe(c.nodes.length);
-      expect(out.width.length, c.name).toBe(c.nodes.length);
-      const got = out.edges.map((e, k) => ({
-        id: e.id,
-        kind: e.kind,
-        upper: ids[out.graph.upper[k]],
-        lower: ids[out.graph.lower[k]],
-      }));
-      expect(got, c.name).toEqual(c.edges);
-      expect(Array.from(out.graph.kind), c.name).toEqual(
-        c.edges.map((e) => (e.kind === "wait" ? 1 : 0)),
-      );
+      for (const [as, g, focus] of [
+        ["a card read", c.graph, c.nodes[0] ?? null],
+        ["the whole board", wholeBoard(c.graph), null],
+      ] as const) {
+        const name = `${c.name}, as ${as}`;
+        const out = fromBoard(g);
+        const ids = out.nodes.map((n) => n.id);
+        expect(ids, name).toEqual(c.nodes);
+        expect(out.focus, name).toBe(focus);
+        expect(out.whole, name).toBe(g !== c.graph);
+        expect(out.dropped, name).toBe(c.dropped);
+        expect(out.graph.width.length, name).toBe(c.nodes.length);
+        expect(out.width.length, name).toBe(c.nodes.length);
+        const got = out.edges.map((e, k) => ({
+          id: e.id,
+          kind: e.kind,
+          upper: ids[out.graph.upper[k]],
+          lower: ids[out.graph.lower[k]],
+        }));
+        expect(got, name).toEqual(c.edges);
+        expect(Array.from(out.graph.kind), name).toEqual(
+          c.edges.map((e) => (e.kind === "wait" ? 1 : 0)),
+        );
+      }
     }
   });
 
@@ -235,8 +255,8 @@ describe("fromBoard", () => {
     expect(new Set(at.values()).size).toBe(3);
   });
 
-  it("maps 1,000 cards and 2,997 edges with one lookup per card and three per edge", () => {
-    const n = 1000;
+  it("maps 2,000 cards and 5,997 edges, of a card read and of the whole board, with one lookup per card and three per edge", () => {
+    const n = 2000;
     const cards = Array.from({ length: n }, (_, i) => card(`c${i}`));
     const edges: KanbanCardEdge[] = [];
     for (let i = 1; i < n; i += 1) {
@@ -248,31 +268,43 @@ describe("fromBoard", () => {
       edges.push({ from: `c${i}`, to: `c${(i * 7) % n}`, kind: "link" });
       edges.push({ from: `c${i}`, to: `c${(i * 13) % n}`, kind: "wait" });
     }
-    expect(edges.length).toBe(2997);
-    const big = read(cards, edges);
-    const lookups = [
-      vi.spyOn(Map.prototype, "get"),
-      vi.spyOn(Map.prototype, "has"),
-      vi.spyOn(Set.prototype, "has"),
+    expect(edges.length).toBe(5997);
+    const reads: [string, FlowRead][] = [
+      ["a card read", read(cards, edges)],
+      ["the whole board", wholeBoard(read(cards, edges))],
     ];
-    let out: ReturnType<typeof fromBoard>;
-    let calls: number;
-    try {
-      out = fromBoard(big);
-      calls = lookups.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
-    } finally {
-      for (const spy of lookups) spy.mockRestore();
+    for (const [name, big] of reads) {
+      const lookups = [
+        vi.spyOn(Map.prototype, "get"),
+        vi.spyOn(Map.prototype, "has"),
+        vi.spyOn(Set.prototype, "has"),
+      ];
+      let out: ReturnType<typeof fromBoard>;
+      let calls: number;
+      try {
+        out = fromBoard(big);
+        calls = lookups.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+      } finally {
+        for (const spy of lookups) spy.mockRestore();
+      }
+      expect(calls, name).toBe(n + 3 * edges.length);
+      expect(
+        out.nodes.map((node) => node.id),
+        name,
+      ).toEqual(cards.map((c) => c.id));
+      expect(out.dropped, name).toBe(0);
+      expect(out.edges.length, name).toBe(edges.length);
+      const ids = out.nodes.map((node) => node.id);
+      edges.forEach((edge, k) => {
+        const upperIsFrom = edge.kind !== "parent";
+        expect(ids[out.graph.upper[k]], name).toBe(
+          upperIsFrom ? edge.from : edge.to,
+        );
+        expect(ids[out.graph.lower[k]], name).toBe(
+          upperIsFrom ? edge.to : edge.from,
+        );
+      });
     }
-    expect(calls).toBe(n + 3 * edges.length);
-    expect(out.nodes.map((node) => node.id)).toEqual(cards.map((c) => c.id));
-    expect(out.dropped).toBe(0);
-    expect(out.edges.length).toBe(edges.length);
-    const ids = out.nodes.map((node) => node.id);
-    edges.forEach((edge, k) => {
-      const upperIsFrom = edge.kind !== "parent";
-      expect(ids[out.graph.upper[k]]).toBe(upperIsFrom ? edge.from : edge.to);
-      expect(ids[out.graph.lower[k]]).toBe(upperIsFrom ? edge.to : edge.from);
-    });
   });
 });
 
@@ -281,9 +313,17 @@ describe("leftOutWords", () => {
     const cases: {
       name: string;
       left: Partial<typeof NONE_LEFT>;
+      /** The read is the whole board's, else a card read. */
+      whole?: boolean;
       words: string[];
     }[] = [
       { name: "nothing left out", left: {}, words: [] },
+      {
+        name: "nothing left out of the whole board",
+        left: {},
+        whole: true,
+        words: [],
+      },
       {
         name: "one card",
         left: { cards: 1 },
@@ -315,15 +355,51 @@ describe("leftOutWords", () => {
           "2 duties could not be read.",
         ],
       },
+      {
+        name: "one archived card and one tie of the whole board",
+        left: { archived: 1, ties: 1 },
+        whole: true,
+        words: [
+          "1 archived card not shown.",
+          "1 tie to a card not shown is not drawn.",
+        ],
+      },
+      {
+        name: "every part of the whole board",
+        left: {
+          archived: 4,
+          cards: 3,
+          not_shown: 2,
+          ties: 5,
+          ties_unread: true,
+          links_elsewhere: 1,
+          waits_elsewhere: 4,
+          waits_out_of_sight: 1,
+          duties_unreadable: 2,
+        },
+        whole: true,
+        words: [
+          "4 archived cards not shown.",
+          "3 more cards past the limit.",
+          "2 cards or entries you are not shown.",
+          "5 ties to cards not shown are not drawn.",
+          "More ties exist than were read.",
+          "1 link to something that is not a card.",
+          "4 waits on a card outside this graph.",
+          "1 wait you may not be told of.",
+          "2 duties could not be read.",
+        ],
+      },
     ];
     const notRead =
       "Cards that wait on this card show only when another tie brings them in.";
     for (const c of cases) {
       const g = read([card("a")], []);
+      const left = { ...g, left_out: { ...NONE_LEFT, ...c.left } };
       expect(
-        leftOutWords({ ...g, left_out: { ...NONE_LEFT, ...c.left } }),
+        leftOutWords(c.whole === true ? wholeBoard(left) : left),
         c.name,
-      ).toEqual([...c.words, notRead]);
+      ).toEqual(c.whole === true ? c.words : [...c.words, notRead]);
     }
   });
 });
@@ -332,13 +408,18 @@ describe("shownWords", () => {
   it("counts boxes and ties in words, singular for one, and names what was not drawn", () => {
     const cases: {
       name: string;
-      graph: KanbanCardGraph;
+      graph: FlowRead;
       words: string[];
     }[] = [
       {
         name: "one card with no ties",
         graph: read([card("a")], []),
         words: ["1 card · 0 ties", "This card has no ties."],
+      },
+      {
+        name: "a whole board with no ties",
+        graph: wholeBoard(read([card("a"), card("b")], [])),
+        words: ["2 cards · 0 ties", "No card has a tie."],
       },
       {
         name: "two cards and one tie",

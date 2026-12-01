@@ -1,6 +1,8 @@
 /**
- * The board's card graph as the flow view's input: one pure pass over the
- * read, with no DOM, so a test and the page run the same mapping.
+ * A card graph, or the whole board's graph, as the flow view's input: one
+ * pure pass over the read, with no DOM, so a test, the dev page and the board
+ * page run the same mapping. Both reads map by the same rules; only the words
+ * differ, as a whole-board read has no focus card.
  *
  * The goal is up. The layout puts level 0 first in its direction and every
  * other box after all its level parents, so each edge is given with the end
@@ -13,12 +15,13 @@
  *   blocked-by never changes a level or a column.
  *
  * The cost is one pass over the cards and one over the edges, with one map
- * lookup per card and three per edge: O(cards + edges) time and memory. The
- * read itself is bounded by the core, so the input never grows with the whole
- * board.
+ * lookup per card and three per edge: O(cards + edges) time and memory. Each
+ * read is bounded by the core: a card graph by its own bounds, a board graph
+ * at 5,000 cards and 20,000 ties.
  */
 
 import type {
+  KanbanBoardGraph,
   KanbanCardEdgeKind,
   KanbanCardGraph,
   KanbanCardGraphLeftOut,
@@ -29,6 +32,13 @@ import { EdgeKind, type PackedLevelGraph } from "./layout/levelLayout";
 /** One card's box, in layout units, as the bench draws one. */
 export const BOARD_BOX_WIDTH = 220;
 export const BOARD_BOX_HEIGHT = 56;
+
+/** A read the flow view maps: the graph around one card, or the whole board. */
+export type FlowRead = KanbanCardGraph | KanbanBoardGraph;
+
+/** Whether a read is the graph around one card; the whole board's has no focus. */
+const isCardRead = (read: FlowRead): read is KanbanCardGraph =>
+  "waits_on_focus" in read;
 
 export interface BoardFlowInput {
   /**
@@ -42,8 +52,13 @@ export interface BoardFlowInput {
   readonly height: Float64Array;
   readonly nodes: readonly FlowNodeContent[];
   readonly edges: readonly FlowEdgeContent[];
-  /** The focus card's id: the read's first card; null for an empty read. */
+  /**
+   * The focus card's id: a card read's first card; null for an empty read
+   * and for the whole board, which has no focus.
+   */
   readonly focus: string | null;
+  /** The read is the whole board's. */
+  readonly whole: boolean;
   /** Edges whose end is no card of the read, or repeat an edge already kept. */
   readonly dropped: number;
 }
@@ -59,7 +74,8 @@ const UPPER_IS_FROM: Record<KanbanCardEdgeKind, boolean> = {
   wait: true,
 };
 
-export function fromBoard(read: KanbanCardGraph): BoardFlowInput {
+export function fromBoard(read: FlowRead): BoardFlowInput {
+  const whole = !isCardRead(read);
   const index = new Map<string, number>();
   const nodes: FlowNodeContent[] = [];
   for (const card of read.cards) {
@@ -109,20 +125,22 @@ export function fromBoard(read: KanbanCardGraph): BoardFlowInput {
     height,
     nodes,
     edges,
-    focus: n === 0 ? null : nodes[0].id,
+    focus: whole || n === 0 ? null : nodes[0].id,
+    whole,
     dropped,
   };
 }
 
 /**
- * What the view draws, in words: the boxes and edges, that the card has no
- * ties, and the edges it could not draw.
+ * What the view draws, in words: the boxes and edges, that nothing has a tie,
+ * and the edges it could not draw.
  */
 export function shownWords(input: BoardFlowInput): string[] {
   const words = [
     `${count(input.nodes.length, "card", "cards")} · ${count(input.edges.length, "tie", "ties")}`,
   ];
-  if (input.edges.length === 0) words.push("This card has no ties.");
+  if (input.edges.length === 0)
+    words.push(input.whole ? "No card has a tie." : "This card has no ties.");
   if (input.dropped > 0)
     words.push(
       `${count(input.dropped, "tie", "ties")} not drawn: an end is not a card here, or it repeats a tie.`,
@@ -132,19 +150,30 @@ export function shownWords(input: BoardFlowInput): string[] {
 
 /**
  * What the read left out, in words, one sentence a part; empty when the read
- * is complete. The cards that wait on the focus are never read, so that is
- * always said.
+ * is complete. In a card read the cards that wait on the focus are never
+ * read, so that is always said.
  */
-export function leftOutWords(read: KanbanCardGraph): string[] {
+export function leftOutWords(read: FlowRead): string[] {
   const out: KanbanCardGraphLeftOut = read.left_out;
+  const whole = !isCardRead(read);
   const words: string[] = [];
+  if (out.archived > 0)
+    words.push(
+      `${count(out.archived, "archived card", "archived cards")} not shown.`,
+    );
   if (out.cards > 0)
     words.push(
       `${count(out.cards, "more card", "more cards")} past the limit.`,
     );
   if (out.not_shown > 0)
     words.push(
-      `${count(out.not_shown, "card or entry", "cards or entries")} near this card you are not shown.`,
+      `${count(out.not_shown, "card or entry", "cards or entries")} ${whole ? "" : "near this card "}you are not shown.`,
+    );
+  if (out.ties > 0)
+    words.push(
+      out.ties === 1
+        ? "1 tie to a card not shown is not drawn."
+        : `${out.ties} ties to cards not shown are not drawn.`,
     );
   if (out.ties_unread) words.push("More ties exist than were read.");
   if (out.links_elsewhere > 0)
@@ -163,7 +192,7 @@ export function leftOutWords(read: KanbanCardGraph): string[] {
     words.push(
       `${count(out.duties_unreadable, "duty", "duties")} could not be read.`,
     );
-  if (read.waits_on_focus === "not_read")
+  if (isCardRead(read) && read.waits_on_focus === "not_read")
     words.push(
       "Cards that wait on this card show only when another tie brings them in.",
     );

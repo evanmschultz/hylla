@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import type { KanbanBoardGraph, KanbanGraphCard } from "@/lib/hylla";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { useState } from "react";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { BoardFlowPane } from "./BoardFlowPane";
+import {
+  DEFAULT_FLOW_DIRECTION,
+  type FlowDirection,
+} from "./FlowDirectionChoice";
+import {
+  type LevelLayoutOptions,
+  levelLayout,
+  type PackedLevelGraph,
+} from "./layout/levelLayout";
+import { boardFlowState } from "./useBoardFlow";
+
+/** Each layout asked of the worker; the test lays it out on the page. */
+const { laidOut } = vi.hoisted(() => ({
+  laidOut: [] as { graph: unknown; options: unknown }[],
+}));
+vi.mock("./layout/levelLayoutClient", () => ({
+  createLevelLayoutClient: () => ({
+    layout: (graph: PackedLevelGraph, options: LevelLayoutOptions = {}) => {
+      laidOut.push({ graph, options });
+      return Promise.resolve({ result: levelLayout(graph, options), ms: 0 });
+    },
+    dispose: () => {},
+  }),
+}));
+
+/** A view of the given width, 800 px high. */
+const observerOf = (width: number) =>
+  class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      this.callback(
+        [
+          {
+            target,
+            contentRect: { width, height: 800 },
+          } as unknown as ResizeObserverEntry,
+        ],
+        this as unknown as ResizeObserver,
+      );
+    }
+    unobserve() {}
+    disconnect() {}
+  };
+
+const realGetContext = HTMLCanvasElement.prototype.getContext;
+beforeAll(() => {
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  HTMLCanvasElement.prototype.getContext = (() => null) as never;
+});
+afterEach(() => {
+  cleanup();
+  laidOut.length = 0;
+});
+afterAll(() => {
+  vi.unstubAllGlobals();
+  HTMLCanvasElement.prototype.getContext = realGetContext;
+});
+
+const card = (id: string): KanbanGraphCard => ({
+  id,
+  key: `key-${id}`,
+  title: `Card ${id}`,
+  column: "Ready",
+  archived: false,
+});
+
+/** a over b over c, one chain; d stands alone. */
+const BOARD: KanbanBoardGraph = {
+  cards: ["a", "b", "c", "d"].map(card),
+  edges: [
+    { from: "b", to: "a", kind: "parent" },
+    { from: "c", to: "b", kind: "parent" },
+  ],
+  left_out: {
+    cards: 0,
+    not_shown: 0,
+    ties_unread: false,
+    links_elsewhere: 0,
+    waits_elsewhere: 0,
+    waits_out_of_sight: 0,
+    duties_unreadable: 0,
+    archived: 0,
+    ties: 0,
+  },
+};
+
+function Held({ opened }: { opened: string[] }) {
+  const [flow] = useState(() => boardFlowState(BOARD));
+  const [direction, setDirection] = useState<FlowDirection>(
+    DEFAULT_FLOW_DIRECTION,
+  );
+  return (
+    <div style={{ width: 1200, height: 800 }}>
+      <BoardFlowPane
+        flow={flow}
+        label="Board flow"
+        direction={direction}
+        onDirectionChange={setDirection}
+        onOpen={(id) => opened.push(id)}
+      />
+    </div>
+  );
+}
+
+async function setup(width = 1200) {
+  vi.stubGlobal("ResizeObserver", observerOf(width));
+  const opened: string[] = [];
+  render(<Held opened={opened} />);
+  await screen.findAllByRole("button", { name: "Card a" });
+  // A box's name says it is selected or pinned, so it is found by its index.
+  const box = (id: string) =>
+    document.querySelector(
+      `[data-flow-node="${"abcd".indexOf(id)}"]`,
+    ) as HTMLElement;
+  const marks = () =>
+    ["a", "b", "c", "d"]
+      .map((id) => {
+        const el = box(id);
+        const on = ["lit", "dim", "selected", "pinned"].filter((m) =>
+          el.hasAttribute(`data-${m}`),
+        );
+        return `${id}:${on.join(",")}`;
+      })
+      .join(" ");
+  return { opened, box, marks };
+}
+
+const directions = () =>
+  within(screen.getByRole("radiogroup", { name: "Direction" }))
+    .getAllByRole("radio")
+    .map((r) => `${r.textContent} ${r.getAttribute("aria-checked")}`);
+
+describe("BoardFlowPane", () => {
+  it("lights the chain on a first click and pins on the second, never on hover", async () => {
+    const { box, marks } = await setup();
+    expect(marks()).toBe("a: b: c: d:");
+    fireEvent.pointerEnter(box("b"));
+    fireEvent.pointerOver(box("b"));
+    expect(marks()).toBe("a: b: c: d:");
+    fireEvent.click(box("b"), { detail: 1 });
+    expect(marks()).toBe("a:lit b:lit,selected c:lit d:dim");
+    fireEvent.click(box("b"), { detail: 1 });
+    expect(marks()).toBe("a:lit b:lit,selected,pinned c:lit d:dim");
+    // Another card of the pinned chain takes the pin.
+    fireEvent.click(box("c"), { detail: 1 });
+    expect(marks()).toBe("a:lit b:lit c:lit,selected,pinned d:dim");
+    // A background click clears the selection but not the pin.
+    fireEvent.click(screen.getByRole("region", { name: "Board flow" }));
+    expect(marks()).toBe("a:lit b:lit c:lit,selected,pinned d:dim");
+  });
+
+  it("goes in on a double click and takes back the pin its clicks made", async () => {
+    const { box, marks, opened } = await setup();
+    fireEvent.click(box("b"), { detail: 1 });
+    // The double click: its first click pins the selected card, then it goes in.
+    fireEvent.click(box("b"), { detail: 1 });
+    fireEvent.click(box("b"), { detail: 2 });
+    fireEvent.doubleClick(box("b"), { detail: 2 });
+    expect(opened).toEqual(["b"]);
+    expect(marks()).toBe("a:lit b:lit,selected c:lit d:dim");
+  });
+
+  it("goes in on Enter and keeps the pin; P toggles it", async () => {
+    const { box, marks, opened } = await setup();
+    fireEvent.click(box("a"), { detail: 1 });
+    fireEvent.keyDown(box("a"), { key: "p" });
+    expect(marks()).toBe("a:lit,selected,pinned b:lit c:lit d:dim");
+    fireEvent.keyDown(box("a"), { key: "Enter" });
+    expect(opened).toEqual(["a"]);
+    expect(marks()).toBe("a:lit,selected,pinned b:lit c:lit d:dim");
+    fireEvent.keyDown(box("a"), { key: "p" });
+    expect(marks()).toBe("a:lit,selected b:lit c:lit d:dim");
+  });
+
+  it("starts left to right at every width", async () => {
+    for (const width of [320, 1200]) {
+      await setup(width);
+      expect(directions()).toEqual([
+        "Left to right true",
+        "Top to bottom false",
+      ]);
+      expect(laidOut.map((l) => l.options)).toEqual([{ direction: "RIGHT" }]);
+      cleanup();
+      laidOut.length = 0;
+    }
+  });
+
+  it("lays the same graph out again on a new direction, and keeps the selection and the pin", async () => {
+    const { box, marks } = await setup();
+    fireEvent.click(box("b"), { detail: 1 });
+    fireEvent.click(box("b"), { detail: 1 });
+    const before = marks();
+    fireEvent.click(screen.getByRole("radio", { name: "Top to bottom" }));
+    await waitFor(() => expect(laidOut).toHaveLength(2));
+    expect(laidOut[1].graph).toBe(laidOut[0].graph);
+    expect(laidOut[1].options).toEqual({ direction: "DOWN" });
+    await act(async () => {});
+    expect(directions()).toEqual(["Left to right false", "Top to bottom true"]);
+    expect(marks()).toBe(before);
+  });
+
+  it("animates nothing when the person asks for reduced motion", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    try {
+      const { box } = await setup();
+      fireEvent.click(box("b"), { detail: 1 });
+      fireEvent.click(screen.getByRole("radio", { name: "Top to bottom" }));
+      await waitFor(() => expect(laidOut).toHaveLength(2));
+      await act(async () => {});
+      const pane = document.querySelector("[data-flow-pane]") as HTMLElement;
+      for (const el of pane.querySelectorAll<HTMLElement>("*")) {
+        expect(el.style.transition).toBe("");
+        expect(el.style.animation).toBe("");
+      }
+      // The direction's buttons drop the colour fade their kind has.
+      for (const radio of screen.getAllByRole("radio")) {
+        expect(radio.className).toContain("motion-reduce:transition-none");
+      }
+    } finally {
+      vi.stubGlobal("matchMedia", undefined);
+    }
+  });
+});

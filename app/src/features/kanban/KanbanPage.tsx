@@ -25,6 +25,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { BoardFlowPane } from "@/features/flow/BoardFlowPane";
+import { BOARD_FLOW_WORDS, useBoardFlow } from "@/features/flow/useBoardFlow";
 import { useBoardHome } from "@/lib/boardHome";
 import {
   type BoardSearchMode,
@@ -78,6 +80,7 @@ import {
 import { ArchivedLane } from "./ArchivedLane";
 import { BoardColumns } from "./BoardColumns";
 import { BoardFinder } from "./BoardFinder";
+import { BoardLayoutChoice } from "./BoardLayoutChoice";
 import {
   columnLabel,
   isBoardCard,
@@ -118,6 +121,8 @@ import {
   openOn,
   useSeenQuestions,
 } from "./seen";
+import { useBoardFlowDirection } from "./useBoardFlowDirection";
+import { useBoardLayout } from "./useBoardLayout";
 import { useBoardSearch } from "./useBoardSearch";
 import { useBoardSort } from "./useBoardSort";
 import type { MoveOutcome } from "./useCardMover";
@@ -340,6 +345,19 @@ export default function KanbanPage({
     keepProblem,
   } = useKanbanBoard(client);
   const loading = board === null && boardError === null;
+  // The flow layout reads the whole board's graph once the board is read, and
+  // again on each board read after, as the columns do.
+  const [layout, chooseLayout] = useBoardLayout();
+  const boardHere = board !== null;
+  const readFlow = useMemo(
+    () =>
+      layout === "flow" && boardHere
+        ? () => seam.kanbanBoardGraph(false)
+        : null,
+    [layout, boardHere, seam],
+  );
+  const flow = useBoardFlow(readFlow, BOARD_FLOW_WORDS, reads);
+  const [flowDirection, chooseFlowDirection] = useBoardFlowDirection();
   // Every picker on the board lists these sessions and may take one off the
   // list; the board reads again so every picker shows the list as it is,
   // after a refusal too, which may come from a list already out of date.
@@ -1011,6 +1029,10 @@ export default function KanbanPage({
         <span className="sr-only @min-[24rem]:not-sr-only">Columns</span>
       </Button>
     ) : null;
+  const layoutChoice =
+    board !== null && !away ? (
+      <BoardLayoutChoice value={layout} onChange={chooseLayout} />
+    ) : null;
   return (
     <BoardContexts sessions={sessions} columns={board?.columns}>
       {/* Container queries, not viewport ones: the board lays out by its own
@@ -1036,8 +1058,9 @@ export default function KanbanPage({
           cardShown ? "" : "gap-4 p-4 @min-[48rem]:p-6"
         }`}
       >
-        {/* The board's one header row: "Board", New card and a
-          magnifier that opens the search in this row, with "Board" kept
+        {/* The board's one header row: "Board", New card, the layout
+          choice, Columns and a magnifier that opens the search in this
+          row, with "Board" kept
           small beside it; with a card being made, a back
           arrow and no search. A card shown has its own one bar instead, so
           this row is not drawn over it. Held at the top while the
@@ -1121,6 +1144,7 @@ export default function KanbanPage({
                 finder needs every pixel of the one line. */}
               {(!searching || actions != null) && (
                 <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1">
+                  {searching ? null : layoutChoice}
                   {searching ? null : columnsButton}
                   {canSearch && !searching ? (
                     <Button
@@ -1395,25 +1419,48 @@ export default function KanbanPage({
                   </Button>
                 </Alert>
               )}
-              <KanbanBoardView
-                board={board}
-                shown={view?.board}
-                marks={view?.marks}
-                within={view?.within}
-                onlyColumn={filter.column}
-                runId={shownRunId}
-                reveal={reveal}
-                seen={seen}
-                onMoveCard={moveCard}
-                onNotMoved={setNotice}
-                archivedLane={archivedLane}
-                onOpenCard={(cardId, button) => {
-                  // The notice reports the last thing done; opening a card moves on.
-                  setNotice(null);
-                  setFocusQuestionId(null);
-                  showCard(cardId, button);
-                }}
-              />
+              {layout === "flow" ? (
+                <BoardFlowPane
+                  flow={flow}
+                  label="Flow of the board's cards"
+                  direction={flowDirection}
+                  onDirectionChange={chooseFlowDirection}
+                  onOpen={(cardId) => {
+                    setNotice(null);
+                    setFocusQuestionId(null);
+                    // The way back focuses the box the card was opened from,
+                    // while the flow still draws it.
+                    const from = document.activeElement;
+                    showCard(
+                      cardId,
+                      from instanceof HTMLButtonElement &&
+                        from.closest("[data-flow-node]") !== null
+                        ? from
+                        : null,
+                    );
+                  }}
+                />
+              ) : (
+                <KanbanBoardView
+                  board={board}
+                  shown={view?.board}
+                  marks={view?.marks}
+                  within={view?.within}
+                  onlyColumn={filter.column}
+                  runId={shownRunId}
+                  reveal={reveal}
+                  seen={seen}
+                  onMoveCard={moveCard}
+                  onNotMoved={setNotice}
+                  archivedLane={archivedLane}
+                  onOpenCard={(cardId, button) => {
+                    // The notice reports the last thing done; opening a card moves on.
+                    setNotice(null);
+                    setFocusQuestionId(null);
+                    showCard(cardId, button);
+                  }}
+                />
+              )}
 
               {selectedRun !== null && runCards === 0 && (
                 <p
