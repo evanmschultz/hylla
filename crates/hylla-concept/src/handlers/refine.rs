@@ -1,6 +1,6 @@
 //! Store-backed concept refinement: reads the live rows a refine names,
 //! compiles the pure plan against them, lowers it, and commits the result as
-//! ONE multi-scope transaction (SPEC INV-126). Partial per-scope lowering is
+//! ONE multi-scope transaction. Partial per-scope lowering is
 //! forbidden, so nothing here writes a scope on its own.
 //!
 //! The whole registry is read, because a compiled plan must be checked

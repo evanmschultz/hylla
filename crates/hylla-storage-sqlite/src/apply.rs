@@ -195,7 +195,8 @@ impl SqliteStorage {
                     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
                     reject_stale_landing(&tx, scope_kind, artifact_id, branch, format, &cs)?;
                 }
-                let report = write_prevalidated_batch(&tx, &cs, batch_version)?;
+                let report =
+                    write_prevalidated_batch(&tx, &cs, batch_version, HeldScopeWrite::RowByRow)?;
                 if let Some(artifact) = artifact {
                     bump_mutation_epoch(&tx, artifact)?;
                 }
@@ -2275,9 +2276,19 @@ pub(crate) fn write_prevalidated_batch(
     tx: &Connection,
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
+    held: HeldScopeWrite,
 ) -> Result<ApplyReport, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version, true)?;
+    let outcome = write_batch_with(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        true,
+        held,
+    )?;
     crate::vector::close_retired_embedding_windows(
         tx,
         scope_kind,
@@ -2327,7 +2338,34 @@ fn write_batch(
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    write_batch_with(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        enforce_non_overlap,
+        HeldScopeWrite::RowByRow,
+    )
+}
+
+/// [`write_batch`], with the caller choosing how the rows of a scope that
+/// already holds rows are written. The raw seed (`enforce_non_overlap`
+/// false) always writes row by row.
+#[allow(clippy::too_many_arguments)]
+fn write_batch_with(
+    tx: &Connection,
+    cs: &ChangeSet,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    batch_version: Option<Snapshot>,
+    enforce_non_overlap: bool,
+    held: HeldScopeWrite,
+) -> Result<BatchWriteOutcome, SqliteError> {
     let mut outcome = BatchWriteOutcome::default();
+    let batched = held == HeldScopeWrite::Batched && enforce_non_overlap;
     let probes = ProbePlan::for_scope(tx, scope_kind, artifact_id, branch, enforce_non_overlap)?;
 
     // Evictions run first (before this batch's own upserts): they close the
@@ -2357,16 +2395,25 @@ fn write_batch(
         insert_fresh_nodes(tx, scope_kind, artifact_id, branch, &cs.nodes)?;
         &[]
     };
-    for node in probed_nodes {
-        let closed = apply_node(
-            tx,
-            scope_kind,
-            artifact_id,
-            branch,
-            node,
-            enforce_non_overlap,
-            probes.nodes,
-        )?;
+    let node_closes = if batched {
+        apply_nodes_batched(tx, scope_kind, artifact_id, branch, probed_nodes)?
+    } else {
+        probed_nodes
+            .iter()
+            .map(|node| {
+                apply_node(
+                    tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    node,
+                    enforce_non_overlap,
+                    probes.nodes,
+                )
+            })
+            .collect::<Result<Vec<u64>, SqliteError>>()?
+    };
+    for (node, closed) in probed_nodes.iter().zip(node_closes) {
         outcome.windows_closed += closed;
         // A close belongs to the NODE that caused it, never to the batch: the
         // endpoint is this row's own `version_end` when it states one, else the
@@ -2385,19 +2432,37 @@ fn write_batch(
         insert_fresh_edges(tx, scope_kind, artifact_id, branch, &cs.edges)?;
         &[]
     };
-    for edge in probed_edges {
-        outcome.windows_closed += apply_edge(
-            tx,
-            scope_kind,
-            artifact_id,
-            branch,
-            edge,
-            enforce_non_overlap,
-            probes.edges,
-        )?;
+    if batched {
+        outcome.windows_closed +=
+            apply_edges_batched(tx, scope_kind, artifact_id, branch, probed_edges)?;
+    } else {
+        for edge in probed_edges {
+            outcome.windows_closed += apply_edge(
+                tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                edge,
+                enforce_non_overlap,
+                probes.edges,
+            )?;
+        }
     }
 
     Ok(outcome)
+}
+
+/// How [`write_batch_with`] writes the rows of a scope that already holds
+/// rows. A scope holding no row takes the many-row write either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldScopeWrite {
+    /// Each row reads, closes and writes its own window: every caller but
+    /// the ingest checkpoint, the board's writes among them.
+    RowByRow,
+    /// Each chunk of [`FRESH_NODE_ROWS`] rows reads its windows in one
+    /// statement and writes in one: the ingest checkpoint, whose re-ingest
+    /// restates many rows of a scope that holds them.
+    Batched,
 }
 
 /// Which tables a batch must probe row by row before it writes.
@@ -2451,7 +2516,7 @@ impl ProbePlan {
 /// per-identity reads (`crate::vector`). The cache is sized to hold every one
 /// at once, so a large batch never re-prepares a statement the cache evicted
 /// between rows.
-pub(crate) const APPLY_STATEMENTS: usize = 31;
+pub(crate) const APPLY_STATEMENTS: usize = 35;
 
 /// Closes the version windows an eviction retires (AF7(a)/(b)/(e), WG1): the
 /// still-open NODE windows under each evicted `file_path` AND the incident EDGE
@@ -4835,17 +4900,34 @@ fn reject_closed_window_overlap(
     let Some(row) = rows.next()? else {
         return Ok(());
     };
-    let prior_start: i64 = row.get(0)?;
-    let prior_end: Option<i64> = row.get(1)?;
-    Err(SqliteError::CasDrift {
+    Err(node_overlap_error(
+        node_id,
+        new_start,
+        new_end,
+        (row.get(0)?, row.get(1)?),
+    ))
+}
+
+/// A closed window's start and end, as an overlap read returns them.
+type PriorWindow = (i64, Option<i64>);
+
+/// The refusal of an incoming node window that intersects the closed window
+/// `prior` of the same identity.
+fn node_overlap_error(
+    node_id: &NodeId,
+    new_start: i64,
+    new_end: Option<i64>,
+    prior: (i64, Option<i64>),
+) -> SqliteError {
+    SqliteError::CasDrift {
         id: node_id.clone(),
         cause: CasDriftCause::WindowOverlap,
         detail: format!(
             "incoming node window {} overlaps the closed window {}",
             describe_window(new_start, new_end),
-            describe_window(prior_start, prior_end)
+            describe_window(prior.0, prior.1)
         ),
-    })
+    }
 }
 
 pub(crate) use crate::edge_rows::{
@@ -4927,7 +5009,8 @@ fn apply_node(
 /// rows to a statement brought the whole write to ~11 s. The rows, their
 /// order, the conflict rule and every trigger are those of the row-by-row
 /// write; only the statement count changes. A scope with rows takes the
-/// row-by-row write, which reads and closes each row's open window first.
+/// row-by-row write or, on the ingest checkpoint, [`apply_nodes_batched`]:
+/// both read and close each row's open window first.
 fn insert_fresh_nodes(
     tx: &Connection,
     scope_kind: &str,
@@ -4940,17 +5023,275 @@ fn insert_fresh_nodes(
         for node in chunk {
             values.extend(node_row(scope_kind, artifact_id, branch, node)?);
         }
-        let params = rusqlite::params_from_iter(values);
-        if chunk.len() == FRESH_NODE_ROWS {
-            tx.prepare_cached(&FULL_FRESH_NODE_SQL)?.execute(params)?;
-        } else {
-            // The last chunk's length differs batch to batch, so it is never
-            // kept in the cache, where it would evict a statement in use.
-            tx.prepare(&node_upsert_rows_sql(chunk.len()))?
-                .execute(params)?;
-        }
+        write_node_chunk(tx, chunk.len(), values)?;
     }
     Ok(())
+}
+
+/// Writes the nodes of a scope that holds rows a chunk of [`FRESH_NODE_ROWS`]
+/// at a time, and returns each node's close count in batch order.
+///
+/// Each chunk reads its closed-window overlaps and its open windows in one
+/// statement each, decides every row in Rust through the rules
+/// [`apply_node`] applies, then closes and writes. The batch carries at most
+/// one row per identity (the caller refuses one that does not), and every
+/// read and write touches only the row's own identity, so a read made before
+/// the chunk's writes sees what the row-by-row read would. The closes run
+/// before the upserts, so an identity's open row is closed before its next
+/// row lands, as in the row-by-row write; the upserts keep batch order, so
+/// rowids and the conflict rule match it.
+///
+/// The first failing row by batch order returns its error, as in the
+/// row-by-row write. A SQL failure in a chunk's writes now comes after the
+/// checks of that chunk's later rows. The row builders bind only values the
+/// table's CHECK constraints accept, so only a trigger's refusal or a
+/// storage failure could show that order, and the transaction rolls back
+/// either way.
+fn apply_nodes_batched(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    nodes: &[Node],
+) -> Result<Vec<u64>, SqliteError> {
+    let mut closes = Vec::with_capacity(nodes.len());
+    for chunk in nodes.chunks(FRESH_NODE_ROWS) {
+        let overlaps = closed_node_overlaps(tx, scope_kind, artifact_id, branch, chunk)?;
+        let open = open_node_windows(tx, scope_kind, artifact_id, branch, chunk)?;
+        let mut to_close = Vec::new();
+        let mut values = Vec::with_capacity(chunk.len() * NODE_COLUMNS);
+        for ((node, overlap), open_start) in chunk.iter().zip(overlaps).zip(open) {
+            let new_start = node.version.version_start.value();
+            let new_end = node.version.version_end.map(Snapshot::value);
+            if let Some(prior) = overlap {
+                return Err(node_overlap_error(&node.core.id, new_start, new_end, prior));
+            }
+            let node_id = node.core.id.as_str();
+            let closed = match open_window_step(
+                node_id,
+                "committed node apply",
+                open_start,
+                new_start,
+                new_end,
+            )? {
+                OpenWindowStep::InPlace(closed) => closed,
+                OpenWindowStep::Close { open_start } => {
+                    to_close.push((node_id, open_start, new_start));
+                    1
+                }
+            };
+            values.extend(node_row(scope_kind, artifact_id, branch, node)?);
+            closes.push(closed);
+        }
+        for (node_id, open_start, new_start) in to_close {
+            close_node_window_at(
+                tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                node_id,
+                open_start,
+                new_start,
+            )?;
+        }
+        write_node_chunk(tx, chunk.len(), values)?;
+    }
+    Ok(closes)
+}
+
+/// Writes one chunk of node rows, bound in [`NODE_UPSERT_SQL`]'s column
+/// order, in one statement.
+fn write_node_chunk(
+    tx: &Connection,
+    rows: usize,
+    values: Vec<rusqlite::types::Value>,
+) -> Result<(), SqliteError> {
+    with_chunk_statement(
+        tx,
+        rows,
+        FRESH_NODE_ROWS,
+        &FULL_FRESH_NODE_SQL,
+        node_upsert_rows_sql,
+        |stmt| {
+            stmt.execute(rusqlite::params_from_iter(values))?;
+            Ok(())
+        },
+    )
+}
+
+/// Runs `run` on the statement for a chunk of `rows` rows: the cached
+/// `full` text for a full chunk of `full_rows`, else `text(rows)`.
+fn with_chunk_statement<T>(
+    tx: &Connection,
+    rows: usize,
+    full_rows: usize,
+    full: &str,
+    text: fn(usize) -> String,
+    run: impl FnOnce(&mut rusqlite::Statement<'_>) -> Result<T, SqliteError>,
+) -> Result<T, SqliteError> {
+    if rows == full_rows {
+        let mut stmt = tx.prepare_cached(full)?;
+        run(&mut stmt)
+    } else {
+        // The last chunk's length differs batch to batch, so it is never
+        // kept in the cache, where it would evict a statement in use.
+        let mut stmt = tx.prepare(&text(rows))?;
+        run(&mut stmt)
+    }
+}
+
+/// The `VALUES` rows of a chunk read: row `i` is `(i, ?a, ?b, ...)` with
+/// `width` parameters, numbered after the three scope parameters.
+fn chunk_values(rows: usize, width: usize) -> String {
+    let mut values = String::new();
+    for row in 0..rows {
+        if row > 0 {
+            values.push_str(", ");
+        }
+        values.push_str(&format!("({row}"));
+        for column in 0..width {
+            values.push_str(&format!(", ?{}", 4 + row * width + column));
+        }
+        values.push(')');
+    }
+    values
+}
+
+/// The three scope parameters every chunk read binds first.
+fn scope_values(scope_kind: &str, artifact_id: &str, branch: &str) -> Vec<rusqlite::types::Value> {
+    use rusqlite::types::Value;
+    vec![
+        Value::Text(scope_kind.to_owned()),
+        Value::Text(artifact_id.to_owned()),
+        Value::Text(branch.to_owned()),
+    ]
+}
+
+/// Runs a chunk read whose rows start with the chunk index, and keeps for
+/// each index the first row `read` gives, in the read's order.
+fn first_per_row<T>(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: Vec<rusqlite::types::Value>,
+    rows: usize,
+    read: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<Option<T>>, SqliteError> {
+    let mut found: Vec<Option<T>> = (0..rows).map(|_| None).collect();
+    let mut cursor = stmt.query(rusqlite::params_from_iter(params))?;
+    while let Some(row) = cursor.next()? {
+        let index: i64 = row.get(0)?;
+        let slot = usize::try_from(index)
+            .ok()
+            .filter(|&slot| slot < rows)
+            .ok_or_else(|| {
+                SqliteError::CorruptRow(format!("chunk read returned row index {index}"))
+            })?;
+        if found[slot].is_none() {
+            found[slot] = Some(read(row)?);
+        }
+    }
+    Ok(found)
+}
+
+/// [`OPEN_NODE_WINDOW_SQL`] for a chunk of `rows` identities: each one's
+/// open start, by its index in the chunk. `CROSS JOIN` keeps the chunk the
+/// outer loop, so each identity is one primary-key search.
+fn open_node_windows_sql(rows: usize) -> String {
+    format!(
+        concat!(
+            "WITH b(b_i, b_id) AS (VALUES {}) ",
+            "SELECT b.b_i, n.version_start FROM b CROSS JOIN nodes AS n ",
+            "WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 ",
+            "AND n.node_id = b.b_id AND ",
+            window_open!("n.")
+        ),
+        chunk_values(rows, 1)
+    )
+}
+
+/// [`open_node_windows_sql`] for a full chunk, the one text kept cached.
+pub(crate) static FULL_OPEN_NODE_WINDOWS_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| open_node_windows_sql(FRESH_NODE_ROWS));
+
+/// [`CLOSED_WINDOW_OVERLAP_SQL`] for a chunk of `rows` identities: every
+/// closed window each incoming window overlaps, earliest first, by the
+/// identity's index in the chunk.
+fn closed_node_overlaps_sql(rows: usize) -> String {
+    format!(
+        concat!(
+            "WITH b(b_i, b_id, b_s, b_e) AS (VALUES {}) ",
+            "SELECT b.b_i, n.version_start, n.version_end FROM b CROSS JOIN nodes AS n ",
+            "WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 ",
+            // The unary `+` keeps the version terms off every index, so the
+            // read searches by identity, never along the scope's closed rows.
+            "AND n.node_id = b.b_id AND +n.version_end IS NOT NULL ",
+            "AND n.version_start <> b.b_s AND b.b_s < +n.version_end ",
+            "AND (b.b_e IS NULL OR n.version_start < b.b_e) ",
+            "ORDER BY b.b_i, n.version_start"
+        ),
+        chunk_values(rows, 3)
+    )
+}
+
+/// [`closed_node_overlaps_sql`] for a full chunk, the one text kept cached.
+pub(crate) static FULL_CLOSED_NODE_OVERLAPS_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| closed_node_overlaps_sql(FRESH_NODE_ROWS));
+
+/// Each chunk node's open start, when its identity has an open row.
+fn open_node_windows(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    chunk: &[Node],
+) -> Result<Vec<Option<i64>>, SqliteError> {
+    use rusqlite::types::Value;
+    let mut params = scope_values(scope_kind, artifact_id, branch);
+    params.extend(
+        chunk
+            .iter()
+            .map(|node| Value::Text(node.core.id.as_str().to_owned())),
+    );
+    with_chunk_statement(
+        tx,
+        chunk.len(),
+        FRESH_NODE_ROWS,
+        &FULL_OPEN_NODE_WINDOWS_SQL,
+        open_node_windows_sql,
+        |stmt| first_per_row(stmt, params, chunk.len(), |row| row.get(1)),
+    )
+}
+
+/// The earliest closed window each chunk node's window overlaps, if any.
+fn closed_node_overlaps(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    chunk: &[Node],
+) -> Result<Vec<Option<PriorWindow>>, SqliteError> {
+    use rusqlite::types::Value;
+    let mut params = scope_values(scope_kind, artifact_id, branch);
+    for node in chunk {
+        params.push(Value::Text(node.core.id.as_str().to_owned()));
+        params.push(Value::Integer(node.version.version_start.value()));
+        params.push(
+            node.version
+                .version_end
+                .map_or(Value::Null, |end| Value::Integer(end.value())),
+        );
+    }
+    with_chunk_statement(
+        tx,
+        chunk.len(),
+        FRESH_NODE_ROWS,
+        &FULL_CLOSED_NODE_OVERLAPS_SQL,
+        closed_node_overlaps_sql,
+        |stmt| {
+            first_per_row(stmt, params, chunk.len(), |row| {
+                Ok((row.get(1)?, row.get(2)?))
+            })
+        },
+    )
 }
 
 /// One node's row, in [`NODE_UPSERT_SQL`]'s column order.
@@ -5080,9 +5421,25 @@ fn reject_closed_edge_window_overlap(
     let Some(row) = rows.next()? else {
         return Ok(());
     };
-    let prior_start: i64 = row.get(0)?;
-    let prior_end: Option<i64> = row.get(1)?;
-    Err(SqliteError::CasDrift {
+    Err(edge_overlap_error(
+        edge,
+        relation_kind,
+        new_start,
+        new_end,
+        (row.get(0)?, row.get(1)?),
+    ))
+}
+
+/// The refusal of an incoming edge window that intersects the closed window
+/// `prior` of the same identity.
+fn edge_overlap_error(
+    edge: &Edge,
+    relation_kind: &str,
+    new_start: i64,
+    new_end: Option<i64>,
+    prior: (i64, Option<i64>),
+) -> SqliteError {
+    SqliteError::CasDrift {
         id: edge.from.clone(),
         cause: CasDriftCause::WindowOverlap,
         detail: format!(
@@ -5091,9 +5448,9 @@ fn reject_closed_edge_window_overlap(
             edge.to.as_str(),
             edge.edge_family.as_str(),
             relation_kind,
-            describe_window(prior_start, prior_end)
+            describe_window(prior.0, prior.1)
         ),
-    })
+    }
 }
 
 /// Closes any open prior window for `edge`'s identity, then upserts its row
@@ -5182,17 +5539,211 @@ fn insert_fresh_edges(
         for edge in chunk {
             values.extend(edge_row(scope_kind, artifact_id, branch, edge)?);
         }
-        let params = rusqlite::params_from_iter(values);
-        if chunk.len() == FRESH_EDGE_ROWS {
-            tx.prepare_cached(&FULL_FRESH_EDGE_SQL)?.execute(params)?;
-        } else {
-            // The last chunk's length differs batch to batch, so it is never
-            // kept in the cache, where it would evict a statement in use.
-            tx.prepare(&edge_upsert_rows_sql(chunk.len()))?
-                .execute(params)?;
-        }
+        write_edge_chunk(tx, chunk.len(), values)?;
     }
     Ok(())
+}
+
+/// The edge counterpart of [`apply_nodes_batched`], a chunk of
+/// [`FRESH_EDGE_ROWS`] at a time, keyed on the edge identity
+/// (`from_id`, `to_id`, `edge_family`, `relation_kind`). Returns the
+/// windows the batch's edges closed. The same reasons and the same one
+/// difference in error order hold.
+fn apply_edges_batched(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    edges: &[Edge],
+) -> Result<u64, SqliteError> {
+    let mut windows_closed = 0;
+    for chunk in edges.chunks(FRESH_EDGE_ROWS) {
+        let overlaps = closed_edge_overlaps(tx, scope_kind, artifact_id, branch, chunk)?;
+        let open = open_edge_windows(tx, scope_kind, artifact_id, branch, chunk)?;
+        let mut to_close = Vec::new();
+        let mut values = Vec::with_capacity(chunk.len() * EDGE_COLUMNS);
+        for ((edge, overlap), open_start) in chunk.iter().zip(overlaps).zip(open) {
+            let relation_kind = edge.relation_kind.as_deref().unwrap_or("");
+            let new_start = edge.version.version_start.value();
+            let new_end = edge.version.version_end.map(Snapshot::value);
+            if let Some(prior) = overlap {
+                return Err(edge_overlap_error(
+                    edge,
+                    relation_kind,
+                    new_start,
+                    new_end,
+                    prior,
+                ));
+            }
+            let from_id = edge.from.as_str();
+            windows_closed += match open_window_step(
+                from_id,
+                "committed edge apply",
+                open_start,
+                new_start,
+                new_end,
+            )? {
+                OpenWindowStep::InPlace(closed) => closed,
+                OpenWindowStep::Close { open_start } => {
+                    let identity = (
+                        from_id,
+                        edge.to.as_str(),
+                        edge.edge_family.as_str(),
+                        relation_kind,
+                    );
+                    to_close.push((identity, open_start, new_start));
+                    1
+                }
+            };
+            values.extend(edge_row(scope_kind, artifact_id, branch, edge)?);
+        }
+        for (identity, open_start, new_start) in to_close {
+            close_edge_window_at(
+                tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                identity,
+                open_start,
+                new_start,
+            )?;
+        }
+        write_edge_chunk(tx, chunk.len(), values)?;
+    }
+    Ok(windows_closed)
+}
+
+/// Writes one chunk of edge rows, bound in [`EDGE_UPSERT_SQL`]'s column
+/// order, in one statement.
+fn write_edge_chunk(
+    tx: &Connection,
+    rows: usize,
+    values: Vec<rusqlite::types::Value>,
+) -> Result<(), SqliteError> {
+    with_chunk_statement(
+        tx,
+        rows,
+        FRESH_EDGE_ROWS,
+        &FULL_FRESH_EDGE_SQL,
+        edge_upsert_rows_sql,
+        |stmt| {
+            stmt.execute(rusqlite::params_from_iter(values))?;
+            Ok(())
+        },
+    )
+}
+
+/// The open-window read of [`close_open_edge_window`] for a chunk of `rows`
+/// edge identities: each one's open start, by its index in the chunk.
+fn open_edge_windows_sql(rows: usize) -> String {
+    format!(
+        concat!(
+            "WITH b(b_i, b_from, b_to, b_family, b_relation) AS (VALUES {}) ",
+            "SELECT b.b_i, e.version_start FROM b CROSS JOIN edges AS e ",
+            "WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3 ",
+            "AND e.from_id = b.b_from AND e.to_id = b.b_to ",
+            "AND e.edge_family = b.b_family AND e.relation_kind = b.b_relation AND ",
+            window_open!("e.")
+        ),
+        chunk_values(rows, 4)
+    )
+}
+
+/// [`open_edge_windows_sql`] for a full chunk, the one text kept cached.
+pub(crate) static FULL_OPEN_EDGE_WINDOWS_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| open_edge_windows_sql(FRESH_EDGE_ROWS));
+
+/// The closed-history read of [`reject_closed_edge_window_overlap`] for a
+/// chunk of `rows` edge identities: every closed window each incoming window
+/// overlaps, earliest first, by the identity's index in the chunk.
+fn closed_edge_overlaps_sql(rows: usize) -> String {
+    format!(
+        concat!(
+            "WITH b(b_i, b_from, b_to, b_family, b_relation, b_s, b_e) AS (VALUES {}) ",
+            "SELECT b.b_i, e.version_start, e.version_end FROM b CROSS JOIN edges AS e ",
+            "WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3 ",
+            "AND e.from_id = b.b_from AND e.to_id = b.b_to ",
+            "AND e.edge_family = b.b_family AND e.relation_kind = b.b_relation ",
+            // As in the node read, the unary `+` keeps the version terms off
+            // every index.
+            "AND +e.version_end IS NOT NULL ",
+            "AND e.version_start <> b.b_s AND b.b_s < +e.version_end ",
+            "AND (b.b_e IS NULL OR e.version_start < b.b_e) ",
+            "ORDER BY b.b_i, e.version_start"
+        ),
+        chunk_values(rows, 6)
+    )
+}
+
+/// [`closed_edge_overlaps_sql`] for a full chunk, the one text kept cached.
+pub(crate) static FULL_CLOSED_EDGE_OVERLAPS_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| closed_edge_overlaps_sql(FRESH_EDGE_ROWS));
+
+/// The identity parameters of one edge, the stand-in `""` for no relation
+/// kind included.
+fn edge_identity_values(edge: &Edge) -> [rusqlite::types::Value; 4] {
+    use rusqlite::types::Value;
+    [
+        Value::Text(edge.from.as_str().to_owned()),
+        Value::Text(edge.to.as_str().to_owned()),
+        Value::Text(edge.edge_family.as_str().to_owned()),
+        Value::Text(edge.relation_kind.as_deref().unwrap_or("").to_owned()),
+    ]
+}
+
+/// Each chunk edge's open start, when its identity has an open row.
+fn open_edge_windows(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    chunk: &[Edge],
+) -> Result<Vec<Option<i64>>, SqliteError> {
+    let mut params = scope_values(scope_kind, artifact_id, branch);
+    for edge in chunk {
+        params.extend(edge_identity_values(edge));
+    }
+    with_chunk_statement(
+        tx,
+        chunk.len(),
+        FRESH_EDGE_ROWS,
+        &FULL_OPEN_EDGE_WINDOWS_SQL,
+        open_edge_windows_sql,
+        |stmt| first_per_row(stmt, params, chunk.len(), |row| row.get(1)),
+    )
+}
+
+/// The earliest closed window each chunk edge's window overlaps, if any.
+fn closed_edge_overlaps(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    chunk: &[Edge],
+) -> Result<Vec<Option<PriorWindow>>, SqliteError> {
+    use rusqlite::types::Value;
+    let mut params = scope_values(scope_kind, artifact_id, branch);
+    for edge in chunk {
+        params.extend(edge_identity_values(edge));
+        params.push(Value::Integer(edge.version.version_start.value()));
+        params.push(
+            edge.version
+                .version_end
+                .map_or(Value::Null, |end| Value::Integer(end.value())),
+        );
+    }
+    with_chunk_statement(
+        tx,
+        chunk.len(),
+        FRESH_EDGE_ROWS,
+        &FULL_CLOSED_EDGE_OVERLAPS_SQL,
+        closed_edge_overlaps_sql,
+        |stmt| {
+            first_per_row(stmt, params, chunk.len(), |row| {
+                Ok((row.get(1)?, row.get(2)?))
+            })
+        },
+    )
 }
 
 /// One edge's row, in [`EDGE_UPSERT_SQL`]'s column order. Both the row-by-row
@@ -5277,36 +5828,97 @@ fn close_open_node_window(
             None => None,
         }
     };
+    match open_window_step(
+        node_id,
+        "committed node apply",
+        open_start,
+        new_start,
+        new_end,
+    )? {
+        OpenWindowStep::InPlace(closed) => Ok(closed),
+        OpenWindowStep::Close { open_start } => {
+            close_node_window_at(
+                tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                node_id,
+                open_start,
+                new_start,
+            )?;
+            Ok(1)
+        }
+    }
+}
+
+/// What one row does to its identity's open window. The row-by-row and the
+/// batched write both decide through [`open_window_step`], so the two cannot
+/// differ on a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenWindowStep {
+    /// No separate close runs. The count is what the row's own upsert closes:
+    /// 0 with no open row or on a same-start re-open, 1 when a same-start row
+    /// carries a `version_end` and the upsert closes the window in place.
+    InPlace(u64),
+    /// The open row starting at `open_start` closes at the row's own start.
+    Close { open_start: i64 },
+}
+
+/// Decides what a row starting at `new_start` does to the open window of its
+/// identity `id`, which starts at `open_start` when one is open.
+///
+/// # Errors
+/// [`SqliteError::CasDrift`] when the open row is a live GDD working row;
+/// [`SqliteError::Snapshot`] when the row is not strictly forward of it.
+fn open_window_step(
+    id: &str,
+    apply: &str,
+    open_start: Option<i64>,
+    new_start: i64,
+    new_end: Option<i64>,
+) -> Result<OpenWindowStep, SqliteError> {
     let Some(open_start) = open_start else {
         // No prior open row for this identity — nothing to close.
-        return Ok(0);
+        return Ok(OpenWindowStep::InPlace(0));
     };
 
-    // AF7(h): a committed apply must not close a LIVE working open row into the
+    // A committed apply must not close a LIVE working open row into the
     // committed band — that is a mid-session GDD edit only
     // advance_working/promote_working may move.
     reject_working_clobber(
-        node_id,
+        id,
         open_start,
         WindowBound::Start,
-        "committed node apply",
+        apply,
         ClobberRemedy::Ingest,
     )?;
 
     if open_start == new_start {
-        // SAME `version_start`: no separate close runs here — the caller's
+        // SAME `version_start`: no separate close runs — the caller's
         // `ON CONFLICT` upsert rewrites the row in place. But if the incoming row
         // carries a `version_end` while the open row had none, that upsert
-        // TRANSITIONS the window open→closed, a real close the count must reflect
-        // (NO SILENT CAPS, fixB / sol-d1-8). A same-start re-OPEN (`new_end` None)
-        // is genuinely idempotent → 0.
-        return Ok(u64::from(new_end.is_some()));
+        // TRANSITIONS the window open→closed, a real close the count must
+        // reflect. A same-start re-OPEN (`new_end` None) is idempotent → 0.
+        return Ok(OpenWindowStep::InPlace(u64::from(new_end.is_some())));
     }
 
     // Enforce forward-only via the domain model's own guard — never a raw
     // comparison re-derived here.
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
+    Ok(OpenWindowStep::Close { open_start })
+}
 
+/// Closes the open node row of `node_id` that starts at `open_start`, at
+/// `new_start`.
+fn close_node_window_at(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    node_id: &str,
+    open_start: i64,
+    new_start: i64,
+) -> Result<(), SqliteError> {
     tx.prepare_cached(node_rows::CLOSE_AT_APPLY_SQL)?.execute((
         new_start,
         scope_kind,
@@ -5315,8 +5927,7 @@ fn close_open_node_window(
         node_id,
         open_start,
     ))?;
-
-    Ok(1)
+    Ok(())
 }
 
 /// Edge counterpart of [`close_open_node_window`] — identical shape, keyed
@@ -5365,29 +5976,44 @@ fn close_open_edge_window(
             None => None,
         }
     };
-    let Some(open_start) = open_start else {
-        return Ok(0);
-    };
-
-    // AF7(h) edge counterpart: a committed apply must not close a
-    // LIVE working open EDGE row into the committed band. `from_id` names it.
-    reject_working_clobber(
+    // A live working open EDGE row is refused as a node row is; `from_id`
+    // names it.
+    match open_window_step(
         from_id,
-        open_start,
-        WindowBound::Start,
         "committed edge apply",
-        ClobberRemedy::Ingest,
-    )?;
-
-    if open_start == new_start {
-        // Mirror of `close_open_node_window`: a same-start row carrying a
-        // `version_end` is closed in place by the caller's upsert (count it,
-        // fixB / sol-d1-8); a same-start re-open is idempotent (0).
-        return Ok(u64::from(new_end.is_some()));
+        open_start,
+        new_start,
+        new_end,
+    )? {
+        OpenWindowStep::InPlace(closed) => Ok(closed),
+        OpenWindowStep::Close { open_start } => {
+            close_edge_window_at(
+                tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                (from_id, to_id, edge_family, relation_kind),
+                open_start,
+                new_start,
+            )?;
+            Ok(1)
+        }
     }
+}
 
-    SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
-
+/// Closes the open edge row of `identity` (`from_id`, `to_id`,
+/// `edge_family`, `relation_kind`) that starts at `open_start`, at
+/// `new_start`.
+fn close_edge_window_at(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    identity: (&str, &str, &str, &str),
+    open_start: i64,
+    new_start: i64,
+) -> Result<(), SqliteError> {
+    let (from_id, to_id, edge_family, relation_kind) = identity;
     tx.prepare_cached(edge_rows::CLOSE_AT_APPLY_SQL)?.execute((
         new_start,
         scope_kind,
@@ -5399,8 +6025,7 @@ fn close_open_edge_window(
         relation_kind,
         open_start,
     ))?;
-
-    Ok(1)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -6107,6 +6732,416 @@ mod tests {
             assert_eq!(row.get::<i64>(1).unwrap(), 3);
             assert_eq!(row.get::<Option<i64>>(2).unwrap(), None);
             assert!(rows.next().await.unwrap().is_none());
+        }
+    }
+
+    /// The ingest checkpoint's write body, in one `IMMEDIATE` transaction,
+    /// with the caller choosing how a scope holding rows is written.
+    async fn ingest_write(
+        storage: &SqliteStorage,
+        cs: ChangeSet,
+        held: HeldScopeWrite,
+    ) -> Result<ApplyReport, SqliteError> {
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let batch_version = prevalidate_apply_batch(&cs)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let report = write_prevalidated_batch(&tx, &cs, batch_version, held)?;
+                tx.commit()?;
+                Ok(report)
+            })
+            .await
+    }
+
+    /// A re-ingest of a scope holding rows reads every chunk's windows in one
+    /// statement per read and writes the chunk in one statement, on the same
+    /// cached texts as a fresh scope's write. Two full chunks and a tail: the
+    /// full-chunk texts are the widest binds of the write, so this also
+    /// proves they fit SQLite's bound-parameter limit. A plain `apply`, the
+    /// route the board writes through, still writes row by row.
+    #[tokio::test]
+    async fn a_restate_on_a_scope_holding_rows_runs_the_many_row_write() {
+        const ROWS: usize = 2 * FRESH_NODE_ROWS + 9;
+        let rows = i32::try_from(ROWS).expect("small");
+        let chunk = i32::try_from(FRESH_NODE_ROWS).expect("small");
+        let storage = store().await;
+        let main = artifact();
+        storage
+            .apply(chain_on(&main, 1, ROWS, "first"))
+            .await
+            .expect("fresh scope at v1");
+        let node_writes = cached_runs(&storage, &FULL_FRESH_NODE_SQL).await;
+        let edge_writes = cached_runs(&storage, &FULL_FRESH_EDGE_SQL).await;
+
+        let report = ingest_write(
+            &storage,
+            chain_on(&main, 2, ROWS, "second"),
+            HeldScopeWrite::Batched,
+        )
+        .await
+        .expect("restate at v2");
+        assert_eq!(
+            report.windows_closed,
+            2 * ROWS as u64,
+            "every v1 window closed"
+        );
+        assert_eq!(
+            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await - node_writes,
+            2 + 4 * chunk,
+            "two full node chunks, each new row firing its two insert triggers"
+        );
+        assert_eq!(
+            cached_runs(&storage, &FULL_FRESH_EDGE_SQL).await - edge_writes,
+            2 + 2 * chunk,
+            "two full edge chunks, each new row firing its snapshot-time trigger"
+        );
+        for sql in [
+            &*FULL_OPEN_NODE_WINDOWS_SQL,
+            &*FULL_CLOSED_NODE_OVERLAPS_SQL,
+            &*FULL_OPEN_EDGE_WINDOWS_SQL,
+            &*FULL_CLOSED_EDGE_OVERLAPS_SQL,
+        ] {
+            assert_eq!(
+                cached_runs(&storage, sql).await,
+                2,
+                "one read per full chunk"
+            );
+        }
+        for sql in [
+            NODE_UPSERT_SQL,
+            OPEN_NODE_WINDOW_SQL,
+            CLOSED_WINDOW_OVERLAP_SQL,
+            EDGE_UPSERT_SQL,
+        ] {
+            assert_eq!(
+                cached_runs(&storage, sql).await,
+                0,
+                "no row read or written alone"
+            );
+        }
+
+        storage
+            .apply(chain_on(&main, 3, ROWS, "third"))
+            .await
+            .expect("plain apply at v3");
+        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
+        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 2 * rows);
+    }
+
+    /// Writes `cs` as the ingest checkpoint does, `held` choosing how a scope
+    /// holding rows is written, and renders the whole outcome or the error.
+    async fn write_held(
+        storage: &SqliteStorage,
+        cs: ChangeSet,
+        held: HeldScopeWrite,
+    ) -> Result<String, String> {
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let batch_version = prevalidate_apply_batch(&cs)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+                let outcome = write_batch_with(
+                    &tx,
+                    &cs,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    batch_version,
+                    true,
+                    held,
+                )?;
+                tx.commit()?;
+                Ok(format!("{outcome:?}"))
+            })
+            .await
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    /// Seeds two stores alike (`seed` by `apply`, `raw` by the raw seed),
+    /// writes `batch` into one row by row and into the other batched, and
+    /// asserts both give the same outcome or error and store the same rows:
+    /// every node and edge column and rowid, the keyword index, the receipt
+    /// generations and the snapshot rows. Snapshot rows are compared as a set
+    /// without their time: the batched write runs a chunk's closes before its
+    /// upserts, so a snapshot row can be inserted by another statement first.
+    async fn the_two_writes_agree(
+        seed: &[ChangeSet],
+        raw: &[ChangeSet],
+        batch: &ChangeSet,
+    ) -> Result<String, String> {
+        let mut seen = Vec::new();
+        for held in [HeldScopeWrite::RowByRow, HeldScopeWrite::Batched] {
+            let storage = store().await;
+            storage
+                .ensure_work_receipt_schema()
+                .await
+                .expect("receipt triggers");
+            for cs in seed {
+                storage.apply(cs.clone()).await.expect("seed");
+            }
+            for cs in raw {
+                storage.seed_raw(cs.clone()).await.expect("raw seed");
+            }
+            let result = write_held(&storage, batch.clone(), held).await;
+            let mut words = Vec::new();
+            for word in ["first", "later", "second", "fn", "n7", "n506"] {
+                words.push(keyword_hits(&storage, word).await);
+            }
+            storage
+                .conn
+                .execute(
+                    "INSERT INTO nodes_fts(nodes_fts, rank) VALUES ('integrity-check', 1)",
+                    (),
+                )
+                .await
+                .expect("the index matches the rows it covers");
+            seen.push((
+                result,
+                stored_node_rows(&storage).await,
+                stored_edge_rows(&storage).await,
+                words,
+            ));
+        }
+        let batched = seen.pop().expect("batched");
+        let row_by_row = seen.pop().expect("row by row");
+        assert_eq!(batched, row_by_row);
+        batched.0
+    }
+
+    /// The node and edge of chain row `i` of [`chain_on`], with their
+    /// window set to `window`.
+    fn chain_row(cs: &ChangeSet, i: usize, window: SnapshotWindow) -> (Node, Edge) {
+        let mut node = cs.nodes[i].clone();
+        node.version = window;
+        let mut edge = cs.edges[i].clone();
+        edge.version = window;
+        (node, edge)
+    }
+
+    /// A re-ingest restating a scope holding rows stores exactly what the
+    /// row-by-row write stores, in one batch holding every case the write
+    /// decides: a forward close, a forward row that arrives closed, a
+    /// same-start re-open, a same-start row with an end, a new identity, an
+    /// identity whose only history is closed, and an eviction that retires
+    /// some located rows and re-adds others. Large enough for a full chunk
+    /// and a tail.
+    #[tokio::test]
+    async fn the_batched_restate_stores_exactly_what_the_row_write_stores() {
+        const ROWS: usize = FRESH_NODE_ROWS + 40;
+        let main = artifact();
+        let open = |at: i64| SnapshotWindow::open(Snapshot::new(at));
+        let closed = |at: i64, end: i64| open(at).close(Snapshot::new(end)).expect("window");
+        let located = located_node(1, REGION_A).core.locator;
+
+        let mut first = chain_on(&main, 1, ROWS, "first");
+        for node in &mut first.nodes[..20] {
+            node.core.locator.clone_from(&located);
+        }
+        // Rows open at 5 for the same-start cases, and a closed history.
+        let later = chain_on(&main, 5, ROWS, "later");
+        let mut same = ChangeSet {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            ..later.clone()
+        };
+        for i in ROWS - 20..ROWS {
+            let (mut node, mut edge) = chain_row(&later, i, open(5));
+            node.core.id = NodeIdBuilder::new(&main).segment(format!("s{i}")).build();
+            edge.from = node.core.id.clone();
+            same.nodes.push(node);
+            same.edges.push(edge);
+        }
+        let history = ChangeSet {
+            nodes: vec![{
+                let mut node = node_at(1);
+                node.core.id = NodeIdBuilder::new(&main).segment("history").build();
+                node.version = closed(1, 3);
+                node
+            }],
+            edges: Vec::new(),
+            ..later.clone()
+        };
+
+        let mut batch = ChangeSet {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            evict_file_paths: vec!["src/lib.rs".into()],
+            ..later.clone()
+        };
+        for i in (0..10).chain(20..ROWS - 20) {
+            let window = if i % 50 == 0 { closed(5, 6) } else { open(5) };
+            let (mut node, edge) = chain_row(&later, i, window);
+            if i < 10 {
+                node.core.locator.clone_from(&located);
+            }
+            batch.nodes.push(node);
+            batch.edges.push(edge);
+        }
+        for (i, (node, edge)) in same.nodes.iter().zip(&same.edges).enumerate() {
+            let window = if i % 2 == 0 { open(5) } else { closed(5, 7) };
+            let mut node = node.clone();
+            node.version = window;
+            node.core.content = Some(format!("fn second{i}() {{ second }}"));
+            let mut edge = edge.clone();
+            edge.version = window;
+            batch.nodes.push(node);
+            batch.edges.push(edge);
+        }
+        for i in 0..10 {
+            let mut node = node_at(5);
+            node.core.id = NodeIdBuilder::new(&main).segment(format!("new{i}")).build();
+            node.core.content = Some(format!("fn new{i}() {{ second }}"));
+            let mut edge = edge_at("next", 5, None);
+            edge.from = node.core.id.clone();
+            batch.nodes.push(node);
+            batch.edges.push(edge);
+        }
+        let mut readded = history.nodes[0].clone();
+        readded.version = open(4);
+        batch.nodes.push(readded);
+
+        let outcome = the_two_writes_agree(&[first, same], &[history], &batch)
+            .await
+            .expect("the restate lands");
+        assert!(outcome.contains("windows_closed: "), "{outcome}");
+    }
+
+    /// A refused restate fails the same way on both writes: the same error,
+    /// for the same row, the first failing row by batch order, in the first
+    /// chunk and in the tail.
+    #[tokio::test]
+    async fn the_batched_restate_refuses_what_the_row_write_refuses() {
+        const ROWS: usize = FRESH_NODE_ROWS + 40;
+        let main = artifact();
+        let open = |at: i64| SnapshotWindow::open(Snapshot::new(at));
+        let closed = |at: i64, end: i64| open(at).close(Snapshot::new(end)).expect("window");
+        let id = |segment: &str| NodeIdBuilder::new(&main).segment(segment).build();
+        let lone = |segment: &str, window: SnapshotWindow| {
+            let mut node = node_at(1);
+            node.core.id = id(segment);
+            node.version = window;
+            node
+        };
+        let scope_of = |nodes: Vec<Node>| ChangeSet {
+            scope: Scope::Artifact(main.clone()),
+            evict_file_paths: Vec::new(),
+            nodes,
+            edges: Vec::new(),
+        };
+        let working = Snapshot::working(1, 1).expect("working").value();
+        let committed = Snapshot::committed(2).expect("committed").value();
+        let seed = vec![
+            chain_on(&main, 1, ROWS, "first"),
+            scope_of(vec![lone("ahead", open(7))]),
+        ];
+        let raw = vec![
+            scope_of(vec![lone("history", closed(1, 3))]),
+            scope_of(vec![lone("history", closed(3, 5))]),
+            scope_of(vec![lone("working", open(working))]),
+        ];
+        let restated = chain_on(&main, 5, ROWS, "second");
+
+        // Each case: the row put at `at` in the restate, and what the error
+        // must name.
+        let cases: [(&str, Node, usize, &str); 5] = [
+            ("backward", lone("ahead", open(6)), 3, "Snapshot"),
+            (
+                "earliest closed overlap",
+                lone("history", open(2)),
+                3,
+                "overlaps the closed window [1,3)",
+            ),
+            ("in the tail", lone("history", open(2)), ROWS - 2, "[1,3)"),
+            (
+                "working open row",
+                lone("working", open(committed)),
+                3,
+                "WorkingBandClobber",
+            ),
+            ("first of two", lone("ahead", open(6)), 2, "Snapshot"),
+        ];
+        for (case, row, at, names) in cases {
+            let mut batch = restated.clone();
+            batch.nodes.insert(at, row);
+            if case == "first of two" {
+                batch.nodes.insert(at + 1, lone("history", open(2)));
+            }
+            let error = the_two_writes_agree(&seed, &raw, &batch)
+                .await
+                .expect_err(case);
+            assert!(error.contains(names), "{case}: {error}");
+        }
+
+        // Edges fail alike too: one written backward of its open row, and
+        // one inside the closed window its identity's later row closed.
+        let mut far = edge_at("far", 9, None);
+        far.from = id("ahead");
+        let mut ahead = restated.clone();
+        ahead.nodes.clear();
+        let mut moved = restated.edges[3].clone();
+        moved.version = open(9);
+        ahead.edges = vec![far.clone(), moved.clone()];
+        for (case, mut edge, names) in [
+            ("edge backward", far, "Snapshot"),
+            (
+                "edge inside a closed window",
+                moved,
+                "overlaps the closed window [1,9)",
+            ),
+        ] {
+            edge.version = open(4);
+            let mut batch = restated.clone();
+            batch.edges.insert(3, edge);
+            if case == "edge inside a closed window" {
+                batch.edges.remove(4);
+            }
+            let error = the_two_writes_agree(&[seed[0].clone(), ahead.clone()], &[], &batch)
+                .await
+                .expect_err(case);
+            assert!(error.contains(names), "{case}: {error}");
+        }
+    }
+
+    /// Every chunk read searches the table by its primary key, one identity
+    /// at a time, never a scan of the scope. Checked without statistics and
+    /// with them, since either is how a store plans.
+    #[tokio::test]
+    async fn every_chunk_read_searches_by_identity() {
+        let storage = store().await;
+        storage
+            .apply(chain_on(&artifact(), 1, 40, "plan"))
+            .await
+            .expect("rows to plan over");
+        for analysed in [false, true] {
+            if analysed {
+                storage
+                    .conn
+                    .execute_batch("ANALYZE")
+                    .await
+                    .expect("analyse");
+            }
+            for (sql, width, table, key) in [
+                (open_node_windows_sql(3), 1, "n", "node_id=?"),
+                (closed_node_overlaps_sql(3), 3, "n", "node_id=?"),
+                (open_edge_windows_sql(3), 4, "e", "from_id=?"),
+                (closed_edge_overlaps_sql(3), 6, "e", "from_id=?"),
+            ] {
+                let plan = plan_of(&storage, &sql, 3 + 3 * width).await;
+                assert!(
+                    plan.iter()
+                        .any(|line| line.starts_with(&format!("SEARCH {table} USING"))
+                            && line.contains(key)),
+                    "analysed={analysed}: {plan:?}"
+                );
+                assert!(
+                    !plan
+                        .iter()
+                        .any(|line| line.starts_with(&format!("SCAN {table}"))),
+                    "analysed={analysed}: {plan:?}"
+                );
+            }
         }
     }
 

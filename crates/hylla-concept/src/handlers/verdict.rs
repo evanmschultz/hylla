@@ -5,7 +5,7 @@
 //! [`ANALOGY_CANDIDATE`] edge per pair it keeps, carrying its cosine score and
 //! the embedding model. A judge reads the pairs still owed a verdict and writes
 //! one verdict edge per pair. The candidate edge is never closed, so every
-//! verdict sits beside the prefilter score that selected it (SPEC INV-122).
+//! verdict sits beside the prefilter score that selected it.
 //!
 //! A pair is compared only ACROSS artifacts: two senses whose expressing
 //! artifacts are disjoint. Concept rows carry no domain field, and the

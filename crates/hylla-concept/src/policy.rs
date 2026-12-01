@@ -21,6 +21,19 @@ pub trait SettingRows: Sync {
     async fn setting_value(&self, key: &str) -> Result<Option<serde_json::Value>, Self::Error>;
 }
 
+/// What a refusal for an absent analogy policy says: that one is needed, the
+/// settings `key` to declare, and the shape of its value. Every refusal for
+/// an absent policy renders this one text, so the words cannot drift apart.
+#[must_use]
+pub fn undeclared_policy_message(key: &str) -> String {
+    format!(
+        "concept linking needs per-model thresholds and a pair budget, and none are set. \
+         Set them in Settings > Models > Concept link thresholds, or set settings `{key}` \
+         to {{\"thresholds\": {{\"<model id>\": {{\"embed\": <0 to 1>, \"judge\": <0 to 1>}}}}, \
+         \"budget\": <pair budget, 1 or more>}}"
+    )
+}
+
 /// Why the declared analogy policy could not be read.
 #[derive(Debug, Error)]
 pub enum AnalogyPolicyError<E> {
@@ -28,7 +41,7 @@ pub enum AnalogyPolicyError<E> {
     #[error(transparent)]
     Rows(E),
     /// No analogy policy is declared. Nothing is compiled to stand in for it.
-    #[error("no concept analogy policy is declared under settings `{key}`")]
+    #[error("{}", undeclared_policy_message(key))]
     Undeclared {
         /// The settings key to declare.
         key: &'static str,
@@ -63,4 +76,28 @@ pub async fn analogy_policy<R: SettingRows + ?Sized>(
         key: CONCEPT_ANALOGY_POLICY_KEY,
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// The refusal for an absent policy renders the shared text, which names
+    /// the key and how to set it.
+    #[test]
+    fn an_undeclared_policy_renders_the_shared_text() {
+        let err = AnalogyPolicyError::<std::convert::Infallible>::Undeclared {
+            key: CONCEPT_ANALOGY_POLICY_KEY,
+        };
+        assert_eq!(
+            err.to_string(),
+            undeclared_policy_message(CONCEPT_ANALOGY_POLICY_KEY)
+        );
+        assert!(
+            err.to_string()
+                .contains("settings `concepts.analogy_policy` to {\"thresholds\"")
+        );
+    }
 }

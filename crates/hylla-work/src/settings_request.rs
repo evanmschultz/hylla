@@ -770,13 +770,20 @@ impl DecisionsAhead {
         self.by_question.get(question)
     }
 
-    /// The latest decision ahead on `card`, whose outcome its body shows.
+    /// The latest decision ahead on `card`, whose outcome its body shows. "Latest"
+    /// compares the parsed times ([`hylla_settings::rfc3339_instant`]), then the
+    /// question ids; a time that does not parse never wins over one that does.
     #[must_use]
     pub fn on_card(&self, card: &NodeId) -> Option<&DecidedAhead> {
         self.by_question
             .values()
             .filter(|d| d.card == *card)
-            .max_by(|a, b| a.decision.decided_at.cmp(&b.decision.decided_at))
+            .max_by_key(|d| {
+                (
+                    hylla_settings::rfc3339_instant(&d.decision.decided_at),
+                    &d.question,
+                )
+            })
     }
 
     /// Every card a decision is ahead on.
@@ -984,5 +991,84 @@ pub fn outcome_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String 
         format!("Approved: {} applied.", changes_count(shown))
     } else {
         "Denied: nothing changed.".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str) -> NodeId {
+        serde_json::from_value(serde_json::json!(id)).expect("a node id")
+    }
+
+    fn decided(question: &str, decided_at: &str) -> DecidedAhead {
+        DecidedAhead {
+            question: node(question),
+            card: node("card"),
+            asker: "builder-1".to_owned(),
+            to: Vec::new(),
+            answer_id: node(&format!("answer-{question}")),
+            decision: DecidedRequest {
+                request: question.to_owned(),
+                approved: true,
+                comment: None,
+                changed: 1,
+                decided_at: decided_at.to_owned(),
+                recipients: None,
+            },
+            answer: String::new(),
+            outcome: String::new(),
+        }
+    }
+
+    fn ahead(all: [DecidedAhead; 2]) -> DecisionsAhead {
+        DecisionsAhead {
+            by_question: all.into_iter().map(|d| (d.question.clone(), d)).collect(),
+            column: None,
+        }
+    }
+
+    /// The clock writes a time with its trailing zeros cut, so two times within
+    /// one second can differ in length and their text order is not their time
+    /// order. The latest decision wins by its time; on one instant the question
+    /// last in order wins; a time that does not parse never wins over one that
+    /// does. Each case's older decision has the larger question id, so a pick
+    /// that missed the time would choose it.
+    #[test]
+    fn the_latest_decision_on_a_card_is_latest_by_time_not_by_text() {
+        let at = |nanos: u32| {
+            time::OffsetDateTime::new_utc(
+                time::Date::from_calendar_date(2026, time::Month::December, 1).expect("date"),
+                time::Time::from_hms_nano(10, 0, 0, nanos).expect("time"),
+            )
+            .format(&time::format_description::well_known::Rfc3339)
+            .expect("format")
+        };
+        assert!(
+            at(123_450_000).ends_with(":00.12345Z"),
+            "the clock cuts zeros"
+        );
+        for (case, older, newer) in [
+            (
+                "a whole second, then half a second on",
+                at(0),
+                at(500_000_000),
+            ),
+            (
+                "a microsecond that ends in zero",
+                at(123_450_000),
+                at(123_457_000),
+            ),
+            ("one nanosecond apart", at(100), at(101)),
+            ("a time that does not parse", "not a time".to_owned(), at(0)),
+        ] {
+            let ahead = ahead([decided("q-9", &older), decided("q-2", &newer)]);
+            let latest = ahead.on_card(&node("card")).expect("a decision");
+            assert_eq!(latest.question, node("q-2"), "{case}");
+        }
+        let ahead = ahead([decided("q-2", &at(7)), decided("q-9", &at(7))]);
+        let latest = ahead.on_card(&node("card")).expect("a decision");
+        assert_eq!(latest.question, node("q-9"), "one instant");
     }
 }

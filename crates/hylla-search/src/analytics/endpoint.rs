@@ -17,6 +17,11 @@
 //! pay for payload it discards. They cannot disagree — the storage port holds
 //! the id read to the row read's own rows (`storage_contract_suite`), so the
 //! definition of present-at-pin stays single-sourced in SQL either way.
+//!
+//! A caller that already HOLDS the pin's node rows, because it drew them,
+//! judges an edge against those rows with [`judge_endpoints`] instead: a
+//! second drain of the same scope at the same pin would read every id again
+//! to learn what the caller already knows.
 
 use std::collections::{HashMap, HashSet};
 
@@ -59,8 +64,8 @@ pub(crate) struct NodeLabel {
 /// overlay as a plain half-open window. Every inequality comparator excludes the
 /// working band via `push_committed_only`. HEAD (`None`) is open windows only.
 ///
-/// `scope: None` spans every scope; the stream is drained to completion (SPEC
-/// §1.1.22 NO SILENT CAPS).
+/// `scope: None` spans every scope; the stream is drained to completion (NO
+/// SILENT CAPS).
 async fn drain_open_nodes(
     storage: &dyn Storage,
     scope: Option<Scope>,
@@ -132,6 +137,45 @@ pub(crate) async fn open_node_labels(
     at: Option<SnapshotPredicate>,
 ) -> Result<HashMap<NodeId, NodeLabel>, SearchError> {
     drain_open_nodes(storage, scope, at).await
+}
+
+/// Why an edge cannot be drawn: an endpoint is missing from the drawn rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndpointGap {
+    /// Every missing endpoint is a row the caller read and chose not to draw,
+    /// so widening the caller's filter would bring the edge back.
+    Filtered,
+    /// At least one endpoint is no row the caller read at the pin: outside the
+    /// scope, on a closed window, or an id no node carries.
+    Unresolved,
+}
+
+/// Judges an edge's two endpoints against node rows the caller already read at
+/// the edge read's own pin, with no storage read.
+///
+/// `drawn` holds the ids the caller shows; `filtered` the ids it read and
+/// dropped. `None` means both endpoints are drawn. An endpoint in neither set
+/// is never treated as present, which is the defence this module owes.
+///
+/// Unresolved wins over filtered: it is the cause widening a filter cannot fix,
+/// so naming the filtered cause would promise an edge that would not come back.
+pub(crate) fn judge_endpoints(
+    from: &NodeId,
+    to: &NodeId,
+    drawn: &HashSet<&NodeId>,
+    filtered: &HashSet<NodeId>,
+) -> Option<EndpointGap> {
+    let mut gap = None;
+    for endpoint in [from, to] {
+        if drawn.contains(endpoint) {
+            continue;
+        }
+        if !filtered.contains(endpoint) {
+            return Some(EndpointGap::Unresolved);
+        }
+        gap = Some(EndpointGap::Filtered);
+    }
+    gap
 }
 
 #[cfg(test)]
@@ -246,5 +290,36 @@ mod tests {
             at_committed, from_storage,
             "the helper is the storage node read; the band rule lives in SQL alone"
         );
+    }
+
+    /// Each endpoint case, in both positions: an endpoint in neither set is
+    /// reported unresolved and never counted drawn, and unresolved wins over a
+    /// filtered endpoint on the same edge.
+    #[test]
+    fn judge_endpoints_reports_an_endpoint_outside_the_held_rows() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/endpoint-fixture", "main").unwrap();
+        let id = |s: &str| NodeIdBuilder::new(&artifact).segment(s).build();
+        let (shown, dropped, gone) = (id("shown"), id("dropped"), id("gone"));
+        let drawn: HashSet<&NodeId> = [&shown].into_iter().collect();
+        let filtered: HashSet<NodeId> = [dropped.clone()].into_iter().collect();
+
+        let cases = [
+            (&shown, &shown, None),
+            (&shown, &dropped, Some(EndpointGap::Filtered)),
+            (&dropped, &shown, Some(EndpointGap::Filtered)),
+            (&dropped, &dropped, Some(EndpointGap::Filtered)),
+            (&shown, &gone, Some(EndpointGap::Unresolved)),
+            (&gone, &shown, Some(EndpointGap::Unresolved)),
+            (&dropped, &gone, Some(EndpointGap::Unresolved)),
+            (&gone, &dropped, Some(EndpointGap::Unresolved)),
+            (&gone, &gone, Some(EndpointGap::Unresolved)),
+        ];
+        for (from, to, want) in cases {
+            assert_eq!(
+                judge_endpoints(from, to, &drawn, &filtered),
+                want,
+                "{from:?} -> {to:?}"
+            );
+        }
     }
 }
