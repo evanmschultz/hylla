@@ -1,7 +1,7 @@
 import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import { toGraphology } from "./toGraphology";
-import { collectDescendants } from "./useFold";
+import { collectDescendants, foldsAbove } from "./useFold";
 
 /**
  * Fold-traversal correctness (node-env; no DOM). Locks `collectDescendants` —
@@ -128,5 +128,38 @@ describe("collectDescendants (fold subtree walk)", () => {
     );
     const hidden = collectDescendants(g, new Set(["a", "b"]));
     expect([...hidden].sort()).toEqual(["a", "b"]);
+  });
+});
+
+describe("foldsAbove (the folds a pinned node opens)", () => {
+  // a holds b, b holds c, x also holds c; y stands apart.
+  const g = toGraphology(
+    view(
+      [
+        node("a", true),
+        node("b", true),
+        node("c"),
+        node("x", true),
+        node("y", true),
+      ],
+      [edge("a", "b"), edge("b", "c"), edge("x", "c")],
+    ),
+  );
+
+  it("names every folded root above the node, on every path up", () => {
+    expect(
+      [...foldsAbove(g, new Set(["a", "b", "x", "y"]), "c")].sort(),
+    ).toEqual(["a", "b", "x"]);
+  });
+
+  it("names nothing for a node no fold hides, and ends on a cycle", () => {
+    expect(foldsAbove(g, new Set(["y"]), "c").size).toBe(0);
+    const loop = toGraphology(
+      view(
+        [node("p", true), node("q", true)],
+        [edge("p", "q"), edge("q", "p")],
+      ),
+    );
+    expect([...foldsAbove(loop, new Set(["p"]), "q")]).toEqual(["p"]);
   });
 });
