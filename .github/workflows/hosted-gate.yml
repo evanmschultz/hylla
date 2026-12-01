@@ -308,9 +308,10 @@ jobs:
                       rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-
 
             # Not install-action: it has no manifest for this version, so cargo install --locked, as xtask's
-            # own hint says. A restored cache already holds it, and cargo install then does nothing.
+            # own hint says. A restored cache already holds the program but not cargo's install record,
+            # so the step installs only when the program is missing.
             - name: Install cargo-shear
-              run: cargo install --locked cargo-shear --version =1.14.1
+              run: test -x "$HOME/.cargo/bin/cargo-shear" || cargo install --locked cargo-shear --version =1.14.1
 
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -568,6 +569,12 @@ jobs:
               with:
                   tool: cargo-nextest@0.9.146
                   fallback: none
+
+            # xtask's own tests ask for this exact CPython.
+            - name: Install Python
+              uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+              with:
+                  python-version: 3.14.10
 
             # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
             # setup-node's pnpm cache asks pnpm where its store is.
