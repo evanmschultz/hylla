@@ -119,7 +119,7 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   card in the same turn: what it is, where, why it is wrong, and how big the fix looks. Go on with
   your own piece.
 - A plain, small fix goes only to the orch that owns the queue row. That orch has it done then or soon after, when it fits the
-  developer's intent, and notes it on the progress card.
+  developer's intent, and notes it on the card the finder posted.
 - A complex or heavy one goes to the developer, with the research and a recommendation: you post
   the Q card, and the orch that owns the queue row adds its view there.
 - Do not fix it yourself beyond the module you are already touching, unless that orch or the developer
@@ -178,8 +178,8 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   Write more in chat only when the developer asks there.
 - One exception: if your connection to the board is lost, say so at once in chat, in one line that
   ends your turn, so the developer's terminal notifies him. Write nothing else in chat. When the
-  connection is back, put what you did meanwhile on the progress card.
-  (card progress-where-we-are-and-how-we-move-again-2026-11-19)
+  connection is back, put what you did meanwhile on the card of your piece or duty.
+  (card 11e50d79-27d4-4b1f-8eeb-dd3657fa2470)
 - Your orch is the owner of your queue row. An orch takes a row over by writing its name as
   owner; the board tells the one who had it and you. The duties only one orch holds at a time (the
   gate and landing, filing his answers and the queue, the daily audit) are standing
@@ -227,9 +227,9 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   correct or extend a question by a comment: he cannot read comments beside a question. This rule
   must be rewritten soon, shorter and narrower.
 - If orch has not answered within 30 minutes of your addressed line on a thing only orch can do (a
-  gate round, a branch, a landing, a merge of main into your lane), write one line on the progress
-  card, addressed to every orch, with a link to the card that holds your ask. Write it once, and go
-  on with your other work meanwhile. (card q-retro-orch-three-proposals-2026-11-23)
+  gate round, a branch, a landing, a merge of main into your lane), write one line on the card
+  that holds your ask, addressed to every orch. Write it once, and go on with your other work
+  meanwhile. (card q-retro-orch-three-proposals-2026-11-23)
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
   wrong, the fix you have already started, and what you changed so that it cannot happen again.
   Then make a card on which the developer says whether he agrees.
@@ -403,7 +403,7 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
 - While a gate round runs, start no `cargo xtask ci-job tauri-suites`: two checkouts give their test
   apps the same ids and each run fails the other (card
   gate-red-r875-two-tauri-suite-runs-at-once-share-test-app-ids-and-fail-each-other-2026-11-24).
-  Orch writes on the progress card when a round starts and when it has ended.
+  Orch writes on the card of the gate's standing row when a round starts and when it has ended.
 
 ### Heavy runs: which route
 
@@ -546,7 +546,7 @@ Every agreed step, finding or promise becomes a card with a named owner in the s
 
 No agent sits idle behind a block. Tell your orch the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for your orch. The orch that owns the queue row reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.
 
-An agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to every orch: "stopped by the developer's hand, waiting for his word". It starts no work after that until he speaks in its terminal. This stop is not a block: no orch dispatches work for it.
+An agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the card of its piece or duty, addressed to every orch: "stopped by the developer's hand, waiting for his word". It starts no work after that until he speaks in its terminal. This stop is not a block: no orch dispatches work for it.
 
 Archive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.
 
