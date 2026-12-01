@@ -492,6 +492,32 @@ impl SqliteStorage {
             .await
     }
 
+    /// Gives up the scope if `owner` holds it, at any epoch: the lease a
+    /// claim wrote whose answer its caller dropped. Returns whether it did.
+    /// The epoch stays, so the next claim raises it.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_embed_release_owner(
+        &self,
+        scope: &Scope,
+        owner: &str,
+    ) -> Result<bool, SqliteError> {
+        let key = ScopeKey::of(scope);
+        let owner = owner.to_owned();
+        self.conn
+            .with_conn(move |conn| {
+                Ok(conn.execute(
+                    &format!(
+                        "UPDATE board_embed_state SET owner = NULL, lease_until_ms = NULL
+                         WHERE {KEY_WHERE} AND owner = ?4"
+                    ),
+                    (key.kind, &key.artifact, &key.branch, &owner),
+                )? == 1)
+            })
+            .await
+    }
+
     /// The scope's row as search and counts need it, with the lease judged at
     /// `now_ms`. A scope with no row has no model and no valid vectors.
     ///
