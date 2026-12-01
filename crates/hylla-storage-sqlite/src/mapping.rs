@@ -90,6 +90,9 @@ impl SqliteStorage {
     ///   non-NULL `version` but a NULL `scheme` — a STALE pre-discriminator row
     ///   whose encoding is unknowable; fails LOUD naming re-ingest, NEVER a
     ///   silent scheme default.
+    /// - [`SqliteError::CorruptRow`] naming the artifact, branch, snapshot and
+    ///   release of a row that keeps the bit-packed token because the decimal
+    ///   form cannot hold its number; it refuses only a read that reaches it.
     /// - [`SqliteError::CorruptRow`] if `scheme` holds an unknown token, or if
     ///   `version` is NULL while `scheme` is non-NULL (a pairing this API cannot
     ///   write — a hand-corrupted row).
@@ -297,6 +300,16 @@ fn hydrate_snapshot_version(
     let version = match (version, scheme) {
         (None, None) => None,
         (Some(value), Some(scheme)) => {
+            if scheme == crate::schema::SEMVER_BITPACK_TOKEN {
+                return Err(SqliteError::CorruptRow(
+                    crate::schema::unreadable_bitpack_detail(
+                        "snapshot_versions",
+                        artifact,
+                        snapshot,
+                        value,
+                    ),
+                ));
+            }
             let scheme = VersionScheme::from_str(&scheme).map_err(|e| {
                 SqliteError::CorruptRow(format!(
                     "snapshot_versions row for {artifact} at snapshot {snapshot}: {e}"

@@ -1639,7 +1639,7 @@ mod tests {
         .expect_err("a major over 9222 must be rejected up-front");
         assert!(
             format!("{err:#}").contains("release-version"),
-            "error is the release-version pack failure: {err:#}"
+            "error is the release-version refusal: {err:#}"
         );
 
         // Band never consumed: the artifact row does not exist. If parsing had

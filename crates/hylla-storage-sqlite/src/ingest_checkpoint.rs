@@ -1166,6 +1166,17 @@ fn hydrate_publication_mapping(
                     format!("publication_mapping_version must be nonnegative, got {value}"),
                 ));
             }
+            if scheme == crate::schema::SEMVER_BITPACK_TOKEN {
+                return Err(corrupt(
+                    artifact,
+                    crate::schema::unreadable_bitpack_detail(
+                        "ingest_checkpoints",
+                        artifact,
+                        snapshot,
+                        value,
+                    ),
+                ));
+            }
             let scheme = VersionScheme::from_str(&scheme).map_err(|error| {
                 corrupt(
                     artifact,
