@@ -421,7 +421,7 @@ fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
         }
     });
     assert!(
-        matches!(ended, Err(ClientError::DaemonGone)),
+        matches!(ended, Err(ClientError::DaemonGone(_))),
         "{ended:?} after {took:?}"
     );
 
