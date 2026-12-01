@@ -4374,6 +4374,7 @@ mod tests {
         assert!(given.is_empty(), "no short id was given");
     }
 
+    // The name-lock read exists only on macOS: the tests gated for it start or draw an agent.
     /// A new start saves its call on its record; a saved start with no call of its own uses the
     /// call its record keeps, and one that gives the model uses its own model and keeps it in
     /// place of the old. The `codex` line has no board entry, so no mint runs, and its stand-in ends at
@@ -4381,6 +4382,7 @@ mod tests {
     ///
     /// Red: in `saved_call`, answer `Ok(asked.clone())` always, and the saved preview shows no
     /// model.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn the_call_is_kept_on_the_record_and_a_saved_start_asks_the_same() {
         let f = fixture().await;
@@ -4889,6 +4891,7 @@ mod tests {
     /// Red: in `run_child`, in the `Err(cause)` arm of `command.spawn()`, change
     /// `return Err(undone(settings, &short_id, folder.as_deref(), step, fault).await);` to
     /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_failed_spawn_removes_the_record() {
         let f = fixture().await;
@@ -5068,9 +5071,11 @@ mod tests {
     const BOUND: Duration = Duration::from_secs(10);
 
     /// How often a bounded poll looks again.
+    #[cfg(target_os = "macos")]
     const POLL: Duration = Duration::from_millis(20);
 
     /// Whether the record `short_id` reaches `want` within [`BOUND`].
+    #[cfg(target_os = "macos")]
     async fn reaches(f: &Fixture, short_id: &ShortId, want: AgentState) -> bool {
         let deadline = tokio::time::Instant::now() + BOUND;
         loop {
@@ -5256,6 +5261,7 @@ mod tests {
     /// Puts a stand-in for the program `word` in `folder` that waits for the file `gate`, writes
     /// `gate.seen` once it saw the gate, then exits 0. It gives up after about thirty seconds, so
     /// a failed test leaves no program behind.
+    #[cfg(target_os = "macos")]
     fn waiting_stand_in(folder: &Path, word: &str, gate: &Path) {
         let gate = gate.to_str().expect("utf8");
         let script = format!(
@@ -5274,6 +5280,7 @@ mod tests {
     ///
     /// Red: in `run_child`, change `let owner = tokio::spawn(own(owned, child, reply));` to
     /// `let owner = tokio::spawn(async {}); own(owned, child, reply).await;`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_dropped_launch_after_the_spawn_still_ends_the_record_when_the_program_ends() {
         let f = fixture().await;
@@ -5471,6 +5478,7 @@ mod tests {
     /// `source: watch.fault(LaunchStep::Mint, LaunchFault::Mint(Box::new(err))),` to
     /// `source: LaunchFault::Mint(Box::new(err)),`. Also red: in `Watch::during`, change
     /// `stopping(stopping_words(step));` to `let _ = stopping;`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn an_interrupt_during_the_mint_removes_the_record_and_the_run_folder() {
         let f = fixture().await;
@@ -5650,6 +5658,7 @@ mod tests {
     /// Red: in `new_start`, change
     /// `if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {` to
     /// `if let Some(signal) = None::<StopSignal> {`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn an_interrupt_after_the_prompt_file_on_a_new_start_removes_the_record() {
         let f = fixture().await;
@@ -5820,6 +5829,7 @@ mod tests {
     /// Red: in `run_begun`, change
     /// `if let Some(signal) = watch.arrived(LaunchStep::Spawn) {` to
     /// `if let Some(signal) = None::<StopSignal> {`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn an_interrupt_right_before_the_start_removes_the_record() {
         let f = fixture().await;
@@ -5860,6 +5870,7 @@ mod tests {
     ///
     /// Red: in `run_begun`, change `if let Some(signal) = watch.arrived(LaunchStep::Fill) {` to
     /// `if let Some(signal) = None::<StopSignal> {`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn an_interrupt_after_the_fill_removes_the_record_and_starts_nothing() {
         let f = fixture().await;
@@ -6191,6 +6202,7 @@ mod tests {
     ///
     /// Red: in `run_begun`, change `let fault = watch.fault(step, fault);` to
     /// `let fault = fault;`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn an_interrupt_during_a_failed_fill_gives_the_signals_fault() {
         let f = fixture().await;
@@ -6700,6 +6712,7 @@ mod tests {
     /// refusal whenever the model is `None` and the profile holds a `{model}` slot
     /// (`Template::holds_slot("model")`). Also red: in `seed/start_profiles.json`, change the
     /// `codex-model` place of `codex` to `"optional": false`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_codex_type_with_no_model_still_starts() {
         let f = fixture().await;
@@ -6840,6 +6853,7 @@ mod tests {
 
     /// Puts a stand-in for the program `word` in `folder` that writes the agent's name it was
     /// given into the file `written`.
+    #[cfg(target_os = "macos")]
     fn naming_stand_in(folder: &Path, word: &str, written: &Path) {
         let written = written.to_str().expect("utf8");
         let program = folder.join(word);
@@ -6854,6 +6868,7 @@ mod tests {
     /// it as `HYLLA_AGENT_NAME`.
     ///
     /// Red: in `new_start`, change `name: agent_name.map(str::to_owned),` to `name: None,`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_given_name_is_the_agents_name() {
         let f = fixture().await;
@@ -6968,6 +6983,7 @@ mod tests {
     /// Red: in `new_start`, change
     /// `return Err(undone(context.settings, &drawn.short_id, None, step, fault).await);` to
     /// `return Err(stop(step, RecordState::NoneSaved, fault));`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_refused_prompt_file_on_a_new_start_removes_the_record_drawn() {
         let f = fixture().await;
@@ -7201,6 +7217,7 @@ mod tests {
 
     /// Puts a stand-in wrapper `word` in `folder` that writes each argument it was given, with
     /// a NUL after each, into the file `written`, then exits 0.
+    #[cfg(target_os = "macos")]
     fn recording_wrapper(folder: &Path, word: &str, written: &Path) {
         let written = written.to_str().expect("utf8");
         std::fs::create_dir_all(folder).expect("the wrapper's folder");
@@ -7212,6 +7229,7 @@ mod tests {
     }
 
     /// The arguments a recording stand-in wrote into `written`, in order.
+    #[cfg(target_os = "macos")]
     fn recorded(written: &Path) -> Vec<String> {
         let text = std::fs::read_to_string(written).expect("the wrapper wrote its arguments");
         let mut args: Vec<String> = text.split('\0').map(str::to_owned).collect();
@@ -7243,6 +7261,7 @@ mod tests {
     /// Red: in `command_of`, change `command.args(spec.handed_on());` to
     /// `command.args(spec.wrappers.iter().skip(1));`. Also red: in `child_spec`, change
     /// `let at = start + wrappers.len();` to `let at = start;`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_wrapped_line_starts_the_wrapper_and_hands_it_the_bare_program_word() {
         let f = fixture().await;
@@ -7275,6 +7294,7 @@ mod tests {
     /// to `let later = self.wrappers.iter().skip(2).cloned();`. Also red: in `program_path`,
     /// change `if let Some(wrapper) = spec.wrappers.first() {` to
     /// `if let Some(wrapper) = spec.wrappers.last() {`.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn two_wrappers_start_the_first_and_later_words_are_not_looked_for() {
         let f = fixture().await;

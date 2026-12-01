@@ -96,6 +96,26 @@ fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
+/// Whether `pid` is gone within `bound`: ended and reaped. The daemon tells
+/// a shell's exit, and forgets a closed session, before its waiter reaps the
+/// shell, so for a moment after either the shell is a zombie, which signal 0
+/// still finds.
+fn reaped_within(pid: u32, bound: Duration) -> bool {
+    let deadline = Instant::now() + bound;
+    while alive(pid) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// How long a shell a client closed may stay unreaped after its exit is told.
+/// No reap is held for a client's close, so the waiter reaps the shell right
+/// after it tells the exit; the rest is slack for a loaded machine.
+const REAPED_AFTER_EXIT: Duration = Duration::from_secs(5);
+
 /// Output until `needle` appears; the typed command is echoed too, so needles
 /// are what only the shell's arithmetic prints.
 fn read_until(client: &mut Client, needle: &str) {
@@ -269,7 +289,10 @@ fn close_hangs_up_the_shell_and_its_exit_reaches_the_client() {
         }
     };
     assert_eq!(exit.signal, Some(libc::SIGHUP), "{exit:?}");
-    assert!(!alive(pid), "pid {pid} survived its close");
+    assert!(
+        reaped_within(pid, REAPED_AFTER_EXIT),
+        "pid {pid} survived its close"
+    );
     assert_eq!(list(&daemon.socket, TIMEOUT).expect("list"), []);
 }
 
@@ -284,7 +307,10 @@ fn a_shell_closed_by_a_client_that_left_is_not_kept_as_ended() {
     client.close().expect("close");
     drop(client);
     listed_until(&daemon.socket, "gone", <[Listed]>::is_empty);
-    assert!(!alive(pid), "pid {pid} survived its close");
+    assert!(
+        reaped_within(pid, REAPED_AFTER_EXIT),
+        "pid {pid} survived its close"
+    );
 }
 
 /// A client that hears the exit may be an app about to quit, or one that

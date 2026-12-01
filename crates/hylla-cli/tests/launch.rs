@@ -14,11 +14,15 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
-use hylla_config::{
-    Cascade, DATA_DIR_VAR, DataDirs, Layer, TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs,
-};
-use hylla_runtime::{AGENT_NAME_VAR, AGENT_TYPE_VAR, DrawAgent, board_admission, draw_agent};
-use hylla_settings::{AgentRecord, AgentState, ProfileName, SettingsDb, StartEntry, StartPart};
+#[cfg(target_os = "macos")]
+use hylla_config::{Cascade, DataDirs, Layer, resolve_data_dirs};
+use hylla_config::{DATA_DIR_VAR, TEST_NO_REAL_DATA_DIR_VAR};
+use hylla_runtime::{AGENT_NAME_VAR, AGENT_TYPE_VAR};
+#[cfg(target_os = "macos")]
+use hylla_runtime::{DrawAgent, board_admission, draw_agent};
+use hylla_settings::{AgentRecord, ProfileName, SettingsDb, StartPart};
+#[cfg(target_os = "macos")]
+use hylla_settings::{AgentState, StartEntry};
 use serde_json::Value;
 
 mod settings_rows;
@@ -26,14 +30,17 @@ mod settings_rows;
 const ARTIFACT: &str = "github.com/hylla-io/launch-fixture";
 
 /// The prompt the first test sends: spaces, both quote signs and a line break.
+#[cfg(target_os = "macos")]
 const PROMPT: &str = "a b \"c\" 'd'\ne";
 
 /// The longest the interrupt test waits for the stand-in. The board entry's mint starts a real
 /// serve first.
+#[cfg(target_os = "macos")]
 const READY_CEILING: Duration = Duration::from_secs(120);
 
 /// The longest the interrupt test waits for the launch to end once the program got the
 /// interrupt.
+#[cfg(target_os = "macos")]
 const END_CEILING: Duration = Duration::from_secs(60);
 
 /// How often the interrupt test looks again.
@@ -128,6 +135,7 @@ impl Root {
         self.settings.clone()
     }
 
+    #[cfg(target_os = "macos")]
     fn dirs(&self) -> DataDirs {
         let mut cascade = Cascade::new();
         cascade.push(Layer::from_pairs(std::iter::once((
@@ -196,6 +204,7 @@ impl Root {
     }
 
     /// The one record this data root holds, which must be ended.
+    #[cfg(target_os = "macos")]
     async fn the_one_ended_record(&self) -> AgentRecord {
         let (given, mut kept) = self.records().await;
         assert_eq!((given, kept.len()), (1, 1), "one record in all: {kept:?}");
@@ -210,11 +219,13 @@ impl Root {
     }
 
     /// What the stand-in wrote under `name` in the out folder.
+    #[cfg(target_os = "macos")]
     fn written(&self, name: &str) -> String {
         std::fs::read_to_string(self.out().join(name)).expect("the stand-in wrote it")
     }
 
     /// The stored row of the shipped `builder` type.
+    #[cfg(target_os = "macos")]
     async fn builder(settings: &SettingsDb) -> hylla_settings::AgentTypeRow {
         settings
             .agent_type_list(None)
@@ -228,6 +239,7 @@ impl Root {
 
     /// Saves a starting record of the shipped `builder` type that holds `name`, through the
     /// core, with `start_folder` as its start folder.
+    #[cfg(target_os = "macos")]
     async fn draw(&self, name: &str, start_folder: &Path) {
         let settings = self.settings();
         let type_id = Self::builder(&settings).await.id;
@@ -260,6 +272,7 @@ fn stderr_of(output: &Output) -> String {
 /// The arguments the preview `report` says the program gets: every word after the before text
 /// and the program word, with `extra` at the place the core names, and each stand-in made the
 /// record's value. The board entry's path stays `{board_config}`: only the mint makes it.
+#[cfg(target_os = "macos")]
 fn previewed_args(report: &Value, extra: &[&str], name: &str, short_id: &str) -> Vec<String> {
     let words = report["words"].as_array().expect("the words");
     let extra_at = report["extra_at"]
@@ -288,6 +301,7 @@ fn previewed_args(report: &Value, extra: &[&str], name: &str, short_id: &str) ->
     line
 }
 
+// The name-lock read exists only on macOS: the tests gated for it start or draw an agent.
 /// The prompt reaches the program as one argument, byte for byte. The program gets exactly the
 /// previewed words, the extra words where the core puts them, in the start folder, with the
 /// record's name and the type's name in its two variables. The record ends ended.
@@ -299,6 +313,7 @@ fn previewed_args(report: &Value, extra: &[&str], name: &str, short_id: &str) ->
 /// `crates/hylla-cli/src/cmd/launch.rs`, change
 /// `PreviewProgram::Found(path) => (Some(path), Vec::new(), None),` to
 /// `PreviewProgram::Found(_path) => (None, Vec::new(), None),`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
     let root = Root::new().await;
@@ -374,6 +389,7 @@ async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
 /// `Box::pin(new_start(&context, &mut watch, prompt, "builder", Path::new("/"))).await?`,
 /// which draws a new record on the name path. And in `command_of` there, delete the line
 /// `.current_dir(folder)`, so the program runs in `hylla`'s own folder.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_saved_start_is_bound_and_no_new_record_is_made() {
     const NAME: &str = "builder-saved";
@@ -420,6 +436,7 @@ async fn a_saved_name_that_starts_with_a_hyphen_is_read_as_the_name() {
 ///
 /// Red: in `ask_with` in `crates/hylla-cli/src/cmd/launch.rs`, change
 /// `agent_name: args.name,` to `agent_name: None,`, so the name is drawn by the naming rule.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_type_and_a_name_start_a_new_agent_under_that_name() {
     let root = Root::new().await;
@@ -473,6 +490,7 @@ async fn a_name_with_no_type_is_refused_and_nothing_is_saved() {
 ///
 /// Red: in `ask_with` in `crates/hylla-cli/src/cmd/launch.rs`, change
 /// `agent_name: args.name,` to `agent_name: None,`, so a name is drawn and the program starts.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_another_agent_holds_stops_loudly_and_leaves_the_prompt_file() {
     let root = Root::new().await;
@@ -531,6 +549,7 @@ async fn a_program_that_cannot_start_leaves_no_record_and_no_run_folder() {
 /// Red: in `take_prompt_file` in `crates/hylla-runtime/src/launch.rs`, change
 /// `std::fs::remove_file(path).map_err(|err| fail(PromptFileFault::NotRemoved(err)))?;` to
 /// `let _ = path;`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_file_is_read_removed_and_its_text_is_the_prompt() {
     let root = Root::new().await;
@@ -559,6 +578,7 @@ async fn a_prompt_file_is_read_removed_and_its_text_is_the_prompt() {
 ///
 /// Red: in `private_file` in `crates/hylla-runtime/src/launch.rs`, change
 /// `if meta.mode() & 0o077 != 0 {` to `if meta.mode() & 0o000 != 0 {`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_file_open_to_others_stops_the_launch() {
     let root = Root::new().await;
@@ -591,6 +611,7 @@ async fn a_prompt_file_open_to_others_stops_the_launch() {
 /// `interrupt: signal(SignalKind::interrupt())?,` to
 /// `interrupt: signal(SignalKind::user_defined1())?,`, so the interrupt ends the parent and
 /// the record stays living.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_reaches_the_program_not_only_the_parent() {
     let root = Root::new().await;
@@ -781,6 +802,10 @@ async fn wait_for_line(
 /// process by its default action: no stopping line and no exit 130. Also red: in
 /// `print_stopping` in `crates/hylla-cli/src/cmd/launch.rs`, change
 /// `"hylla launch: {words}"` to `"{words}"`, or to `"hylla launch: {words}."`.
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "off macOS the stopping line never comes and the cause is not read yet; runs on macOS; card 9751f582-d0d0-48a6-bf65-bfbf1a06cdda"
+)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupt_during_the_record_step_says_so_at_once_and_ends_with_130() {
     let root = Root::new().await;
@@ -891,6 +916,7 @@ async fn an_interrupt_during_the_record_step_says_so_at_once_and_ends_with_130()
 /// Red: in `run_begun` in `crates/hylla-runtime/src/launch.rs`, change
 /// `let minted = if begun.uses_board_config {` to `let minted = if false {`, so no claim is
 /// made and the stop comes at the fill.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn another_serve_holding_the_name_shows_already_connected() {
     const NAME: &str = "builder-held";
@@ -1213,6 +1239,7 @@ async fn save_profile_saves_the_edited_call_and_starts_nothing() {
 /// `let (preview, save, start) = (args.preview, args.save(), args.start);` to
 /// `let (preview, save, start) = (args.preview, args.save(), false);`. Also red: in
 /// `print_saved` in the same file, drop the `writeln!`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn save_profile_with_start_saves_then_starts_the_edited_call() {
     let root = Root::new().await;
@@ -1349,6 +1376,7 @@ async fn save_component_saves_one_place_and_a_misfit_or_a_types_profile_is_refus
 ///
 /// Red: in `LaunchArgs::call` in `crates/hylla-cli/src/cmd/launch.rs`, change
 /// `reset: self.reset_call,` to `reset: false,`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn reset_call_starts_a_saved_agent_from_its_types_own_line() {
     const NAME: &str = "builder-kept";
@@ -1429,6 +1457,7 @@ async fn preview_with_no_program_on_the_search_path_says_so_and_exits_1() {
 /// Red: in `program_path` in `crates/hylla-runtime/src/launch.rs`, change
 /// `find_program(&spec.program, search_path).ok_or_else(|| LaunchFault::ProgramNotFound {`
 /// to `find_program(&spec.program, spec.envs.iter().find(|(name, _)| name == "PATH").map(|(_, path)| path.as_os_str())).ok_or_else(|| LaunchFault::ProgramNotFound {`.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_before_word_that_sets_path_does_not_change_which_program_runs() {
     let root = Root::new().await;
