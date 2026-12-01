@@ -15,7 +15,7 @@ use hylla_storage::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior};
 
-use crate::apply::{prevalidate_apply_batch_at, write_prevalidated_batch};
+use crate::apply::{HeldScopeWrite, prevalidate_apply_batch_at, write_prevalidated_batch};
 use crate::conn::returned_rows;
 use crate::window::window_open;
 use crate::{
@@ -215,7 +215,12 @@ impl SqliteStorage {
 
                 let batch_version = structural_validation?;
                 vector_validation?;
-                let apply_report = write_prevalidated_batch(&tx, &request.changes, batch_version)?;
+                let apply_report = write_prevalidated_batch(
+                    &tx,
+                    &request.changes,
+                    batch_version,
+                    HeldScopeWrite::Batched,
+                )?;
                 record_retained_summary_replacements(&tx, &request)?;
                 let embedding_report = this.write_prevalidated_embedding_outcomes(
                     &tx,
