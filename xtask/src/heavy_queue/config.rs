@@ -317,6 +317,7 @@ impl Config {
 
     /// Runs [`Config::parse`]'s checks on a config built in code, such as the one
     /// `heavy serve-fixture` makes for its own folders.
+    #[cfg(target_os = "macos")]
     pub(super) fn checked(self) -> Result<Self, String> {
         self.validate()?;
         Ok(self)

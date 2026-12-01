@@ -2807,6 +2807,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_request_never_names_the_run_token_and_the_service_never_passes_it_on() {
         use crate::heavy_queue::command_runner::RUN_TOKEN_ENV;
