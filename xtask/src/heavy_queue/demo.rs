@@ -690,6 +690,7 @@ fn prepare(
         git_common_dir: None,
         max_runs: DEFAULT_MAX_RUNS,
         max_load_1m: DEFAULT_MAX_LOAD_1M,
+        max_runs_beside_job: None,
         max_run_secs: None,
         waiting_limit_secs: DEFAULT_WAITING_LIMIT_SECS,
         run_warn_secs: DEFAULT_RUN_WARN_SECS,
