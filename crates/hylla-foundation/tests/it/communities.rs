@@ -15,7 +15,8 @@ use support::*;
 const CHILD_CONFIG: &str = "HYLLA_FOUNDATION_COMMUNITIES_DATA";
 const BEGIN: &str = "<<<communities-bytes\n";
 const END: &str = ">>>communities-bytes";
-const TEST_NAME: &str = "communities::communities_on_the_ingested_fixture_are_byte_identical_across_processes";
+const TEST_NAME: &str =
+    "communities::communities_on_the_ingested_fixture_are_byte_identical_across_processes";
 
 async fn detect_bytes(data: &camino::Utf8Path) -> String {
     let storage = common::open_storage(&common::HostEnv::with_data_dir(data))
