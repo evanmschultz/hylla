@@ -614,6 +614,120 @@ pub fn is_on_first_parent_line(
     CommitDates::open(repo_root)?.is_on_first_parent_line(tip, commit)
 }
 
+/// Whether `wanted` is `tip` itself or in its history, through any parent.
+pub(crate) fn reaches(
+    git: &gix::Repository,
+    tip: &str,
+    wanted: gix::ObjectId,
+) -> Result<bool, GitError> {
+    let walk_failed = |cause: &dyn std::fmt::Display| GitError::Command {
+        args: format!("rev-walk {tip}"),
+        code: None,
+        stderr: cause.to_string(),
+    };
+    let tip = gix::ObjectId::from_hex(tip.as_bytes()).map_err(|e| walk_failed(&e))?;
+    let walk = git.rev_walk([tip]).all().map_err(|e| walk_failed(&e))?;
+    for info in walk {
+        if info.map_err(|e| walk_failed(&e))?.id == wanted {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Answers whether one commit holds another in its history. The repository
+/// answers in [`branch_base`]; a logic test hands in a small fake, so
+/// [`newest_held_snapshot`] is tested with no repository.
+pub trait CommitHistory {
+    /// Whether `ancestor` is `commit` itself or in its history, through any
+    /// parent. A commit the history does not hold is never an ancestor.
+    ///
+    /// # Errors
+    /// Whatever reading the history fails with.
+    fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, GitError>;
+}
+
+/// The repository's own history, read through [`reaches`].
+struct RepoHistory {
+    repo: gix::Repository,
+}
+
+impl CommitHistory for RepoHistory {
+    fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, GitError> {
+        let held = gix::ObjectId::from_hex(ancestor.as_bytes())
+            .ok()
+            .filter(|id| self.repo.has_object(id));
+        match held {
+            Some(wanted) => reaches(&self.repo, commit, wanted),
+            None => Ok(false),
+        }
+    }
+}
+
+/// The newest of `snapshots` whose commit `base` holds: `base` itself or one
+/// of its ancestors. Each snapshot is its key and its commit hash; the
+/// largest key is the newest. A newer snapshot whose commit `base` does not
+/// hold is passed over, so the answer never names a commit after `base`.
+///
+/// # Errors
+/// The first error `history` gives; a failed read is never read as "not held".
+pub fn newest_held_snapshot<K: Ord + Copy>(
+    history: &impl CommitHistory,
+    base: &str,
+    snapshots: &[(K, &str)],
+) -> Result<Option<K>, GitError> {
+    let mut newest_first: Vec<&(K, &str)> = snapshots.iter().collect();
+    newest_first.sort_by_key(|snapshot| std::cmp::Reverse(snapshot.0));
+    for (key, commit) in newest_first {
+        if history.holds(base, commit)? {
+            return Ok(Some(*key));
+        }
+    }
+    Ok(None)
+}
+
+/// Where a branch was cut from main, and the main snapshot it starts from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchBase<K> {
+    /// The merge-base of the branch head and main, as a full hash.
+    pub merge_base: String,
+    /// The newest main snapshot whose commit is the merge-base or one of its
+    /// ancestors, or `None` when no snapshot is.
+    pub snapshot: Option<K>,
+}
+
+/// The merge-base of `branch_head` and `main` in `repo_root`, and the newest
+/// of `snapshots` (main's ingested snapshots, each its key and commit hash)
+/// whose commit the merge-base holds: see [`newest_held_snapshot`]. Both revs
+/// go through gix's revspec parser and are peeled to commits. When several
+/// merge-bases tie, gix's best one is taken. `None` when the two histories
+/// share no commit.
+///
+/// # Errors
+/// [`GitError::NotAGitRepo`] / [`GitError::ShallowClone`] on a bad root: a cut
+/// history cannot name the merge-base. [`GitError::Command`] for an unknown
+/// rev, a failed merge-base search or a failed history walk.
+pub fn branch_base<K: Ord + Copy>(
+    repo_root: &Utf8Path,
+    branch_head: &str,
+    main: &str,
+    snapshots: &[(K, &str)],
+) -> Result<Option<BranchBase<K>>, GitError> {
+    let repo = open_full_history(repo_root)?;
+    let head = resolve_commit(&repo, branch_head)?;
+    let main_tip = resolve_commit(&repo, main)?;
+    let merge_base = match repo.merge_base(head, main_tip) {
+        Ok(id) => id.detach().to_string(),
+        Err(gix::repository::merge_base::Error::NotFound { .. }) => return Ok(None),
+        Err(e) => return Err(op_failed(format!("merge-base {branch_head} {main}"), e)),
+    };
+    let snapshot = newest_held_snapshot(&RepoHistory { repo }, &merge_base, snapshots)?;
+    Ok(Some(BranchBase {
+        merge_base,
+        snapshot,
+    }))
+}
+
 /// What `HEAD` names in a work tree. Ingest compares it against the declared
 /// branch, so every state that is not a local branch stays distinguishable
 /// rather than collapsing into a name that could accidentally match.
@@ -1815,6 +1929,215 @@ mod tests {
              0 repeat a corrected date, {took:?}",
             dates.len()
         );
+    }
+
+    /// A hand-written history: each commit names its parents.
+    struct FakeHistory(&'static [(&'static str, &'static [&'static str])]);
+
+    impl CommitHistory for FakeHistory {
+        fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, GitError> {
+            let mut todo = vec![commit];
+            let mut seen = std::collections::HashSet::new();
+            while let Some(next) = todo.pop() {
+                if next == ancestor {
+                    return Ok(true);
+                }
+                if seen.insert(next)
+                    && let Some((_, parents)) = self.0.iter().find(|(id, _)| *id == next)
+                {
+                    todo.extend(parents.iter().copied());
+                }
+            }
+            Ok(false)
+        }
+    }
+
+    /// Main runs a, b, c, then merges side line x into m and goes on to d.
+    const MAIN: FakeHistory = FakeHistory(&[
+        ("a", &[]),
+        ("b", &["a"]),
+        ("c", &["b"]),
+        ("x", &["a"]),
+        ("m", &["c", "x"]),
+        ("d", &["m"]),
+    ]);
+
+    /// A case's name, its base, its snapshots and the snapshot it picks.
+    type HeldCase<'a> = (&'a str, &'a str, &'a [(u32, &'a str)], Option<u32>);
+
+    #[test]
+    fn newest_held_snapshot_picks_the_newest_ancestor_and_never_a_newer_commit() {
+        let cases: &[HeldCase] = &[
+            (
+                "a newer snapshot not held is passed over",
+                "c",
+                &[(1, "a"), (2, "b"), (3, "d")],
+                Some(2),
+            ),
+            (
+                "the base itself is held",
+                "c",
+                &[(1, "a"), (2, "c"), (3, "d")],
+                Some(2),
+            ),
+            (
+                "a side line merged after the base is not held",
+                "c",
+                &[(1, "a"), (2, "x")],
+                Some(1),
+            ),
+            (
+                "a merge base holds both its parents' lines",
+                "m",
+                &[(1, "b"), (2, "x"), (3, "d")],
+                Some(2),
+            ),
+            (
+                "the input order does not matter",
+                "c",
+                &[(3, "d"), (1, "a"), (2, "b")],
+                Some(2),
+            ),
+            (
+                "a commit the history does not hold is passed over",
+                "c",
+                &[(1, "a"), (2, "gone")],
+                Some(1),
+            ),
+            ("nothing held", "a", &[(1, "b"), (2, "d")], None),
+            ("no snapshots", "c", &[], None),
+        ];
+        for (name, base, snapshots, want) in cases {
+            let got = newest_held_snapshot(&MAIN, base, snapshots).expect(name);
+            assert_eq!(got, *want, "{name}");
+        }
+    }
+
+    #[test]
+    fn newest_held_snapshot_passes_a_failed_read_on_never_skips_it() {
+        struct Broken;
+        impl CommitHistory for Broken {
+            fn holds(&self, _: &str, _: &str) -> Result<bool, GitError> {
+                Err(op_failed("rev-walk", "broken"))
+            }
+        }
+        let got = newest_held_snapshot(&Broken, "c", &[(1, "a")]);
+        assert!(matches!(got, Err(GitError::Command { .. })), "{got:?}");
+    }
+
+    /// Points `name` at `tip`, whatever it pointed at before.
+    fn set_ref(repo: &gix::Repository, name: &str, tip: ObjectId) {
+        repo.reference(
+            name,
+            tip,
+            gix::refs::transaction::PreviousValue::Any,
+            "test",
+        )
+        .expect("set ref");
+    }
+
+    /// A case's name, its branch head, main, the snapshots, and the
+    /// merge-base and snapshot it gives.
+    type BaseCase<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a [(u32, &'a str)],
+        Option<(&'a str, Option<u32>)>,
+    );
+
+    #[test]
+    fn branch_base_picks_main_snapshots_the_merge_base_holds() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let mut clock = 1_700_000_000;
+        let mut at = |parents: &[ObjectId]| {
+            clock += 1;
+            commit_at(&repo, clock, parents)
+        };
+        let c1 = at(&[]);
+        let c2 = at(&[c1]);
+        let c3 = at(&[c2]);
+        // The branch is cut at c2 and moves on while main does.
+        let f1 = at(&[c2]);
+        let f2 = at(&[f1]);
+        let c4 = at(&[c3]);
+        let side = at(&[c3]);
+        let merged = at(&[c4, side]);
+        let c5 = at(&[merged]);
+        // The branch takes main in at c4.
+        let took_main = at(&[f2, c4]);
+        let u1 = at(&[]);
+        let unrelated = at(&[u1]);
+        set_ref(&repo, "refs/heads/main", c5);
+        set_ref(&repo, "refs/heads/feature", f2);
+
+        let hex = |ids: &[ObjectId]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let main_line = hex(&[c1, c2, c3, c4, merged, c5]);
+        let all: Vec<(u32, &str)> = (1..).zip(main_line.iter().map(String::as_str)).collect();
+        let after_cut: Vec<(u32, &str)> = all[3..].to_vec();
+        let (c2s, c4s, c5s) = (c2.to_string(), c4.to_string(), c5.to_string());
+        let (c2s, c4s, c5s) = (c2s.as_str(), c4s.as_str(), c5s.as_str());
+        let took = took_main.to_string();
+        let (all, after_cut) = (all.as_slice(), after_cut.as_slice());
+
+        let cases: &[BaseCase] = &[
+            (
+                "a branch cut before main moved on",
+                "refs/heads/feature",
+                "refs/heads/main",
+                all,
+                Some((c2s, Some(2))),
+            ),
+            (
+                "a branch that merged main in",
+                took.as_str(),
+                "refs/heads/main",
+                all,
+                Some((c4s, Some(4))),
+            ),
+            (
+                "a branch head equal to main",
+                c5s,
+                "refs/heads/main",
+                all,
+                Some((c5s, Some(6))),
+            ),
+            (
+                "only snapshots after the cut",
+                "refs/heads/feature",
+                "refs/heads/main",
+                after_cut,
+                Some((c2s, None)),
+            ),
+        ];
+        for (name, head, main, snapshots, want) in cases {
+            let got = branch_base(&root, head, main, snapshots).expect(name);
+            let want = (*want).map(|(base, snapshot)| BranchBase {
+                merge_base: base.to_owned(),
+                snapshot,
+            });
+            assert_eq!(got, want, "{name}");
+        }
+
+        let got = branch_base(&root, &unrelated.to_string(), "refs/heads/main", all)
+            .expect("unrelated history");
+        assert_eq!(got, None, "an unrelated history shares no commit");
+    }
+
+    #[test]
+    fn branch_base_refuses_a_shallow_clone() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let t = empty_tree(&repo);
+        let c1 = commit_head(&repo, "c1", t, &[]);
+        std::fs::write(
+            root.join(".git").join("shallow").as_std_path(),
+            format!("{c1}\n"),
+        )
+        .expect("write .git/shallow");
+        let got = branch_base::<u32>(&root, "HEAD", "HEAD", &[]);
+        assert!(matches!(got, Err(GitError::ShallowClone { .. })), "{got:?}");
     }
 
     #[test]
