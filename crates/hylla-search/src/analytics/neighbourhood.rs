@@ -1,5 +1,5 @@
 //! [`neighbourhood`] — a multi-hop subgraph, nodes AND the edges between them, in one
-//! call (DL-358).
+//! call.
 //!
 //! An agent asking "what is around X" must not pay one round trip per hop: each trip
 //! is context spent re-establishing where it was. The walk here is the same batched
@@ -218,6 +218,8 @@ async fn followable(
             from: Some(node.clone()),
             to: None,
             snapshot: Some(at),
+            version: None,
+            git: None,
         });
         while let Some(edge) = edges.next().await {
             let edge = edge?;
@@ -232,6 +234,8 @@ async fn followable(
             from: None,
             to: Some(node.clone()),
             snapshot: Some(at),
+            version: None,
+            git: None,
         });
         while let Some(edge) = edges.next().await {
             let edge = edge?;

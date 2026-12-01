@@ -1054,6 +1054,55 @@ fn read_inventory(run: &Path, suite: &str) -> Result<Option<StepInventory>> {
     }
 }
 
+/// The steps whose inventories make up `tier`'s: the app's real-programs run is a step of its own
+/// inside the vitest-app tier.
+fn tier_steps(tier: &str) -> Vec<&str> {
+    use crate::gate_flakes::Suite;
+    if tier == Suite::VitestApp.name() {
+        vec![tier, Suite::VitestRealPrograms.name()]
+    } else {
+        vec![tier]
+    }
+}
+
+/// `tier`'s inventory, from every step of it that wrote one ([`tier_steps`]): `None` when none
+/// did. Several are one inventory, whole only when each is, its digest over each step's digest.
+fn read_tier_inventory(run: &Path, tier: &str) -> Result<Option<StepInventory>> {
+    let mut found = Vec::new();
+    for s in tier_steps(tier) {
+        if let Some(inv) = read_inventory(run, s)? {
+            found.push(inv);
+        }
+    }
+    if found.len() <= 1 {
+        return Ok(found.pop());
+    }
+    let why: Vec<String> = found
+        .iter()
+        .filter(|i| !i.report.complete)
+        .map(|i| format!("{}: {}", i.suite, i.report.why))
+        .collect();
+    let digests: String = found
+        .iter()
+        .map(|i| format!("{} {}\n", i.suite, i.report.digest))
+        .collect();
+    let evidence: Vec<&str> = found
+        .iter()
+        .map(|i| i.report.evidence.as_str())
+        .filter(|e| !e.is_empty())
+        .collect();
+    Ok(Some(StepInventory {
+        suite: tier.to_owned(),
+        tests: found.iter().flat_map(|i| i.tests.iter().cloned()).collect(),
+        report: Report {
+            complete: why.is_empty(),
+            why: why.join("; "),
+            digest: digest(digests.as_bytes()),
+            evidence: evidence.join(" "),
+        },
+    }))
+}
+
 /// What a gate run observed of one tier it ran: its step's exit, and for a test tier the
 /// inventory its step wrote.
 pub struct Observed {
@@ -1539,7 +1588,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                         tier: t.clone(),
                         passed: ok,
                         inventory: match kind {
-                            Some(Kind::Tests) => read_inventory(&flake_dir, t)?,
+                            Some(Kind::Tests) => read_tier_inventory(&flake_dir, t)?,
                             _ => None,
                         },
                     });
@@ -2561,6 +2610,61 @@ mod tests {
         // A read that fails for any reason but absence is an error, never "no inventory".
         std::fs::create_dir(inventory_path(dir.path(), "dir")).unwrap();
         assert!(read_inventory(dir.path(), "dir").is_err());
+    }
+
+    /// The vitest-app tier's inventory holds its unit run's tests and its real-programs run's,
+    /// each from its own step's file; either alone is the tier's inventory as written; another
+    /// tier reads only its own.
+    #[test]
+    fn the_vitest_app_tier_reads_its_unit_and_real_programs_inventories() {
+        let inv = |suite: &str, test: &str, complete: bool| StepInventory {
+            suite: suite.into(),
+            tests: vec![rec(test, TestResult::Passed)],
+            report: Report {
+                why: if complete {
+                    String::new()
+                } else {
+                    "cut".into()
+                },
+                digest: format!("d-{suite}"),
+                ..report(complete)
+            },
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path();
+        assert_eq!(read_tier_inventory(run, "vitest-app").unwrap(), None);
+        let unit = inv("vitest-app", "unit", true);
+        write_inventory(run, &unit).unwrap();
+        assert_eq!(
+            read_tier_inventory(run, "vitest-app").unwrap(),
+            Some(unit.clone())
+        );
+        write_inventory(run, &inv("vitest-real-programs", "real", true)).unwrap();
+        let both = read_tier_inventory(run, "vitest-app").unwrap().unwrap();
+        assert_eq!(both.suite, "vitest-app");
+        assert_eq!(
+            both.tests,
+            vec![
+                rec("unit", TestResult::Passed),
+                rec("real", TestResult::Passed)
+            ]
+        );
+        assert!(both.report.complete, "{}", both.report.why);
+        assert_ne!(both.report.digest, unit.report.digest);
+        assert_eq!(both.report.evidence, "e e");
+        write_inventory(run, &inv("vitest-real-programs", "real", false)).unwrap();
+        let cut = read_tier_inventory(run, "vitest-app").unwrap().unwrap();
+        assert!(!cut.report.complete);
+        assert_eq!(cut.report.why, "vitest-real-programs: cut");
+        std::fs::remove_file(inventory_path(run, "vitest-app")).unwrap();
+        assert_eq!(
+            read_tier_inventory(run, "vitest-app")
+                .unwrap()
+                .unwrap()
+                .suite,
+            "vitest-real-programs"
+        );
+        assert_eq!(read_tier_inventory(run, "e2e").unwrap(), None);
     }
 
     #[test]
