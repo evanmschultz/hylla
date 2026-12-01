@@ -21,7 +21,9 @@
 //! The receipt path refuses while the gate's e2e job holds its mark beside the gate's build
 //! folder, and while a gate checkout names no build folder, since its mark cannot be found then.
 //! That mark spans the e2e job only, not a whole round: a landing during a round's other
-//! jobs moves main, and the round's own receipt then fails the base check here.
+//! jobs moves main, and the round's own receipt then fails the base check here unless that
+//! landing changed docs or rules alone and, for rules, the batch changed no rules and not their
+//! checker (`gate_stamp::tested_base_holds`).
 //!
 //! A git failure is an error with no `gate-proof:` line, so a caller reads it as a failure, never as
 //! a verdict. No reason holds ". ", so a caller can put it in one sentence.
@@ -108,7 +110,7 @@ fn is_object_id(s: &str) -> bool {
 }
 
 /// The verdict on `head` in the repository at `root`.
-fn judge(root: &Path, mode: Mode, head: &str) -> Result<Verdict> {
+pub(crate) fn judge(root: &Path, mode: Mode, head: &str) -> Result<Verdict> {
     let (yes, no) = match mode {
         Mode::Gate => ("landable", "missing"),
         Mode::DocsOnly => ("docs-only", "not-docs-only"),
@@ -222,9 +224,9 @@ fn gate(root: &Path, head: &str, origin: &str) -> Result<Outcome> {
             "the commit does not hold the tested base {base}; merge origin/main and run the gate again"
         )));
     }
-    if base != origin && !gate_stamp::docs_base_advance(root, base, origin)? {
+    if !gate_stamp::tested_base_holds(root, base, origin, head)? {
         return Ok(Err(format!(
-            "origin/main moved from the tested base {base} to {origin} by more than docs or rules; merge origin/main and run the gate again"
+            "origin/main moved from the tested base {base} to {origin} by more than docs or rules, or by rules beside a change to rules or their checker; merge origin/main and run the gate again"
         )));
     }
     Ok(Ok(format!("receipt {} base {base}", path.display())))
