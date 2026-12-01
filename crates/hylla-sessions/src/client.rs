@@ -41,8 +41,9 @@ pub enum ClientError {
     },
     /// The connection ended with no reason given: the daemon died, or it
     /// dropped a client that stopped reading or missed the open deadline.
-    #[error("the session daemon closed the connection")]
-    DaemonGone,
+    /// The cause says how the end showed, as these read alike otherwise.
+    #[error("the session daemon closed the connection ({0})")]
+    DaemonGone(Gone),
     /// Another client attached to this session. The daemon and the session
     /// are healthy, so this is never a reason to restart the daemon.
     #[error("another client attached to this session")]
@@ -86,6 +87,30 @@ pub enum ClientError {
     NotSupported(String),
     #[error(transparent)]
     Proto(ProtoError),
+}
+
+/// How a connection that ended with no reason given showed its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    /// The end came between frames.
+    EndBeforeFrame,
+    /// The end came part way through a frame.
+    CutShort,
+    /// The other side reset the connection.
+    Reset,
+    /// A write met a connection the other side had closed.
+    BrokenPipe,
+}
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::EndBeforeFrame => "end of file before a frame",
+            Self::CutShort => "end of file part way through a frame",
+            Self::Reset => "connection reset",
+            Self::BrokenPipe => "broken pipe",
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,10 +174,10 @@ impl Conn {
     /// when there is none.
     fn unsent(&mut self, e: ProtoError) -> ClientError {
         match classify(e, self.timeout) {
-            ClientError::DaemonGone => match self.frame() {
+            ClientError::DaemonGone(gone) => match self.frame() {
                 Err(mismatch @ ClientError::ProtocolMismatch { .. }) => mismatch,
                 Ok((Tag::Refused, body)) => refused(&body),
-                _ => ClientError::DaemonGone,
+                _ => ClientError::DaemonGone(gone),
             },
             other => other,
         }
@@ -160,7 +185,39 @@ impl Conn {
 }
 
 fn read_frame(stream: &mut UnixStream, timeout: Duration) -> Result<(Tag, Vec<u8>), ClientError> {
-    match proto::read_frame(stream) {
+    read_frame_counted(stream, timeout).0
+}
+
+/// A stream that counts the bytes read through it.
+struct Counted<'a> {
+    stream: &'a mut UnixStream,
+    got: usize,
+}
+
+impl io::Read for Counted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = io::Read::read(self.stream, buf)?;
+        self.got += n;
+        Ok(n)
+    }
+}
+
+/// One frame, and how many of its bytes arrived, so a read that fails says
+/// where in the frame the connection ended.
+fn read_frame_counted(
+    stream: &mut UnixStream,
+    timeout: Duration,
+) -> (Result<(Tag, Vec<u8>), ClientError>, usize) {
+    let mut counted = Counted { stream, got: 0 };
+    let read = proto::read_frame(&mut counted);
+    (frame_of(read, timeout), counted.got)
+}
+
+fn frame_of(
+    read: Result<Option<(Tag, Vec<u8>)>, ProtoError>,
+    timeout: Duration,
+) -> Result<(Tag, Vec<u8>), ClientError> {
+    match read {
         Ok(Some((Tag::Mismatch, body))) => {
             let theirs: Mismatch =
                 proto::parse(Tag::Mismatch, &body).map_err(ClientError::Proto)?;
@@ -171,22 +228,22 @@ fn read_frame(stream: &mut UnixStream, timeout: Duration) -> Result<(Tag, Vec<u8
             })
         }
         Ok(Some(frame)) => Ok(frame),
-        Ok(None) => Err(ClientError::DaemonGone),
+        Ok(None) => Err(ClientError::DaemonGone(Gone::EndBeforeFrame)),
         Err(e) => Err(classify(e, timeout)),
     }
 }
 
 fn classify(e: ProtoError, timeout: Duration) -> ClientError {
     match e {
-        ProtoError::Truncated => ClientError::DaemonGone,
+        ProtoError::Truncated => ClientError::DaemonGone(Gone::CutShort),
         ProtoError::Io(io) => match io.kind() {
             // A timed-out read on a unix socket surfaces as either kind.
             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
                 ClientError::NoReply { waited: timeout }
             }
-            io::ErrorKind::ConnectionReset
-            | io::ErrorKind::BrokenPipe
-            | io::ErrorKind::UnexpectedEof => ClientError::DaemonGone,
+            io::ErrorKind::ConnectionReset => ClientError::DaemonGone(Gone::Reset),
+            io::ErrorKind::BrokenPipe => ClientError::DaemonGone(Gone::BrokenPipe),
+            io::ErrorKind::UnexpectedEof => ClientError::DaemonGone(Gone::CutShort),
             _ => ClientError::Proto(ProtoError::Io(io)),
         },
         other => ClientError::Proto(other),
@@ -215,6 +272,24 @@ fn readable(stream: &UnixStream, wait: Duration) -> io::Result<bool> {
             _ => return Ok(true),
         }
     }
+}
+
+/// The stderr line of a read in a move that failed: which connection, its
+/// descriptor, and how much of the frame had arrived, so a cut frame, a
+/// clean end and a reset read apart. Ids and counts only, never output.
+fn move_read_words(
+    session: &str,
+    which: &str,
+    fd: std::os::fd::RawFd,
+    arrived: usize,
+    error: &dyn std::fmt::Display,
+) -> String {
+    format!(
+        "hylla-sessions: a client of {session:?} in pid {}: its first read on the {which} \
+         connection of a move (descriptor {fd}) failed with {arrived} byte(s) of the frame in: \
+         {error}",
+        std::process::id()
+    )
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -254,15 +329,21 @@ struct Stall {
 enum Broken {
     /// A move to a newer daemon failed.
     Moved(String),
-    /// A write failed, perhaps part way through its frame.
-    Cut { waited: Duration, gone: bool },
+    /// A write failed, perhaps part way through its frame; `gone` is how
+    /// the connection showed its end, if it did.
+    Cut {
+        waited: Duration,
+        gone: Option<Gone>,
+    },
 }
 
 impl Broken {
     fn error(&self) -> ClientError {
         match self {
             Self::Moved(why) => ClientError::MoveFailed(why.clone()),
-            Self::Cut { gone: true, .. } => ClientError::DaemonGone,
+            Self::Cut {
+                gone: Some(gone), ..
+            } => ClientError::DaemonGone(*gone),
             Self::Cut { waited, .. } => ClientError::NoReply { waited: *waited },
         }
     }
@@ -326,7 +407,10 @@ impl Line {
             // again: no later write goes on this connection.
             self.broken = Some(Broken::Cut {
                 waited: self.timeout,
-                gone: matches!(error, ClientError::DaemonGone),
+                gone: match &error {
+                    ClientError::DaemonGone(gone) => Some(*gone),
+                    _ => None,
+                },
             });
             // A write the daemon is too busy to take is most often one behind
             // an input the shell does not read, and the daemon says so: the
@@ -486,6 +570,7 @@ impl Client {
                 offset,
                 missed: Vec::new(),
                 liveness: None,
+                after_move: false,
             },
             writer: Writer { line, ends },
         })
@@ -572,6 +657,9 @@ pub struct Reader {
     /// How long the connection may say nothing before the daemon is checked,
     /// and how long the check may take; `None` checks nothing.
     liveness: Option<(Duration, Duration)>,
+    /// The next read is the first on a connection a move just made, and a
+    /// failure there is logged with where in its frame it came.
+    after_move: bool,
 }
 
 impl Reader {
@@ -621,7 +709,24 @@ impl Reader {
         }
         loop {
             self.await_frame()?;
-            match read_frame(&mut self.stream, self.timeout)? {
+            let (read, arrived) = read_frame_counted(&mut self.stream, self.timeout);
+            let first_after_move = std::mem::take(&mut self.after_move);
+            let frame = match read {
+                Ok(frame) => frame,
+                Err(e) => {
+                    if first_after_move {
+                        crate::daemon::log_line(&move_read_words(
+                            &self.session,
+                            "new",
+                            self.stream.as_raw_fd(),
+                            arrived,
+                            &e,
+                        ));
+                    }
+                    return Err(e);
+                }
+            };
+            match frame {
                 (Tag::Output, bytes) => {
                     self.offset += bytes.len() as u64;
                     return Ok(Event::Output(bytes));
@@ -664,7 +769,10 @@ impl Reader {
         let mut line = lock(&shared);
         let deadline = Instant::now() + Duration::from_millis(moving.wait_ms);
         match self.move_line(&mut line, deadline) {
-            Ok(missed) => Ok(missed),
+            Ok(missed) => {
+                self.after_move = true;
+                Ok(missed)
+            }
             Err(why) => {
                 line.broken = Some(Broken::Moved(why.clone()));
                 // Nothing more can travel on the old connection either.
@@ -726,9 +834,16 @@ impl Reader {
         // The old daemon sends nothing after `Moving`, so its end comes next.
         // macOS refuses to configure a socket both sides have shut, which is
         // that end already.
-        let ended = match self.stream.set_read_timeout(Some(left(deadline)?)) {
-            Ok(()) => proto::read_frame(&mut self.stream),
-            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(None),
+        let (ended, arrived) = match self.stream.set_read_timeout(Some(left(deadline)?)) {
+            Ok(()) => {
+                let mut counted = Counted {
+                    stream: &mut self.stream,
+                    got: 0,
+                };
+                let read = proto::read_frame(&mut counted);
+                (read, counted.got)
+            }
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => (Ok(None), 0),
             Err(e) => return Err(format!("closing the old connection: {e}")),
         };
         match ended {
@@ -739,7 +854,16 @@ impl Reader {
                 ));
             }
             Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset => {}
-            Err(e) => return Err(format!("closing the old connection: {e}")),
+            Err(e) => {
+                crate::daemon::log_line(&move_read_words(
+                    &self.session,
+                    "old",
+                    self.stream.as_raw_fd(),
+                    arrived,
+                    &e,
+                ));
+                return Err(format!("closing the old connection: {e}"));
+            }
         }
         // The socket is never unbound during a move, so a connection waits
         // in its queue until the new daemon serves it.
@@ -1219,6 +1343,62 @@ mod tests {
     use std::io::Read;
     use std::os::unix::net::UnixListener;
 
+    /// A bare close says how it showed, and a read counts the bytes of the
+    /// frame that came before it: none at a clean end between frames, some
+    /// when a header is cut. Catches: two ends that read alike, or a count
+    /// that misses part of a frame.
+    #[test]
+    fn a_bare_close_says_how_it_showed_and_how_much_of_the_frame_came() {
+        let cases = [
+            (Gone::EndBeforeFrame, "end of file before a frame"),
+            (Gone::CutShort, "end of file part way through a frame"),
+            (Gone::Reset, "connection reset"),
+            (Gone::BrokenPipe, "broken pipe"),
+        ];
+        for (gone, words) in cases {
+            assert_eq!(
+                ClientError::DaemonGone(gone).to_string(),
+                format!("the session daemon closed the connection ({words})"),
+                "{gone:?}"
+            );
+        }
+        for (case, sent) in [("a clean end", &[][..]), ("a cut header", &[1, 0, 0][..])] {
+            let (mut ours, mut theirs) = UnixStream::pair().unwrap();
+            std::io::Write::write_all(&mut theirs, sent).unwrap();
+            drop(theirs);
+            let (read, arrived) = read_frame_counted(&mut ours, Duration::from_secs(5));
+            let gone = if sent.is_empty() {
+                Gone::EndBeforeFrame
+            } else {
+                Gone::CutShort
+            };
+            assert!(
+                matches!(read, Err(ClientError::DaemonGone(g)) if g == gone),
+                "{case}: {read:?}"
+            );
+            assert_eq!(arrived, sent.len(), "{case}");
+        }
+        let line = move_read_words(
+            "count",
+            "new",
+            7,
+            3,
+            &ClientError::DaemonGone(Gone::CutShort),
+        );
+        assert!(
+            line.starts_with("hylla-sessions: a client of \"count\" in pid "),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(
+                ": its first read on the new connection of a move (descriptor 7) failed with 3 \
+                 byte(s) of the frame in: the session daemon closed the connection (end of file \
+                 part way through a frame)"
+            ),
+            "{line}"
+        );
+    }
+
     use super::*;
 
     fn shell() -> Open {
@@ -1664,7 +1844,10 @@ mod tests {
         drop((listener, stream));
         let heard = hear.recv_timeout(Duration::from_secs(5)).unwrap();
         reading.join().unwrap();
-        assert!(matches!(heard, Err(ClientError::DaemonGone)), "{heard:?}");
+        assert!(
+            matches!(heard, Err(ClientError::DaemonGone(Gone::CutShort))),
+            "{heard:?}"
+        );
     }
 
     /// The daemon a connection attaches to again says its own input bound, as
