@@ -1694,8 +1694,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             root,
             mapped_packages.or(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
             std::env::var(TEST_SHARD_ENV).ok().as_deref(),
-            // A mapped run is `ci-job changed`: one job runs every selected test, which one
-            // nextest run cannot do inside its ceiling.
+            // A mapped run is `ci-job changed`: one job runs every selected test, split so
+            // each nextest run stays far inside its 20 m ceiling.
             mapped.map(|_| gate_map::TEST_PARTITIONS),
         ),
         CACHE_WARM => [&TEST_BUILD[..], &FOUNDATION_BUILD[..], &XTASK_BUILD[..]]
@@ -7245,17 +7245,19 @@ pub(crate) mod tests {
     /// A failed partition never stops the partitions after it, so one run names every red one.
     #[test]
     fn a_failed_test_partition_does_not_stop_the_later_partitions() {
+        let n = gate_map::TEST_PARTITIONS;
+        assert!(n > 1, "a partition follows the red one");
         fn red(_: &Path) -> Result<()> {
             bail!("red")
         }
         fn green(_: &Path) -> Result<()> {
             Ok(())
         }
-        let second = format!("--partition hash:2/{}", gate_map::TEST_PARTITIONS);
+        let first = format!("--partition hash:1/{n}");
         let steps: Vec<Step> = changed_test_steps("--workspace")
             .into_iter()
             .map(|s| Step {
-                action: Action::Task(if s.label.ends_with(&second) {
+                action: Action::Task(if s.label.ends_with(&first) {
                     red
                 } else {
                     green
@@ -7279,7 +7281,7 @@ pub(crate) mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.starts_with("1 step(s) failed: "), "{e}");
-        assert!(e.ends_with(&second), "{e}");
+        assert!(e.ends_with(&first), "{e}");
         assert_eq!(took.len(), steps.len(), "every step ran");
     }
 

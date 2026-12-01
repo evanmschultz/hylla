@@ -2026,8 +2026,9 @@ pub const REAL_APP_FILTER: &str = "test(real_app_files) | binary(=real_app_card_
 
 /// How many nextest partitions a whole-workspace test run is split into: the gate recipe's
 /// `GATE_PARTITIONS`, and the runs `ci-job changed` makes of its test job one after another.
-/// nextest's run ceiling (`global-timeout`) is per run, and one run of every test does not fit it.
-pub const TEST_PARTITIONS: u32 = 6;
+/// nextest's run ceiling (`global-timeout`, 20 m) is per run, and two keep each run far inside
+/// it. Each partition lists every test binary again, so each one more costs time.
+pub const TEST_PARTITIONS: u32 = 2;
 
 /// The test partitions' selection. They build `--workspace --all-features`, the seed's and the
 /// discovery step's own configuration, so only what the change touched compiles; the filterset
@@ -2824,7 +2825,7 @@ mod tests {
                 assert!(sh.contains(&line.to_owned()), "{line}: {sh:?}");
             }
             assert!(!sh.iter().any(|l| l.contains("package(")), "{sh:?}");
-            assert!(sh.contains(&"GATE_PARTITIONS=6".to_owned()), "{sh:?}");
+            assert!(sh.contains(&"GATE_PARTITIONS=2".to_owned()), "{sh:?}");
         }
     }
 
