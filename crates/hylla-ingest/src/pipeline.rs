@@ -5191,18 +5191,16 @@ mod tests {
                 .iter()
                 .find(|r| r.path == *at)
                 .unwrap_or_else(|| panic!("{at} is in the report"));
-            let warning = entry.warning.as_deref().unwrap_or_default();
-            assert!(
-                warning.contains(&format!("the {reader} reader refused it")),
-                "{at}: {warning}"
-            );
+            let why = entry.not_read.as_ref();
+            assert!(why.is_some_and(|w| w.reader == *reader), "{at}: {why:?}");
             assert_eq!(entry.graph, hylla_deps::DepGraphReport::default(), "{at}");
         }
         let lockb = report
             .lockfile_dependencies
             .iter()
             .find(|r| r.path == "bin/bun.lockb")
-            .and_then(|r| r.warning.as_deref())
+            .and_then(|r| r.not_read.as_ref())
+            .map(|w| w.reason.as_str())
             .unwrap_or_default();
         assert!(
             lockb.contains("bun install --save-text-lockfile"),
@@ -5213,10 +5211,7 @@ mod tests {
             .iter()
             .find(|r| r.path == "svc/go.sum")
             .expect("go.sum report");
-        assert_eq!(
-            (go.warning.as_deref(), go.graph.packages_written),
-            (None, 4)
-        );
+        assert_eq!((&go.not_read, go.graph.packages_written), (&None, 4));
 
         let mut lockfile_nodes: Vec<String> = Vec::new();
         let mut rows = storage.nodes(NodeQuery {

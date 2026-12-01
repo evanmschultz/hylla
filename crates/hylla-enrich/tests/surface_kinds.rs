@@ -1,4 +1,4 @@
-//! A repo carrying a lockfile, a CI workflow and a Dockerfile enriches to an
+//! A repo carrying lockfiles of several kinds, a CI workflow and a Dockerfile enriches to an
 //! empty frontier: the kinds ingest's surface builders mint are classed by the
 //! shipped enrichment kind rules, never refused, and never offered to an agent.
 //! Without those rules the same corpus stops the frontier naming the kind.
@@ -79,12 +79,30 @@ steps:\n      - uses: actions/checkout@v4\n      - run: cargo test\n";
 
 const DOCKERFILE: &str = "FROM rust:1.80\nRUN cargo build\n";
 
+/// The other lock kinds, each in the smallest form its reader reads.
+const OTHER_LOCKS: [(&str, &str); 4] = [
+    (
+        "web/bun.lock",
+        "{\"lockfileVersion\": 1, \"workspaces\": {\"\": {\"name\": \"web\", \"version\": \"1.0.0\"}}, \"packages\": {}}\n",
+    ),
+    ("py/uv.lock", "version = 1\n"),
+    ("pdm/pdm.lock", "[metadata]\nlock_version = \"4.5.0\"\n"),
+    (
+        "pipenv/Pipfile.lock",
+        "{\"_meta\": {\"pipfile-spec\": 6}, \"default\": {}, \"develop\": {}}\n",
+    ),
+];
+
 /// Kinds the surface builders mint over the fixture above.
-const SURFACE_KINDS: [&str; 4] = [
+const SURFACE_KINDS: [&str; 8] = [
     "build.Lockfile.Cargo",
     "deps.Package.cargo",
     "ci.Workflow",
     "build.Dockerfile",
+    "build.Lockfile.Bun",
+    "build.Lockfile.Uv",
+    "build.Lockfile.Pdm",
+    "build.Lockfile.Pipenv",
 ];
 
 fn artifact() -> ArtifactRef {
@@ -127,6 +145,9 @@ async fn ingested() -> (RealStore, TempDir) {
     write("Cargo.lock", CARGO_LOCK);
     write(".github/workflows/ci.yml", WORKFLOW);
     write("Dockerfile", DOCKERFILE);
+    for (at, body) in OTHER_LOCKS {
+        write(at, body);
+    }
     let root = Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8");
     code_only_pipeline(
         storage.clone(),
@@ -262,6 +283,25 @@ async fn surface_kinds_complete_the_frontier_under_the_shipped_rules() {
     assert!(
         offered_surface.is_empty(),
         "surface nodes are declared not summarised: {offered_surface:?}"
+    );
+}
+
+/// Every kind the lockfile surface can mint, whatever lock kind made it, is
+/// declared by the shipped rules: a lock kind added to ingest without a rule
+/// would stop the frontier on every repo that holds one.
+#[test]
+fn every_kind_the_lockfile_surface_mints_is_declared_by_the_shipped_rules() {
+    let declared = hylla_settings::shipped_enrichment_kind_rules()
+        .expect("shipped rules")
+        .declared()
+        .expect("valid rules");
+    let missing: Vec<String> = hylla_ingest::surfaces::lockfile::minted_kinds()
+        .into_iter()
+        .filter(|kind| !declared.contains_key(kind))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "no enrichment kind rule for {missing:?}"
     );
 }
 

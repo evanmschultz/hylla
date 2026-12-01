@@ -166,16 +166,26 @@ fn read_lock(content: &str) -> Result<PnpmLock, ManifestError> {
 /// Recent pnpm versions write two YAML documents: the first locks the pnpm
 /// tool itself (its importer holds `packageManagerDependencies`), the second
 /// locks the project. The tool's own pins are not the project's dependencies,
-/// so the first document is skipped. A lock with one document is the project's.
+/// so the first document is skipped. A lock with one document is the project's,
+/// unless that document is pnpm's own lock: then, as when the project's
+/// document is empty, the file pins nothing of the project and is refused
+/// with [`ManifestError::ToolOnlyLock`].
 fn project_document(documents: &[yaml::Document]) -> Result<&yaml::Document, ManifestError> {
+    let is_tool_lock = |doc: &yaml::Document| -> Result<bool, ManifestError> {
+        Ok(section(&doc.body, "importers")?
+            .iter()
+            .any(|importer| importer.value.get("packageManagerDependencies").is_some()))
+    };
+    let tool_only = || ManifestError::ToolOnlyLock { format: FORMAT };
     match documents {
         [] => Err(malformed(1, "no YAML document")),
+        [only] if is_tool_lock(only)? => Err(tool_only()),
         [only] => Ok(only),
         [tool, project] => {
-            let is_tool_lock = section(&tool.body, "importers")?
-                .iter()
-                .any(|importer| importer.value.get("packageManagerDependencies").is_some());
-            if is_tool_lock {
+            if is_tool_lock(tool)? {
+                if project.body == yaml::Yaml::Null {
+                    return Err(tool_only());
+                }
                 Ok(project)
             } else {
                 Err(malformed(
@@ -619,6 +629,26 @@ snapshots:
         assert_eq!(pins(&lock), pins(V9));
         assert_eq!(edges(&lock), edges(V9));
         assert_eq!(importers(&lock), importers(V9));
+    }
+
+    /// A copy of the lock pnpm writes in a folder with no project: it holds
+    /// only pnpm's own document, so it pins nothing of the project and the
+    /// refusal says so, with or without the empty document after it.
+    #[test]
+    fn a_lock_of_pnpm_alone_pins_nothing_and_says_so() {
+        let lock = include_str!("../tests/fixtures/lockfiles/pnpm-tool-only/pnpm-lock.yaml");
+        let one_document = lock
+            .trim_end()
+            .strip_suffix("---")
+            .expect("the copy ends with an empty document");
+        for text in [lock, one_document] {
+            match PnpmManifestParser.parse_lock_graph(text) {
+                Err(ManifestError::ToolOnlyLock {
+                    format: "pnpm-lock.yaml",
+                }) => {}
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

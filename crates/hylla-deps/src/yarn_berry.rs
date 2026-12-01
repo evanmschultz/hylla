@@ -112,17 +112,7 @@ pub(crate) fn read(content: &str) -> Result<LockGraph, ManifestError> {
     }
     for (index, e) in entries.iter().enumerate() {
         for (peer, range) in &e.peers {
-            let mut met = BTreeSet::new();
-            let mut seen = BTreeSet::new();
-            peer_providers(
-                &entries,
-                &dependants,
-                index,
-                peer,
-                &resolve,
-                &mut seen,
-                &mut met,
-            );
+            let met = peer_providers(&entries, &dependants, index, peer, &resolve);
             for target in &met {
                 let t = &entries[*target];
                 graph.edge(&e.package, &e.version, &t.package, &t.version);
@@ -211,31 +201,33 @@ fn section<'a>(map: &'a Yaml, key: &str) -> Result<&'a [yaml::Entry], ManifestEr
     }
 }
 
-/// Adds to `met` every entry that meets `peer` for entry `index`: what each
-/// dependant requests under that name, or, when the dependant has the same
-/// peer, what meets it there.
+/// Every entry that meets `peer` for entry `index`: what each dependant
+/// requests under that name, or, when the dependant has the same peer, what
+/// meets it there. A worklist with a visited set, so a long or cyclic chain of
+/// peers costs no stack.
 fn peer_providers(
     entries: &[Entry],
     dependants: &[Vec<usize>],
     index: usize,
     peer: &str,
     resolve: &dyn Fn(&str, &str) -> Option<usize>,
-    seen: &mut BTreeSet<usize>,
-    met: &mut BTreeSet<usize>,
-) {
-    if !seen.insert(index) {
-        return;
-    }
-    for &dependant in &dependants[index] {
-        let d = &entries[dependant];
-        if let Some((name, range)) = d.requests.iter().find(|(name, _)| name == peer) {
-            if let Some(target) = resolve(name, range) {
-                met.insert(target);
+) -> BTreeSet<usize> {
+    let mut met = BTreeSet::new();
+    let mut seen = BTreeSet::from([index]);
+    let mut todo = vec![index];
+    while let Some(current) = todo.pop() {
+        for &dependant in &dependants[current] {
+            let d = &entries[dependant];
+            if let Some((name, range)) = d.requests.iter().find(|(name, _)| name == peer) {
+                if let Some(target) = resolve(name, range) {
+                    met.insert(target);
+                }
+            } else if d.peers.iter().any(|(p, _)| p == peer) && seen.insert(dependant) {
+                todo.push(dependant);
             }
-        } else if d.peers.iter().any(|(p, _)| p == peer) {
-            peer_providers(entries, dependants, dependant, peer, resolve, seen, met);
         }
     }
+    met
 }
 
 #[cfg(test)]
@@ -481,6 +473,37 @@ __metadata:
             unresolved(&graph),
             vec![("@csstools/postcss-exponential-functions", "postcss")]
         );
+    }
+
+    /// A peer passed up a long chain of dependants that each have it too is
+    /// met by what the top of the chain requests, for every link.
+    #[test]
+    fn a_peer_passed_up_a_long_chain_is_met_at_its_top() {
+        const LINKS: usize = 2000;
+        let mut lock = String::from(
+            "__metadata:\n  version: 8\n\n\"x@npm:1.0.0\":\n  version: 1.0.0\n  resolution: \"x@npm:1.0.0\"\n",
+        );
+        for i in 0..LINKS {
+            lock.push_str(&format!(
+                "\n\"p{i}@npm:1.0.0\":\n  version: 1.0.0\n  resolution: \"p{i}@npm:1.0.0\"\n  dependencies:\n"
+            ));
+            if i == 0 {
+                lock.push_str("    x: \"npm:1.0.0\"\n");
+            }
+            if i + 1 < LINKS {
+                lock.push_str(&format!("    p{}: \"npm:1.0.0\"\n", i + 1));
+            }
+            if i > 0 {
+                lock.push_str("  peerDependencies:\n    x: \"*\"\n");
+            }
+        }
+        let graph = read(&lock).unwrap();
+        let to_x = graph.edges.iter().filter(|e| e.to_package == "x").count();
+        assert_eq!(
+            to_x, LINKS,
+            "p0 requests x, and every other link's peer is met by it"
+        );
+        assert!(graph.unresolved.is_empty(), "{:?}", graph.unresolved);
     }
 
     #[test]

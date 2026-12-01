@@ -297,7 +297,7 @@ impl Reader<'_> {
         match n.kind.as_str() {
             "single_quote_scalar" => Ok(fold(quoted('\'')?).replace("''", "'")),
             "double_quote_scalar" => {
-                unescape(&fold(quoted('"')?)).map_err(|e| invalid(self.format, n, e))
+                unescape(&fold_double(quoted('"')?)).map_err(|e| invalid(self.format, n, e))
             }
             _ => Ok(fold(raw)),
         }
@@ -335,6 +335,35 @@ fn fold(s: &str) -> String {
         }
     }
     out
+}
+
+/// [`fold`] for a double-quoted scalar, where a backslash that ends a line
+/// escapes the break: the lines join with no space, and the spaces and tabs
+/// that open the next line go.
+fn fold_double(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut start = 0;
+    for (i, b) in bytes.iter().enumerate() {
+        let escaped =
+            *b == b'\n' && bytes[..i].iter().rev().take_while(|c| **c == b'\\').count() % 2 == 1;
+        if escaped {
+            out.push_str(&fold_part(&s[start..i - 1], start == 0));
+            start = i + 1;
+        }
+    }
+    out.push_str(&fold_part(&s[start..], start == 0));
+    out
+}
+
+/// One stretch of a double-quoted scalar between escaped breaks, folded; a
+/// stretch after an escaped break loses the spaces that open it.
+fn fold_part(part: &str, first: bool) -> String {
+    if first {
+        fold(part)
+    } else {
+        fold(part.trim_start_matches([' ', '\t']))
+    }
 }
 
 /// The escapes of a double-quoted scalar.
@@ -510,6 +539,22 @@ mod tests {
             Yaml::Map(vec![
                 entry("a", 1, text("  one two\nthree  ")),
                 entry("b", 5, text("x ")),
+            ])
+        );
+    }
+
+    /// In a double-quoted scalar a backslash that ends a line joins the lines
+    /// with no space; an escaped backslash before a break leaves the break to
+    /// fold.
+    #[test]
+    fn an_escaped_break_in_a_double_quoted_scalar_joins_with_no_space() {
+        let src = "a: \"one\\\n   two\"\nb: \"x\\\\\n  y\"\n";
+        let docs = documents(src, FORMAT).unwrap();
+        assert_eq!(
+            docs[0].body,
+            Yaml::Map(vec![
+                entry("a", 1, text("onetwo")),
+                entry("b", 3, text("x\\ y")),
             ])
         );
     }

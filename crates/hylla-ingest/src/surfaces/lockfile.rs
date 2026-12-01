@@ -6,8 +6,9 @@
 //! it to this walker ([`super::classify`]), which mints its `build.Lockfile`
 //! node and the `deps.Package`/`depends_on` graph it pins. A lockfile its
 //! reader refuses (an unread format version, the binary `bun.lockb`, a
-//! malformed file) keeps its node and stops nothing: the refusal is a warning
-//! on that file's [`LockfileDependencyReport`], and the ingest goes on. See
+//! malformed or non-UTF-8 file) keeps its node and stops nothing: the refusal
+//! is logged at WARN and named on that file's [`LockfileDependencyReport`],
+//! and the ingest goes on. See
 //! [`super::gh_actions::SurfaceWalker`] for why this is a separate flat
 //! walker rather than routing through [`crate::builder::code::CodeBuilder`].
 
@@ -62,6 +63,24 @@ fn ecosystem_for(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(lockfile_name, _)| *lockfile_name == name)
         .map(|(_, ecosystem)| *ecosystem)
+}
+
+/// Every node kind this surface mints: one `build.Lockfile.<tag>` per
+/// [`LOCKFILES`] tag and one `deps.Package.<ecosystem>` per reader. Sorted, no
+/// repeats; what enrichment must declare a class for.
+#[must_use]
+pub fn minted_kinds() -> Vec<String> {
+    let mut kinds: Vec<String> = LOCKFILES
+        .iter()
+        .flat_map(|(_, tag)| {
+            let package =
+                dependency_parser(tag).map(|parser| format!("deps.Package.{}", parser.ecosystem()));
+            std::iter::once(format!("build.Lockfile.{tag}")).chain(package)
+        })
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
 }
 
 /// True when `name` is a lockfile this surface owns.
@@ -160,14 +179,22 @@ pub struct LockfileDependencyReport {
     /// materialized under.
     pub ecosystem: String,
     /// Nodes/edges produced + unresolved-child count. All zero when
-    /// [`Self::warning`] says the graph was not read.
+    /// [`Self::not_read`] says the graph was not read.
     pub graph: DepGraphReport,
-    /// Why this file's graph was not read: the reader that refused it and its
-    /// reason, or the file npm reads in its place. The file's own
-    /// `build.Lockfile` node is still written. Older wire reports deserialize
-    /// as none.
+    /// Why this file's graph was not read. The file's own `build.Lockfile`
+    /// node is still written. Older wire reports deserialize as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub warning: Option<String>,
+    pub not_read: Option<LockfileNotRead>,
+}
+
+/// Why one lockfile's dependency graph was not read.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LockfileNotRead {
+    /// The reader that did not read it, by the lockfile kind's tag (`Pnpm`,
+    /// `Bun`, ...).
+    pub reader: String,
+    /// The reader's refusal, or the file npm reads in this one's place.
+    pub reason: String,
 }
 
 /// [`LockfileWalker::walk_surface`] output: the flat `build.Lockfile` nodes
@@ -181,7 +208,8 @@ pub struct LockfileSurface {
     /// The `build.Lockfile.<Eco>` nodes AND materialized `deps.Package.<Eco>`
     /// nodes + `depends_on` edges, ready for one atomic apply.
     pub output: BuildOutput,
-    /// One entry per lockfile whose dependency graph was materialized.
+    /// One entry per lockfile a reader exists for: its graph's counts, or why
+    /// it was not read (refused, or shadowed by `npm-shrinkwrap.json`).
     pub dependency_reports: Vec<LockfileDependencyReport>,
 }
 
@@ -437,30 +465,36 @@ impl LockfileWalker {
             let Some(parser) = dependency_parser(lockfile.ecosystem) else {
                 continue;
             };
-            let unread = |warning: String| LockfileDependencyReport {
-                path: lockfile.path.clone(),
-                ecosystem: parser.ecosystem().to_string(),
-                graph: DepGraphReport::default(),
-                warning: Some(warning),
-            };
+            let unread = |reason: String| not_read(&lockfile, parser.ecosystem(), reason);
             // npm reads `npm-shrinkwrap.json` and ignores `package-lock.json`
             // beside it, so the ignored file's pins are not the project's.
             if shrinkwrapped.contains(&lockfile.path) {
                 surface.dependency_reports.push(unread(format!(
-                    "not read: npm reads {NPM_SHRINKWRAP} in this folder and ignores this file"
+                    "npm reads {NPM_SHRINKWRAP} in this folder and ignores this file"
                 )));
                 continue;
             }
-            // A non-UTF-8 body is corruption: the reader refuses it below
-            // rather than materializing a partial graph.
-            let content = String::from_utf8_lossy(&lockfile.src);
-            let lock = match parser.parse_lock_graph(&content) {
+            // A non-UTF-8 body is never read: a lossy read would turn its bad
+            // bytes into package names. The reader still sees it once, so a
+            // binary format it knows (`bun.lockb`) is refused with its remedy.
+            let content = match std::str::from_utf8(&lockfile.src) {
+                Ok(content) => content,
+                Err(e) => {
+                    let reason =
+                        match parser.parse_lock_graph(&String::from_utf8_lossy(&lockfile.src)) {
+                            Err(binary @ hylla_deps::ManifestError::BinaryLock { .. }) => {
+                                binary.to_string()
+                            }
+                            _ => format!("not UTF-8 text: {e}"),
+                        };
+                    surface.dependency_reports.push(unread(reason));
+                    continue;
+                }
+            };
+            let lock = match parser.parse_lock_graph(content) {
                 Ok(lock) => lock,
                 Err(refusal) => {
-                    surface.dependency_reports.push(unread(format!(
-                        "not read: the {} reader refused it: {refusal}",
-                        lockfile.ecosystem
-                    )));
+                    surface.dependency_reports.push(unread(refusal.to_string()));
                     continue;
                 }
             };
@@ -497,10 +531,34 @@ impl LockfileWalker {
                 path: lockfile.path,
                 ecosystem: parser.ecosystem().to_string(),
                 graph: report,
-                warning: None,
+                not_read: None,
             });
         }
         Ok(surface)
+    }
+}
+
+/// The report of a lockfile whose graph is not read, logged at WARN with the
+/// file, the reader and the reason, so a refusal is never seen only in JSON.
+fn not_read(
+    lockfile: &DiscoveredLockfile,
+    ecosystem: &str,
+    reason: String,
+) -> LockfileDependencyReport {
+    tracing::warn!(
+        path = %lockfile.path,
+        reader = lockfile.ecosystem,
+        %reason,
+        "lock file not read; its node is kept and its dependencies are not"
+    );
+    LockfileDependencyReport {
+        path: lockfile.path.clone(),
+        ecosystem: ecosystem.to_owned(),
+        graph: DepGraphReport::default(),
+        not_read: Some(LockfileNotRead {
+            reader: lockfile.ecosystem.to_owned(),
+            reason,
+        }),
     }
 }
 
@@ -1092,11 +1150,10 @@ mod tests {
                 .iter()
                 .find(|r| r.path == *at)
                 .unwrap_or_else(|| panic!("{at} has a report"));
-            let warning = report.warning.as_deref().unwrap_or_default();
+            let why = report.not_read.as_ref();
             assert!(
-                warning.contains(&format!("the {reader} reader refused it"))
-                    && warning.contains(reason),
-                "{at}: {warning}"
+                why.is_some_and(|w| w.reader == *reader && w.reason.contains(reason)),
+                "{at}: {why:?}"
             );
             assert_eq!(report.graph, DepGraphReport::default(), "{at}");
             assert!(
@@ -1114,10 +1171,88 @@ mod tests {
             .iter()
             .find(|r| r.path == "go.sum")
             .expect("go.sum report");
-        assert_eq!(
-            (go.warning.as_deref(), go.graph.packages_written),
-            (None, 4)
+        assert_eq!((&go.not_read, go.graph.packages_written), (&None, 4));
+    }
+
+    /// A lockfile that is not UTF-8 is refused, never read lossily into
+    /// package names, and the refusal is a WARN event naming the file, the
+    /// reader and the reason.
+    #[test]
+    fn a_non_utf8_lockfile_is_refused_and_logged_at_warn() {
+        #[derive(Default)]
+        struct Events(std::sync::Mutex<Vec<String>>);
+        impl tracing::Subscriber for Events {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                let mut line = format!("level={};", event.metadata().level());
+                event.record(
+                    &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                        use std::fmt::Write;
+                        write!(&mut line, "{}={value:?};", field.name()).unwrap();
+                    },
+                );
+                self.0.lock().unwrap().push(line);
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.lock"),
+            b"[[package]]\nname = \"a\xff\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let events = std::sync::Arc::new(Events::default());
+        let surface = tracing::subscriber::with_default(events.clone(), || {
+            LockfileWalker
+                .walk_surface(&root, &artifact(), Snapshot::new(1))
+                .expect("a refused lockfile stops nothing")
+        });
+        let [report] = surface.dependency_reports.as_slice() else {
+            panic!("one report: {:?}", surface.dependency_reports);
+        };
+        let why = report.not_read.as_ref().expect("refused");
+        assert_eq!(why.reader, "Cargo");
+        assert!(why.reason.starts_with("not UTF-8 text"), "{why:?}");
+        assert_eq!(report.graph, DepGraphReport::default());
+        assert!(
+            !surface
+                .output
+                .nodes
+                .iter()
+                .any(|n| n.core.kind.as_str() == "deps.Package.cargo"),
+            "no package is read from the bad bytes"
         );
+        let events = events.0.lock().unwrap();
+        assert!(
+            events.iter().any(|e| e.starts_with("level=WARN;")
+                && e.contains("path=Cargo.lock;")
+                && e.contains("reader=\"Cargo\";")
+                && e.contains("reason=not UTF-8 text")),
+            "{events:?}"
+        );
+    }
+
+    /// Every lockfile kind's tag has its `build.Lockfile` kind, and every
+    /// reader its `deps.Package` kind.
+    #[test]
+    fn minted_kinds_name_every_lockfile_tag_and_reader() {
+        let kinds = minted_kinds();
+        for (_, tag) in LOCKFILES {
+            assert!(kinds.contains(&format!("build.Lockfile.{tag}")), "{tag}");
+        }
+        for eco in ["cargo", "go", "npm", "pypi"] {
+            assert!(kinds.contains(&format!("deps.Package.{eco}")), "{eco}");
+        }
+        assert_eq!(kinds.len(), 14, "{kinds:?}");
     }
 
     /// npm reads `npm-shrinkwrap.json` and ignores `package-lock.json` beside
@@ -1147,10 +1282,9 @@ mod tests {
         let ignored = report("package-lock.json");
         assert_eq!(ignored.graph, DepGraphReport::default());
         assert!(
-            ignored
-                .warning
-                .as_deref()
-                .is_some_and(|w| w.contains("npm reads npm-shrinkwrap.json")),
+            ignored.not_read.as_ref().is_some_and(
+                |w| w.reader == "Npm" && w.reason.contains("npm reads npm-shrinkwrap.json")
+            ),
             "{ignored:?}"
         );
         assert!(

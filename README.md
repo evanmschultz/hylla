@@ -383,14 +383,17 @@ language whose server is not installed is refused, and the error names the serve
 
 **What gets included.** A branch ingest reads the branch's committed files, whatever `.gitignore`
 says, less what the branch's own committed `.ignore` files leave out. A directory ingest honours
-`.gitignore`, `.ignore` and your global git excludes. Both then skip a built-in list: lockfiles (`Cargo.lock`, `package-lock.json`, `yarn.lock`,
-`pnpm-lock.yaml`, `go.sum`, `poetry.lock`), `.DS_Store`, `Thumbs.db`; the directories
-`node_modules`, `vendor`, `target`, `dist`, `build`, `.git`, `.cache`, `__pycache__`,
-`graphify-out`, `.hylla`; and binary, archive and image extensions. The lockfile surface records
-`Cargo.lock`, `package-lock.json` and `pnpm-lock.yaml` as lockfile nodes, but only `Cargo.lock` and
-`package-lock.json` have dependency parsers today; `yarn.lock`, `go.sum` and `poetry.lock` are not
-read. To exclude more today, commit a `.ignore`; a Hylla-specific include/exclude setting
-is planned for after MVP.
+`.gitignore`, `.ignore` and your global git excludes. Both then skip a built-in list: `.DS_Store`,
+`Thumbs.db`; the directories `node_modules`, `vendor`, `target`, `dist`, `build`, `.git`, `.cache`,
+`__pycache__`, `graphify-out`, `.hylla`; and binary, archive and image extensions. Lockfiles are
+dependency data, not skipped: each `Cargo.lock`, `package-lock.json`, `npm-shrinkwrap.json`,
+`pnpm-lock.yaml`, `yarn.lock` (v1 and berry), `bun.lock`, `bun.lockb`, `go.sum`, `poetry.lock`,
+`uv.lock`, `pdm.lock` and `Pipfile.lock` becomes a lockfile node, and a reader writes its packages
+and the `depends_on` edges between them (`go.sum` and `Pipfile.lock` record no edges). A lockfile its
+reader refuses, such as the binary `bun.lockb`, keeps its node, is logged at WARN and is listed under
+"Lock files not read" in the ingest report with the reader and the reason; the ingest goes on. To
+exclude more today, commit a `.ignore`; a Hylla-specific include/exclude setting is planned for
+after MVP.
 
 **Documents.** Code and Markdown are parsed from source. PDF loading keeps the original bytes, a PNG
 of each page and the extracted text, and builds page-chunk nodes; document chunks currently use

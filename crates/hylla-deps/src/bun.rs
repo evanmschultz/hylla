@@ -21,7 +21,8 @@
 //! it: the nearest path up from the dependant that holds its name. A required
 //! dependency with no such path is unresolved; an optional one is skipped.
 //! bun binds a peer by version range before its path, which needs a semver
-//! check this reader does not make, so a peer gives no edge.
+//! check this reader does not make, so a peer gives no edge; a required peer
+//! with no copy of its name on that path is unresolved, with its range.
 //!
 //! The binary `bun.lockb` is refused with [`ManifestError::BinaryLock`].
 
@@ -91,13 +92,30 @@ struct Needs {
     dev_dependencies: BTreeMap<String, String>,
     #[serde(default, rename = "optionalDependencies")]
     optional_dependencies: BTreeMap<String, String>,
+    #[serde(default, rename = "peerDependencies")]
+    peer_dependencies: BTreeMap<String, String>,
+    #[serde(default, rename = "optionalPeers")]
+    optional_peers: Vec<String>,
 }
 
-/// One placed package: its name, its resolution, and what it needs.
+impl Needs {
+    /// The peers bun must find installed, each with its range.
+    fn required_peers(&self) -> Vec<(String, String)> {
+        self.peer_dependencies
+            .iter()
+            .filter(|(name, _)| !self.optional_peers.contains(name))
+            .map(|(name, range)| (name.clone(), range.clone()))
+            .collect()
+    }
+}
+
+/// One placed package: its name, its resolution, what it needs, and the
+/// peers it requires.
 struct Placed {
     name: String,
     resolution: String,
     needs: BTreeMap<String, Need>,
+    peers: Vec<(String, String)>,
 }
 
 /// One dependency: true when it is required, and the range asked for.
@@ -146,15 +164,21 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
             .ok_or_else(|| bad_entry(path, "does not open with `name@resolution`"))?;
         let (name, resolution) = split_name(ident)
             .ok_or_else(|| bad_entry(path, "does not open with `name@resolution`"))?;
-        let needs = match resolution.strip_prefix("workspace:") {
-            Some(folder) => workspace_needs(members.get(folder).copied()),
+        let (needs, peers) = match resolution.strip_prefix("workspace:") {
+            Some(folder) => {
+                let member = members.get(folder).copied();
+                (
+                    workspace_needs(member),
+                    member.map(Needs::required_peers).unwrap_or_default(),
+                )
+            }
             None => {
                 let info = items.iter().skip(1).find(|v| v.is_object());
                 let info: Needs = match info {
                     Some(v) => serde_json::from_value(v.clone())?,
                     None => Needs::default(),
                 };
-                package_needs(&info)
+                (package_needs(&info), info.required_peers())
             }
         };
         placed.insert(
@@ -163,6 +187,7 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
                 name: name.to_owned(),
                 resolution: resolution.to_owned(),
                 needs,
+                peers,
             },
         );
     }
@@ -178,6 +203,11 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
             &package.resolution,
             &package.needs,
         );
+        for (peer, range) in &package.peers {
+            if resolve(&placed, path, peer).is_none() {
+                graph.unresolved(&package.name, &package.resolution, peer, range);
+            }
+        }
     }
     // The root project is a package only when it declares a name and a
     // version; without both, its required requests are each unresolved.
@@ -427,7 +457,7 @@ mod tests {
     "@s/a": ["@s/a@1.0.0", "", { "dependencies": { "@s/b": "^2.0.0" } }, "sha512-a"],
     "@s/a/@s/b": ["@s/b@2.0.0", "", {}, "sha512-b2"],
     "@s/b": ["@s/b@1.0.0", "", {}, "sha512-b1"],
-    "debug": ["debug@4.3.4", "", { "dependencies": { "ms": "2.1.2" }, "optionalDependencies": { "fsevents": "^2.0.0" }, "peerDependencies": { "supports-color": "*" } }, "sha512-d"],
+    "debug": ["debug@4.3.4", "", { "dependencies": { "ms": "2.1.2" }, "optionalDependencies": { "fsevents": "^2.0.0" }, "peerDependencies": { "supports-color": "*", "sc-maybe": "*" }, "optionalPeers": ["sc-maybe"] }, "sha512-d"],
     "debug/ms": ["ms@2.1.2", "", {}, "sha512-m1"],
     /* the hoisted ms */
     "ms": ["ms@2.1.3", "", {}, "sha512-m2"],
@@ -467,8 +497,9 @@ mod tests {
     }
 
     /// Each dependency goes to the nearest placed copy up from its dependant.
-    /// A missing required dependency is unresolved; a missing optional one and
-    /// a peer give nothing.
+    /// A missing required dependency and a required peer with no placed copy
+    /// are unresolved; a missing optional dependency and an optional peer give
+    /// nothing.
     #[test]
     fn bun_edges_go_to_the_nearest_placed_copy() {
         let graph = read(LOCK).unwrap();
@@ -491,7 +522,10 @@ mod tests {
             .iter()
             .map(|u| (u.from_package.as_str(), u.dependency.as_str()))
             .collect();
-        assert_eq!(unresolved, vec![("lib", "gone")]);
+        assert_eq!(
+            unresolved,
+            vec![("debug", "supports-color"), ("lib", "gone")]
+        );
     }
 
     /// bun's own lock, whole, from https://github.com/oven-sh/bun/blob/main/bun.lock.
