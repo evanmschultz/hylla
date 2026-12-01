@@ -6179,6 +6179,7 @@ mod tests {
                 "files_ignored_by_call",
                 "not_read",
                 "skip_list",
+                "doc_links",
                 "plain_text",
                 "lockfile_dependencies",
             ]

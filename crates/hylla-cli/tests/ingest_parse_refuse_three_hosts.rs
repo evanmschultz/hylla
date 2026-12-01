@@ -697,8 +697,9 @@ async fn cli_refuse_plain_text_refuses_before_any_corpus_write() {
 
 /// Text Hylla has no parser for, beside two files bage parses (`go.mod`,
 /// `justfile`), a file that is not UTF-8, a private key known by its
-/// extension, one known by its name, and a fake one whose name says nothing. The key markers are built in pieces so no scanner takes
-/// this source for a key.
+/// extension, one known by its name, and a fake one whose name says nothing.
+/// The key markers are built in pieces so no scanner takes this source for a
+/// key.
 const UNPARSED_TEXT_REPO: &[(&str, &str)] = &[
     ("README.md", "# Notes\n\nStructured control.\n"),
     ("LICENSE", "Permission is hereby granted.\n"),
