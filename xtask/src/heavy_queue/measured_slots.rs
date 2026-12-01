@@ -20,7 +20,9 @@
 //!
 //! Admission needs every check to pass: the gate's marker is absent or past its time limit, the
 //! build volume is mounted with the lock root on it and free space at or above the floor (the
-//! fixed slots' own checks), a slot is free, no run was admitted within the settle time, the
+//! fixed slots' own checks), fewer runs live than the config's `max_runs_beside_job` while the
+//! service says a beside operator job is live ([`Slots::take_within`]), a slot is free, no run
+//! was admitted within the settle time, the
 //! 1-minute load average is under `max_load_1m`, and the kernel's memory pressure level is not
 //! critical. A take runs every check again just before its first folder creation. A reading that cannot be taken holds admission: doubt
 //! never admits a run.
@@ -54,6 +56,7 @@ use crate::heavy_run::{self, LOCK_DIRS, LockOps, RealProcTable};
 
 use super::config::Config;
 use super::lock_slots::{self, GIB, GateClock, GatePastLimit, LockSlots, Probe, UNREADABLE};
+use super::operator_job;
 use super::service::{
     Hold, LockFreed, LockLook, LockLookRead, SearchError, Slots, StandingRead, TakeError,
 };
@@ -442,6 +445,34 @@ impl MeasuredSlots {
         ))
     }
 
+    /// Takes a free slot for `holder` while every check of [`MeasuredSlots::admission`] with
+    /// `cap` passes, read again just before the take.
+    fn take_capped(
+        &self,
+        holder: &str,
+        cap: Option<u32>,
+    ) -> Result<Option<(PathBuf, String)>, TakeError> {
+        if !heavy_run::valid_name(holder) {
+            return Err(TakeError::Refused(format!(
+                "{holder:?} cannot name a lock's holder"
+            )));
+        }
+        // The service reads the hold again and shows it, so a hold that set since its check
+        // takes nothing here.
+        let Ok(readings) = self.admission(cap) else {
+            return Ok(None);
+        };
+        let taken = lock_slots::take_from(&self.dirs(), holder, &self.ops)?;
+        if let Some((_, lock_line)) = &taken {
+            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Admitted {
+                at: Instant::now(),
+                lock_line: lock_line.clone(),
+                readings,
+            });
+        }
+        Ok(taken)
+    }
+
     /// Seconds since the last take, while that is under the settle time.
     fn settling(&self) -> Option<u64> {
         let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -450,9 +481,10 @@ impl MeasuredSlots {
     }
 
     /// The readings line when admission is open, or why it is held: the fixed slots' checks
-    /// first, then a free slot, the settle time, the load and the memory pressure. Every hold's
-    /// detail starts with the readings line.
-    fn admission(&self) -> Result<String, Hold> {
+    /// first, then, with `cap`, the run limit beside a live beside operator job, then a free
+    /// slot, the settle time, the load and the memory pressure. Every hold's detail starts with
+    /// the readings line.
+    fn admission(&self, cap: Option<u32>) -> Result<String, Hold> {
         let with_line = |hold: Hold, line: &str| {
             let detail = match hold.detail {
                 Some(own) => format!("{line}; {own}"),
@@ -470,6 +502,13 @@ impl MeasuredSlots {
             Err(e) => Some(lock_slots::failed_check("a slot's lock", UNREADABLE, e)),
             Ok(live) if *live >= self.limits.max_runs => {
                 Some(lock_slots::all_busy(u64::from(self.limits.max_runs)))
+            }
+            Ok(live) if cap.is_some_and(|cap| *live >= cap) => {
+                let cap = cap.unwrap_or_default();
+                Some(Hold::with_detail(
+                    operator_job::beside_job_hold(cap),
+                    format!("max_runs_beside_job={cap}"),
+                ))
             }
             Ok(_) => None,
         };
@@ -514,29 +553,19 @@ impl Slots for MeasuredSlots {
     }
 
     fn hold(&self) -> Option<Hold> {
-        self.admission().err()
+        self.admission(None).err()
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
-        if !heavy_run::valid_name(holder) {
-            return Err(TakeError::Refused(format!(
-                "{holder:?} cannot name a lock's holder"
-            )));
-        }
-        // The service reads the hold again and shows it, so a hold that set since its check
-        // takes nothing here.
-        let Ok(readings) = self.admission() else {
-            return Ok(None);
-        };
-        let taken = lock_slots::take_from(&self.dirs(), holder, &self.ops)?;
-        if let Some((_, lock_line)) = &taken {
-            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Admitted {
-                at: Instant::now(),
-                lock_line: lock_line.clone(),
-                readings,
-            });
-        }
-        Ok(taken)
+        self.take_capped(holder, None)
+    }
+
+    fn take_within(&self, holder: &str, cap: u32) -> Result<Option<(PathBuf, String)>, TakeError> {
+        self.take_capped(holder, Some(cap))
+    }
+
+    fn live(&self) -> Option<Result<u32, String>> {
+        Some(MeasuredSlots::live(self).map_err(|e| format!("a slot's lock cannot be read: {e}")))
     }
 
     fn release(&self, slot: &Path, line: &str) -> Result<(), String> {
@@ -1184,5 +1213,56 @@ mod tests {
             ),
             "{pressure:?}"
         );
+    }
+
+    #[test]
+    fn beside_a_job_takes_stop_at_the_cap_and_count_heavy_runs_own_locks() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 4, &fake);
+        assert_eq!(Slots::live(&s), Some(Ok(0)));
+        let first = s.take_within("ada run=r1", 2).unwrap().unwrap();
+        let second = s.take_within("bo run=r2", 2).unwrap().unwrap();
+        assert_eq!(Slots::live(&s), Some(Ok(2)));
+        assert_eq!(
+            s.take_within("cy run=r3", 2),
+            Ok(None),
+            "the cap is reached"
+        );
+        assert_eq!(made(&p), 2, "nothing more was made");
+        let hold = s.admission(Some(2)).unwrap_err();
+        assert_eq!(hold.reason, operator_job::beside_job_hold(2));
+        let detail = hold.detail.unwrap();
+        assert!(detail.starts_with("load1="), "{detail}");
+        assert!(detail.contains("live=2/4"), "{detail}");
+        assert!(detail.ends_with("max_runs_beside_job=2"), "{detail}");
+        assert!(
+            s.hold().is_none(),
+            "with no job live, max_runs is the limit"
+        );
+        s.release(&second.0, &second.1).unwrap();
+        // A plain heavy-run lock is one of the live runs the cap counts.
+        let old_route = p.locks.join(LOCK_DIRS[0]);
+        fs::create_dir(&old_route).unwrap();
+        assert_eq!(Slots::live(&s), Some(Ok(2)));
+        assert_eq!(s.take_within("cy run=r3", 2), Ok(None));
+        fs::remove_dir(&old_route).unwrap();
+        let third = s.take_within("cy run=r3", 2).unwrap().unwrap();
+        for (slot, line) in [first, third] {
+            s.release(&slot, &line).unwrap();
+        }
+        assert_eq!(made(&p), 0);
+        // A cap not below max_runs reads a full set as every slot busy.
+        let full = slots(&p, 2, &fake);
+        let taken: Vec<(PathBuf, String)> = ["dee run=r4", "eve run=r5"]
+            .into_iter()
+            .map(|holder| full.take_within(holder, 2).unwrap().unwrap())
+            .collect();
+        let hold = full.admission(Some(2)).unwrap_err();
+        assert_eq!(hold.reason, lock_slots::all_busy(2).reason);
+        for (slot, line) in taken {
+            full.release(&slot, &line).unwrap();
+        }
+        assert_eq!(made(&p), 0);
     }
 }
