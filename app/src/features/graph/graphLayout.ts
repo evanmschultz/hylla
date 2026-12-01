@@ -226,6 +226,9 @@ export interface GraphBarState {
    * by the frame, so a rebuild that remounts the box keeps it open. */
   readonly openConcept: string | null;
   readonly setOpenConcept: (slug: string | null) => void;
+  /** Whether a key event belongs to the graph ({@link keyFromFrame}): the
+   * graph's keys leave every other key alone, untouched. */
+  readonly keyFromFrame: (event: Event) => boolean;
 }
 
 const NO_BAR: GraphBarState = {
@@ -240,7 +243,47 @@ const NO_BAR: GraphBarState = {
   holdBoxFocus: () => {},
   openConcept: null,
   setOpenConcept: () => {},
+  // With no frame around it (a canvas shown alone) every key is the graph's.
+  keyFromFrame: () => true,
 };
+
+/**
+ * Whether the graph's frame `frame` is in sight: in the page, and under
+ * nothing hidden. A frame kept mounted behind another tab is hidden.
+ */
+export function frameInSight(frame: Element): boolean {
+  if (!frame.isConnected) return false;
+  if (frame.closest('[aria-hidden="true"], [hidden], [inert]') !== null)
+    return false;
+  const style = getComputedStyle(frame);
+  return style.visibility !== "hidden" && style.display !== "none";
+}
+
+/**
+ * Whether a key pressed on `target` belongs to the graph whose frame is
+ * `frame`: the frame is in sight and the key comes from inside it (the
+ * canvas, the bar, an open box, the info box). A key with no element of its
+ * own (on the window, or with focus on the page's body) comes from where focus
+ * is, and from the body only when `lastInFrame`: the last press or focus in
+ * the page was inside the frame, even if what it reached has gone since (a
+ * rebuild takes the focused control out). Any other key is left to the rest
+ * of the page.
+ */
+export function keyFromFrame(
+  target: EventTarget | null,
+  frame: Element | null,
+  lastInFrame: boolean,
+): boolean {
+  if (frame === null || !frameInSight(frame)) return false;
+  const from = target instanceof Element ? target : document.activeElement;
+  if (
+    from === null ||
+    from === document.body ||
+    from === document.documentElement
+  )
+    return lastInFrame;
+  return frame.contains(from);
+}
 
 /** The boxes the canvas fills: empty while it is out of the page. */
 const GRAPH_FILLED: ReadonlySet<BarBox> = new Set<BarBox>([

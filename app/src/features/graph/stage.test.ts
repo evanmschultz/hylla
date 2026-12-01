@@ -9,6 +9,7 @@ import {
   escapeStep,
   FREE_MARGIN_REM,
   type FrameView,
+  fitAllZoom,
   fitFrame,
   fitPadding,
   fitTarget,
@@ -22,7 +23,10 @@ import {
   PHONE_PINNED_SHARE,
   PHONE_SHEET_SHARE,
   PICK_ZOOM,
+  PICK_ZOOM_FLOOR_SHARE,
+  pickShift,
   pickZoom,
+  pickZoomFloor,
   pickZoomForNames,
   refitsOnClear,
   reframeFor,
@@ -1198,6 +1202,123 @@ describe("the names near a pick", () => {
       { dx: 10, dy: 0, widthPx: 300, heightPx: 24 },
     ];
     expect(pickZoomForNames(1.7, CENTRE, names, OPEN, 1, 1)).toBe(1.7);
+  });
+});
+
+describe("the floor under a pick's zoom", () => {
+  const W = 800;
+  const H = 600;
+  const OPEN: SheetView = {
+    width: W,
+    height: H,
+    covered: { top: 0, right: 0, bottom: 0, left: 0 },
+    marginPx: 24,
+  };
+  const CENTRE = { x: W / 2, y: H / 2 };
+
+  it("is never above the pick zoom, never below its share of it", () => {
+    // The camera was far out and the whole graph fits only far out: the
+    // share of the pick zoom holds.
+    expect(pickZoomFloor(3, 0.2, 0.1)).toBe(3 * PICK_ZOOM_FLOOR_SHARE);
+    // The camera was near the pick zoom already: the zoom before the pick
+    // and the fit of the whole graph are both higher than the share, and
+    // the smaller of them holds.
+    expect(pickZoomFloor(3, 2.6, 2.8)).toBe(2.6);
+    expect(pickZoomFloor(3, 2.9, 2.4)).toBe(2.4);
+    // Both above the pick zoom: the floor is the pick zoom itself.
+    expect(pickZoomFloor(3, 5, 4)).toBe(3);
+    // An unknown zoom before the pick or fit leaves the share.
+    expect(pickZoomFloor(3, Number.NaN, Number.POSITIVE_INFINITY)).toBe(
+      3 * PICK_ZOOM_FLOOR_SHARE,
+    );
+  });
+
+  it("stops one far name from taking the camera out past the floor", () => {
+    const far: NearName = { dx: 2000, dy: 0, widthPx: 60, heightPx: 20 };
+    const own: NearName = {
+      dx: 0,
+      dy: 0,
+      widthPx: 60,
+      heightPx: 20,
+      own: true,
+    };
+    // With no floor the far name takes the zoom almost to nothing.
+    expect(pickZoomForNames(3, CENTRE, [own, far], OPEN, 1, 1)).toBeLessThan(
+      0.25,
+    );
+    const floor = pickZoomFloor(3, 0.4, 0.3);
+    expect(pickZoomForNames(3, CENTRE, [own, far], OPEN, 1, 1, floor)).toBe(
+      floor,
+    );
+  });
+
+  it("keeps a hub's pick near the pick zoom, however wide its names spread", () => {
+    const own: NearName = {
+      dx: 0,
+      dy: 0,
+      widthPx: 80,
+      heightPx: 20,
+      own: true,
+    };
+    const names: NearName[] = [own];
+    for (let i = 0; i < 23; i += 1) {
+      const angle = (i / 23) * Math.PI * 2;
+      names.push({
+        dx: Math.cos(angle) * (300 + i * 40),
+        dy: Math.sin(angle) * (300 + i * 40),
+        widthPx: 90,
+        heightPx: 20,
+      });
+    }
+    const floor = pickZoomFloor(3, 1, 0.05);
+    const zoom = pickZoomForNames(3, CENTRE, names, OPEN, 1, 1, floor);
+    expect(zoom).toBeGreaterThanOrEqual(floor);
+    expect(zoom).toBeGreaterThanOrEqual(3 * PICK_ZOOM_FLOOR_SHARE);
+  });
+
+  it("is the zoom at which the drawn points span the part left free", () => {
+    const scene = {
+      pointSizes: [1, 1, 0],
+      positions: [0, 0, 100, 50, 9000, 9000],
+    };
+    // Nothing is covered, so the canvas's own edges keep no margin: 800
+    // wide over 100 units needs less zoom than 600 high over 50.
+    expect(fitAllZoom(scene, OPEN, 1, 1)).toBeCloseTo(W / 100);
+    expect(fitAllZoom({ pointSizes: [1], positions: [5, 5] }, OPEN, 1, 1)).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+  });
+
+  it("centres a wide lit chain's names on the part left free, keeping the picked name inside", () => {
+    const own: NearName = {
+      dx: 0,
+      dy: 0,
+      widthPx: 80,
+      heightPx: 20,
+      own: true,
+    };
+    // Every neighbour lies to the right, past the canvas's edge at this zoom.
+    const names: NearName[] = [
+      own,
+      { dx: 300, dy: 0, widthPx: 80, heightPx: 20 },
+      { dx: 500, dy: 0, widthPx: 80, heightPx: 20 },
+    ];
+    const zoom = 1.5;
+    const shift = pickShift(zoom, CENTRE, names, OPEN, 1, 1);
+    // The box runs from -40 to 500 x 1.5 + 40 = 790 around the picked point:
+    // centred, the picked point moves left.
+    expect(shift.x).toBeLessThan(0);
+    expect(shift.y).toBe(0);
+    // Nothing covers the canvas, so its own left edge keeps no margin.
+    const picked = CENTRE.x + shift.x;
+    expect(picked - 40).toBeGreaterThanOrEqual(-1e-9);
+    expect(picked + 750 + 40).toBeGreaterThan(W);
+    // Names that already fit move nothing.
+    const near: NearName[] = [
+      own,
+      { dx: 50, dy: 0, widthPx: 80, heightPx: 20 },
+    ];
+    expect(pickShift(zoom, CENTRE, near, OPEN, 1, 1)).toEqual({ x: 0, y: 0 });
   });
 });
 

@@ -217,6 +217,9 @@ export function useArtifacts(client?: HyllaClient): {
     const key = rowKey(ref);
     if (requestedRef.current.has(key)) return;
     requestedRef.current.add(key);
+    // A reload forgets what was asked for, not the queue: a row still waiting
+    // its turn is fetched fresh once, when that turn comes.
+    if (queueRef.current.some((queued) => rowKey(queued) === key)) return;
     queueRef.current.push(ref);
     pumpQueue();
   }

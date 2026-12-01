@@ -33,6 +33,7 @@ import {
   type GraphLayout,
   InHost,
   rootRemPx,
+  useGraphBar,
   useGraphDrawn,
   useGraphHosts,
   useGraphLayout,
@@ -53,6 +54,7 @@ import {
   edgePoints,
   FREE_MARGIN_REM,
   type FrameView,
+  fitAllZoom,
   fitFrame,
   fitPadding,
   fitTarget,
@@ -63,7 +65,9 @@ import {
   labelSideMarginPx,
   type NearName,
   type PinReach,
+  pickShift,
   pickZoom,
+  pickZoomFloor,
   pickZoomForNames,
   refitsOnClear,
   reframeFor,
@@ -138,6 +142,23 @@ export function graphIgnoresKey(
   return !(
     event.key === "Escape" && target.closest("[data-graph-esc]") !== null
   );
+}
+
+/**
+ * Whether the graph's keys take `event`: no Alt, Ctrl or Cmd held, not
+ * taken already, from inside the graph's frame while it is in sight
+ * (`fromFrame`), and not a key the reader is typing ({@link graphIgnoresKey}).
+ * A key from anywhere else is left untouched.
+ */
+export function graphTakesKey(
+  event: KeyboardEvent,
+  fromFrame: (event: Event) => boolean,
+): boolean {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey)
+    return false;
+  if (!fromFrame(event)) return false;
+  const target = event.target instanceof Element ? event.target : null;
+  return !graphIgnoresKey(event, target);
 }
 /** Bounds the DEV pick seam's real-mouse verification list. */
 const DEV_PICK_CANDIDATE_LIMIT = 12;
@@ -349,7 +370,8 @@ interface LabelSize {
 
 /** The sizes the names of points `indices` take when drawn over the canvas
  * `host`: measured in the names' own layer, in their own look. A point with
- * no name has none. */
+ * no name has none. Every probe goes in before any is read, so the sizes
+ * cost one layout, however many names there are. */
 function labelSizesPx(
   host: HTMLElement,
   input: CosmosInput,
@@ -359,7 +381,8 @@ function labelSizesPx(
     '[data-testid="graph-labels"]',
   );
   if (layer == null) return [];
-  const sizes: LabelSize[] = [];
+  const probes: { readonly index: number; readonly probe: HTMLElement }[] = [];
+  const batch = document.createDocumentFragment();
   for (const index of indices) {
     const text = input.pointLabels[index] ?? "";
     if (text === "") continue;
@@ -367,51 +390,113 @@ function labelSizesPx(
     probe.className = LABEL_CLASS;
     probe.style.visibility = "hidden";
     probe.textContent = text;
-    layer.appendChild(probe);
-    const rect = probe.getBoundingClientRect();
-    sizes.push({ index, width: rect.width, height: rect.height });
-    probe.remove();
+    batch.appendChild(probe);
+    probes.push({ index, probe });
   }
+  if (probes.length === 0) return [];
+  layer.appendChild(batch);
+  const sizes = probes.map(({ index, probe }): LabelSize => {
+    const rect = probe.getBoundingClientRect();
+    return { index, width: rect.width, height: rect.height };
+  });
+  for (const { probe } of probes) probe.remove();
   return sizes;
 }
 
+/** The most names a pick measures: the most the label pick draws while a
+ * chain is lit, as it is once a node is picked. */
+export const NEAR_NAME_CAP = LIT_LABEL_BUDGET;
+
+/** The camera a pick moves to: its zoom, the screen pixels per space unit at
+ * zoom 1 on each axis (signed by the axis's direction), the screen point the
+ * picked point goes to, and the canvas's size. */
+export interface PickSight {
+  readonly scale: number;
+  readonly kx: number;
+  readonly ky: number;
+  readonly target: { readonly x: number; readonly y: number };
+  readonly width: number;
+  readonly height: number;
+}
+
 /**
- * The names a pick of point `index` keeps in sight: its own and those of the
- * drawn points one edge from it, each placed from the picked point in space
- * units, with its size and its height above its point.
+ * The names a pick of point `index` keeps in sight: the ones the label pick
+ * draws once the camera is at `sight`. That is the picked point's own name
+ * and, of the drawn points one edge from it and in view there, those
+ * {@link pickLabelSites} keeps within {@link LIT_LABEL_BUDGET}; at most
+ * {@link NEAR_NAME_CAP}, whatever the number of neighbours. Each is placed
+ * from the picked point in space units, with its size and its height above
+ * its point.
  */
-function nearNames(
+export function nearNames(
   cosmos: Graph,
   host: HTMLElement,
   input: CosmosInput,
   graph: HyllaGraph,
   index: number,
+  sight: PickSight,
 ): NearName[] {
   const id = input.indexToId[index];
   if (id === undefined) return [];
-  const indices = [index];
-  if (graph.hasNode(id))
-    for (const neighbor of graph.neighbors(id)) {
-      const at = visiblePointIndex(input, neighbor);
-      if (at !== undefined && !indices.includes(at)) indices.push(at);
-    }
   const positions = cosmos.getPointPositions();
   const px = positions[index * 2];
   const py = positions[index * 2 + 1];
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return [];
+  const { scale, kx, ky, target } = sight;
+  const sites: LabelSite[] = [
+    {
+      index,
+      degree: input.pointDegrees[index] ?? 0,
+      text: input.pointLabels[index] ?? "",
+      x: target.x,
+      y: target.y,
+      pinned: true,
+    },
+  ];
+  const seen = new Set<number>([index]);
+  if (graph.hasNode(id))
+    graph.forEachNeighbor(id, (neighbor) => {
+      const at = visiblePointIndex(input, neighbor);
+      if (at === undefined || seen.has(at)) return;
+      seen.add(at);
+      const text = input.pointLabels[at] ?? "";
+      if (text === "") return;
+      const nx = positions[at * 2];
+      const ny = positions[at * 2 + 1];
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+      const x = target.x + (nx - px) * kx * scale;
+      const y = target.y + (ny - py) * ky * scale;
+      if (
+        x < -LABEL_VIEWPORT_MARGIN_PX ||
+        y < -LABEL_VIEWPORT_MARGIN_PX ||
+        x > sight.width + LABEL_VIEWPORT_MARGIN_PX ||
+        y > sight.height + LABEL_VIEWPORT_MARGIN_PX
+      )
+        return;
+      sites.push({
+        index: at,
+        degree: input.pointDegrees[at] ?? 0,
+        text,
+        x,
+        y,
+        pinned: false,
+      });
+    });
+  const drawn = pickLabelSites(sites, LIT_LABEL_BUDGET)
+    .slice(0, NEAR_NAME_CAP)
+    .map((site) => site.index);
   const names: NearName[] = [];
-  for (const size of labelSizesPx(host, input, indices)) {
-    const x = positions[size.index * 2];
-    const y = positions[size.index * 2 + 1];
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+  for (const size of labelSizesPx(host, input, drawn)) {
     const radius = cosmos.spaceToScreenRadius(
       (cosmos.getPointRadiusByIndex(size.index) ?? 0) / 2,
     );
     names.push({
-      dx: x - px,
-      dy: y - py,
+      dx: positions[size.index * 2] - px,
+      dy: positions[size.index * 2 + 1] - py,
       widthPx: size.width,
       heightPx:
         size.height + LABEL_OFFSET_PX + (Number.isFinite(radius) ? radius : 0),
+      own: size.index === index,
     });
   }
   return names;
@@ -559,12 +644,20 @@ function pickScaleOf(host: HTMLElement | null): number {
   return pickZoom(width, rootRemPx(), MAX_ZOOM);
 }
 
+/** What a pick reads to keep the names near its node in sight: the graph
+ * drawn and its projection. */
+interface PickGraph {
+  readonly graph: HyllaGraph;
+  readonly input: CosmosInput;
+}
+
 /**
  * A focus: point `index` to the canvas's centre at zoom `scale`. A centre
  * under info box `box` ends the least pan out from under it instead
- * ({@link focusTarget}), in the same glide. With `names`, the names near a
- * pick, the zoom eases out until each lies in the part left free
- * ({@link pickZoomForNames}).
+ * ({@link focusTarget}), in the same glide. A pick (`pick` given) keeps the
+ * names it draws in the part left free: the zoom eases out until each lies
+ * there ({@link pickZoomForNames}), never below {@link pickZoomFloor}, and
+ * names still cut at that zoom are centred ({@link pickShift}).
  */
 function focusPoint(
   cosmos: Graph,
@@ -574,23 +667,49 @@ function focusPoint(
   scale: number,
   durationMs: number,
   layout: GraphLayout,
-  names: readonly NearName[] = [],
+  pick: PickGraph | null = null,
 ): void {
   const sheet = host === null ? null : sheetViewOf(host, box, layout);
   const target = sheet === null ? null : focusTarget(sheet, sheet);
-  const dx = sheet === null || target === null ? 0 : target.x - sheet.width / 2;
-  const dy =
-    sheet === null || target === null ? 0 : target.y - sheet.height / 2;
+  let dx = sheet === null || target === null ? 0 : target.x - sheet.width / 2;
+  let dy = sheet === null || target === null ? 0 : target.y - sheet.height / 2;
   let zoom = scale;
-  if (sheet !== null && target !== null && names.length > 0) {
+  if (host !== null && sheet !== null && target !== null && pick !== null) {
     const level = cosmos.getZoomLevel();
     const [ox, oy] = cosmos.spaceToScreenPosition([0, 0]);
     const [ux] = cosmos.spaceToScreenPosition([1, 0]);
     const [, uy] = cosmos.spaceToScreenPosition([0, 1]);
     const kx = (ux - ox) / level;
     const ky = (uy - oy) / level;
-    if (Number.isFinite(kx) && Number.isFinite(ky))
-      zoom = pickZoomForNames(scale, target, names, sheet, kx, ky);
+    if (Number.isFinite(kx) && Number.isFinite(ky)) {
+      const names = nearNames(cosmos, host, pick.input, pick.graph, index, {
+        scale,
+        kx,
+        ky,
+        target,
+        width: sheet.width,
+        height: sheet.height,
+      });
+      if (names.length > 0) {
+        const floor = pickZoomFloor(
+          scale,
+          level,
+          fitAllZoom(
+            {
+              pointSizes: pick.input.pointSizes,
+              positions: cosmos.getPointPositions(),
+            },
+            sheet,
+            kx,
+            ky,
+          ),
+        );
+        zoom = pickZoomForNames(scale, target, names, sheet, kx, ky, floor);
+        const shift = pickShift(zoom, target, names, sheet, kx, ky);
+        dx += shift.x;
+        dy += shift.y;
+      }
+    }
   }
   if (dx === 0 && dy === 0) {
     cosmos.zoomToPointByIndex(index, durationMs, zoom, true, false);
@@ -709,6 +828,9 @@ export function GraphCanvas({
     hud: false,
   });
   const hostRef = useRef<HTMLDivElement>(null);
+  const { keyFromFrame } = useGraphBar();
+  const keyFromFrameRef = useRef(keyFromFrame);
+  keyFromFrameRef.current = keyFromFrame;
   const layout = useGraphLayout();
   /** Read by the camera, which runs outside a render. */
   const layoutRef = useRef(layout);
@@ -1390,9 +1512,7 @@ export function GraphCanvas({
         pickScaleOf(host),
         motionMs(FOCUS_DURATION_MS),
         layoutRef.current,
-        host === null
-          ? []
-          : nearNames(cosmos, host, input, graphRef.current, pendingIndex),
+        { graph: graphRef.current, input },
       );
       zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
       moved = true;
@@ -1615,9 +1735,7 @@ export function GraphCanvas({
       pickScaleOf(host),
       motionMs(FOCUS_DURATION_MS),
       layoutRef.current,
-      host === null
-        ? []
-        : nearNames(cosmos, host, currentInput, graphRef.current, index),
+      { graph: graphRef.current, input: currentInput },
     );
     zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
     pickFocusedRef.current = id;
@@ -1764,15 +1882,8 @@ export function GraphCanvas({
       },
     };
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (
-        event.defaultPrevented ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey
-      )
-        return;
+      if (!graphTakesKey(event, keyFromFrameRef.current)) return;
       const target = event.target instanceof Element ? event.target : null;
-      if (graphIgnoresKey(event, target)) return;
       const host = hostRef.current;
       const inList = target?.closest("[data-stage-list]") != null;
       const onCanvas =

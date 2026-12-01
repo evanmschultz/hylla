@@ -188,6 +188,18 @@ export interface NodeDetailPanelProps {
   returnFocusTo?: () => HTMLElement | null;
 }
 
+/** The name a node is titled by: `name`, or with no name the last part of
+ * its id, so a title is never empty. */
+export function nodeTitle(name: string | undefined, id: string): string {
+  if (name !== undefined && name.trim() !== "") return name;
+  return (
+    id
+      .split("/")
+      .filter((part) => part !== "")
+      .pop() ?? id
+  );
+}
+
 /** Sets `ref` to `element`, whichever kind of ref it is. */
 function setRef(
   ref: React.Ref<HTMLElement> | undefined,
@@ -241,6 +253,8 @@ export function NodeDetailPanel({
   }, [setStage]);
 
   const [detail, setDetail] = React.useState<NodeDetail | null>(null);
+  /** The selection `detail` was read for. */
+  const [detailFor, setDetailFor] = React.useState<NodeId | null>(null);
   const [status, setStatus] = React.useState<"loading" | "ready" | "error">(
     "loading",
   );
@@ -266,6 +280,7 @@ export function NodeDetailPanel({
       .then((d) => {
         if (ac.signal.aborted) return;
         setDetail(d);
+        setDetailFor(selection);
         setStatus("ready");
       })
       .catch((err: unknown) => {
@@ -275,6 +290,16 @@ export function NodeDetailPanel({
       });
     return () => ac.abort();
   }, [selection, scope, client]);
+  // The graph's own name for the selection, so the title is the selected
+  // node's from the first frame, before its detail arrives.
+  const view = useGraphStore((s) => s.view);
+  const listedName = React.useMemo(
+    () =>
+      selection === null
+        ? undefined
+        : view?.nodes.find((node) => node.id === selection)?.name,
+    [view, selection],
+  );
 
   if (!detailPanelShown(selection)) return null;
   const pinRefused = !pinned && pinReach(selection) === "filtered";
@@ -350,7 +375,9 @@ export function NodeDetailPanel({
       )}
     </>
   );
-  const shown = status === "ready" ? detail : null;
+  // Only the detail read for this selection: the last node's never shows.
+  const shown = status === "ready" && detailFor === selection ? detail : null;
+  const title = nodeTitle(shown?.node.core.name || listedName, selection);
 
   return (
     <section
@@ -375,7 +402,7 @@ export function NodeDetailPanel({
             className="line-clamp-2 break-words text-panel"
             data-testid="node-detail-title"
           >
-            {shown?.node.core.name ?? "Node detail"}
+            {title}
           </h2>
           <div className="flex items-center gap-2">
             <span
@@ -406,9 +433,7 @@ export function NodeDetailPanel({
               }
               data-testid={layout.sheet ? "node-detail-title" : undefined}
             >
-              {layout.sheet
-                ? (shown?.node.core.name ?? "Node detail")
-                : "Node detail"}
+              {layout.sheet ? title : "Node detail"}
             </h2>
             {closeButton}
           </div>
@@ -463,7 +488,7 @@ export function NodeDetailPanel({
           </Alert>
         )}
 
-        {status === "ready" && detail && (
+        {shown && (
           <>
             <div>
               <p className="text-small text-muted-foreground">id</p>
@@ -471,38 +496,38 @@ export function NodeDetailPanel({
                 className="break-all font-mono text-body"
                 data-testid="node-detail-id"
               >
-                {detail.node.core.id}
+                {shown.node.core.id}
               </p>
             </div>
             <div>
               <p className="text-small text-muted-foreground">kind</p>
-              <p data-testid="node-detail-kind">{detail.node.core.kind}</p>
+              <p data-testid="node-detail-kind">{shown.node.core.kind}</p>
             </div>
             <div>
               <p className="text-small text-muted-foreground">name</p>
-              <p>{detail.node.core.name}</p>
+              <p>{shown.node.core.name}</p>
             </div>
             <div>
               <p className="text-small text-muted-foreground">summary</p>
               <p data-testid="node-detail-summary-state">
-                {detail.node.enrichment?.summary
-                  ? detail.node.enrichment.summary
-                  : detail.node.core.structural_only
+                {shown.node.enrichment?.summary
+                  ? shown.node.enrichment.summary
+                  : shown.node.core.structural_only
                     ? "Structure only: no summary, no embedding"
                     : "not yet enriched"}
               </p>
             </div>
             <div>
               <h3 className="mb-1 text-section text-muted-foreground">
-                Incoming ({detail.incoming.length})
+                Incoming ({shown.incoming.length})
               </h3>
               <ul data-testid="node-detail-incoming">
-                {detail.incoming.map((e) => (
+                {shown.incoming.map((e) => (
                   <EdgeRow
                     touch={touch}
                     key={`in:${e.from}->${e.to}:${e.edge_family}:${e.relation_kind ?? ""}`}
                     edge={e}
-                    self={detail.node.core.id}
+                    self={shown.node.core.id}
                     onSelect={select}
                   />
                 ))}
@@ -510,15 +535,15 @@ export function NodeDetailPanel({
             </div>
             <div>
               <h3 className="mb-1 text-section text-muted-foreground">
-                Outgoing ({detail.outgoing.length})
+                Outgoing ({shown.outgoing.length})
               </h3>
               <ul data-testid="node-detail-outgoing">
-                {detail.outgoing.map((e) => (
+                {shown.outgoing.map((e) => (
                   <EdgeRow
                     touch={touch}
                     key={`out:${e.from}->${e.to}:${e.edge_family}:${e.relation_kind ?? ""}`}
                     edge={e}
-                    self={detail.node.core.id}
+                    self={shown.node.core.id}
                     onSelect={select}
                   />
                 ))}

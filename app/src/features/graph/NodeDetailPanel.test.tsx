@@ -8,6 +8,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type GraphLayout,
@@ -170,7 +171,11 @@ describe("the info box's header", () => {
           "overflow-y-auto",
         ]),
       );
-      expect(header.contains(screen.getByText("Node detail"))).toBe(true);
+      // A sheet is titled by the selected node, from the first frame; the
+      // box at the right edge keeps its fixed title.
+      expect(header.querySelector("h2[data-panel-title]")?.textContent).toBe(
+        layout === WIDE ? "Node detail" : "Z",
+      );
       expect(
         header.contains(
           screen.getByRole("button", { name: "Close node detail" }),
@@ -263,6 +268,72 @@ describe("the sheet's title", () => {
       ).toBeTruthy();
       cleanup();
     }
+  });
+
+  it("is the selected node's own name from the first frame, never the last node's", async () => {
+    const named = (id: string, name: string) =>
+      ({
+        node: {
+          core: { id, kind: "code.function_item", name },
+          enrichment: null,
+        },
+        incoming: [],
+        outgoing: [],
+      }) as unknown as NodeDetail;
+    const answers = new Map<string, NodeDetail>([
+      ["A", named("A", "first_node")],
+    ]);
+    const slow = {
+      // Only A's detail arrives: the others' titles must not wait for theirs.
+      nodeDetail: (_scope: unknown, id: string) =>
+        answers.has(id)
+          ? Promise.resolve(answers.get(id))
+          : new Promise(() => {}),
+    } as unknown as HyllaClient;
+    useGraphStore.setState({
+      selection: "A",
+      view: {
+        nodes: [
+          { id: "A", name: "first_node" },
+          { id: "repo@main/src/lib.rs/second", name: "second_node" },
+          { id: "repo@main/src/lib.rs/blank", name: "" },
+        ],
+      } as never,
+    });
+    /** Every title the page shows, read as each frame is put on screen. */
+    const titles: string[] = [];
+    function Frames(): null {
+      // Drawn again with every selection, in the panel's own commit.
+      useGraphStore((s) => s.selection);
+      React.useLayoutEffect(() => {
+        titles.push(
+          document.querySelector("[data-testid='node-detail-title']")
+            ?.textContent ?? "",
+        );
+      });
+      return null;
+    }
+    render(
+      <GraphLayoutProvider value={PANE}>
+        <NodeDetailPanel client={slow} selectedFold={selectedFold} />
+        <Frames />
+      </GraphLayoutProvider>,
+    );
+    await screen.findByText("first_node", {
+      selector: "[data-testid='node-detail-title']",
+    });
+    titles.length = 0;
+    act(() => {
+      useGraphStore.setState({ selection: "repo@main/src/lib.rs/second" });
+    });
+    expect(titles[0]).toBe("second_node");
+    expect(titles).not.toContain("first_node");
+    titles.length = 0;
+    act(() => {
+      useGraphStore.setState({ selection: "repo@main/src/lib.rs/blank" });
+    });
+    expect(titles[0]).toBe("blank");
+    useGraphStore.setState({ view: null });
   });
 });
 

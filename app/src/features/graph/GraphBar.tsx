@@ -47,6 +47,7 @@ import {
   graphState,
   type HeldFocus,
   HostSlot,
+  keyFromFrame as keyFromFrameIn,
   useGraphBar,
 } from "./graphLayout";
 import { isComposingKey } from "./stage";
@@ -182,15 +183,18 @@ export function barButtonName(box: BarBox, ingestRun: boolean): string {
  * Closes the open box on Escape, before the graph's own keys see it, and on
  * a press outside the box and the bar's buttons. Escape gives focus back to
  * the box's button; a press outside leaves focus where the press put it.
+ * An Escape from outside the graph, or while the graph is hidden behind
+ * another tab, belongs to the rest of the page and is left untouched.
  */
 export function useBarDismiss(): void {
-  const { open, setOpen, closeBox } = useGraphBar();
+  const { open, setOpen, closeBox, keyFromFrame } = useGraphBar();
   React.useEffect(() => {
     if (open === null) return;
     const box = (): Element | null =>
       document.querySelector(`[${BOX}="${open}"]`);
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || isComposingKey(event)) return;
+      if (!keyFromFrame(event)) return;
       event.preventDefault();
       event.stopPropagation();
       closeBox();
@@ -208,7 +212,7 @@ export function useBarDismiss(): void {
       window.removeEventListener("keydown", onKey, { capture: true });
       document.removeEventListener("pointerdown", onPress, { capture: true });
     };
-  }, [open, setOpen, closeBox]);
+  }, [open, setOpen, closeBox, keyFromFrame]);
 }
 
 /** Closes the bar's open box on Escape or a press outside it. */
@@ -419,11 +423,22 @@ export function GraphShell({
   /** The focus inside a box whose canvas was taken out, until the box is
    * filled and in sight again. */
   const heldRef = React.useRef<{ box: BarBox; focus: HeldFocus } | null>(null);
+  /** The last press or focus in the page was inside the frame: a key with
+   * focus on the page's body is the graph's only then. */
+  const lastInFrameRef = React.useRef(false);
+  const keyFromFrame = React.useCallback(
+    (event: Event): boolean =>
+      keyFromFrameIn(event.target, frameRef.current, lastInFrameRef.current),
+    [],
+  );
   // Focus the person puts anywhere, or a press anywhere, ends the focus
   // owed to a box; so does the graph going away.
   React.useEffect(() => {
-    const drop = (): void => {
+    const drop = (event: Event): void => {
       heldRef.current = null;
+      lastInFrameRef.current =
+        event.target instanceof Node &&
+        frameRef.current?.contains(event.target) === true;
     };
     document.addEventListener("focusin", drop, { capture: true });
     document.addEventListener("pointerdown", drop, { capture: true });
@@ -584,6 +599,7 @@ export function GraphShell({
       holdBoxFocus,
       openConcept,
       setOpenConcept,
+      keyFromFrame,
     }),
     [
       shown,
@@ -595,6 +611,7 @@ export function GraphShell({
       setGraphGone,
       holdBoxFocus,
       openConcept,
+      keyFromFrame,
     ],
   );
   const wide = !layout.bar;

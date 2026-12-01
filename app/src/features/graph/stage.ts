@@ -775,6 +775,148 @@ export interface NearName {
   /** From the point up to the name's top edge: the name is drawn centred
    * above its point. */
   readonly heightPx: number;
+  /** The picked point's own name. */
+  readonly own?: boolean;
+}
+
+/** The part of the canvas `view` left free, in screen pixels: a covered
+ * edge keeps the view's margin; the canvas's own edges keep none. */
+function freeBounds(view: SheetView): {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+} {
+  const gap = Math.max(view.marginPx ?? SHEET_MARGIN_PX, 0);
+  const share = (v: number): number => clamp(v, 0, 1);
+  const margin = (covered: number): number => (covered > 0 ? gap : 0);
+  return {
+    left: view.width * share(view.covered.left) + margin(view.covered.left),
+    right:
+      view.width * (1 - share(view.covered.right)) - margin(view.covered.right),
+    top: view.height * share(view.covered.top) + margin(view.covered.top),
+    bottom:
+      view.height * (1 - share(view.covered.bottom)) -
+      margin(view.covered.bottom),
+  };
+}
+
+/**
+ * The least share of the pick zoom a pick eases out to, to fit the names
+ * near it. At half the pick zoom the picked point's own neighbourhood still
+ * fills the free part, so the reader keeps the node they asked for in view;
+ * further out a hub's ring of names would win over the node itself. A name
+ * still cut at that zoom is read in the info box.
+ */
+export const PICK_ZOOM_FLOOR_SHARE = 0.5;
+
+/**
+ * The least zoom a pick at `atZoom` eases out to: never below the smaller of
+ * `before`, the zoom before the pick, and `fitAll`, the zoom that frames
+ * the whole drawn graph ({@link fitAllZoom}), so a pick never shows less of
+ * its node than the camera already did; never below
+ * {@link PICK_ZOOM_FLOOR_SHARE} of `atZoom`; never above `atZoom`. An
+ * unknown zoom counts for nothing.
+ */
+export function pickZoomFloor(
+  atZoom: number,
+  before: number,
+  fitAll: number,
+): number {
+  const known = [before, fitAll].filter((z) => Number.isFinite(z) && z > 0);
+  const least = known.length === 0 ? 0 : Math.min(...known);
+  return Math.min(atZoom, Math.max(least, PICK_ZOOM_FLOOR_SHARE * atZoom));
+}
+
+/**
+ * The zoom at which the drawn points of `scene` span the part of the canvas
+ * `view` left free, on the axis that needs the least; `kx` and `ky` are the
+ * screen pixels per space unit at zoom 1. Infinite when the drawn points
+ * have no extent.
+ */
+export function fitAllZoom(
+  scene: FitScene,
+  view: SheetView,
+  kx: number,
+  ky: number,
+): number {
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < scene.pointSizes.length; i += 1) {
+    if (!(scene.pointSizes[i] > 0)) continue;
+    const x = scene.positions[i * 2];
+    const y = scene.positions[i * 2 + 1];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const free = freeBounds(view);
+  const spanZoom = (room: number, span: number, k: number): number =>
+    span > 0 && Math.abs(k) > 0
+      ? Math.max(room, 0) / (span * Math.abs(k))
+      : Number.POSITIVE_INFINITY;
+  return Math.min(
+    spanZoom(free.right - free.left, maxX - minX, kx),
+    spanZoom(free.bottom - free.top, maxY - minY, ky),
+  );
+}
+
+/**
+ * Where a pick at zoom `scale` moves its point from `target`, in screen
+ * pixels, so that the names near it (`names`, as for {@link pickZoomForNames})
+ * lie centred in the part of the canvas left free, when at `scale` they do not
+ * all lie inside it: a wide lit chain is shown around its middle, not with
+ * the picked point at the centre and its names cut on one side. The picked
+ * point's own name stays inside. Nothing moves when every name lies inside.
+ */
+export function pickShift(
+  scale: number,
+  target: { readonly x: number; readonly y: number },
+  names: readonly NearName[],
+  view: SheetView,
+  kx: number,
+  ky: number,
+): { readonly x: number; readonly y: number } {
+  const free = freeBounds(view);
+  const own = names.find((name) => name.own === true);
+  // On one axis: the names' box around the picked point, `lo` to `hi`, and
+  // the picked name's own edges.
+  const axis = (
+    at: number,
+    low: number,
+    high: number,
+    edges: (name: NearName) => readonly [number, number],
+  ): number => {
+    let lo = Number.POSITIVE_INFINITY;
+    let hi = Number.NEGATIVE_INFINITY;
+    for (const name of names) {
+      const [a, b] = edges(name);
+      if (a < lo) lo = a;
+      if (b > hi) hi = b;
+    }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return 0;
+    if (at + lo >= low && at + hi <= high) return 0;
+    const [ownLo, ownHi] = own === undefined ? [0, 0] : edges(own);
+    const least = low - ownLo;
+    const most = high - ownHi;
+    if (least > most) return 0;
+    const centred = (low + high) / 2 - (lo + hi) / 2;
+    return clamp(centred, least, most) - at;
+  };
+  return {
+    x: axis(target.x, free.left, free.right, (name) => {
+      const x = name.dx * kx * scale;
+      return [x - name.widthPx / 2, x + name.widthPx / 2];
+    }),
+    y: axis(target.y, free.top, free.bottom, (name) => {
+      const y = name.dy * ky * scale;
+      return [y - name.heightPx, y];
+    }),
+  };
 }
 
 /**
@@ -785,7 +927,9 @@ export interface NearName {
  * per space unit at zoom 1, signed by each axis's direction. A covered edge
  * keeps the view's margin; the canvas's own edges keep none. A name that no
  * zoom brings inside, one wider than the room on its side, is left out of the
- * reckoning, so it never takes the camera out to nothing.
+ * reckoning, so it never takes the camera out to nothing. The zoom never
+ * goes below `floor` ({@link pickZoomFloor}), so one far name never takes
+ * the camera out to the whole graph.
  */
 export function pickZoomForNames(
   atZoom: number,
@@ -794,18 +938,9 @@ export function pickZoomForNames(
   view: SheetView,
   kx: number,
   ky: number,
+  floor = 0,
 ): number {
-  const gap = Math.max(view.marginPx ?? SHEET_MARGIN_PX, 0);
-  const share = (v: number): number => clamp(v, 0, 1);
-  const margin = (covered: number): number => (covered > 0 ? gap : 0);
-  const left =
-    view.width * share(view.covered.left) + margin(view.covered.left);
-  const right =
-    view.width * (1 - share(view.covered.right)) - margin(view.covered.right);
-  const top = view.height * share(view.covered.top) + margin(view.covered.top);
-  const bottom =
-    view.height * (1 - share(view.covered.bottom)) -
-    margin(view.covered.bottom);
+  const { left, right, top, bottom } = freeBounds(view);
   let fitted = atZoom;
   // On one axis the name's edges move with the zoom as `at + c * z`: moving
   // toward `high` they bound the zoom by the room left there; a name that
@@ -831,7 +966,7 @@ export function pickZoomForNames(
     bound(target.x, name.dx * kx, left, right, -half, half);
     bound(target.y, name.dy * ky, top, bottom, -name.heightPx, 0);
   }
-  return fitted;
+  return Math.max(fitted, Math.min(floor, atZoom));
 }
 
 /**

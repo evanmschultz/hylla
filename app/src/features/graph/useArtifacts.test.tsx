@@ -8,15 +8,22 @@
  */
 
 import { desktop } from "@/features/kanban/desktop.test-support";
-import type { ArtifactRef, ArtifactSummary } from "@/lib/hylla";
+import type { ArtifactRef, ArtifactSummary, HyllaClient } from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { act, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ArtifactPane from "./ArtifactPane";
 import { GraphShell } from "./GraphBar";
 import { graphLayoutFor, useGraphBar } from "./graphLayout";
 import { useGraphStore } from "./store";
+import { useArtifacts } from "./useArtifacts";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -201,5 +208,46 @@ describe("the artifact list", () => {
     });
     expect(reads()).toBe(before + 1);
     expect(screen.getByTestId("artifact-row-seed")).toBeTruthy();
+  });
+});
+
+describe("a row's stats", () => {
+  it("are fetched once for a row still waiting its turn when the list is read again", async () => {
+    const A: ArtifactRef = { artifact_id: "a", branch: "main" };
+    const B: ArtifactRef = { artifact_id: "b", branch: "main" };
+    let finishA = (): void => {};
+    const asked: string[] = [];
+    const client = {
+      listArtifacts: () => Promise.resolve([summary(A), summary(B)]),
+      graphStats: (scope: { Artifact: ArtifactRef }) => {
+        asked.push(scope.Artifact.artifact_id);
+        if (scope.Artifact.artifact_id === "a")
+          return new Promise((resolve) => {
+            finishA = () => resolve({ node_count: 1, edge_count: 0 });
+          });
+        return Promise.resolve({ node_count: 2, edge_count: 0 });
+      },
+      enrichmentCoverage: () => Promise.resolve({ coverage_ratio: 1 }),
+    } as unknown as HyllaClient;
+    const { result } = renderHook(() => useArtifacts(client));
+    await act(async () => {});
+    // A takes the one slot; B waits its turn.
+    act(() => {
+      result.current.requestStats(A);
+      result.current.requestStats(B);
+    });
+    expect(asked).toEqual(["a"]);
+    // The list is read again, and B is asked for again while it still waits.
+    await act(async () => {
+      result.current.reload("all");
+    });
+    act(() => {
+      result.current.requestStats(B);
+    });
+    await act(async () => {
+      finishA();
+    });
+    await act(async () => {});
+    expect(asked.filter((id) => id === "b")).toEqual(["b"]);
   });
 });

@@ -391,16 +391,33 @@ export function IngestLauncher({
   /** A press inside the form is under way: the blur it causes (WebKit focuses
    * no button on a click) is not focus leaving the form. */
   const pressingRef = React.useRef(false);
+  /** A press inside the form left focus on the page's body, so no blur will
+   * say when the reader leaves: the next press or focus outside the form
+   * does. */
+  const leavingRef = React.useRef(false);
   // A press ends at its release, wherever that is.
   React.useEffect(() => {
+    const within = (target: EventTarget | null): boolean =>
+      target instanceof Node && rootRef.current?.contains(target) === true;
     const release = (): void => {
+      if (pressingRef.current && !within(document.activeElement))
+        leavingRef.current = true;
       pressingRef.current = false;
+    };
+    const elsewhere = (event: Event): void => {
+      if (!leavingRef.current || within(event.target)) return;
+      leavingRef.current = false;
+      setInside(false);
     };
     window.addEventListener("pointerup", release, { capture: true });
     window.addEventListener("pointercancel", release, { capture: true });
+    document.addEventListener("pointerdown", elsewhere, { capture: true });
+    document.addEventListener("focusin", elsewhere, { capture: true });
     return () => {
       window.removeEventListener("pointerup", release, { capture: true });
       window.removeEventListener("pointercancel", release, { capture: true });
+      document.removeEventListener("pointerdown", elsewhere, { capture: true });
+      document.removeEventListener("focusin", elsewhere, { capture: true });
     };
   }, []);
   const refusal = error ? splitRefusal(error) : null;
@@ -421,7 +438,10 @@ export function IngestLauncher({
           onPointerDown={() => {
             pressingRef.current = true;
           }}
-          onFocus={() => setInside(true)}
+          onFocus={() => {
+            leavingRef.current = false;
+            setInside(true);
+          }}
           onBlur={(event) => {
             if (pressingRef.current) return;
             const next = event.relatedTarget;

@@ -29,6 +29,7 @@ import {
   sameElementIn,
   UPDATING,
 } from "./GraphBar";
+import { graphTakesKey } from "./GraphCanvas";
 import {
   createGraphHosts,
   GraphHostsProvider,
@@ -1115,5 +1116,200 @@ describe("Tab through an open box", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("application", { name: "Graph" }),
     );
+  });
+});
+
+/** The graph frame as the compact layout keeps it: still mounted while
+ * another tab is shown, hidden then, with a terminal and a board button
+ * outside it. */
+function Workspace({
+  hidden,
+  children,
+}: {
+  hidden: boolean;
+  children: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <>
+      <div
+        aria-hidden={hidden}
+        className={hidden ? "invisible pointer-events-none" : undefined}
+      >
+        <GraphShell layout={NARROW}>{children}</GraphShell>
+      </div>
+      <textarea aria-label="terminal" />
+      <button type="button">board button</button>
+    </>
+  );
+}
+
+/** A key pressed on `target`, and whether it reached the page's own
+ * listener after the graph's: not stopped. */
+function press(
+  target: EventTarget,
+  key: string,
+): { event: KeyboardEvent; reached: boolean } {
+  let reached = false;
+  const hear = (): void => {
+    reached = true;
+  };
+  window.addEventListener("keydown", hear);
+  const event = new KeyboardEvent("keydown", {
+    key,
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  window.removeEventListener("keydown", hear);
+  return { event, reached };
+}
+
+describe("Escape and the bar's open box", () => {
+  function openLegend(hidden: boolean) {
+    const tree = (now: boolean) => (
+      <Workspace hidden={now}>
+        <LegendBox />
+      </Workspace>
+    );
+    const result = render(tree(false));
+    const button = screen.getByTestId("graph-bar-legend");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    if (hidden) result.rerender(tree(true));
+    return { button, inside: screen.getByText("inside the legend") };
+  }
+
+  it("closes the box when Escape is pressed inside it", () => {
+    const { button, inside } = openLegend(false);
+    inside.focus();
+    const { event } = press(inside, "Escape");
+    expect(event.defaultPrevented).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("leaves Escape from outside the frame alone", () => {
+    const { button } = openLegend(false);
+    const board = screen.getByRole("button", { name: "board button" });
+    board.focus();
+    const { event, reached } = press(board, "Escape");
+    expect(event.defaultPrevented).toBe(false);
+    expect(reached).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("leaves Escape in a terminal alone while the graph is hidden behind its tab", () => {
+    const { button } = openLegend(true);
+    const terminal = screen.getByLabelText("terminal");
+    terminal.focus();
+    const { event, reached } = press(terminal, "Escape");
+    expect(event.defaultPrevented).toBe(false);
+    expect(reached).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("leaves Escape alone while the graph is hidden, even from inside the box", () => {
+    const { button, inside } = openLegend(true);
+    const { event, reached } = press(inside, "Escape");
+    expect(event.defaultPrevented).toBe(false);
+    expect(reached).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("the graph's keys", () => {
+  /** The canvas's key listener as the canvas runs it: it acts on a key only
+   * when {@link graphTakesKey} lets it. */
+  function CanvasKeys({ acted }: { acted: string[] }): React.ReactElement {
+    const { keyFromFrame } = useGraphBar();
+    useEffect(() => {
+      const onKey = (event: KeyboardEvent): void => {
+        if (!graphTakesKey(event, keyFromFrame)) return;
+        event.preventDefault();
+        acted.push(event.key);
+      };
+      window.addEventListener("keydown", onKey);
+      return () => window.removeEventListener("keydown", onKey);
+    }, [acted, keyFromFrame]);
+    return (
+      <>
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the canvas takes focus as the real one does */}
+        <div role="application" aria-label="graph canvas" tabIndex={0} />
+        <section aria-label="Node detail">
+          <button type="button">Pin</button>
+        </section>
+      </>
+    );
+  }
+
+  const KEYS = ["Escape", "p", "P", "f", "F", "ArrowDown", "Enter"];
+
+  function renderKeys(hidden = false) {
+    const acted: string[] = [];
+    const tree = (now: boolean) => (
+      <Workspace hidden={now}>
+        <CanvasKeys acted={acted} />
+      </Workspace>
+    );
+    const result = render(tree(hidden));
+    return { acted, rerender: (now: boolean) => result.rerender(tree(now)) };
+  }
+
+  it("act from the canvas and from the info box", () => {
+    const { acted } = renderKeys();
+    const canvas = screen.getByRole("application", { name: "graph canvas" });
+    const pin = screen.getByRole("button", { name: "Pin" });
+    for (const from of [canvas, pin]) {
+      for (const key of KEYS) {
+        acted.length = 0;
+        from.focus();
+        const { event } = press(from, key);
+        expect(acted, key).toEqual([key]);
+        expect(event.defaultPrevented, key).toBe(true);
+      }
+    }
+  });
+
+  it("leave every key pressed on a board button alone, untouched", () => {
+    const { acted } = renderKeys();
+    const board = screen.getByRole("button", { name: "board button" });
+    for (const key of KEYS) {
+      board.focus();
+      const { event, reached } = press(board, key);
+      expect(acted, key).toEqual([]);
+      expect(event.defaultPrevented, key).toBe(false);
+      expect(reached, key).toBe(true);
+    }
+  });
+
+  it("leave every key alone while the graph is hidden behind another tab", () => {
+    const { acted } = renderKeys(true);
+    const canvas = screen.getByRole("application", {
+      name: "graph canvas",
+      hidden: true,
+    });
+    for (const target of [canvas, document.body]) {
+      for (const key of KEYS) {
+        const { event, reached } = press(target, key);
+        expect(acted, key).toEqual([]);
+        expect(event.defaultPrevented, key).toBe(false);
+        expect(reached, key).toBe(true);
+      }
+    }
+  });
+
+  it("act on a key with focus on the page's body only when the last press was in the graph", () => {
+    const { acted } = renderKeys();
+    const canvas = screen.getByRole("application", { name: "graph canvas" });
+    const board = screen.getByRole("button", { name: "board button" });
+    fireEvent.pointerDown(canvas);
+    (document.activeElement as HTMLElement | null)?.blur();
+    press(document.body, "f");
+    expect(acted).toEqual(["f"]);
+    fireEvent.pointerDown(board);
+    const { event } = press(document.body, "f");
+    expect(acted).toEqual(["f"]);
+    expect(event.defaultPrevented).toBe(false);
   });
 });

@@ -955,4 +955,34 @@ describe("the ingest form in the wide band's column", () => {
     fireEvent.focusOut(path, { relatedTarget: null });
     expect(more.className).toBe("hidden");
   });
+
+  it("rests again on a press outside after a press on its text left focus on the page", async () => {
+    const d = desktopWith();
+    await act(async () => {
+      render(
+        <>
+          <GraphShell layout={graphLayoutFor(1280, 800)}>
+            <IngestLauncher client={d.client} />
+          </GraphShell>
+          <p>outside the graph</p>
+        </>,
+      );
+    });
+    const more = screen.getByTestId("ingest-more");
+    const path = screen.getByLabelText("Repository path to ingest");
+    act(() => path.focus());
+    expect(more.className).toBe("contents");
+    // A press on the form's own ground, which takes no focus: the browser
+    // takes focus off the path and puts it on the page's body, with the
+    // press under way.
+    fireEvent.pointerDown(more);
+    act(() => path.blur());
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.pointerUp(more);
+    // The reader is still in the form.
+    expect(more.className).toBe("contents");
+    // A press outside is leaving it.
+    fireEvent.pointerDown(screen.getByText("outside the graph"));
+    expect(more.className).toBe("hidden");
+  });
 });
