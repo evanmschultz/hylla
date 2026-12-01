@@ -165,7 +165,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     );
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -302,7 +302,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     );
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);

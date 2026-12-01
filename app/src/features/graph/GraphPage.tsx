@@ -3,7 +3,15 @@ import { Spinner } from "@/components/ui/spinner";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import * as React from "react";
 import ArtifactPane from "./ArtifactPane";
+import { GraphBar, useBarDismiss } from "./GraphBar";
 import { GraphCanvas } from "./GraphCanvas";
+import {
+  type BarBox,
+  GraphBarProvider,
+  GraphLayoutProvider,
+  useContainerLayout,
+  useGraphLayout,
+} from "./graphLayout";
 import { IngestLauncher } from "./IngestLauncher";
 import { NodeDetailPanel } from "./NodeDetailPanel";
 import { useGraphStore } from "./store";
@@ -20,9 +28,9 @@ export { IngestLauncher };
  * testids are retained sr-only so the data-layer acceptance stays assertable
  * alongside the live canvas (no second visible HUD — GraphCanvas owns that).
  * GraphBody owns the single fold state for each built graph and passes one
- * selected-node action to both responsive surfaces: GraphCanvas renders it at
- * `md`+, while NodeDetailPanel renders it below `md`, where that bottom
- * sheet would otherwise sit over the canvas control.
+ * selected-node action to both surfaces: GraphCanvas renders it beside the
+ * canvas in the wide band, while NodeDetailPanel renders it where the info
+ * box is a sheet, which would otherwise sit over the canvas control.
  *
  * NEVER a blank canvas: `empty` → an explicit "ingest first" affordance,
  * `error` → a `[role="alert"]`/`[data-tone="error"]` surface, `loading` → a
@@ -31,6 +39,7 @@ export { IngestLauncher };
  */
 function GraphBody(): React.ReactElement {
   useGraphData();
+  const layout = useGraphLayout();
 
   const status = useGraphStore((s) => s.status);
   const view = useGraphStore((s) => s.view);
@@ -103,7 +112,7 @@ function GraphBody(): React.ReactElement {
 
   if (status === "error") {
     return (
-      <div className="flex min-h-dvh items-center justify-center p-6">
+      <div className="flex h-full items-center justify-center p-6">
         <Alert variant="destructive" data-tone="error" className="max-w-md">
           <AlertTitle>Graph unavailable</AlertTitle>
           <AlertDescription>
@@ -126,9 +135,9 @@ function GraphBody(): React.ReactElement {
     // own honest copy instead of reusing the "nothing ingested" message.
     const isCorpusScope = scope === "Corpus";
     // Bottom padding lifts the message clear of the ingest form, which floats
-    // over the bottom of the pane and covered it in a docked pane.
+    // over the bottom of the graph where no bar holds it.
     return (
-      <div className="flex min-h-dvh items-center justify-center p-6 pb-24">
+      <div className="flex h-full items-center justify-center p-6 pb-24">
         <div
           className="text-center text-body text-muted-foreground"
           role="status"
@@ -149,7 +158,11 @@ function GraphBody(): React.ReactElement {
               <p className="text-section text-foreground">
                 Nothing ingested yet
               </p>
-              <p>Ingest a repository below.</p>
+              <p>
+                {layout.bar
+                  ? "Ingest a repository from the bar above."
+                  : "Ingest a repository below."}
+              </p>
             </>
           )}
         </div>
@@ -160,7 +173,7 @@ function GraphBody(): React.ReactElement {
   if (status === "idle" || status === "loading" || !view || !graph) {
     return (
       <div
-        className="flex min-h-dvh items-center justify-center"
+        className="flex h-full items-center justify-center"
         role="status"
         aria-label="Loading graph"
       >
@@ -170,7 +183,7 @@ function GraphBody(): React.ReactElement {
   }
 
   return (
-    <div className="relative flex h-dvh w-full overflow-hidden">
+    <div className="relative flex h-full w-full overflow-hidden">
       <div
         className="relative h-full min-w-0 flex-1 overflow-hidden"
         data-testid="graph-canvas-root"
@@ -202,24 +215,59 @@ function GraphBody(): React.ReactElement {
           </p>
         </div>
       </div>
-      {/* The panel OVERLAYS the canvas from md up (`absolute right-0`), never a
-          width-consuming dock: a dock would shrink the canvas, the renderer
-          would refit, and the node just clicked would jump from under the
-          pointer, so the second click that pins it would miss. Overlaying keeps
-          the canvas full width and every node where it was across a select.
-          NodeDetailPanel's own `md:static` fills this wrapper; below md it is
-          a bottom sheet, `fixed` to the screen, outside the wrapper's box.
-          The wrapper, not the panel, scrolls from md up: a `md:static` child
-          takes the height of its content, so its own `overflow-y-auto` never
-          scrolls, and tall detail (edge lists) would fall below GraphBody's
-          `overflow-hidden`. `md:inset-y-0` pins the wrapper to the viewport
-          height and `md:overflow-y-auto` scrolls the panel in place, with one
-          scrollbar. Below md the wrapper has no classes and the panel escapes
-          through `fixed`. */}
-      <div className="md:absolute md:inset-y-0 md:right-0 md:z-30 md:overflow-y-auto">
-        <NodeDetailPanel selectedFold={selectedFold} sheetRef={sheetRef} />
-      </div>
+      {/* The info box OVERLAYS the canvas, never a width-consuming dock: a
+          dock would shrink the canvas, the renderer would refit, and the node
+          just clicked would jump from under the pointer, so the second click
+          that pins it would miss. It sits in this box, so it is never taller
+          than the graph. */}
+      <NodeDetailPanel selectedFold={selectedFold} sheetRef={sheetRef} />
     </div>
+  );
+}
+
+/** Closes the bar's open box on Escape or a press outside it. */
+function BarDismiss(): null {
+  useBarDismiss();
+  return null;
+}
+
+/**
+ * The graph's frame: it measures its own container and lays the graph out by
+ * it ({@link useContainerLayout}), never by the window. In the narrow band
+ * the bar sits above the graph and holds its boxes.
+ */
+function GraphFrame(): React.ReactElement {
+  const rootRef = React.useRef<HTMLDivElement | null>(null);
+  const layout = useContainerLayout(rootRef);
+  const [open, setOpen] = React.useState<BarBox | null>(null);
+  const [searchSlot, setSearchSlot] = React.useState<HTMLElement | null>(null);
+  const bar = React.useMemo(
+    () => ({
+      open: layout.bar ? open : null,
+      setOpen,
+      searchSlot: layout.bar ? searchSlot : null,
+    }),
+    [layout.bar, open, searchSlot],
+  );
+  return (
+    <GraphLayoutProvider value={layout}>
+      <GraphBarProvider value={bar}>
+        <BarDismiss />
+        <div
+          ref={rootRef}
+          className="relative flex h-dvh w-full flex-col overflow-hidden"
+          data-graph-band={layout.band}
+          data-testid="graph-frame"
+        >
+          {layout.bar && <GraphBar searchSlot={setSearchSlot} />}
+          <div className="relative min-h-0 flex-1">
+            <GraphBody />
+            <ArtifactPane />
+            <IngestLauncher />
+          </div>
+        </div>
+      </GraphBarProvider>
+    </GraphLayoutProvider>
   );
 }
 
@@ -249,11 +297,5 @@ export default function GraphPage(): React.ReactElement {
       </div>
     );
   }
-  return (
-    <>
-      <GraphBody />
-      <ArtifactPane />
-      <IngestLauncher />
-    </>
-  );
+  return <GraphFrame />;
 }

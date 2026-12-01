@@ -3,6 +3,11 @@
 import type { HyllaClient } from "@/lib/hylla";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  type GraphLayout,
+  GraphLayoutProvider,
+  graphLayoutFor,
+} from "./graphLayout";
 import { NodeDetailPanel } from "./NodeDetailPanel";
 import { useGraphStore } from "./store";
 
@@ -15,6 +20,20 @@ const client = {
   nodeDetail: () => new Promise(() => {}),
 } as unknown as HyllaClient;
 const selectedFold = { canFold: false, isFolded: false, toggle: () => {} };
+
+const PHONE = graphLayoutFor(375, 667);
+/** The Mac app's pane at 1280x800. */
+const PANE = graphLayoutFor(514, 700);
+const WIDE = graphLayoutFor(1280, 800);
+
+/** The panel inside a graph laid out as `layout`. */
+function renderIn(layout: GraphLayout) {
+  return render(
+    <GraphLayoutProvider value={layout}>
+      <NodeDetailPanel client={client} selectedFold={selectedFold} />
+    </GraphLayoutProvider>,
+  );
+}
 
 beforeEach(() => {
   useGraphStore.setState({
@@ -54,14 +73,17 @@ describe("the Pin button", () => {
 });
 
 describe("the info box at phone width", () => {
-  it("is a bottom sheet of at most 45% of the screen, with no backdrop, while unpinned", () => {
-    const { container } = render(
-      <NodeDetailPanel client={client} selectedFold={selectedFold} />,
-    );
+  it("is a bottom sheet of at most 45% of the graph, with no backdrop, while unpinned", () => {
+    const { container } = renderIn(PHONE);
     const panel = screen.getByRole("region", { name: "Node detail" });
     const classes = panel.className.split(/\s+/);
     expect(classes).toEqual(
-      expect.arrayContaining(["fixed", "bottom-0", "w-full", "max-h-[45dvh]"]),
+      expect.arrayContaining([
+        "absolute",
+        "inset-x-0",
+        "bottom-0",
+        "max-h-[45%]",
+      ]),
     );
     expect(classes).not.toContain("top-0");
     expect(classes).not.toContain("inset-0");
@@ -71,7 +93,7 @@ describe("the info box at phone width", () => {
   });
 
   it("keeps its buttons at least 44 px on the phone", () => {
-    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    renderIn(PHONE);
     for (const name of ["Close node detail", "Pin"])
       expect(
         screen.getByRole("button", { name }).className.split(/\s+/),
@@ -80,11 +102,72 @@ describe("the info box at phone width", () => {
 
   it("keeps the pinned box as it is: the lower half, the graph above", () => {
     useGraphStore.setState({ pinned: true });
-    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    renderIn(PHONE);
     const classes = screen
       .getByRole("region", { name: "Node detail" })
       .className.split(/\s+/);
     expect(classes).toEqual(expect.arrayContaining(["top-1/2", "bottom-0"]));
-    expect(classes).not.toContain("max-h-[45dvh]");
+    expect(classes).not.toContain("max-h-[45%]");
+  });
+});
+
+describe("the info box in a pane beside other panes", () => {
+  it("is the bottom sheet, as on the phone, sized by the graph and not the window", () => {
+    renderIn(PANE);
+    const panel = screen.getByRole("region", { name: "Node detail" });
+    expect(panel.dataset.sheet).toBe("true");
+    const classes = panel.className.split(/\s+/);
+    expect(classes).toEqual(
+      expect.arrayContaining(["absolute", "bottom-0", "max-h-[45%]"]),
+    );
+    expect(classes.join(" ")).not.toMatch(/dvh|md:|sm:/);
+    // A pointer, not a finger: no 44 px floor.
+    expect(
+      screen.getByRole("button", { name: "Pin" }).className.split(/\s+/),
+    ).not.toContain("min-h-11");
+  });
+
+  it("carries the fold action where it is a sheet, and leaves it to the canvas beside the wide box", () => {
+    renderIn(PANE);
+    expect(screen.getByTestId("node-detail-fold-selected")).toBeTruthy();
+    cleanup();
+    renderIn(WIDE);
+    expect(screen.queryByTestId("node-detail-fold-selected")).toBeNull();
+  });
+});
+
+describe("the info box beside a wide graph", () => {
+  it("sits at the right edge, as tall as the graph and no taller", () => {
+    renderIn(WIDE);
+    const classes = screen
+      .getByRole("region", { name: "Node detail" })
+      .className.split(/\s+/);
+    expect(classes).toEqual(
+      expect.arrayContaining(["absolute", "inset-y-0", "right-0", "w-80"]),
+    );
+  });
+});
+
+describe("the info box's header", () => {
+  it("holds the title, Close and Pin; only the detail under it scrolls", () => {
+    for (const layout of [PHONE, PANE, WIDE]) {
+      renderIn(layout);
+      const panel = screen.getByRole("region", { name: "Node detail" });
+      const header = screen.getByTestId("node-detail-header");
+      const body = screen.getByTestId("node-detail-body");
+      expect(panel.className.split(/\s+/)).not.toContain("overflow-y-auto");
+      expect(header.className.split(/\s+/)).toContain("shrink-0");
+      expect(body.className.split(/\s+/)).toEqual(
+        expect.arrayContaining(["min-h-0", "flex-1", "overflow-y-auto"]),
+      );
+      expect(header.contains(screen.getByText("Node detail"))).toBe(true);
+      expect(
+        header.contains(
+          screen.getByRole("button", { name: "Close node detail" }),
+        ),
+      ).toBe(true);
+      expect(header.contains(screen.getByTestId("node-detail-pin"))).toBe(true);
+      cleanup();
+    }
   });
 });

@@ -16,6 +16,7 @@ import {
   PHONE_SHEET_SHARE,
   SHEET_AT_CAP,
   SHEET_MARGIN_PX,
+  type Sides,
   type Stage,
   type StageNav,
   type StepItem,
@@ -339,8 +340,17 @@ describe("the frame of a chain", () => {
   });
 });
 
+/** Shares of a canvas covered from each edge; none unless given. */
+function covered(sides: Partial<Sides>): Sides {
+  return { top: 0, right: 0, bottom: 0, left: 0, ...sides };
+}
+
+/** The sheet bands' layout and the wide band's, with a 320 px info box. */
+const SHEET = { sheet: true, sideBoxPx: 320 } as const;
+const SIDE = { sheet: false, sideBoxPx: 320 } as const;
+
 describe("the phone's camera on a selection", () => {
-  const sheet = { width: 400, height: 600, coveredShare: 0.45 };
+  const sheet = { width: 400, height: 600, covered: covered({ bottom: 0.45 }) };
   /** The sheet's top edge: the free part is above it. */
   const top = 600 * 0.55;
 
@@ -454,6 +464,26 @@ describe("fitTarget", () => {
     ]);
   });
 
+  it("keeps a chain's right edge left of the info box beside a wide canvas", () => {
+    const side = { ...view, reserveRight: 1 as const, reserveRightShare: 0.25 };
+    const box = fitTarget(
+      scene([0, 0, 1000, 800, 9000, 9000], [5, 5, 0], true),
+      side,
+    );
+    const [x0, , x1] = box;
+    // The fit maps the box across the canvas inside its padding: the
+    // chain's right edge lands left of the box's left edge.
+    const zoom = fitZoom(box);
+    const left = (view.width - zoom * (x1 - x0)) / 2;
+    expect(left + zoom * (1000 - x0)).toBeLessThanOrEqual(
+      view.width * (1 - 0.25),
+    );
+    // A whole graph keeps the full canvas.
+    expect(fitTarget(scene([0, 0, 1000, 800]), side)).toEqual([
+      0, 0, 1000, 800,
+    ]);
+  });
+
   it("keeps a chain's lower edge at the top of the share a box covers", () => {
     const covered = { ...view, reserveBelow: 1 as const, reserveShare: 0.45 };
     const [, y0, , y1] = fitTarget(
@@ -552,9 +582,9 @@ describe("the phone's camera checks a selection against the sheet once it is dra
   });
 });
 
-describe("the share of the phone's canvas the shown info box covers", () => {
-  const canvas = { width: 375, height: 600, bottom: 667 };
-  const viewport = 667;
+describe("the share of the canvas the shown info box covers", () => {
+  // The info box sits in the graph's own container, which the canvas fills.
+  const canvas = { width: 375, height: 600, bottom: 667, right: 375 };
   beforeEach(() => {
     vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
   });
@@ -563,26 +593,18 @@ describe("the share of the phone's canvas the shown info box covers", () => {
   });
 
   it("covers nothing when no box is shown", () => {
-    expect(sheetViewFor(canvas, viewport, null, true)).toEqual({
+    expect(sheetViewFor(canvas, null, SHEET)).toEqual({
       width: 375,
       height: 600,
-      coveredShare: 0,
+      covered: covered({}),
     });
-    expect(
-      sheetViewFor({ ...canvas, height: 0 }, viewport, null, true),
-    ).toBeNull();
+    expect(sheetViewFor({ ...canvas, height: 0 }, null, SHEET)).toBeNull();
+    expect(sheetViewFor({ ...canvas, width: 0 }, null, SIDE)).toBeNull();
   });
 
   it("takes the pinned box's share, so a pinned node at the centre is lifted above it", () => {
-    const pinned = sheetViewFor(
-      canvas,
-      viewport,
-      { pinned: true, top: null },
-      true,
-    );
-    expect(pinned?.coveredShare).toBeCloseTo(
-      (canvas.bottom - viewport * (1 - PHONE_PINNED_SHARE)) / canvas.height,
-    );
+    const pinned = sheetViewFor(canvas, { pinned: true, top: null }, SHEET);
+    expect(pinned?.covered.bottom).toBeCloseTo(PHONE_PINNED_SHARE);
     if (pinned === null) return;
     expect(sheetPan({ x: 187, y: 300 }, pinned, 0)).not.toBeNull();
   });
@@ -590,37 +612,85 @@ describe("the share of the phone's canvas the shown info box covers", () => {
   it("takes a mounted sheet's own top edge, so it causes no needless pan", () => {
     const short = sheetViewFor(
       canvas,
-      viewport,
-      { pinned: false, top: viewport - 120 },
-      true,
+      { pinned: false, top: canvas.bottom - 120 },
+      SHEET,
     );
-    expect(short?.coveredShare).toBeCloseTo(120 / canvas.height);
+    expect(short?.covered.bottom).toBeCloseTo(120 / canvas.height);
     if (short === null) return;
     expect(sheetPan({ x: 187, y: 300 }, short, 0)).toBeNull();
   });
 
   it("aims at the sheet's cap when no sheet is mounted", () => {
-    const cap = sheetViewFor(canvas, viewport, SHEET_AT_CAP, true);
-    expect(cap?.coveredShare).toBeCloseTo(
-      (canvas.bottom - viewport * (1 - PHONE_SHEET_SHARE)) / canvas.height,
-    );
+    const cap = sheetViewFor(canvas, SHEET_AT_CAP, SHEET);
+    expect(cap?.covered.bottom).toBeCloseTo(PHONE_SHEET_SHARE);
   });
 
-  it("is null above phone width", () => {
-    expect(sheetViewFor(canvas, viewport, SHEET_AT_CAP, false)).toBeNull();
+  it("measures the sheet against the graph's container, never the window", () => {
+    // A 514 px pane, 700 px high, in an 800 px window: the cap is 45% of
+    // the pane.
+    const pane = { width: 514, height: 700, bottom: 780, right: 1270 };
+    const cap = sheetViewFor(pane, SHEET_AT_CAP, SHEET);
+    expect(cap?.covered.bottom).toBeCloseTo(PHONE_SHEET_SHARE);
+    expect(cap?.covered.right).toBe(0);
+  });
+
+  it("covers the right edge with the info box beside a wide canvas", () => {
+    const wide = { width: 1280, height: 700, bottom: 760, right: 1280 };
+    const cap = sheetViewFor(wide, SHEET_AT_CAP, SIDE);
+    expect(cap?.covered.right).toBeCloseTo(320 / 1280);
+    expect(cap?.covered.bottom).toBe(0);
+    const mounted = sheetViewFor(
+      wide,
+      { pinned: false, top: 60, left: 1000 },
+      SIDE,
+    );
+    expect(mounted?.covered.right).toBeCloseTo(280 / 1280);
+  });
+});
+
+describe("a node beside the info box at the right edge", () => {
+  // The canvas the report measured: a pane about 600 px wide with the
+  // info box over its right 320 px.
+  const canvas = { width: 600, height: 700, bottom: 760, right: 1270 };
+  const view = sheetViewFor(canvas, SHEET_AT_CAP, SIDE);
+  beforeEach(() => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("lands a search pick in the middle of the part left free, not under the box", () => {
+    const target = focusTarget(canvas, view);
+    expect(target.x).toBe((600 - 320) / 2);
+    expect(target.y).toBe(350);
+    if (view === null) throw new Error("no view");
+    expect(sheetPan(target, view, 0)).toBeNull();
+  });
+
+  it("pans a node under the box out from under it, and leaves one beside it", () => {
+    if (view === null) throw new Error("no view");
+    expect(sheetPan({ x: 450, y: 300 }, view, 500)).toEqual({
+      dx: 600 - 320 - SHEET_MARGIN_PX - 450,
+      dy: 0,
+      ms: 500,
+    });
+    expect(sheetPan({ x: 100, y: 300 }, view, 500)).toBeNull();
+    // An uncovered edge keeps no margin: a node near it is in view.
+    expect(sheetPan({ x: 4, y: 300 }, view, 500)).toBeNull();
   });
 });
 
 describe("one camera move on a phone selection, with no added wait", () => {
-  // The canvas fills the screen below a 67 px header.
-  const canvas = { width: 375, height: 600, bottom: 667 };
-  const viewport = 667;
-  const canvasTop = canvas.bottom - canvas.height;
+  // The canvas fills the graph's container below a 67 px header, on a
+  // short phone: the centre lies within the margin of the sheet's cap.
+  const canvas = { width: 375, height: 400, bottom: 467, right: 375 };
   /** The highest a node may sit, in canvas pixels, above the sheet at its cap. */
-  const capTarget =
-    viewport * (1 - PHONE_SHEET_SHARE) - canvasTop - SHEET_MARGIN_PX;
+  const capTarget = canvas.height * (1 - PHONE_SHEET_SHARE) - SHEET_MARGIN_PX;
+  /** The middle of the part the sheet at its cap leaves free. */
+  const freeMiddle = (canvas.height * (1 - PHONE_SHEET_SHARE)) / 2;
   /** The sheet as it first mounts, loading: short. */
-  const loading = { pinned: false, top: viewport - 80 };
+  const loading = { pinned: false, top: canvas.bottom - 80 };
 
   const reduced = (matches: boolean) =>
     vi.stubGlobal("window", { matchMedia: () => ({ matches }) });
@@ -639,12 +709,12 @@ describe("one camera move on a phone selection, with no added wait", () => {
       sheetGiven: true,
     });
     expect(box).toEqual(SHEET_AT_CAP);
-    const view = sheetViewFor(canvas, viewport, box, true);
+    const view = sheetViewFor(canvas, box, SHEET);
     expect(view).not.toBeNull();
     if (view === null) return;
     // A node in the lower half.
-    const pan = sheetPan({ x: 187, y: 450 }, view, 500);
-    expect(pan).toEqual({ dx: 0, dy: capTarget - 450, ms: 500 });
+    const pan = sheetPan({ x: 187, y: 350 }, view, 500);
+    expect(pan).toEqual({ dx: 0, dy: capTarget - 350, ms: 500 });
     expect(sheetCheckDelay(1_000, 0)).toBe(0);
   });
 
@@ -674,17 +744,18 @@ describe("one camera move on a phone selection, with no added wait", () => {
     ).toBeNull();
   });
 
-  it("aims a first search pick above the sheet's cap", () => {
+  it("aims a first search pick at the middle of the part above the sheet's cap", () => {
     const view = sheetViewFor(
       canvas,
-      viewport,
       aimedBox({ mounted: null, shown: null, target: "X", sheetGiven: true }),
-      true,
+      SHEET,
     );
     expect(focusTarget(canvas, view)).toEqual({
       x: canvas.width / 2,
-      y: capTarget,
+      y: freeMiddle,
     });
+    if (view === null) throw new Error("no view");
+    expect(sheetPan(focusTarget(canvas, view), view, 0)).toBeNull();
   });
 
   it("moves nothing on a resize after the first check", () => {
@@ -709,28 +780,27 @@ describe("one camera move on a phone selection, with no added wait", () => {
   });
 
   it("aims at the same target with no glide under reduced motion", () => {
-    const view = sheetViewFor(canvas, viewport, SHEET_AT_CAP, true);
+    const view = sheetViewFor(canvas, SHEET_AT_CAP, SHEET);
     if (view === null) throw new Error("no view");
-    const glide = sheetPan({ x: 187, y: 450 }, view, 500);
+    const glide = sheetPan({ x: 187, y: 350 }, view, 500);
     reduced(true);
-    expect(sheetPan({ x: 187, y: 450 }, view, 500)).toEqual({
+    expect(sheetPan({ x: 187, y: 350 }, view, 500)).toEqual({
       dx: glide?.dx,
       dy: glide?.dy,
       ms: 0,
     });
     expect(focusTarget(canvas, view)).toEqual({
       x: canvas.width / 2,
-      y: capTarget,
+      y: freeMiddle,
     });
   });
 
-  it("moves nothing on the desktop", () => {
-    const view = sheetViewFor(canvas, viewport, SHEET_AT_CAP, false);
-    expect(view).toBeNull();
-    expect(focusTarget(canvas, view)).toEqual({
-      x: canvas.width / 2,
-      y: canvas.height / 2,
-    });
+  it("moves nothing where the centre is free of the box", () => {
+    const wide = { width: 1280, height: 700, bottom: 760, right: 1280 };
+    expect(focusTarget(wide, null)).toEqual({ x: 640, y: 350 });
+    // Beside the box, the middle of what is left.
+    const view = sheetViewFor(wide, SHEET_AT_CAP, SIDE);
+    expect(focusTarget(wide, view)).toEqual({ x: (1280 - 320) / 2, y: 350 });
   });
 });
 

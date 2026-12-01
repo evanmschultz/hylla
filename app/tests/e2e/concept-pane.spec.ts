@@ -1,5 +1,5 @@
 import { pressOn } from "./press-on";
-import { expect, type Locator, test } from "./protocol-capture";
+import { expect, type Locator, type Page, test } from "./protocol-capture";
 
 /**
  * The concept pane renders, navigates, and COVERS NOTHING — at every viewport
@@ -11,12 +11,12 @@ import { expect, type Locator, test } from "./protocol-capture";
  * screenshot proves that only to whoever opens it, so the geometry is asserted
  * here from `getBoundingClientRect` and fails on any intersection.
  *
- * WHAT IT DOES NOT CLAIM. The artifact picker already clips the search pane's
- * left edge at 768 at HEAD, before this pane existed — the two boxes overlap by
- * 112px there. That is a pre-existing FE3/FE2 defect, so the search assertions
- * below are scoped to the CONCEPT PANE's box and never assert that the search
- * pane is globally unobstructed, which would be a claim this unit cannot honour
- * and did not cause.
+ * WHERE IT IS. The graph lays itself out by its own width
+ * (`src/features/graph/graphLayout.ts`). In the narrow band (768 here) every
+ * box sits behind a button of the bar at the top and one is open at a time,
+ * so the pane is opened from its button first, and the status box, opened
+ * from its own button, closes it. The search assertions stay scoped to the
+ * CONCEPT PANE's box.
  *
  * Runs against the live devserver seeded by `playwright.config.ts`
  * (`--seed-concepts fixtures/e2e-seed-concepts.json`), never a standalone Vite.
@@ -61,6 +61,15 @@ function intersects(a: Box, b: Box): boolean {
   );
 }
 
+/** Opens a box from the narrow band's bar; no bar, nothing to open. */
+async function openFromBar(page: Page, box: string): Promise<boolean> {
+  const button = page.getByTestId(`graph-bar-${box}`);
+  if ((await button.count()) === 0) return false;
+  if ((await button.getAttribute("aria-expanded")) !== "true")
+    await button.click();
+  return true;
+}
+
 async function boxOf(locator: Locator): Promise<Box | null> {
   if ((await locator.count()) === 0) return null;
   if (!(await locator.isVisible())) return null;
@@ -80,9 +89,11 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
     await page.goto(GRAPH_URL);
     // The pane mounts inside GraphCanvas, so waiting on it also waits out
     // bootstrap + the chunked graphology build.
-    await expect(page.getByTestId("concept-pane")).toBeVisible({
+    await expect(page.getByTestId("concept-pane")).toBeAttached({
       timeout: 60_000,
     });
+    await openFromBar(page, "concepts");
+    await expect(page.getByTestId("concept-pane")).toBeVisible();
   });
 
   test("lists the seeded groups by name, never by slug or the reserved word", async ({
@@ -127,7 +138,7 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
     });
     const press = row.locator("[data-fold-press]");
     await expect(press).toHaveAttribute("aria-expanded", "false");
-    // Its name opens it, not only its arrow (DL-564).
+    // Its name opens it, not only its arrow.
     await pressOn(page, row.getByText("Money in minor units"));
     await expect(press).toHaveAttribute("aria-expanded", "true");
 
@@ -153,6 +164,9 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
   });
 
   test("covers no other surface, collapsed or expanded", async ({ page }) => {
+    // In the bar the status box is a box of its own: opening it closes this
+    // one, so its disclosure is never under the pane.
+    const inBar = (await page.getByTestId("graph-bar").count()) > 0;
     // The HUD's height moves: "laying out…" adds a row while a layout runs,
     // and below `md` its disclosure opens in flow. The running-layout row is
     // timing-bound; the open disclosure is the deterministic worst case.
@@ -161,6 +175,7 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
       "expanded",
       "hud-disclosure-open",
     ] as const) {
+      if (inBar && phase === "hud-disclosure-open") continue;
       if (phase === "expanded") {
         await page.getByTestId("concept-row").first().click();
       }
@@ -188,11 +203,14 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
 
   test("leaves every HUD counter row readable", async ({ page }) => {
     await page.getByTestId("concept-row").first().click();
-    const pane = (await boxOf(page.getByTestId("concept-pane"))) as Box;
+    // In the bar the rows are in the status box, which opens alone.
+    await openFromBar(page, "status");
+    const pane = await boxOf(page.getByTestId("concept-pane"));
     for (const testid of HUD_ROWS) {
       const row = page.getByTestId(testid);
       await expect(row, `${testid} is on screen`).toBeVisible();
       const box = await row.boundingBox();
+      if (pane === null) continue;
       expect(
         intersects(pane, box as Box),
         `concept pane overlaps HUD row ${testid}`,

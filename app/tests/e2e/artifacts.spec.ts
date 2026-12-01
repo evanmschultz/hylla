@@ -185,6 +185,13 @@ test.describe("artifact pane (live devserver)", () => {
       await expect(
         page.getByTestId("artifact-pane-mobile-toggle"),
       ).toBeHidden();
+      // In the narrow band the picker is a box behind its bar button.
+      const barButton = page.getByTestId("graph-bar-artifacts");
+      if ((await barButton.count()) > 0) {
+        await expect(page.getByTestId("artifact-pane")).toBeHidden();
+        await barButton.click();
+        await expect(barButton).toHaveAttribute("aria-expanded", "true");
+      }
       await expect(page.getByTestId("artifact-pane")).toBeVisible();
     }
     const list = page.getByTestId("artifact-pane-list");
@@ -229,7 +236,9 @@ test.describe("artifact pane (live devserver)", () => {
       .filter({ has: page.locator('button[data-active="false"]') })
       .first();
     await expect(inactiveRow).toBeVisible({ timeout: 15_000 });
+    const inBar = (await page.getByTestId("graph-bar").count()) > 0;
     await inactiveRow.locator("button").click();
+    if (inBar) await expect(page.getByTestId("artifact-pane")).toBeHidden();
     if (testInfo.project.name === "mobile-375x667") {
       await expect(page.getByTestId("artifact-pane")).toBeHidden();
       await expect(

@@ -609,9 +609,9 @@ describe("the name a node is shown by", () => {
 });
 
 describe("the legend on the phone", () => {
-  it("hides below md while the info sheet is open, and shows again once it closes", () => {
-    expect(legendClassName(true).split(" ")).toContain("max-md:hidden");
-    expect(legendClassName(false).split(" ")).not.toContain("max-md:hidden");
+  it("hides while the info sheet is open over it, and shows again once it closes", () => {
+    expect(legendClassName(true).split(" ")).toContain("hidden");
+    expect(legendClassName(false).split(" ")).not.toContain("hidden");
     expect(legendClassName(false)).not.toMatch(/hidden/);
   });
 });

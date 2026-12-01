@@ -7,6 +7,14 @@
  * It has no renderer-context dependency: GraphCanvas supplies a narrow
  * `focusNode(id): boolean` capability and owns the imperative cosmos instance.
  *
+ * A pick that lands on its node closes the list, so the list never covers
+ * the node it just brought into view, and so does a press outside the box;
+ * focusing or clicking the box opens it again. A hit
+ * the view does not draw (a kind the view filters out) selects its nearest
+ * container the view does draw, and its row says so; with no such container
+ * the hit is selected alone and the row says nothing is drawn to show. In the
+ * narrow band the box sits in the bar and the list opens under the bar.
+ *
  * NO SILENT CAPS: a truncated result page shows an explicit
  * load-more with honest counts; a drained page shows none. Empty results render
  * an explicit empty state (never a blank panel), and a backend failure surfaces
@@ -25,7 +33,8 @@ import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { NodeId } from "@/lib/hylla";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useGraphBar, useGraphLayout } from "./graphLayout";
 import {
   type HitWhereParts,
   hitWhere,
@@ -110,9 +119,33 @@ function HitName({
  */
 export interface SearchPaneProps {
   focusNode: (id: NodeId) => boolean;
+  /** Drawn in the narrow band's bar: one row, its list under the bar. */
+  inBar?: boolean;
 }
 
-export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
+/**
+ * The nearest container of `id` the view holds: `id` itself when it is
+ * there, else the longest prefix of it, cut at a `/`, that names a node of
+ * the view. Null when none does.
+ */
+export function nearestInView(
+  id: NodeId,
+  inView: (id: NodeId) => boolean,
+): NodeId | null {
+  let at = id;
+  while (at !== "") {
+    if (inView(at)) return at;
+    const cut = at.lastIndexOf("/");
+    if (cut <= 0) return null;
+    at = at.slice(0, cut);
+  }
+  return null;
+}
+
+export function SearchPane({
+  focusNode,
+  inBar = false,
+}: SearchPaneProps): React.ReactElement {
   const scope = useGraphStore((s) => s.scope);
   const view = useGraphStore((s) => s.view);
   const select = useGraphStore((s) => s.select);
@@ -123,6 +156,34 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
    * (search spans the whole scope; the canvas renders a filtered subset) — the
    * node is still selected, but there is nothing on-canvas to fly to. */
   const [offCanvas, setOffCanvas] = useState<NodeId | null>(null);
+  /** A picked hit the view does not draw, and the container picked for it,
+   * or null when no container is drawn either. */
+  const [stoodIn, setStoodIn] = useState<{
+    readonly hit: NodeId;
+    readonly container: NodeId | null;
+  } | null>(null);
+  /** The list shows until a pick lands on its node. */
+  const [listOpen, setListOpen] = useState(true);
+  const bar = useGraphBar();
+  const phone = useGraphLayout().band === "phone";
+  const sectionRef = useRef<HTMLElement | null>(null);
+  // A press outside the box and its list closes the list, as a popover's does.
+  useEffect(() => {
+    if (!listOpen) return;
+    const onPress = (event: PointerEvent): void => {
+      const target = event.target;
+      if (target instanceof Node && sectionRef.current?.contains(target))
+        return;
+      setListOpen(false);
+    };
+    document.addEventListener("pointerdown", onPress, { capture: true });
+    return () =>
+      document.removeEventListener("pointerdown", onPress, { capture: true });
+  }, [listOpen]);
+  const viewIds = useMemo(
+    () => new Map((view?.nodes ?? []).map((n) => [n.id, n.name])),
+    [view],
+  );
 
   const {
     status,
@@ -147,6 +208,7 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
       scope,
     });
     setOffCanvas(null);
+    setStoodIn(null);
   }, [query, kind, scope, submit]);
 
   // Kind options: distinct kinds visible in the current view PLUS any kind seen
@@ -166,12 +228,17 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
    * the UI says so instead of silently doing nothing.
    */
   function focusHit(id: NodeId): void {
-    select(id);
-    if (!focusNode(id)) {
+    const container = nearestInView(id, (at) => viewIds.has(at));
+    const target = container ?? id;
+    select(target);
+    setStoodIn(container === id ? null : { hit: id, container });
+    if (!focusNode(target)) {
       setOffCanvas(id);
       return;
     }
     setOffCanvas(null);
+    // The node is in view now: the list closes so it never covers it.
+    if (container === id) setListOpen(false);
   }
 
   // The artifact key is dropped only while every row carries the SAME one: a
@@ -183,17 +250,45 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
   );
 
   const showEmpty = status === "loaded" && hits.length === 0;
+  // In the bar, a box opened from the bar closes the list: one thing open.
+  const showList =
+    listOpen &&
+    (!inBar || bar.open === null) &&
+    (status === "error" ||
+      status === "loading" ||
+      showEmpty ||
+      hits.length > 0);
 
   return (
     <section
-      className="pointer-events-auto absolute left-1/2 top-3 z-20 flex w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 flex-col gap-2 rounded-md border border-border bg-background/95 p-2 shadow-lg backdrop-blur"
+      className={
+        inBar
+          ? "flex min-w-0 flex-1 items-center gap-1"
+          : `pointer-events-auto absolute left-1/2 ${
+              // On the phone the artifact toggle holds the top-left corner,
+              // so the box starts under it rather than over it.
+              phone ? "top-14" : "top-3"
+            } z-20 flex w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 flex-col gap-2 rounded-md border border-border bg-background/95 p-2 shadow-lg backdrop-blur`
+      }
+      ref={sectionRef}
       aria-label="Search the graph"
       data-testid="search-pane"
+      data-in-bar={inBar}
     >
       <Input
         type="search"
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setListOpen(true);
+          if (inBar) bar.setOpen(null);
+        }}
+        onFocus={() => {
+          setListOpen(true);
+          if (inBar) bar.setOpen(null);
+        }}
+        onClick={() => setListOpen(true)}
+        className={inBar ? "min-w-0 flex-1" : undefined}
         // Esc clears a query first; with the box empty it reaches the graph,
         // which steps back (`data-graph-esc`). An Esc that ends a text
         // composition is the input method's.
@@ -213,11 +308,14 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
         data-testid="search-input"
       />
 
-      <label className="block">
+      <label className={inBar ? "w-28 shrink-0" : "block"}>
         <span className="sr-only">Filter by kind</span>
         <select
           value={kind}
-          onChange={(e) => setKind(e.target.value)}
+          onChange={(e) => {
+            setKind(e.target.value);
+            setListOpen(true);
+          }}
           aria-label="Filter by kind"
           data-testid="search-kind"
           className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-label"
@@ -231,118 +329,142 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
         </select>
       </label>
 
-      {status === "error" && error !== null && (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          data-testid="search-error"
-        >
-          <AlertTitle>{error.title}</AlertTitle>
-          {/* One idea per line, action last, jargon behind a disclosure (RULE ZERO). */}
-          <AlertDescription className="flex flex-col gap-1">
-            <span>{error.what}</span>
-            <span>{error.next}</span>
-            <Fold
-              title="Technical detail"
-              className="mt-1"
-              labelClassName="text-label"
-            >
-              <span
-                className="block text-small break-all"
-                data-testid="search-error-detail"
-              >
-                {error.detail}
-              </span>
-            </Fold>
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {status === "loading" && (
+      {showList && (
         <div
-          className="flex items-center gap-2 px-1 py-2 text-body text-muted-foreground"
-          role="status"
+          className={
+            inBar
+              ? "absolute top-full right-2 left-2 z-50 mt-1 flex max-w-md flex-col gap-2 rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg"
+              : "contents"
+          }
+          data-testid="search-list"
         >
-          <Spinner className="size-4" /> Searching…
-        </div>
-      )}
-
-      {showEmpty && (
-        <p
-          className="px-1 py-2 text-body text-muted-foreground"
-          role="status"
-          data-testid="search-empty"
-        >
-          No matches for “{resultQuery}”.
-        </p>
-      )}
-
-      {hits.length > 0 && (
-        <>
-          <p
-            className="px-1 text-small text-muted-foreground"
-            data-testid="search-count"
-          >
-            {hits.length} result{hits.length === 1 ? "" : "s"}
-            {nextCursor !== null
-              ? " (more available)"
-              : truncated
-                ? " (truncated)"
-                : " (all)"}
-          </p>
-          <ul
-            className="max-h-72 overflow-y-auto"
-            aria-label="Search results"
-            data-testid="search-results"
-          >
-            {hits.map((hit) => {
-              const where = hitWhere(hit.id, hit.name, hideArtifact);
-              return (
-                <li key={hit.id}>
-                  <button
-                    type="button"
-                    onClick={() => focusHit(hit.id)}
-                    className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                    data-testid="search-hit"
-                    data-node-id={hit.id}
-                    title={hit.id}
-                    aria-label={`${hit.name}, ${hit.kind}, in ${where.head}${where.tail}`}
-                  >
-                    <span className="flex w-full min-w-0 items-baseline gap-2">
-                      <HitName name={hit.name} query={resultQuery} />
-                      <span className="shrink-0 text-small text-muted-foreground">
-                        {hit.kind}
-                      </span>
-                    </span>
-                    <HitWhere head={where.head} tail={where.tail} />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          {offCanvas !== null && (
-            <p
-              className="px-1 text-small text-muted-foreground"
-              role="status"
-              data-testid="search-offcanvas"
+          {status === "error" && error !== null && (
+            <Alert
+              variant="destructive"
+              data-tone="error"
+              data-testid="search-error"
             >
-              Selected — not in the current view (filtered out); nothing to
-              focus on canvas.
+              <AlertTitle>{error.title}</AlertTitle>
+              {/* One idea per line, action last, jargon behind a disclosure (RULE ZERO). */}
+              <AlertDescription className="flex flex-col gap-1">
+                <span>{error.what}</span>
+                <span>{error.next}</span>
+                <Fold
+                  title="Technical detail"
+                  className="mt-1"
+                  labelClassName="text-label"
+                >
+                  <span
+                    className="block text-small break-all"
+                    data-testid="search-error-detail"
+                  >
+                    {error.detail}
+                  </span>
+                </Fold>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {status === "loading" && (
+            <div
+              className="flex items-center gap-2 px-1 py-2 text-body text-muted-foreground"
+              role="status"
+            >
+              <Spinner className="size-4" /> Searching…
+            </div>
+          )}
+
+          {showEmpty && (
+            <p
+              className="px-1 py-2 text-body text-muted-foreground"
+              role="status"
+              data-testid="search-empty"
+            >
+              No matches for “{resultQuery}”.
             </p>
           )}
-          {nextCursor !== null && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={loadMore}
-              disabled={loadingMore}
-              data-testid="search-load-more"
-            >
-              {loadingMore ? "Loading…" : "Load more"}
-            </Button>
+
+          {hits.length > 0 && (
+            <>
+              <p
+                className="px-1 text-small text-muted-foreground"
+                data-testid="search-count"
+              >
+                {hits.length} result{hits.length === 1 ? "" : "s"}
+                {nextCursor !== null
+                  ? " (more available)"
+                  : truncated
+                    ? " (truncated)"
+                    : " (all)"}
+              </p>
+              <ul
+                className="max-h-72 overflow-y-auto"
+                aria-label="Search results"
+                data-testid="search-results"
+              >
+                {hits.map((hit) => {
+                  const where = hitWhere(hit.id, hit.name, hideArtifact);
+                  return (
+                    <li key={hit.id}>
+                      <button
+                        type="button"
+                        onClick={() => focusHit(hit.id)}
+                        className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                        data-testid="search-hit"
+                        data-node-id={hit.id}
+                        title={hit.id}
+                        aria-label={`${hit.name}, ${hit.kind}, in ${where.head}${where.tail}`}
+                      >
+                        <span className="flex w-full min-w-0 items-baseline gap-2">
+                          <HitName name={hit.name} query={resultQuery} />
+                          <span className="shrink-0 text-small text-muted-foreground">
+                            {hit.kind}
+                          </span>
+                        </span>
+                        <HitWhere head={where.head} tail={where.tail} />
+                        {stoodIn?.hit === hit.id && (
+                          <span
+                            className="text-small text-muted-foreground"
+                            data-testid="search-hit-stood-in"
+                          >
+                            {stoodIn.container === null
+                              ? "Not drawn in this view, and no part holding it is."
+                              : `Not drawn in this view; showing ${
+                                  viewIds.get(stoodIn.container) ??
+                                  stoodIn.container
+                                }, which holds it.`}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {offCanvas !== null && (
+                <p
+                  className="px-1 text-small text-muted-foreground"
+                  role="status"
+                  data-testid="search-offcanvas"
+                >
+                  Selected — not in the current view (filtered out); nothing to
+                  focus on canvas.
+                </p>
+              )}
+              {nextCursor !== null && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={loadMore}
+                  disabled={loadingMore}
+                  data-testid="search-load-more"
+                >
+                  {loadingMore ? "Loading…" : "Load more"}
+                </Button>
+              )}
+            </>
           )}
-        </>
+        </div>
       )}
     </section>
   );

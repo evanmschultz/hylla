@@ -22,7 +22,8 @@ import {
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { graphIgnoresKey } from "./GraphCanvas";
-import { SearchPane } from "./SearchPane";
+import { nearestInView, SearchPane } from "./SearchPane";
+import { useGraphStore } from "./store";
 import { SEARCH_DEBOUNCE_MS } from "./useSearch";
 
 // React only honours `act` when the environment declares itself a test one;
@@ -216,5 +217,103 @@ describe("Esc in the search box", () => {
     expect(graphIgnoresKey({ key: "Escape" }, other)).toBe(true);
     other.remove();
     expect(graphIgnoresKey({ key: "Escape" }, document.body)).toBe(false);
+  });
+});
+
+describe("a search pick", () => {
+  const hit = (id: string, name: string, kind: string): SearchHit => ({
+    id,
+    name,
+    kind,
+    language: null,
+    score: 1,
+  });
+  const FILE = "local/m@main/src/hub.rs";
+  const DRAWN = `${FILE}/handler_7`;
+  const UNDRAWN = `${FILE}/#slot/anchor_3`;
+
+  afterEach(() => {
+    useGraphStore.setState({ view: null, selection: null, pinned: false });
+  });
+
+  async function searchWith(focusNode: (id: string) => boolean) {
+    vi.useFakeTimers();
+    desktop({
+      hits: [
+        hit(DRAWN, "handler_7", "code.function_item"),
+        hit(UNDRAWN, "anchor_3", "SlotAnchor"),
+      ],
+    });
+    useGraphStore.setState({
+      view: {
+        nodes: [
+          { id: FILE, name: "src/hub.rs", kind: "file.Source" },
+          { id: DRAWN, name: "handler_7", kind: "code.function_item" },
+        ],
+      } as never,
+    });
+    render(<SearchPane focusNode={focusNode} />);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Search query"), {
+        target: { value: "anchor" },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+  }
+
+  it("that lands on its node closes the list, so it covers nothing; focus opens it again", async () => {
+    const focusNode = vi.fn(() => true);
+    await searchWith(focusNode);
+    const row = screen
+      .getAllByTestId("search-hit")
+      .find((el) => el.dataset.nodeId === DRAWN);
+    if (row === undefined) throw new Error("no drawn hit");
+    fireEvent.click(row);
+    expect(focusNode).toHaveBeenCalledWith(DRAWN);
+    expect(useGraphStore.getState().selection).toBe(DRAWN);
+    expect(screen.queryByTestId("search-results")).toBeNull();
+    fireEvent.focus(screen.getByLabelText("Search query"));
+    expect(screen.getByTestId("search-results")).toBeTruthy();
+  });
+
+  it("of a hit the view does not draw selects the part holding it and says so", async () => {
+    const focusNode = vi.fn(() => true);
+    await searchWith(focusNode);
+    const row = screen
+      .getAllByTestId("search-hit")
+      .find((el) => el.dataset.nodeId === UNDRAWN);
+    if (row === undefined) throw new Error("no undrawn hit");
+    fireEvent.click(row);
+    expect(focusNode).toHaveBeenCalledWith(FILE);
+    expect(useGraphStore.getState().selection).toBe(FILE);
+    // The list stays, so the reader sees why another node is selected.
+    expect(screen.getByTestId("search-hit-stood-in").textContent).toContain(
+      "showing src/hub.rs",
+    );
+    // A press outside the box closes it, as a popover's does.
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId("search-results")).toBeNull();
+  });
+});
+
+describe("the nearest part of the view that holds a node", () => {
+  const view = new Set(["a@main/src/x.rs", "a@main/src/x.rs/f"]);
+  const has = (id: string) => view.has(id);
+
+  it("is the node itself when the view draws it", () => {
+    expect(nearestInView("a@main/src/x.rs/f", has)).toBe("a@main/src/x.rs/f");
+  });
+
+  it("is the longest id prefix the view draws", () => {
+    expect(nearestInView("a@main/src/x.rs/#slot/3", has)).toBe(
+      "a@main/src/x.rs",
+    );
+  });
+
+  it("is null when no prefix is drawn", () => {
+    expect(nearestInView("b@main/src/y.rs/g", has)).toBeNull();
+    expect(nearestInView("", has)).toBeNull();
   });
 });

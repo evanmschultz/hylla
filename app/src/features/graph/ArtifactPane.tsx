@@ -2,8 +2,10 @@
  * Artifact picker (FE3) — lists every ingested artifact (+ a whole-corpus
  * option) with live `graph_stats`/`enrichment_coverage`, and drives
  * {@link useGraphStore.scope} via {@link useArtifacts}'s scope-switch actions.
- * Fixed top-left so it is reachable over every {@link GraphPage} lifecycle
- * state, mirroring {@link IngestLauncher}'s always-mounted placement.
+ * Top-left so it is reachable over every {@link GraphPage} lifecycle state,
+ * mirroring {@link IngestLauncher}'s always-mounted placement: a box in the
+ * wide band, behind a toggle on the phone, and behind its bar button in the
+ * narrow band.
  *
  * Coverage renders `Math.round(ratio * 100)` — `0` is a HONEST reading (empty
  * scope or zero summarized nodes, `hylla_fe_api::EnrichmentCoverage` docs
@@ -29,6 +31,7 @@ import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import type { ArtifactRef, HyllaClient } from "@/lib/hylla";
 import * as React from "react";
+import { barBoxClass, useGraphBar, useGraphLayout } from "./graphLayout";
 import { useGraphStore } from "./store";
 import { useArtifacts } from "./useArtifacts";
 
@@ -62,6 +65,21 @@ export default function ArtifactPane({
   const scope = useGraphStore((s) => s.scope);
   const graphStatus = useGraphStore((s) => s.status);
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const { band } = useGraphLayout();
+  const bar = useGraphBar();
+  /** Closes the picker where it is a toggle's or the bar's box. */
+  const closePicker = (): void => {
+    setMobileOpen(false);
+    bar.setOpen(null);
+  };
+  const phone = band === "phone";
+  // Half the graph's height at most, not full: in the wide band this box
+  // floats over the canvas, so a full-height one grows down across the
+  // graph's own status column.
+  const paneClass =
+    band === "narrow"
+      ? barBoxClass("artifacts", bar.open)
+      : `${phone && !mobileOpen ? "hidden" : "flex"} fixed left-4 top-4 z-40 max-h-[50%] w-64 flex-col gap-2 overflow-y-auto rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur`;
   // The main graph view has left its initial bootstrap window (ready/empty/
   // error all count — only `idle`/`loading` gate the picker's own fetches).
   const graphSettled = graphStatus !== "idle" && graphStatus !== "loading";
@@ -114,35 +132,37 @@ export default function ArtifactPane({
 
   return (
     <>
-      <button
-        type="button"
-        className="fixed left-4 top-4 z-40 rounded-md border bg-background/95 px-3 py-2 text-label uppercase shadow-sm backdrop-blur sm:hidden"
-        aria-controls="artifact-pane"
-        aria-expanded={mobileOpen}
-        onClick={() => setMobileOpen(true)}
-        data-testid="artifact-pane-mobile-toggle"
-      >
-        Artifacts
-      </button>
-      {/* Half-height cap, not full: this pane is `z-40` over the canvas, so a
-          full-height one grows down across the graph's own status column. */}
+      {phone && (
+        <button
+          type="button"
+          className="fixed left-4 top-4 z-40 rounded-md border bg-background/95 px-3 py-2 text-label uppercase shadow-sm backdrop-blur"
+          aria-controls="artifact-pane"
+          aria-expanded={mobileOpen}
+          onClick={() => setMobileOpen(true)}
+          data-testid="artifact-pane-mobile-toggle"
+        >
+          Artifacts
+        </button>
+      )}
       <section
         ref={paneRef}
         id="artifact-pane"
-        className={`${mobileOpen ? "flex" : "hidden"} fixed left-4 top-4 z-40 max-h-[50dvh] w-64 flex-col gap-2 overflow-y-auto rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur sm:flex`}
+        className={paneClass}
         aria-label="Artifact picker"
         data-testid="artifact-pane"
       >
         <div className="flex items-center justify-between">
           <h2 className="text-section text-muted-foreground">Artifacts</h2>
-          <button
-            type="button"
-            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring sm:hidden"
-            onClick={() => setMobileOpen(false)}
-            data-testid="artifact-pane-mobile-close"
-          >
-            Close
-          </button>
+          {band !== "wide" && (
+            <button
+              type="button"
+              className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={closePicker}
+              data-testid="artifact-pane-mobile-close"
+            >
+              Close
+            </button>
+          )}
         </div>
 
         {status === "loading" && rows.length === 0 && (
@@ -183,7 +203,7 @@ export default function ArtifactPane({
           size="sm"
           aria-pressed={scope === "Corpus"}
           onClick={() => {
-            setMobileOpen(false);
+            closePicker();
             void selectCorpus();
           }}
           data-testid="artifact-scope-corpus"
@@ -207,7 +227,7 @@ export default function ArtifactPane({
                   type="button"
                   aria-pressed={active}
                   onClick={() => {
-                    setMobileOpen(false);
+                    closePicker();
                     void selectArtifact(row.ref);
                   }}
                   data-testid={`artifact-row-${row.ref.artifact_id}`}

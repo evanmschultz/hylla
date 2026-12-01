@@ -13,28 +13,23 @@
  * grounded summary, a sentence; this pane does not show it yet. It renders the
  * SLUG as a label, and the raw slug rides the row's `title`.
  *
- * WHERE IT SITS, and why that is not a free choice. Three prior attempts died
- * on occlusion: one covered the search pane and four HUD counter rows, one
- * replaced that with a full-window sheet covering more. The anchor below is
- * measured against the other fixed surfaces rather than guessed:
- *  - `top-28` clears the search pane, whose box ends at y=110 at every width.
- *  - `sm:left-[17.5rem]` clears the artifact picker (x ends 272 at `sm`+);
- *    below `sm` that picker collapses to a toggle, so the pane takes the width.
- *  - at `sm`+ the pane is 20rem wide from x=280, which ends left of the node
- *    inspector's right dock (`md:w-80`, x=960 at 1280) and right of the HUD
- *    column (x ends 224) — so neither can be covered at any height.
- *  - below `sm` the HUD IS underneath, and its height moves (a running layout
- *    adds a row, its disclosure opens in flow). So below `sm` the pane is NOT
- *    positioned here: GraphCanvas stacks it above the HUD in one flex column,
- *    and `shrink min-h-0` lets it yield the space the HUD takes.
- * At rest the top edge clears the search pane by 2px, which is enough for a
- * box whose idle height is fixed — but a search that RETURNS RESULTS grows
- * down into this space. Hence `z-10` against the search pane's `z-20`: results
- * paint OVER concepts, never under. Searching is the more urgent intent, and
- * the alternative is a list half-hidden behind another list.
- * `app/tests/e2e/concept-pane.spec.ts` re-derives every one of those boxes at
- * 375/768/1280 and fails on any intersection, so the claim is executed rather
- * than asserted here.
+ * WHERE IT SITS, by the graph's layout band (`graphLayout.ts`), and why
+ * that is not a free choice: three prior attempts died on occlusion.
+ *  - wide: `top-28` clears the search box above it; `left-[17.5rem]`
+ *    clears the artifact picker (x ends at 17rem); 20rem wide it ends at
+ *    37.5rem, short of the info box at the right edge, which starts 20rem
+ *    from the edge of a graph at least 68rem wide; so neither can be covered.
+ *  - narrow: a box behind its bar button, over nothing until opened.
+ *  - phone: the HUD is underneath and its height moves (a running layout
+ *    adds a row, its disclosure opens in flow), so GraphCanvas stacks the
+ *    pane above the HUD in one flex column, and `shrink min-h-0` lets it
+ *    yield the space the HUD takes.
+ * In the wide band a search that RETURNS RESULTS grows down into this
+ * space. Hence `z-10` against the search pane's `z-20`: results paint OVER
+ * concepts, never under. Searching is the more urgent intent, and the
+ * alternative is a list half-hidden behind another list.
+ * `app/tests/e2e/concept-pane.spec.ts` re-derives those boxes and fails on
+ * any intersection, so the claim is executed rather than asserted here.
  *
  * NO NEW BACKEND SURFACE. The groups ride `graph_view`'s existing
  * `concept_groups` field, which is already in the remote RPC relay table
@@ -47,6 +42,12 @@
 import { FoldBar } from "@/components/ui/fold-bar";
 import type { ConceptGroup, NodeId } from "@/lib/hylla";
 import { useMemo, useState } from "react";
+import {
+  barBoxClass,
+  barBoxId,
+  useGraphBar,
+  useGraphLayout,
+} from "./graphLayout";
 import { idSegments } from "./hitLocation";
 import { useGraphStore } from "./store";
 
@@ -101,6 +102,16 @@ export function ConceptPane({
   const select = useGraphStore((s) => s.select);
   const selection = useGraphStore((s) => s.selection);
   const [open, setOpen] = useState<NodeId | null>(null);
+  const { band } = useGraphLayout();
+  const bar = useGraphBar();
+  const box =
+    "pointer-events-auto z-10 flex min-h-0 flex-col gap-1 overflow-hidden rounded-md border bg-background/90 px-3 py-2 text-body shadow-sm backdrop-blur";
+  const place =
+    band === "narrow"
+      ? barBoxClass("concepts", bar.open)
+      : band === "wide"
+        ? `${box} absolute top-28 left-[17.5rem] max-h-[60%] w-80`
+        : `${box} relative max-h-[22dvh] shrink`;
 
   const groups: ConceptGroup[] = view?.concept_groups ?? [];
 
@@ -119,7 +130,8 @@ export function ConceptPane({
       // line that stops every row being read as "these call each other" — at
       // 375x667 the cap is ~147px, so that line leaves the screen immediately.
       // `min-h-0` is what lets the list actually shrink inside the flex column.
-      className="pointer-events-auto relative z-10 flex max-h-[22dvh] min-h-0 shrink flex-col gap-1 overflow-hidden rounded-md border bg-background/90 px-3 py-2 text-body shadow-sm backdrop-blur sm:absolute sm:top-28 sm:left-[17.5rem] sm:max-h-[60dvh] sm:w-80"
+      id={barBoxId("concepts")}
+      className={place}
       aria-label="Concepts"
       data-testid="concept-pane"
     >

@@ -81,7 +81,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -137,7 +137,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -199,7 +199,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const pageErrors = collectPageErrors(page);
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -224,8 +224,9 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     );
     await expect(page.getByTestId("node-detail-panel")).toBeVisible();
 
-    // Fold: the Fold button hides the contains-descendants. Only the button of
-    // this width is shown: the panel's below `md`, the canvas's from `md`.
+    // Fold: the Fold button hides the contains-descendants. Only one copy of
+    // the button is in the page: the info sheet's here, the canvas's beside
+    // the wide box.
     await page
       .getByRole("button", { name: "Collapse selected subtree" })
       .click();
@@ -264,7 +265,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -348,7 +349,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);

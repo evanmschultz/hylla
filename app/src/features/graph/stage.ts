@@ -264,6 +264,15 @@ export interface FrameView {
   readonly reserveShare?: number;
   /** The padding share the fit adds on each side; 0 when not given. */
   readonly padding?: number;
+  /**
+   * The right part of the canvas is covered: 1 when space x grows right on
+   * the screen, -1 when it grows left, 0 when nothing is covered. The box
+   * then reaches further that way, so the chain sits in the part left free.
+   */
+  readonly reserveRight?: 1 | -1 | 0;
+  /** The share of the canvas width covered from its right edge; 0 when not
+   * given. */
+  readonly reserveRightShare?: number;
 }
 
 /** The most of the canvas a reserve may cover, so a frame never collapses. */
@@ -328,6 +337,21 @@ export function frameBox(
     below = Math.max(below, ((x1 - x0) * view.height) / view.width - tall);
   if (view.reserveBelow === 1) y1 += below;
   if (view.reserveBelow === -1) y0 -= below;
+  // The same reach sideways: past the box's share the fit, padded on both
+  // sides, would put the chain's right edge under the box.
+  const side = Math.min(
+    Math.max(view.reserveRightShare ?? 0, 0),
+    MAX_RESERVE_SHARE,
+  );
+  if ((view.reserveRight ?? 0) !== 0 && side > 0) {
+    const pad = view.padding ?? 0;
+    const wide = x1 - x0;
+    const beside =
+      wide *
+      Math.max(side / (1 - side), (side - pad) / Math.max(1 - side - pad, 0.1));
+    if (view.reserveRight === 1) return [x0, y0, x1 + beside, y1];
+    return [x0 - beside, y0, x1, y1];
+  }
   return [x0, y0, x1, y1];
 }
 
@@ -347,8 +371,8 @@ export interface FitScene {
  * of the framed points from {@link frameBox}, so no fit lands past the zoom
  * ceiling. cosmos.gl applies a fit on a later frame, so a ceiling set right
  * after the fit is read too early; the scale is capped before the fit
- * instead. A chain keeps the part of the phone's screen its info box covers
- * free; a whole graph keeps the full canvas. Empty when no framed point has a
+ * instead. A chain keeps the part of the canvas its info box covers free; a
+ * whole graph keeps the full canvas. Empty when no framed point has a
  * position.
  */
 export function fitTarget(scene: FitScene, view: FrameView): number[] {
@@ -363,34 +387,47 @@ export function fitTarget(scene: FitScene, view: FrameView): number[] {
   return frameBox(drawn, {
     ...view,
     reserveBelow: scene.chain ? view.reserveBelow : 0,
+    reserveRight: scene.chain ? view.reserveRight : 0,
   });
 }
 
-/** The canvas a phone's selection is kept clear of the info sheet in. */
+/** A share of a canvas from each of its edges. */
+export interface Sides {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+}
+
+/** The canvas a selection is kept clear of the info box in: what a person
+ * sees is the canvas minus what the box covers. */
 export interface SheetView {
   readonly width: number;
   readonly height: number;
-  /** The share of the canvas height the sheet covers from its bottom edge. */
-  readonly coveredShare: number;
+  /** The share of the canvas the box covers from each edge: of the height
+   * from the top and bottom, of the width from the left and right. */
+  readonly covered: Sides;
 }
 
-/** The most of the phone's screen height the info sheet covers from the
- * bottom, as NodeDetailPanel draws it. */
+/** The most of the graph's height the info sheet covers from the bottom, as
+ * NodeDetailPanel draws it. */
 export const PHONE_SHEET_SHARE = 0.45;
-/** The share the pinned info box covers: the lower half. */
+/** The share the pinned info sheet covers: the lower half. */
 export const PHONE_PINNED_SHARE = 0.5;
 
-/** The phone's info box as it is shown: pinned or a sheet, and its top edge
- * in viewport pixels while it is mounted. A null top is the box at its
- * largest share: the pinned box's, or the sheet's cap. */
+/** The info box as it is shown: pinned or not, and while it is mounted its
+ * top edge (a sheet) or left edge (a box at the right) in viewport pixels. A
+ * null edge is the box at its largest: the pinned sheet's share or the
+ * sheet's cap, or the box at its full width. */
 export interface ShownBox {
   readonly pinned: boolean;
   readonly top: number | null;
+  readonly left?: number | null;
 }
 
-/** The sheet at its cap: what a camera move aims above when no sheet was
+/** The box at its largest: what a camera move aims beside when no box was
  * mounted before it, so one move holds however tall the sheet grows. */
-export const SHEET_AT_CAP: ShownBox = { pinned: false, top: null };
+export const SHEET_AT_CAP: ShownBox = { pinned: false, top: null, left: null };
 
 /**
  * Whether the node's info box is shown: NodeDetailPanel, where a page mounts
@@ -403,9 +440,9 @@ export function detailPanelShown(
 }
 
 /**
- * Whether the info box covers the lower part of the canvas below `md`, so
- * the legend under it is hidden: only where the canvas is given a sheet, and
- * only while a selection shows it.
+ * Whether the info box is shown over the canvas, so a legend under a sheet is
+ * hidden: only where the canvas is given a box, and only while a selection
+ * shows it.
  */
 export function sheetOpen(
   sheetGiven: boolean,
@@ -415,10 +452,10 @@ export function sheetOpen(
 }
 
 /**
- * The box a camera move on selection `target` aims above. With no sheet
+ * The box a camera move on selection `target` aims beside. With no box
  * given, none, so nothing pans for it. When the mounted box already shows
- * `target`, the box as it is measured. Otherwise the sheet at its cap: the
- * box still shows the last selection's detail, or none, and grows once
+ * `target`, the box as it is measured. Otherwise the box at its largest: it
+ * still shows the last selection's detail, or none, and grows once
  * `target`'s detail arrives.
  */
 export function aimedBox(aim: {
@@ -433,35 +470,52 @@ export function aimedBox(aim: {
     : SHEET_AT_CAP;
 }
 
+/** Where the info box sits in a layout: a sheet over the bottom, or a box
+ * `sideBoxPx` wide at the right edge. */
+export interface BoxPlace {
+  readonly sheet: boolean;
+  readonly sideBoxPx: number;
+}
+
+/** `value` held within `[low, high]`. */
+function clamp(value: number, low: number, high: number): number {
+  return Math.min(Math.max(value, low), high);
+}
+
 /**
- * The phone's canvas as the shown info box covers it: from the mounted box's
- * top edge, or with no top from the pinned box's share or the sheet's cap; no
- * box covers nothing. `canvas.bottom`, `viewportHeight` and the box's top are
- * in viewport pixels. Null above phone width or for a canvas with no height.
+ * The canvas as the shown info box covers it. The box sits in the graph's own
+ * container, which the canvas fills: a sheet from the mounted box's top
+ * edge, or with no top from the pinned share or the sheet's cap of the
+ * canvas's height; a box at the right from its left edge, or with no edge at
+ * its full width. No box covers nothing. `canvas` and the box's edges are in
+ * viewport pixels. Null for a canvas with no size.
  */
 export function sheetViewFor(
   canvas: {
     readonly width: number;
     readonly height: number;
     readonly bottom: number;
+    readonly right: number;
   },
-  viewportHeight: number,
   box: ShownBox | null,
-  phone: boolean,
+  place: BoxPlace,
 ): SheetView | null {
-  if (!phone || !(canvas.height > 0)) return null;
-  let covered = 0;
-  if (box !== null) {
-    const top =
-      box.top ??
-      viewportHeight *
-        (1 - (box.pinned ? PHONE_PINNED_SHARE : PHONE_SHEET_SHARE));
-    covered = Math.min(Math.max(canvas.bottom - top, 0), canvas.height);
+  if (!(canvas.height > 0) || !(canvas.width > 0)) return null;
+  let bottom = 0;
+  let right = 0;
+  if (box !== null && place.sheet) {
+    const share = box.pinned ? PHONE_PINNED_SHARE : PHONE_SHEET_SHARE;
+    const top = box.top ?? canvas.bottom - canvas.height * share;
+    bottom = clamp(canvas.bottom - top, 0, canvas.height) / canvas.height;
+  }
+  if (box !== null && !place.sheet) {
+    const left = box.left ?? canvas.right - place.sideBoxPx;
+    right = clamp(canvas.right - left, 0, canvas.width) / canvas.width;
   }
   return {
     width: canvas.width,
     height: canvas.height,
-    coveredShare: covered / canvas.height,
+    covered: { top: 0, right, bottom, left: 0 },
   };
 }
 
@@ -519,12 +573,12 @@ function within(value: number, low: number, high: number): number {
 }
 
 /**
- * The phone's camera on a selection. It moves only when the node's screen
- * point lies under the info sheet, within {@link SHEET_MARGIN_PX} of its top
- * edge, or off screen; it then pans, keeping the zoom, by the least distance
- * that puts the node in the free part above the sheet. Null when the node is
- * in view above the sheet, so the camera stays and a second tap finds the
- * node where it was. `glideMs` is the pan's glide; reduced motion makes it 0.
+ * The camera on a selection. It moves only when the node's screen point lies
+ * under the info box, within {@link SHEET_MARGIN_PX} of the box's edge, or
+ * off screen; it then pans, keeping the zoom, by the least distance that puts
+ * the node in the part of the canvas left free. Null when the node is in that
+ * part, so the camera stays and a second tap finds the node where it was.
+ * `glideMs` is the pan's glide; reduced motion makes it 0.
  */
 export function sheetPan(
   point: { readonly x: number; readonly y: number },
@@ -532,24 +586,44 @@ export function sheetPan(
   glideMs: number,
 ): SheetPan | null {
   const { x, y } = point;
-  const top = view.height * (1 - Math.min(Math.max(view.coveredShare, 0), 1));
-  const onScreen = x >= 0 && y >= 0 && x <= view.width && y <= view.height;
-  if (onScreen && y <= top - SHEET_MARGIN_PX) return null;
-  const tx = within(x, SHEET_MARGIN_PX, view.width - SHEET_MARGIN_PX);
-  const ty = within(y, SHEET_MARGIN_PX, top - SHEET_MARGIN_PX);
+  const share = (v: number): number => clamp(v, 0, 1);
+  const left = view.width * share(view.covered.left);
+  const right = view.width * (1 - share(view.covered.right));
+  const top = view.height * share(view.covered.top);
+  const bottom = view.height * (1 - share(view.covered.bottom));
+  // A covered edge keeps the margin; an edge of the canvas itself only the
+  // screen's.
+  const margin = (covered: number): number =>
+    covered > 0 ? SHEET_MARGIN_PX : 0;
+  const free =
+    x >= left + margin(view.covered.left) &&
+    x <= right - margin(view.covered.right) &&
+    y >= top + margin(view.covered.top) &&
+    y <= bottom - margin(view.covered.bottom) &&
+    x >= 0 &&
+    y >= 0 &&
+    x <= view.width &&
+    y <= view.height;
+  if (free) return null;
+  const tx = within(x, left + SHEET_MARGIN_PX, right - SHEET_MARGIN_PX);
+  const ty = within(y, top + SHEET_MARGIN_PX, bottom - SHEET_MARGIN_PX);
   return { dx: tx - x, dy: ty - y, ms: motionMs(glideMs) };
 }
 
 /**
- * The screen point a focus puts its node at: the canvas's centre, or on the
- * phone, when the centre lies under the info sheet, the least pan above it
- * ({@link sheetPan}).
+ * The screen point a focus puts its node at: the centre of the part of the
+ * canvas a person sees, which is the canvas minus what the info box covers.
+ * With nothing covered, the canvas's centre.
  */
 export function focusTarget(
   canvas: { readonly width: number; readonly height: number },
   view: SheetView | null,
 ): { readonly x: number; readonly y: number } {
-  const centre = { x: canvas.width / 2, y: canvas.height / 2 };
-  const pan = view === null ? null : sheetPan(centre, view, 0);
-  return pan === null ? centre : { x: centre.x + pan.dx, y: centre.y + pan.dy };
+  if (view === null) return { x: canvas.width / 2, y: canvas.height / 2 };
+  const share = (v: number): number => clamp(v, 0, 1);
+  const left = canvas.width * share(view.covered.left);
+  const right = canvas.width * (1 - share(view.covered.right));
+  const top = canvas.height * share(view.covered.top);
+  const bottom = canvas.height * (1 - share(view.covered.bottom));
+  return { x: (left + right) / 2, y: (top + bottom) / 2 };
 }

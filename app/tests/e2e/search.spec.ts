@@ -1,3 +1,4 @@
+import { graphLayoutFor } from "../../src/features/graph/graphLayout";
 import {
   aimedBox,
   focusTarget,
@@ -99,7 +100,7 @@ async function themeSelection(page: Page): Promise<{ primary: number[] }> {
 /** Navigate and wait until the live projection reaches Cosmos. */
 async function bootGraph(page: Page): Promise<void> {
   await page.goto(GRAPH_URL);
-  await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("graph-hud")).toBeAttached({ timeout: 20_000 });
   await expect(page.getByTestId("search-pane")).toBeVisible();
   await page.waitForFunction(
     () => (window as unknown as CosmosWindow).__hyllaCosmos?.ready === true,
@@ -235,6 +236,7 @@ test.describe("FE2 search pane vs live corpus", () => {
         : {
             pinned: (await panelAtPick.getAttribute("data-pinned")) === "true",
             top: sheetAtPick.y,
+            left: sheetAtPick.x,
           };
 
     await page
@@ -343,20 +345,20 @@ test.describe("FE2 search pane vs live corpus", () => {
 
     // `spaceToScreenPosition` is canvas-local and top-left-oriented. The target,
     // not merely the camera scale, must land where the focus puts it, in one
-    // move: the canvas centre, or on the phone, when the centre lies under the
-    // info sheet, the least pan above it. The phone aims above the box shown
-    // at the pick, or above the sheet's cap when none was shown. The target
-    // comes from the same functions the canvas uses.
+    // move: the canvas centre, or, when the centre lies under the info box,
+    // the least pan out from under it. It aims beside the box shown at the
+    // pick, or the box at its largest when none was shown. The graph lays
+    // itself out by its own frame, and the target comes from the same
+    // functions the canvas uses.
     const canvasBox = await page
       .getByTestId("cosmos-graph")
       .locator("canvas")
       .boundingBox();
     expect(canvasBox).not.toBeNull();
     if (!canvasBox) throw new Error("Cosmos canvas has no bounding box");
-    const viewport = page.viewportSize();
-    expect(viewport).not.toBeNull();
-    if (!viewport) throw new Error("the page has no viewport size");
-    const phone = testInfo.project.name === "mobile-375x667";
+    const frameBox = await page.getByTestId("graph-frame").boundingBox();
+    if (!frameBox) throw new Error("the graph frame has no bounding box");
+    const layout = graphLayoutFor(frameBox.width, frameBox.height);
     const expectedAt = (): { x: number; y: number } =>
       focusTarget(
         canvasBox,
@@ -365,8 +367,8 @@ test.describe("FE2 search pane vs live corpus", () => {
             width: canvasBox.width,
             height: canvasBox.height,
             bottom: canvasBox.y + canvasBox.height,
+            right: canvasBox.x + canvasBox.width,
           },
-          viewport.height,
           aimedBox({
             mounted: boxAtPick,
             shown:
@@ -374,7 +376,7 @@ test.describe("FE2 search pane vs live corpus", () => {
             target: targetId,
             sheetGiven: true,
           }),
-          phone,
+          layout,
         ),
       );
     await expect
@@ -414,7 +416,7 @@ test.describe("FE2 search pane vs live corpus", () => {
     // An anchor measured from the page alone: once the picked node's detail
     // has loaded, the sheet is at its full height, and the node's point still
     // sits above the sheet's top edge.
-    if (phone) {
+    if (layout.sheet) {
       await expect(page.getByTestId("node-detail-id")).toHaveText(targetId);
       const sheetLoaded = await page
         .getByTestId("node-detail-panel")

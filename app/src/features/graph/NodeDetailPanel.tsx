@@ -5,23 +5,24 @@
  * peer (`select(peerId)`), letting the panel double as a graph-nav surface
  * without a second round trip through `GraphCanvas`.
  *
- * Responsive shape (CSS-first, no JS breakpoint branching): below `md` a
- * bottom sheet, full width and at most 45% of the screen high, its content
- * scrolling inside, with no backdrop; `md:static md:w-80` inside GraphPage's
- * absolute right-side wrapper at `md`+. Below `md` the graph above the sheet
- * stays visible and takes taps: a node under the sheet is panned just above
- * it, so a second tap on the node lands on the canvas and pins it, and
- * a tap on empty canvas clears the selection. Focus is never trapped in the
- * sheet. The mobile panel exposes the shared selected-node fold action; the
- * duplicate canvas action is display-none below `md`. Its buttons are at
- * least 44 px there.
+ * Shape, by the graph's layout band (`graphLayout.ts`): in the wide band a
+ * box 20rem wide at the right edge, as tall as the graph; elsewhere a sheet
+ * over the bottom of the graph, full width and at most 45% of its height,
+ * with no backdrop. Its header (title, Close, Pin) stays put and only the
+ * detail under it scrolls, so the box is never taller than the graph. Where
+ * it is a sheet the graph above it stays visible and takes taps: a node under
+ * the sheet is panned just above it, so a second tap on the node lands on the
+ * canvas and pins it, and a tap on empty canvas clears the selection. Focus
+ * is never trapped in the sheet. The sheet exposes the shared selected-node
+ * fold action; the canvas shows its own copy only beside the wide box. On
+ * the phone its buttons are at least 44 px.
  *
  * Pin: a second click on the node pins it, and the panel also carries a Pin
  * button. A node a filter left out of the graph has no chain to show, so its
- * Pin button is off and the panel says why. While pinned the panel below `md`
- * takes the lower half: the canvas frames the pinned chain into the upper
- * half, so the box and the chain are both in view. At `md`+ the panel already
- * sits fixed at the top right.
+ * Pin button is off and the panel says why. While pinned the sheet takes the
+ * lower half: the canvas frames the pinned chain into the upper half, so the
+ * box and the chain are both in view. The wide box already sits at the right
+ * from the top.
  *
  * The list of next steps (several nodes one edge away, see `stage.ts`) opens
  * at the top of the panel. Esc, Enter and the arrows belong to the canvas's
@@ -44,6 +45,7 @@ import {
   type NodeId,
 } from "@/lib/hylla";
 import * as React from "react";
+import { useGraphLayout } from "./graphLayout";
 import {
   chooseFromList,
   detailPanelShown,
@@ -58,22 +60,34 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** The classes that give a control a finger's size on the phone. */
+function touchClass(touch: boolean): string {
+  return touch ? "min-h-11 min-w-11" : "";
+}
+
 interface EdgeRowProps {
   edge: Edge;
+  /** Rows a finger presses: at least 44 px high. */
+  touch: boolean;
   /** The panel's current node — used to pick the OTHER endpoint to display. */
   self: NodeId;
   onSelect: (id: NodeId) => void;
 }
 
 /** One incoming/outgoing edge: shows the peer id + relation, click re-selects it. */
-function EdgeRow({ edge, self, onSelect }: EdgeRowProps): React.ReactElement {
+function EdgeRow({
+  edge,
+  touch,
+  self,
+  onSelect,
+}: EdgeRowProps): React.ReactElement {
   const peer = edge.from === self ? edge.to : edge.from;
   const label = edge.relation_kind ?? edge.edge_family;
   return (
     <li>
       <button
         type="button"
-        className="min-h-11 w-full truncate rounded-sm px-2 py-1 text-left text-body hover:bg-accent md:min-h-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className={`${touch ? "min-h-11" : ""} w-full truncate rounded-sm px-2 py-1 text-left text-body hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`}
         onClick={() => onSelect(peer)}
         title={peer}
       >
@@ -90,6 +104,7 @@ function shortKind(kind: string): string {
 
 interface StepListBoxProps {
   list: StepList;
+  touch: boolean;
   onChoose: (index: number) => void;
 }
 
@@ -98,7 +113,11 @@ interface StepListBoxProps {
  * focus, so a screen reader reads it as the arrows move; the canvas's key
  * handler moves it, picks it with Enter and closes the list with Esc.
  */
-function StepListBox({ list, onChoose }: StepListBoxProps): React.ReactElement {
+function StepListBox({
+  list,
+  touch,
+  onChoose,
+}: StepListBoxProps): React.ReactElement {
   const baseId = React.useId();
   const rows = React.useRef<(HTMLDivElement | null)[]>([]);
   React.useEffect(() => {
@@ -131,7 +150,7 @@ function StepListBox({ list, onChoose }: StepListBoxProps): React.ReactElement {
             event.preventDefault();
             onChoose(index);
           }}
-          className="flex min-h-11 cursor-pointer flex-col px-2 py-1 text-left md:min-h-0 hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-accent"
+          className={`${touch ? "min-h-11" : ""} flex cursor-pointer flex-col px-2 py-1 text-left hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-accent`}
         >
           <span className="truncate">{item.name}</span>
           <span className="truncate text-small text-muted-foreground">
@@ -148,8 +167,8 @@ export interface NodeDetailPanelProps {
   client?: HyllaClient;
   /** GraphPage-owned action shared with GraphCanvas's mutually exclusive control. */
   selectedFold: SelectedFoldControl;
-  /** Takes the panel's element while it is mounted: below `md` the canvas keeps
-   * the selection clear of it. */
+  /** Takes the panel's element while it is mounted: the canvas keeps the
+   * selection clear of it. */
   sheetRef?: React.Ref<HTMLElement>;
 }
 
@@ -171,6 +190,8 @@ export function NodeDetailPanel({
   const list = useGraphStore((s) => s.list);
   const setStage = useGraphStore((s) => s.setStage);
   const pinReach = useGraphStore((s) => s.pinReach);
+  const layout = useGraphLayout();
+  const touch = layout.band === "phone";
   const pinToggle = React.useCallback(() => {
     const { selection, pinned, list, pinReach } = useGraphStore.getState();
     if (selection === null) return;
@@ -216,160 +237,189 @@ export function NodeDetailPanel({
   if (!detailPanelShown(selection)) return null;
   const pinRefused = !pinned && pinReach(selection) === "filtered";
 
+  // On the phone the sheet lies over the floating ingest form and picker;
+  // in the narrow band a box opened from the bar lies over the sheet, as the
+  // thing just asked for.
+  const layer = layout.band === "phone" ? "z-50" : "z-30";
+  const place = !layout.sheet
+    ? "inset-y-0 right-0 z-30 w-80 border-l"
+    : pinned
+      ? `inset-x-0 top-1/2 bottom-0 ${layer} border-t shadow-xl`
+      : `inset-x-0 bottom-0 ${layer} max-h-[45%] border-t shadow-xl`;
+
   return (
     <section
       ref={sheetRef}
       aria-label="Node detail"
       data-testid="node-detail-panel"
       data-pinned={pinned}
-      className={`fixed right-0 bottom-0 z-50 flex w-full flex-col gap-3 overflow-y-auto bg-popover p-4 text-body shadow-xl md:static md:z-auto md:w-80 md:shrink-0 md:border-t-0 md:border-l md:shadow-none ${pinned ? "top-1/2 border-t" : "max-h-[45dvh] border-t md:max-h-none"}`}
+      data-sheet={layout.sheet}
+      className={`absolute flex flex-col bg-popover text-body ${place}`}
     >
-      <div className="flex items-center justify-between">
-        <h2 data-panel-title="" className="text-panel">
-          Node detail
-        </h2>
-        <button
-          type="button"
-          onClick={() => select(null)}
-          aria-label="Close node detail"
-          className="min-h-11 min-w-11 rounded-sm px-2 py-1 text-label hover:bg-accent md:min-h-0 md:min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          Close
-        </button>
-      </div>
-      {list !== null && (
-        <StepListBox
-          list={list}
-          onChoose={(index) => {
-            const { selection, pinned, list } = useGraphStore.getState();
-            setStage(chooseFromList({ selection, pinned, list }, index));
-          }}
-        />
-      )}
-      {pinned && (
-        <p
-          className="text-small text-muted-foreground"
-          data-testid="node-detail-pinned"
-        >
-          Pinned: the graph shows only this chain. Esc or Unpin shows the rest.
-        </p>
-      )}
-      {pinRefused && (
-        <p
-          className="text-small text-muted-foreground"
-          data-testid="node-detail-pin-refused"
-        >
-          Can't pin: this node is filtered out of the graph, so it has no chain
-          to show.
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={pinToggle}
-          disabled={pinRefused}
-          aria-keyshortcuts="P"
-          title={pinned ? "Unpin (P)" : "Pin (P)"}
-          className="min-h-11 min-w-11 rounded-sm px-2 py-1 text-label hover:bg-accent md:min-h-0 md:min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
-          data-testid="node-detail-pin"
-        >
-          {pinned ? "Unpin" : "Pin"}
-        </button>
-        <button
-          type="button"
-          onClick={selectedFold.toggle}
-          disabled={!selectedFold.canFold}
-          aria-pressed={selectedFold.isFolded}
-          aria-label={selectedFoldLabel(selectedFold.isFolded)}
-          aria-keyshortcuts="F"
-          title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
-          className="min-h-11 min-w-11 rounded-sm px-2 py-1 text-label hover:bg-accent md:min-h-0 md:min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:hidden"
-          data-testid="node-detail-fold-selected"
-        >
-          {selectedFoldLabel(selectedFold.isFolded)}
-        </button>
-      </div>
-
-      {status === "loading" && (
-        <div
-          role="status"
-          aria-label="Loading node detail"
-          className="flex justify-center p-4"
-        >
-          <Spinner className="size-5" />
+      {/* The header stays put while the detail under it scrolls: the title,
+          Close and Pin are always in view. */}
+      <div
+        className="flex shrink-0 flex-col gap-3 px-4 pt-4 pb-2"
+        data-testid="node-detail-header"
+      >
+        <div className="flex items-center justify-between">
+          <h2 data-panel-title="" className="text-panel">
+            Node detail
+          </h2>
+          <button
+            type="button"
+            onClick={() => select(null)}
+            aria-label="Close node detail"
+            className={`${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`}
+          >
+            Close
+          </button>
         </div>
-      )}
-
-      {status === "error" && (
-        <Alert variant="destructive" data-tone="error" className="mt-1">
-          <AlertTitle>Node unavailable</AlertTitle>
-          <AlertDescription>
-            {error ?? "Failed to load node detail."}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {status === "ready" && detail && (
-        <>
-          <div>
-            <p className="text-small text-muted-foreground">id</p>
-            <p
-              className="break-all font-mono text-body"
-              data-testid="node-detail-id"
+        {pinned && (
+          <p
+            className="text-small text-muted-foreground"
+            data-testid="node-detail-pinned"
+          >
+            Pinned: the graph shows only this chain. Esc or Unpin shows the
+            rest.
+          </p>
+        )}
+        {pinRefused && (
+          <p
+            className="text-small text-muted-foreground"
+            data-testid="node-detail-pin-refused"
+          >
+            Can't pin: this node is filtered out of the graph, so it has no
+            chain to show.
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={pinToggle}
+            disabled={pinRefused}
+            aria-keyshortcuts="P"
+            title={pinned ? "Unpin (P)" : "Pin (P)"}
+            className={`${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60`}
+            data-testid="node-detail-pin"
+          >
+            {pinned ? "Unpin" : "Pin"}
+          </button>
+          {layout.sheet && (
+            <button
+              type="button"
+              onClick={selectedFold.toggle}
+              disabled={!selectedFold.canFold}
+              aria-pressed={selectedFold.isFolded}
+              aria-label={selectedFoldLabel(selectedFold.isFolded)}
+              aria-keyshortcuts="F"
+              title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
+              className={`${touchClass(touch)} rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60`}
+              data-testid="node-detail-fold-selected"
             >
-              {detail.node.core.id}
-            </p>
+              {selectedFoldLabel(selectedFold.isFolded)}
+            </button>
+          )}
+        </div>
+      </div>
+      <div
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4"
+        data-testid="node-detail-body"
+      >
+        {list !== null && (
+          <StepListBox
+            list={list}
+            touch={touch}
+            onChoose={(index) => {
+              const { selection, pinned, list } = useGraphStore.getState();
+              setStage(chooseFromList({ selection, pinned, list }, index));
+            }}
+          />
+        )}
+
+        {status === "loading" && (
+          <div
+            role="status"
+            aria-label="Loading node detail"
+            className="flex justify-center p-4"
+          >
+            <Spinner className="size-5" />
           </div>
-          <div>
-            <p className="text-small text-muted-foreground">kind</p>
-            <p data-testid="node-detail-kind">{detail.node.core.kind}</p>
-          </div>
-          <div>
-            <p className="text-small text-muted-foreground">name</p>
-            <p>{detail.node.core.name}</p>
-          </div>
-          <div>
-            <p className="text-small text-muted-foreground">summary</p>
-            <p data-testid="node-detail-summary-state">
-              {detail.node.enrichment?.summary
-                ? detail.node.enrichment.summary
-                : detail.node.core.structural_only
-                  ? "Structure only: no summary, no embedding"
-                  : "not yet enriched"}
-            </p>
-          </div>
-          <div>
-            <h3 className="mb-1 text-section text-muted-foreground">
-              Incoming ({detail.incoming.length})
-            </h3>
-            <ul data-testid="node-detail-incoming">
-              {detail.incoming.map((e) => (
-                <EdgeRow
-                  key={`in:${e.from}->${e.to}:${e.edge_family}:${e.relation_kind ?? ""}`}
-                  edge={e}
-                  self={detail.node.core.id}
-                  onSelect={select}
-                />
-              ))}
-            </ul>
-          </div>
-          <div>
-            <h3 className="mb-1 text-section text-muted-foreground">
-              Outgoing ({detail.outgoing.length})
-            </h3>
-            <ul data-testid="node-detail-outgoing">
-              {detail.outgoing.map((e) => (
-                <EdgeRow
-                  key={`out:${e.from}->${e.to}:${e.edge_family}:${e.relation_kind ?? ""}`}
-                  edge={e}
-                  self={detail.node.core.id}
-                  onSelect={select}
-                />
-              ))}
-            </ul>
-          </div>
-        </>
-      )}
+        )}
+
+        {status === "error" && (
+          <Alert variant="destructive" data-tone="error" className="mt-1">
+            <AlertTitle>Node unavailable</AlertTitle>
+            <AlertDescription>
+              {error ?? "Failed to load node detail."}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {status === "ready" && detail && (
+          <>
+            <div>
+              <p className="text-small text-muted-foreground">id</p>
+              <p
+                className="break-all font-mono text-body"
+                data-testid="node-detail-id"
+              >
+                {detail.node.core.id}
+              </p>
+            </div>
+            <div>
+              <p className="text-small text-muted-foreground">kind</p>
+              <p data-testid="node-detail-kind">{detail.node.core.kind}</p>
+            </div>
+            <div>
+              <p className="text-small text-muted-foreground">name</p>
+              <p>{detail.node.core.name}</p>
+            </div>
+            <div>
+              <p className="text-small text-muted-foreground">summary</p>
+              <p data-testid="node-detail-summary-state">
+                {detail.node.enrichment?.summary
+                  ? detail.node.enrichment.summary
+                  : detail.node.core.structural_only
+                    ? "Structure only: no summary, no embedding"
+                    : "not yet enriched"}
+              </p>
+            </div>
+            <div>
+              <h3 className="mb-1 text-section text-muted-foreground">
+                Incoming ({detail.incoming.length})
+              </h3>
+              <ul data-testid="node-detail-incoming">
+                {detail.incoming.map((e) => (
+                  <EdgeRow
+                    touch={touch}
+                    key={`in:${e.from}->${e.to}:${e.edge_family}:${e.relation_kind ?? ""}`}
+                    edge={e}
+                    self={detail.node.core.id}
+                    onSelect={select}
+                  />
+                ))}
+              </ul>
+            </div>
+            <div>
+              <h3 className="mb-1 text-section text-muted-foreground">
+                Outgoing ({detail.outgoing.length})
+              </h3>
+              <ul data-testid="node-detail-outgoing">
+                {detail.outgoing.map((e) => (
+                  <EdgeRow
+                    touch={touch}
+                    key={`out:${e.from}->${e.to}:${e.edge_family}:${e.relation_kind ?? ""}`}
+                    edge={e}
+                    self={detail.node.core.id}
+                    onSelect={select}
+                  />
+                ))}
+              </ul>
+            </div>
+          </>
+        )}
+      </div>
     </section>
   );
 }

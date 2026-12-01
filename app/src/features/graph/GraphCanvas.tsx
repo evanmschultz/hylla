@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { ConceptPane } from "./ConceptPane";
 import {
   chainIndexOf,
@@ -26,6 +27,13 @@ import {
   edgeLit,
   walkChain,
 } from "./chain";
+import {
+  barBoxClass,
+  barBoxId,
+  type GraphLayout,
+  useGraphBar,
+  useGraphLayout,
+} from "./graphLayout";
 import { isPinnedLabel } from "./labelPin";
 import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
@@ -101,8 +109,6 @@ const FOCUS_DURATION_MS = 500;
 /** The glide back to the ceiling after a pinch ends past it. */
 const CEILING_SNAP_MS = 650;
 const FOCUS_SCALE = 3;
-/** Below `md` the info box covers the lower part of the screen. */
-const PHONE_QUERY = "(max-width: 767px)";
 /** Where typing goes: the graph's keys leave these alone. */
 const TYPING_TARGETS =
   "input, textarea, select, [contenteditable='true'], [role='dialog']";
@@ -350,6 +356,7 @@ function fitDrawn(
   positions: ArrayLike<number>,
   durationMs: number,
   padding: number,
+  layout: GraphLayout,
 ): void {
   const [ox, oy] = cosmos.spaceToScreenPosition([0, 0]);
   const [ux] = cosmos.spaceToScreenPosition([1, 0]);
@@ -357,16 +364,20 @@ function fitDrawn(
   const pxPerUnitAtZoom1 = Math.abs(ux - ox) / cosmos.getZoomLevel();
   if (!(pxPerUnitAtZoom1 > 0) || !Number.isFinite(pxPerUnitAtZoom1)) return;
   const bounds = host.getBoundingClientRect();
-  // At phone width the info box covers the lower part of the screen, so a
-  // chain is framed into the part of the canvas left free above it.
-  const covered = sheetViewOf(host, sheet)?.coveredShare ?? 0;
+  // The info box covers the lower part of the canvas (a sheet) or its right
+  // edge (the wide box), so a chain is framed into the part left free.
+  const covered = sheetViewOf(host, sheet, layout)?.covered;
+  const below = covered?.bottom ?? 0;
+  const beside = covered?.right ?? 0;
   const frame: FrameView = {
     width: bounds.width,
     height: bounds.height,
     pxPerUnitAtZoom1,
     maxZoom: MAX_ZOOM,
-    reserveBelow: input.pinned && covered > 0 ? (uy > oy ? 1 : -1) : 0,
-    reserveShare: covered,
+    reserveBelow: input.pinned && below > 0 ? (uy > oy ? 1 : -1) : 0,
+    reserveShare: below,
+    reserveRight: input.pinned && beside > 0 ? (ux > ox ? 1 : -1) : 0,
+    reserveRightShare: beside,
     padding,
   };
   const box = fitTarget(
@@ -388,26 +399,24 @@ function mountedBox(
 ): ShownBox | null {
   const element = sheet?.current ?? null;
   if (element === null) return null;
+  const rect = element.getBoundingClientRect();
   return {
     pinned: element.dataset.pinned === "true",
-    top: element.getBoundingClientRect().top,
+    top: rect.top,
+    left: rect.left,
   };
 }
 
 /**
- * The phone's canvas as info box `box` covers it ({@link sheetViewFor}).
- * Null above phone width.
+ * The canvas as info box `box` covers it, where the graph's layout puts the
+ * box ({@link sheetViewFor}).
  */
 function sheetViewOf(
   host: HTMLElement,
   box: ShownBox | null,
+  layout: GraphLayout,
 ): SheetView | null {
-  return sheetViewFor(
-    host.getBoundingClientRect(),
-    window.innerHeight,
-    box,
-    window.matchMedia(PHONE_QUERY).matches,
-  );
+  return sheetViewFor(host.getBoundingClientRect(), box, layout);
 }
 
 /**
@@ -445,8 +454,8 @@ function centreWithOffset(
 }
 
 /**
- * A focus: point `index` to the canvas's centre at zoom `scale`. At phone
- * width a centre under info box `box` ends the least pan above it instead
+ * A focus: point `index` to the canvas's centre at zoom `scale`. A centre
+ * under info box `box` ends the least pan out from under it instead
  * ({@link focusTarget}), in the same glide.
  */
 function focusPoint(
@@ -456,8 +465,9 @@ function focusPoint(
   index: number,
   scale: number,
   durationMs: number,
+  layout: GraphLayout,
 ): void {
-  const sheet = host === null ? null : sheetViewOf(host, box);
+  const sheet = host === null ? null : sheetViewOf(host, box, layout);
   const target = sheet === null ? null : focusTarget(sheet, sheet);
   const dx = sheet === null || target === null ? 0 : target.x - sheet.width / 2;
   const dy =
@@ -470,9 +480,9 @@ function focusPoint(
 }
 
 /**
- * At phone width, pans the camera, keeping the zoom, only when point `index`
- * lies under the info sheet or off screen ({@link sheetPan}). With no box to
- * aim above, nothing pans.
+ * Pans the camera, keeping the zoom, only when point `index` lies under the
+ * info box or off screen ({@link sheetPan}). With no box to aim beside,
+ * nothing pans.
  */
 function panAboveSheet(
   cosmos: Graph,
@@ -480,9 +490,10 @@ function panAboveSheet(
   box: ShownBox | null,
   index: number,
   durationMs: number,
+  layout: GraphLayout,
 ): void {
   if (box === null) return;
-  const sheet = sheetViewOf(host, box);
+  const sheet = sheetViewOf(host, box, layout);
   if (sheet === null) return;
   const positions = cosmos.getPointPositions();
   const [x, y] = cosmos.spaceToScreenPosition([
@@ -502,14 +513,14 @@ function panAboveSheet(
 }
 
 /**
- * The legend's classes. Below `md` the info box is a sheet over the lower
+ * The legend's classes. On the phone the info box is a sheet over the lower
  * part of the screen and the legend sits under it, so the legend is hidden
  * there while the box is shown.
  */
-export function legendClassName(sheetOpen: boolean): string {
+export function legendClassName(underSheet: boolean): string {
   const box =
     "rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur";
-  return sheetOpen ? `${box} max-md:hidden` : box;
+  return underSheet ? `${box} hidden` : box;
 }
 
 /** `code.function_item` → `function item`: the qualifier is noise in a key a
@@ -547,6 +558,11 @@ export function GraphCanvas({
     hud: false,
   });
   const hostRef = useRef<HTMLDivElement>(null);
+  const layout = useGraphLayout();
+  /** Read by the camera, which runs outside a render. */
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const bar = useGraphBar();
   const cosmosRef = useRef<Graph | null>(null);
   const inputRef = useRef<CosmosInput | null>(null);
   const cameraRef = useRef<CameraState>({ x: 0, y: 0, k: 1 });
@@ -750,6 +766,7 @@ export function GraphCanvas({
             FIT_DURATION_MS,
             // Both preview inspectors leave the same central chain visible.
             comparison ? 0.36 : FIT_PADDING,
+            layoutRef.current,
           );
           zoomGlideEndRef.current = performance.now() + FIT_DURATION_MS;
         }
@@ -986,6 +1003,7 @@ export function GraphCanvas({
           currentInput.pointPositions,
           FIT_DURATION_MS,
           FIT_PADDING,
+          layoutRef.current,
         );
         zoomGlideEndRef.current = performance.now() + FIT_DURATION_MS;
         initiallyLoadedInputRef.current = currentInput;
@@ -1166,11 +1184,13 @@ export function GraphCanvas({
         pendingIndex,
         FOCUS_SCALE,
         motionMs(FOCUS_DURATION_MS),
+        layoutRef.current,
       );
       zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
       moved = true;
     }
-    // A key move keeps the zoom and pans only when the node is off screen.
+    // A key move keeps the zoom and pans only when the node is off screen or
+    // under the info box: one move, into the part a person sees.
     const revealed = revealRef.current;
     const revealIndex = visiblePointIndex(input, revealed);
     revealRef.current = null;
@@ -1180,8 +1200,8 @@ export function GraphCanvas({
         positions[revealIndex * 2],
         positions[revealIndex * 2 + 1],
       ]);
-      const bounds = host.getBoundingClientRect();
-      if (!(x >= 0 && y >= 0 && x <= bounds.width && y <= bounds.height)) {
+      const view = sheetViewOf(host, aimed ?? null, layoutRef.current);
+      if (view !== null && sheetPan({ x, y }, view, 0) !== null) {
         focusPoint(
           cosmos,
           host,
@@ -1189,15 +1209,16 @@ export function GraphCanvas({
           revealIndex,
           cosmos.getZoomLevel(),
           motionMs(FOCUS_DURATION_MS),
+          layoutRef.current,
         );
         moved = true;
       }
     }
-    // At phone width the info box is a sheet over the lower part of the
-    // screen. A new selection the camera did not just bring into view moves
-    // only when its node lies under the sheet; the camera then pans it above
-    // the sheet, so a second tap finds the node where the reader sees it. The
-    // pan comes at once, or, while a zoom glide still runs, at its end.
+    // The info box covers part of the canvas. A new selection the camera did
+    // not just bring into view moves only when its node lies under the box;
+    // the camera then pans it out from under the box, so a second tap finds
+    // the node where the reader sees it. The pan comes at once, or, while a
+    // zoom glide still runs, at its end.
     const picked = pickFocusedRef.current === selection;
     pickFocusedRef.current = null;
     const selectedIndex = visiblePointIndex(input, selection);
@@ -1228,6 +1249,7 @@ export function GraphCanvas({
         aimed,
         selectedIndex,
         motionMs(FOCUS_DURATION_MS),
+        layoutRef.current,
       );
       return;
     }
@@ -1243,7 +1265,14 @@ export function GraphCanvas({
         return;
       const index = visiblePointIndex(current, waiting);
       if (index === undefined) return;
-      panAboveSheet(cosmos, host, aimFor(), index, motionMs(FOCUS_DURATION_MS));
+      panAboveSheet(
+        cosmos,
+        host,
+        aimFor(),
+        index,
+        motionMs(FOCUS_DURATION_MS),
+        layoutRef.current,
+      );
     }, wait);
   }, [input, paintLabels, readyGeneration, selection]);
 
@@ -1272,6 +1301,7 @@ export function GraphCanvas({
       cosmos.getPointPositions(),
       motionMs(FOCUS_DURATION_MS),
       FIT_PADDING,
+      layoutRef.current,
     );
     zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
   }, [input, readyGeneration, selection]);
@@ -1309,6 +1339,7 @@ export function GraphCanvas({
       index,
       FOCUS_SCALE,
       motionMs(FOCUS_DURATION_MS),
+      layoutRef.current,
     );
     zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
     pickFocusedRef.current = id;
@@ -1828,6 +1859,165 @@ export function GraphCanvas({
     };
   }, [cancelCameraProbeFrames, graph]);
 
+  // In the bar a box already has the popover's look, so what it holds
+  // drops its own border.
+  const floating = !layout.bar;
+  const statusBox = (
+    <div
+      className={
+        floating
+          ? "rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
+          : "text-small text-foreground"
+      }
+      data-testid="graph-hud"
+    >
+      {/* `role="status"` carries an implicit `aria-atomic="true"`, so the
+                WHOLE region is re-announced on any change. The disclosure sits
+                OUTSIDE it: opening one must not re-read every count. */}
+      <div role="status" aria-label="Graph status">
+        <p data-testid="graph-rendered-count">rendered: {input.total}</p>
+        <p data-testid="graph-visible-count">visible: {input.visibleCount}</p>
+        <p data-testid="graph-folded-count">folded: {fold.foldedCount}</p>
+        <p data-testid="graph-hidden-count">hidden: {input.hiddenCount}</p>
+        {/* NOT the `hidden` line above: that one counts nodes this view HAS
+                  and folded away, and is literally true for what it measures.
+                  This counts nodes the view never received at all — merging the
+                  two would bury the larger number inside the smaller one's
+                  label. */}
+        <p data-testid="graph-not-drawn">
+          not drawn:{" "}
+          <span data-testid="graph-not-drawn-nodes">{notDrawnNodes} nodes</span>
+          {" · "}
+          <span data-testid="graph-not-drawn-edges">{notDrawnEdges} edges</span>
+        </p>
+        <p className="truncate" data-testid="graph-selection">
+          selected: {selection ?? "none"}
+        </p>
+        {/* A pin hides what is off its chain; it says so, and how to
+                      bring it back. */}
+        {input.pinned && (
+          <p data-testid="graph-pin">
+            pinned: {input.pinnedOutCount} hidden off the chain · Esc shows them
+          </p>
+        )}
+        {layingOut && <p data-testid="graph-layout-state">laying out…</p>}
+      </div>
+      {notDrawnByKind.length > 0 && (
+        <Fold
+          title="Why not drawn?"
+          className="pointer-events-auto relative mt-1"
+          labelClassName="text-muted-foreground"
+          testId="graph-not-drawn-detail"
+        >
+          {/* The wide band opens it SIDEWAYS into empty canvas so the
+                    box does not grow: growing would push `rendered` — the
+                    number this panel exists to explain — behind the picker,
+                    hiding the fact at the moment someone asks about it.
+                    Elsewhere the body stays in flow. */}
+          <div
+            className={
+              layout.band === "wide"
+                ? "absolute bottom-0 left-full ml-2 w-56 rounded-md border bg-background/95 px-3 py-2 shadow-sm backdrop-blur"
+                : undefined
+            }
+          >
+            <p>Kinds left out:</p>
+            <ul className="flex max-h-32 flex-col overflow-y-auto">
+              {notDrawnByKind.map(([kind, count]) => (
+                <li key={kind} className="flex items-center gap-1.5">
+                  <span className="truncate">{shortKind(kind)}</span>
+                  <span className="ml-auto text-muted-foreground">{count}</span>
+                </li>
+              ))}
+            </ul>
+            {excluded !== null && (
+              <>
+                <p className="mt-1">Edges, by reason:</p>
+                <p className="flex items-center gap-1.5">
+                  <span className="truncate">an end was filtered out</span>
+                  <span className="ml-auto text-muted-foreground">
+                    {excluded.edges_dangling_filtered}
+                  </span>
+                </p>
+                <p className="flex items-center gap-1.5">
+                  <span className="truncate">an end was never read</span>
+                  <span className="ml-auto text-muted-foreground">
+                    {excluded.edges_dangling_unresolved}
+                  </span>
+                </p>
+              </>
+            )}
+            {/* The backend counts open windows only, so "in the corpus"
+                      here would promise a history neither number covers. */}
+            <p className="mt-1 text-muted-foreground">Current nodes only.</p>
+          </div>
+        </Fold>
+      )}
+    </div>
+  );
+  const legend = (
+    <div
+      className={
+        floating
+          ? legendClassName(
+              layout.band === "phone" &&
+                sheetOpen(sheet !== undefined, selection),
+            )
+          : "text-small text-foreground"
+      }
+      data-testid="graph-legend"
+    >
+      {/* A real heading, not an aria-label on a div: the name a screen
+                reader gets is then the same words a reader sees. */}
+      <h2 className="font-normal text-muted-foreground">Colour = kind</h2>
+      {legendShown.map((entry) => (
+        <p key={entry.kind} className="flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className="inline-block size-2 shrink-0 rounded-full"
+            style={{ backgroundColor: entry.color }}
+          />
+          <span className="truncate">{shortKind(entry.kind)}</span>
+          <span className="ml-auto text-muted-foreground">{entry.count}</span>
+        </p>
+      ))}
+      {legendRest > 0 && (
+        // The swatch is the point: the remainder is not unlabelled, it
+        // is the one colour on the canvas this row names.
+        <p
+          className="flex items-center gap-1.5 text-muted-foreground"
+          data-testid="graph-legend-rest"
+        >
+          <span
+            aria-hidden="true"
+            className="inline-block size-2 shrink-0 rounded-full"
+            style={{ backgroundColor: colors.other }}
+          />
+          <span className="truncate">{legendRest} more kinds</span>
+          <span className="ml-auto">{legendRestCount}</span>
+        </p>
+      )}
+      <p className="text-muted-foreground">Faded = no summary yet</p>
+    </div>
+  );
+  const layoutButton = (
+    <button
+      type="button"
+      onClick={runLayout}
+      // Never disabled: cosmos.gl documents start() on a running
+      // simulation as a reheat, so a second press is safe — and a control
+      // that goes dead for seconds with no reason given is worse.
+      aria-busy={layingOut}
+      className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+      data-testid="graph-refine-layout"
+    >
+      {/* Label is STATE-FREE on purpose: progress belongs in the status
+        block above, and a label that swaps mid-run re-renders this node —
+        which silently undid the a11y control's own mutation. */}
+      Lay out again
+    </button>
+  );
+
   return (
     <>
       <div
@@ -1896,209 +2086,92 @@ export function GraphCanvas({
           ))}
         </fieldset>
       )}
-      {(!comparison || comparisonPanels.search) && (
-        <SearchPane focusNode={focusNode} />
-      )}
-      {/* Below `sm` the concept pane and the HUD column share one width, so
-          they share ONE flex column: the HUD keeps its height, the pane gets
-          what is left, and the gap between them is layout, not arithmetic.
-          Two independently anchored boxes cannot be kept apart — the HUD
-          grows by a row whenever a layout runs or its disclosure opens.
-          From `sm` the column dissolves (`contents`) and each child anchors
-          on its own, in corners that never meet. */}
-      <div className="pointer-events-none absolute inset-x-3 bottom-16 top-28 z-10 flex flex-col gap-2 sm:contents">
-        {(!comparison || comparisonPanels.concepts) && (
-          <ConceptPane focusNode={focusNode} />
-        )}
-        {/* Bottom-left: the top-left corner belongs to the artifact picker,
-            which is `fixed z-40` and silently covers this whole stack. The
-            stack is bottom-anchored and grows UP, so this offset is a HEADROOM
-            BUDGET, not a margin: every pixel buys a row before the TOP row
-            vanishes behind the picker, and the ingest bar below is its floor.
-            At 1280x800 the budget is spent — a new row here costs an old one. */}
-        {(!comparison || comparisonPanels.hud) && (
-          <div className="pointer-events-none mt-auto flex max-w-[15rem] shrink-0 flex-col gap-1 self-start text-small sm:absolute sm:bottom-16 sm:left-3 sm:z-10">
-            {/* ONE box for status AND its disclosure: a second box in this column
-            costs its own border, padding and gap out of the budget above, and
-            what it pushes out of sight is `rendered` — the number `not drawn`
-            is read against. */}
-            <div
-              className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
-              data-testid="graph-hud"
-            >
-              {/* `role="status"` carries an implicit `aria-atomic="true"`, so the
-              WHOLE region is re-announced on any change. The disclosure sits
-              OUTSIDE it: opening one must not re-read every count. */}
-              <div role="status" aria-label="Graph status">
-                <p data-testid="graph-rendered-count">
-                  rendered: {input.total}
-                </p>
-                <p data-testid="graph-visible-count">
-                  visible: {input.visibleCount}
-                </p>
-                <p data-testid="graph-folded-count">
-                  folded: {fold.foldedCount}
-                </p>
-                <p data-testid="graph-hidden-count">
-                  hidden: {input.hiddenCount}
-                </p>
-                {/* NOT the `hidden` line above: that one counts nodes this view HAS
-                and folded away, and is literally true for what it measures.
-                This counts nodes the view never received at all — merging the
-                two would bury the larger number inside the smaller one's
-                label. */}
-                <p data-testid="graph-not-drawn">
-                  not drawn:{" "}
-                  <span data-testid="graph-not-drawn-nodes">
-                    {notDrawnNodes} nodes
-                  </span>
-                  {" · "}
-                  <span data-testid="graph-not-drawn-edges">
-                    {notDrawnEdges} edges
-                  </span>
-                </p>
-                <p className="truncate" data-testid="graph-selection">
-                  selected: {selection ?? "none"}
-                </p>
-                {/* A pin hides what is off its chain; it says so, and how to
-                    bring it back. */}
-                {input.pinned && (
-                  <p data-testid="graph-pin">
-                    pinned: {input.pinnedOutCount} hidden off the chain · Esc
-                    shows them
-                  </p>
-                )}
-                {layingOut && (
-                  <p data-testid="graph-layout-state">laying out…</p>
-                )}
+      {(!comparison || comparisonPanels.search) &&
+        (layout.bar ? (
+          bar.searchSlot !== null &&
+          createPortal(
+            <SearchPane focusNode={focusNode} inBar />,
+            bar.searchSlot,
+          )
+        ) : (
+          <SearchPane focusNode={focusNode} />
+        ))}
+      {layout.bar ? (
+        <>
+          {(!comparison || comparisonPanels.concepts) && (
+            <ConceptPane focusNode={focusNode} />
+          )}
+          {(!comparison || comparisonPanels.hud) && (
+            <>
+              <div
+                id={barBoxId("status")}
+                className={barBoxClass("status", bar.open)}
+              >
+                {statusBox}
+                {layoutButton}
               </div>
-              {notDrawnByKind.length > 0 && (
-                <Fold
-                  title="Why not drawn?"
-                  className="pointer-events-auto relative mt-1"
-                  labelClassName="text-muted-foreground"
-                  testId="graph-not-drawn-detail"
-                >
-                  {/* md+ opens SIDEWAYS into empty canvas so the box does not grow:
-                  growing would push `rendered` — the number this panel exists
-                  to explain — behind the picker, hiding the fact at the moment
-                  someone asks about it. Below md the picker is a toggle, not a
-                  panel, so there is headroom and the body stays in flow. */}
-                  <div className="md:absolute md:bottom-0 md:left-full md:ml-2 md:w-56 md:rounded-md md:border md:bg-background/95 md:px-3 md:py-2 md:shadow-sm md:backdrop-blur">
-                    <p>Kinds left out:</p>
-                    <ul className="flex max-h-32 flex-col overflow-y-auto">
-                      {notDrawnByKind.map(([kind, count]) => (
-                        <li key={kind} className="flex items-center gap-1.5">
-                          <span className="truncate">{shortKind(kind)}</span>
-                          <span className="ml-auto text-muted-foreground">
-                            {count}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                    {excluded !== null && (
-                      <>
-                        <p className="mt-1">Edges, by reason:</p>
-                        <p className="flex items-center gap-1.5">
-                          <span className="truncate">
-                            an end was filtered out
-                          </span>
-                          <span className="ml-auto text-muted-foreground">
-                            {excluded.edges_dangling_filtered}
-                          </span>
-                        </p>
-                        <p className="flex items-center gap-1.5">
-                          <span className="truncate">
-                            an end was never read
-                          </span>
-                          <span className="ml-auto text-muted-foreground">
-                            {excluded.edges_dangling_unresolved}
-                          </span>
-                        </p>
-                      </>
-                    )}
-                    {/* The backend counts open windows only, so "in the corpus"
-                    here would promise a history neither number covers. */}
-                    <p className="mt-1 text-muted-foreground">
-                      Current nodes only.
-                    </p>
-                  </div>
-                </Fold>
-              )}
-            </div>
+              <div
+                id={barBoxId("legend")}
+                className={barBoxClass("legend", bar.open)}
+              >
+                {legend}
+              </div>
+            </>
+          )}
+        </>
+      ) : (
+        /* On the phone the concept pane and the HUD column share one width,
+          so they share ONE flex column: the HUD keeps its height, the pane
+          gets what is left, and the gap between them is layout, not
+          arithmetic. Two independently anchored boxes cannot be kept apart —
+          the HUD grows by a row whenever a layout runs or its disclosure
+          opens. In the wide band the column dissolves (`contents`) and each
+          child anchors on its own, in corners that never meet. */
+        <div
+          className={
+            layout.band === "wide"
+              ? "contents"
+              : "pointer-events-none absolute inset-x-3 top-[10.5rem] bottom-20 z-10 flex flex-col gap-2"
+          }
+        >
+          {(!comparison || comparisonPanels.concepts) && (
+            <ConceptPane focusNode={focusNode} />
+          )}
+          {/* Bottom-left, above the ingest form's resting row: the top-left
+            corner belongs to the artifact picker. The stack is
+            bottom-anchored and grows UP, so this offset is a HEADROOM
+            BUDGET, not a margin: every row added here costs headroom under
+            the picker. */}
+          {(!comparison || comparisonPanels.hud) && (
             <div
-              className={legendClassName(
-                sheetOpen(sheet !== undefined, selection),
-              )}
-              data-testid="graph-legend"
+              className={
+                layout.band === "wide"
+                  ? "pointer-events-none absolute bottom-20 left-3 z-10 flex max-w-[15rem] flex-col gap-1 text-small"
+                  : "pointer-events-none mt-auto flex max-w-[15rem] shrink-0 flex-col gap-1 self-start text-small"
+              }
             >
-              {/* A real heading, not an aria-label on a div: the name a screen
-              reader gets is then the same words a reader sees. */}
-              <h2 className="font-normal text-muted-foreground">
-                Colour = kind
-              </h2>
-              {legendShown.map((entry) => (
-                <p key={entry.kind} className="flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: entry.color }}
-                  />
-                  <span className="truncate">{shortKind(entry.kind)}</span>
-                  <span className="ml-auto text-muted-foreground">
-                    {entry.count}
-                  </span>
-                </p>
-              ))}
-              {legendRest > 0 && (
-                // The swatch is the point: the remainder is not unlabelled, it
-                // is the one colour on the canvas this row names.
-                <p
-                  className="flex items-center gap-1.5 text-muted-foreground"
-                  data-testid="graph-legend-rest"
+              {statusBox}
+              {legend}
+              {layoutButton}
+              {layout.band === "wide" && (
+                <button
+                  type="button"
+                  onClick={selectedFold.toggle}
+                  disabled={!selectedFold.canFold}
+                  aria-pressed={selectedFold.isFolded}
+                  aria-label={selectedFoldLabel(selectedFold.isFolded)}
+                  aria-keyshortcuts="F"
+                  title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
+                  className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+                  data-testid="graph-fold-selected"
                 >
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: colors.other }}
-                  />
-                  <span className="truncate">{legendRest} more kinds</span>
-                  <span className="ml-auto">{legendRestCount}</span>
-                </p>
+                  {selectedFoldLabel(selectedFold.isFolded)}
+                </button>
               )}
-              <p className="text-muted-foreground">Faded = no summary yet</p>
             </div>
-            <button
-              type="button"
-              onClick={runLayout}
-              // Never disabled: cosmos.gl documents start() on a running
-              // simulation as a reheat, so a second press is safe — and a control
-              // that goes dead for seconds with no reason given is worse.
-              aria-busy={layingOut}
-              className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-              data-testid="graph-refine-layout"
-            >
-              {/* Label is STATE-FREE on purpose: progress belongs in the status
-              block above, and a label that swaps mid-run re-renders this
-              node — which silently undid the a11y control's own mutation. */}
-              Lay out again
-            </button>
-            <button
-              type="button"
-              onClick={selectedFold.toggle}
-              disabled={!selectedFold.canFold}
-              aria-pressed={selectedFold.isFolded}
-              aria-label={selectedFoldLabel(selectedFold.isFolded)}
-              aria-keyshortcuts="F"
-              title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
-              className="pointer-events-auto hidden self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60 md:block"
-              data-testid="graph-fold-selected"
-            >
-              {selectedFoldLabel(selectedFold.isFolded)}
-            </button>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </>
   );
 }
