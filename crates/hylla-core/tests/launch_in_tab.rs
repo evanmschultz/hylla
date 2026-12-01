@@ -278,13 +278,15 @@ fn names(folder: &Path) -> Vec<OsString> {
 }
 
 /// A shell with its home in `folder`, so it reads and writes nothing outside the temporary folder.
+/// Its terminal type is the one a launch tells its shell, whose line editor wraps a long line
+/// where the proof of the typed line can read it.
 fn terminal(folder: &Path) -> Terminal {
     let folder = folder.to_str().expect("a utf-8 folder");
     Terminal {
         argv: vec!["/bin/sh".into()],
         env: vec![
             ("PS1".into(), "$ ".into()),
-            ("TERM".into(), "dumb".into()),
+            ("TERM".into(), "xterm-256color".into()),
             ("HOME".into(), folder.into()),
             ("HISTFILE".into(), "/dev/null".into()),
             ("PATH".into(), "/usr/bin:/bin".into()),
