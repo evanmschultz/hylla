@@ -222,62 +222,80 @@ mod tests {
         out
     }
 
-    /// Workspace members whose own manifests reach `dep` through any path or registry edge in
-    /// cargo's own resolve, read from `cargo metadata`: the oracle the lock walk is held to.
-    fn metadata_reaching(dep: &str) -> BTreeSet<String> {
-        let o = Command::new("cargo")
-            .args(["metadata", "--format-version", "1", "--locked"])
-            .current_dir(root())
-            .output()
-            .expect("cargo metadata runs");
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-        let doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-        let name_of: BTreeMap<String, String> = doc["packages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                (
-                    p["id"].as_str().unwrap().to_owned(),
-                    p["name"].as_str().unwrap().to_owned(),
-                )
-            })
-            .collect();
-        let nodes: BTreeMap<String, Vec<String>> = doc["resolve"]["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|n| {
-                (
-                    n["id"].as_str().unwrap().to_owned(),
-                    n["dependencies"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|d| d.as_str().unwrap().to_owned())
-                        .collect(),
-                )
-            })
-            .collect();
-        let mut out = BTreeSet::new();
-        for m in doc["workspace_members"].as_array().unwrap() {
-            let m = m.as_str().unwrap();
-            let mut seen = BTreeSet::from([m.to_owned()]);
-            let mut queue = VecDeque::from([m.to_owned()]);
-            while let Some(at) = queue.pop_front() {
-                if name_of[&at] == dep {
-                    out.insert(name_of[m].clone());
-                    break;
-                }
-                for d in &nodes[&at] {
-                    if seen.insert(d.clone()) {
-                        queue.push_back(d.clone());
+    /// Cargo's own resolve of the workspace for this host, read from one `cargo metadata` run: the
+    /// oracle the lock walk is held to. It needs every package of the lock on disk, so on a cold
+    /// cargo home it downloads them; only the test that holds the lock to it reads it.
+    struct CargoResolve {
+        doc: serde_json::Value,
+    }
+
+    impl CargoResolve {
+        fn read() -> Self {
+            let o = Command::new("cargo")
+                .args(["metadata", "--format-version", "1", "--locked"])
+                .current_dir(root())
+                .output()
+                .expect("cargo metadata runs");
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            Self {
+                doc: serde_json::from_slice(&o.stdout).unwrap(),
+            }
+        }
+
+        fn packages(&self) -> &Vec<serde_json::Value> {
+            self.doc["packages"].as_array().unwrap()
+        }
+
+        fn nodes(&self) -> &Vec<serde_json::Value> {
+            self.doc["resolve"]["nodes"].as_array().unwrap()
+        }
+
+        /// Workspace members whose own manifests reach `dep` through any path or registry edge.
+        fn reaching(&self, dep: &str) -> BTreeSet<String> {
+            let name_of: BTreeMap<&str, &str> = self
+                .packages()
+                .iter()
+                .map(|p| (p["id"].as_str().unwrap(), p["name"].as_str().unwrap()))
+                .collect();
+            let deps_of: BTreeMap<&str, Vec<&str>> = self
+                .nodes()
+                .iter()
+                .map(|n| {
+                    (
+                        n["id"].as_str().unwrap(),
+                        n["dependencies"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|d| d.as_str().unwrap())
+                            .collect(),
+                    )
+                })
+                .collect();
+            let mut out = BTreeSet::new();
+            for m in self.doc["workspace_members"].as_array().unwrap() {
+                let m = m.as_str().unwrap();
+                let mut seen = BTreeSet::from([m]);
+                let mut queue = VecDeque::from([m]);
+                while let Some(at) = queue.pop_front() {
+                    if name_of[at] == dep {
+                        out.insert(name_of[m].to_owned());
+                        break;
+                    }
+                    for &d in &deps_of[at] {
+                        if seen.insert(d) {
+                            queue.push_back(d);
+                        }
                     }
                 }
             }
+            out
         }
-        out
     }
+
+    /// The registry packages whose bump the tests below follow: each reaches some members and not
+    /// others.
+    const BUMPED: [&str; 3] = ["rusqlite", "xxhash-rust", "smol_str"];
 
     #[test]
     fn an_unchanged_lock_reaches_nothing() {
@@ -285,28 +303,20 @@ mod tests {
         assert_eq!(lock_reaches(&l, &l).unwrap(), BTreeSet::new());
     }
 
-    /// One crate bumped reaches exactly the members cargo's resolve says depend on it, and fewer
-    /// than all of them: the narrowing this module exists for.
+    /// One crate bumped reaches some members and fewer than all of them: the narrowing this module
+    /// exists for. That it reaches every member cargo resolves onto it is
+    /// `the_lock_graph_holds_every_edge_cargo_resolves`.
     #[test]
-    fn a_one_crate_bump_reaches_the_members_cargo_resolves_onto_it() {
+    fn a_one_crate_bump_reaches_some_members_and_not_all() {
         let lock = real_lock();
-        for dep in ["rusqlite", "xxhash-rust", "smol_str"] {
+        let all = lock_reaches(&lock, &bumped(&lock, "serde")).unwrap();
+        for dep in BUMPED {
             let got = lock_reaches(&lock, &bumped(&lock, dep)).unwrap();
-            let want = metadata_reaching(dep);
-            assert!(!want.is_empty(), "{dep}: no member depends on it");
-            // The lock spans every platform and cargo's resolve only this host's, so the lock may
-            // reach more members; it may never reach fewer.
             assert!(
-                got.is_superset(&want),
-                "{dep}: lock {got:?} misses {want:?}"
+                !got.is_empty() && got.len() < all.len(),
+                "{dep}: {got:?} vs {all:?}"
             );
         }
-        let all = lock_reaches(&lock, &bumped(&lock, "serde")).unwrap();
-        let few = lock_reaches(&lock, &bumped(&lock, "rusqlite")).unwrap();
-        assert!(
-            !few.is_empty() && few.len() < all.len(),
-            "{few:?} vs {all:?}"
-        );
     }
 
     /// A changed dependency list marks its holder, so a member that drops or gains an edge is
@@ -335,31 +345,22 @@ mod tests {
     }
 
     /// Every edge cargo's resolve holds for this host is an edge of the lock walk, so the lock
-    /// never reaches fewer members than cargo would.
+    /// never reaches fewer members than cargo would; and a bumped crate reaches every member cargo
+    /// resolves onto it. The one test that reads cargo's resolve, once.
     #[test]
     fn the_lock_graph_holds_every_edge_cargo_resolves() {
-        let o = Command::new("cargo")
-            .args(["metadata", "--format-version", "1", "--locked"])
-            .current_dir(root())
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-        let doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-        let lock = parse_lock(&real_lock()).unwrap();
+        let cargo = CargoResolve::read();
+        let text = real_lock();
+        let lock = parse_lock(&text).unwrap();
         let key = |id: &str| -> (String, String) {
-            let p = doc["packages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["id"] == id)
-                .unwrap();
+            let p = cargo.packages().iter().find(|p| p["id"] == id).unwrap();
             (
                 p["name"].as_str().unwrap().to_owned(),
                 p["version"].as_str().unwrap().to_owned(),
             )
         };
         let mut n = 0;
-        for node in doc["resolve"]["nodes"].as_array().unwrap() {
+        for node in cargo.nodes() {
             let (name, version) = key(node["id"].as_str().unwrap());
             let (id, e) = lock
                 .iter()
@@ -378,6 +379,17 @@ mod tests {
             }
         }
         assert!(n > 1000, "only {n} edges checked");
+        for dep in BUMPED {
+            let got = lock_reaches(&text, &bumped(&text, dep)).unwrap();
+            let want = cargo.reaching(dep);
+            assert!(!want.is_empty(), "{dep}: no member depends on it");
+            // The lock spans every platform and cargo's resolve only this host's, so the lock may
+            // reach more members; it may never reach fewer.
+            assert!(
+                got.is_superset(&want),
+                "{dep}: lock {got:?} misses {want:?}"
+            );
+        }
     }
 
     fn real_manifest() -> String {
