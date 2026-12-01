@@ -56,7 +56,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as desktopLink from "./desktopLink";
 import { Channel, invoke as phoneInvoke } from "./ipc/core";
@@ -1523,40 +1523,101 @@ describe("the phone reconnects by itself", () => {
     expect(dot()).toContain("Connected");
   });
 
-  // A check that misses its bound gets no reply at all, so a guard cleared only
-  // by a reply would stay set on the new link and silence every later check.
-  // This proves that, and that a wake asks one dial. It does not pin the dial
-  // mark: `reconnect` sets the mark and the generation together, and two misses
-  // can batch into one generation, so one dial here does not show the mark was
-  // read.
-  it("a hint after a held check missed its bound checks the new link, after one redial", async () => {
-    boot();
-    await live();
-    setVisibility("hidden");
-    desktop.silent = true;
-    const asked = dialsAsked();
-    // Held so the old link's close and every late miss land during the redial.
-    const release = holdDials();
+  /** Moves the held clock by `ms` and lets React settle what that set off. */
+  async function tick(ms = 0): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  /** How far the app's next commit moves the held clock; 0 moves it not at all. */
+  const commit = { takes: 0 };
+
+  /**
+   * The app under the link, whose next commit takes `commit.takes`, as a render
+   * on a loaded phone does: a timer due meanwhile fires before that commit's
+   * effects run.
+   */
+  function SlowCommit() {
+    useLayoutEffect(() => {
+      const ms = commit.takes;
+      if (ms === 0) return;
+      commit.takes = 0;
+      vi.advanceTimersByTime(ms);
+    });
+    return <Stub />;
+  }
+
+  /**
+   * A held check misses its bound, the redial is held while the old link's
+   * drop lands, and the redial's commit takes `slowBy`. One dial, then a hint
+   * on the new link checks it: a guard cleared only by a reply would stay set
+   * on the new link and silence every later check.
+   */
+  async function heldCheckMisses(slowBy: number): Promise<void> {
+    vi.useFakeTimers();
+    let view: ReturnType<typeof render> | undefined;
+    let release: (() => void) | undefined;
     try {
+      declare();
+      view = render(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={false}
+          loadApp={async () => SlowCommit}
+        />,
+      );
+      await tick();
+      expect(dot()).toContain("Connected");
+      setVisibility("hidden");
+      desktop.silent = true;
+      const asked = dialsAsked();
+      release = holdDials();
+
       wakeBothHints();
-      await waitFor(() => expect(dialsAsked()).toBe(asked + 1), {
-        timeout: 2000,
-      });
-      await sleep(ALIVE_MS * 2);
+      await tick();
+      expect(dialsAsked()).toBe(asked);
+      commit.takes = slowBy;
+      await tick(ALIVE_MS);
       expect(dialsAsked()).toBe(asked + 1);
-    } finally {
+      await tick(ALIVE_MS * 2);
+      expect(dialsAsked()).toBe(asked + 1);
+
       release();
+      release = undefined;
+      desktop.silent = false;
+      await tick();
+      expect(dot()).toContain("Connected");
+      expect(dialsAsked()).toBe(asked + 1);
+      const settled = aliveChecks();
+
+      onlineHint();
+      await tick();
+
+      expect(aliveChecks()).toBe(settled + 1);
+      expect(dialsAsked()).toBe(asked + 1);
+      expect(dot()).toContain("Connected");
+    } finally {
+      commit.takes = 0;
+      view?.unmount();
+      await act(async () => {
+        release?.();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      vi.useRealTimers();
     }
-    desktop.silent = false;
-    await live();
-    expect(dialsAsked()).toBe(asked + 1);
-    const settled = aliveChecks();
+  }
 
-    onlineHint();
+  it("a hint after a held check missed its bound checks the new link, after one redial", async () => {
+    await heldCheckMisses(0);
+  });
 
-    await waitFor(() => expect(aliveChecks()).toBe(settled + 1));
-    expect(dialsAsked()).toBe(asked + 1);
-    expect(dot()).toContain("Connected");
+  // The replaced link's drop lands before the redial's commit and arms the
+  // retry a drop arms. A commit slower than the first retry wait fires that
+  // retry before the replaced link's effect is gone, and a drop that cleared
+  // the in-flight mark lets it dial a second time beside the first.
+  it("a held check's miss redials once when the redial's commit outlasts the first retry wait", async () => {
+    await heldCheckMisses(POLICY.firstMs);
   });
 
   const NEW_PATH = "192.168.1.20:4953 from 10.20.30.40";
