@@ -3831,48 +3831,73 @@ mod tests {
     /// The real-app harness's module name. It is a helper: a function it holds is no test.
     const HARNESS: &str = "real_app";
 
-    /// The files under `tests` that hold tests: each `tests/*.rs` program, each `tests/it/*.rs`
-    /// module and each module folder of `tests/it`, but never the harness module of `it`, as
-    /// `real_app.rs` or `real_app/`.
+    /// The files under `tests` that hold tests: each program, `tests/x.rs` or `tests/x/main.rs` with
+    /// its folder, and `tests/it/main.rs` with each module it declares, `it/x.rs` and its folder
+    /// `it/x/`, or `it/x/mod.rs` and its folder. Never the harness module of `it`, `real_app`, nor a
+    /// file of `it` that `main.rs` declares no module for: cargo compiles none of those as tests.
     fn test_files(tests: &Path) -> Vec<PathBuf> {
-        let rs_in = |dir: &Path| -> Vec<PathBuf> {
+        let entries = |dir: &Path| -> Vec<PathBuf> {
             std::fs::read_dir(dir)
                 .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
                 .map(|e| e.unwrap().path())
-                .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "rs"))
                 .collect()
         };
-        let mut files = rs_in(tests);
         let one = tests.join("it");
-        if one.is_dir() {
-            files.extend(
-                rs_in(&one)
-                    .into_iter()
-                    .filter(|p| p.file_stem().is_none_or(|s| s != HARNESS)),
-            );
-            for entry in std::fs::read_dir(&one).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() && path.join("mod.rs").is_file() && !path.ends_with(HARNESS) {
-                    rs_files(&path, &mut files);
-                }
+        let mut files = Vec::new();
+        for path in entries(tests) {
+            if path.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            } else if path.is_dir() && path != one && path.join("main.rs").is_file() {
+                rs_files(&path, &mut files);
+            }
+        }
+        let Ok(main) = std::fs::read_to_string(one.join("main.rs")) else {
+            return files;
+        };
+        files.push(one.join("main.rs"));
+        for path in entries(&one) {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let module = match name.strip_suffix(".rs") {
+                Some("main") => continue,
+                Some(stem) if path.is_file() => stem.to_owned(),
+                None if path.is_dir() => name,
+                _ => continue,
+            };
+            if module == HARNESS || !crate::module_lines::declares(&main, &module) {
+                continue;
+            }
+            if path.is_file() {
+                files.push(path);
+            } else {
+                rs_files(&path, &mut files);
             }
         }
         files
     }
 
-    /// The embedded-test check reads programs, modules of `it` and their folders, never the
-    /// harness.
+    /// The embedded-test check reads programs, a folder program too, and the modules `it` declares
+    /// with their folders, a folder beside its `x.rs` too; never the harness, nor a helper folder
+    /// or file of `it` that no `mod` line names.
     #[test]
     fn the_embedded_test_files_leave_out_the_harness() {
         let dir = tempfile::tempdir().unwrap();
         let tests = dir.path();
         for (path, body) in [
             ("program.rs", "fn a() {}"),
+            ("prog/main.rs", "mod part;"),
+            ("prog/part.rs", "fn e() {}"),
             ("real_app/mod.rs", "fn helper() {}"),
-            ("it/main.rs", "mod flat;"),
+            (
+                "it/main.rs",
+                "mod flat;\nmod nested;\npub(crate) mod beside;\nmod real_app;",
+            ),
             ("it/flat.rs", "fn b() {}"),
             ("it/nested/mod.rs", "mod inner;"),
             ("it/nested/inner.rs", "fn c() {}"),
+            ("it/beside.rs", "mod sub;"),
+            ("it/beside/sub.rs", "fn d() {}"),
+            ("it/helpers/mod.rs", "fn helper() {}"),
+            ("it/stray.rs", "fn helper() {}"),
             ("it/real_app/mod.rs", "fn helper() {}"),
             ("it/real_app.rs", "fn helper() {}"),
         ] {
@@ -3888,10 +3913,14 @@ mod tests {
         assert_eq!(
             found,
             [
+                "it/beside.rs",
+                "it/beside/sub.rs",
                 "it/flat.rs",
                 "it/main.rs",
                 "it/nested/inner.rs",
                 "it/nested/mod.rs",
+                "prog/main.rs",
+                "prog/part.rs",
                 "program.rs"
             ]
         );
@@ -4384,28 +4413,10 @@ GATE_FLAKES=/owned/flakes
         ),
     ];
 
-    /// Whether `main`, the text of a `tests/it/main.rs`, declares the module `name`: a
-    /// `mod name;` line, after its attributes and a `pub`.
-    fn declares_module(main: &str, name: &str) -> bool {
-        main.lines().any(|line| {
-            let mut line = line.split("//").next().unwrap_or("").trim();
-            while line.starts_with("#[") {
-                match line.find(']') {
-                    Some(close) => line = line[close + 1..].trim_start(),
-                    None => return false,
-                }
-            }
-            let line = line.strip_prefix("pub ").unwrap_or(line);
-            line.strip_prefix("mod ")
-                .and_then(|rest| rest.trim().strip_suffix(';'))
-                .is_some_and(|m| m.trim() == name)
-        })
-    }
-
-    /// The `real_app_*` suites under `tests`, each with where it sits: `tests/x.rs` a program,
-    /// `tests/it/x.rs` or `tests/it/x/mod.rs` a module of `it` when `tests/it/main.rs`
-    /// declares it, as cargo compiles no other. A suite in both is a half-done move, named in the
-    /// problems.
+    /// The `real_app_*` suites under `tests`, each with where it sits: `tests/x.rs` or
+    /// `tests/x/main.rs` a program, `tests/it/x.rs` or `tests/it/x/mod.rs` a module of `it` when
+    /// `tests/it/main.rs` declares it, as cargo compiles no other. A suite in both is a half-done
+    /// move, named in the problems.
     fn real_app_suites_found(tests: &Path) -> (BTreeMap<String, Layout>, Vec<String>) {
         let mut found = BTreeMap::new();
         let mut problems = Vec::new();
@@ -4422,13 +4433,16 @@ GATE_FLAKES=/owned/flakes
                 let suite = match name.strip_suffix(".rs") {
                     Some(stem) if path.is_file() => stem.to_owned(),
                     None if layout == Layout::Module && path.join("mod.rs").is_file() => name,
+                    None if layout == Layout::Program && path.join("main.rs").is_file() => name,
                     _ => continue,
                 };
                 if !suite.starts_with("real_app_") {
                     continue;
                 }
                 if layout == Layout::Module
-                    && !main.as_deref().is_some_and(|m| declares_module(m, &suite))
+                    && !main
+                        .as_deref()
+                        .is_some_and(|m| crate::module_lines::declares(m, &suite))
                 {
                     continue;
                 }
@@ -4527,11 +4541,12 @@ GATE_FLAKES=/owned/flakes
         assert_eq!(found.keys().collect::<Vec<_>>(), ["real_app_files"]);
         write(
             "it/main.rs",
-            "mod common;\n#[cfg(test)] pub mod real_app_card_text; // the card text\nmod real_app_board_specs;\n// mod real_app_undeclared;\n",
+            "mod common;\n#[cfg(test)] pub mod real_app_card_text; // the card text\npub(crate) mod real_app_board_specs;\n// mod real_app_undeclared;\n",
         );
         let (found, _) = real_app_suites_found(tests);
         assert!(!found.contains_key("real_app_undeclared"), "{found:?}");
         assert_eq!(found.get("real_app_card_text"), Some(&Layout::Module));
+        assert_eq!(found.get("real_app_board_specs"), Some(&Layout::Module));
         let good =
             "binary(real_app_files) | binary(=it) & test(/^real_app_(card_text|board_specs)::/)";
         assert_eq!(
@@ -4572,6 +4587,10 @@ GATE_FLAKES=/owned/flakes
                 .any(|p| p.contains("real_app_files is in both")),
             "{problems:?}"
         );
+        // A program may be a folder with its own `main.rs`.
+        put("real_app_folder/main.rs");
+        let (found, _) = real_app_suites_found(tests);
+        assert_eq!(found.get("real_app_folder"), Some(&Layout::Program));
     }
 
     /// A file a crate compiles in is a Rust change, whatever its suffix or directory; the app's

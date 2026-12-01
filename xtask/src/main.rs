@@ -134,6 +134,8 @@ mod incremental_cap;
 mod job_log;
 mod job_times;
 mod licences;
+#[cfg(test)]
+mod module_lines;
 mod nightly_timer;
 mod no_fonts;
 mod object_prune;
