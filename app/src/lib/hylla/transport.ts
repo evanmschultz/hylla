@@ -133,8 +133,8 @@ export type Transport = { kind: "tauri" } | { kind: "http"; baseUrl: string };
 export const DEFAULT_FE_API_URL = "http://127.0.0.1:4952";
 
 /**
- * CONNECT deadline (ms): the response HEADERS must arrive within this. WHY (DL-27
- * F1): `fetch` has NO default timeout — a stalled devserver route (backend wedged
+ * CONNECT deadline (ms): the response HEADERS must arrive within this. WHY:
+ * `fetch` has NO default timeout — a stalled devserver route (backend wedged
  * / TCP black hole) would pend FOREVER, latching the graph poller's `inFlight`
  * guard (`useGraphData.ts`) so no `[role="alert"]` ever fires and the next tick
  * can never re-arm. An abort here converts the hang into a `kind: "network"`
@@ -516,7 +516,7 @@ function invokeFailure(cause: unknown): HyllaClientError {
  * `kind: "tauri"` {@link HyllaClientError}, so both legs raise the SAME typed
  * error type to `client.ts`.
  *
- * HARD DEADLINE (mirrors the HTTP leg, {@link HTTP_TIMEOUT_MS}; DL-27 F1): the
+ * HARD DEADLINE (mirrors the HTTP leg, {@link HTTP_TIMEOUT_MS}): the
  * v2 `invoke` promise has NO timeout — a wedged Tauri command (hung backend
  * thread / dropped IPC reply) would pend FOREVER, latching a poller's `inFlight`
  * guard so no `[role="alert"]` ever fires and the next tick can never re-arm
@@ -540,13 +540,14 @@ export async function tauriInvoke<T>(
  * itself ends, answered or refused. The deadline stops the wait, never the
  * call: on the phone's link a call given up on can still be running, so a
  * caller that counts calls still running waits for `settled`, which never
- * rejects.
+ * rejects. It carries what the call ended with, so a caller whose wait ran
+ * out can still use a late payload.
  */
 export function watchedTauriInvoke<T>(
   command: string,
   args?: Record<string, unknown>,
   timeoutMs: number = HTTP_TIMEOUT_MS,
-): { answer: Promise<T>; settled: Promise<void> } {
+): { answer: Promise<T>; settled: Promise<InvokeOutcome<T>> } {
   let call: Promise<T>;
   try {
     call = invoke<T>(command, args);
@@ -556,11 +557,16 @@ export function watchedTauriInvoke<T>(
   return {
     answer: raced(call, command, timeoutMs),
     settled: call.then(
-      () => {},
-      () => {},
+      (value): InvokeOutcome<T> => ({ ok: true, value }),
+      (cause): InvokeOutcome<T> => ({ ok: false, error: invokeFailure(cause) }),
     ),
   };
 }
+
+/** What an `invoke` ended with: its payload, or its failure as the typed error. */
+export type InvokeOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: HyllaClientError };
 
 async function raced<T>(
   call: Promise<T>,
