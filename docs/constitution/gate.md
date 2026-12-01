@@ -8,9 +8,9 @@
 > (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each pull request
 > to main, on demand, and the dependencies job once a day. `.github/workflows/nightly.yml` runs
 > the nightly jobs once a night and on demand, never on a push or a pull request (see "Local entry
-> points" below). `.github/workflows/hosted-gate-trial.yml` is a measurement started by hand
-> (same section). A red hosted run is a card. Nothing that compiles the workspace or runs a test
-> runs on GitHub for a pull request. Composite actions, Dependabot
+> points" below). `.github/workflows/hosted-gate.yml` runs the hosted gate on each pull request to main,
+> on each push to main and on demand (same section); until the developer makes its `gate` check
+> required, it holds no merge and a red hosted run is a card. Composite actions, Dependabot
 > configuration and the upstream-advisory configuration are removed. The `ci-job changed` receipt
 > on the exact commit is the one merge proof. It is not a hosted check.
 > The other hosted, security and advisory duties remain owed; their replacement must be built and
@@ -1013,13 +1013,15 @@ without the pinned CPython fails `hook-suites` and still runs `real-app`, `timin
   uses; `docs` calls `cargo doc` directly until `ci-job docs` is in main. It holds no merge: a red night is a card. Every job is off while the repository is
   private, where each runner minute is billed. `cargo xtask ci-job nightly` still runs the other
   three jobs locally, by hand (it has no docs job yet), and the timer and the run service's job below still exist.
-- **A hosted gate trial is a measurement, started by hand.** `.github/workflows/hosted-gate-trial.yml`
-  runs only on demand (`workflow_dispatch`), on free standard `ubuntu-24.04` runners, and only
-  while the repository is public. It builds the gate's test build once as a nextest archive, runs it
-  as six hashed partitions side by side, runs `cargo xtask ci-job lint` beside the build, and writes
-  each job's result and wall time to the run's summary. It caches cargo's state and our own crates,
-  and incremental state for the build job only. It holds no merge: the local gate stays the one merge proof. It is removed
-  or replaced when the hosted gate is decided.
+- **The hosted gate.** `.github/workflows/hosted-gate.yml` runs on each pull request to main, on each
+  push to main and on demand, on free standard runners (`ubuntu-24.04`, and `macos-26` for the two
+  Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
+  the changed files. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
+  lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
+  side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
+  a Mac runner. Its job `gate` is the one check to require. A newer run of a pull request cancels
+  the older one. Build caches are restored in every run and saved only by a push to main. Until the
+  developer makes `gate` required, it holds no merge and the local gate stays the merge proof.
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
   it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer
