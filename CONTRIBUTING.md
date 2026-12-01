@@ -112,7 +112,9 @@ exec "$tracked" "$@"
 
 ## Run CI locally
 
-Hosted CI runs only the format check and the dependency scans, and holds no merge. Every check is a
+Hosted CI holds no merge. On a pull request it runs only the format check and the dependency scans;
+once a night `.github/workflows/nightly.yml` runs the nightly jobs on free standard runners (off
+while the repository is private). Every check is a
 `cargo xtask ci-job <job>` entry point, and the local gate is what a merge waits for. Run it before
 you push.
 
@@ -162,7 +164,8 @@ you push.
 - The lint job fails if two tracked paths differ only by letter case: a case-insensitive checkout
   (the macOS and Windows default) keeps only one of them.
 - `tauri-suites` needs macOS. On another OS it prints a SKIP that names why.
-- Hosted CI builds nothing and runs no test, so a check skipped locally runs nowhere else.
+- Hosted CI builds nothing and runs no test for a pull request, so a check skipped locally runs
+  nowhere else before the merge.
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 

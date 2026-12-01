@@ -754,7 +754,7 @@ pub(super) struct Harness {
     /// Blocks a facts read once a test arms it.
     pub(super) gate: Arc<ReadGate>,
     /// How often a waiting client hears a progress line.
-    status_every: Duration,
+    pub(super) status_every: Duration,
     /// Whether the scheduler frees a leftover claim on its own. Off unless a test turns it on
     /// before the service starts, so a test of the console's reconcile drives every free itself.
     pub(super) leftover_tick: bool,

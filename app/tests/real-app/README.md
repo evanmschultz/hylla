@@ -154,7 +154,8 @@ measures: it changes the window's text size as it goes. A skipped spec fails
 any of them. `cargo xtask ci-job real-app` runs all three, with the rest of
 `REAL_APP_FILTER` (`xtask/src/gate_map.rs`): the local gate recipe calls it
 when the map selects the tier (`docs/constitution/gate.md`), and
-`cargo xtask ci-job nightly` calls it whatever changed. Hosted CI does not.
+`cargo xtask ci-job nightly` calls it whatever changed. The hosted `nightly.yml` runs it on
+`macos-26` once a night and on demand, never on a pull request or a push; it holds no merge.
 
 `png.test.ts` checks the screenshot reader `type-look.test.ts` measures with.
 It needs no app, so the app's own vitest run (`vitest-app`) runs it.
