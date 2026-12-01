@@ -1,6 +1,6 @@
 import { describe, it } from "vitest";
 import { benchGraph } from "../benchGraph";
-import { benchAdjacency, chainOf } from "../FlowBench";
+import { chainOf, flowAdjacency } from "../flowChain";
 import {
   drawOverview,
   type OverviewContext,
@@ -289,7 +289,7 @@ function measureSurface(rows: (...names: string[]) => boolean) {
       drawOverview(NO_CANVAS, { ...input, cam: { ...cam, x: cam.x + r } }),
     );
     const large = benchGraph(200_000, 100);
-    const links = benchAdjacency(large);
+    const links = flowAdjacency(large);
     const chain = timed(5, () => chainOf(large, links.down, links.up, 100_000));
     console.log(
       `flow surface 50,000 boxes: query at zoom 1 median ${query.toFixed(2)} ms; far-out frame (page side, no raster) median ${frame.toFixed(1)} ms; chain of a box in 200,000 median ${chain.toFixed(1)} ms`,

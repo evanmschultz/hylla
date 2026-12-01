@@ -1,0 +1,96 @@
+/**
+ * One choice of the person's, remembered on this device in the app's
+ * `settings` store: a settings.db row on the desktop, the app's own file on
+ * the phone. A plain browser has neither, so there the choice lasts the page.
+ *
+ * Every failure is said: a choice that could not be read or saved, and a
+ * saved one this build does not know.
+ */
+
+import { type AppStore, appStore } from "@/lib/appStore";
+import { isTauriRuntime } from "@/lib/hylla";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+
+/** What a kept choice is, and how it is named when a failure is said. */
+export interface KeptChoice<T extends string> {
+  /** The store key it is kept under. */
+  readonly key: string;
+  /** Shown before a saved choice is read, and when none is. */
+  readonly fallback: T;
+  readonly isChoice: (value: unknown) => value is T;
+  /** Each choice's words, as the person sees it. */
+  readonly label: Readonly<Record<T, string>>;
+  /** The choice's name in a failure's title, starting small: "sort". */
+  readonly what: string;
+}
+
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function defaultStore(): AppStore | null {
+  return isTauriRuntime() ? appStore("settings") : null;
+}
+
+/**
+ * @param store where the choice is kept; `null` keeps it for the page only.
+ *   Defaults to the app's `settings` store wherever the app runs.
+ */
+export function useKeptChoice<T extends string>(
+  choice: KeptChoice<T>,
+  store?: AppStore | null,
+): [T, (next: T) => void] {
+  const [held] = useState(() => (store === undefined ? defaultStore() : store));
+  const [value, setValue] = useState<T>(choice.fallback);
+  // A choice made before the saved one arrives is newer, so it stands.
+  const chosen = useRef(false);
+  const { key, fallback, isChoice, label, what } = choice;
+
+  useEffect(() => {
+    if (held === null) return;
+    let live = true;
+    held.get<unknown>(key).then(
+      (saved) => {
+        if (!live || chosen.current || saved === undefined) return;
+        if (isChoice(saved)) {
+          setValue(saved);
+          return;
+        }
+        toast.error(`Saved ${what} not known`, {
+          description: `Showing ${label[fallback]}. Saved: ${JSON.stringify(saved)}`,
+        });
+      },
+      (e: unknown) => {
+        if (!live) return;
+        toast.error(`${capital(what)} not loaded`, {
+          description: `Showing ${label[fallback]}. ${message(e)}`,
+        });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [held, key, fallback, isChoice, label, what]);
+
+  const choose = useCallback(
+    (next: T) => {
+      chosen.current = true;
+      setValue(next);
+      if (held === null) return;
+      held
+        .set(key, next)
+        .then(() => held.save())
+        .catch((e: unknown) => {
+          toast.error(`${capital(what)} not saved`, {
+            description: message(e),
+          });
+        });
+    },
+    [held, key, what],
+  );
+
+  return [value, choose];
+}
