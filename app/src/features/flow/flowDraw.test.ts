@@ -381,7 +381,10 @@ describe("the far-out canvas", () => {
     const selected = ringsOf(5);
     expect(selected.map((s) => s.color)).toEqual(["selected"]);
     expect(selected[0].width).toBeCloseTo(width, 9);
-    expect(selected[0].boxes[0][2]).toBeCloseTo(side(5) + 2 * (gap + width / 2), 6);
+    expect(selected[0].boxes[0][2]).toBeCloseTo(
+      side(5) + 2 * (gap + width / 2),
+      6,
+    );
     // The pinned box, lit: that ring, then the primary ring just outside it,
     // so the lit fill never hides it.
     const pinned = ringsOf(7);
@@ -403,7 +406,9 @@ describe("the far-out canvas", () => {
       }),
     );
     expect(
-      both.strokes.filter((s) => s.color === "selected" || s.color === "pinned"),
+      both.strokes.filter(
+        (s) => s.color === "selected" || s.color === "pinned",
+      ),
     ).toHaveLength(2);
   });
 
