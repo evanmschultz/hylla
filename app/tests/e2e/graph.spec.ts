@@ -19,16 +19,15 @@ import {
  * passthrough remains; fault-injection routes elsewhere alter failures only.
  *
  * Covers (GREEN, live-locked): (1) load-at-scale + 0 console errors across 3
- * viewports; (2) FE1d select→detail panel + edge-row nav; (3) FE1c fold/expand
- * (select→dblclick-same-node folds the contains-subtree, dblclick again expands);
+ * viewports; (2) FE1d select→detail panel + edge-row nav; (3) fold/expand
+ * (select, then the F key folds the contains-subtree, F again expands);
  * (4) F1 head-poll live-growth (out-of-process /ingest → poll observes max_snapshot
  * + drives a graph_view refetch, surface survives the re-render); (5) bad-scope
  * fail-loud surfacing BOTH `[role="alert"]` AND `[data-tone="error"]`, tied to the
  * live backend's genuine bad-scope 4xx contract.
  *
- * (3)+(4) were first surfaced RED here on FE1c defects FE1c's own interaction
- * script missed (DL-29 FC1/FC2/FC3); unit FE1cX landed the fixes — each test's
- * block comment cites the VERIFIED root cause + the fix. No `test.fixme` remains:
+ * Each test's block comment names the failure it guards against. No
+ * `test.fixme` remains:
  * every assertion drives a real-user code path against the live backend, so a
  * green here is a genuine green (never a fixme/defect false-PASS).
  */
@@ -166,7 +165,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     );
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -259,7 +258,9 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
         await outgoingEdgeRows.count(),
         "container detail must expose an outgoing edge row",
       ).toBeGreaterThan(0);
-      const peerId = await outgoingEdgeRows.first().getAttribute("title");
+      const peerId = await outgoingEdgeRows
+        .first()
+        .getAttribute("data-node-id");
       expect(peerId).toBeTruthy();
       if (!peerId) throw new Error("outgoing edge row has no peer id");
       heldDetail = holdNodeResponse(peerId);
@@ -292,9 +293,8 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     }
   });
 
-  // Historical DL-29 FC2: the former docked inspector resized the canvas between
-  // select and double-click. The current overlay keeps Cosmos's viewport stable;
-  // this locks the real-user single-node fold/expand path through HUD counts.
+  // Locks the real-user single-node fold/expand path through HUD counts: a
+  // click selects, and the F key folds and expands the selected node.
   test("folds a subtree and expands it back (counts asserted)", async ({
     page,
   }, testInfo) => {
@@ -304,7 +304,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     );
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -320,11 +320,16 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     expect(await hudCount(page, "graph-folded-count")).toBe(0);
     expect(await hudCount(page, "graph-hidden-count")).toBe(0);
 
+    await page.mouse.click(foldable.sx, foldable.sy);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+      { timeout: 8_000 },
+    );
     // Fold hides the contains-descendants; expand restores every one.
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    await page.keyboard.press("f");
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
     expect(await hudCount(page, "graph-hidden-count")).toBeGreaterThan(0);
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    await page.keyboard.press("f");
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
     await expect(
@@ -338,10 +343,10 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
   // refetch. Asserts BOTH legs — head marker moving (poll DETECTED) AND the ready
   // surface surviving the refetch re-render (no error-boundary unmount).
   //
-  // Historical DL-29 FC3: an in-place Sigma reconstruction crashed and made a
-  // live head poll appear stale. Current GraphPage revision-keys GraphCanvas;
-  // cleanup destroys the old Cosmos instance before the replacement mounts.
-  // Both poll→detect and poll→refetch remain locked against real growth.
+  // A renderer rebuilt in place could crash and make a live head poll appear
+  // stale; GraphPage revision-keys GraphCanvas, so cleanup destroys the old
+  // Cosmos instance before the replacement mounts. Both poll→detect and
+  // poll→refetch stay locked against real growth.
   test("reflects an out-of-process ingest within a poll cycle", async ({
     page,
     request,

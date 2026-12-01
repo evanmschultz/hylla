@@ -563,6 +563,34 @@ pub trait Slots: Send + Sync {
     ) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
         self.take(holder)
     }
+    /// As [`Slots::hold`] for a run whose own build folder lies on `volume`: a check of a build
+    /// volume, its mount and its free-space floor, is made on `volume`, and the floor on `disk`
+    /// too, the same floor on each volume. `disk` under its floor holds every run; another
+    /// volume under it holds only the runs on it. Slots that read no volume hold as
+    /// [`Slots::hold`] does.
+    fn hold_on(&self, _volume: &Path) -> Option<Hold> {
+        self.hold()
+    }
+    /// As [`Slots::take`], or with `cap` [`Slots::take_within`], for a run whose own build
+    /// folder lies on `volume`, its volume checks read again on `volume` as
+    /// [`Slots::hold_on`] reads them.
+    fn take_on(
+        &self,
+        holder: &str,
+        cap: Option<u32>,
+        _volume: &Path,
+    ) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
+        match cap {
+            Some(cap) => self.take_within(holder, cap),
+            None => self.take(holder),
+        }
+    }
+    /// Whether every slot is taken now, counted apart from the gate, the volumes and their floor,
+    /// so a hold those checks give first never hides it. By default, whether [`Slots::hold`]
+    /// says every slot is busy.
+    fn every_slot_busy(&self) -> bool {
+        matches!(self.hold(), Some(hold) if lock_slots::is_all_busy(&hold))
+    }
     /// How many runs the slots count as live now, whoever holds them, as their run limit counts
     /// them, or why that cannot be read; `None` from slots that do not count, which a beside
     /// operator job's run limit then never holds. By default, the folders [`Slots::standing`]
@@ -1358,6 +1386,8 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             queue: VecDeque::new(),
             admitted: HashMap::new(),
             hold: None,
+            held_audited: None,
+            volume_passer: None,
             take_failed_cause: None,
             generation: 0,
             unrecorded: HashMap::new(),
@@ -2010,6 +2040,14 @@ struct Inner {
     admitted: HashMap<RunId, Queued>,
     /// Why the queue's head last could not start.
     hold: Option<String>,
+    /// The run and the hold reason the last `held` audit line named, so a head that a run on
+    /// another build volume passed, which clears `hold` as it starts, is not audited again for
+    /// the same hold. Cleared when any other run starts or leaves the queue, so a later hold of
+    /// its own is audited.
+    held_audited: Option<(RunId, String)>,
+    /// The run the last move past a held head's build volume put at the head, whose start keeps
+    /// `held_audited`.
+    volume_passer: Option<RunId>,
     /// The cause the last `take-failed` audit line named, so a new cause under the one fixed
     /// hold is audited too.
     take_failed_cause: Option<String>,
@@ -2274,6 +2312,7 @@ impl Inner {
     fn pop_head(&mut self) -> Option<RunId> {
         let id = self.queue.pop_front()?;
         self.admitted.remove(&id);
+        self.left_queue(id);
         self.generation = self.generation.wrapping_add(1);
         Some(id)
     }
@@ -2305,8 +2344,21 @@ impl Inner {
         };
         self.queue.remove(at);
         self.admitted.remove(&id);
+        self.left_queue(id);
         self.generation = self.generation.wrapping_add(1);
         true
+    }
+
+    /// Forgets the last `held` audit line as run `id` starts or leaves the queue, unless `id` is
+    /// the run moved past that line's head for its build volume.
+    fn left_queue(&mut self, id: RunId) {
+        let passer = self.volume_passer == Some(id);
+        if passer {
+            self.volume_passer = None;
+        }
+        if !passer || self.held_audited.as_ref().is_some_and(|(at, _)| *at == id) {
+            self.held_audited = None;
+        }
     }
 }
 
@@ -2423,10 +2475,96 @@ impl Shared {
         })
     }
 
-    /// The slots' hold check, with a panic turned into an error.
-    fn slots_hold(&self) -> std::result::Result<Option<Hold>, String> {
-        panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold()))
+    /// Whether the slots count every slot busy, apart from any volume's hold; a count that
+    /// panics reads as not busy, and the hold check reports that panic.
+    pub(super) fn slots_all_busy(&self) -> bool {
+        panic::catch_unwind(AssertUnwindSafe(|| self.slots.every_slot_busy())).unwrap_or(false)
+    }
+
+    /// Whether `hold` leaves every slot busy: it says so itself, or it is a build volume's floor,
+    /// which the slots read before their count, and the count apart from it is full. Any other
+    /// hold, such as the gate's marker, says nothing of the slots beneath it.
+    pub(super) fn busy_under(&self, hold: &Hold) -> bool {
+        lock_slots::is_all_busy(hold) || (lock_slots::is_below_floor(hold) && self.slots_all_busy())
+    }
+
+    /// Whether the slots' hold on `disk` leaves every slot busy, as [`Shared::busy_under`]
+    /// reads it; a hold check that panics reads as not busy, and the head's own check reports it.
+    pub(super) fn slots_busy(&self) -> bool {
+        match panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold())) {
+            Ok(Some(hold)) => self.busy_under(&hold),
+            _ => false,
+        }
+    }
+
+    /// What holds a run on each build volume, for a list with no run queued: each distinct
+    /// reason once, in the config's order, so a volume under its floor is named while another has
+    /// room. The first goes through [`Shared::with_slots_wait`]; a hold check that fails gives its
+    /// error alone.
+    fn volumes_hold(&self, inner: &mut Inner) -> Option<String> {
+        let mut holds: Vec<Hold> = Vec::new();
+        for volume in self.config.build_volumes() {
+            match self.slots_hold_on(volume) {
+                Ok(Some(hold)) if !holds.iter().any(|seen| seen.reason == hold.reason) => {
+                    holds.push(hold);
+                }
+                Ok(_) => {}
+                Err(why) => return Some(why),
+            }
+        }
+        let mut holds = holds.into_iter();
+        let first = self.with_slots_wait(inner, holds.next()?).reason;
+        Some(holds.fold(first, |shown, hold| format!("{shown}; {}", hold.reason)))
+    }
+
+    /// The slots' hold check for a run whose own build folder lies on `volume`, with a panic
+    /// turned into an error.
+    fn slots_hold_on(&self, volume: &Path) -> std::result::Result<Option<Hold>, String> {
+        panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold_on(volume)))
             .map_err(|_| "the slots' hold check panicked".to_string())
+    }
+
+    /// The build volume queued run `id`'s own build folder lies on, as its submit check found
+    /// it; the config's `disk` for a run the queue no longer holds.
+    fn run_volume(&self, inner: &Inner, id: RunId) -> PathBuf {
+        inner.admitted.get(&id).map_or_else(
+            || self.config.disk.clone(),
+            |q| q.admitted.build_volume.clone(),
+        )
+    }
+
+    /// Moves to the head the first queued run behind it that builds on another build volume
+    /// than `held`, the head's, and that neither the slots' hold on its own volume nor the
+    /// gate's job for a Tauri run keeps waiting now: a volume other than `disk` under the floor,
+    /// or not mounted, holds only the runs on it, while `disk` under it holds every run. False when no run qualifies, so a hold every run shares moves
+    /// nothing. Each volume's hold is read once. The generation moves, so a head read under way
+    /// starts nothing. A hold check that panics moves nothing; the head's own check reports it.
+    fn promote_past_volume(&self, inner: &mut Inner, held: &Path) -> bool {
+        if self.config.build_volumes().len() < 2 {
+            return false;
+        }
+        let mut open: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        let mut found = None;
+        for (at, id) in inner.queue.iter().enumerate().skip(1) {
+            let volume = self.run_volume(inner, *id);
+            if volume == held || self.tauri_hold(inner, *id).is_some() {
+                continue;
+            }
+            let free = *open
+                .entry(volume)
+                .or_insert_with_key(|volume| matches!(self.slots_hold_on(volume), Ok(None)));
+            if free {
+                found = Some(at);
+                break;
+            }
+        }
+        let Some(id) = found.and_then(|at| inner.queue.remove(at)) else {
+            return false;
+        };
+        inner.queue.push_front(id);
+        inner.volume_passer = Some(id);
+        inner.generation = inner.generation.wrapping_add(1);
+        true
     }
 
     /// The session and holder `credential` was issued to, when the issuer accepts it and
@@ -2955,6 +3093,10 @@ impl Shared {
             return Head::Next;
         }
         if self.head_held_at(inner, id, now) {
+            // A run on another build volume moved ahead of a head its own volume holds.
+            if inner.queue.front() != Some(&id) {
+                return Head::Next;
+            }
             // Only the gate's job holds a Tauri run alone, so a run behind it that is no Tauri
             // run goes first rather than wait the whole job out.
             let tauri = inner.hold.as_deref() == Some(super::operator_job::TAURI_WAITS_FOR_GATE);
@@ -2998,7 +3140,8 @@ impl Shared {
             Ok(Some(hold)) => {
                 // Every slot busy keeps the slots' own hold, so lost slots and other holders'
                 // locks past the waiting limit are judged as they are with no job live.
-                let hold = match self.slots_hold() {
+                let volume = self.run_volume(inner, id);
+                let hold = match self.slots_hold_on(&volume) {
                     Ok(Some(slots)) if lock_slots::is_all_busy(&slots) => slots,
                     Ok(_) => hold,
                     Err(why) => {
@@ -3016,8 +3159,13 @@ impl Shared {
                 return true;
             }
         }
-        match self.slots_hold() {
+        let volume = self.run_volume(inner, id);
+        match self.slots_hold_on(&volume) {
             Ok(Some(hold)) => {
+                // The caller sees the head moved and reads the new one.
+                if self.promote_past_volume(inner, &volume) {
+                    return true;
+                }
                 let hold = self.with_slots_wait_at(inner, hold, now);
                 self.set_hold(inner, id, hold);
                 true
@@ -3070,6 +3218,10 @@ impl Shared {
             return Admission::Next;
         }
         if self.head_held(inner, id) {
+            // A run on another build volume moved ahead of a head its own volume holds.
+            if inner.queue.front() != Some(&id) {
+                return Admission::Next;
+            }
             return Admission::Idle;
         }
         // Before the admitting write and the take, so a refused run holds no claim.
@@ -3101,10 +3253,8 @@ impl Shared {
         // Under the lock that just asked [`Shared::head_held`], so the take counts against the same
         // limit the hold check read.
         let cap = self.beside_cap(inner);
-        let take = || match cap {
-            Some(cap) => self.slots.take_within(&holder, cap),
-            None => self.slots.take(&holder),
-        };
+        let volume = admitted.build_volume.clone();
+        let take = || self.slots.take_on(&holder, cap, &volume);
         let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(take)) else {
             // The take may have left its lock in place, so the claim is kept; a slot set that
             // panics is not trusted with the next run.
@@ -3479,7 +3629,7 @@ impl Shared {
             Some(reason) => Hold::new(reason),
             None => match self.beside_hold(inner) {
                 Ok(Some(hold)) => hold,
-                _ => match self.slots_hold() {
+                _ => match self.slots_hold_on(&self.run_volume(inner, id)) {
                     Ok(Some(hold)) => hold,
                     _ => Hold::new("no free slot"),
                 },
@@ -3490,16 +3640,25 @@ impl Shared {
     }
 
     /// Shows `hold`'s reason, audited with its detail once per reason, so a measured value that
-    /// moves under one hold adds no line.
+    /// moves under one hold adds no line. A head held again for the reason its last line named,
+    /// after a run on another build volume moved ahead of it and started, adds no line either.
     fn set_hold(&self, inner: &mut Inner, id: RunId, hold: Hold) {
         let Hold { reason, detail } = hold;
-        if inner.hold.as_deref() != Some(reason.as_str()) {
+        if inner.hold.as_deref() == Some(reason.as_str()) {
+            return;
+        }
+        let audited = inner
+            .held_audited
+            .as_ref()
+            .is_some_and(|(at, said)| *at == id && *said == reason);
+        if !audited {
             self.audit.write(
                 "held",
                 with_detail(json!({ "id": id.to_string(), "reason": reason }), detail),
             );
-            inner.hold = Some(reason);
+            inner.held_audited = Some((id, reason.clone()));
         }
+        inner.hold = Some(reason);
     }
 
     /// Audits a gate marker that stands past the slots' limit, once per marker file instance. A
@@ -4362,10 +4521,7 @@ impl Shared {
                 None => match self.beside_hold(&inner) {
                     Ok(Some(hold)) => Some(hold.reason),
                     Err(why) => Some(why),
-                    Ok(None) => match self.slots_hold() {
-                        Ok(hold) => hold.map(|hold| self.with_slots_wait(&mut inner, hold).reason),
-                        Err(why) => Some(why),
-                    },
+                    Ok(None) => self.volumes_hold(&mut inner),
                 },
             }
         } else {

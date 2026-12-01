@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { openIngest } from "./graph-frame";
 import { pressOn } from "./press-on";
 import { expect, type Page, test } from "./protocol-capture";
 import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
@@ -12,7 +13,8 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
  * devserver. A text file with no parser is split as plain text by default,
  * so what still refuses is a paged document no reader takes: a repo holding
  * an `.epub` file refuses the whole ingest with an alert naming the file; the
- * same call with `*.epub` left out ingests. The type and prompt set start empty and required; the set
+ * same call with `*.epub` left out ingests. The type and prompt set start
+ * empty and required; the set
  * fills only from the user's saved choice for the chosen type. Every file the
  * walk leaves out before routing is named, in the refusal and in the summary.
  *
@@ -63,7 +65,8 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
   ).toEqual([]);
 }
 
-const FORM = '[aria-label="Ingest a repository"]';
+/** The ingest form, by its role: the bar's button has the same name. */
+const FORM = 'form[aria-label="Ingest a repository"]';
 
 test.describe("ingest refuses what it cannot parse", () => {
   // Made and removed per worker: a module-level tree would outlive its own
@@ -98,6 +101,7 @@ test.describe("ingest refuses what it cannot parse", () => {
   }, testInfo) => {
     await allowCors(page);
     await page.goto(GRAPH_URL);
+    await openIngest(page);
     const type = page.getByRole("combobox", { name: "Type", exact: true });
     const set = page.getByRole("combobox", { name: "Prompt set", exact: true });
     await expect(type).toBeVisible({ timeout: 30_000 });
@@ -128,6 +132,7 @@ test.describe("ingest refuses what it cannot parse", () => {
 
     await allowCors(page);
     await page.goto(GRAPH_URL);
+    await openIngest(page);
     const type = page.getByRole("combobox", { name: "Type", exact: true });
     await expect(type).toBeEnabled({ timeout: 30_000 });
     await type.selectOption("code");
@@ -152,6 +157,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await allowCors(page);
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
+    await openIngest(page);
     const type = page.getByRole("combobox", { name: "Type", exact: true });
     await expect(type).toBeEnabled({ timeout: 30_000 });
 
