@@ -12,8 +12,10 @@
  * focusing or clicking the box opens it again. A hit
  * the view does not draw (a kind the view filters out) selects its nearest
  * container the view does draw, and its row says so; with no such container
- * the hit is selected alone and the row says nothing is drawn to show. In the
- * narrow band the box sits in the bar and the list opens under the bar.
+ * the hit is selected alone and the row says nothing is drawn to show. In a
+ * frame the field sits in the bar or the wide band's search row, the kind
+ * filter in its own place beside it (on the phone, the bar's second row), and
+ * the list opens under the row.
  *
  * NO SILENT CAPS: a truncated result page shows an explicit
  * load-more with honest counts; a drained page shows none. Empty results render
@@ -34,7 +36,8 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { NodeId } from "@/lib/hylla";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useGraphBar, useGraphLayout } from "./graphLayout";
+import { createPortal } from "react-dom";
+import { useGraphBar, useGraphHosts } from "./graphLayout";
 import {
   type HitWhereParts,
   hitWhere,
@@ -119,7 +122,8 @@ function HitName({
  */
 export interface SearchPaneProps {
   focusNode: (id: NodeId) => boolean;
-  /** Drawn in the narrow band's bar: one row, its list under the bar. */
+  /** Drawn in a row of the frame: the bar or the wide band's search row,
+   * with its list under the row. */
   inBar?: boolean;
 }
 
@@ -165,21 +169,26 @@ export function SearchPane({
   /** The list shows until a pick lands on its node. */
   const [listOpen, setListOpen] = useState(true);
   const bar = useGraphBar();
-  const phone = useGraphLayout().band === "phone";
+  /** Where the kind filter is drawn, apart from the field, in a frame. */
+  const kindHost = useGraphHosts()?.kind ?? null;
   const sectionRef = useRef<HTMLElement | null>(null);
-  // A press outside the box and its list closes the list, as a popover's does.
+  // A press outside the box, its kind filter and its list closes the list, as
+  // a popover's does.
   useEffect(() => {
     if (!listOpen) return;
     const onPress = (event: PointerEvent): void => {
       const target = event.target;
-      if (target instanceof Node && sectionRef.current?.contains(target))
+      if (
+        target instanceof Node &&
+        (sectionRef.current?.contains(target) || kindHost?.contains(target))
+      )
         return;
       setListOpen(false);
     };
     document.addEventListener("pointerdown", onPress, { capture: true });
     return () =>
       document.removeEventListener("pointerdown", onPress, { capture: true });
-  }, [listOpen]);
+  }, [listOpen, kindHost]);
   const viewIds = useMemo(
     () => new Map((view?.nodes ?? []).map((n) => [n.id, n.name])),
     [view],
@@ -259,16 +268,35 @@ export function SearchPane({
       showEmpty ||
       hits.length > 0);
 
+  const kindFilter = (
+    <label className={kindHost === null ? "block" : "w-full min-w-0"}>
+      <span className="sr-only">Filter by kind</span>
+      <select
+        value={kind}
+        onChange={(e) => {
+          setKind(e.target.value);
+          setListOpen(true);
+        }}
+        aria-label="Filter by kind"
+        data-testid="search-kind"
+        className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-label"
+      >
+        <option value={ANY}>Any kind</option>
+        {kindOptions.map((k) => (
+          <option key={k} value={k}>
+            {k}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
   return (
     <section
       className={
         inBar
           ? "flex min-w-0 flex-1 items-center gap-1"
-          : `pointer-events-auto absolute left-1/2 ${
-              // On the phone the artifact toggle holds the top-left corner,
-              // so the box starts under it rather than over it.
-              phone ? "top-14" : "top-3"
-            } z-20 flex w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 flex-col gap-2 rounded-md border border-border bg-background/95 p-2 shadow-lg backdrop-blur`
+          : "pointer-events-auto absolute top-3 left-1/2 z-20 flex w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 flex-col gap-2 rounded-md border border-border bg-background/95 p-2 shadow-lg backdrop-blur"
       }
       ref={sectionRef}
       aria-label="Search the graph"
@@ -308,26 +336,7 @@ export function SearchPane({
         data-testid="search-input"
       />
 
-      <label className={inBar ? "w-28 shrink-0" : "block"}>
-        <span className="sr-only">Filter by kind</span>
-        <select
-          value={kind}
-          onChange={(e) => {
-            setKind(e.target.value);
-            setListOpen(true);
-          }}
-          aria-label="Filter by kind"
-          data-testid="search-kind"
-          className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-label"
-        >
-          <option value={ANY}>Any kind</option>
-          {kindOptions.map((k) => (
-            <option key={k} value={k}>
-              {k}
-            </option>
-          ))}
-        </select>
-      </label>
+      {kindHost === null ? kindFilter : createPortal(kindFilter, kindHost)}
 
       {showList && (
         <div

@@ -11,9 +11,11 @@ import {
   fitTarget,
   focusTarget,
   frameBox,
+  frameKey,
   outsidePick,
   PHONE_PINNED_SHARE,
   PHONE_SHEET_SHARE,
+  reframeFor,
   SHEET_AT_CAP,
   SHEET_MARGIN_PX,
   type Sides,
@@ -420,10 +422,9 @@ describe("fitTarget", () => {
       (view.height * (1 - 2 * padding)) / ((y1 - y0) * view.pxPerUnitAtZoom1),
     );
   }
-  const scene = (positions: number[], sizes?: number[], chain = false) => ({
+  const scene = (positions: number[], sizes?: number[]) => ({
     positions,
     pointSizes: sizes ?? positions.filter((_, i) => i % 2 === 0).map(() => 5),
-    chain,
   });
 
   it("never fits a one-point graph past the zoom ceiling", () => {
@@ -454,12 +455,20 @@ describe("fitTarget", () => {
     expect(fitTarget(scene([0, 0], [0]), view)).toEqual([]);
   });
 
-  it("frames a pinned chain into the upper half on a phone, never a whole graph", () => {
+  it("frames a pinned chain and a whole graph alike into the part a sheet leaves free", () => {
     const phone = { ...view, reserveBelow: 1 as const };
     expect(
-      fitTarget(scene([0, 0, 1000, 800, 9000, 9000], [5, 5, 0], true), phone),
+      fitTarget(scene([0, 0, 1000, 800, 9000, 9000], [5, 5, 0]), phone),
     ).toEqual([0, 0, 1000, 1600]);
+    // The first fit and "Lay out again" under an open sheet: the graph sits
+    // above the sheet, not half under it.
     expect(fitTarget(scene([0, 0, 1000, 800]), phone)).toEqual([
+      0, 0, 1000, 1600,
+    ]);
+  });
+
+  it("frames a whole graph into the full canvas when nothing covers it", () => {
+    expect(fitTarget(scene([0, 0, 1000, 800]), view)).toEqual([
       0, 0, 1000, 800,
     ]);
   });
@@ -467,7 +476,7 @@ describe("fitTarget", () => {
   it("keeps a chain's right edge left of the info box beside a wide canvas", () => {
     const side = { ...view, reserveRight: 1 as const, reserveRightShare: 0.25 };
     const box = fitTarget(
-      scene([0, 0, 1000, 800, 9000, 9000], [5, 5, 0], true),
+      scene([0, 0, 1000, 800, 9000, 9000], [5, 5, 0]),
       side,
     );
     const [x0, , x1] = box;
@@ -478,16 +487,14 @@ describe("fitTarget", () => {
     expect(left + zoom * (1000 - x0)).toBeLessThanOrEqual(
       view.width * (1 - 0.25),
     );
-    // A whole graph keeps the full canvas.
-    expect(fitTarget(scene([0, 0, 1000, 800]), side)).toEqual([
-      0, 0, 1000, 800,
-    ]);
+    // A whole graph keeps clear of the box too.
+    expect(fitTarget(scene([0, 0, 1000, 800]), side)).toEqual(box);
   });
 
   it("keeps a chain's lower edge at the top of the share a box covers", () => {
     const covered = { ...view, reserveBelow: 1 as const, reserveShare: 0.45 };
     const [, y0, , y1] = fitTarget(
-      scene([0, 0, 1000, 800, 9000, 9000], [5, 5, 0], true),
+      scene([0, 0, 1000, 800, 9000, 9000], [5, 5, 0]),
       covered,
     );
     expect(y0).toBe(0);
@@ -536,9 +543,7 @@ describe("frameBox on a canvas with no size", () => {
       },
     ]) {
       expect(frameBox([0, 0, 400, 300], v)).toEqual([]);
-      expect(
-        fitTarget({ positions: [0, 0], pointSizes: [5], chain: true }, v),
-      ).toEqual([]);
+      expect(fitTarget({ positions: [0, 0], pointSizes: [5] }, v)).toEqual([]);
     }
   });
 });
@@ -815,5 +820,29 @@ describe("the node's info box is shown", () => {
     expect(sheetOpen(true, null)).toBe(false);
     // The comparison preview has no sheet, so its legend stays.
     expect(sheetOpen(false, "X")).toBe(false);
+  });
+});
+
+describe("the camera after a resize or a band change", () => {
+  const at = { settled: true, last: "500x400:narrow", now: "800x400:wide" };
+
+  it("refits once when the person has not moved the camera since the last fit", () => {
+    expect(reframeFor({ ...at, userMoved: false })).toBe("fit");
+  });
+
+  it("keeps the person's view once they moved the camera, with the selection kept in view", () => {
+    expect(reframeFor({ ...at, userMoved: true })).toBe("keep");
+  });
+
+  it("does nothing for the same size and band, or while a layout runs", () => {
+    expect(reframeFor({ ...at, now: at.last, userMoved: false })).toBe("none");
+    expect(reframeFor({ ...at, settled: false, userMoved: false })).toBe(
+      "none",
+    );
+  });
+
+  it("keys a frame by the canvas's size and the band", () => {
+    expect(frameKey(500.4, 400, "narrow")).toBe("500x400:narrow");
+    expect(frameKey(500, 400, "wide")).not.toBe(frameKey(500, 400, "narrow"));
   });
 });

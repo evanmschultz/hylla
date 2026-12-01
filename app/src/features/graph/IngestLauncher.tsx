@@ -16,12 +16,7 @@ import {
   type WireErrorBody,
 } from "@/lib/hylla";
 import * as React from "react";
-import {
-  barBoxClass,
-  barBoxId,
-  useGraphBar,
-  useGraphLayout,
-} from "./graphLayout";
+import { barBoxId, InHost, useGraphBar, useGraphLayout } from "./graphLayout";
 
 /** Trailing path segment → artifact id (basename); trailing slashes stripped. */
 function basename(p: string): string {
@@ -246,16 +241,16 @@ function ignoreFixes(body: WireErrorBody | undefined): boolean {
  * renders as a short alert: its first line, then the detail lines, folded
  * when long.
  *
- * Where it floats over the bottom of the graph (the wide and phone bands) it
- * rests as its path row only, so it covers none of the status column above
- * it; the rest of the form opens while the reader is in it or has typed a
- * path. In the narrow band it is a box behind its bar button, whole.
+ * In the wide band's docked column it rests as its path row only; the rest of
+ * the form opens while the reader is in it or has typed a path. In the narrow
+ * and phone bands it is a box behind its bar button, whole, and that button
+ * shows a running ingest, so the run is never hidden by a closed box.
  */
 export function IngestLauncher({
   client: injected,
 }: {
   client?: HyllaClient;
-} = {}): React.ReactElement {
+} = {}): React.ReactNode {
   const clientRef = React.useRef<HyllaClient | null>(injected ?? null);
   clientRef.current ??= createHyllaClient();
   const client = clientRef.current;
@@ -385,280 +380,290 @@ export function IngestLauncher({
 
   const layout = useGraphLayout();
   const bar = useGraphBar();
+  const { setIngestRun } = bar;
+  const run = busy
+    ? `running, ${spokenDuration(now - startedAt)} so far`
+    : null;
+  React.useEffect(() => {
+    setIngestRun(run);
+  }, [run, setIngestRun]);
+  React.useEffect(() => () => setIngestRun(null), [setIngestRun]);
   const [inside, setInside] = React.useState(false);
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const refusal = error ? splitRefusal(error) : null;
   const whole = layout.bar || inside || repo !== "" || busy;
-  const rootClass = layout.bar
-    ? barBoxClass("ingest", bar.open)
-    : "fixed bottom-4 left-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2 rounded-lg border bg-card p-2 shadow-sm";
   const selectClass =
     "h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-label focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
-    <div
-      ref={rootRef}
-      id={barBoxId("ingest")}
-      className={rootClass}
-      data-testid="ingest-launcher"
-    >
-      <form
-        onSubmit={submit}
-        onFocus={() => setInside(true)}
-        onBlur={(event) => {
-          const next = event.relatedTarget;
-          if (next instanceof Node && rootRef.current?.contains(next)) return;
-          setInside(false);
-        }}
+    <InHost part="ingest">
+      <div
+        ref={rootRef}
+        id={barBoxId("ingest")}
         className="flex flex-col gap-2"
-        aria-label="Ingest a repository"
+        data-testid="ingest-launcher"
       >
-        <div className="flex gap-2">
-          <Input
-            value={repo}
-            onChange={(e) => setRepo(e.target.value)}
-            placeholder="/path/to/repo"
-            aria-label="Repository path to ingest"
-            data-testid="ingest-repo-input"
-            disabled={busy}
-          />
-          <Button
-            type="submit"
-            disabled={busy || repo.trim() === "" || !type || !promptSet}
-            data-testid="ingest-submit"
-          >
-            Ingest
-          </Button>
-        </div>
-        {/* The rest of the form: hidden while it rests as its path row. */}
-        <div
-          className={whole ? "contents" : "hidden"}
-          data-testid="ingest-more"
+        <form
+          onSubmit={submit}
+          onFocus={() => setInside(true)}
+          onBlur={(event) => {
+            const next = event.relatedTarget;
+            if (next instanceof Node && rootRef.current?.contains(next)) return;
+            setInside(false);
+          }}
+          className="flex flex-col gap-2"
+          aria-label="Ingest a repository"
         >
-          <Fold
-            title="Do not ingest untrusted code."
-            className="text-body text-amber-700 dark:text-amber-400"
-            // A warning to heed: bold, at its role's size.
-            labelClassName="font-bold"
-            testId="ingest-untrusted-warning"
-          >
-            <p className="mt-1">
-              Ingest starts language servers, and they run code from the repo.
-            </p>
-          </Fold>
-          {/* Name above select, and the pair wraps: in a docked pane a name
-            beside its select left the select too narrow to show its value. */}
-          <div className="flex flex-wrap gap-2">
-            <label className="flex min-w-36 flex-1 flex-col gap-1 text-label">
-              <span>Type</span>
-              <select
-                value={type}
-                onChange={(e) => {
-                  setType(e.target.value);
-                  setPromptSet(prefill(choices, e.target.value));
-                  setSetChosen(false);
-                }}
-                className={selectClass}
-                data-testid="ingest-type"
-                disabled={busy || !choices}
-                required
-              >
-                <option value="" disabled>
-                  Choose a type
-                </option>
-                {(choices?.artifact_types ?? []).map((t) => (
-                  <option key={t.name} value={t.name} title={t.description}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex min-w-36 flex-1 flex-col gap-1 text-label">
-              <span>Prompt set</span>
-              <select
-                value={promptSet}
-                onChange={(e) => {
-                  setPromptSet(e.target.value);
-                  setSetChosen(true);
-                }}
-                className={selectClass}
-                data-testid="ingest-prompt-set"
-                disabled={busy || serving.length === 0}
-                required
-              >
-                <option value="" disabled>
-                  {!type
-                    ? "Type first"
-                    : serving.length === 0
-                      ? "None fits"
-                      : "Choose one"}
-                </option>
-                {serving.map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          {setChosen && promptSet && promptSet !== saved && (
+          <div className="flex gap-2">
+            <Input
+              value={repo}
+              onChange={(e) => setRepo(e.target.value)}
+              placeholder="/path/to/repo"
+              aria-label="Repository path to ingest"
+              data-testid="ingest-repo-input"
+              disabled={busy}
+            />
             <Button
-              type="button"
-              variant="link"
-              size="sm"
-              className="h-auto self-start p-0"
-              onClick={() => void saveDefault()}
-              data-testid="ingest-save-default"
+              type="submit"
+              disabled={busy || repo.trim() === "" || !type || !promptSet}
+              data-testid="ingest-submit"
             >
-              Remember “{promptSet}” for {type}
+              Ingest
             </Button>
-          )}
-          <Fold
-            title="Leave files out"
-            folded={!ignoreOpen}
-            onFoldedChange={(folded) => setIgnoreOpen(!folded)}
-            className="text-body"
-            labelClassName="text-label"
+          </div>
+          {/* The rest of the form: hidden while it rests as its path row. */}
+          <div
+            className={whole ? "contents" : "hidden"}
+            data-testid="ingest-more"
           >
-            <label htmlFor={ignoreId} className="mt-1 flex flex-col gap-1">
-              <span id={ignoreHintId} className="text-muted-foreground">
-                One pattern per line, for example <code>*.jl</code>. This ingest
-                only.
-              </span>
-              <Textarea
-                id={ignoreId}
-                value={ignore}
-                onChange={(e) => setIgnore(e.target.value)}
-                aria-label="Patterns to leave out"
-                aria-describedby={ignoreHintId}
-                data-testid="ingest-ignore"
-                disabled={busy}
-              />
-            </label>
-          </Fold>
-        </div>
-      </form>
-      {busy && choices && (
-        <div
-          className="rounded-md bg-muted px-2 py-1 text-body"
-          data-testid="ingest-progress"
-        >
-          <p role="status">Ingesting…</p>
-          {/* Outside the live region: a per-second count would be read aloud every second. */}
-          <p data-testid="ingest-elapsed">
-            {spokenDuration(now - startedAt)} so far
-          </p>
-          <p className="text-muted-foreground">
-            Waits up to {spokenDuration(choices.wait_timeout_ms)}.
-          </p>
-        </div>
-      )}
-      {gaveUpAfter !== null && (
-        <Alert data-tone="warning" data-testid="ingest-timeout">
-          <AlertTitle>Stopped waiting</AlertTitle>
-          <AlertDescription>
-            <p data-testid="ingest-timeout-headline">
-              No answer after {spokenDuration(gaveUpAfter)}.
-            </p>
-            <ul className="list-disc pl-4">
-              <li>The ingest may still be running.</li>
-              <li>Check the artifact list before you ingest again.</li>
-            </ul>
-            <Fold title="How to wait longer" className="mt-1">
-              {raiseWaitCommand(gaveUpAfter) === null ? (
-                <p className="mt-1">This is already the longest wait.</p>
-              ) : (
-                <>
-                  <p className="mt-1">
-                    The wait is the{" "}
-                    <code className="font-mono">ingest.wait</code> setting. To
-                    raise it:
-                  </p>
-                  <code className="block break-words font-mono">
-                    {raiseWaitCommand(gaveUpAfter)}
-                  </code>
-                </>
-              )}
+            <Fold
+              title="Do not ingest untrusted code."
+              className="text-body text-amber-700 dark:text-amber-400"
+              // A warning to heed: bold, at its role's size.
+              labelClassName="font-bold"
+              testId="ingest-untrusted-warning"
+            >
+              <p className="mt-1">
+                Ingest starts language servers, and they run code from the repo.
+              </p>
             </Fold>
-          </AlertDescription>
-        </Alert>
-      )}
-      {status && (
-        <div
-          className="rounded-md bg-muted px-2 py-1 text-body"
-          role="status"
-          data-testid="ingest-status"
-        >
-          <p>{status}</p>
-          {notRead && (
-            <>
-              <LeftOut
-                heading="Not read"
-                groups={notRead.groups.filter(
-                  (g) => !READ_ANOTHER_WAY.has(g.reason),
-                )}
-                testId="ingest-not-read"
-              />
-              <LeftOut
-                heading="Read another way"
-                groups={notRead.groups.filter((g) =>
-                  READ_ANOTHER_WAY.has(g.reason),
-                )}
-                testId="ingest-read-another-way"
-              />
-            </>
-          )}
-        </div>
-      )}
-      {unsignalled.length > 0 && (
-        <Alert data-tone="warning" data-testid="ingest-no-ready-signal">
-          <AlertTitle>Edges may be missing</AlertTitle>
-          <AlertDescription>
-            <p>No ready signal declared for:</p>
-            <ul className="list-disc pl-4">
-              {unsignalled.map((s) => (
-                <li key={s.language}>
-                  {s.language} (<code className="font-mono">{s.command}</code>)
-                </li>
-              ))}
-            </ul>
-            <Fold title="What this means" className="mt-1">
-              <ul className="mt-1 list-disc pl-4">
-                <li>A server that is still loading answers empty.</li>
-                <li>Its calls and other cross-file edges are then missing.</li>
-                <li>A ready signal makes the ingest wait for the server.</li>
-              </ul>
-              <p className="mt-1">To declare one:</p>
-              <code className="block break-words font-mono">
-                hylla lsp add &lt;language&gt; --ready-signal
-              </code>
-            </Fold>
-          </AlertDescription>
-        </Alert>
-      )}
-      {refusal && (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          data-testid="ingest-error"
-        >
-          <AlertTitle>Ingest blocked</AlertTitle>
-          <AlertDescription>
-            <p data-testid="ingest-error-headline">
-              {withCode(refusal.headline)}
-            </p>
-            {refusal.lineCount > 0 &&
-              refusal.lineCount <= DETAIL_LINES_SHOWN && (
-                <RefusalSections sections={refusal.sections} />
-              )}
-            {refusal.lineCount > DETAIL_LINES_SHOWN && (
-              <Fold title={`All ${refusal.lineCount} lines`} className="mt-1">
-                <RefusalSections sections={refusal.sections} />
-              </Fold>
+            {/* Name above select, and the pair wraps: in a docked pane a name
+            beside its select left the select too narrow to show its value. */}
+            <div className="flex flex-wrap gap-2">
+              <label className="flex min-w-36 flex-1 flex-col gap-1 text-label">
+                <span>Type</span>
+                <select
+                  value={type}
+                  onChange={(e) => {
+                    setType(e.target.value);
+                    setPromptSet(prefill(choices, e.target.value));
+                    setSetChosen(false);
+                  }}
+                  className={selectClass}
+                  data-testid="ingest-type"
+                  disabled={busy || !choices}
+                  required
+                >
+                  <option value="" disabled>
+                    Choose a type
+                  </option>
+                  {(choices?.artifact_types ?? []).map((t) => (
+                    <option key={t.name} value={t.name} title={t.description}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex min-w-36 flex-1 flex-col gap-1 text-label">
+                <span>Prompt set</span>
+                <select
+                  value={promptSet}
+                  onChange={(e) => {
+                    setPromptSet(e.target.value);
+                    setSetChosen(true);
+                  }}
+                  className={selectClass}
+                  data-testid="ingest-prompt-set"
+                  disabled={busy || serving.length === 0}
+                  required
+                >
+                  <option value="" disabled>
+                    {!type
+                      ? "Type first"
+                      : serving.length === 0
+                        ? "None fits"
+                        : "Choose one"}
+                  </option>
+                  {serving.map((s) => (
+                    <option key={s.name} value={s.name}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {setChosen && promptSet && promptSet !== saved && (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto self-start p-0"
+                onClick={() => void saveDefault()}
+                data-testid="ingest-save-default"
+              >
+                Remember “{promptSet}” for {type}
+              </Button>
             )}
-          </AlertDescription>
-        </Alert>
-      )}
-    </div>
+            <Fold
+              title="Leave files out"
+              folded={!ignoreOpen}
+              onFoldedChange={(folded) => setIgnoreOpen(!folded)}
+              className="text-body"
+              labelClassName="text-label"
+            >
+              <label htmlFor={ignoreId} className="mt-1 flex flex-col gap-1">
+                <span id={ignoreHintId} className="text-muted-foreground">
+                  One pattern per line, for example <code>*.jl</code>. This
+                  ingest only.
+                </span>
+                <Textarea
+                  id={ignoreId}
+                  value={ignore}
+                  onChange={(e) => setIgnore(e.target.value)}
+                  aria-label="Patterns to leave out"
+                  aria-describedby={ignoreHintId}
+                  data-testid="ingest-ignore"
+                  disabled={busy}
+                />
+              </label>
+            </Fold>
+          </div>
+        </form>
+        {busy && choices && (
+          <div
+            className="rounded-md bg-muted px-2 py-1 text-body"
+            data-testid="ingest-progress"
+          >
+            <p role="status">Ingesting…</p>
+            {/* Outside the live region: a per-second count would be read aloud every second. */}
+            <p data-testid="ingest-elapsed">
+              {spokenDuration(now - startedAt)} so far
+            </p>
+            <p className="text-muted-foreground">
+              Waits up to {spokenDuration(choices.wait_timeout_ms)}.
+            </p>
+          </div>
+        )}
+        {gaveUpAfter !== null && (
+          <Alert data-tone="warning" data-testid="ingest-timeout">
+            <AlertTitle>Stopped waiting</AlertTitle>
+            <AlertDescription>
+              <p data-testid="ingest-timeout-headline">
+                No answer after {spokenDuration(gaveUpAfter)}.
+              </p>
+              <ul className="list-disc pl-4">
+                <li>The ingest may still be running.</li>
+                <li>Check the artifact list before you ingest again.</li>
+              </ul>
+              <Fold title="How to wait longer" className="mt-1">
+                {raiseWaitCommand(gaveUpAfter) === null ? (
+                  <p className="mt-1">This is already the longest wait.</p>
+                ) : (
+                  <>
+                    <p className="mt-1">
+                      The wait is the{" "}
+                      <code className="font-mono">ingest.wait</code> setting. To
+                      raise it:
+                    </p>
+                    <code className="block break-words font-mono">
+                      {raiseWaitCommand(gaveUpAfter)}
+                    </code>
+                  </>
+                )}
+              </Fold>
+            </AlertDescription>
+          </Alert>
+        )}
+        {status && (
+          <div
+            className="rounded-md bg-muted px-2 py-1 text-body"
+            role="status"
+            data-testid="ingest-status"
+          >
+            <p>{status}</p>
+            {notRead && (
+              <>
+                <LeftOut
+                  heading="Not read"
+                  groups={notRead.groups.filter(
+                    (g) => !READ_ANOTHER_WAY.has(g.reason),
+                  )}
+                  testId="ingest-not-read"
+                />
+                <LeftOut
+                  heading="Read another way"
+                  groups={notRead.groups.filter((g) =>
+                    READ_ANOTHER_WAY.has(g.reason),
+                  )}
+                  testId="ingest-read-another-way"
+                />
+              </>
+            )}
+          </div>
+        )}
+        {unsignalled.length > 0 && (
+          <Alert data-tone="warning" data-testid="ingest-no-ready-signal">
+            <AlertTitle>Edges may be missing</AlertTitle>
+            <AlertDescription>
+              <p>No ready signal declared for:</p>
+              <ul className="list-disc pl-4">
+                {unsignalled.map((s) => (
+                  <li key={s.language}>
+                    {s.language} (<code className="font-mono">{s.command}</code>
+                    )
+                  </li>
+                ))}
+              </ul>
+              <Fold title="What this means" className="mt-1">
+                <ul className="mt-1 list-disc pl-4">
+                  <li>A server that is still loading answers empty.</li>
+                  <li>
+                    Its calls and other cross-file edges are then missing.
+                  </li>
+                  <li>A ready signal makes the ingest wait for the server.</li>
+                </ul>
+                <p className="mt-1">To declare one:</p>
+                <code className="block break-words font-mono">
+                  hylla lsp add &lt;language&gt; --ready-signal
+                </code>
+              </Fold>
+            </AlertDescription>
+          </Alert>
+        )}
+        {refusal && (
+          <Alert
+            variant="destructive"
+            data-tone="error"
+            data-testid="ingest-error"
+          >
+            <AlertTitle>Ingest blocked</AlertTitle>
+            <AlertDescription>
+              <p data-testid="ingest-error-headline">
+                {withCode(refusal.headline)}
+              </p>
+              {refusal.lineCount > 0 &&
+                refusal.lineCount <= DETAIL_LINES_SHOWN && (
+                  <RefusalSections sections={refusal.sections} />
+                )}
+              {refusal.lineCount > DETAIL_LINES_SHOWN && (
+                <Fold title={`All ${refusal.lineCount} lines`} className="mt-1">
+                  <RefusalSections sections={refusal.sections} />
+                </Fold>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+      </div>
+    </InHost>
   );
 }

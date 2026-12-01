@@ -2,10 +2,9 @@
  * Artifact picker (FE3) — lists every ingested artifact (+ a whole-corpus
  * option) with live `graph_stats`/`enrichment_coverage`, and drives
  * {@link useGraphStore.scope} via {@link useArtifacts}'s scope-switch actions.
- * Top-left so it is reachable over every {@link GraphPage} lifecycle state,
- * mirroring {@link IngestLauncher}'s always-mounted placement: a box in the
- * wide band, behind a toggle on the phone, and behind its bar button in the
- * narrow band.
+ * Always mounted, as {@link IngestLauncher} is, so it is reachable in every
+ * {@link GraphPage} lifecycle state: the first box of the wide band's docked
+ * column, and behind its bar button in the narrow and phone bands.
  *
  * Coverage renders `Math.round(ratio * 100)` — `0` is a HONEST reading (empty
  * scope or zero summarized nodes, `hylla_fe_api::EnrichmentCoverage` docs
@@ -14,8 +13,8 @@
  * row) renders an explicit "—" placeholder instead of a stale/misleading
  * number.
  *
- * Per-row stats/coverage load LAZILY via `IntersectionObserver` (rooted at the
- * scrollable pane) — {@link useArtifacts.requestStats} fires once a row
+ * Per-row stats/coverage load LAZILY via `IntersectionObserver` (against the
+ * viewport, which the scrolling column or box around the pane clips) — {@link useArtifacts.requestStats} fires once a row
  * scrolls into view, so cost tracks the viewport (~5-8 rows) not the full
  * corpus (see that hook's doc for the live-proven devserver-saturation this
  * replaces). The observer stays DORMANT until the MAIN graph view leaves
@@ -31,7 +30,7 @@ import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import type { ArtifactRef, HyllaClient } from "@/lib/hylla";
 import * as React from "react";
-import { barBoxClass, useGraphBar, useGraphLayout } from "./graphLayout";
+import { InHost, useGraphBar, useGraphLayout } from "./graphLayout";
 import { useGraphStore } from "./store";
 import { useArtifacts } from "./useArtifacts";
 
@@ -59,32 +58,19 @@ export default function ArtifactPane({
 }: {
   /** Injected client (tests); defaults to auto-detect. */
   client?: HyllaClient;
-} = {}): React.ReactElement {
+} = {}): React.ReactNode {
   const { rows, status, error, requestStats, selectArtifact, selectCorpus } =
     useArtifacts(client);
   const scope = useGraphStore((s) => s.scope);
   const graphStatus = useGraphStore((s) => s.status);
-  const [mobileOpen, setMobileOpen] = React.useState(false);
-  const { band } = useGraphLayout();
+  const { bar: inBar } = useGraphLayout();
   const bar = useGraphBar();
-  /** Closes the picker where it is a toggle's or the bar's box. */
-  const closePicker = (): void => {
-    setMobileOpen(false);
-    bar.setOpen(null);
-  };
-  const phone = band === "phone";
-  // Half the graph's height at most, not full: in the wide band this box
-  // floats over the canvas, so a full-height one grows down across the
-  // graph's own status column.
-  const paneClass =
-    band === "narrow"
-      ? barBoxClass("artifacts", bar.open)
-      : `${phone && !mobileOpen ? "hidden" : "flex"} fixed left-4 top-4 z-40 max-h-[50%] w-64 flex-col gap-2 overflow-y-auto rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur`;
+  /** Closes the picker where it is the bar's box; its button takes focus. */
+  const closePicker = (): void => bar.closeBox();
   // The main graph view has left its initial bootstrap window (ready/empty/
   // error all count — only `idle`/`loading` gate the picker's own fetches).
   const graphSettled = graphStatus !== "idle" && graphStatus !== "loading";
 
-  const paneRef = React.useRef<HTMLElement | null>(null);
   const observerRef = React.useRef<IntersectionObserver | null>(null);
   const targetRefsRef = React.useRef<Map<Element, ArtifactRef>>(new Map());
   const requestStatsRef = React.useRef(requestStats);
@@ -104,7 +90,7 @@ export default function ArtifactPane({
           observer.unobserve(entry.target); // one-shot: never re-fetch a seen row
         }
       },
-      { root: paneRef.current, threshold: 0 },
+      { root: null, threshold: 0 },
     );
     observerRef.current = observer;
     // Rows that mounted (and registered themselves in `targetRefsRef`) WHILE
@@ -131,29 +117,16 @@ export default function ArtifactPane({
   }
 
   return (
-    <>
-      {phone && (
-        <button
-          type="button"
-          className="fixed left-4 top-4 z-40 rounded-md border bg-background/95 px-3 py-2 text-label uppercase shadow-sm backdrop-blur"
-          aria-controls="artifact-pane"
-          aria-expanded={mobileOpen}
-          onClick={() => setMobileOpen(true)}
-          data-testid="artifact-pane-mobile-toggle"
-        >
-          Artifacts
-        </button>
-      )}
+    <InHost part="artifacts">
       <section
-        ref={paneRef}
         id="artifact-pane"
-        className={paneClass}
+        className="flex min-h-0 flex-col gap-2"
         aria-label="Artifact picker"
         data-testid="artifact-pane"
       >
         <div className="flex items-center justify-between">
           <h2 className="text-section text-muted-foreground">Artifacts</h2>
-          {band !== "wide" && (
+          {inBar && (
             <button
               type="button"
               className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
@@ -286,6 +259,6 @@ export default function ArtifactPane({
           })}
         </ul>
       </section>
-    </>
+    </InHost>
   );
 }

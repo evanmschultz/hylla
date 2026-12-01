@@ -22,7 +22,9 @@ import {
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GraphShell } from "./GraphBar";
 import { IngestLauncher } from "./GraphPage";
+import { graphLayoutFor } from "./graphLayout";
 import {
   MAX_WAIT_MS,
   raiseWaitCommand,
@@ -849,5 +851,37 @@ describe("refusal headings", () => {
       "Or split them as plain text: declare plain_text on this call.",
     ]);
     expect(lines[0].className).not.toContain("font-semibold");
+  });
+});
+
+describe("a running ingest in the bar's bands", () => {
+  it("shows on the Ingest button while its box is closed, and goes when it ends", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const d = desktopWith(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await act(async () => {
+      render(
+        <GraphShell layout={graphLayoutFor(375, 667)}>
+          <IngestLauncher client={d.client} />
+        </GraphShell>,
+      );
+    });
+    await choose("ingest-type", "code");
+    await ingest("/work/repo");
+    const button = screen.getByTestId("graph-bar-ingest");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.getAttribute("aria-label")).toMatch(
+      /^Ingest a repository: running, .+ so far$/,
+    );
+    expect(screen.getByTestId("graph-bar-ingest-running")).toBeTruthy();
+    await act(async () => {
+      finish({ nodes_written: 1, not_read: { groups: [] } });
+    });
+    expect(button.getAttribute("aria-label")).toBe("Ingest a repository");
+    expect(screen.queryByTestId("graph-bar-ingest-running")).toBeNull();
   });
 });

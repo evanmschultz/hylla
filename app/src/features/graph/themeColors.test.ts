@@ -13,6 +13,7 @@ import {
   OTHER_KIND_COLOR,
   pickHueCss,
   type Rgba,
+  readRootGraphColors,
   rootColorMode,
   themeSignature,
 } from "./themeColors";
@@ -376,5 +377,21 @@ describe("rootColorMode", () => {
     expect(rootColorMode(root)).toBe("light");
     root.style.colorScheme = "dark";
     expect(rootColorMode(root)).toBe("dark");
+  });
+});
+
+describe("the canvas colour on a live theme switch", () => {
+  it("is read from the theme's --background token, so a switch changes it at once", () => {
+    const root = document.documentElement;
+    const before = root.getAttribute("style");
+    try {
+      root.style.setProperty("--background", "#ffffff");
+      expect(readRootGraphColors().background).toEqual([1, 1, 1, 1]);
+      root.style.setProperty("--background", "#000000");
+      expect(readRootGraphColors().background).toEqual([0, 0, 0, 1]);
+    } finally {
+      if (before === null) root.removeAttribute("style");
+      else root.setAttribute("style", before);
+    }
   });
 });

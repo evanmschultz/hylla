@@ -6,17 +6,23 @@
  * Three bands, by the container's width in rem (sizes follow the reader's text
  * size and zoom):
  *
- * - wide, from {@link WIDE_FROM_REM}: the page as designed. The artifact
- *   picker, the status and legend column and the concepts box float at the
- *   left, the search box in the middle, the info box at the right edge.
+ * - wide, from {@link WIDE_FROM_REM}: one docked column at the left holds the
+ *   graph's boxes, stacked; the search field sits at the top of the canvas
+ *   area beside it; the info box is docked at the right edge.
  * - narrow, from {@link PHONE_BELOW_REM}: nothing floats over the canvas. Each
  *   box sits behind one button of a slim bar at the top, and the info box is
  *   a sheet over the bottom.
- * - phone, below {@link PHONE_BELOW_REM}: the phone's layout, with the info
- *   box as a sheet over the bottom.
+ * - phone, below {@link PHONE_BELOW_REM}: the narrow band's bar in two rows,
+ *   the search field alone in the first.
+ *
+ * Every box is drawn into one host element of its own ({@link GraphHosts}),
+ * and the frame moves that element into the place its band gives it, so a
+ * band change never remounts a box and its state (a typed query, an open list,
+ * a running ingest) stays.
  */
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 
 export type GraphBand = "wide" | "narrow" | "phone";
 
@@ -24,23 +30,26 @@ export type GraphBand = "wide" | "narrow" | "phone";
  * phone held upright is at most about 27.5rem wide; a docked pane is wider. */
 export const PHONE_BELOW_REM = 30;
 
-/**
- * From this container width, in rem, the boxes float beside the canvas. It is
- * the narrowest width at which none of them covers another: the artifact
- * picker takes 17rem at the left, the info box 20rem at the right, and the
- * search box, 28rem wide in the middle, then ends 3rem short of the picker
- * and 0 short of the info box. The left column then takes a quarter of the
- * width; anything narrower puts a box over another box's controls.
- */
-export const WIDE_FROM_REM = 68;
-
-/** The least container height, in rem, for the wide band: the artifact picker
- * at the top and the status and legend column at the bottom of the left
- * column meet above it. */
-export const WIDE_MIN_HEIGHT_REM = 32;
+/** The docked left column's width in the wide band: Tailwind `w-[18rem]`. */
+export const DOCK_REM = 18;
 
 /** The info box's width at the right edge in the wide band: Tailwind `w-80`. */
 export const SIDE_BOX_REM = 20;
+
+/** The least width, in rem, of the canvas left free between the two columns
+ * of the wide band: a narrower one frames a graph too small to pick from. */
+export const FREE_MIN_REM = 30;
+
+/**
+ * From this container width, in rem, the graph takes the wide band: the
+ * docked column, the least free canvas and the info box side by side.
+ */
+export const WIDE_FROM_REM = DOCK_REM + FREE_MIN_REM + SIDE_BOX_REM;
+
+/** The least container height, in rem, for the wide band: the search row
+ * (about 3rem) over a free canvas as high as the least free width less one
+ * row, so a pane lower than this is narrow. */
+export const WIDE_MIN_HEIGHT_REM = 32;
 
 /** The pixels one rem is when the page gives none. */
 const DEFAULT_REM_PX = 16;
@@ -50,8 +59,11 @@ export interface GraphLayout {
   /** The info box is a sheet over the bottom of the graph, not a box at its
    * right edge. */
   readonly sheet: boolean;
-  /** The graph's own boxes sit behind the buttons of one bar at the top. */
+  /** The graph's own boxes sit behind the buttons of a bar at the top. */
   readonly bar: boolean;
+  /** The bar's rows: two on the phone (the search field alone in the
+   * first), one in the narrow band, none in the wide band. */
+  readonly barRows: 0 | 1 | 2;
   /** The pixels the info box covers at the right edge in the wide band. */
   readonly sideBoxPx: number;
 }
@@ -77,7 +89,8 @@ export function graphLayoutFor(
   return {
     band,
     sheet: band !== "wide",
-    bar: band === "narrow",
+    bar: band !== "wide",
+    barRows: band === "wide" ? 0 : band === "phone" ? 2 : 1,
     sideBoxPx: SIDE_BOX_REM * rem,
   };
 }
@@ -132,8 +145,17 @@ export function useContainerLayout(
   return layout;
 }
 
-/** A box of the narrow band's bar. */
+/** A box of the bar, or of the wide band's docked column. */
 export type BarBox = "artifacts" | "concepts" | "status" | "legend" | "ingest";
+
+/** The boxes in the order the bar and the docked column show them. */
+export const BAR_BOXES: readonly BarBox[] = [
+  "artifacts",
+  "concepts",
+  "status",
+  "legend",
+  "ingest",
+];
 
 /** The element id of a bar box, which its button's `aria-controls` names. */
 export function barBoxId(box: BarBox): string {
@@ -145,33 +167,118 @@ export function barBoxId(box: BarBox): string {
 export const BAR_BOX_CLASS =
   "absolute top-2 right-2 left-2 z-40 ml-auto flex max-h-[calc(100%-1rem)] max-w-md flex-col gap-2 overflow-y-auto rounded-3xl bg-popover p-4 text-body text-popover-foreground shadow-lg ring-1 ring-foreground/5 dark:ring-foreground/10";
 
+/** The look of a box in the wide band's docked column: a card in a stack.
+ * A box with nothing drawn into it takes no room. */
+export const DOCK_BOX_CLASS =
+  "flex shrink-0 flex-col gap-2 rounded-md border bg-card p-3 text-body text-card-foreground has-[>:empty]:hidden";
+
 export interface GraphBarState {
   /** The one box open from the bar, or null. */
   readonly open: BarBox | null;
   readonly setOpen: (box: BarBox | null) => void;
-  /** Where the search box goes in the bar, once the bar is mounted. */
-  readonly searchSlot: HTMLElement | null;
+  /** Closes the open box and gives focus back to its button. */
+  readonly closeBox: () => void;
+  /** A running ingest's state in words, for the Ingest button, or null. */
+  readonly ingestRun: string | null;
+  readonly setIngestRun: (run: string | null) => void;
 }
 
 const NO_BAR: GraphBarState = {
   open: null,
   setOpen: () => {},
-  searchSlot: null,
+  closeBox: () => {},
+  ingestRun: null,
+  setIngestRun: () => {},
 };
 
 const GraphBarContext = React.createContext<GraphBarState>(NO_BAR);
 
 export const GraphBarProvider = GraphBarContext.Provider;
 
-/** The bar's state: which box is open, and where the search box goes. */
+/** The bar's state: which box is open, and a running ingest. */
 export function useGraphBar(): GraphBarState {
   return React.useContext(GraphBarContext);
 }
 
 /**
- * The classes of a box the narrow band opens from the bar: its popover look,
- * shown only while it is the open one.
+ * The classes of a box the bar opens: its popover look, shown only while it
+ * is the open one.
  */
 export function barBoxClass(box: BarBox, open: BarBox | null): string {
   return open === box ? BAR_BOX_CLASS : `${BAR_BOX_CLASS} hidden`;
+}
+
+/** A part of the graph the frame places by band: a box, the search field,
+ * or the kind filter, which the phone's bar puts in its second row. */
+export type GraphPart = BarBox | "search" | "kind";
+
+/** One host element per part, made once per frame. */
+export type GraphHosts = Readonly<Record<GraphPart, HTMLElement>>;
+
+/** The hosts of a new frame. A host draws no box of its own (`contents`):
+ * the place it is moved into gives the look. */
+export function createGraphHosts(): GraphHosts {
+  const host = (part: GraphPart): HTMLElement => {
+    const element = document.createElement("div");
+    element.className = "contents";
+    element.dataset.graphHost = part;
+    return element;
+  };
+  return {
+    artifacts: host("artifacts"),
+    concepts: host("concepts"),
+    status: host("status"),
+    legend: host("legend"),
+    ingest: host("ingest"),
+    search: host("search"),
+    kind: host("kind"),
+  };
+}
+
+const GraphHostsContext = React.createContext<GraphHosts | null>(null);
+
+export const GraphHostsProvider = GraphHostsContext.Provider;
+
+/** The frame's hosts, or null where a graph part is drawn with no frame (a
+ * preview, a test of one part): it then draws in place. */
+export function useGraphHosts(): GraphHosts | null {
+  return React.useContext(GraphHostsContext);
+}
+
+/** Draws `children` into the frame's host for `part`, or in place with no
+ * frame. The host never changes for a frame, so neither does the tree. */
+export function InHost({
+  part,
+  children,
+}: {
+  part: GraphPart;
+  children: React.ReactNode;
+}): React.ReactNode {
+  const hosts = useGraphHosts();
+  return hosts === null ? children : createPortal(children, hosts[part]);
+}
+
+/**
+ * A place in the frame for one part: it takes the part's host in. Only the
+ * frame's own elements change by band; the host, and the part drawn into it,
+ * move along unchanged.
+ */
+export function HostSlot({
+  part,
+  className,
+  ...rest
+}: { part: GraphPart; className?: string } & Omit<
+  React.HTMLAttributes<HTMLDivElement>,
+  "children"
+>): React.ReactElement {
+  const hosts = useGraphHosts();
+  const host = hosts?.[part] ?? null;
+  const adopt = React.useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element !== null && host !== null && host.parentElement !== element)
+        element.appendChild(host);
+    },
+    [host],
+  );
+  return React.createElement("div", { ref: adopt, className, ...rest });
 }

@@ -3,15 +3,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import * as React from "react";
 import ArtifactPane from "./ArtifactPane";
-import { GraphBar, useBarDismiss } from "./GraphBar";
+import { GraphShell } from "./GraphBar";
 import { GraphCanvas } from "./GraphCanvas";
-import {
-  type BarBox,
-  GraphBarProvider,
-  GraphLayoutProvider,
-  useContainerLayout,
-  useGraphLayout,
-} from "./graphLayout";
+import { useContainerLayout, useGraphLayout } from "./graphLayout";
 import { IngestLauncher } from "./IngestLauncher";
 import { NodeDetailPanel } from "./NodeDetailPanel";
 import { useGraphStore } from "./store";
@@ -28,9 +22,9 @@ export { IngestLauncher };
  * testids are retained sr-only so the data-layer acceptance stays assertable
  * alongside the live canvas (no second visible HUD — GraphCanvas owns that).
  * GraphBody owns the single fold state for each built graph and passes one
- * selected-node action to both surfaces: GraphCanvas renders it beside the
- * canvas in the wide band, while NodeDetailPanel renders it where the info
- * box is a sheet, which would otherwise sit over the canvas control.
+ * selected-node action to both surfaces: GraphCanvas renders it in the wide
+ * band's docked column, while NodeDetailPanel renders it where the info box
+ * is a sheet.
  *
  * NEVER a blank canvas: `empty` → an explicit "ingest first" affordance,
  * `error` → a `[role="alert"]`/`[data-tone="error"]` surface, `loading` → a
@@ -53,6 +47,15 @@ function GraphBody(): React.ReactElement {
   /** The node's info box, set while it is mounted. The canvas reads it as a
    * ref, so it measures a box mounted in the same commit as its selection. */
   const sheetRef = React.useRef<HTMLElement | null>(null);
+  const canvasRootRef = React.useRef<HTMLDivElement | null>(null);
+  /** Where focus goes when the info box closes with focus inside it. */
+  const canvasElement = React.useCallback(
+    (): HTMLElement | null =>
+      canvasRootRef.current?.querySelector<HTMLElement>(
+        '[role="application"]',
+      ) ?? null,
+    [],
+  );
 
   // Build the graphology model from the current view OFF a single frame: at
   // dogfood scale (~65k nodes) a synchronous `toGraphology` froze the main thread
@@ -134,10 +137,8 @@ function GraphBody(): React.ReactElement {
     // already has data is actively misleading, so the corpus case gets its
     // own honest copy instead of reusing the "nothing ingested" message.
     const isCorpusScope = scope === "Corpus";
-    // Bottom padding lifts the message clear of the ingest form, which floats
-    // over the bottom of the graph where no bar holds it.
     return (
-      <div className="flex h-full items-center justify-center p-6 pb-24">
+      <div className="flex h-full items-center justify-center p-6">
         <div
           className="text-center text-body text-muted-foreground"
           role="status"
@@ -161,7 +162,7 @@ function GraphBody(): React.ReactElement {
               <p>
                 {layout.bar
                   ? "Ingest a repository from the bar above."
-                  : "Ingest a repository below."}
+                  : "Ingest a repository from the column at the left."}
               </p>
             </>
           )}
@@ -185,6 +186,7 @@ function GraphBody(): React.ReactElement {
   return (
     <div className="relative flex h-full w-full overflow-hidden">
       <div
+        ref={canvasRootRef}
         className="relative h-full min-w-0 flex-1 overflow-hidden"
         data-testid="graph-canvas-root"
       >
@@ -220,54 +222,28 @@ function GraphBody(): React.ReactElement {
           just clicked would jump from under the pointer, so the second click
           that pins it would miss. It sits in this box, so it is never taller
           than the graph. */}
-      <NodeDetailPanel selectedFold={selectedFold} sheetRef={sheetRef} />
+      <NodeDetailPanel
+        selectedFold={selectedFold}
+        sheetRef={sheetRef}
+        returnFocusTo={canvasElement}
+      />
     </div>
   );
 }
 
-/** Closes the bar's open box on Escape or a press outside it. */
-function BarDismiss(): null {
-  useBarDismiss();
-  return null;
-}
-
 /**
  * The graph's frame: it measures its own container and lays the graph out by
- * it ({@link useContainerLayout}), never by the window. In the narrow band
- * the bar sits above the graph and holds its boxes.
+ * it ({@link useContainerLayout}), never by the window.
  */
 function GraphFrame(): React.ReactElement {
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const layout = useContainerLayout(rootRef);
-  const [open, setOpen] = React.useState<BarBox | null>(null);
-  const [searchSlot, setSearchSlot] = React.useState<HTMLElement | null>(null);
-  const bar = React.useMemo(
-    () => ({
-      open: layout.bar ? open : null,
-      setOpen,
-      searchSlot: layout.bar ? searchSlot : null,
-    }),
-    [layout.bar, open, searchSlot],
-  );
   return (
-    <GraphLayoutProvider value={layout}>
-      <GraphBarProvider value={bar}>
-        <BarDismiss />
-        <div
-          ref={rootRef}
-          className="relative flex h-dvh w-full flex-col overflow-hidden"
-          data-graph-band={layout.band}
-          data-testid="graph-frame"
-        >
-          {layout.bar && <GraphBar searchSlot={setSearchSlot} />}
-          <div className="relative min-h-0 flex-1">
-            <GraphBody />
-            <ArtifactPane />
-            <IngestLauncher />
-          </div>
-        </div>
-      </GraphBarProvider>
-    </GraphLayoutProvider>
+    <GraphShell layout={layout} rootRef={rootRef}>
+      <GraphBody />
+      <ArtifactPane />
+      <IngestLauncher />
+    </GraphShell>
   );
 }
 

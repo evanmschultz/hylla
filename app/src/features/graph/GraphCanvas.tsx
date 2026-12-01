@@ -18,7 +18,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import { ConceptPane } from "./ConceptPane";
 import {
   chainIndexOf,
@@ -28,10 +27,10 @@ import {
   walkChain,
 } from "./chain";
 import {
-  barBoxClass,
   barBoxId,
   type GraphLayout,
-  useGraphBar,
+  InHost,
+  useGraphHosts,
   useGraphLayout,
 } from "./graphLayout";
 import { isPinnedLabel } from "./labelPin";
@@ -51,16 +50,17 @@ import {
   fitPadding,
   fitTarget,
   focusTarget,
+  frameKey,
   type GraphKey,
   isComposingKey,
   type PinReach,
+  reframeFor,
   type SheetView,
   type ShownBox,
   type Stage,
   type StageNav,
   sheetCheck,
   sheetCheckDelay,
-  sheetOpen,
   sheetPan,
   sheetUserMoved,
   sheetViewFor,
@@ -68,7 +68,6 @@ import {
 } from "./stage";
 import { useGraphStore } from "./store";
 import {
-  type Rgba as ColorRgba,
   canvasResolver,
   type GraphColors,
   HUES,
@@ -336,15 +335,6 @@ interface PlacedLabel {
 }
 
 /**
- * A CSS colour as cosmos.gl RGBA, through the browser's own colour parser:
- * the theme declares its colours in oklch among other spellings and the
- * renderer needs 0–1 channels. Null when the colour cannot be read.
- */
-function resolveCss(css: string): ColorRgba | null {
-  return canvasResolver()?.(css) ?? null;
-}
-
-/**
  * Frames what is drawn: the whole graph, or under a pin its chain. Every fit
  * the canvas makes goes through here, so none lands past the zoom ceiling.
  */
@@ -365,7 +355,7 @@ function fitDrawn(
   if (!(pxPerUnitAtZoom1 > 0) || !Number.isFinite(pxPerUnitAtZoom1)) return;
   const bounds = host.getBoundingClientRect();
   // The info box covers the lower part of the canvas (a sheet) or its right
-  // edge (the wide box), so a chain is framed into the part left free.
+  // edge (the wide box), so what is drawn is framed into the part left free.
   const covered = sheetViewOf(host, sheet, layout)?.covered;
   const below = covered?.bottom ?? 0;
   const beside = covered?.right ?? 0;
@@ -374,16 +364,13 @@ function fitDrawn(
     height: bounds.height,
     pxPerUnitAtZoom1,
     maxZoom: MAX_ZOOM,
-    reserveBelow: input.pinned && below > 0 ? (uy > oy ? 1 : -1) : 0,
+    reserveBelow: below > 0 ? (uy > oy ? 1 : -1) : 0,
     reserveShare: below,
-    reserveRight: input.pinned && beside > 0 ? (ux > ox ? 1 : -1) : 0,
+    reserveRight: beside > 0 ? (ux > ox ? 1 : -1) : 0,
     reserveRightShare: beside,
     padding,
   };
-  const box = fitTarget(
-    { pointSizes: input.pointSizes, positions, chain: input.pinned },
-    frame,
-  );
+  const box = fitTarget({ pointSizes: input.pointSizes, positions }, frame);
   if (box.length === 0) return;
   cosmos.fitViewByPointPositions(
     box,
@@ -482,7 +469,7 @@ function focusPoint(
 /**
  * Pans the camera, keeping the zoom, only when point `index` lies under the
  * info box or off screen ({@link sheetPan}). With no box to aim beside,
- * nothing pans.
+ * nothing pans unless `onScreen` asks that the point be kept on screen.
  */
 function panAboveSheet(
   cosmos: Graph,
@@ -491,8 +478,9 @@ function panAboveSheet(
   index: number,
   durationMs: number,
   layout: GraphLayout,
+  onScreen = false,
 ): void {
-  if (box === null) return;
+  if (box === null && !onScreen) return;
   const sheet = sheetViewOf(host, box, layout);
   if (sheet === null) return;
   const positions = cosmos.getPointPositions();
@@ -562,7 +550,8 @@ export function GraphCanvas({
   /** Read by the camera, which runs outside a render. */
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
-  const bar = useGraphBar();
+  /** Drawn in a frame, which places each box by band. */
+  const framed = useGraphHosts() !== null;
   const cosmosRef = useRef<Graph | null>(null);
   const inputRef = useRef<CosmosInput | null>(null);
   const cameraRef = useRef<CameraState>({ x: 0, y: 0, k: 1 });
@@ -586,6 +575,42 @@ export function GraphCanvas({
   const zoomGlideEndRef = useRef(0);
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
+  /** The person moved the camera since the canvas's last fit. */
+  const userMovedRef = useRef(false);
+  /** The frame ({@link frameKey}) the camera last looked at. */
+  const frameKeyRef = useRef<string | null>(null);
+  /** The frame the canvas is in now. */
+  const frameKeyNow = useCallback((): string | null => {
+    const host = hostRef.current;
+    if (host === null) return null;
+    const { width, height } = host.getBoundingClientRect();
+    return frameKey(width, height, layoutRef.current.band);
+  }, []);
+  /** Frames what is drawn, and notes that the camera is at a fit. */
+  const fitNow = useCallback(
+    (
+      cosmos: Graph,
+      host: HTMLElement,
+      currentInput: CosmosInput,
+      positions: ArrayLike<number>,
+      durationMs: number,
+      padding: number,
+    ): void => {
+      fitDrawn(
+        cosmos,
+        host,
+        mountedBox(sheetRef.current),
+        currentInput,
+        positions,
+        durationMs,
+        padding,
+        layoutRef.current,
+      );
+      userMovedRef.current = false;
+      frameKeyRef.current = frameKeyNow();
+    },
+    [frameKeyNow],
+  );
   /** A node a pick from outside already brought into view. */
   const pickFocusedRef = useRef<string | null>(null);
   /** A node the keys moved to: the camera brings it on screen if it is not. */
@@ -757,16 +782,14 @@ export function GraphCanvas({
         // Under a pin this frames the chain, so a layout run after a refetch
         // never undoes the pin's frame.
         if (host !== null && currentInput !== null) {
-          fitDrawn(
+          fitNow(
             cosmos,
             host,
-            mountedBox(sheetRef.current),
             currentInput,
             cosmos.getPointPositions(),
             FIT_DURATION_MS,
             // Both preview inspectors leave the same central chain visible.
             comparison ? 0.36 : FIT_PADDING,
-            layoutRef.current,
           );
           zoomGlideEndRef.current = performance.now() + FIT_DURATION_MS;
         }
@@ -785,7 +808,7 @@ export function GraphCanvas({
       pendingReadyRef.current = null;
       announce?.();
     }
-  }, [comparison]);
+  }, [comparison, fitNow]);
   settleLayoutRef.current = settleLayout;
 
   /** Reheats the force layout from wherever the points currently sit. */
@@ -853,9 +876,7 @@ export function GraphCanvas({
     let cosmos: Graph;
     // The canvas is the largest surface in the window; a renderer default that
     // ignores the theme puts a black rectangle inside a light shell.
-    const background = resolveCss(
-      window.getComputedStyle(host).backgroundColor,
-    );
+    const background = colorsRef.current.background;
     // Once the user pans or zooms, the camera is theirs: a selection's check
     // that still waits is dropped and the glide it waited for is over.
     const stopSheetWait = (): void => {
@@ -906,6 +927,7 @@ export function GraphCanvas({
           probe.userDriven = true;
         },
         onZoom: (event, userDriven) => {
+          if (userDriven) userMovedRef.current = true;
           cameraRef.current = {
             x: event.transform.x,
             y: event.transform.y,
@@ -995,15 +1017,13 @@ export function GraphCanvas({
         loadProjection(cosmos, currentInput);
         // The first frame shows the seed cloud framed; the layout's own
         // settle frames the laid-out graph after.
-        fitDrawn(
+        fitNow(
           cosmos,
           host,
-          mountedBox(sheetRef.current),
           currentInput,
           currentInput.pointPositions,
           FIT_DURATION_MS,
           FIT_PADDING,
-          layoutRef.current,
         );
         zoomGlideEndRef.current = performance.now() + FIT_DURATION_MS;
         initiallyLoadedInputRef.current = currentInput;
@@ -1081,7 +1101,7 @@ export function GraphCanvas({
         cosmos.destroy();
       }
     };
-  }, [cancelCameraProbeFrames, onReady]);
+  }, [cancelCameraProbeFrames, onReady, fitNow]);
 
   // Fold changes preserve point indices and reload only the projected arrays.
   useEffect(() => {
@@ -1121,9 +1141,10 @@ export function GraphCanvas({
       setColors((prev) => (sameGraphColors(prev, next) ? prev : next));
       const cosmos = cosmosRef.current;
       if (!cosmos?.isReady) return;
-      const background = resolveCss(
-        window.getComputedStyle(host).backgroundColor,
-      );
+      // The theme's own token, never the host's computed colour: the renderer
+      // writes its background inline on the host, so reading it back keeps
+      // the old theme's colour.
+      const background = next.background;
       if (background === null) return;
       cosmos.setConfigPartial({ backgroundColor: background });
       cosmos.render(undefined, 0);
@@ -1293,18 +1314,84 @@ export function GraphCanvas({
     )
       return;
     framedPinRef.current = selection;
-    fitDrawn(
+    fitNow(
       cosmos,
       host,
-      mountedBox(sheetRef.current),
       input,
       cosmos.getPointPositions(),
       motionMs(FOCUS_DURATION_MS),
       FIT_PADDING,
-      layoutRef.current,
     );
     zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
-  }, [input, readyGeneration, selection]);
+  }, [input, readyGeneration, selection, fitNow]);
+
+  // A resized canvas, or a band change, frames the graph again once, at once:
+  // a fit when the person has not moved the camera since the last fit, else
+  // their view with the selection kept in the part left free.
+  const reframe = useCallback(() => {
+    const cosmos = cosmosRef.current;
+    const host = hostRef.current;
+    const currentInput = inputRef.current;
+    const now = frameKeyNow();
+    if (
+      !cosmos?.isReady ||
+      !projectionReadyRef.current ||
+      host === null ||
+      currentInput === null ||
+      now === null
+    )
+      return;
+    const move = reframeFor({
+      settled: settledRef.current,
+      last: frameKeyRef.current,
+      now,
+      userMoved: userMovedRef.current,
+    });
+    if (move === "none") return;
+    if (move === "fit") {
+      fitNow(
+        cosmos,
+        host,
+        currentInput,
+        cosmos.getPointPositions(),
+        0,
+        FIT_PADDING,
+      );
+      return;
+    }
+    frameKeyRef.current = now;
+    const index = visiblePointIndex(
+      currentInput,
+      useGraphStore.getState().selection,
+    );
+    if (index === undefined) return;
+    panAboveSheet(
+      cosmos,
+      host,
+      mountedBox(sheetRef.current),
+      index,
+      0,
+      layoutRef.current,
+      true,
+    );
+  }, [fitNow, frameKeyNow]);
+  useEffect(() => {
+    const host = hostRef.current;
+    if (
+      host === null ||
+      readyGeneration === 0 ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+    const observer = new ResizeObserver(() => reframe());
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [readyGeneration, reframe]);
+  // The band is read through `layoutRef`; naming it here runs this once per
+  // band change, which may move the info box without resizing the canvas.
+  useEffect(() => {
+    if (layout.band !== undefined) reframe();
+  }, [layout.band, reframe]);
 
   const focusNode = useCallback((id: string): boolean => {
     const cosmos = cosmosRef.current;
@@ -1859,9 +1946,9 @@ export function GraphCanvas({
     };
   }, [cancelCameraProbeFrames, graph]);
 
-  // In the bar a box already has the popover's look, so what it holds
+  // In a frame the place a box is put in gives its look, so what it holds
   // drops its own border.
-  const floating = !layout.bar;
+  const floating = !framed;
   const statusBox = (
     <div
       className={
@@ -1909,14 +1996,12 @@ export function GraphCanvas({
           labelClassName="text-muted-foreground"
           testId="graph-not-drawn-detail"
         >
-          {/* The wide band opens it SIDEWAYS into empty canvas so the
-                    box does not grow: growing would push `rendered` — the
-                    number this panel exists to explain — behind the picker,
-                    hiding the fact at the moment someone asks about it.
-                    Elsewhere the body stays in flow. */}
+          {/* Floating over the canvas (no frame) it opens SIDEWAYS into
+                    empty canvas so the box does not grow up over what is above
+                    it. In a frame's column or box the body stays in flow. */}
           <div
             className={
-              layout.band === "wide"
+              floating
                 ? "absolute bottom-0 left-full ml-2 w-56 rounded-md border bg-background/95 px-3 py-2 shadow-sm backdrop-blur"
                 : undefined
             }
@@ -1959,11 +2044,8 @@ export function GraphCanvas({
     <div
       className={
         floating
-          ? legendClassName(
-              layout.band === "phone" &&
-                sheetOpen(sheet !== undefined, selection),
-            )
-          : "text-small text-foreground"
+          ? legendClassName(false)
+          : "flex flex-col text-small text-foreground"
       }
       data-testid="graph-legend"
     >
@@ -2015,6 +2097,21 @@ export function GraphCanvas({
         block above, and a label that swaps mid-run re-renders this node —
         which silently undid the a11y control's own mutation. */}
       Lay out again
+    </button>
+  );
+  const foldButton = (
+    <button
+      type="button"
+      onClick={selectedFold.toggle}
+      disabled={!selectedFold.canFold}
+      aria-pressed={selectedFold.isFolded}
+      aria-label={selectedFoldLabel(selectedFold.isFolded)}
+      aria-keyshortcuts="F"
+      title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
+      className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+      data-testid="graph-fold-selected"
+    >
+      {selectedFoldLabel(selectedFold.isFolded)}
     </button>
   );
 
@@ -2086,91 +2183,44 @@ export function GraphCanvas({
           ))}
         </fieldset>
       )}
-      {(!comparison || comparisonPanels.search) &&
-        (layout.bar ? (
-          bar.searchSlot !== null &&
-          createPortal(
-            <SearchPane focusNode={focusNode} inBar />,
-            bar.searchSlot,
-          )
-        ) : (
-          <SearchPane focusNode={focusNode} />
-        ))}
-      {layout.bar ? (
+      {(!comparison || comparisonPanels.search) && (
+        <InHost part="search">
+          <SearchPane focusNode={focusNode} inBar={framed} />
+        </InHost>
+      )}
+      {framed ? (
+        /* In a frame each box is drawn into its host, which the frame puts
+          in the wide band's docked column or behind the bar's button. */
+        <>
+          <ConceptPane focusNode={focusNode} />
+          <InHost part="status">
+            <div id={barBoxId("status")} className="flex flex-col gap-2">
+              {statusBox}
+              {layoutButton}
+              {layout.band === "wide" && foldButton}
+            </div>
+          </InHost>
+          <InHost part="legend">
+            <div id={barBoxId("legend")}>{legend}</div>
+          </InHost>
+        </>
+      ) : (
+        /* With no frame (the inspection preview) the concept pane floats at
+          the left and the status column at the bottom left, in corners that
+          never meet. */
         <>
           {(!comparison || comparisonPanels.concepts) && (
             <ConceptPane focusNode={focusNode} />
           )}
           {(!comparison || comparisonPanels.hud) && (
-            <>
-              <div
-                id={barBoxId("status")}
-                className={barBoxClass("status", bar.open)}
-              >
-                {statusBox}
-                {layoutButton}
-              </div>
-              <div
-                id={barBoxId("legend")}
-                className={barBoxClass("legend", bar.open)}
-              >
-                {legend}
-              </div>
-            </>
-          )}
-        </>
-      ) : (
-        /* On the phone the concept pane and the HUD column share one width,
-          so they share ONE flex column: the HUD keeps its height, the pane
-          gets what is left, and the gap between them is layout, not
-          arithmetic. Two independently anchored boxes cannot be kept apart —
-          the HUD grows by a row whenever a layout runs or its disclosure
-          opens. In the wide band the column dissolves (`contents`) and each
-          child anchors on its own, in corners that never meet. */
-        <div
-          className={
-            layout.band === "wide"
-              ? "contents"
-              : "pointer-events-none absolute inset-x-3 top-[10.5rem] bottom-20 z-10 flex flex-col gap-2"
-          }
-        >
-          {(!comparison || comparisonPanels.concepts) && (
-            <ConceptPane focusNode={focusNode} />
-          )}
-          {/* Bottom-left, above the ingest form's resting row: the top-left
-            corner belongs to the artifact picker. The stack is
-            bottom-anchored and grows UP, so this offset is a HEADROOM
-            BUDGET, not a margin: every row added here costs headroom under
-            the picker. */}
-          {(!comparison || comparisonPanels.hud) && (
-            <div
-              className={
-                layout.band === "wide"
-                  ? "pointer-events-none absolute bottom-20 left-3 z-10 flex max-w-[15rem] flex-col gap-1 text-small"
-                  : "pointer-events-none mt-auto flex max-w-[15rem] shrink-0 flex-col gap-1 self-start text-small"
-              }
-            >
+            <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex max-w-[15rem] flex-col gap-1 text-small">
               {statusBox}
               {legend}
               {layoutButton}
-              {layout.band === "wide" && (
-                <button
-                  type="button"
-                  onClick={selectedFold.toggle}
-                  disabled={!selectedFold.canFold}
-                  aria-pressed={selectedFold.isFolded}
-                  aria-label={selectedFoldLabel(selectedFold.isFolded)}
-                  aria-keyshortcuts="F"
-                  title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
-                  className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-                  data-testid="graph-fold-selected"
-                >
-                  {selectedFoldLabel(selectedFold.isFolded)}
-                </button>
-              )}
+              {foldButton}
             </div>
           )}
-        </div>
+        </>
       )}
     </>
   );

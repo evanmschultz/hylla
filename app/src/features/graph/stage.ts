@@ -362,8 +362,6 @@ export interface FitScene {
   readonly pointSizes: ArrayLike<number>;
   /** Flat `[x0, y0, x1, y1, …]` in space units. */
   readonly positions: ArrayLike<number>;
-  /** The framed points are a chain, such as a pin's. */
-  readonly chain: boolean;
 }
 
 /**
@@ -371,9 +369,9 @@ export interface FitScene {
  * of the framed points from {@link frameBox}, so no fit lands past the zoom
  * ceiling. cosmos.gl applies a fit on a later frame, so a ceiling set right
  * after the fit is read too early; the scale is capped before the fit
- * instead. A chain keeps the part of the canvas its info box covers free; a
- * whole graph keeps the full canvas. Empty when no framed point has a
- * position.
+ * instead. What is framed, a pinned chain or the whole graph, keeps clear of
+ * the part of the canvas the info box covers. Empty when no framed point has
+ * a position.
  */
 export function fitTarget(scene: FitScene, view: FrameView): number[] {
   const drawn: number[] = [];
@@ -384,11 +382,33 @@ export function fitTarget(scene: FitScene, view: FrameView): number[] {
     if (Number.isFinite(x) && Number.isFinite(y)) drawn.push(x, y);
   }
   if (drawn.length === 0) return [];
-  return frameBox(drawn, {
-    ...view,
-    reserveBelow: scene.chain ? view.reserveBelow : 0,
-    reserveRight: scene.chain ? view.reserveRight : 0,
-  });
+  return frameBox(drawn, view);
+}
+
+/** What the camera does after the canvas changes size or band. */
+export type Reframe = "none" | "fit" | "keep";
+
+/** A canvas's size, in whole CSS pixels, and its band: the frame a fit was
+ * made for. */
+export function frameKey(width: number, height: number, band: string): string {
+  return `${Math.round(width)}x${Math.round(height)}:${band}`;
+}
+
+/**
+ * The camera once the canvas changed size or band (`now` is not `last`, the
+ * frame of the last look at it). It refits once, at once, unless the person
+ * has moved the camera since the last fit: then their view stays and only
+ * the selection is kept in the part of the canvas left free. Nothing while a
+ * layout runs, whose own settle fits.
+ */
+export function reframeFor(at: {
+  readonly settled: boolean;
+  readonly last: string | null;
+  readonly now: string;
+  readonly userMoved: boolean;
+}): Reframe {
+  if (!at.settled || at.last === at.now) return "none";
+  return at.userMoved ? "keep" : "fit";
 }
 
 /** A share of a canvas from each of its edges. */

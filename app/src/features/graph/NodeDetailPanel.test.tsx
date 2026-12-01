@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
 import type { HyllaClient } from "@/lib/hylla";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type GraphLayout,
@@ -168,6 +174,58 @@ describe("the info box's header", () => {
       ).toBe(true);
       expect(header.contains(screen.getByTestId("node-detail-pin"))).toBe(true);
       cleanup();
+    }
+  });
+});
+
+describe("focus when the info box closes", () => {
+  it("goes to the canvas when Close closes the sheet with focus in it", () => {
+    const canvas = document.createElement("div");
+    canvas.tabIndex = 0;
+    canvas.setAttribute("aria-label", "Graph");
+    document.body.appendChild(canvas);
+    try {
+      render(
+        <GraphLayoutProvider value={PANE}>
+          <NodeDetailPanel
+            client={client}
+            selectedFold={selectedFold}
+            returnFocusTo={() => canvas}
+          />
+        </GraphLayoutProvider>,
+      );
+      const close = screen.getByRole("button", { name: "Close node detail" });
+      close.focus();
+      fireEvent.click(close);
+      expect(screen.queryByRole("region", { name: "Node detail" })).toBeNull();
+      expect(document.activeElement).toBe(canvas);
+    } finally {
+      canvas.remove();
+    }
+  });
+
+  it("leaves focus alone when the sheet closes with focus elsewhere", () => {
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    const canvas = document.createElement("div");
+    canvas.tabIndex = 0;
+    document.body.appendChild(canvas);
+    try {
+      render(
+        <GraphLayoutProvider value={PHONE}>
+          <NodeDetailPanel
+            client={client}
+            selectedFold={selectedFold}
+            returnFocusTo={() => canvas}
+          />
+        </GraphLayoutProvider>,
+      );
+      outside.focus();
+      act(() => useGraphStore.setState({ selection: null }));
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+      canvas.remove();
     }
   });
 });

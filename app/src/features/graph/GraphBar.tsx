@@ -1,8 +1,17 @@
 /**
- * The narrow band's bar: one slim row at the top of the graph with the search
- * box and one button per box. A button opens its box under the bar and
- * closes it again; Escape and a click outside close it too, and only one box
- * is open at a time. Nothing floats over the canvas until a person asks.
+ * The graph's frame, by band (`graphLayout.ts`).
+ *
+ * - The bar, in the narrow and phone bands: the search field, the kind filter
+ *   and one button per box. A button opens its box under the bar and closes it
+ *   again; Escape and a click outside close it too, and only one box is open
+ *   at a time. Nothing floats over the canvas until a person asks. The narrow
+ *   band puts it all in one row; the phone puts the search field alone in the
+ *   first row and the rest in the second.
+ * - The docked column, in the wide band: every box stacked at the left, with
+ *   its own scroll, and the search row at the top of the canvas area beside it.
+ *
+ * The canvas area keeps one place in the tree in every band, so a band change
+ * never remounts the graph.
  */
 
 import { Button } from "@/components/ui/button";
@@ -16,47 +25,65 @@ import {
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import * as React from "react";
-import { type BarBox, barBoxId, useGraphBar } from "./graphLayout";
+import {
+  BAR_BOXES,
+  type BarBox,
+  barBoxClass,
+  barBoxId,
+  createGraphHosts,
+  DOCK_BOX_CLASS,
+  GraphBarProvider,
+  type GraphBarState,
+  GraphHostsProvider,
+  type GraphLayout,
+  GraphLayoutProvider,
+  HostSlot,
+  useGraphBar,
+} from "./graphLayout";
 import { isComposingKey } from "./stage";
 
-const BOXES: readonly {
-  readonly box: BarBox;
-  readonly name: string;
-  readonly icon: IconSvgElement;
-}[] = [
-  { box: "artifacts", name: "Artifacts", icon: Folder01Icon },
-  { box: "concepts", name: "Concepts", icon: Idea01Icon },
-  { box: "status", name: "Graph status", icon: Activity01Icon },
-  { box: "legend", name: "Colour legend", icon: PaintBoardIcon },
-  { box: "ingest", name: "Ingest a repository", icon: FileImportIcon },
-];
+const NAMES: Readonly<
+  Record<BarBox, { readonly name: string; readonly icon: IconSvgElement }>
+> = {
+  artifacts: { name: "Artifacts", icon: Folder01Icon },
+  concepts: { name: "Concepts", icon: Idea01Icon },
+  status: { name: "Graph status", icon: Activity01Icon },
+  legend: { name: "Colour legend", icon: PaintBoardIcon },
+  ingest: { name: "Ingest a repository", icon: FileImportIcon },
+};
 
 /** Marks a bar button, so a click on one is not a click outside its box. */
 const TRIGGER = "data-graph-bar-trigger";
 
+/** The bar's button for `box`, while the bar is drawn. */
+function triggerOf(box: BarBox): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[${TRIGGER}="${box}"]`);
+}
+
+/** The name the bar's button for `box` reads: a running ingest says so. */
+export function barButtonName(box: BarBox, ingestRun: string | null): string {
+  const { name } = NAMES[box];
+  return box === "ingest" && ingestRun !== null
+    ? `${name}: ${ingestRun}`
+    : name;
+}
+
 /**
  * Closes the open box on Escape, before the graph's own keys see it, and on
- * a press outside the box and the bar's buttons. Focus inside the box goes
- * back to its button.
+ * a press outside the box and the bar's buttons. Escape gives focus back to
+ * the box's button; a press outside leaves focus where the press put it.
  */
 export function useBarDismiss(): void {
-  const { open, setOpen } = useGraphBar();
+  const { open, setOpen, closeBox } = useGraphBar();
   React.useEffect(() => {
     if (open === null) return;
     const box = (): HTMLElement | null =>
       document.getElementById(barBoxId(open));
-    const close = (): void => {
-      const element = box();
-      const focusInside = element?.contains(document.activeElement) === true;
-      setOpen(null);
-      if (focusInside)
-        document.querySelector<HTMLElement>(`[${TRIGGER}="${open}"]`)?.focus();
-    };
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || isComposingKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      close();
+      closeBox();
     };
     const onPress = (event: PointerEvent): void => {
       const target = event.target;
@@ -71,41 +98,159 @@ export function useBarDismiss(): void {
       window.removeEventListener("keydown", onKey, { capture: true });
       document.removeEventListener("pointerdown", onPress, { capture: true });
     };
-  }, [open, setOpen]);
+  }, [open, setOpen, closeBox]);
 }
 
-/** The bar. `searchSlot` takes the element the search box is drawn into. */
-export function GraphBar({
-  searchSlot,
-}: {
-  searchSlot: (element: HTMLElement | null) => void;
-}): React.ReactElement {
-  const { open, setOpen } = useGraphBar();
+/** Closes the bar's open box on Escape or a press outside it. */
+function BarDismiss(): null {
+  useBarDismiss();
+  return null;
+}
+
+/**
+ * The bar. One flex row that wraps: on the phone (`rows` 2) the search field
+ * takes the whole first row. The same elements serve both, so a change
+ * between them moves nothing.
+ */
+export function GraphBar({ rows }: { rows: 1 | 2 }): React.ReactElement {
+  const { open, setOpen, ingestRun } = useGraphBar();
+  const two = rows === 2;
   return (
     <div
-      className="relative z-40 flex shrink-0 items-center gap-1 border-b border-border bg-background px-2 py-1"
+      className="relative z-40 flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-background px-2 py-1"
       data-testid="graph-bar"
+      data-rows={rows}
     >
-      <div ref={searchSlot} className="flex min-w-0 flex-1" />
+      <HostSlot
+        part="search"
+        className={two ? "flex min-w-0 basis-full" : "flex min-w-0 flex-1"}
+        data-testid="graph-bar-search"
+      />
+      <HostSlot
+        part="kind"
+        className={two ? "flex min-w-0 flex-1" : "flex w-28 shrink-0"}
+      />
       <div role="toolbar" aria-label="Graph boxes" className="flex gap-1">
-        {BOXES.map(({ box, name, icon }) => (
-          <Button
-            key={box}
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={name}
-            title={name}
-            aria-expanded={open === box}
-            aria-controls={barBoxId(box)}
-            onClick={() => setOpen(open === box ? null : box)}
-            data-testid={`graph-bar-${box}`}
-            {...{ [TRIGGER]: box }}
-          >
-            <HugeiconsIcon icon={icon} strokeWidth={1.75} aria-hidden="true" />
-          </Button>
-        ))}
+        {BAR_BOXES.map((box) => {
+          const name = barButtonName(box, ingestRun);
+          const running = box === "ingest" && ingestRun !== null;
+          return (
+            <Button
+              key={box}
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="relative"
+              aria-label={name}
+              title={name}
+              aria-expanded={open === box}
+              aria-controls={barBoxId(box)}
+              onClick={() => setOpen(open === box ? null : box)}
+              data-testid={`graph-bar-${box}`}
+              {...{ [TRIGGER]: box }}
+            >
+              <HugeiconsIcon
+                icon={NAMES[box].icon}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              {running && (
+                // A busy mark: a closed box still shows its run.
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1 right-1 size-2 animate-pulse rounded-full bg-primary motion-reduce:animate-none"
+                  data-testid="graph-bar-ingest-running"
+                />
+              )}
+            </Button>
+          );
+        })}
       </div>
     </div>
+  );
+}
+
+/**
+ * The frame of a graph laid out as `layout`: the bar or the docked column,
+ * and the canvas area, which holds `children`. `rootRef` takes the frame's
+ * own element, the one its layout is measured from.
+ */
+export function GraphShell({
+  layout,
+  rootRef,
+  children,
+}: {
+  layout: GraphLayout;
+  rootRef?: React.Ref<HTMLDivElement>;
+  children: React.ReactNode;
+}): React.ReactElement {
+  const [hosts] = React.useState(createGraphHosts);
+  const [open, setOpen] = React.useState<BarBox | null>(null);
+  const [ingestRun, setIngestRun] = React.useState<string | null>(null);
+  const shown = layout.bar ? open : null;
+  const shownRef = React.useRef(shown);
+  shownRef.current = shown;
+  const closeBox = React.useCallback(() => {
+    const was = shownRef.current;
+    setOpen(null);
+    if (was !== null) triggerOf(was)?.focus();
+  }, []);
+  const bar = React.useMemo<GraphBarState>(
+    () => ({ open: shown, setOpen, closeBox, ingestRun, setIngestRun }),
+    [shown, closeBox, ingestRun],
+  );
+  const wide = !layout.bar;
+  return (
+    <GraphLayoutProvider value={layout}>
+      <GraphHostsProvider value={hosts}>
+        <GraphBarProvider value={bar}>
+          <BarDismiss />
+          <div
+            ref={rootRef}
+            className={`relative flex h-dvh w-full overflow-hidden ${
+              wide ? "flex-row" : "flex-col"
+            }`}
+            data-graph-band={layout.band}
+            data-testid="graph-frame"
+          >
+            {wide ? (
+              <aside
+                aria-label="Graph tools"
+                className="flex w-[18rem] shrink-0 flex-col gap-2 overflow-y-auto border-r border-border bg-background p-2"
+                data-testid="graph-dock"
+              >
+                {BAR_BOXES.map((box) => (
+                  <HostSlot key={box} part={box} className={DOCK_BOX_CLASS} />
+                ))}
+              </aside>
+            ) : (
+              <GraphBar rows={layout.barRows === 2 ? 2 : 1} />
+            )}
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+              {wide && (
+                <div
+                  className="relative z-40 flex shrink-0 items-center gap-2 border-b border-border bg-background px-2 py-1"
+                  data-testid="graph-search-row"
+                >
+                  <HostSlot part="search" className="flex min-w-0 flex-1" />
+                  <HostSlot part="kind" className="flex w-40 shrink-0" />
+                </div>
+              )}
+              <div className="relative min-h-0 flex-1">
+                {children}
+                {!wide &&
+                  BAR_BOXES.map((box) => (
+                    <HostSlot
+                      key={box}
+                      part={box}
+                      className={barBoxClass(box, shown)}
+                    />
+                  ))}
+              </div>
+            </div>
+          </div>
+        </GraphBarProvider>
+      </GraphHostsProvider>
+    </GraphLayoutProvider>
   );
 }

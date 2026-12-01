@@ -14,7 +14,7 @@
  * the sheet is panned just above it, so a second tap on the node lands on the
  * canvas and pins it, and a tap on empty canvas clears the selection. Focus
  * is never trapped in the sheet. The sheet exposes the shared selected-node
- * fold action; the canvas shows its own copy only beside the wide box. On
+ * fold action; the canvas shows its own copy in the wide band's docked column. On
  * the phone its buttons are at least 44 px.
  *
  * Pin: a second click on the node pins it, and the panel also carries a Pin
@@ -170,6 +170,19 @@ export interface NodeDetailPanelProps {
   /** Takes the panel's element while it is mounted: the canvas keeps the
    * selection clear of it. */
   sheetRef?: React.Ref<HTMLElement>;
+  /** The element focus goes to when the panel closes with focus inside it:
+   * the canvas, so the keys keep working where the reader was. */
+  returnFocusTo?: () => HTMLElement | null;
+}
+
+/** Sets `ref` to `element`, whichever kind of ref it is. */
+function setRef(
+  ref: React.Ref<HTMLElement> | undefined,
+  element: HTMLElement | null,
+): void {
+  if (typeof ref === "function") ref(element);
+  else if (ref != null)
+    (ref as React.RefObject<HTMLElement | null>).current = element;
 }
 
 /**
@@ -182,6 +195,7 @@ export function NodeDetailPanel({
   client,
   selectedFold,
   sheetRef,
+  returnFocusTo,
 }: NodeDetailPanelProps): React.ReactElement | null {
   const selection = useGraphStore((s) => s.selection);
   const scope = useGraphStore((s) => s.scope);
@@ -192,6 +206,21 @@ export function NodeDetailPanel({
   const pinReach = useGraphStore((s) => s.pinReach);
   const layout = useGraphLayout();
   const touch = layout.band === "phone";
+  const returnFocusRef = React.useRef(returnFocusTo);
+  returnFocusRef.current = returnFocusTo;
+  const elementRef = React.useRef<HTMLElement | null>(null);
+  // React lets go of the panel's ref before it takes the panel out of the
+  // page, so focus inside it can still be handed on, not dropped to the body.
+  const panelRef = React.useCallback(
+    (element: HTMLElement | null) => {
+      const was = elementRef.current;
+      if (element === null && was?.contains(document.activeElement))
+        returnFocusRef.current?.()?.focus({ preventScroll: true });
+      elementRef.current = element;
+      setRef(sheetRef, element);
+    },
+    [sheetRef],
+  );
   const pinToggle = React.useCallback(() => {
     const { selection, pinned, list, pinReach } = useGraphStore.getState();
     if (selection === null) return;
@@ -237,19 +266,17 @@ export function NodeDetailPanel({
   if (!detailPanelShown(selection)) return null;
   const pinRefused = !pinned && pinReach(selection) === "filtered";
 
-  // On the phone the sheet lies over the floating ingest form and picker;
-  // in the narrow band a box opened from the bar lies over the sheet, as the
-  // thing just asked for.
-  const layer = layout.band === "phone" ? "z-50" : "z-30";
+  // A box opened from the bar lies over the sheet, as the thing just asked
+  // for.
   const place = !layout.sheet
     ? "inset-y-0 right-0 z-30 w-80 border-l"
     : pinned
-      ? `inset-x-0 top-1/2 bottom-0 ${layer} border-t shadow-xl`
-      : `inset-x-0 bottom-0 ${layer} max-h-[45%] border-t shadow-xl`;
+      ? "inset-x-0 top-1/2 bottom-0 z-30 border-t shadow-xl"
+      : "inset-x-0 bottom-0 z-30 max-h-[45%] border-t shadow-xl";
 
   return (
     <section
-      ref={sheetRef}
+      ref={panelRef}
       aria-label="Node detail"
       data-testid="node-detail-panel"
       data-pinned={pinned}
