@@ -84,7 +84,8 @@ Nobody commits on `main` or in the main checkout.
   reaches, and a lane where `lsof` finds a file open in it or in its build folders. Worktrunk
   keeps an unmerged branch; its owner record stays with it.
 - `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]]]`:
-  lands the lane's HEAD (H) on `main` through a pull request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
+  lands the lane's HEAD (H; with `--hosted`, at times origin's tip of the branch, as below) on
+  `main` through a pull request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
   files included, have a branch that is not `main`, and not be the main checkout. The steps:
   1. Read `origin`'s URL as `host/owner/name`; every gh call passes it as `--repo`, so gh never
      picks another remote. Fetch `origin`. If `origin/main` holds H already, print the merged pull request whose head
@@ -174,6 +175,23 @@ Nobody commits on `main` or in the main checkout.
   With `--wait` it asks again every 30 s, prints each new state and gives up, exit 75, after
   `--wait-minutes` (120 by default, 1 to 1440). Step 5 then asks the hosted proof again, as for
   every proof.
+
+  With `--hosted`, H is picked right after the fetch of step 1. When origin's branch exists, is
+  not HEAD, and HEAD adds to it only merges of `origin/main`, H is origin's tip R and nothing is
+  pushed: the pull request, the proof, `--match-head-commit` and the merge check all name R. It
+  prints `judging the pushed head R, not the lane's head L: ...`. Only merges means: every commit
+  on HEAD's first-parent chain down to R has two parents, its second parent is in `origin/main`,
+  and `git merge-tree --write-tree` of its two parents gives no conflict and the commit's own
+  tree; and no commit that is not a merge is reachable from HEAD but from neither R nor
+  `origin/main`. So a merge whose conflict was resolved by hand, or that holds a hand-made
+  change, does not count. This way the sync after another landing, which merges main into every
+  lane, never pushes a new head that cancels the hosted run in flight. A pending verdict on R
+  exits 75 with nothing pushed. If R's proof refuses (`not-hosted`: its gate failed, or
+  `origin/main` moved from R's base by more than docs or rules), it prints
+  `the pushed head R has no passing hosted gate (<reason>); pushing the lane's head L` and goes
+  on with HEAD as H, as when nothing was pushed before. In every other case (no remote branch, a
+  commit that is not a merge of main on top, a diverged remote branch) H is HEAD, as above. After
+  R lands, the lane keeps its HEAD, which holds R.
 
   Each step reads the state first and skips a write already done, so a second run after a lost
   reply repeats none. It never deletes a branch, never passes `--admin` or `--auto`, and never
