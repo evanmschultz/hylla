@@ -126,6 +126,7 @@ export interface FlowSurfaceProps {
    * then onNodeDoubleClick: its second click is not a click of its own.
    */
   readonly onNodeClick: (id: string) => void;
+  /** A double click on a box, or Enter on the box that has the keys, else on the selected box. */
   readonly onNodeDoubleClick: (id: string) => void;
   /**
    * The P key on the box that has the keys, else on the selected box: a way
@@ -982,6 +983,19 @@ export function FlowSurface({
     return hit.nodes.length > 0 ? (nodes[hit.nodes[0]]?.id ?? null) : null;
   };
 
+  // The box that has the keys, which Enter opens and P pins: the one in
+  // focus; else the one parked while the canvas shows, if it is of this
+  // layout; else the selected one.
+  const keyedBox = (target: EventTarget | null): string | undefined => {
+    const el =
+      target instanceof Element ? target.closest("[data-flow-node]") : null;
+    if (el !== null)
+      return nodes[Number(el.getAttribute("data-flow-node"))]?.id;
+    const held = parked.current;
+    const box = held !== null && held.index === index ? held.box : null;
+    return (box === null ? undefined : nodes[box]?.id) ?? selected ?? undefined;
+  };
+
   const endPointer = (e: React.PointerEvent) => {
     pointers.current.delete(e.pointerId);
     if (pointers.current.size >= 2 || pinch.current === null) return;
@@ -1046,14 +1060,7 @@ export function FlowSurface({
         switch (e.key) {
           case "Enter": {
             // Enter opens a box, as a double click does; Space selects it.
-            const el =
-              e.target instanceof Element
-                ? e.target.closest("[data-flow-node]")
-                : null;
-            const id =
-              el === null
-                ? undefined
-                : nodes[Number(el.getAttribute("data-flow-node"))]?.id;
+            const id = keyedBox(e.target);
             if (id === undefined) return;
             onNodeDoubleClick(id);
             break;
@@ -1062,18 +1069,7 @@ export function FlowSurface({
           case "P": {
             // A held key does not pin again and again.
             if (e.repeat) return;
-            const el =
-              e.target instanceof Element
-                ? e.target.closest("[data-flow-node]")
-                : null;
-            // The box that has the keys: the one in focus, else the one
-            // parked while the view is zoomed out; no box, the selected one.
-            const keyed =
-              el !== null
-                ? Number(el.getAttribute("data-flow-node"))
-                : (parked.current?.box ?? null);
-            const id =
-              keyed === null ? (selected ?? undefined) : nodes[keyed]?.id;
+            const id = keyedBox(e.target);
             if (id === undefined) return;
             onNodePin(id);
             break;
@@ -1161,8 +1157,14 @@ export function FlowSurface({
         // drag; the second click of a double click is the double click's.
         if (e.detail >= 2 || (moved && e.detail !== 0)) return;
         const id = nodeAt(e.target, e.clientX, e.clientY);
-        if (id !== null) onNodeClick(id);
-        else onBackgroundClick();
+        if (id === null) {
+          onBackgroundClick();
+          return;
+        }
+        // A box clicked on the canvas is the one the keys act on now, not
+        // the one parked before the click.
+        parked.current = null;
+        onNodeClick(id);
       }}
       onDoubleClick={(e) => {
         const id = nodeAt(e.target, e.clientX, e.clientY);
@@ -1174,7 +1176,7 @@ export function FlowSurface({
         goes back to its start.
         {overview ? " Zoomed far out: zoom in to reach the boxes." : ""}
         {
-          " Enter opens the box that has the keys; P pins it, or the selected box."
+          " Enter opens the box that has the keys, or the selected box; P pins it."
         }
       </p>
       <p className="flow-note" role="status">

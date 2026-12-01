@@ -28,7 +28,7 @@ import {
   type FlowIndexParts,
   type FlowLayout,
 } from "./flowIndex";
-import { blockLabelFor } from "./flowView";
+import { blockLabelFor, pageRem } from "./flowView";
 import { createLevelLayoutClient } from "./layout/levelLayoutClient";
 
 const DEFAULT_SIZE = { count: 2000, levels: 30 };
@@ -178,16 +178,28 @@ export default function FlowBench(): ReactElement {
   const [said, setSaid] = useState("");
   const [times, setTimes] = useState("");
   const timed = useRef<Laid | null>(null);
+  // What holds the surface: its page role is the surface's own.
+  const holderRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const client = createLevelLayoutClient();
     const bench = benchGraph(count, levels, options);
-    // Every chain may be its own block: the widest header is the last one's.
-    const blockLabel = blockLabelFor(
-      [chainHeader(count)],
+    // Every chain may be its own block: the widest header is the last one's,
+    // at the size the surface's page role draws it, read once per layout.
+    const remPx =
       Number.parseFloat(
         window.getComputedStyle(document.documentElement).fontSize,
-      ) || 16,
+      ) || 16;
+    const holder = holderRef.current;
+    const blockLabel = blockLabelFor(
+      [chainHeader(count)],
+      remPx,
+      holder === null
+        ? undefined
+        : pageRem(
+            window.getComputedStyle(holder).getPropertyValue("--fs-page"),
+            remPx,
+          ),
     );
     setLaid({ state: "busy" });
     client
@@ -296,7 +308,7 @@ export default function FlowBench(): ReactElement {
           Switch light and dark
         </button>
       </div>
-      <div className="min-h-0 flex-1">
+      <div ref={holderRef} className="min-h-0 flex-1">
         {laid.state === "ready" && (
           <FlowSurface
             layout={laid.layout}

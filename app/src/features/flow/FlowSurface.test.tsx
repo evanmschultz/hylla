@@ -20,7 +20,7 @@ import {
 } from "vitest";
 import { benchGraph } from "./benchGraph";
 import { FlowSurface, type FlowSurfaceProps } from "./FlowSurface";
-import { blockLabelFor } from "./flowView";
+import { blockLabelFor, fitCamera } from "./flowView";
 import { EdgeRoute, levelLayout } from "./layout/levelLayout";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -754,6 +754,107 @@ describe("FlowSurface", () => {
     fireEvent.keyDown(surface, { key: "p" });
     expect(calls.onNodePin).toHaveBeenCalledTimes(1);
     expect(calls.onNodePin).toHaveBeenLastCalledWith(id);
+  });
+
+  it("pins the box clicked on the canvas on P, not the box parked before the click", () => {
+    const { bench, layout, view, calls } = setup(
+      { selected: "n2" },
+      { count: 3000, levels: 30 },
+    );
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const box = view.container.querySelector<HTMLElement>("button.flow-box");
+    if (box === null) throw new Error("no box");
+    const a = Number(box.getAttribute("data-flow-node"));
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "0" });
+    expect(view.container.querySelector("canvas.flow-overview")).not.toBeNull();
+    expect(document.activeElement).toBe(surface);
+    // A box far from the parked one, clicked at its centre on the canvas.
+    const b = bench.nodes.length - 1;
+    expect(b).not.toBe(a);
+    const cam = fitCamera(layout.width, layout.height, 1200, 800, 32);
+    fireEvent.click(surface, {
+      detail: 1,
+      clientX: cam.x + (layout.x[b] + bench.width[b] / 2) * cam.k,
+      clientY: cam.y + (layout.y[b] + bench.height[b] / 2) * cam.k,
+    });
+    expect(calls.onNodeClick).toHaveBeenLastCalledWith(bench.nodes[b].id);
+    // The page selects what was clicked.
+    view.rerender(
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowSurface
+          layout={layout}
+          boxWidth={bench.width}
+          boxHeight={bench.height}
+          nodes={bench.nodes}
+          edges={bench.edges}
+          blockHeaders={[]}
+          label="Board flow"
+          {...calls}
+          selected={bench.nodes[b].id}
+        />
+      </div>,
+    );
+    fireEvent.keyDown(surface, { key: "p" });
+    expect(calls.onNodePin).toHaveBeenCalledTimes(1);
+    expect(calls.onNodePin).toHaveBeenLastCalledWith(bench.nodes[b].id);
+    fireEvent.keyDown(surface, { key: "Enter" });
+    expect(calls.onNodeDoubleClick).toHaveBeenLastCalledWith(bench.nodes[b].id);
+  });
+
+  it("opens and pins the parked box on Enter and P while zoomed out, and ignores one parked in an older layout", () => {
+    const { bench, layout, view, calls } = setup(
+      { selected: "n2" },
+      { count: 3000, levels: 30 },
+    );
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const box = view.container.querySelector<HTMLElement>("button.flow-box");
+    if (box === null) throw new Error("no box");
+    const id = bench.nodes[Number(box.getAttribute("data-flow-node"))].id;
+    expect(id).not.toBe("n2");
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "0" });
+    expect(document.activeElement).toBe(surface);
+    fireEvent.keyDown(surface, { key: "Enter" });
+    expect(calls.onNodeDoubleClick).toHaveBeenLastCalledWith(id);
+    // A new layout comes while the canvas shows: its boxes are only marks at
+    // its home, so the canvas stays, and the box parked names the old layout.
+    const next = levelLayout(bench.graph, { blockHeader: 24 });
+    const marks = Array.from(bench.height, () => 4);
+    view.rerender(
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowSurface
+          layout={next}
+          boxWidth={bench.width}
+          boxHeight={marks}
+          nodes={bench.nodes}
+          edges={bench.edges}
+          blockHeaders={[]}
+          label="Board flow"
+          {...calls}
+          selected="n2"
+        />
+      </div>,
+    );
+    expect(view.container.querySelector("canvas.flow-overview")).not.toBeNull();
+    expect(document.activeElement).toBe(surface);
+    fireEvent.keyDown(surface, { key: "p" });
+    expect(calls.onNodePin).toHaveBeenLastCalledWith("n2");
+    fireEvent.keyDown(surface, { key: "Enter" });
+    expect(calls.onNodeDoubleClick).toHaveBeenLastCalledWith("n2");
+    expect(layout).not.toBe(next);
+  });
+
+  it("opens the selected box on Enter when no box has the keys, and nothing with none selected", () => {
+    const { calls } = setup({ selected: "n2" });
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    fireEvent.keyDown(surface, { key: "Enter" });
+    expect(calls.onNodeDoubleClick).toHaveBeenLastCalledWith("n2");
+    cleanup();
+    const none = setup();
+    const bare = screen.getByRole("region", { name: "Board flow" });
+    expect(fireEvent.keyDown(bare, { key: "Enter" })).toBe(true);
+    expect(none.calls.onNodeDoubleClick).not.toHaveBeenCalled();
   });
 
   it("pins once for a held P: a repeated keydown does nothing", () => {

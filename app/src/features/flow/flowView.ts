@@ -53,11 +53,11 @@ export function titleLines(k: number, boxHeight: number): 1 | 2 {
 }
 
 /**
- * A block header label's largest size, in rem: the largest value the page
- * role (--fs-page) takes, on a device, which its css caps it at. An upper
- * bound, so a label is never estimated too short.
+ * A block header label's largest size, in rem, when the surface's own page
+ * role (--fs-page, which its css caps it at) cannot be read. A guess, not a
+ * bound: a label the estimate falls short of is cut, never crossed.
  */
-const HEADER_MAX_REM = 1.3125;
+const HEADER_FALLBACK_REM = 1.3125;
 /** The room before and after a header label, in rem: its css padding. */
 const HEADER_PAD_REM = 0.25;
 /**
@@ -69,21 +69,36 @@ const CHAR_EM = 0.65;
 export const MAX_BLOCK_LABEL = 480;
 
 /**
+ * The page role's size in rem, from its computed value on the surface: px
+ * over the root's px, or rem as it is. Nothing when it is not set or is no
+ * plain px or rem length.
+ */
+export function pageRem(value: string, remPx: number): number | undefined {
+  const m = /^(\d+(?:\.\d+)?|\.\d+)(px|rem)$/.exec(value.trim());
+  if (m === null || !(remPx > 0)) return undefined;
+  const size = Number(m[1]);
+  if (!(size > 0)) return undefined;
+  return m[2] === "rem" ? size : size / remPx;
+}
+
+/**
  * How far the widest header label reaches from its header's start, in layout
- * units, at the largest size the view draws it: its characters at CHAR_EM of
- * that size, plus its padding, at most MAX_BLOCK_LABEL. The layout keeps wait
- * edges off this reach, and the view cuts each label at it, so a label the
- * estimate falls short of is cut, never crossed.
+ * units, at the largest size the view draws it (headerRem, the surface's page
+ * role, else HEADER_FALLBACK_REM): its characters at CHAR_EM of that size,
+ * plus its padding, at most MAX_BLOCK_LABEL. The layout keeps wait edges off
+ * this reach, and the view cuts each label at it, so a label the estimate
+ * falls short of is cut, never crossed.
  */
 export function blockLabelFor(
   labels: readonly string[],
   remPx: number,
+  headerRem: number = HEADER_FALLBACK_REM,
 ): number {
   let longest = 0;
   for (const label of labels) {
     longest = Math.max(longest, Array.from(label).length);
   }
-  const text = longest * CHAR_EM * HEADER_MAX_REM * remPx;
+  const text = longest * CHAR_EM * headerRem * remPx;
   return Math.min(
     MAX_BLOCK_LABEL,
     Math.ceil(text + 2 * HEADER_PAD_REM * remPx),

@@ -7,6 +7,7 @@ import {
   HOME_MIN_K,
   homeCamera,
   MAX_BLOCK_LABEL,
+  pageRem,
   TITLE_PX,
   titleLines,
   visibleRect,
@@ -28,6 +29,16 @@ describe("blockLabelFor", () => {
     );
   });
 
+  it("reads the header's own size when it is given, the fallback when not", () => {
+    // The surface's page role at 1.5 rem: 8 characters at 0.65 of 24 units.
+    expect(blockLabelFor(["Chain 12"], 16, 1.5)).toBe(
+      Math.ceil(8 * 0.65 * 24 + 8),
+    );
+    expect(blockLabelFor(["Chain 12"], 16, undefined)).toBe(
+      blockLabelFor(["Chain 12"], 16),
+    );
+  });
+
   it("stops at the most a label may reach, where the view cuts it", () => {
     const sixty = "x".repeat(60);
     expect(blockLabelFor([sixty], 16)).toBe(MAX_BLOCK_LABEL);
@@ -35,6 +46,22 @@ describe("blockLabelFor", () => {
 
   it("counts a character outside the basic plane once", () => {
     expect(blockLabelFor(["\u{1F600}"], 16)).toBe(blockLabelFor(["a"], 16));
+  });
+});
+
+describe("pageRem", () => {
+  it("reads the page role's size in rem, from px or rem", () => {
+    expect(pageRem("18px", 16)).toBe(1.125);
+    expect(pageRem(" 21px ", 14)).toBe(1.5);
+    expect(pageRem("1.25rem", 16)).toBe(1.25);
+  });
+
+  it("gives nothing when the role is not set or is no plain length", () => {
+    expect(pageRem("", 16)).toBeUndefined();
+    expect(pageRem("var(--x)", 16)).toBeUndefined();
+    expect(pageRem("2em", 16)).toBeUndefined();
+    expect(pageRem("0px", 16)).toBeUndefined();
+    expect(pageRem("18px", 0)).toBeUndefined();
   });
 });
 

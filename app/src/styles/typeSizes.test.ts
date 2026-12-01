@@ -86,36 +86,62 @@ function tokensIn(src: string): string[] {
 
 /**
  * Sizes set in a stylesheet that are no role, each for a reason good UI calls
- * for, by file and the part of the value that marks it.
+ * for, by file and the value that marks it: the whole value, or a part of it
+ * where the rest of the value is a role.
  */
-const CSS_SIZE_EXCEPTIONS: ReadonlyArray<{
+interface SizeException {
   file: string;
   has: string;
+  match: "whole" | "part";
   why: string;
-}> = [
+}
+
+/** A value with its runs of whitespace made one space, so a reflow is no change. */
+const collapsed = (v: string) => v.replace(/\s+/g, " ").trim();
+
+/** Whether a stylesheet's size value is the exception's. */
+function exceptionAllows(e: SizeException, value: string): boolean {
+  return e.match === "whole"
+    ? collapsed(value) === collapsed(e.has)
+    : value.includes(e.has);
+}
+
+/** Every font-size value in a stylesheet, its comments and !important left out. */
+function sizeValuesIn(css: string): string[] {
+  return [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(SIZE)].map((m) =>
+    m[1].replace(/!important/, "").trim(),
+  );
+}
+
+const CSS_SIZE_EXCEPTIONS: ReadonlyArray<SizeException> = [
   {
     file: "src/mobile/phoneInputs.css",
     has: "max(16px,",
+    match: "part",
     why: "iOS zooms the page into a field under 16px and never zooms back: fields are floored at 16px, a larger role kept",
   },
   {
     file: "src/features/kanban/pdf/pdfView.css",
     has: "var(--font-height)",
+    match: "part",
     why: "a PDF's selectable text layer is sized to the page's own glyphs, under the drawn page",
   },
   {
     file: "src/features/flow/flow.css",
     has: "min(var(--fs-page, 1.125rem), max(var(--fs-section, 0.875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1))))",
+    match: "whole",
     why: "the flow view is drawn under a zoom; a title is its role divided by the zoom, floored at a role, so it stays readable on screen at any zoom",
   },
   {
     file: "src/features/flow/flow.css",
     has: "max(var(--fs-section, 0.875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1)))",
+    match: "whole",
     why: "the flow view is drawn under a zoom; a title is its role divided by the zoom, floored at a role, so it stays readable on screen at any zoom",
   },
   {
     file: "src/features/flow/flow.css",
     has: "max(var(--fs-body, 0.75rem), calc(var(--fs-small, 0.6875rem) / var(--flow-k, 1)))",
+    match: "whole",
     why: "the flow view is drawn under a zoom; a title is its role divided by the zoom, floored at a role, so it stays readable on screen at any zoom",
   },
 ];
@@ -284,7 +310,9 @@ describe("text sizes and weights", () => {
             continue;
           if (v === "inherit") continue;
           if (
-            CSS_SIZE_EXCEPTIONS.some((e) => e.file === rel && v.includes(e.has))
+            CSS_SIZE_EXCEPTIONS.some(
+              (e) => e.file === rel && exceptionAllows(e, v),
+            )
           )
             continue;
           found.push(`${rel}: ${rule[1].trim()} font-size ${v}`);
@@ -310,7 +338,42 @@ describe("text sizes and weights", () => {
   it("every stylesheet exception is still in its file", async () => {
     for (const e of CSS_SIZE_EXCEPTIONS) {
       const css = await readFile(path.join(APP, e.file), "utf8");
-      expect(css, `${e.file}: ${e.why}`).toContain(e.has);
+      expect(
+        sizeValuesIn(css).some((v) => exceptionAllows(e, v)),
+        `${e.file}: ${e.why}`,
+      ).toBe(true);
     }
+  });
+
+  // The whole value only: an exception inside a larger value, or a value
+  // wrapped around one, is no exception; whitespace alone changes nothing.
+  it("takes a whole-value exception only as the whole value", () => {
+    const inner: SizeException = {
+      file: "x.css",
+      has: "max(var(--fs-section, 0.875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1)))",
+      match: "whole",
+      why: "",
+    };
+    const outer = `min(var(--fs-page, 1.125rem), ${inner.has})`;
+    expect(exceptionAllows(inner, inner.has)).toBe(true);
+    expect(
+      exceptionAllows(inner, inner.has.replace(", calc", ",\n    calc")),
+    ).toBe(true);
+    expect(exceptionAllows(inner, outer)).toBe(false);
+    expect(exceptionAllows(inner, `min(2rem, ${inner.has})`)).toBe(false);
+    // A stale entry is not found inside another declaration's value.
+    expect(
+      sizeValuesIn(`.a { font-size: ${outer}; }`).some((v) =>
+        exceptionAllows(inner, v),
+      ),
+    ).toBe(false);
+    // A part entry still matches inside its value.
+    const part: SizeException = {
+      file: "y.css",
+      has: "max(16px,",
+      match: "part",
+      why: "",
+    };
+    expect(exceptionAllows(part, "max(16px, var(--fs-body))")).toBe(true);
   });
 });
