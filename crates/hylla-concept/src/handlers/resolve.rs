@@ -1,4 +1,4 @@
-//! Storage-backed exact concept-sense resolution (DL-116).
+//! Storage-backed exact concept-sense resolution.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
