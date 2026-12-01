@@ -38,6 +38,9 @@ pub const EXIT_REFUSED: u8 = 77;
 pub const EXIT_FAILED: u8 = 1;
 /// Exit code when `sync` skipped or aborted at least one lane.
 pub const EXIT_PARTIAL: u8 = 3;
+/// Exit code when `land --hosted` found no hosted verdict yet and merged nothing; sysexits'
+/// "temporary failure, try again".
+pub const EXIT_PENDING: u8 = 75;
 
 /// Every way a command refuses or fails.
 #[derive(Debug, thiserror::Error)]
@@ -67,6 +70,10 @@ pub enum Error {
     Parse { what: String, detail: String },
     #[error("{0}")]
     Failed(String),
+    #[error(
+        "{head} has no hosted gate verdict yet ({state}); nothing was merged; run lane land --hosted again later, or with --wait."
+    )]
+    Pending { head: String, state: String },
 }
 
 impl Error {
@@ -74,6 +81,7 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Refused(_) => EXIT_REFUSED,
+            Self::Pending { .. } => EXIT_PENDING,
             _ => EXIT_FAILED,
         }
     }
