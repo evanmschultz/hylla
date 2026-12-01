@@ -1,9 +1,7 @@
 //! What the queue's page read costs behind many rows that wait but are not
 //! due, counted in SQLite steps so the measure does not depend on time.
 
-mod board_embed_support;
-
-use board_embed_support::*;
+use crate::board_embed_support::*;
 use hylla_test_support::board_format::BOARD_FORMATS;
 
 /// The steps of a one-row page over `not_due` rows not yet due and one due

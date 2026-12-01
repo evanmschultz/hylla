@@ -1,9 +1,7 @@
 //! The board embedding worker's lease, fence and failure marks, at the
 //! adapter, in both board file formats. Real files on a temp folder.
 
-mod board_embed_support;
-
-use board_embed_support::*;
+use crate::board_embed_support::*;
 use hylla_storage::EmbeddingOutcome;
 use hylla_storage_sqlite::{BoardEmbedFence, BoardEmbedFenceLost, BoardEmbedRefused};
 use hylla_test_support::board_format::BOARD_FORMATS;

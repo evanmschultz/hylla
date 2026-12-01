@@ -4,11 +4,9 @@
 //! writes the guard refuses go through the store's plain vector write and
 //! through raw SQL.
 
-mod board_embed_support;
-
 use std::num::NonZeroU32;
 
-use board_embed_support::*;
+use crate::board_embed_support::*;
 use hylla_storage::{EmbeddingApplyReport, EmbeddingFacet, EmbeddingWrite, Storage, VectorIndex};
 use hylla_storage_sqlite::{SqliteStorage, StoreRole};
 use hylla_test_support::board_format::BOARD_FORMATS;

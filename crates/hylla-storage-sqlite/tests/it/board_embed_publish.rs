@@ -2,11 +2,9 @@
 //! adapter, in both board file formats. Real files on a temp folder, with
 //! vectors written through the store and read raw and through its search.
 
-mod board_embed_support;
-
 use std::num::NonZeroU32;
 
-use board_embed_support::*;
+use crate::board_embed_support::*;
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, VectorIndex};
 use hylla_storage_sqlite::{
     BoardEmbedGeneration, BoardEmbedPhase, BoardEmbedPublished, BoardEmbedRefused, SqliteStorage,
