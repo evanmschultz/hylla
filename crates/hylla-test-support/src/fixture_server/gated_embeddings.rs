@@ -189,7 +189,8 @@ fn run(listener: TcpListener, shared: Arc<Shared>, arrivals: mpsc::Sender<HeldEm
         if stream.set_nonblocking(false).is_err() {
             return;
         }
-        let (line, _, body) = read_request(&stream);
+        // A silent connection is answered as an off-route one, and never logged.
+        let (line, _, body) = read_request(&stream).unwrap_or_default();
         let mut target = line.split_whitespace();
         let reply = if target.next() != Some("POST") || target.next() != Some("/v1/embeddings") {
             Some(EmbeddingsReply::Status(
