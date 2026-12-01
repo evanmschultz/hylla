@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static SKIPPED: AtomicBool = AtomicBool::new(false);
 
 /// Makes every later sync of this process skip the drive, for the rest of its life.
+#[cfg(target_os = "macos")]
 pub(crate) fn skip_syncs() {
     SKIPPED.store(true, Ordering::SeqCst);
 }
