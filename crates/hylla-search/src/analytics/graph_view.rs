@@ -15,6 +15,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use super::concept_group::{ConceptGroup, get_concept_group};
+use super::endpoint::{EndpointGap, judge_endpoints};
 use crate::SearchError;
 
 /// Structural kinds excluded from the DEFAULT decl-level [`GraphView`] when
@@ -239,29 +240,14 @@ pub async fn graph_view(
     let node_total = nodes.len() as u64;
     let edge_total = edges.len() as u64;
     let drawn: std::collections::HashSet<&NodeId> = nodes.iter().map(|n| &n.id).collect();
+    // The node rows were read at the edge read's own pin, so the endpoint
+    // judgement tests them and reads nothing again. Each edge lands in at
+    // most one bucket, so their sum is the true undrawable total.
     for edge in &edges {
-        // ONE edge can miss a filtered endpoint AND an unresolved one, so
-        // the arms below are a precedence, not a partition: unresolved
-        // wins because it is the cause widening `kinds` cannot fix, and
-        // reporting the actionable cause would tell the viewer the edge
-        // comes back when it would not. The buckets stay disjoint so their
-        // sum is the true undrawable total.
-        let mut filtered = false;
-        let mut unresolved = false;
-        for endpoint in [&edge.from, &edge.to] {
-            if drawn.contains(endpoint) {
-                continue;
-            }
-            if filtered_ids.contains(endpoint) {
-                filtered = true;
-            } else {
-                unresolved = true;
-            }
-        }
-        if unresolved {
-            excluded.edges_dangling_unresolved += 1;
-        } else if filtered {
-            excluded.edges_dangling_filtered += 1;
+        match judge_endpoints(&edge.from, &edge.to, &drawn, &filtered_ids) {
+            Some(EndpointGap::Unresolved) => excluded.edges_dangling_unresolved += 1,
+            Some(EndpointGap::Filtered) => excluded.edges_dangling_filtered += 1,
+            None => {}
         }
     }
     // Storage never read a body: only identity, kind glyph and the
