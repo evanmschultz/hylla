@@ -69,8 +69,8 @@ The crates are too coupled and the build is slow because of it.
   as "Bad code found on the way" says.
 - Whatever you start, you clean up: a test removes what it made, a script its scratch files, a
   session its helpers' output, a tool its old state. No separate watcher does it for you.
-- Kept on purpose, and only this: state that keeps the next run fast (a warm build folder, saved
-  incremental state within its limit, a running language server). It has a stated limit and a tool
+- Kept on purpose, and only this: state that keeps the next run fast (a warm build folder, the shared
+  compile cache within its limit, a running language server). It has a stated limit and a tool
   that holds it, never a habit.
 - Write a log or probe output only in your session scratchpad, or in the evidence folder of the
   card it serves when a run fails. Never write one loose on the build disk. Remove evidence when its
@@ -440,8 +440,7 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
 
 ### Free space
 
-- Free space yourself, in this order: clear `debug/incremental` in your own lane's build folder when
-  no run of yours is live in it; then `cargo xtask build-trim <build folder> --delete`; then
+- Free space yourself, in this order: `cargo xtask build-trim <build folder> --delete`; then
   `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`; last, the owner of a build folder
   may empty it whole when `lsof +D <folder>` shows nothing and its piece is ready or landed.
 - Never a full `cargo clean`. For one broken crate: `cargo clean -p <crate>`, with no cargo running
@@ -452,16 +451,18 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   live in it (`lsof +D <folder>`). Never the folders under "Never touch" while in use, never the run
   service's own files, never a path outside the two volumes. Any other agent asks the developer on
   its own Q card before such a removal.
-- Incremental compilation is on. Every `cargo xtask ci-job` run applies two limits to its build
-  folders, under cargo's locks. Saved state is held to `XTASK_INCREMENTAL_CAP_GIB` (15 by default),
-  at the run's end. Build output keeps the newest
+- Incremental compilation is off in every checkout (`[build] incremental = false` in
+  `.cargo/config.toml`): no build writes saved compile state, and our own crates come from the
+  shared compile cache (sccache, this Mac's rustc wrapper) in every lane. A second lane built the
+  same tests in half the time of the first (card 8ee84ee2-bff2-4f33-a49f-a961204633b9). Never turn
+  it on for a lane: the run service refuses it in a lane's own file and as an env key. Every
+  `cargo xtask ci-job` run applies one limit to its build folders, under cargo's locks. Build output keeps the newest
   `XTASK_OBJECT_KEEP_PER_CRATE` (3) builds of each target, mode and feature set by write time,
   what those were built on, and what the run wrote; it runs at the start and at the end.
-  `cargo xtask build-trim <build folder>` shows what both would remove; `--delete` removes it.
+  `cargo xtask build-trim <build folder>` shows what it would remove; `--delete` removes it.
   (card a4f70b51-495d-43cc-baa9-0a0f124a925c)
-- A plain cargo run never trims saved state until the next `ci-job` or `build-trim` run in that
-  folder: it fills a lane folder first (61 of about 70 GiB
-  measured in one lane, before the 15 GiB limit), old files in `debug/deps` second. Remove those with
+- A plain cargo run never trims build output until the next `ci-job` or `build-trim` run in that
+  folder: old files in `debug/deps` fill a lane folder. Remove those with
   `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`. It refuses a folder a cargo
   build holds. Use no shorter age: this disk moves a file's read time only once.
 
@@ -646,7 +647,7 @@ A real evidence, authority or safety dependency still applies. Name it and block
 
 ## shared: a failing test means we built something wrong
 
-Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. A test that fails on an assertion is never rerun this way, and its run stays red. Never raise a timeout or wait for a quiet machine.
+Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. Never raise a timeout or wait for a quiet machine.
 
 ## shared: test the way good Rust projects do
 

@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "68cf23ada92c64925a8d9295e0157d5fdc267516c439e66426971abc6b8c7d66",
+  "digest": "0a11e5c396d65dc163c6fbd548becb58de581557d4b245000fc9309d92b2844a",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -177,7 +177,7 @@
         {
           "id": "shared-everything-works-under-load",
           "title": "shared: a failing test means we built something wrong",
-          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. A test that fails on an assertion is never rerun this way, and its run stays red. Never raise a timeout or wait for a quiet machine.",
+          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. Never raise a timeout or wait for a quiet machine.",
           "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; the rerun count: developer's answer A, 2026-11-23, on card answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes)"
         },
         {
