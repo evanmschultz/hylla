@@ -205,7 +205,7 @@ fn a_shell_outlives_a_client_killed_mid_frame() {
 
     let ready = dir.path().join("ready");
     let mut child = Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", "child_client_role", "--test-threads=1"])
+        .args(["--exact", "r#break::child_client_role", "--test-threads=1"])
         .env(CHILD_SOCKET, &daemon.socket)
         .env(CHILD_READY, &ready)
         .stdout(Stdio::null())

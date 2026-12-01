@@ -143,7 +143,7 @@ fn every_session_is_listed_by_name_with_its_shells_pid() {
     let b = Client::open(&daemon.socket, &shell("b"), TIMEOUT).expect("open b");
     let got = list(&daemon.socket, TIMEOUT).expect("list");
     // What the system says of each shell, and when it printed, are
-    // `tests/listing.rs`'s subject; here only who is listed.
+    // `tests/it/listing.rs`'s subject; here only who is listed.
     let who = |l: &Listed| Listed {
         command: None,
         folder: None,
