@@ -1003,4 +1003,67 @@ packages:
             "dev"
         );
     }
+
+    /// A package whose `deprecated:` message is a block scalar over several
+    /// lines is read with every package after it, and the message ends where
+    /// its indentation does.
+    #[test]
+    fn a_multi_line_deprecated_message_keeps_every_package_after_it() {
+        let content = include_str!("../tests/fixtures/lockfiles/pnpm-deprecated/lock.yaml");
+        let pin = |name: &str, version: &str| (name.to_owned(), version.to_owned());
+        assert_eq!(
+            pins(content),
+            [
+                pin("glob", "7.2.3"),
+                pin("inflight", "1.0.6"),
+                pin("left-pad", "1.3.0"),
+                pin("once", "1.4.0"),
+                pin("wrappy", "1.0.2"),
+            ]
+        );
+        let edge = |from: &str, from_version: &str, to: &str, to_version: &str| {
+            (
+                from.to_owned(),
+                from_version.to_owned(),
+                to.to_owned(),
+                to_version.to_owned(),
+            )
+        };
+        let got: BTreeSet<_> = edges(content).into_iter().collect();
+        let want: BTreeSet<_> = [
+            edge("glob", "7.2.3", "inflight", "1.0.6"),
+            edge("glob", "7.2.3", "once", "1.4.0"),
+            edge("inflight", "1.0.6", "once", "1.4.0"),
+            edge("inflight", "1.0.6", "wrappy", "1.0.2"),
+            edge("once", "1.4.0", "wrappy", "1.0.2"),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(got, want);
+        assert_eq!(
+            PnpmManifestParser.parse_importers(content).unwrap().len(),
+            2
+        );
+
+        let documents = yaml::documents(content, FORMAT).unwrap();
+        let packages = &documents[0].body.get("packages").unwrap().value;
+        let deprecated = |key: &str| {
+            packages
+                .get(key)
+                .and_then(|e| e.value.get("deprecated"))
+                .and_then(|e| e.value.as_text())
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            deprecated("glob@7.2.3").as_deref(),
+            Some(
+                "Glob versions prior to v9 are no longer supported.\n\nUpgrade to glob 9 or later."
+            )
+        );
+        assert_eq!(
+            deprecated("inflight@1.0.6").as_deref(),
+            Some("This module is not supported, and leaks memory.")
+        );
+        assert_eq!(deprecated("once@1.4.0"), None);
+    }
 }
