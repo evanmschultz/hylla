@@ -2,16 +2,16 @@
 # `.hylla/cargo-build.toml` (`[build] target-dir = "<folder>"`, and `jobs` outside the gate's
 # checkout) into each new worktree, so a plain `cargo ...` builds there, capped, with no prefix. The file is per-host and gitignored (`.hylla/*`); a
 # checkout without it builds in `target/`. CARGO_TARGET_DIR and `--target-dir` still win over it,
-# which is how the gate recipe picks its own dirs.
+# which a caller may use to pick another folder.
 include = [{ path = "../.hylla/cargo-build.toml", optional = true }]
 
 [alias]
-# The merge gate (see xtask/src/main.rs): fmt --check + clippy -D warnings +
-# nextest + llvm-cov coverage floor. `cargo xtask ci` must be green before any
-# commit lands on main.
+# The project's own task runner (see xtask/src/main.rs).
 xtask = "run --quiet --package xtask --"
 
 [build]
-# Incremental compilation follows cargo's own defaults: on for dev and test builds, off for
-# release builds and under `CI`. Saved state lives in each build folder's `incremental/` and
-# grows with use: clear that folder, never `cargo clean`, when a build folder gets too large.
+# No saved compile state. The shared cache (sccache, this Mac's rustc wrapper) skips a crate that
+# is built with saved state, so with it on only dependencies were shared between checkouts and
+# each build folder also held up to 27 GiB of `incremental/`. With it off our own crates come
+# from the cache in every checkout, and a build folder holds build output only.
+incremental = false
