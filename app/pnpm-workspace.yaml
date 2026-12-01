@@ -2,6 +2,12 @@
 updateNotifier: false
 minimumReleaseAge: 4320
 minimumReleaseAgeStrict: true
+# WHY: a named security patch taken before its 72 hours (card 6f52b2fe-6078-44d8-9591-849f3eebba84):
+# cross-spawn 7.1.2 closes GHSA-ghv9-86vm-4v8m, which turned the gate red the
+# hour it was published. Remove this exception once 7.1.2 is 72 hours old
+# (2026-12-02); the override below stays.
+minimumReleaseAgeExclude:
+  - cross-spawn@7.1.2
 overrides:
   # WHY: GHSA-866g-f22w-33x8 is fixed from 4.0.33. Five @ai-sdk providers pin
   # 4.0.30 exactly, so nothing reaches the fix without this. 4.0.52 is the
@@ -52,6 +58,12 @@ overrides:
   # fixed. 11.0.1 is a major OUTSIDE every dependent's range and dev-only
   # tooling; nothing the app ships loads it.
   minimatch: 11.0.1
+  # WHY: GHSA-ghv9-86vm-4v8m (a command injection on Windows) is fixed from
+  # 7.1.0; eslint and execa (via @stryker-mutator/core), both dev only,
+  # resolved 7.0.6. 7.1.2 and not 7.1.0: 7.1.1 completes the fix and 7.1.2
+  # repairs a regression of it. Inside every parent's ^7 range. Card
+  # 6f52b2fe-6078-44d8-9591-849f3eebba84 holds the evidence.
+  "cross-spawn@^7": 7.1.2
 allowBuilds:
   esbuild: true
   msgpackr-extract: false
