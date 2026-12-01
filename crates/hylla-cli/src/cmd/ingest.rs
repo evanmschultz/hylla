@@ -16,7 +16,7 @@
 //! explicit `--release-version` is given — the HEAD first-parent `ordinal` as a
 //! scheme-tagged `GitOrdinal` release value (reversing the
 //! `version=NULL` interim). An explicit `--release-version` takes
-//! precedence: it records a `SemverBitpack` value and the ordinal is dropped (the
+//! precedence: it records a `SemverDecimal` value and the ordinal is dropped (the
 //! `git_hash` still rides along). The per-row `scheme` discriminator keeps the
 //! two encodings from ever cross-comparing, so V4's release-range resolver stays
 //! WITHIN one scheme.
@@ -226,18 +226,19 @@ pub struct IngestArgs {
     pub branch: String,
     /// Semantic release version (`major.minor.patch`) to record for this
     /// ingest's auto snapshot in the snapshot↔version mapping (F9). Optional;
-    /// when given it takes precedence and records a `SemverBitpack` release
+    /// when given it takes precedence and records a `SemverDecimal` release
     /// stamp. When OMITTED, a git ingest instead records the HEAD first-parent
     /// ordinal as a `GitOrdinal` stamp, and a non-git ingest with no
-    /// release flags records no mapping row at all. Bit-packed via the SHARED
-    /// [`Version::parse_semver`] (the exact encoding MCP/fe-api use; fail-loud
-    /// when a component is ≥ 2^21). Any prerelease/build tail goes in
+    /// release flags records no mapping row at all. Encoded as the decimal
+    /// number by the SHARED [`Version::parse_semver`] (the exact encoding
+    /// MCP/fe-api use; fail-loud when a part is over its limit). Any
+    /// prerelease/build tail goes in
     /// `--release-label`, never here.
     #[arg(long)]
     pub release_version: Option<String>,
     /// Prerelease/build/display label (`rc.1`, `build.7`, …) recorded in the
-    /// mapping row's `label` column (F9). ORDER-NEUTRAL — never itself packed
-    /// into the release identity.
+    /// mapping row's `label` column (F9). ORDER-NEUTRAL — never part of the
+    /// release number.
     #[arg(long)]
     pub release_label: Option<String>,
     /// Ingest without recording any snapshot↔version mapping row (F11): a
@@ -395,9 +396,9 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
         return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
     }
 
-    // Validate + bit-pack `--release-version` FIRST, before ANY write: a bad
-    // flag must leave the band uncommitted. The packed value, when present,
-    // takes precedence as a `SemverBitpack` release stamp; with no
+    // Validate + encode `--release-version` FIRST, before ANY write: a bad
+    // flag must leave the band uncommitted. The release number, when present,
+    // takes precedence as a `SemverDecimal` release stamp; with no
     // `--release-version` a git ingest records a `GitOrdinal` stamp,
     // resolved in `hylla_ingest::release::build_release_mapping`.
     let release_version = args
@@ -773,14 +774,14 @@ pub(crate) async fn next_committed_snapshot(
     }
 }
 
-/// Parses `--release-version` into the bit-packed release identity ([`Version`])
+/// Parses `--release-version` into the decimal release number ([`Version`])
 /// through the SHARED [`Version::parse_semver`] (F2 single-source) — the ONE
 /// semver→identity encoding CLI/MCP/fe-api all use, so the
 /// `snapshot_versions.version` column stays one comparable encoding (a
 /// hand-rolled duplicate here previously risked divergence from that shared
 /// parser). The typed [`hylla_model::release::SemverParseError`] is wrapped with
 /// the CLI flag name as `anyhow` context (fail-loud: exactly three dot-separated
-/// `u32` components each `< 2^21`; a prerelease/build tail belongs in
+/// `u32` components, each within its limit; a prerelease/build tail belongs in
 /// `--release-label`, so `1.2.3-rc.1` is a loud error, never a truncated
 /// `1.2.3`).
 fn parse_release_version(s: &str) -> anyhow::Result<Version> {
@@ -1393,7 +1394,7 @@ mod tests {
     #[test]
     fn file_db_config_leaves_nothing_behind_after_release_version() {
         assert_file_db_config_leaves_nothing_behind(
-            "release_version_bitpacks_into_a_write_once_mapping_row",
+            "release_version_decimal_into_a_write_once_mapping_row",
         );
     }
 
@@ -1468,10 +1469,10 @@ mod tests {
     }
 
     /// `--release-version 1.2.3` on a NON-git fixture records ONE write-once
-    /// mapping row whose `version` is the bit-packed identity; `git_hash`/
+    /// mapping row whose `version` is the decimal identity; `git_hash`/
     /// `label` stay `None`, keyed at the auto ingest-count snapshot (band 1).
     #[tokio::test]
-    async fn release_version_bitpacks_into_a_write_once_mapping_row() {
+    async fn release_version_decimal_into_a_write_once_mapping_row() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
         let (_config_dir, config_path) =
@@ -1511,7 +1512,7 @@ mod tests {
         assert_eq!(
             row.version,
             Some(ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap())),
-            "explicit --release-version stamps SemverBitpack"
+            "explicit --release-version stamps SemverDecimal"
         );
         assert_eq!(row.label, None);
         assert_eq!(row.git_hash, None, "non-git fixture claims no hash");
@@ -1603,9 +1604,9 @@ mod tests {
 
     /// REFUTE-1 lock: a malformed/overflowing `--release-version` is rejected
     /// BEFORE `pipeline.ingest` runs, so NO committed band is consumed — the
-    /// artifact must be ABSENT after the error. `2097152.0.0` = component ≥
-    /// 2^21 (a typed overflow),
-    /// exercising the pack path, not just the split path.
+    /// artifact must be ABSENT after the error. `9223.0.0` = a major over its
+    /// limit (a typed overflow),
+    /// exercising the encode path, not just the split path.
     #[tokio::test]
     async fn malformed_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
@@ -1621,7 +1622,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/overflow".to_string(),
                 branch: "main".to_string(),
-                release_version: Some("2097152.0.0".to_string()),
+                release_version: Some("9223.0.0".to_string()),
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
@@ -1635,10 +1636,10 @@ mod tests {
             },
         )
         .await
-        .expect_err("component >= 2^21 must be rejected up-front");
+        .expect_err("a major over 9222 must be rejected up-front");
         assert!(
             format!("{err:#}").contains("release-version"),
-            "error is the release-version pack failure: {err:#}"
+            "error is the release-version refusal: {err:#}"
         );
 
         // Band never consumed: the artifact row does not exist. If parsing had
@@ -1723,10 +1724,10 @@ mod tests {
         );
     }
 
-    /// `parse_release_version` bit-packs a well-formed triple identically to
+    /// `parse_release_version` encodes a well-formed triple identically to
     /// the model constructor, and fails LOUD (never a silent truncation) on a
     /// wrong component count, a non-numeric component, a prerelease tail, and a
-    /// component ≥ 2^21.
+    /// part over its limit.
     #[test]
     fn parse_release_version_round_trips_and_fails_loud() {
         assert_eq!(
@@ -1747,18 +1748,18 @@ mod tests {
             "prerelease tail belongs in --release-label"
         );
         assert!(
-            parse_release_version("2097152.0.0").is_err(),
-            "component >= 2^21 is a typed overflow"
+            parse_release_version("9223.0.0").is_err(),
+            "a major over 9222 is a typed overflow"
         );
     }
 
     /// F2 single-source: the CLI `parse_release_version` produces the EXACT
-    /// packed value the shared `Version::parse_semver` does (they ARE the same
+    /// number the shared `Version::parse_semver` does (they ARE the same
     /// call now — this locks that they never diverge). The recorded encoding is
     /// therefore byte-identical to the MCP/fe-api surfaces.
     #[test]
     fn parse_release_version_is_the_shared_parse_semver_encoding() {
-        for s in ["0.0.0", "1.2.3", "1.10.0", "2097151.2097151.2097151"] {
+        for s in ["0.0.0", "1.2.3", "1.10.0", "9222.999999.999999999"] {
             assert_eq!(
                 parse_release_version(s).unwrap().value(),
                 Version::parse_semver(s).unwrap().value()
@@ -1832,7 +1833,7 @@ mod tests {
 
     /// Composition lock (acceptance 5 intent): the SAME artifact ingested auto-git
     /// once (`GitOrdinal`) AND with `--release-version 1.2.3` once
-    /// (`SemverBitpack`) yields TWO rows of TWO schemes in REAL SQLite. A
+    /// (`SemverDecimal`) yields TWO rows of TWO schemes in REAL SQLite. A
     /// `scheme: None` range query over the REAL resolver is
     /// [`ResolveError::AmbiguousScheme`] (incomparable axes, both listed in
     /// snapshot-ascending first-seen order); each EXPLICIT scheme resolves ONLY
@@ -1848,7 +1849,7 @@ mod tests {
         let v123 = Version::from_semver(1, 2, 3).unwrap();
 
         // snap 1: auto-git ordinal 1 (GitOrdinal). snap 2: explicit 1.2.3
-        // (SemverBitpack) — still a git repo, so precedence drops its ordinal
+        // (SemverDecimal) — still a git repo, so precedence drops its ordinal
         // but keeps the hash.
         let auto = build_release_mapping(
             Snapshot::committed(1).unwrap(),
@@ -1891,7 +1892,7 @@ mod tests {
         assert_eq!(
             ambiguous,
             ResolveError::AmbiguousScheme {
-                schemes: vec![VersionScheme::GitOrdinal, VersionScheme::SemverBitpack],
+                schemes: vec![VersionScheme::GitOrdinal, VersionScheme::SemverDecimal],
             }
         );
 
@@ -1908,7 +1909,7 @@ mod tests {
 
         let sem = resolve_version_range(
             &rows,
-            Some(VersionScheme::SemverBitpack),
+            Some(VersionScheme::SemverDecimal),
             Some(ReleaseBound::Semver(v123)),
             Some(ReleaseBound::Semver(v123)),
         )

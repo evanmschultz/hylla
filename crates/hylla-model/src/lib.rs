@@ -160,16 +160,19 @@ pub enum ModelError {
     #[error("cannot promote already-committed snapshot (value={value})")]
     PromoteNotWorking { value: i64 },
 
-    /// [`release::Version::from_semver`] was given a semver component
-    /// `>= 2^21` ([`release::Version::MAX_COMPONENT`]). Rejected loudly rather
-    /// than masking to the low 21 bits, which would alias distinct releases
-    /// onto one packed value (fail-loud). `component` names which
-    /// field overflowed so callers branch typed, never on `Display` text.
-    #[error("semver {component:?} component {value} exceeds max 2^21")]
+    /// [`release::Version::from_semver`] was given a semver component over
+    /// its limit ([`release::Version::MAX_MAJOR`],
+    /// [`release::Version::MAX_MINOR`], [`release::Version::MAX_PATCH`]).
+    /// Rejected loudly rather than carried into the next part, which would
+    /// alias distinct releases onto one number (fail-loud). `component` names
+    /// which part overflowed so callers branch typed, never on `Display` text.
+    #[error("semver {component:?} component {value} exceeds its max {max}")]
     SemverOverflow {
         /// Which of major/minor/patch overflowed.
         component: release::SemverComponent,
         /// The offending component value.
         value: u32,
+        /// The largest value that part may hold.
+        max: u32,
     },
 }
