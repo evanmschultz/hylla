@@ -76,8 +76,10 @@ import type {
   KanbanAttachment,
   KanbanBoard,
   KanbanBoardChanges,
+  KanbanBoardGraph,
   KanbanBoardMark,
   KanbanBoardSinceRequest,
+  KanbanCardGraph,
   KanbanCardRead,
   KanbanCardVersion,
   KanbanColumn,
@@ -943,6 +945,19 @@ export interface HyllaClient {
   kanbanCard(cardId: string): Promise<KanbanCardRead>;
   /** {@link kanbanCard}, with when the call behind it ends either way. */
   kanbanCardWatched?(cardId: string): WatchedCardRead;
+  /**
+   * One card and the cards around it, as the person sees them now: the
+   * core's card graph, carried as it is. `null` when no card the person sees
+   * holds the id. The id of anything that is not a card is refused, as
+   * {@link kanbanCard} refuses it.
+   */
+  kanbanCardGraph(cardId: string): Promise<KanbanCardGraph | null>;
+  /**
+   * Every card of the board the person sees now and the edges between them:
+   * the core's board graph, carried as it is. Archived cards are taken in
+   * only when `includeArchived` asks.
+   */
+  kanbanBoardGraph(includeArchived: boolean): Promise<KanbanBoardGraph>;
   /**
    * What changed on the board after the reader's `since`: the light list
    * (threads' texts left for {@link kanbanCard}), then only changes. An
@@ -1897,6 +1912,22 @@ class HyllaTransportClient implements HyllaClient {
 
   kanbanCardWatched(cardId: string): WatchedCardRead {
     return watchedCardRead(this.transport, cardId);
+  }
+
+  async kanbanCardGraph(cardId: string): Promise<KanbanCardGraph | null> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_card_graph", { cardId })
+      : httpRequest(t.baseUrl, "/kanban_card_graph", { query: { id: cardId } });
+  }
+
+  async kanbanBoardGraph(includeArchived: boolean): Promise<KanbanBoardGraph> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_board_graph", { includeArchived })
+      : httpRequest(t.baseUrl, "/kanban_board_graph", {
+          query: { include_archived: String(includeArchived) },
+        });
   }
 
   async kanbanBoardSince(
