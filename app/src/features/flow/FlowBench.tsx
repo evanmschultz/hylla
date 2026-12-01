@@ -252,9 +252,8 @@ export default function FlowBench(): ReactElement {
   const headers = useMemo(
     () =>
       laid.state === "ready"
-        ? Array.from(
-            { length: laid.layout.blockStart.length - 1 },
-            (_, b) => chainHeader(b),
+        ? Array.from({ length: laid.layout.blockStart.length - 1 }, (_, b) =>
+            chainHeader(b),
           )
         : [],
     [laid],
@@ -269,8 +268,8 @@ export default function FlowBench(): ReactElement {
 
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-sm">
-        <h1 className="font-semibold">Flow bench</h1>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-body">
+        <h1 className="font-bold">Flow bench</h1>
         <span className="text-muted-foreground" role="status">
           {laid.state === "ready"
             ? `${count} boxes · ${laid.layout.levels} levels · layout ${Math.round(laid.ms)} ms${times === "" ? "" : ` · ${times}`}${notes === "" ? "" : ` · ${notes}`}`

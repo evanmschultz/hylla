@@ -4,7 +4,7 @@ import { TEXT_ROLE_NAMES } from "@/modules/settings/fontSettings";
 import { beforeAll, describe, expect, it } from "vitest";
 import { APP, loadAppDesign } from "./tailwindDesign";
 
-// ONE TYPE SCALE, TWO WEIGHTS (DL-598). Every text size in src/ is a role
+// ONE TYPE SCALE, TWO WEIGHTS. Every text size in src/ is a role
 // (`text-small` … `text-page`, each reading `--fs-<role>`), and every weight is
 // the chosen one or bold. The compiler is the oracle for what a class draws:
 // a size or weight any other class sets is refused, whatever it is spelled as.
@@ -86,7 +86,7 @@ function tokensIn(src: string): string[] {
 
 /**
  * Sizes set in a stylesheet that are no role, each for a reason good UI calls
- * for (DL-598 item 1), by file and the part of the value that marks it.
+ * for, by file and the part of the value that marks it.
  */
 const CSS_SIZE_EXCEPTIONS: ReadonlyArray<{
   file: string;
@@ -102,6 +102,11 @@ const CSS_SIZE_EXCEPTIONS: ReadonlyArray<{
     file: "src/features/kanban/pdf/pdfView.css",
     has: "var(--font-height)",
     why: "a PDF's selectable text layer is sized to the page's own glyphs, under the drawn page",
+  },
+  {
+    file: "src/features/flow/flow.css",
+    has: "/ var(--flow-k",
+    why: "the flow view is drawn under a zoom; a title is its role divided by the zoom, floored at a role, so it stays readable on screen at any zoom",
   },
 ];
 
@@ -127,7 +132,7 @@ describe("text sizes and weights", () => {
     }
   });
 
-  // DL-598 item 3: bold is thicker, never larger.
+  // Bold is thicker, never larger.
   it("bold and normal set a weight and nothing else", () => {
     for (const w of ["font-bold", "font-normal"]) {
       const css = cssFor(w) ?? "";

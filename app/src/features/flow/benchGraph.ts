@@ -23,7 +23,7 @@ const LONG_WORDS = [
   "Card kinds and fields: what a card must carry before it can be ready",
   "How a link to code crosses from the board file into another store",
   "What a level is, who sets it, and what moves when it changes",
-  "Seeing the target before Send, on a phone as well as on the desk",
+  "Seeing the target before Send, on a device as well as on the desk",
 ];
 const WORDS = [
   "Where a project lives",
