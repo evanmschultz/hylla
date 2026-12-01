@@ -4,6 +4,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use hylla_sessions::Reaping;
 #[cfg(any(not(unix), test))]
 use portable_pty::native_pty_system;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -19,6 +21,20 @@ use crate::modules::workspace::WorkspaceEnv;
 #[cfg(unix)]
 use super::daemon;
 use super::AGENT_EVENT;
+
+/// Off unix no terminal session is captured on close: a job object ends the
+/// shell's tree, so the reap needs no turn, and the killer ends the shell
+/// through its process handle, never a bare pid.
+#[cfg(not(unix))]
+#[derive(Default)]
+pub(super) struct Reaping;
+
+#[cfg(not(unix))]
+impl Reaping {
+    fn while_unreaped<R>(&self, signal: impl FnOnce() -> R) -> Option<R> {
+        Some(signal())
+    }
+}
 
 // Flusher coalesces a short window after first-byte arrival so we send chunks,
 // not single bytes. MAX_IDLE is only a safety net for missed signals.
@@ -155,6 +171,9 @@ pub(super) enum Control {
     Local {
         killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
         master: Mutex<Box<dyn MasterPty + Send>>,
+        /// The shell's reap, which the exit waiter takes; a close captures
+        /// the shell's session only before it.
+        reaping: Arc<Reaping>,
     },
     /// The session daemon: the shell outlives the app, which holds only a
     /// connection to it.
@@ -236,7 +255,7 @@ pub(crate) const GONE_WORDS: &str =
 
 /// A desktop shell lost without an exit: the words its page shows, and
 /// whether its terminal service stopped. A stopped service took the shell
-/// with it, so the window keeps the tab as ended (DL-661) rather than leaving
+/// with it, so the window keeps the tab as ended rather than leaving
 /// it to look live until a list drops it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Lost {
@@ -258,25 +277,27 @@ impl Session {
     /// user closing it: an ended one is forgotten in the daemon too.
     pub(super) fn kill(&self) -> Result<(), String> {
         match &self.control {
-            Control::Local { killer, .. } => {
+            Control::Local {
+                killer, reaping, ..
+            } => {
                 #[cfg(unix)]
-                let closing = if !self.exited.load(Ordering::Acquire)
-                    && libc::pid_t::try_from(self.shell_pid).is_ok_and(|pid| {
-                        // SAFETY: getsid reads a pid and takes no pointers.
-                        pid > 1 && unsafe { libc::getsid(pid) } == pid
-                    }) {
+                let closing = if self.shell_pid > 1 && !self.exited.load(Ordering::Acquire) {
                     let bounds =
                         hylla_settings::shipped_terminal_sessions().map_err(|e| e.to_string())?;
-                    // Capture before the shell is hung up: surviving members
-                    // pin its session id even after the shell has exited.
+                    // Before the hang-up, and only while the shell is not
+                    // reaped: then its pid, and so its session id, is ours.
                     Some((
-                        hylla_sessions::ClosingSession::capture(self.shell_pid),
+                        reaping.capture(self.shell_pid),
                         Duration::from_millis(bounds.close_grace_ms.get()),
                     ))
                 } else {
                     None
                 };
-                let hung_up = lock(killer).kill().map_err(|e| e.to_string());
+                // The killer signals the shell's pid number, which names the
+                // shell only until its reap; once it is reaped nothing is sent.
+                let hung_up = reaping
+                    .while_unreaped(|| lock(killer).kill().map_err(|e| e.to_string()))
+                    .unwrap_or(Ok(()));
                 #[cfg(unix)]
                 if let Some((closing, grace)) = closing {
                     closing
@@ -322,9 +343,12 @@ impl Session {
     /// session keeps running for the next launch to find.
     pub(super) fn release(&self) {
         match &self.control {
-            Control::Local { killer, .. } => {
-                // The child may already have exited; nothing is left to end.
-                let _ = lock(killer).kill();
+            Control::Local {
+                killer, reaping, ..
+            } => {
+                // Only while the shell is unreaped does its pid name it; once
+                // it is reaped nothing is left to end, and nothing is sent.
+                let _ = reaping.while_unreaped(|| lock(killer).kill());
             }
             #[cfg(unix)]
             Control::Daemon { conn, let_go, .. } => {
@@ -486,7 +510,7 @@ pub(crate) struct Sink {
     pub ended: Option<Gone>,
     /// A person closed it from outside its pane. Ending with no page to hear
     /// it, it is forgotten rather than kept ended: no pane is left to close
-    /// it, and a closed terminal never comes back on any list (DL-660 item 2).
+    /// it, and a closed terminal never comes back on any list.
     pub dismissed: bool,
 }
 
@@ -563,6 +587,8 @@ impl ChildKillGuard {
 #[cfg(any(not(unix), test))]
 impl Drop for ChildKillGuard {
     fn drop(&mut self) {
+        // Armed only before any waiter exists, so nothing has reaped the
+        // child and its pid still names it.
         if let Some(mut k) = self.killer.take() {
             let _ = k.kill();
         }
@@ -581,7 +607,7 @@ pub(super) struct SessionHost {
     /// Runs once the child has exited and its last output is delivered.
     pub on_reaped: Box<dyn FnOnce() + Send>,
     /// Runs once when the shell exits by itself or is ended, after the page
-    /// is told: every list of terminals shows it ended at once (DL-656).
+    /// is told: every list of terminals shows it ended at once.
     pub on_exited: Box<dyn FnOnce() + Send>,
     /// Runs when the shell marks a command starting or ending, the marks the
     /// desktop's own tab names follow: the program in the foreground changed.
@@ -1090,13 +1116,46 @@ enum Ended {
 
 /// Where a session's exit comes from, and what follows it.
 enum Exit {
-    /// This process's own shell, waited on here.
+    /// This process's own shell, waited on here and reaped under its
+    /// `Reaping`.
     #[cfg_attr(all(unix, not(test)), allow(dead_code))]
-    Child(Box<dyn portable_pty::Child + Send + Sync>),
+    Child(Box<dyn portable_pty::Child + Send + Sync>, Arc<Reaping>),
     /// The daemon's: the exit arrives on the feed. The daemon keeps an ended
     /// session until the user closes its pane, so a relaunch still shows it.
     #[cfg(unix)]
     Daemon,
+}
+
+/// Waits for child `pid` to exit and reads its code without reaping it, as
+/// portable_pty's reap would give it: a killing signal reads as 1. `None`
+/// when it cannot be read so; the reap then gives it.
+#[cfg(unix)]
+fn exit_unreaped(pid: u32) -> Option<i32> {
+    hylla_sessions::wait_exit_unreaped(pid).map(|exited| exited.code.unwrap_or(1))
+}
+
+/// Off unix the exit is read at the reap, which no close holds off.
+#[cfg(not(unix))]
+fn exit_unreaped(_pid: u32) -> Option<i32> {
+    None
+}
+
+/// Reaps the shell once no close holds its reap, and gives its exit code.
+fn reap_code(reaping: &Reaping, child: &mut (dyn portable_pty::Child + Send + Sync)) -> i32 {
+    #[cfg(unix)]
+    let status = reaping.reap(|| child.try_wait().transpose());
+    #[cfg(not(unix))]
+    let status = {
+        let _ = reaping;
+        child.wait()
+    };
+    match status {
+        Ok(status) => status.exit_code() as i32,
+        Err(e) => {
+            log::warn!("pty child wait failed: {e}");
+            -1
+        }
+    }
 }
 
 /// A shell on this process's own PTY: Windows' path, since the daemon serves
@@ -1153,6 +1212,7 @@ pub(super) fn spawn_command(
         None => None,
     };
 
+    let reaping = Arc::new(Reaping::default());
     let session = Arc::new(Session {
         #[cfg(windows)]
         _job: job,
@@ -1161,6 +1221,7 @@ pub(super) fn spawn_command(
         control: Control::Local {
             killer: Mutex::new(killer),
             master: Mutex::new(pair.master),
+            reaping: reaping.clone(),
         },
         exited: Arc::new(AtomicBool::new(false)),
         answered: Arc::new(AtomicBool::new(false)),
@@ -1180,7 +1241,8 @@ pub(super) fn spawn_command(
         agent: Arc::default(),
         printed: printed(),
     });
-    start_threads(id, &session, host, Feed::Local(reader), Exit::Child(child));
+    let exit = Exit::Child(child, reaping);
+    start_threads(id, &session, host, Feed::Local(reader), exit);
     Ok((session, size))
 }
 
@@ -1353,14 +1415,20 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     thread::Builder::new()
         .name("hylla-pty-waiter".into())
         .spawn(move || {
+            // A child whose exit was read without its reap, reaped once the
+            // exit is told.
+            let mut unreaped = None;
             let ended = match exit {
-                Exit::Child(mut child) => {
-                    let code = match child.wait() {
-                        Ok(status) => status.exit_code() as i32,
-                        Err(e) => {
-                            log::warn!("pty child wait failed: {e}");
-                            -1
+                Exit::Child(mut child, reaping) => {
+                    let pid = child.process_id().unwrap_or(0);
+                    // Read without the reap, so a close that holds the reap
+                    // off through its grace never delays the exit.
+                    let code = match exit_unreaped(pid) {
+                        Some(code) => {
+                            unreaped = Some((child, reaping));
+                            code
                         }
+                        None => reap_code(&reaping, child.as_mut()),
                     };
                     exited_w.store(true, Ordering::Release);
                     // Wait for the reader to hit EOF before taking a final snapshot of
@@ -1434,6 +1502,9 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
             // this session again.
             if exited {
                 on_exited();
+            }
+            if let Some((mut child, reaping)) = unreaped {
+                reap_code(&reaping, child.as_mut());
             }
             if reaped {
                 on_reaped();
@@ -1589,6 +1660,7 @@ mod tests {
             control: Control::Local {
                 killer: Mutex::new(killer),
                 master: Mutex::new(pair.master),
+                reaping: Arc::default(),
             },
             exited: Arc::new(AtomicBool::new(false)),
             answered: Arc::new(AtomicBool::new(false)),
@@ -1646,6 +1718,7 @@ mod tests {
             control: Control::Local {
                 killer: Mutex::new(killer),
                 master: Mutex::new(pair.master),
+                reaping: Arc::default(),
             },
             exited: Arc::new(AtomicBool::new(false)),
             answered: Arc::new(AtomicBool::new(false)),
@@ -1657,6 +1730,83 @@ mod tests {
         });
 
         drop_session(session);
+    }
+
+    /// Counts the kills sent through it, and sends none.
+    #[cfg(unix)]
+    #[derive(Debug, Clone, Default)]
+    struct Counting(Arc<AtomicU64>);
+
+    #[cfg(unix)]
+    impl ChildKiller for Counting {
+        fn kill(&mut self) -> io::Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+
+    /// A local session whose killer is `killer` and whose shell's reap is
+    /// `reaping`. No shell runs behind it.
+    #[cfg(unix)]
+    fn local_with(killer: Counting, reaping: Arc<Reaping>) -> Session {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+            Arc::new(Mutex::new(pair.master.take_writer().expect("writer")));
+        Session {
+            shell_pid: 0,
+            writer,
+            control: Control::Local {
+                killer: Mutex::new(Box::new(killer)),
+                master: Mutex::new(pair.master),
+                reaping,
+            },
+            exited: Arc::new(AtomicBool::new(false)),
+            answered: Arc::new(AtomicBool::new(false)),
+            fanout: None,
+            sink: Default::default(),
+            resizing: Mutex::default(),
+            agent: Arc::default(),
+            printed: printed(),
+        }
+    }
+
+    /// Once the shell is reaped its pid may name a stranger, so closing,
+    /// releasing or dropping its session sends nothing through the killer,
+    /// which signals that number. Unreaped, each one does. Catches: a hang-up
+    /// sent to a pid the shell no longer holds.
+    #[cfg(unix)]
+    #[test]
+    fn a_reaped_shell_is_sent_no_signal() {
+        let reaped = Arc::new(Reaping::default());
+        reaped.reap(|| Some(()));
+        let after = Counting::default();
+        let session = local_with(after.clone(), reaped);
+        let closed = session.kill();
+        session.release();
+        drop(session);
+
+        let before = Counting::default();
+        let session = local_with(before.clone(), Arc::default());
+        let live = session.kill();
+        session.release();
+        drop(session);
+
+        assert_eq!(closed, Ok(()));
+        assert_eq!(after.0.load(Ordering::SeqCst), 0);
+        assert_eq!(live, Ok(()));
+        // The close, the release and the drop's own release.
+        assert_eq!(before.0.load(Ordering::SeqCst), 3);
     }
 
     use super::super::fanout::{Delivery, Replay, Subscriber};
