@@ -1011,6 +1011,12 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::Mutex;
 
+    /// The instant a stored time names. The text is not ordered within one
+    /// second, so a test compares times through this, never as text.
+    fn instant(raw: &str) -> time::OffsetDateTime {
+        crate::rfc3339_instant(raw).unwrap_or_else(|| panic!("{raw:?} is not an RFC 3339 time"))
+    }
+
     fn aliases(pairs: &[(&str, &str)]) -> BoardAliases {
         BoardAliases {
             aliases: pairs
@@ -1168,7 +1174,10 @@ mod tests {
             (&first.uuid, &first.bound_at),
             "a restarted session keeps its id"
         );
-        assert!(again.last_seen >= first.last_seen, "a rebind marks it seen");
+        assert!(
+            instant(&again.last_seen) >= instant(&first.last_seen),
+            "a rebind marks it seen"
+        );
         assert_eq!(first.uuid, "u-1");
         db.board_identity_bind("planner", "u-3")
             .await
@@ -1390,7 +1399,10 @@ mod tests {
             (seen.uuid.as_str(), seen.bound_at.as_str()),
             ("u-p", "2026-10-01T00:00:00Z")
         );
-        assert!(seen.last_seen > old.last_seen, "{seen:?}");
+        assert!(
+            instant(&seen.last_seen) > instant(&old.last_seen),
+            "{seen:?}"
+        );
     }
 
     /// A bind whose write transaction fails after its row is written stores
@@ -1490,7 +1502,10 @@ mod tests {
             (before.uuid.as_str(), before.bound_at.as_str()),
             "a name bound again keeps its first id"
         );
-        assert!(again.last_seen >= before.last_seen, "{again:?}");
+        assert!(
+            instant(&again.last_seen) >= instant(&before.last_seen),
+            "{again:?}"
+        );
         assert_eq!(db.board_identity("orch").await.expect("read"), Some(again));
     }
 
