@@ -2,12 +2,10 @@
 //! held lock neither delays it nor fails it. Real files in both board formats,
 //! a rival writer on its own connection, a handle that may not wait.
 
-mod board_embed_support;
-
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use board_embed_support::*;
+use crate::board_embed_support::*;
 use hylla_storage_sqlite::{RetrySnapshot, WriteContention};
 use hylla_test_support::board_format::BOARD_FORMATS;
 use hylla_test_support::lock::HeldWriteLock;

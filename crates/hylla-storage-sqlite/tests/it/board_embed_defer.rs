@@ -1,14 +1,12 @@
 //! The tries the queue's page read gives, and a piece held back without a
 //! try counted, in both board file formats. Real files on a temp folder.
 
-mod board_embed_support;
-
 use std::sync::atomic::Ordering;
 
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use board_embed_support::*;
+use crate::board_embed_support::*;
 use hylla_storage_sqlite::{
     BOARD_EMBED_PARKED_MS, BoardEmbedClock, BoardEmbedFence, BoardEmbedRefused, BoardEmbedResult,
     BoardEmbedSetAside, BoardEmbedSetAsideCounts, SqliteStorage, WriteContention,
