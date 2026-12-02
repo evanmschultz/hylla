@@ -17,7 +17,7 @@ boundary. The tool cannot see whether a helper (subagent) calls it. A helper nev
 
 ## Who may run what
 
-| Name | status | commit | cut, own, sync, release, land, commit --conclude-merge |
+| Name | status | commit | cut, own, sync, release, land, free, commit --conclude-merge |
 |---|---|---|---|
 | an orch: `orch`, or `orch` followed by digits | yes | yes, in any lane | yes, on any worktree |
 | anyone else | yes | only in the lane recorded as theirs | no |
@@ -85,14 +85,27 @@ Nobody commits on `main` or in the main checkout.
   checkout, the gate's checkout, a lane with any change (untracked files too), a HEAD no branch
   reaches, and a lane where `lsof` finds a file open in it or in its build folders. Worktrunk
   keeps an unmerged branch; its owner record stays with it.
-- `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]] [--push-head | --pushed-head]]`:
+- `lane free --as <orch> <absolute path>`: frees the build output of a lane whose branch landed,
+  as step 8 of `lane land` does, for a lane an orch names by hand. It fetches `origin` and
+  refuses (77) a lane whose HEAD holds a commit `origin/main` lacks, unless every such commit is
+  a merge git redoes with no conflict to the same tree. It refuses the main checkout, the gate's
+  checkout, and a lane with any change (untracked files too), as `lane release` does. It prints
+  the lines step 8 prints, and exits 3 when a folder was left or left in part.
+- `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]] [--push-head | --pushed-head]] [--keep-build]`:
   lands the lane's HEAD (H; with `--hosted`, at times origin's tip of the branch, as below) on
   `main` through a pull request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
   files included, have a branch that is not `main`, and not be the main checkout. The steps:
   1. Read `origin`'s URL as `host/owner/name`; every gh call passes it as `--repo`, so gh never
      picks another remote. Fetch `origin`. If `origin/main` holds H already, print the merged pull request whose head
      is H (`already landed H as M (#N)`) and go on at step 7, or print `already in origin/main: H`
-     and stop.
+     and stop. A lane HEAD that `origin/main` holds is H, whichever head `--hosted` picked. When H
+     is HEAD and every commit it holds that `origin/main` lacks is a merge git redoes with no
+     conflict to the same tree, the lane holds nothing to land and nothing is pushed: it prints
+     `already landed R as M (#N); the lane's head L adds only clean merges of origin/main to it`
+     for the newest merged pull request into `main` whose head both hold, and goes on at step 7,
+     or prints `already in origin/main: the lane's head L adds only clean merges of origin/main,
+     so nothing is left to land` and stops. So a second run after a lost reply, on a repository
+     that deletes a head branch on its merge, opens no empty pull request.
   2. The proof: check that the main checkout is on `main`, at or behind `origin/main`, with no
      change to a tracked file anywhere and no untracked file under `xtask/`, `.hylla/launcher/`,
      `crates/` or `.cargo/`, where xtask builds from; else it refuses. An untracked file
@@ -118,19 +131,26 @@ Nobody commits on `main` or in the main checkout.
      tool crates `.hylla/lane/`, `.hylla/build-clean/` and `.hylla/launcher/`, and `scripts/`
      other than the install script)
      lands with `--tooling`, once `cargo xtask ci-job lint` and the tool's own tests pass on H:
-     every changed path must be a tooling path. A tooling path is under one of those folders, a
+     every changed path must be a tooling path or a docs or rules path as `--docs-only` takes it,
+     since each of those lands with no gate round. A tooling path is under one of those folders, a
      tool's own `.md` there included, and is not an install-script file. Nothing else under
-     `.hylla/` is tooling: `.hylla/constitutions.json`, `.hylla/cargo-build.toml`,
-     `.hylla/cargo-tauri.toml`, `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the
-     rules, the app build or the gate. A path outside the set refuses with gate-proof's
-     reason, and a change that also touches app or core code lands after a gate round. No
+     `.hylla/` is tooling: `.hylla/cargo-build.toml`, `.hylla/cargo-tauri.toml`,
+     `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the app build or the gate, and
+     `.hylla/constitutions.json` passes only as a rules path. The install script is neither. A
+     path outside both sets refuses with gate-proof's reason (`not a tooling or docs path`), and a change that also touches app or core code lands after a gate round. No
      changed path refuses in both modes, as for `--docs-only`.
   3. Push H to `origin`'s branch by its hash, unless the branch is H already. A remote branch with
-     commits H does not hold refuses; the push is never forced. If a pre-push hook is installed,
+     commits H does not hold refuses; the push is never forced. The refusal says how many commits
+     each side holds that the other lacks (`origin's <branch> holds 1 commit the lane's head L
+     lacks, and the lane's head holds 2 commits origin's <branch> lacks`), or that origin's tip
+     was never fetched, and names `git log --oneline L..origin/<branch>` to read them. If a pre-push hook is installed,
      git runs it.
   4. Pick the pull request by head commit, never by the first row: a merged or open one from this
      repository whose head is H, else a new one (`gh pr create`, title the commit's subject). One
-     closed for H refuses, and so does an open one from the branch that shows another head.
+     closed for H refuses, and so does an open one from the branch that shows another head. An
+     open pull request from the branch into another base than `main` refuses before the push of
+     step 3, since a push would move its head too: `Pull request #N from this lane's branch
+     targets <base>, not main, ...`. A merged or closed one into another base is not counted.
   5. Check the pull request targets `main` and shows H, fetch, check the main checkout again, read
      `origin/main` (P), ask for the proof again, and read `origin/main` again: if it moved during
      the proof, as another session's fetch can move it, it refuses. Then read the pull request again: it must still show H, and its
@@ -158,6 +178,45 @@ Nobody commits on `main` or in the main checkout.
      last install. Each prints one line. A lane the sync did not merge, a failed or declined
      install, or a main checkout not on M prints the line orch runs instead. Any of these leaves
      the landing as it is and exits 3.
+  8. Free the landed lane's build output. It runs after every merge this run made or found, in
+     every mode, and never changes the landing's exit code: the merge is done. It frees nothing
+     with `--keep-build` (`build output: left, as --keep-build asks`), when the lane holds
+     commits that did not land (`--pushed-head`), or in the gate's checkout. The folders it looks
+     at are `hylla-build-<lane folder name, lower case>` and its `-tauri` and `-mobile`
+     siblings, directly in `/Volumes/HyllaBuild` and in `/Volumes/HyllaGate`, and the folder
+     the lane's `.hylla/cargo-build.toml` names. Each folder is judged by its real path: it is
+     freed only when it sits directly in one of the two volumes and is named for this lane, and
+     never when it is `hylla-build-main`, a `hylla-stable-*` folder, a link, or a name another
+     worktree's build folders also have. A folder that is not there is passed over. A folder is
+     left when a cargo lock in one of its profile folders is held (tested without waiting, as
+     xtask's `object_prune::hold_cargo_locks` does), or when `lsof +D` finds a file open in it.
+     Before the first folder is freed it prints `freeing build output of <lane folder>: trimming
+     <n> folder(s)…` (`emptying` under `Empty`). Then one line per folder: `build output:
+     <folder> freed N GiB (<what the policy did>)` when the policy reports what it removed, else
+     `build output: <folder> <what the policy did>; N MiB left` from one size walk after;
+     `build output: <folder> left in part: <n> unit(s) removed only in part; ...` when build-trim
+     says so; or `build output: <folder> left: <why>`; with no folder at all, `build output: no
+     build folder of <lane folder> to free`. `LANE_BUILD_VOLUME` names one folder to look in, in place of both
+     volumes; only the tests set it, and a value that is not an absolute path to an existing
+     folder frees nothing.
+
+     What is freed is one policy, `POLICY` in `src/free.rs`; a switch is that one line. The
+     developer picks between the two:
+     - `KeepNewest` (now): runs `cargo run --locked --quiet --package xtask -- build-trim
+       <folder> --delete` in the main checkout, with the proof's environment and
+       `XTASK_OBJECT_KEEP_PER_CRATE=1`, so each profile folder (`debug`, `release`, and each
+       target triple's) keeps the newest build of each artifact, and what that build was made
+       from, and loses the older ones. That cargo call may build xtask first, outside the run
+       service, as the proof does. The freed size is the sum of the GiB its removal lines name.
+       A trim that runs longer than 5 minutes (`TRIM_LIMIT`) is ended through its own process
+       handle and the folder is left: `left: the trim did not finish in 5 minutes`. The wait
+       looks every half second, counting real time; under `LANE_TEST_POLL_MS` it looks after
+       the milliseconds the key names.
+     - `Empty`: only in a folder that holds cargo's `.rustc_info.json`, and under cargo's locks in
+       each profile folder, made where missing as build-trim makes them, removes every entry of
+       each profile folder but cargo's lock files. `CACHEDIR.TAG`, the owner marker
+       `.hylla-build-owner`, `.rustc_info.json` and every folder that is not a profile folder
+       (`doc`, `tmp`) stay.
 
   With `--hosted`, the proof is the hosted gate on GitHub, not a local receipt, and no local
   receipt is asked. Step 2 checks the main checkout but runs no proof yet; steps 3 and 4 push H and
@@ -181,7 +240,16 @@ Nobody commits on `main` or in the main checkout.
   `gate-proof: hosted-pending H: <state>`): without `--wait`, `lane land` prints the state and
   exits 75 with the pull request open and nothing merged, and a later run reuses that pull request.
   With `--wait` it asks again every 30 s, prints each new state and gives up, exit 75, after
-  `--wait-minutes` (120 by default, 1 to 1440). Step 5 then asks the hosted proof again, as for
+  `--wait-minutes` (120 by default, 1 to 1440). A look that ends with no verdict at all (its
+  cargo killed by a signal, as when something rebuilt or replaced xtask in the main checkout, or
+  no line printed; an exit 1 with no line counts only when its error shows a GitHub server error,
+  HTTP 500, 502, 503 or 504, or a network error from gh, so a 4xx such as 404 fails at once) is
+  no verdict yet under `--wait`: it prints `hosted gate: no verdict from look
+  <k> of 3 in a row (...)`, looks again 30 s later in the same budget, and the third such look in
+  a row fails with `hosted gate: no verdict from 3 looks in a row, so the wait ends; the last error: ...`, and one when the budget is spent with its error (exit 1), nothing merged; the proof
+  asked again just before the merge (step 5) is never retried, so a dead look there fails at once. A look
+  that printed a verdict is never looked at again. Without `--wait` such a look fails at once.
+  Step 5 then asks the hosted proof again, as for
   every proof; a main that moved meanwhile refuses nothing here either.
 
   With `--hosted`, H is picked right after the fetch of step 1. When origin's branch exists, is
@@ -207,7 +275,17 @@ Nobody commits on `main` or in the main checkout.
   land --hosted --push-head.` With `--push-head` (only with `--hosted`) these two cases print `the pushed head R has no passing hosted gate (<reason>)`
   or `pull request #N for the pushed head R was closed`, then `; pushing the lane's head L, as
   --push-head asks`, and go on with HEAD as H, as when nothing was pushed before. When R's proof
-  passes, `--push-head` changes nothing: R lands and nothing is pushed.
+  passes, `--push-head` changes nothing: R lands and nothing is pushed. When R's proof passes but
+  `gh pr view --json mergeable` says `CONFLICTING` (GitHub cannot make the merge of R into
+  main), it pushes nothing and exits 77: `the pushed head R is green but GitHub cannot merge it
+  into main (conflicts); nothing was pushed: the lane's head L holds main merged in, and lane land
+  --hosted --push-head pushes it, which starts a new hosted run.` With `--push-head` it prints
+  those first words, then `; pushing the lane's head L, as --push-head asks`, and judges HEAD,
+  which has no verdict yet. Both apply only when L holds `origin/main`. When it does not, it
+  pushes nothing and exits 77, with `--push-head` too, since L would conflict as well: `the
+  pushed head R is green but GitHub cannot merge it into main (conflicts), and the lane's head L
+  does not hold the newest main; nothing was pushed: merge main into the lane (lane sync --as <your name> --lane <lane>),
+  then run lane land --hosted --push-head.` `UNKNOWN` (GitHub still computing) merges R as before; when that merge fails with GitHub's `merge conflicts`, R refuses with the same two sentences, and the next run reads `mergeable` again.
 
   When HEAD holds real commits over R (a commit that is not a clean merge of main on top, as when
   the builder committed a fix while R's run was going) and the lane's branch has any open pull
@@ -300,7 +378,9 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 1: a real failure; the message names the command that failed.
 - 2: a usage error.
 - 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named. For
-  `land`, its merge landed but the sync or rules install after it left work; each is named.
+  `land`, its merge landed but the sync or rules install after it left work; each is named. A
+  build folder that step 8 leaves never sets it. For `free`, a build folder was left, or left
+  in part; each is named.
 - 75: `land --hosted` found no hosted gate verdict yet (no run, its `gate` check queued or
   running, or its run not yet completed), or `--wait` ran out; the branch is pushed and the pull request open, and nothing is
   merged. Run it again later.
@@ -333,7 +413,11 @@ keeps pull requests as files and merges through a seed clone into the bare `orig
 `cargo` prints the proof line the test wrote. Origin's URL reads as a GitHub repository and
 `insteadOf` sends git to the bare `origin`; the stub `gh` refuses any call without that `--repo`. `GH_CONFIG_DIR` is a temp folder and `GH_HOST` an
 invalid host. `LANE_GATE_VOLUME` names an empty folder of the test's own, so the tool sees no
-gate round unless the test holds the gate lock there. The test repositories set
+gate round unless the test holds the gate lock there. `LANE_BUILD_VOLUME` names another empty folder of
+the test's own, so no test frees a real build folder. `LANE_TEST_POLL_MS` is 0, so each 30 s step
+of a hosted wait, and each look of the wait on a trim, sleeps no time. Under the key a hosted wait's budget counts steps, not real time: each step
+spends 30 s of it whatever it slept, so a wait looks no more often than with real 30 s steps.
+Only the tests set it; unset, a step sleeps 30 s and the budget runs on the real clock. The test repositories set
 `commit.gpgsign` false. Nothing reaches the real lanes, the real repository, the real gate, the
 network or GitHub. The stub `cargo` stands in for xtask, so these tests never reach the hosted
 judge's own `gh api` reads; xtask's unit tests judge canned check-run JSON instead.

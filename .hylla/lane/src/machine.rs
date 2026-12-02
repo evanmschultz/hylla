@@ -15,6 +15,12 @@ pub const GATE_VOLUME: &str = "/Volumes/HyllaGate";
 /// that runs, so a mistake never merges into the gate's checkout or lands the install script.
 pub const GATE_VOLUME_VAR: &str = "LANE_GATE_VOLUME";
 
+/// Variable, for tests only, that names how many milliseconds each step of a hosted wait really
+/// sleeps in place of its 30 s, so a test of a wait runs in no time. Under it the wait's budget
+/// counts steps, not real time: each step spends 30 s of it, so a short step never makes a wait
+/// look more often. Unset, or not a whole number, the step sleeps 30 s on the real clock.
+pub const TEST_POLL_VAR: &str = "LANE_TEST_POLL_MS";
+
 /// File, in the gate's volume, the gate writes while its round's end-to-end job runs, and only
 /// then.
 pub const GATE_RUNNING: &str = "gate-e2e-running";
@@ -37,6 +43,25 @@ pub const BUILD_PREFIX: &str = "hylla-build-";
 
 /// Siblings cargo makes beside a build folder for the two Tauri crates.
 pub const BUILD_SIBLINGS: [&str; 2] = ["-tauri", "-mobile"];
+
+/// The two volumes that hold lane build folders, each directly inside.
+pub const BUILD_VOLUMES: [&str; 2] = ["/Volumes/HyllaBuild", "/Volumes/HyllaGate"];
+
+/// Variable that names one folder to look for build folders in, in place of both volumes, as
+/// `GATE_VOLUME_VAR` does for the gate's files. The tests set it to a folder of their own, so
+/// they never free a real build folder. A value that is not an absolute path to an existing
+/// folder frees nothing.
+pub const BUILD_VOLUME_VAR: &str = "LANE_BUILD_VOLUME";
+
+/// The main checkout's build folder, which no lane frees.
+pub const MAIN_BUILD: &str = "hylla-build-main";
+
+/// Name prefix of the stable app's build folders, which no lane frees.
+pub const STABLE_PREFIX: &str = "hylla-stable-";
+
+/// Cargo's lock files in a profile folder. It must agree with xtask's
+/// `object_prune::LOCK_FILES`.
+pub const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
 
 /// lsof, named by full path so PATH cannot swap it.
 pub const LSOF: &str = "/usr/sbin/lsof";

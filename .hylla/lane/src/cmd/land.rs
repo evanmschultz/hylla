@@ -19,11 +19,13 @@
 //! is read before and after it, and a base that moved in between, or one GitHub shows other than
 //! it, refuses; a merge that then sits on another base fails. The hosted proof judges H alone:
 //! there main moving before, during or after it refuses nothing. Each step reads the state first and skips a write already done, so a second run
-//! after a lost reply repeats none. It never deletes a branch, never forces a push, and never
+//! after a lost reply repeats none; a lane head that adds only clean merges of origin/main holds
+//! nothing to land and pushes nothing. An open pull request from the branch into another base
+//! refuses before any push. It never deletes a branch, never forces a push, and never
 //! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
 //! never picks another remote.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -35,7 +37,7 @@ use crate::cmd::refuse_busy;
 use crate::cmd::sync::{Outcome, done_of, sync_lanes};
 use crate::git::{Git, drop_redirects, failure};
 use crate::lanes::{Here, Repo, gate_round_runs, main_checkout};
-use crate::machine::{CARGO, GH};
+use crate::machine::{CARGO, GH, TEST_POLL_VAR};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
@@ -54,8 +56,8 @@ pub enum Mode {
     /// Only the install script and its test file changed, which AGENTS.md lands with no gate
     /// round once its own tests ran and a verifier read it.
     InstallScript,
-    /// Only tooling paths changed, which AGENTS.md lands with no gate round once lint and the
-    /// tool's own tests pass on the exact commit.
+    /// Only tooling paths, or tooling and docs or rules paths, changed, which AGENTS.md lands
+    /// with no gate round once lint and the tool's own tests pass on the exact commit.
     Tooling,
     /// The hosted gate's `gate` check passed on the pull request's exact head commit.
     Hosted,
@@ -97,6 +99,14 @@ const POLL: Duration = Duration::from_secs(30);
 
 /// gate-proof's exit while the hosted gate has no verdict yet.
 const PROOF_PENDING: i32 = 3;
+
+/// gh's `mergeable` for a pull request that conflicts with its base.
+const CONFLICTING: &str = "CONFLICTING";
+
+/// How many looks in a row a wait takes that end with no verdict at all before it gives up. Such
+/// a look says nothing about the gate: something that rebuilt or replaced xtask in the main
+/// checkout can end it by a signal, and GitHub or the network can fail one read of it.
+const DEAD_LOOKS: u32 = 3;
 
 /// What a landing made or found, for the log.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -146,10 +156,11 @@ pub fn run(
     mode: Mode,
     wait: Wait,
     pick: Pick,
+    keep_build: bool,
 ) -> Result<(Done, Landed)> {
     // One budget for every wait of this run, so a second judged head never waits anew; its clock
     // starts at the first wait, so the reads before it spend none of it.
-    let clock = OnceCell::new();
+    let clock = WaitClock::from_env();
     let push_head = pick == Pick::PushHead;
     let name = SessionName::parse(name)?;
     decide(&name, Cmd::Land, None)?;
@@ -223,23 +234,49 @@ pub fn run(
         match remote.as_deref() {
             Some(r) if r == local => {}
             // tip_under found it unknown here or not below HEAD: a push would refuse the same way.
-            Some(_) => return Err(Refusal::RemoteDiverged { branch }.into()),
+            Some(r) => return Err(diverged(git, &branch, r, &local)?.into()),
             None => return Err(Refusal::NoPushedHead { branch }.into()),
         }
     }
     // Where the lane's HEAD stands once `landed` has landed; read only after the head that lands
     // is known, since --push-head may land HEAD in place of the head picked first.
     let kept = |landed: &str| Kept::of(landed, &local, pushed.is_some());
-    let head = picked.clone().unwrap_or_else(|| local.clone());
+    // A lane head that origin/main holds is what landed, whichever head was picked first, so no
+    // line calls its commits unlanded.
+    let head = if git.is_ancestor(&local, &base)? {
+        local.clone()
+    } else {
+        picked.clone().unwrap_or_else(|| local.clone())
+    };
     if git.is_ancestor(&head, &base)? {
         let (done, landed) = already_landed(&gh, &branch, &head)?;
         // A run whose reply was lost may have ended before the work after the merge; it is
         // repeated, and finds done what was done.
         let done = match &landed.merge {
-            Some(merge) => after_merge(&here, &main, merge, &head, kept(&head)),
+            Some(merge) => free_landed(
+                &here,
+                &main,
+                keep_build,
+                kept(&head),
+                after_merge(&here, &main, merge, &head, kept(&head)),
+            ),
             None => done,
         };
         return Ok((done, landed));
+    }
+    // A lane head that adds only clean merges of origin/main holds nothing main lacks: a push
+    // would open an empty pull request, as after a landing whose reply was lost and whose
+    // branch GitHub deleted on the merge.
+    if head == local && only_clean_merges(git, &local, &base)? {
+        return Ok(match landed_under(&gh, git, &branch, &local, &base)? {
+            Some((landed_head, landed)) => {
+                let merge = landed.merge.clone().unwrap_or_default();
+                let kept = Kept::CleanMerges(&local);
+                let done = after_merge(&here, &main, &merge, &landed_head, kept);
+                (free_landed(&here, &main, keep_build, kept, done), landed)
+            }
+            None => (Done::All, Landed::default()),
+        });
     }
     main_ready(&main_git, &base)?;
     // The hosted gate runs on the pull request, so its proof can only be read after step 4.
@@ -263,6 +300,25 @@ pub fn run(
             // new pull request beside one a person closed: only --push-head does either.
             let (why, refusal) = match open(&r) {
                 Ok((number, pr)) => match judge(&pr, &r) {
+                    // A green pushed head under clean merges of main that GitHub cannot merge:
+                    // the lane's head holds main merged in, and only --push-head sends it up.
+                    // GitHub's UNKNOWN, while it still computes, merges as before.
+                    Ok(())
+                        if pushed.is_some()
+                            && pr.state == "OPEN"
+                            && gh.mergeable(number)? == CONFLICTING =>
+                    {
+                        let refusal = conflicts(git, &base, &r, &local, &here.top)?;
+                        if matches!(refusal, Refusal::PushedHeadConflictsBehindMain { .. }) {
+                            return Err(refusal.into());
+                        }
+                        (
+                            format!(
+                                "the pushed head {r} is green but GitHub cannot merge it into main (conflicts)"
+                            ),
+                            refusal,
+                        )
+                    }
                     Ok(()) => break 'picked (r, (number, pr)),
                     Err(Error::Refused(Refusal::NotHosted { reason, .. })) => (
                         format!("the pushed head {r} has no passing hosted gate ({reason})"),
@@ -378,13 +434,22 @@ pub fn run(
             {
                 return Err(Refusal::BaseMoved.into());
             }
-            gh.run(&[
+            let merged = gh.run(&[
                 "pr",
                 "merge",
                 &number.to_string(),
                 "--merge",
                 &format!("--match-head-commit={head}"),
-            ])?;
+            ]);
+            // GitHub may still compute mergeability (UNKNOWN) when it is read before the merge, so
+            // a conflict can show only here: the pushed head refuses as one read CONFLICTING does.
+            if let Err(Error::Command { detail, .. }) = &merged
+                && pushed.as_deref() == Some(head.as_str())
+                && detail.to_lowercase().contains("merge conflicts")
+            {
+                return Err(conflicts(git, &base, &head, &local, &here.top)?.into());
+            }
+            merged?;
             proven
         }
     };
@@ -392,6 +457,7 @@ pub fn run(
     let merge = verify(&gh, &main_git, git, number, &head, &base, proven.as_deref())?;
     println!("landed {head} as {merge} (#{number})");
     let done = after_merge(&here, &main, &merge, &head, kept(&head));
+    let done = free_landed(&here, &main, keep_build, kept(&head), done);
     Ok((
         done,
         Landed {
@@ -401,12 +467,31 @@ pub fn run(
     ))
 }
 
+/// The refusal for a green pushed head `r` that GitHub cannot merge into main. A lane head
+/// without the newest main would conflict as well: pushing it would only start a run that cannot
+/// land, so that refusal asks for a sync first.
+fn conflicts(git: &Git, base: &str, r: &str, local: &str, lane: &Utf8Path) -> Result<Refusal> {
+    let (head, local) = (r.to_owned(), local.to_owned());
+    Ok(if git.is_ancestor(base, &local)? {
+        Refusal::PushedHeadConflicts { head, local }
+    } else {
+        Refusal::PushedHeadConflictsBehindMain {
+            head,
+            local,
+            lane: lane.to_string(),
+        }
+    })
+}
+
 /// Pushes H, opens or reuses its pull request and reads it.
 fn open_pr(git: &Git, gh: &Gh<'_>, branch: &str, head: &str, mode: Mode) -> Result<(u64, Pr)> {
     let subject = git
         .run(&["log", "-1", "--format=%s", head])?
         .trim()
         .to_owned();
+    // A push moves the head of every open pull request from the branch, one into another base
+    // too: that one refuses first.
+    gh.ours(branch)?;
     push(git, branch, head)?;
     let number = pull_request(gh, branch, head, &subject, mode)?;
     let pr = gh.view(number)?;
@@ -422,7 +507,7 @@ fn judge_open(
     mode: Mode,
     wait: Wait,
     repo: &str,
-    clock: &OnceCell<Instant>,
+    clock: &WaitClock,
 ) -> Result<()> {
     if pr.state != "MERGED" && pr.state != "CLOSED" {
         check_open(pr, head)?;
@@ -431,12 +516,59 @@ fn judge_open(
                 head,
                 wait,
                 || prove(main, mode, head, repo),
-                std::thread::sleep,
-                || waited(clock, Instant::now()),
+                |step| clock.sleep(step),
+                || clock.waited(),
             )?;
         }
     }
     Ok(())
+}
+
+/// The clock and the sleep of every wait of one run. On the real clock by default. Under
+/// [`TEST_POLL_VAR`] a step sleeps what the key names and spends the whole step of the budget,
+/// so the budget counts steps, never real time: a short step cannot make a wait look more often.
+struct WaitClock {
+    test: Option<Duration>,
+    start: OnceCell<Instant>,
+    stepped: Cell<Duration>,
+}
+
+impl WaitClock {
+    fn from_env() -> Self {
+        Self::new(test_step(std::env::var(TEST_POLL_VAR).ok().as_deref()))
+    }
+
+    fn new(test: Option<Duration>) -> Self {
+        Self {
+            test,
+            start: OnceCell::new(),
+            stepped: Cell::new(Duration::ZERO),
+        }
+    }
+
+    /// Sleeps one wait step of `step`.
+    fn sleep(&self, step: Duration) {
+        match self.test {
+            Some(real) => {
+                self.stepped.set(self.stepped.get() + step);
+                std::thread::sleep(real);
+            }
+            None => std::thread::sleep(step),
+        }
+    }
+
+    /// What this run's waits have spent of the budget.
+    fn waited(&self) -> Duration {
+        match self.test {
+            Some(_) => self.stepped.get(),
+            None => waited(&self.start, Instant::now()),
+        }
+    }
+}
+
+/// The step [`TEST_POLL_VAR`]'s value names, when it is a whole number of milliseconds.
+fn test_step(value: Option<&str>) -> Option<Duration> {
+    value?.trim().parse().ok().map(Duration::from_millis)
 }
 
 /// `remote`, origin's tip of the branch, when it is a commit this repository holds and
@@ -653,6 +785,26 @@ fn after_merge(here: &Here, main: &Utf8Path, merge: &str, landed: &str, kept: Ke
     done
 }
 
+/// The last step after a merge: frees the build output of the lane that landed, as
+/// [`crate::free::after_land`] does, unless `--keep-build` asks to keep it, the lane holds
+/// commits that did not land, or it is the gate's checkout. It never changes `done`.
+fn free_landed(here: &Here, main: &Utf8Path, keep_build: bool, kept: Kept<'_>, done: Done) -> Done {
+    let why = if keep_build {
+        Some("as --keep-build asks")
+    } else if matches!(kept, Kept::Unlanded(_)) {
+        Some("since the lane holds commits that did not land")
+    } else if crate::lanes::is_gate(&here.top) {
+        Some("since the gate's checkout keeps its build folders")
+    } else {
+        None
+    };
+    let scope = match why {
+        Some(_) => Err(String::new()),
+        None => crate::free::Scope::read(&here.git, &here.top),
+    };
+    crate::free::after_land(&crate::free::RealEdge { main }, scope, why, done)
+}
+
 /// The install's argv for cargo in the main checkout, so main's own xtask writes `root`'s rules.
 fn install_args(root: &Utf8Path) -> Vec<&str> {
     vec![
@@ -787,7 +939,9 @@ fn already_landed(gh: &Gh<'_>, branch: &str, head: &str) -> Result<(Done, Landed
     let merged: Vec<Pr> = gh
         .list(branch, "merged")?
         .into_iter()
-        .filter(|p| !p.is_cross_repository && p.head_ref_oid == head)
+        .filter(|p| {
+            !p.is_cross_repository && p.base_ref_name == DEFAULT_BRANCH && p.head_ref_oid == head
+        })
         .collect();
     if let [pr] = merged.as_slice()
         && let Some(m) = &pr.merge_commit
@@ -803,6 +957,51 @@ fn already_landed(gh: &Gh<'_>, branch: &str, head: &str) -> Result<(Done, Landed
     }
     println!("already in origin/main: {head}");
     Ok((Done::All, Landed::default()))
+}
+
+/// The lane's head `local` adds only clean merges of origin/main: names the newest merged pull
+/// request of the branch whose head both `local` and origin/main hold, with that head, or says
+/// that nothing is left to land.
+fn landed_under(
+    gh: &Gh<'_>,
+    git: &Git,
+    branch: &str,
+    local: &str,
+    base: &str,
+) -> Result<Option<(String, Landed)>> {
+    let mut found = None;
+    for pr in gh.list(branch, "merged")? {
+        if pr.is_cross_repository || pr.base_ref_name != DEFAULT_BRANCH {
+            continue;
+        }
+        let Some(m) = &pr.merge_commit else { continue };
+        let h = &pr.head_ref_oid;
+        let held = git.test(&["cat-file", "-e", &format!("{h}^{{commit}}")])?
+            && git.is_ancestor(h, local)?
+            && git.is_ancestor(h, base)?;
+        let newer = found
+            .as_ref()
+            .is_none_or(|(_, number, _): &(String, u64, String)| pr.number > *number);
+        if held && newer {
+            found = Some((h.clone(), pr.number, m.oid.clone()));
+        }
+    }
+    let Some((head, number, merge)) = found else {
+        println!(
+            "already in origin/main: the lane's head {local} adds only clean merges of origin/main, so nothing is left to land"
+        );
+        return Ok(None);
+    };
+    println!(
+        "already landed {head} as {merge} (#{number}); the lane's head {local} adds only clean merges of origin/main to it"
+    );
+    Ok(Some((
+        head,
+        Landed {
+            merge: Some(merge),
+            pr: Some(number),
+        },
+    )))
 }
 
 /// The main checkout runs the proof, so its xtask must be main's: on `main`, at or behind
@@ -904,7 +1103,8 @@ fn out_of_wait(waited: Duration, limit: Duration, state: &str) -> String {
 
 /// Asks for the hosted proof until it is no longer pending. Without a wait, a pending verdict
 /// ends the landing at once; with one, it asks every `POLL` until the wait is spent, printing
-/// each new state.
+/// each new state. A look with no verdict at all is looked at again in the same budget, one line
+/// each time, and the [`DEAD_LOOKS`]-th in a row ends the wait with a sentence that names its error.
 fn await_hosted(
     head: &str,
     wait: Wait,
@@ -917,9 +1117,29 @@ fn await_hosted(
     };
     println!("{}", wait_line(head, limit.saturating_sub(elapsed())));
     let mut last = String::new();
+    let mut dead = 0;
     loop {
         match prove() {
+            Err(Error::NoVerdict(why)) => {
+                dead += 1;
+                if dead >= DEAD_LOOKS {
+                    return Err(Error::NoVerdict(format!(
+                        "hosted gate: no verdict from {DEAD_LOOKS} looks in a row, so the wait ends; the last error: {why}"
+                    )));
+                }
+                if elapsed() + POLL > limit {
+                    return Err(Error::NoVerdict(why));
+                }
+                println!(
+                    "hosted gate: no verdict from look {dead} of {DEAD_LOOKS} in a row ({}); looking again in {} s",
+                    why.lines().next().unwrap_or_default(),
+                    POLL.as_secs()
+                );
+                last.clear();
+                sleep(POLL);
+            }
             Err(Error::Pending { state, .. }) => {
+                dead = 0;
                 let spent = elapsed();
                 if spent + POLL > limit {
                     return Err(Error::Pending {
@@ -964,13 +1184,50 @@ fn prove(main: &Utf8Path, mode: Mode, head: &str, repo: &str) -> Result<()> {
             source,
         })?;
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let blank = stdout.lines().all(|l| l.trim().is_empty());
     read_proof(mode, head, out.status.code(), &stdout).map_err(|e| match e {
         Error::Failed(why) => {
             let detail = failure(CARGO, main, &args, &out);
-            Error::Failed(format!("{why}; {detail}"))
+            let why = format!("{why}; {detail}");
+            if no_verdict(out.status.code(), blank, &why) {
+                Error::NoVerdict(why)
+            } else {
+                Error::Failed(why)
+            }
         }
         other => other,
     })
+}
+
+/// True when a failed look gave no verdict on the gate: its cargo was killed by a signal; it
+/// printed no line and exited other than 1; or it printed no line and exited 1, xtask's exit for
+/// an error, on a failure [`github_unreachable`] reads in its text. Any other exit 1, such as
+/// GitHub's 404, is a real failure.
+fn no_verdict(code: Option<i32>, blank: bool, text: &str) -> bool {
+    match code {
+        None => true,
+        Some(1) => blank && github_unreachable(text),
+        Some(_) => blank,
+    }
+}
+
+/// True when the text shows a GitHub server error (HTTP 500, 502, 503 or 504) or a network
+/// error from gh: such a read says nothing about the gate.
+fn github_unreachable(text: &str) -> bool {
+    const NETWORK: [&str; 6] = [
+        "error connecting to",
+        "dial tcp",
+        "i/o timeout",
+        "connection reset",
+        "tls handshake timeout",
+        "unexpected eof",
+    ];
+    let text = text.to_lowercase();
+    let server = ["500", "502", "503", "504"].iter().any(|code| {
+        text.match_indices(&format!("http {code}"))
+            .any(|(at, m)| !text[at + m.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    });
+    server || NETWORK.iter().any(|n| text.contains(n))
 }
 
 /// AGENTS.md: the install script alone waits for a running gate round to end. `round_runs` is
@@ -994,7 +1251,7 @@ const PROOF_ENV_DROPPED: [&str; 6] = [
 ];
 
 /// The proof's cargo call in the main checkout, without the caller's redirects.
-fn proof_command(main: &Utf8Path, args: &[&str]) -> Command {
+pub(crate) fn proof_command(main: &Utf8Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(CARGO);
     drop_redirects(&mut cmd);
     for var in PROOF_ENV_DROPPED {
@@ -1088,10 +1345,7 @@ fn push(git: &Git, branch: &str, head: &str) -> Result<()> {
         Some(r) => {
             let known = git.test(&["cat-file", "-e", &format!("{r}^{{commit}}")])?;
             if !known || !git.is_ancestor(r, head)? {
-                return Err(Refusal::RemoteDiverged {
-                    branch: branch.to_owned(),
-                }
-                .into());
+                return Err(diverged(git, branch, r, head)?.into());
             }
         }
     }
@@ -1110,6 +1364,43 @@ fn push(git: &Git, branch: &str, head: &str) -> Result<()> {
     }
 }
 
+/// The refusal for origin's branch at `remote` that `local` does not hold: how many commits each
+/// side holds that the other lacks, or that origin's tip was never fetched here.
+fn diverged(git: &Git, branch: &str, remote: &str, local: &str) -> Result<Refusal> {
+    let known = git.test(&["cat-file", "-e", &format!("{remote}^{{commit}}")])?;
+    let found = if known {
+        let count = |range: String| -> Result<String> {
+            let n: u64 = git
+                .run(&["rev-list", "--count", &range])?
+                .trim()
+                .parse()
+                .map_err(|_| Error::Parse {
+                    what: format!("git rev-list --count {range}"),
+                    detail: "not a number".into(),
+                })?;
+            Ok(match n {
+                0 => "no commit".to_owned(),
+                1 => "1 commit".to_owned(),
+                n => format!("{n} commits"),
+            })
+        };
+        let theirs = count(format!("{local}..{remote}"))?;
+        let ours = count(format!("{remote}..{local}"))?;
+        format!(
+            "origin's {branch} holds {theirs} the lane's head {local} lacks, and the lane's head holds {ours} origin's {branch} lacks"
+        )
+    } else {
+        format!(
+            "origin's {branch} is at {remote}, a commit this repository has not fetched, so it holds commits the lane's head {local} lacks"
+        )
+    };
+    Ok(Refusal::RemoteDiverged {
+        branch: branch.to_owned(),
+        local: local.to_owned(),
+        found,
+    })
+}
+
 /// The commit origin's branch points at, read from origin itself.
 fn remote_tip(git: &Git, branch: &str) -> Result<Option<String>> {
     let full = format!("refs/heads/{branch}");
@@ -1123,11 +1414,7 @@ fn remote_tip(git: &Git, branch: &str) -> Result<Option<String>> {
 /// The number of the pull request that lands H: a merged or open one whose head is H, or a new
 /// one. One closed for H refuses, and so does an open one that shows another head.
 fn pull_request(gh: &Gh<'_>, branch: &str, head: &str, subject: &str, mode: Mode) -> Result<u64> {
-    let ours: Vec<Pr> = gh
-        .list(branch, "all")?
-        .into_iter()
-        .filter(|p| !p.is_cross_repository)
-        .collect();
+    let ours = gh.ours(branch)?;
     let for_head = |state: &str| -> Vec<&Pr> {
         ours.iter()
             .filter(|p| p.head_ref_oid == head && p.state == state)
@@ -1166,7 +1453,7 @@ fn pull_request(gh: &Gh<'_>, branch: &str, head: &str, subject: &str, mode: Mode
             "Lands {head}: the install script alone, with no gate round; lane land checked only that every changed path is the install script or its test file. Its own tests and a verifier's read are the lander's duty, named on the card."
         ),
         Mode::Tooling => format!(
-            "Lands {head}: tooling only, with no gate round; lane land checked only that every changed path is a tooling path. Lint and the tool's own tests on this commit are the lander's duty, named on the card."
+            "Lands {head}: tooling, or tooling and docs, with no gate round; lane land checked only that every changed path is a tooling or docs path. Lint and the tool's own tests on this commit are the lander's duty, named on the card."
         ),
         Mode::Hosted => format!(
             "Lands {head}: the hosted gate's gate check on this exact commit, checked by lane land before the merge."
@@ -1319,11 +1606,7 @@ impl Gh<'_> {
     /// What pull requests from `branch` in this repository say about the pushed head `head`:
     /// any open one, whatever head GitHub shows on it yet, comes first.
     fn branch_prs(&self, branch: &str, head: &str) -> Result<BranchPrs> {
-        let ours: Vec<Pr> = self
-            .list(branch, "all")?
-            .into_iter()
-            .filter(|p| !p.is_cross_repository)
-            .collect();
+        let ours = self.ours(branch)?;
         if ours.iter().any(|p| p.state == "OPEN") {
             return Ok(BranchPrs::Open);
         }
@@ -1331,6 +1614,31 @@ impl Gh<'_> {
             .iter()
             .find(|p| p.state == "CLOSED" && p.head_ref_oid == head)
             .map_or(BranchPrs::None, |p| BranchPrs::ClosedFor(p.number)))
+    }
+
+    /// The pull requests from `branch` in this repository into main. An open one into another
+    /// base refuses: lane land lands only into main, and a push would move that one's head too.
+    /// A merged or closed one into another base is not main's and is left out.
+    fn ours(&self, branch: &str) -> Result<Vec<Pr>> {
+        let ours: Vec<Pr> = self
+            .list(branch, "all")?
+            .into_iter()
+            .filter(|p| !p.is_cross_repository)
+            .collect();
+        if let Some(p) = ours
+            .iter()
+            .find(|p| p.state == "OPEN" && p.base_ref_name != DEFAULT_BRANCH)
+        {
+            return Err(Refusal::PrNotMain {
+                number: p.number,
+                base: p.base_ref_name.clone(),
+            }
+            .into());
+        }
+        Ok(ours
+            .into_iter()
+            .filter(|p| p.base_ref_name == DEFAULT_BRANCH)
+            .collect())
     }
 
     fn list(&self, branch: &str, state: &str) -> Result<Vec<Pr>> {
@@ -1347,6 +1655,23 @@ impl Gh<'_> {
             what: "gh pr list".into(),
             detail: e.to_string(),
         })
+    }
+
+    /// GitHub's word on whether pull request `number` merges into its base: `MERGEABLE`,
+    /// [`CONFLICTING`], or `UNKNOWN` while it still computes.
+    fn mergeable(&self, number: u64) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Mergeable {
+            mergeable: String,
+        }
+        let n = number.to_string();
+        let text = self.run(&["pr", "view", &n, "--json=mergeable"])?;
+        serde_json::from_str::<Mergeable>(&text)
+            .map(|m| m.mergeable)
+            .map_err(|e| Error::Parse {
+                what: format!("gh pr view {n} --json=mergeable"),
+                detail: e.to_string(),
+            })
     }
 
     fn view(&self, number: u64) -> Result<Pr> {
@@ -1698,6 +2023,32 @@ mod tests {
     }
 
     #[test]
+    fn under_the_test_step_the_budget_counts_steps_not_real_time() {
+        // A step that sleeps no time still spends 30 s of the budget, so a never-ending pending
+        // ends after the budget's steps: the first look, then one look after each step.
+        for steps in [1u32, 4, 240] {
+            let clock = WaitClock::new(Some(Duration::ZERO));
+            let mut asked = 0;
+            let got = await_hosted(
+                H,
+                Some(POLL * steps),
+                || {
+                    asked += 1;
+                    pending("in_progress")
+                },
+                |step| clock.sleep(step),
+                || clock.waited(),
+            );
+            assert!(
+                matches!(got, Err(Error::Pending { .. })),
+                "{steps}: {got:?}"
+            );
+            assert_eq!(asked, steps + 1, "{steps}");
+            assert_eq!(clock.waited(), POLL * steps, "{steps}");
+        }
+    }
+
+    #[test]
     fn the_wait_clock_starts_at_the_first_wait_of_the_run() {
         let clock = OnceCell::new();
         let start = Instant::now();
@@ -1740,6 +2091,236 @@ mod tests {
         ] {
             let got = out_of_wait(Duration::from_secs(waited), Duration::from_secs(limit), "q");
             assert_eq!(got, want, "{waited} {limit}");
+        }
+    }
+
+    #[test]
+    fn only_a_whole_number_of_milliseconds_shortens_a_wait_step() {
+        for (value, want) in [
+            (None, None),
+            (Some("0"), Some(Duration::ZERO)),
+            (Some("5"), Some(Duration::from_millis(5))),
+            (Some(""), None),
+            (Some("-1"), None),
+            (Some("1.5"), None),
+            (Some("30s"), None),
+        ] {
+            assert_eq!(test_step(value), want, "{value:?}");
+        }
+    }
+
+    fn dead() -> Result<()> {
+        Err(Error::NoVerdict(format!(
+            "gate-proof gave exit signal and 0 line(s), not one verdict for {H}"
+        )))
+    }
+
+    #[test]
+    fn a_wait_looks_again_after_a_look_with_no_verdict_and_gives_up_after_three_in_a_row() {
+        let green = || -> Result<()> { Ok(()) };
+        let refused = || -> Result<()> {
+            Err(Refusal::NotHosted {
+                head: H.into(),
+                reason: "failed".into(),
+            }
+            .into())
+        };
+        // Each case: the looks' answers in order, what the wait ends with, and how many 30 s
+        // sleeps it took.
+        type Answer = fn() -> Result<()>;
+        let cases: [(&str, Vec<Answer>, &str, u32); 6] = [
+            ("dead then green lands", vec![dead, green], "ok", 1),
+            (
+                "three dead in a row fail",
+                vec![dead, dead, dead],
+                "no verdict",
+                2,
+            ),
+            (
+                "a pending look resets the count",
+                vec![dead, dead, || pending("queued"), dead, dead, green],
+                "ok",
+                5,
+            ),
+            (
+                "a refusal after a dead look stands",
+                vec![dead, refused],
+                "refused",
+                1,
+            ),
+            ("a verdict is never overridden", vec![green, dead], "ok", 0),
+            (
+                "dead, dead, refused",
+                vec![dead, dead, refused],
+                "refused",
+                2,
+            ),
+        ];
+        for (name, answers, want, sleeps) in cases {
+            let slept = std::cell::Cell::new(Duration::ZERO);
+            let mut next = answers.into_iter();
+            let got = await_hosted(
+                H,
+                Some(Duration::from_secs(600)),
+                || next.next().expect("asked too often")(),
+                |d| slept.set(slept.get() + d),
+                || slept.get(),
+            );
+            let end = match &got {
+                Ok(()) => "ok",
+                Err(Error::NoVerdict(_)) => "no verdict",
+                Err(Error::Refused(_)) => "refused",
+                Err(_) => "other",
+            };
+            assert_eq!(end, want, "{name}: {got:?}");
+            assert_eq!(slept.get(), POLL * sleeps, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_look_with_no_verdict_ends_the_landing_without_a_wait_or_once_the_budget_is_spent() {
+        let mut asked = 0;
+        let got = await_hosted(
+            H,
+            None,
+            || {
+                asked += 1;
+                dead()
+            },
+            |_| panic!("no sleep without --wait"),
+            || Duration::ZERO,
+        );
+        assert!(matches!(got, Err(Error::NoVerdict(_))), "{got:?}");
+        assert_eq!(asked, 1);
+        let got = await_hosted(
+            H,
+            Some(Duration::from_secs(60)),
+            dead,
+            |_| panic!("no sleep past the budget"),
+            || Duration::from_secs(45),
+        );
+        assert!(matches!(got, Err(Error::NoVerdict(_))), "{got:?}");
+    }
+
+    /// The exact line of the look that ended a wait on pull request 425.
+    fn bad_gateway() -> Result<()> {
+        Err(Error::NoVerdict(format!(
+            "gate-proof gave exit 1 and 0 line(s), not one verdict for {H}; cargo -C /m run --locked --quiet --package xtask -- gate-proof --hosted o/r {H} failed (exit 1): Error: gate-proof: gh api repos/o/r/commits/{H}/check-runs?per_page=100 failed: gh: Server Error (HTTP 502)"
+        )))
+    }
+
+    #[test]
+    fn a_github_server_or_network_error_is_no_verdict_and_any_other_failure_stands() {
+        let line_502 = bad_gateway().unwrap_err().to_string();
+        let gh = |tail: &str| format!("gate-proof: gh api repos/o/r/pulls failed: {tail}");
+        for (name, text, want) in [
+            ("the 502 of pull request 425", line_502, true),
+            ("500", gh("gh: Internal Server Error (HTTP 500)"), true),
+            ("503", gh("gh: Service Unavailable (HTTP 503)"), true),
+            ("504", gh("gh: Gateway Timeout (HTTP 504)"), true),
+            (
+                "no connection",
+                gh("error connecting to api.github.com"),
+                true,
+            ),
+            (
+                "dial",
+                gh(
+                    "Get \"https://api.github.com/x\": dial tcp: lookup api.github.com: no such host",
+                ),
+                true,
+            ),
+            (
+                "timeout",
+                gh("read tcp 10.0.0.2:5->1.2.3.4:443: i/o timeout"),
+                true,
+            ),
+            ("reset", gh("read: connection reset by peer"), true),
+            (
+                "tls",
+                gh("Post \"https://api.github.com/graphql\": net/http: TLS handshake timeout"),
+                true,
+            ),
+            (
+                "eof",
+                gh("Get \"https://api.github.com/x\": unexpected EOF"),
+                true,
+            ),
+            ("404", gh("gh: Not Found (HTTP 404)"), false),
+            ("401", gh("gh: Bad credentials (HTTP 401)"), false),
+            (
+                "403",
+                gh("gh: Resource not accessible by integration (HTTP 403)"),
+                false,
+            ),
+            ("422", gh("gh: Validation Failed (HTTP 422)"), false),
+            ("5021 is no 502", gh("gh: odd (HTTP 5021)"), false),
+            (
+                "a git failure",
+                "gate-proof: git diff a..b failed: bad revision".into(),
+                false,
+            ),
+            ("nothing", String::new(), false),
+        ] {
+            assert_eq!(github_unreachable(&text), want, "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_look_has_no_verdict_by_a_signal_a_blank_exit_or_a_blank_exit_1_that_github_failed() {
+        let server = "failed: gh: Server Error (HTTP 502)";
+        let missing = "failed: gh: Not Found (HTTP 404)";
+        for (code, blank, text, want) in [
+            (None, false, missing, true),
+            (None, true, missing, true),
+            (Some(0), true, missing, true),
+            (Some(101), true, missing, true),
+            (Some(1), true, server, true),
+            (Some(1), true, missing, false),
+            (Some(1), false, server, false),
+            (Some(0), false, server, false),
+            (Some(3), false, server, false),
+        ] {
+            assert_eq!(
+                no_verdict(code, blank, text),
+                want,
+                "{code:?} blank {blank}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wait_lands_on_a_green_look_after_a_502_and_ends_after_three_502s_in_a_row() {
+        let green = || -> Result<()> { Ok(()) };
+        type Answer = fn() -> Result<()>;
+        for (name, answers, sleeps) in [
+            ("502 then green", vec![bad_gateway as Answer, green], 1),
+            ("three 502s", vec![bad_gateway, bad_gateway, bad_gateway], 2),
+        ] {
+            let slept = std::cell::Cell::new(Duration::ZERO);
+            let mut next = answers.into_iter();
+            let got = await_hosted(
+                H,
+                Some(Duration::from_secs(600)),
+                || next.next().expect("asked too often")(),
+                |d| slept.set(slept.get() + d),
+                || slept.get(),
+            );
+            assert_eq!(slept.get(), POLL * sleeps, "{name}");
+            match name {
+                "502 then green" => assert!(got.is_ok(), "{name}: {got:?}"),
+                _ => {
+                    let Err(Error::NoVerdict(why)) = got else {
+                        panic!("{name}: {got:?}")
+                    };
+                    assert!(
+                        why.starts_with(
+                            "hosted gate: no verdict from 3 looks in a row, so the wait ends; the last error: gate-proof gave exit 1"
+                        ) && why.ends_with("gh: Server Error (HTTP 502)"),
+                        "{name}: {why}"
+                    );
+                }
+            }
         }
     }
 

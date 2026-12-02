@@ -28,7 +28,8 @@
 //! check like any other.
 //!
 //! The three path modes ask no receipt: each takes a commit whose every path that differs from
-//! origin/main is in its own set, which AGENTS.md lands with no gate round.
+//! origin/main is in its own set, which AGENTS.md lands with no gate round. `--tooling`'s set
+//! holds the docs and rules paths of `--docs-only` too, since each lands with no gate round.
 //!
 //! A landing during a gate round moves main, and the round's own receipt then fails the base
 //! check here unless that landing changed docs or rules alone and, for rules, the batch changed no
@@ -74,7 +75,7 @@ const INSTALL_SCRIPT_PATHS: [&str; 2] = [
     "scripts/stable-install.test.sh",
 ];
 
-/// The folders `--tooling` takes paths under: xtask, the Claude Code hooks, the three tool crates
+/// The folders `--tooling` takes paths under, beside the docs paths `--docs-only` takes: xtask, the Claude Code hooks, the three tool crates
 /// under `.hylla/` by name, and `scripts/` (less [`INSTALL_SCRIPT_PATHS`]). Nothing else under
 /// `.hylla/` is tooling: its other files feed the app build, the gate or the rules.
 const TOOLING_PREFIXES: [&str; 6] = [
@@ -97,8 +98,9 @@ pub enum Mode {
     /// Only the install script and its test file differ from origin/main: AGENTS.md lands it
     /// with no gate round once its own tests ran and a verifier read it.
     InstallScript,
-    /// Only tooling paths differ from origin/main: AGENTS.md lands such a change with no gate
-    /// round once lint and the tool's own tests pass on the exact commit.
+    /// Only tooling paths, or tooling and docs or rules paths, differ from origin/main: AGENTS.md
+    /// lands each of those with no gate round, a tooling change once lint and the tool's own tests
+    /// pass on the exact commit.
     Tooling,
 }
 
@@ -213,7 +215,13 @@ pub(crate) fn judge(root: &Path, mode: Mode, head: &str) -> Result<Verdict> {
             is_install_script_path,
             "the install script or its test file",
         )?,
-        Mode::Tooling => only(root, head, &origin, is_tooling_path, "a tooling path")?,
+        Mode::Tooling => only(
+            root,
+            head,
+            &origin,
+            is_tooling_or_docs_path,
+            "a tooling or docs path",
+        )?,
     };
     Ok(match outcome {
         Ok(rest) => Verdict {
@@ -328,6 +336,12 @@ fn is_install_script_path(path: &str) -> bool {
 /// README, is tooling too, so a tool and its own docs land together.
 fn is_tooling_path(path: &str) -> bool {
     TOOLING_PREFIXES.iter().any(|p| path.starts_with(p)) && !is_install_script_path(path)
+}
+
+/// What `--tooling` takes: a tooling path, or a docs or rules path as `--docs-only` takes it.
+/// Each lands with no gate round, so their mix does too. The install script is neither.
+fn is_tooling_or_docs_path(path: &str) -> bool {
+    is_tooling_path(path) || gate_stamp::receipt_docs_path(path)
 }
 
 fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
@@ -874,7 +888,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tooling_mode_takes_tool_paths_and_refuses_app_code_the_install_script_and_the_rules() {
+    fn the_tooling_mode_takes_tool_and_docs_paths_and_refuses_app_code_and_the_install_script() {
         let (d, _) = repo();
         let root = d.path();
         git(root, &["switch", "-q", "-c", "tooling"]);
@@ -893,8 +907,6 @@ mod tests {
             ("src/lib.rs", "pub fn e() {}\n"),
             ("scripts/stable-install.sh", "#!/bin/sh\n"),
             ("scripts/stable-install.test.sh", "#!/bin/sh\n"),
-            (".hylla/constitutions.json", "{}\n"),
-            (".claude/skills/build/SKILL.md", "skill\n"),
             (".hylla/cargo-build.toml", "[build]\n"),
             (".hylla/cargo-tauri.toml", "[build]\n"),
             (".hylla/gate-checkout", ""),
@@ -907,8 +919,77 @@ mod tests {
             assert!(!v.landable, "{file}: {}", v.line);
             assert_eq!(
                 v.line,
-                format!("gate-proof: not-tooling {mixed}: {file}: not a tooling path")
+                format!("gate-proof: not-tooling {mixed}: {file}: not a tooling or docs path")
             );
+        }
+    }
+
+    #[test]
+    fn the_tooling_mode_takes_any_mix_of_tooling_and_docs_paths_and_nothing_else() {
+        // Each case: its name, the files it changes, and the path named in the refusal (none
+        // when it lands).
+        let cases: [(&str, &[&str], Option<&str>); 7] = [
+            ("tooling only", &["xtask/src/a.rs"], None),
+            ("docs only", &["docs/notes.md"], None),
+            (
+                "tooling and docs",
+                &["xtask/src/a.rs", "docs/notes.md"],
+                None,
+            ),
+            (
+                "tooling and AGENTS.md",
+                &["xtask/src/a.rs", "AGENTS.md"],
+                None,
+            ),
+            (
+                "tooling and the rules file and a skill",
+                &[
+                    ".hylla/lane/src/main.rs",
+                    ".hylla/constitutions.json",
+                    ".claude/skills/build/SKILL.md",
+                ],
+                None,
+            ),
+            (
+                "tooling and an app path",
+                &["xtask/src/a.rs", "app/src/main.ts"],
+                Some("app/src/main.ts"),
+            ),
+            (
+                "docs and the install script",
+                &["AGENTS.md", "scripts/stable-install.sh"],
+                Some("scripts/stable-install.sh"),
+            ),
+        ];
+        let (d, base) = repo();
+        let root = d.path();
+        for (name, files, refused) in cases {
+            git(root, &["switch", "-q", "-C", "case", &base]);
+            let mut head = String::new();
+            for file in files {
+                head = commit(root, file, "x\n");
+            }
+            let v = judge(root, Mode::Tooling, &head).unwrap();
+            match refused {
+                None => {
+                    assert!(v.landable, "{name}: {}", v.line);
+                    assert_eq!(
+                        v.line,
+                        format!("gate-proof: tooling {head} {} path(s)", files.len()),
+                        "{name}"
+                    );
+                }
+                Some(bad) => {
+                    assert!(!v.landable, "{name}: {}", v.line);
+                    assert_eq!(
+                        v.line,
+                        format!(
+                            "gate-proof: not-tooling {head}: {bad}: not a tooling or docs path"
+                        ),
+                        "{name}"
+                    );
+                }
+            }
         }
     }
 
@@ -923,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tooling_change_is_not_docs_only_and_docs_are_not_the_install_script() {
+    fn a_tooling_change_is_not_docs_only_and_docs_are_not_the_install_script_but_are_tooling() {
         let (d, _) = repo();
         let root = d.path();
         git(root, &["switch", "-q", "-c", "tool"]);
@@ -933,7 +1014,8 @@ mod tests {
         git(root, &["switch", "-q", "-c", "rules", "origin/main"]);
         let rules = commit(root, "AGENTS.md", "rules\n");
         assert!(!judge(root, Mode::InstallScript, &rules).unwrap().landable);
-        assert!(!judge(root, Mode::Tooling, &rules).unwrap().landable);
+        let v = judge(root, Mode::Tooling, &rules).unwrap();
+        assert!(v.landable, "{}", v.line);
     }
 
     #[test]
