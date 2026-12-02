@@ -785,8 +785,9 @@ async fn open_corpus(
     // The CLI and devserver may hold the same file; `ensure_schema` below is
     // already a write that can meet their lock.
     let storage = if dirs.corpus_db.provenance == hylla_config::PathProvenance::Memory {
-        // `:memory:` names no file to switch, so it opens as a plain store.
-        let storage = SqliteStorage::open_local(&dirs.corpus_db.path).await?;
+        // `:memory:` names no file to switch, and two connections to it are two
+        // databases, so it opens as one in-memory store, as the command line does.
+        let storage = SqliteStorage::open_in_memory().await?;
         storage.configure_write_contention(write_contention).await?;
         storage
     } else {
@@ -1711,6 +1712,31 @@ mod tests {
             storage.write_contention(),
             Some(hylla_storage_sqlite::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
         );
+    }
+
+    /// A `:memory:` corpus is one database: a read after the declared policy
+    /// finds what the schema step wrote.
+    #[tokio::test]
+    async fn a_memory_corpus_reads_what_its_schema_wrote() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let cascade = explicit_cascade(
+            "[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n[storage]\ndb_path = \":memory:\"\n",
+        );
+        let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("resolve");
+        assert_eq!(dirs.corpus_db.provenance, PathProvenance::Memory);
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+        let embedding_dim =
+            models::resolve_optional_embedding_dim(&cascade, EMBED_CONTENT_ALGO).expect("width");
+        let write_contention = resolve_write_contention(&cascade).expect("declared policy");
+        let storage = open_corpus(&dirs, embedding_dim.as_ref(), write_contention)
+            .await
+            .expect("open corpus");
+        let artifacts = storage
+            .list_artifacts()
+            .await
+            .expect("a read meets the schema");
+        assert!(artifacts.is_empty(), "{artifacts:?}");
     }
 
     /// An incoherent policy refuses through the production entry point before

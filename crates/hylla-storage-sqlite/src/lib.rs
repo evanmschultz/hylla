@@ -1594,24 +1594,27 @@ impl SqliteStorage {
     /// The desktop app, every agent's server and an ingest hold this file
     /// read-write at once, and under the rollback journal one long read stalls
     /// every write. The switch needs the file to itself for a moment, so it is
-    /// tried before `policy` is declared: a rival holding a lock refuses it at
-    /// once instead of stalling the open for the whole declared wait. A rival
-    /// that only has the file open does not stop the switch: its next
-    /// transaction follows the file into the new mode.
+    /// tried before `policy` is declared: a rival holding a lock refuses the
+    /// switch at once instead of stalling it for the whole declared wait. The
+    /// steps after it run under `policy`: the read-back of the mode and, on a
+    /// switched file, the page mapping and cache size, so a lock there waits
+    /// as the schema step does. A rival that only has the file open does not
+    /// stop the switch: its next transaction follows the file into the new
+    /// mode.
     ///
     /// The switch never fails an open that works without it. A rival's lock,
     /// a file or folder this process may not write, or SQLite keeping another
     /// mode leaves the file in its old mode, which is safe; the second value
     /// says why, and the next open tries again. It is read from the mode the
     /// file is in after the attempt, so a file in write-ahead-log mode is
-    /// never reported kept. The page mapping that follows a switch runs under
-    /// `policy`, so a lock there waits as any write does.
+    /// never reported kept.
     ///
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, before
     /// anything writes it; as [`open_local`](Self::open_local) and
     /// [`configure_write_contention`](Self::configure_write_contention);
-    /// contention errors under `policy` while the mode is read back.
+    /// contention errors under `policy` while the mode is read back or the
+    /// pages are mapped.
     pub async fn open_corpus_file(
         path: impl AsRef<Path>,
         policy: WriteContention,
