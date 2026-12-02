@@ -357,6 +357,14 @@ fn typed_searches() -> Vec<(&'static str, BoardSearch)> {
     };
     vec![
         ("one letter that begins most words", q("a")),
+        (
+            "a long sentence",
+            q("the shared lynx and the quokka met an alpaca and a narwhal by the ocelot "),
+        ),
+        (
+            "a long sentence, the last word begun",
+            q("the shared lynx and the quokka met an alpaca and a narwhal by the oce"),
+        ),
         ("two letters typed", q("an")),
         ("a beginning no word has", q("seed")),
         ("a word only a card's key holds", q("w ")),
