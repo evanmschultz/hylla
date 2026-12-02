@@ -18,6 +18,7 @@ import type {
   WriteAnswer,
 } from "../deviceDrafts";
 import { type WatchedCardRead, watchedCardRead } from "./cardRead";
+import type { CodeFlow, CodeFlowQuery } from "./codeFlow";
 import { archivedApart, boardApart, changesApart } from "./history";
 import {
   DEFAULT_FE_API_URL,
@@ -763,6 +764,8 @@ export interface HyllaClient {
    * and uses its late view.
    */
   graphViewWatched(query: GraphViewQuery): WatchedGraphView;
+  /** What calls one node and what it calls, in the columns the core gives. */
+  flowView(query: CodeFlowQuery): Promise<CodeFlow>;
   /** Search-first query (imports facet + qualified-id ranking). */
   search(query: SearchQuery): Promise<Page<SearchHit>>;
   /** One node's full detail (itself + every incoming/outgoing edge). */
@@ -1489,6 +1492,13 @@ class HyllaTransportClient implements HyllaClient {
       (cause: unknown) => refusedInWords(() => Promise.reject(cause)),
     );
     return { answer, settled };
+  }
+
+  async flowView(query: CodeFlowQuery): Promise<CodeFlow> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_flow_view", { query })
+      : httpRequest(t.baseUrl, "/flow_view", { body: query });
   }
 
   async search(query: SearchQuery): Promise<Page<SearchHit>> {

@@ -858,6 +858,18 @@ impl Storage for Faulty {
         )
     }
 
+    fn node_labels_by_ids(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        snapshot: Option<hylla_model::SnapshotPredicate>,
+    ) -> BoxStream<'_, Result<hylla_storage::NodeLabelRow, StorageError>> {
+        faulted(
+            self.inner.node_labels_by_ids(scope, ids, snapshot),
+            self.nodes.as_ref(),
+        )
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,

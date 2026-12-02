@@ -1,7 +1,7 @@
 //! [`hybrid`] — ONE query that mixes keyword, vector and graph neighbourhood.
 //!
 //! Each leg is optional and declared by the caller; nothing about which legs run
-//! is compiled in. The pipeline is this order, one stage per step:
+//! is compiled in. The pipeline runs in this order, one stage per step:
 //!
 //! 1. each asked leg retrieves at its own declared depth — keyword and vector at
 //!    `k · retrieve_depth`, graph within its [`TraversalBounds`];
@@ -552,6 +552,7 @@ mod tests {
                     edge_kinds: Vec::new(),
                     max_hops: NonZeroU32::new(1).unwrap(),
                     max_nodes: NonZeroU32::new(50).unwrap(),
+                    max_edges_per_node: NonZeroU32::new(1_000).unwrap(),
                 },
             }),
             fusion,

@@ -156,6 +156,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         app,
         hylla::hylla_list_artifacts(),
         hylla::hylla_graph_view("query"),
+        hylla::hylla_flow_view("query"),
         hylla::hylla_search("query"),
         hylla::hylla_node_detail("scope", "id"),
         hylla::hylla_graph_stats("scope"),
@@ -982,6 +983,15 @@ mod tests {
             let d = seen(hylla::hylla_graph_view(st(), from(&view)).await);
             let node_id = r.as_ref().expect("a graph view")["nodes"][0]["id"].clone();
             pairs.push(("hylla_graph_view", r, d));
+
+            let flow = json!({"scope": scope_a, "request": {"focus": node_id, "hops_up": 2}});
+            let r = p.call("hylla_flow_view", json!({"query": flow})).await;
+            let d = seen(hylla::hylla_flow_view(st(), from(&flow)).await);
+            assert!(
+                matches!(&r, Ok(v) if v["focus"] == node_id && v["missing_focus"] == false),
+                "{r:?}"
+            );
+            pairs.push(("hylla_flow_view", r, d));
 
             let r = p
                 .call(

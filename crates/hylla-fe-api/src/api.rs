@@ -3,7 +3,8 @@
 //! [`hylla_storage::Storage`].
 //!
 //! The surface is exactly: artifacts list, `graph_view` (decl-level
-//! granularity, folding info, and concept groups), `search`, node detail,
+//! granularity, folding info, and concept groups), `flow_view` (the callers
+//! and callees around one node, in columns), `search`, node detail,
 //! `graph_stats`, synchronous ingest, enrichment coverage.
 
 use std::sync::Arc;
@@ -23,8 +24,8 @@ use hylla_search::analytics::{GraphStats, GraphViewError};
 use hylla_storage::{GraphHead, IngestCheckpointState, Storage, StorageError};
 
 use crate::dto::{
-    ArtifactSummary, EnrichmentCoverage, FeError, GraphView, GraphViewQuery, IngestRequest,
-    IngestSummary, NodeDetail, SearchRequest, VectorMode,
+    ArtifactSummary, EnrichmentCoverage, FeError, FlowView, FlowViewQuery, GraphView,
+    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, SearchRequest, VectorMode,
 };
 
 /// Fallback blend tuning: `hylla-config`'s shipped defaults layer, used only
@@ -66,6 +67,10 @@ pub trait FeApi: Send + Sync {
     /// A filtered, decl-level-by-default view of one scope's graph, with
     /// folding info and (optionally) concept groups.
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError>;
+
+    /// What calls one node and what it calls, in columns, at the scope's head:
+    /// [`hylla_search::analytics::flow_view()`], forwarded unchanged.
+    async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError>;
 
     /// Runs `q` at the retrieval mode `q.mode` DECLARES, or refuses naming what
     /// it cannot honour — never a different question answered `200`.
@@ -1309,6 +1314,18 @@ impl FeApi for LiveFeApi {
         })
     }
 
+    async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError> {
+        checked_scope(&q.scope)?;
+        // The head, as `graph_stats` reads it: only open rows hold `i64::MAX`.
+        let at = hylla_model::SnapshotPredicate::At(Snapshot::new(i64::MAX));
+        hylla_search::analytics::flow_view(self.storage.as_ref(), &q.scope, at, &q.request)
+            .await
+            .map_err(|error| match error {
+                hylla_search::SearchError::Storage(error) => FeError::Storage(error),
+                other => FeError::Search(other),
+            })
+    }
+
     async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError> {
         if let Some(scope) = &q.scope {
             checked_scope(scope)?;
@@ -1798,6 +1815,18 @@ mod tests {
             }
             self.inner.nodes(q)
         }
+        fn node_labels_by_ids(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            snapshot: Option<hylla_model::SnapshotPredicate>,
+        ) -> BoxStream<'_, Result<hylla_storage::NodeLabelRow, StorageError>> {
+            if let Some(artifact) = &self.refuse_node_reads {
+                let refusal = StorageError::ArtifactNotFound(artifact.clone());
+                return futures::stream::once(async move { Err(refusal) }).boxed();
+            }
+            self.inner.node_labels_by_ids(scope, ids, snapshot)
+        }
         async fn nodes_page(
             &self,
             q: NodeQuery,
@@ -1982,6 +2011,22 @@ mod tests {
                     scope: scope.clone(),
                     kinds: Vec::new(),
                     include_concept_groups: false,
+                })
+                .await
+                .map(drop),
+            ),
+            (
+                "flow_view",
+                api.flow_view(FlowViewQuery {
+                    scope: scope.clone(),
+                    request: hylla_search::analytics::FlowRequest {
+                        focus: id.clone(),
+                        mode: hylla_search::analytics::FlowMode::Calls,
+                        hops_up: None,
+                        hops_down: None,
+                        max_nodes: None,
+                        max_edges_per_node: None,
+                    },
                 })
                 .await
                 .map(drop),
@@ -2313,6 +2358,126 @@ mod tests {
             .find(|n| n.id == plain.core.id)
             .expect("plain node present");
         assert!(!plain_view.enriched, "unenriched node ⇒ enriched:false");
+    }
+
+    /// The flow wire: the request the app sends (a scope beside the core's own
+    /// request, an unknown key refused) and the answer's exact key sets, so a
+    /// field the core adds or renames fails here before the app reads it.
+    #[tokio::test]
+    async fn flow_view_wire_shape_carries_the_core_answer_unchanged() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let caller = node(&artifact, "a.rs#caller", "code.function_item", "caller");
+        let focus = node(&artifact, "a.rs#focus", "code.function_item", "focus");
+        let callee = node(&artifact, "a.rs#callee", "code.function_item", "callee");
+        let calls = |from: &Node, to: &Node| hylla_model::Edge {
+            from: from.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            scope: scope.clone(),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![caller.clone(), focus.clone(), callee.clone()],
+                edges: vec![calls(&caller, &focus), calls(&focus, &callee)],
+            })
+            .await
+            .expect("apply");
+        let wire = serde_json::json!({
+            "scope": scope,
+            "request": { "focus": focus.core.id, "mode": "calls", "hops_up": 1 },
+        });
+        let mut stale = wire.clone();
+        stale["include_concept_groups"] = serde_json::json!(false);
+        let refused = serde_json::from_value::<FlowViewQuery>(stale)
+            .expect_err("an unknown key is refused")
+            .to_string();
+        assert!(refused.contains("include_concept_groups"), "{refused}");
+        let mut misspelt = wire.clone();
+        misspelt["request"]["hops_upp"] = serde_json::json!(3);
+        let refused = serde_json::from_value::<FlowViewQuery>(misspelt)
+            .expect_err("an unknown key inside the request is refused")
+            .to_string();
+        assert!(refused.contains("hops_upp"), "{refused}");
+
+        let view = api
+            .flow_view(serde_json::from_value(wire).expect("the app's request parses"))
+            .await
+            .expect("flow_view");
+
+        let v = serde_json::to_value(&view).expect("serialize");
+        let keys = |value: &serde_json::Value| -> Vec<String> {
+            let mut keys: Vec<String> = value
+                .as_object()
+                .unwrap_or_else(|| panic!("an object, got {value}"))
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        };
+        let sorted = |want: &[&str]| -> Vec<String> {
+            let mut want: Vec<String> = want.iter().map(|k| (*k).to_owned()).collect();
+            want.sort();
+            want
+        };
+        assert_eq!(
+            keys(&v),
+            sorted(&["focus", "nodes", "edges", "truncation", "missing_focus"])
+        );
+        assert_eq!(
+            keys(&v["nodes"][0]),
+            sorted(&[
+                "id",
+                "kind",
+                "name",
+                "column",
+                "via",
+                "more_up",
+                "more_down"
+            ])
+        );
+        assert_eq!(
+            keys(&v["edges"][0]),
+            sorted(&["from", "to", "family", "verb"])
+        );
+        assert_eq!(
+            keys(&v["truncation"]),
+            sorted(&[
+                "depth_limited_up",
+                "depth_limited_down",
+                "nodes_cut",
+                "edges_cut",
+                "capped_hubs"
+            ])
+        );
+        assert_eq!(v["focus"], serde_json::json!(focus.core.id));
+        assert_eq!(v["missing_focus"], serde_json::json!(false));
+        let placed: Vec<(&str, i64)> = v["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .map(|n| {
+                (
+                    n["name"].as_str().expect("name"),
+                    n["column"].as_i64().expect("column"),
+                )
+            })
+            .collect();
+        assert_eq!(placed, vec![("caller", -1), ("focus", 0), ("callee", 1)]);
+        assert_eq!(v["edges"][0]["family"], serde_json::json!("depends_on"));
+        assert_eq!(v["edges"][0]["verb"], serde_json::json!("calls"));
     }
 
     #[tokio::test]
@@ -3047,6 +3212,35 @@ mod tests {
         assert!(
             matches!(&error, FeError::Storage(StorageError::ArtifactNotFound(missing)) if *missing == artifact),
             "graph_stats changed the storage error's variant: {error:?}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A storage refusal under the flow read stays a storage error, so an
+    /// unknown artifact answers 404, as `graph_view` answers it.
+    #[tokio::test]
+    async fn flow_view_keeps_a_storage_refusal_a_storage_error() {
+        let artifact = artifact();
+        let spy = DrainSpy::refusing_node_reads(store().await, artifact.clone());
+        let api = LiveFeApi::new(Arc::new(spy));
+        let focus = node(&artifact, "a.rs#focus", "code.function_item", "focus");
+        let error = api
+            .flow_view(FlowViewQuery {
+                scope: Scope::Artifact(artifact.clone()),
+                request: hylla_search::analytics::FlowRequest {
+                    focus: focus.core.id,
+                    mode: hylla_search::analytics::FlowMode::Calls,
+                    hops_up: None,
+                    hops_down: None,
+                    max_nodes: None,
+                    max_edges_per_node: None,
+                },
+            })
+            .await
+            .expect_err("the store refused the read");
+        assert!(
+            matches!(&error, FeError::Storage(StorageError::ArtifactNotFound(missing)) if *missing == artifact),
+            "flow_view changed the storage error's variant: {error:?}"
         );
         assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
     }

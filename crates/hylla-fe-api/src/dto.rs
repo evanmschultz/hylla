@@ -29,7 +29,8 @@ use std::sync::Arc;
 use thiserror::Error;
 
 pub use hylla_search::analytics::{
-    DECL_LEVEL_EXCLUDED_KINDS, GraphExclusions, GraphNode, GraphView, GraphViewEdge,
+    DECL_LEVEL_EXCLUDED_KINDS, FlowCappedHub, FlowEdge, FlowMode, FlowNode, FlowRequest, FlowSide,
+    FlowTruncation, FlowView, GraphExclusions, GraphNode, GraphView, GraphViewEdge,
     passes_decl_level_filter,
 };
 
@@ -447,6 +448,18 @@ pub struct GraphViewQuery {
     /// pre-rename key.
     #[serde(default)]
     pub include_concept_groups: bool,
+}
+
+/// A [`crate::api::FeApi::flow_view`] request: the scope to read, and the
+/// core's own [`FlowRequest`] unchanged. An unknown key is refused naming it,
+/// as [`GraphViewQuery`] refuses one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowViewQuery {
+    /// The scope the flow reads (one artifact, or the corpus).
+    pub scope: Scope,
+    /// The focus, the mode and the limits, as the core takes them.
+    pub request: FlowRequest,
 }
 
 /// How many neighbours a declared vector search retrieves.
