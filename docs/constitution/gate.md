@@ -1022,7 +1022,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   `mac-crates` on `macos-26`. Each job but `docs` and `mac-crates` calls `cargo xtask ci-job
   <job>`, the entry point a local run uses; `docs` calls `cargo doc` directly until `ci-job docs`
   is in main. `mac-crates` runs the hosted gate's job of that name for every package of
-  `gate_map::MAC_PACKAGES`, and saves that job's build cache. It holds no merge: a red night is
+  `gate_map::MAC_PACKAGES`, and is the only job that saves that job's build cache. It holds no merge: a red night is
   a card. Every job is off while the repository is private, where each runner minute is billed.
   `cargo xtask ci-job nightly` still runs the other three jobs locally, by hand (it has no docs
   job yet), and the timer and the run service's job below still exist.
@@ -1059,19 +1059,32 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   it did not cover was reached by a path changed since, and that change selects the job. `gate`
   names each carried job, or step, the commit it passed on and the run in the run's summary. Never carried: `quick` with its dependency scans, a push to main, a
   run by hand, and every job after a change to the workflow, to xtask or to a path the map cannot
-  place. A push to main runs only what changed since the newest push run of main that passed, as
+  place. The plan is the pull request's own code, so the map is not the only guard: before the
+  plan is trusted, the changes job reads the changed paths with plain git, and a change under
+  `.github/` or to a file the plan is built from (the workflow's Plan step names each), or a git
+  error, runs every job as a run by hand does, carries nothing and checks that each selection is
+  true. A push to main runs only what changed since the newest push run of main that passed, as
   a pull request runs what changed since its base: `gate-plan --since-green` reads at most twenty
-  completed push runs of main, newest first, and plans from the head of the first that concluded
-  `success` and is an ancestor of the pushed head (`xtask/src/gate_map/push_base.rs`). A red or
-  cancelled run does not move that base, so a job red on main, or a merge whose run a newer push
-  cancelled, is judged again by the next run. A `before` that names no commit or a force push, a
-  failed read of the runs, no green run among the twenty, or a change that cannot be measured runs
-  every job; `gate` names the base in the run's summary. A newer run of a pull request, or of a
-  push to main, cancels the older one; a run by hand is never cancelled by a push. Build caches
-  are restored in every run and saved only by a push to main, for the jobs it runs, and by the
-  nightly's `mac-crates` for that job, and only when that job's own build or test step passed:
-  a red or cancelled job saves none, since its half-built cache recorded as built on its commit
-  would test stale code. The run that cancelled a run saves instead. It leaves out the tests of `hylla-lane` and `hylla-build-clean`, the developer's
+  completed push runs of main, newest first, and plans from the head of the first whose own
+  `gate` job passed on the run's first attempt and is an ancestor of the pushed head
+  (`xtask/src/gate_map/push_base.rs`). A run whose every job was skipped concludes `success` too,
+  and a rerun is named on landing, so neither is a base. A red or cancelled run does not move that
+  base, so a job red on main, or a merge whose waiting run a newer push replaced, is judged again
+  by the next run. When that run started on an earlier UTC day, or its start cannot be read, lint
+  and the dependency scans run whatever the change reaches: lint fails an advisory ignore whose
+  date has come, and the scans judge advisories that change with the world. A `before` that names
+  no commit or a force push, a failed read of the runs or jobs, no green run among the twenty, or a
+  change that cannot be measured runs every job; `gate` names the base in the run's summary. A
+  newer run of a pull request cancels the older one. A push to main never cancels a running run:
+  main's runs take longer than the time between merges, so cancelling would leave main with no
+  verdict and no green base. GitHub keeps one waiting push run and replaces it with a newer one,
+  which plans from the last green run and so covers every merge between. A run by hand has a
+  group of its own. Build caches are restored in every run and saved only by a push to main, for
+  the jobs it runs, and only when that job's own build or test step passed: a red or cancelled job
+  saves none, since its half-built cache recorded as built on its commit would test stale code. A
+  job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the
+  packages a change reaches, so it never saves, and the nightly's `mac-crates`, which tests every
+  package, is that cache's only saver. It leaves out the tests of `hylla-lane` and `hylla-build-clean`, the developer's
   own machine tools, which name programs at his Mac's paths. Its `gate` check, green on a pull
   request's exact head commit, is the merge gate (AGENTS.md, "Git and worktrees").
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the

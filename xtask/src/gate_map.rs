@@ -2499,7 +2499,8 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// line. `--since-green`, with `--event push` and `--base` naming main's commit before the push,
 /// plans the change from the head of the newest green push run of main to HEAD, as a pull request
 /// is planned, and adds the `push_base` line, `<head>:<run>`, empty when every job runs
-/// (`push_base`). `mac-crates` follows [`MacRule`]: `pull_request` judges the change from its
+/// (`push_base`); a base run that did not start today also selects the day-bound jobs
+/// (`push_base::day_bound`). `mac-crates` follows [`MacRule`]: `pull_request` judges the change from its
 /// merge-base, a push planned from a green run judges the change since its head, and any other
 /// `push` with `--base` naming main's commit before the push judges `<base>..HEAD` itself
 /// ([`push_mac_rule`]); every other event, or a push whose base does not resolve, runs every
@@ -2725,6 +2726,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         None => "push_base=".to_owned(),
     });
     let green_head = green.as_ref().map(|g| g.head.clone());
+    let day_bound = green.as_ref().and_then(|g| g.day_bound.clone());
     let (label, changed, p) = match (&event, base_arg.as_deref()) {
         (Some(e), _) if e != "pull_request" => {
             (format!("event {e}"), Vec::new(), every_job_plan(&pkgs, e))
@@ -2866,6 +2868,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         if let Some(head) = carry_head {
             lines = carried(root, &pkgs, head, &lines);
         }
+        if let Some(why) = &day_bound {
+            let jobs: Vec<&str> = push_base::day_bound().collect();
+            eprintln!("gate-plan: push: {} run: {why}", jobs.join(" and "));
+            lines = push_base::select_day_bound(lines);
+        }
         lines.extend(push_base_line);
         for line in lines {
             println!("{line}");
@@ -2905,12 +2912,14 @@ fn carried(root: &Path, pkgs: &Packages, head: String, lines: &[String]) -> Vec<
 }
 
 /// A push to main planned from the newest green push run of main: its head and run, the paths
-/// changed since that head, and the plan of them.
+/// changed since that head, the plan of them, and why the day-bound jobs run whatever that plan
+/// selects (`push_base::day_bound`), when they do.
 struct GreenPush {
     head: String,
     run: u64,
     changed: Vec<String>,
     plan: Plan,
+    day_bound: Option<String>,
 }
 
 /// `--since-green`: the push's plan from the newest green push run of main ([`push_base`]), or why
@@ -2924,7 +2933,11 @@ fn green_push(root: &Path, pkgs: &Packages, before: &str) -> Result<GreenPush, S
     let edges = push_base::GitHub { root, repo };
     match push_base::base(&edges, (!before.is_empty()).then_some(before)) {
         push_base::Base::Every(why) => Err(why),
-        push_base::Base::Green { head, run } => {
+        push_base::Base::Green {
+            head,
+            run,
+            day_bound,
+        } => {
             let (changed, plan) = plan_between(root, pkgs, &head).map_err(|e| {
                 format!(
                     "the change since {} cannot be measured: {e:#}",
@@ -2940,6 +2953,7 @@ fn green_push(root: &Path, pkgs: &Packages, before: &str) -> Result<GreenPush, S
                 run,
                 changed,
                 plan,
+                day_bound,
             })
         }
     }

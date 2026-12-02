@@ -21,8 +21,9 @@
 # ubuntu-24.04 (4 cores, 16 GB) and macos-26 (3 Apple M1 cores, 7 GB) are standard runners.
 #
 # Build cache: only `mac-crates` keeps one. It restores and saves hosted-gate.yml's mac-crates
-# cache, so the pull requests that run that job build from the night's build; every other job
-# builds from a clean checkout.
+# cache, and is its only saver: the hosted job tests only the packages a change reaches, so a
+# commit it recorded would give old times to another package's newer change. The pull requests
+# that run that job build from the night's build; every other job builds from a clean checkout.
 #
 # EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with its release beside
 # it, because a tag can be moved to other code after we read it. The Rust version is
@@ -228,8 +229,8 @@ jobs:
     # The whole `mac-crates` job of hosted-gate.yml: every package of `gate_map::MAC_PACKAGES`. A
     # pull request or a push to main runs that job only when a changed file holds macOS-specific
     # code; this night runs the rest (the developer's ruling on card 8ea1e833). Its steps are that
-    # job's, and it saves the build cache under that job's key, so a pull request that does run it
-    # builds from this night's build.
+    # job's, and it alone saves the build cache under that job's key, since it alone tests every
+    # package; a pull request that does run that job builds from this night's build.
     mac-crates:
         name: mac crates
         # Off while the repository is private: then every runner minute is billed.

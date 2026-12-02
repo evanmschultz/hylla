@@ -427,7 +427,7 @@ pub(super) fn is_commit_id(s: &str) -> bool {
 
 /// The UTC date of a GitHub time stamp, `YYYY-MM-DDTHH:MM:SSZ`, as days since 1970-01-01; `None`
 /// for any other form or a date that does not exist.
-fn utc_day(stamp: &str) -> Option<i64> {
+pub(super) fn utc_day(stamp: &str) -> Option<i64> {
     let shaped = stamp.len() == 20
         && stamp.bytes().enumerate().all(|(i, c)| match i {
             4 | 7 => c == b'-',
@@ -642,11 +642,7 @@ impl Edges for GitHub<'_> {
     }
 
     fn jobs(&self, run: u64) -> Result<Vec<Job>> {
-        let page = gh_api(
-            &format!("repos/{}/actions/runs/{run}/jobs", self.repo),
-            &["filter=latest".to_owned(), "per_page=100".to_owned()],
-        )?;
-        jobs_from(&page)
+        run_jobs(&self.repo, run)
     }
 
     fn ancestor(&self, commit: &str) -> Result<bool> {
@@ -662,12 +658,26 @@ impl Edges for GitHub<'_> {
     }
 
     fn today(&self) -> Result<i64> {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .context("the system clock is before the epoch")?
-            .as_secs();
-        i64::try_from(secs / 86_400).context("the clock is past any date")
+        utc_today()
     }
+}
+
+/// The latest attempt's jobs of run `run` in `repo` (`owner/name`), read whole.
+pub(super) fn run_jobs(repo: &str, run: u64) -> Result<Vec<Job>> {
+    let page = gh_api(
+        &format!("repos/{repo}/actions/runs/{run}/jobs"),
+        &["filter=latest".to_owned(), "per_page=100".to_owned()],
+    )?;
+    jobs_from(&page)
+}
+
+/// Today's UTC date by the system clock, as days since 1970-01-01.
+pub(super) fn utc_today() -> Result<i64> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("the system clock is before the epoch")?
+        .as_secs();
+    i64::try_from(secs / 86_400).context("the clock is past any date")
 }
 
 #[cfg(test)]
