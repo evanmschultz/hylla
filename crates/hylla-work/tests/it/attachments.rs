@@ -379,7 +379,7 @@ fn break_red_a_file_named_like_prod_dot_env_is_never_attached() {
     std::fs::write(&example, "KEY=").expect("write");
     assert!(
         AttachmentFile::probe(&example, None, &policy()).is_ok(),
-        ".env.example is not a secret (DL-386 item 4)"
+        ".env.example is not a secret"
     );
 }
 
