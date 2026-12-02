@@ -66,30 +66,56 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+#[path = "../src/module_lines.rs"]
+mod module_lines;
+
+use module_lines::{attributes, declares, module_item, plain, unraw};
+
 /// The one program a crate's test files are modules of.
 const ONE_PROGRAM: &str = "it";
 
 /// What one filter selects by name: the programs it names, the test files it names (as programs,
 /// or as modules of [`ONE_PROGRAM`]; [`ONE_PROGRAM`] itself when it selects all of it), which of
-/// those are modules, which it selects whole (a `binary(=x)` with no `test(…)` after it, or a
-/// `test(/^m::/)` of [`ONE_PROGRAM`]), its exact tests, and what it writes that this cannot read.
+/// those are modules, what it selects whole, its exact tests, and what it writes that this cannot
+/// read.
 #[derive(Debug, Default, PartialEq)]
 struct Selection {
     binaries: Vec<String>,
     suites: Vec<String>,
     modules: Vec<String>,
-    whole: Vec<String>,
+    wholes: Vec<Whole>,
     tests: Vec<Exact>,
     problems: Vec<String>,
 }
 
 /// One exact test a filter names: the test file it sits in when the filter names one, whether
-/// that file is a module of [`ONE_PROGRAM`], and its name inside that file.
+/// that file is a module of [`ONE_PROGRAM`], its name inside that file, and whether a `not`
+/// stands before it, so that it leaves the test out rather than selecting it.
 #[derive(Debug, PartialEq)]
 struct Exact {
     file: Option<String>,
     module: bool,
     name: String,
+    left_out: bool,
+}
+
+/// What one `|` term of a filter selects whole, as no `test(…)` without a `not` narrows it: the
+/// packages the term names exactly, and the tests it leaves out by their exact names.
+#[derive(Debug, PartialEq)]
+struct Whole {
+    target: Target,
+    packages: Vec<String>,
+    left_out: Vec<String>,
+}
+
+/// What a whole term takes: one test file (a program, or a module of [`ONE_PROGRAM`] by
+/// `test(/^m::/)`), all of [`ONE_PROGRAM`], or every program of its packages, which it names by
+/// none (`kind(…)` or `package(…)` alone).
+#[derive(Debug, PartialEq)]
+enum Target {
+    File(String),
+    One,
+    Unnamed,
 }
 
 /// Adds the test file `name` to `s` once.
@@ -108,23 +134,26 @@ fn module(s: &mut Selection, name: &str) {
 }
 
 /// One piece of a filter: a call such as `binary(=x)` or `test(/^x::/)` with its argument, a
-/// parenthesis, or a union.
+/// parenthesis, or an operator.
 #[derive(Debug, PartialEq)]
 enum Token<'a> {
     Call(&'a str, &'a str),
     Open,
     Close,
     Or,
+    And,
+    Minus,
+    Not,
 }
 
-/// The filterset functions nextest knows. Any other word before a `(`, such as `not`, is an
-/// operator before a group.
-const PREDICATES: [&str; 11] = [
+/// The filterset functions nextest knows. Any other word before a `(` is no call.
+const PREDICATES: [&str; 12] = [
     "all",
     "binary",
     "binary_id",
     "default",
     "deps",
+    "group",
     "kind",
     "none",
     "package",
@@ -133,8 +162,8 @@ const PREDICATES: [&str; 11] = [
     "test",
 ];
 
-/// `filter`'s calls, parentheses and unions in order. A regex argument runs to its closing `/)`,
-/// so a group inside it splits nothing.
+/// `filter`'s calls, parentheses and operators in order: `|`, `+` and `or`; `&` and `and`; `-`;
+/// `not` and `!`. A regex argument runs to its closing `/)`, so a group inside it splits nothing.
 fn tokens(filter: &str) -> Vec<Token<'_>> {
     let bytes = filter.as_bytes();
     let mut out = Vec::new();
@@ -157,8 +186,13 @@ fn tokens(filter: &str) -> Vec<Token<'_>> {
                 .expect("a closed call");
                 out.push(Token::Call(word, &rest[..len]));
                 i += len + 2;
-            } else if word == "or" {
-                out.push(Token::Or);
+            } else {
+                match word {
+                    "or" => out.push(Token::Or),
+                    "and" => out.push(Token::And),
+                    "not" => out.push(Token::Not),
+                    _ => {}
+                }
             }
             continue;
         }
@@ -166,6 +200,9 @@ fn tokens(filter: &str) -> Vec<Token<'_>> {
             b'(' => out.push(Token::Open),
             b')' => out.push(Token::Close),
             b'|' | b'+' => out.push(Token::Or),
+            b'&' => out.push(Token::And),
+            b'-' => out.push(Token::Minus),
+            b'!' => out.push(Token::Not),
             _ => {}
         }
         i += 1;
@@ -173,15 +210,111 @@ fn tokens(filter: &str) -> Vec<Token<'_>> {
     out
 }
 
-/// A module name as its file is named: `r#break` is `break.rs`.
-fn unraw(name: &str) -> &str {
-    name.strip_prefix("r#").unwrap_or(name)
+/// A filter as nextest reads it. A call keeps its place among the tokens, so a call that one
+/// term shares with another is read once.
+#[derive(Debug)]
+enum Expr<'a> {
+    Call(usize, &'a str, &'a str),
+    Not(Box<Expr<'a>>),
+    And(Box<Expr<'a>>, Box<Expr<'a>>),
+    Or(Box<Expr<'a>>, Box<Expr<'a>>),
 }
 
-/// Whether `name` is one plain Rust name, raw or not.
-fn plain(name: &str) -> bool {
-    let name = unraw(name);
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+/// Reads tokens by nextest's operator order, tightest first: parentheses, `not`, then `&` and
+/// `-`, then `|`; each from left to right.
+struct Parser<'t, 'a> {
+    tokens: &'t [Token<'a>],
+    at: usize,
+}
+
+impl<'a> Parser<'_, 'a> {
+    fn eat(&mut self, want: &Token<'_>) -> bool {
+        let found = self.tokens.get(self.at) == Some(want);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn or(&mut self) -> Option<Expr<'a>> {
+        let mut left = self.and()?;
+        while self.eat(&Token::Or) {
+            left = Expr::Or(Box::new(left), Box::new(self.and()?));
+        }
+        Some(left)
+    }
+
+    fn and(&mut self) -> Option<Expr<'a>> {
+        let mut left = self.not()?;
+        loop {
+            if self.eat(&Token::And) {
+                left = Expr::And(Box::new(left), Box::new(self.not()?));
+            } else if self.eat(&Token::Minus) {
+                let right = Expr::Not(Box::new(self.not()?));
+                left = Expr::And(Box::new(left), Box::new(right));
+            } else {
+                return Some(left);
+            }
+        }
+    }
+
+    fn not(&mut self) -> Option<Expr<'a>> {
+        if self.eat(&Token::Not) {
+            return Some(Expr::Not(Box::new(self.not()?)));
+        }
+        match self.tokens.get(self.at)? {
+            Token::Open => {
+                self.at += 1;
+                let inner = self.or()?;
+                self.eat(&Token::Close).then_some(inner)
+            }
+            Token::Call(name, arg) => {
+                self.at += 1;
+                Some(Expr::Call(self.at - 1, name, arg))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `tokens` as one filter, or `None` when its parentheses or operators do not close.
+fn parse<'a>(tokens: &[Token<'a>]) -> Option<Expr<'a>> {
+    let mut parser = Parser { tokens, at: 0 };
+    let expr = parser.or()?;
+    (parser.at == tokens.len()).then_some(expr)
+}
+
+/// One call of a term: its place among the tokens, its function and argument, and whether a
+/// `not` stands before it.
+#[derive(Clone, Copy, Debug)]
+struct Literal<'a> {
+    at: usize,
+    name: &'a str,
+    arg: &'a str,
+    negated: bool,
+}
+
+/// `expr` as the `|` terms nextest unions, each the calls it intersects, with every `not` pushed
+/// down to a call; in written order.
+fn terms<'a>(expr: &Expr<'a>, negated: bool) -> Vec<Vec<Literal<'a>>> {
+    match expr {
+        Expr::Call(at, name, arg) => vec![vec![Literal {
+            at: *at,
+            name,
+            arg,
+            negated,
+        }]],
+        Expr::Not(inner) => terms(inner, !negated),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            let (a, b) = (terms(a, negated), terms(b, negated));
+            if matches!(expr, Expr::And(..)) == negated {
+                return a.into_iter().chain(b).collect();
+            }
+            a.iter()
+                .flat_map(|x| b.iter().map(move |y| x.iter().chain(y).copied().collect()))
+                .collect()
+        }
+    }
 }
 
 /// The plain names `first` stands for, each without its `r#`: itself, or for `prefix(a|b)`
@@ -232,141 +365,213 @@ fn regex_modules(regex: &str) -> Option<Vec<String>> {
     group_names(first)
 }
 
-/// The program the selectors after a `binary(…)` or `kind(…)` belong to: [`ONE_PROGRAM`], or
-/// another program, named when the call names it exactly.
-#[derive(Clone, Debug)]
-enum Scope {
-    One,
-    Program(Option<String>),
+/// The names a `binary(…)` or `package(…)` argument stands for: `=x`, or `x` and `#x` (nextest's
+/// default glob, with no wildcard), or a `/^…$/` regex [`regex_programs`] reads. `None` for a
+/// wildcard, a `~` contains or any other regex.
+fn exact_names(arg: &str) -> Option<Vec<String>> {
+    if let Some(name) = arg.strip_prefix('=') {
+        return Some(vec![name.to_owned()]);
+    }
+    if arg.starts_with('/') {
+        return regex_programs(arg);
+    }
+    let name = arg.strip_prefix('#').unwrap_or(arg);
+    (!name.is_empty() && !name.contains(['*', '?', '[', '{', '~'])).then(|| vec![name.to_owned()])
 }
 
-/// Reads `filter`'s selector terms in the order it writes them. A `test(…)` belongs to the
-/// program the nearest `binary(…)` or `kind(…)` before it names, until a `|` beside that call,
-/// the end of the parentheses around it, or a `package(…)`: `binary(=it) & (test(=m::a) |
-/// test(=m::b)) | binary(=x)`. A test of [`ONE_PROGRAM`] is always `module::name`, so a
-/// `test(=…)` there without a module, or a regex there that names no module, is a problem; a
-/// `binary(=it)` with no `test(…)` after it selects all of [`ONE_PROGRAM`]. A `binary(/…/)`
-/// regex this cannot read, and a `binary_id(…)`, are problems too.
+/// The program the tests of one term belong to: [`ONE_PROGRAM`], the programs its `binary(…)`
+/// names (none when it names them in a way this cannot read), or no program, when only
+/// `kind(…)`, `package(…)` or nothing chooses them.
+#[derive(Debug)]
+enum Scope {
+    One,
+    Programs(Vec<String>),
+    Unnamed,
+}
+
+/// Reads `filter` as nextest does, operator order and all, one `|` term at a time ([`terms`]). A
+/// term's tests belong to the program its first `binary(…)` names; a test of [`ONE_PROGRAM`] is
+/// always `module::name`, so a `test(=…)` there without a module, or a regex there that names no
+/// module, is a problem. A term whose every `test(…)` stands after a `not` selects its program
+/// whole: `binary(=x) & not test(=a)` takes every test of `x` but `a`. A `binary(…)` this cannot read,
+/// a `binary_id(…)`, and a filter whose parentheses do not close, are problems too.
 fn selection(filter: &str) -> Selection {
     let mut s = Selection::default();
-    let mut depth = 0usize;
-    // The open scope: its depth, its program, and whether a `test(…)` selected inside it.
-    let mut scope: Option<(usize, Scope, bool)> = None;
-    let end = |s: &mut Selection, scope: Option<(usize, Scope, bool)>| match scope {
-        Some((_, Scope::One, false)) => suite(s, ONE_PROGRAM),
-        Some((_, Scope::Program(Some(program)), false)) => s.whole.push(program),
-        _ => {}
+    let tokens = tokens(filter);
+    let Some(expr) = parse(&tokens) else {
+        s.problems.push(format!(
+            "`{filter}` is no filter this reads: its parentheses or operators do not close"
+        ));
+        return s;
     };
-    for token in tokens(filter) {
-        match token {
-            Token::Open => depth += 1,
-            Token::Close => {
-                depth = depth.saturating_sub(1);
-                if scope.as_ref().is_some_and(|(d, ..)| depth < *d) {
-                    end(&mut s, scope.take());
-                }
-            }
-            Token::Or => {
-                if scope.as_ref().is_some_and(|(d, ..)| depth == *d) {
-                    end(&mut s, scope.take());
-                }
-            }
-            Token::Call("package", _) => end(&mut s, scope.take()),
-            Token::Call("binary", arg) => {
-                end(&mut s, scope.take());
-                let exact = arg.strip_prefix('=');
-                let programs = match exact {
-                    Some(binary) => vec![binary.to_owned()],
-                    None if arg.starts_with('/') => regex_programs(arg).unwrap_or_else(|| {
+    let mut read = Vec::new();
+    for term in terms(&expr, false) {
+        read_term(&mut s, &term, &mut read);
+    }
+    s
+}
+
+/// Whether the call at `at` is read for the first time; a call several terms share is named once.
+fn first(read: &mut Vec<usize>, at: usize) -> bool {
+    let new = !read.contains(&at);
+    if new {
+        read.push(at);
+    }
+    new
+}
+
+/// Adds what one term of a filter selects to `s` ([`selection`]).
+fn read_term(s: &mut Selection, term: &[Literal<'_>], read: &mut Vec<usize>) {
+    let mut scope = None;
+    let mut packages = Vec::new();
+    for lit in term.iter().filter(|l| !l.negated && l.name != "test") {
+        let new = first(read, lit.at);
+        match lit.name {
+            "package" => packages.extend(exact_names(lit.arg).unwrap_or_default()),
+            "binary" => {
+                let programs = exact_names(lit.arg).unwrap_or_else(|| {
+                    if new {
                         s.problems.push(format!(
-                            "`binary({arg})` names no program this reads: write `binary(=name)` \
-                             or `binary(/^prefix(a|b)$/)`"
+                            "`binary({})` names no program this reads: write `binary(=name)` \
+                             or `binary(/^prefix(a|b)$/)`",
+                            lit.arg
                         ));
-                        Vec::new()
-                    }),
-                    None => Vec::new(),
-                };
-                for binary in programs {
-                    if binary != ONE_PROGRAM {
-                        suite(&mut s, &binary);
                     }
-                    s.binaries.push(binary);
-                }
-                scope = Some((
-                    depth,
-                    match exact {
-                        Some(ONE_PROGRAM) => Scope::One,
-                        other => Scope::Program(other.map(str::to_owned)),
-                    },
-                    false,
-                ));
-            }
-            Token::Call("binary_id", arg) => {
-                end(&mut s, scope.take());
-                s.problems.push(format!(
-                    "`binary_id({arg})` is not read here: write `package(=…) & binary(=…)`"
-                ));
-                scope = Some((depth, Scope::Program(None), false));
-            }
-            Token::Call("kind", _) => {
-                end(&mut s, scope.take());
-                scope = Some((depth, Scope::Program(None), false));
-            }
-            Token::Call("test", arg) => {
-                if let Some((_, _, selected)) = scope.as_mut() {
-                    *selected = true;
-                }
-                match (scope.as_ref().map(|(_, s, _)| s), arg.strip_prefix('=')) {
-                    (Some(Scope::One), Some(name)) => match name.split_once("::") {
-                        Some((m, rest)) if plain(m) => {
-                            module(&mut s, unraw(m));
-                            s.tests.push(Exact {
-                                file: Some(unraw(m).to_owned()),
-                                module: true,
-                                name: rest.to_owned(),
-                            });
+                    Vec::new()
+                });
+                if new {
+                    for binary in &programs {
+                        if binary != ONE_PROGRAM {
+                            suite(s, binary);
                         }
-                        _ => s.problems.push(format!(
-                            "`test(={name})` under `binary(={ONE_PROGRAM})` names no module; \
-                             every test of `{ONE_PROGRAM}` is `module::name`"
-                        )),
-                    },
-                    (Some(Scope::One), None) => match regex_modules(arg) {
-                        Some(modules) => {
-                            // `^m::` holds all of `m`; `^m::inner::` only a part.
-                            let whole = arg
-                                .strip_suffix("::/")
-                                .is_some_and(|body| !body.contains("::"));
-                            for m in modules {
-                                module(&mut s, &m);
-                                if whole {
-                                    s.whole.push(m);
-                                }
-                            }
-                        }
-                        None => s.problems.push(format!(
-                            "`test({arg})` under `binary(={ONE_PROGRAM})` names no module this reads: \
-                             write `test(/^module::/)`, `test(/^prefix(a|b)::/)` or `test(=module::name)`"
-                        )),
-                    },
-                    (Some(Scope::Program(program)), Some(name)) => s.tests.push(Exact {
-                        file: program.clone(),
-                        module: false,
-                        name: name.to_owned(),
-                    }),
-                    (None, Some(name)) => s.tests.push(Exact {
-                        file: None,
-                        module: false,
-                        name: name.to_owned(),
-                    }),
-                    (_, None) => {}
+                        s.binaries.push(binary.clone());
+                    }
+                }
+                if !matches!(scope, Some(Scope::One | Scope::Programs(_))) {
+                    scope = Some(if programs == [ONE_PROGRAM] {
+                        Scope::One
+                    } else {
+                        Scope::Programs(programs)
+                    });
                 }
             }
-            Token::Call(..) => {}
+            "binary_id" => {
+                if new {
+                    s.problems.push(format!(
+                        "`binary_id({})` is not read here: write `package(=…) & binary(=…)`",
+                        lit.arg
+                    ));
+                }
+                if scope.is_none() {
+                    scope = Some(Scope::Programs(Vec::new()));
+                }
+            }
+            _ => {}
         }
     }
-    end(&mut s, scope.take());
-    s
+    let scope = scope.unwrap_or(Scope::Unnamed);
+    let program = match &scope {
+        Scope::Programs(programs) if programs.len() == 1 => Some(programs[0].clone()),
+        _ => None,
+    };
+    let mut narrowed = false;
+    let mut whole_modules = Vec::new();
+    for lit in term.iter().filter(|l| l.name == "test") {
+        narrowed |= !lit.negated;
+        let new = first(read, lit.at);
+        let exact = |s: &mut Selection, file: Option<String>, module: bool, name: &str| {
+            let test = Exact {
+                file,
+                module,
+                name: name.to_owned(),
+                left_out: lit.negated,
+            };
+            if !s.tests.contains(&test) {
+                s.tests.push(test);
+            }
+        };
+        match (&scope, lit.arg.strip_prefix('=')) {
+            (Scope::One, Some(name)) => match name.split_once("::") {
+                Some((m, rest)) if plain(m) => {
+                    module(s, unraw(m));
+                    exact(s, Some(unraw(m).to_owned()), true, rest);
+                }
+                _ if new => s.problems.push(format!(
+                    "`test(={name})` under `binary(={ONE_PROGRAM})` names no module; \
+                     every test of `{ONE_PROGRAM}` is `module::name`"
+                )),
+                _ => {}
+            },
+            (Scope::One, None) => match regex_modules(lit.arg) {
+                Some(modules) => {
+                    // `^m::` holds all of `m`; `^m::inner::` only a part.
+                    let whole = !lit.negated
+                        && lit
+                            .arg
+                            .strip_suffix("::/")
+                            .is_some_and(|body| !body.contains("::"));
+                    for m in modules {
+                        module(s, &m);
+                        if whole {
+                            whole_modules.push(m);
+                        }
+                    }
+                }
+                None if new => s.problems.push(format!(
+                    "`test({})` under `binary(={ONE_PROGRAM})` names no module this reads: \
+                     write `test(/^module::/)`, `test(/^prefix(a|b)::/)` or `test(=module::name)`",
+                    lit.arg
+                )),
+                None => {}
+            },
+            (_, Some(name)) => exact(s, program.clone(), false, name),
+            (_, None) => {}
+        }
+    }
+    let left_out = |file: &str, module: bool| -> Vec<String> {
+        term.iter()
+            .filter(|l| l.negated && l.name == "test")
+            .filter_map(|l| l.arg.strip_prefix('='))
+            .filter_map(|name| {
+                if module {
+                    let (m, rest) = name.split_once("::")?;
+                    (unraw(m) == file).then(|| rest.to_owned())
+                } else {
+                    Some(name.to_owned())
+                }
+            })
+            .collect()
+    };
+    let whole = |s: &mut Selection, target: Target, left_out: Vec<String>| {
+        let whole = Whole {
+            target,
+            packages: packages.clone(),
+            left_out,
+        };
+        if !s.wholes.contains(&whole) {
+            s.wholes.push(whole);
+        }
+    };
+    for m in whole_modules {
+        let out = left_out(&m, true);
+        whole(s, Target::File(m), out);
+    }
+    if narrowed {
+        return;
+    }
+    match scope {
+        Scope::One => {
+            suite(s, ONE_PROGRAM);
+            whole(s, Target::One, Vec::new());
+        }
+        Scope::Programs(programs) => {
+            for program in programs {
+                let out = left_out(&program, false);
+                whole(s, Target::File(program), out);
+            }
+        }
+        Scope::Unnamed => whole(s, Target::Unnamed, Vec::new()),
+    }
 }
 
 /// The test files `filter` names, as programs or as modules of [`ONE_PROGRAM`].
@@ -391,62 +596,6 @@ fn placed_tests(filter: &str) -> Vec<(Option<String>, String)> {
         .into_iter()
         .map(|t| (t.file, t.name))
         .collect()
-}
-
-/// Whether `main`, the text of a `tests/it/main.rs`, declares the module `name`.
-fn declares(main: &str, name: &str) -> bool {
-    main.lines()
-        .any(|line| declared_module(line).is_some_and(|m| unraw(m) == name))
-}
-
-/// The module one line declares, `mod x;`, after its attributes and its visibility and before a
-/// trailing comment.
-fn declared_module(line: &str) -> Option<&str> {
-    module_item(line).and_then(|(_, name, inline)| (!inline).then_some(name))
-}
-
-/// One line before its trailing comment: the insides of the attributes it starts with, and what
-/// follows them. `None` when an attribute is not closed on the line.
-fn attributes(line: &str) -> Option<(Vec<&str>, &str)> {
-    let mut line = line.split("//").next()?.trim();
-    let mut attrs = Vec::new();
-    while let Some(rest) = line.strip_prefix("#[") {
-        let mut depth = 1usize;
-        let close = rest.char_indices().find_map(|(at, c)| {
-            match c {
-                '[' => depth += 1,
-                ']' => depth -= 1,
-                _ => {}
-            }
-            (depth == 0).then_some(at)
-        })?;
-        attrs.push(&rest[..close]);
-        line = rest[close + 1..].trim_start();
-    }
-    Some((attrs, line))
-}
-
-/// The module one line declares, with the attributes on that line and whether its body is inline:
-/// `mod x;` or `mod x {`, after attributes and a visibility.
-fn module_item(line: &str) -> Option<(Vec<&str>, &str, bool)> {
-    let (attrs, mut line) = attributes(line)?;
-    if let Some(rest) = line.strip_prefix("pub") {
-        line = match rest.strip_prefix('(') {
-            Some(scoped) => scoped[scoped.find(')')? + 1..].trim_start(),
-            None if rest.starts_with(char::is_whitespace) => rest.trim_start(),
-            None => line,
-        };
-    }
-    let rest = line.strip_prefix("mod")?;
-    if !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let rest = rest.trim();
-    let (name, inline) = match rest.split_once('{') {
-        Some((name, _)) => (name.trim_end(), true),
-        None => (rest.strip_suffix(';')?.trim_end(), false),
-    };
-    plain(name).then_some((attrs, name, inline))
 }
 
 /// Where a module is declared: inline in its parent's file, or in a file of its own, at the path
@@ -742,6 +891,65 @@ const HYLLA_MEASURES: [&str; 3] = [
     "serve_start_measure",
 ];
 
+/// What in the `timing` filters `timing` takes one of the tests `wanted`, each with its test file
+/// when it has one and its name inside that file, of a package in `packages`; `kind` names them
+/// in the problems. A filter takes a test by its name (by name only, so a filter that names no
+/// program or names it loosely is read too; a module's test also by its whole name
+/// `module::name`), by its whole test file unless it leaves the test out by name after a `not`,
+/// or by a whole `it` or every program of a package that may hold it.
+fn timing_takes(
+    timing: &[String],
+    wanted: &[(Option<&str>, &str)],
+    packages: &[&str],
+    kind: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for filter in timing {
+        let s = selection(filter);
+        for test in s.tests.iter().filter(|t| !t.left_out) {
+            let whole = test
+                .file
+                .as_ref()
+                .filter(|_| test.module)
+                .map(|m| format!("{m}::{}", test.name));
+            if wanted
+                .iter()
+                .any(|(_, t)| *t == test.name || whole.as_deref() == Some(*t))
+            {
+                problems.push(format!("{} is in timing: {filter}", test.name));
+            }
+        }
+        for whole in &s.wholes {
+            let what = match &whole.target {
+                Target::File(file) => {
+                    if wanted.iter().any(|(f, t)| {
+                        *f == Some(file.as_str()) && !whole.left_out.iter().any(|l| l == t)
+                    }) {
+                        problems.push(format!(
+                            "{file} holds a {kind} test and is in timing: {filter}"
+                        ));
+                    }
+                    continue;
+                }
+                Target::One => format!("the whole `{ONE_PROGRAM}`"),
+                Target::Unnamed => "every program".to_owned(),
+            };
+            if whole.packages.is_empty()
+                || whole
+                    .packages
+                    .iter()
+                    .any(|p| packages.contains(&p.as_str()))
+            {
+                problems.push(format!(
+                    "{what} of {:?}, a package with {kind} tests, is in timing: {filter}",
+                    whole.packages
+                ));
+            }
+        }
+    }
+    problems
+}
+
 /// What breaks the split the developer ruled in `config`: `deadline` holds exactly the deadline
 /// behaviours and runs one at a time; `timing` holds none of them and holds the three measures.
 /// Tests and suites compare by test file and by name inside it, so either layout reads the same.
@@ -790,44 +998,16 @@ fn deadline_split_problems(config: &toml::Value) -> Vec<String> {
     for filter in &timing {
         let s = selection(filter);
         problems.extend(s.problems.iter().map(|p| format!("{p}: {filter}")));
-        // By name only, so a filter that names no program or names it loosely is read too; a
-        // module's test also by its whole name `module::name`.
-        for test in &s.tests {
-            let whole = test
-                .file
-                .as_ref()
-                .filter(|_| test.module)
-                .map(|m| format!("{m}::{}", test.name));
-            if DEADLINE_TESTS
-                .iter()
-                .any(|(_, t)| *t == test.name || whole.as_deref() == Some(*t))
-            {
-                problems.push(format!("{} is in timing: {filter}", test.name));
-            }
-        }
         if s.suites.iter().any(|s| s == DEADLINE_BINARY) {
             problems.push(format!("{DEADLINE_BINARY} is in timing: {filter}"));
         }
-        // A whole test file, or a whole `it` of a package with deadline tests, takes them too.
-        for file in &s.whole {
-            if DEADLINE_TESTS
-                .iter()
-                .any(|(f, _)| *f == Some(file.as_str()))
-            {
-                problems.push(format!(
-                    "{file} holds a deadline test and is in timing: {filter}"
-                ));
-            }
-        }
-        if s.suites.iter().any(|s| s == ONE_PROGRAM) {
-            let packages = exact(filter, "package(=");
-            if packages.is_empty() || packages.iter().any(|p| deadline_packages.contains(p)) {
-                problems.push(format!(
-                    "the whole `{ONE_PROGRAM}` of {packages:?}, a package with deadline tests, is in timing: {filter}"
-                ));
-            }
-        }
     }
+    problems.extend(timing_takes(
+        &timing,
+        &DEADLINE_TESTS,
+        &deadline_packages,
+        "deadline",
+    ));
     let timing_suites: Vec<String> = timing
         .iter()
         .filter(|f| exact(f, "package(=") == ["hylla-cli"])
@@ -848,6 +1028,150 @@ fn the_deadline_tests_are_their_own_group_and_the_measures_are_timing() {
     let config = config(".config/nextest.toml");
     let problems = deadline_split_problems(&config);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The cheap ratchets on what a board write stores, each with its test file and its name inside
+/// it. A widened index or a new stored row fails one of them, so they run in every round that
+/// reaches their crate; the read budgets beside them in the same file stay in `timing`.
+const ROUND_RATCHETS: [(Option<&str>, &str); 3] = [
+    (
+        Some("board_size_budget"),
+        "each_board_write_stays_within_its_byte_and_row_budget",
+    ),
+    (
+        Some("board_size_budget"),
+        "each_compact_write_costs_its_index_no_more_than_legacy",
+    ),
+    (
+        Some("board_size_budget"),
+        "the_compact_index_holds_less_per_row_than_the_legacy_index",
+    ),
+];
+
+/// The package that holds [`ROUND_RATCHETS`].
+const ROUND_RATCHET_PACKAGE: &str = "hylla-work";
+
+/// What in `config`'s `timing` group takes a ratchet of [`ROUND_RATCHETS`] out of every round.
+fn round_ratchet_problems(config: &toml::Value) -> Vec<String> {
+    timing_takes(
+        &members(config, "timing"),
+        &ROUND_RATCHETS,
+        &[ROUND_RATCHET_PACKAGE],
+        "round ratchet",
+    )
+}
+
+/// No `timing` filter takes a board write ratchet, so a change that makes a write store more fails
+/// its round. The controls: the whole program, as it was written before, and every other way a
+/// filter could take one, are each named.
+#[test]
+fn the_board_write_ratchets_run_in_every_round() {
+    let config = config(".config/nextest.toml");
+    let problems = round_ratchet_problems(&config);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    for filter in [
+        "package(=hylla-work) & binary(=board_size_budget)",
+        "package(=hylla-work) & binary(=board_size_budget) \
+         & not test(=each_hot_read_stays_within_its_row_budget_at_500_cards)",
+        "package(=hylla-work) & test(=each_board_write_stays_within_its_byte_and_row_budget)",
+        "package(=hylla-work) & binary(=it) & test(/^board_size_budget::/)",
+        "package(=hylla-work) & binary(=it) \
+         & test(=board_size_budget::each_board_write_stays_within_its_byte_and_row_budget)",
+        "package(=hylla-work) & kind(test)",
+        "binary(=it)",
+    ] {
+        let problems = round_ratchet_problems(&with_timing(config.clone(), filter));
+        assert!(
+            problems.iter().any(|p| p.contains("is in timing")),
+            "{filter}: {problems:?}"
+        );
+    }
+}
+
+/// A `timing` filter that takes a deadline test with its whole program is named however it is
+/// written: a test after `not` or `-` narrows nothing; a program named by nextest's default glob
+/// or a group regex is that program; `kind(…)` or `package(…)` alone takes every program of its
+/// packages; and each `|` term is read by nextest's operator order with its own packages. The
+/// controls take no deadline test.
+#[test]
+fn a_whole_program_in_timing_is_named_however_it_is_written() {
+    let config: toml::Value = toml::from_str(&workspace_config_text()).unwrap();
+    let whole_it = "the whole `it` of [], a package with deadline tests";
+    for (filter, why) in [
+        // A negated test hides no file.
+        (
+            "package(=hylla-sessions) & binary(=hardening) & not test(=x)",
+            "hardening holds a deadline test",
+        ),
+        (
+            "package(=hylla-sessions) & binary(=hardening) - test(=x)",
+            "hardening holds a deadline test",
+        ),
+        (
+            "package(=hylla-sessions) & !test(=x) & binary(=hardening)",
+            "hardening holds a deadline test",
+        ),
+        (
+            "package(=hylla-sessions) & binary(=hardening) \
+             & not test(=a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout)",
+            "hardening holds a deadline test",
+        ),
+        (
+            "package(=hylla-sessions) & binary(=it) & test(/^hardening::/) & not test(=hardening::x)",
+            "hardening holds a deadline test",
+        ),
+        (
+            "package(=hylla-sessions) & binary(=it) & not test(=m::x)",
+            "the whole `it` of [\"hylla-sessions\"], a package with deadline tests",
+        ),
+        // A loose program name is that program; no program name is every program.
+        (
+            "package(=hylla-sessions) & binary(daemon)",
+            "daemon holds a deadline test",
+        ),
+        (
+            "binary(/^heavy_queue_(service)$/)",
+            "heavy_queue_service holds a deadline test",
+        ),
+        (
+            "kind(test)",
+            "every program of [], a package with deadline tests",
+        ),
+        (
+            "package(=hylla-sessions)",
+            "every program of [\"hylla-sessions\"], a package with deadline tests",
+        ),
+        (
+            "package(=hylla-runtime) & kind(lib)",
+            "every program of [\"hylla-runtime\"], a package with deadline tests",
+        ),
+        // Each term with its own packages.
+        ("package(=hylla-cli) & binary(=x) | binary(=it)", whole_it),
+        ("binary(=it) | package(=hylla-cli) & binary(=x)", whole_it),
+        // Operator order: the `|` ends the first term, so its `not` narrows nothing.
+        (
+            "binary(=hardening) & not test(=a) | test(=b)",
+            "hardening holds a deadline test",
+        ),
+    ] {
+        let problems = deadline_split_problems(&with_timing(config.clone(), filter));
+        assert!(
+            problems.iter().any(|p| p.contains(why)),
+            "{filter}: {problems:?}"
+        );
+    }
+    for filter in [
+        "package(=hylla-sessions) & binary(=hardening) & test(=x) & not test(=y)",
+        "package(=hylla-sessions) & binary(=hardening) \
+         & not test(=a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout) \
+         & not test(=a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)",
+        "package(=hylla-cli) & (binary(=x) | binary(=it))",
+        "package(=hylla-cli) & kind(test)",
+        "binary(=hardening) & (test(=a) | test(=b))",
+    ] {
+        let problems = deadline_split_problems(&with_timing(config.clone(), filter));
+        assert!(problems.is_empty(), "{filter}: {problems:?}");
+    }
 }
 
 /// The test files each crate's move writes as modules of [`ONE_PROGRAM`]: the crate, then each
@@ -1409,7 +1733,8 @@ fn both_filter_forms_read_as_the_same_suites_and_tests() {
         Exact {
             file: Some("hardening".to_owned()),
             module: true,
-            name: "a".to_owned()
+            name: "a".to_owned(),
+            left_out: false,
         }
     );
     assert_eq!(module.tests[1].file, None);
