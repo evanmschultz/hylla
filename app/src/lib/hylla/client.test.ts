@@ -14,6 +14,7 @@ import {
   readInParts,
   wireChecks,
 } from "./client";
+import type { CodeFlowQuery } from "./codeFlow";
 import { HyllaClientError } from "./transport";
 import {
   type Edge,
@@ -528,6 +529,60 @@ describe("reading a file in parts", () => {
 afterEach(() => {
   clearMocks();
   vi.useRealTimers();
+});
+
+describe("flowView", () => {
+  const query: CodeFlowQuery = {
+    scope: { Artifact: { artifact_id: "github.com/me/foo", branch: "main" } },
+    request: { focus: "github.com/me/foo@main/f", mode: "calls", hops_up: 2 },
+  };
+  const answer = {
+    focus: "github.com/me/foo@main/f",
+    nodes: [],
+    edges: [],
+    truncation: {
+      depth_limited: false,
+      nodes_cut: 0,
+      edges_cut: 0,
+      capped_hubs: [],
+    },
+    missing_focus: true,
+  };
+
+  afterEach(() => {
+    clearMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("asks the desktop's hylla_flow_view with the query under its own key", async () => {
+    const calls: { cmd: string; args: unknown }[] = [];
+    mockIPC((cmd, args) => {
+      calls.push({ cmd, args });
+      return answer;
+    });
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(client.flowView(query)).resolves.toEqual(answer);
+    expect(calls).toEqual([{ cmd: "hylla_flow_view", args: { query } }]);
+  });
+
+  it("posts the query as the body of /flow_view over HTTP", async () => {
+    const sent: { url: string; method?: string; body?: unknown }[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push({
+        url: String(input),
+        method: init?.method,
+        body: JSON.parse(String(init?.body)),
+      });
+      return Promise.resolve(new Response(JSON.stringify(answer)));
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://flow-view.test" },
+    });
+    await expect(client.flowView(query)).resolves.toEqual(answer);
+    expect(sent).toEqual([
+      { url: "http://flow-view.test/flow_view", method: "POST", body: query },
+    ]);
+  });
 });
 
 describe("graphViewWatched over the desktop's IPC", () => {

@@ -21,9 +21,10 @@ use hylla_fe_api::card_answer::CardAnswerRunner;
 use hylla_fe_api::workflow_start::WorkflowStarter;
 use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
-    CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery,
-    IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest, LiveFeApi, NodeDetail,
-    SearchRequest, WorkGraph, WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
+    CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, FlowView, FlowViewQuery, GraphView,
+    GraphViewQuery, IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest,
+    LiveFeApi, NodeDetail, SearchRequest, WorkGraph, WorkflowStartOutcome, WorkflowStartRequest,
+    EMBED_CONTENT_ALGO,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
@@ -260,6 +261,19 @@ pub async fn hylla_graph_view(
     query: GraphViewQuery,
 ) -> Result<GraphView, String> {
     graph_view_impl(&state, query).await
+}
+
+async fn flow_view_impl(state: &HyllaState, query: FlowViewQuery) -> Result<FlowView, String> {
+    state.api.flow_view(query).await.map_err(to_wire_err)
+}
+
+/// What calls one node and what it calls, in columns, for the FE's flow view.
+#[tauri::command]
+pub async fn hylla_flow_view(
+    state: State<'_, HyllaState>,
+    query: FlowViewQuery,
+) -> Result<FlowView, String> {
+    flow_view_impl(&state, query).await
 }
 
 async fn search_impl(state: &HyllaState, query: SearchRequest) -> Result<Page<SearchHit>, String> {

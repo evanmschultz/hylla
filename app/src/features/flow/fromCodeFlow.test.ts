@@ -36,10 +36,19 @@ const calls = (from: string, to: string): CodeFlowEdge => ({
   verb: "calls",
 });
 
-const COMPLETE = { depth_limited: false, nodes_cut: 0, edges_cut: 0 };
+const COMPLETE = {
+  depth_limited: false,
+  nodes_cut: 0,
+  edges_cut: 0,
+  capped_hubs: [],
+};
 
-function answer(nodes: CodeFlowNode[], edges: CodeFlowEdge[]): CodeFlow {
-  return { nodes, edges, truncation: COMPLETE, missing_focus: false };
+function answer(
+  nodes: CodeFlowNode[],
+  edges: CodeFlowEdge[],
+  focus = "f",
+): CodeFlow {
+  return { focus, nodes, edges, truncation: COMPLETE, missing_focus: false };
 }
 
 /** Each box as "id level detail", and each edge as "upper>lower kind". */
@@ -174,6 +183,80 @@ describe("fromCodeFlow", () => {
     }
   });
 
+  it("takes the focus from the answer's focus field, and none when no node holds it", () => {
+    const cases: { name: string; flow: CodeFlow; focus: string | null }[] = [
+      {
+        name: "the focus is not the first node at column zero",
+        flow: answer([node("x", 0), node("f", 0), node("d", 1)], [], "f"),
+        focus: "f",
+      },
+      {
+        name: "a missing focus has no node",
+        flow: { ...answer([], [], "gone"), missing_focus: true },
+        focus: null,
+      },
+      {
+        name: "a focus no node of the answer holds",
+        flow: answer([node("d", 1)], [], "f"),
+        focus: null,
+      },
+    ];
+    for (const c of cases) {
+      expect(fromCodeFlow(c.flow).focus, c.name).toBe(c.focus);
+    }
+  });
+
+  it("starts the levels at the least column the answer holds, so no row is empty", () => {
+    const cases: { name: string; columns: number[]; levels: number[] }[] = [
+      { name: "no node at column zero", columns: [1, 2], levels: [0, 1] },
+      { name: "callers only", columns: [-2, -1], levels: [0, 1] },
+      { name: "both sides", columns: [-1, 0, 1], levels: [0, 1, 2] },
+    ];
+    for (const c of cases) {
+      const input = fromCodeFlow(
+        answer(
+          c.columns.map((column, i) => node(`n${i}`, column)),
+          [],
+        ),
+      );
+      expect([...(input.graph.level ?? [])], c.name).toEqual(c.levels);
+    }
+  });
+
+  it("keeps a self-call as one level edge that the layout draws as a loop", () => {
+    const input = fromCodeFlow(
+      answer([node("f", 0), node("g", 1)], [calls("f", "f"), calls("f", "g")]),
+    );
+    expect(input.edges.map((e) => e.id)).toEqual(["f->f", "f->g"]);
+    expect([...input.graph.upper]).toEqual([0, 0]);
+    expect([...input.graph.lower]).toEqual([0, 1]);
+    expect(input.dropped).toBe(0);
+    const laid = levelLayout(input.graph);
+    expect([...laid.level]).toEqual([0, 1]);
+    expect([...laid.route]).toEqual([EdgeRoute.loop, EdgeRoute.routed]);
+  });
+
+  it("reads an answer whose capped hubs are named without breaking", () => {
+    const flow: CodeFlow = {
+      ...answer(
+        [node("f", 0, { more_down: true }), node("g", 1)],
+        [calls("f", "g")],
+      ),
+      truncation: {
+        ...COMPLETE,
+        capped_hubs: [
+          { id: "f", side: "down", shown: 40 },
+          { id: "f", side: "up", shown: 40 },
+        ],
+      },
+    };
+    expect(drawn(flow).boxes).toEqual([
+      "f 0 function item · more down",
+      "g 1 function item",
+    ]);
+    expect(codeFlowLeftOut(flow)).toEqual([]);
+  });
+
   it("draws each box 220 by 56, titled by its name, with a mark and a theme tone by its kind", () => {
     const kinds = [
       "code.function_item",
@@ -257,7 +340,7 @@ describe("codeFlowLeftOut", () => {
         name: "one node and one edge cut",
         flow: {
           ...answer([], []),
-          truncation: { depth_limited: false, nodes_cut: 1, edges_cut: 1 },
+          truncation: { ...COMPLETE, nodes_cut: 1, edges_cut: 1 },
         },
         words: [
           "At least 1 more node past the node limit.",
@@ -268,7 +351,12 @@ describe("codeFlowLeftOut", () => {
         name: "several cut",
         flow: {
           ...answer([], []),
-          truncation: { depth_limited: true, nodes_cut: 4, edges_cut: 7 },
+          truncation: {
+            depth_limited: true,
+            nodes_cut: 4,
+            edges_cut: 7,
+            capped_hubs: [{ id: "f", side: "down", shown: 40 }],
+          },
         },
         words: [
           "More nodes lie past the hops shown.",

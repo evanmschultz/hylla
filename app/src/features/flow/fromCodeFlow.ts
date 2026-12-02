@@ -2,9 +2,11 @@
  * A code flow answer as the flow view's input: one pure pass over the
  * answer, with no DOM.
  *
- * The core sends each node's column, so the client decides no level: a
- * node's given level is its column less the least column, and every edge is
- * a level edge with `from` as its upper end. Calls and dependencies run from
+ * The core sends each node's column and names the focus, so the client
+ * decides no level: a node's given level is its column less the least column
+ * the answer holds, and every edge is a level edge with `from` as its upper
+ * end. A self-call is a level edge from a box to itself, which the layout
+ * draws as a loop. The capped hubs are already each node's more flags. Calls and dependencies run from
  * the caller to the callee, and `contains` from the parent to the child, so
  * an edge that agrees with the columns runs down the flow; one that does not,
  * as in a cycle, is drawn against it and moves no box.
@@ -83,8 +85,7 @@ export function fromCodeFlow(flow: CodeFlow): FlowInput {
   const index = new Map<string, number>();
   const nodes: FlowNodeContent[] = [];
   const columns: number[] = [];
-  let least = 0;
-  let focus: string | null = null;
+  let least = Number.POSITIVE_INFINITY;
   for (const node of flow.nodes) {
     if (index.has(node.id)) continue;
     index.set(node.id, nodes.length);
@@ -100,8 +101,8 @@ export function fromCodeFlow(flow: CodeFlow): FlowInput {
     });
     columns.push(node.column);
     least = Math.min(least, node.column);
-    if (focus === null && node.column === 0) focus = node.id;
   }
+  const focus = index.has(flow.focus) ? flow.focus : null;
   const n = nodes.length;
   const upper: number[] = [];
   const lower: number[] = [];
