@@ -370,7 +370,7 @@ fn stored_vectors(path: &Path, inputs: &Inputs) -> BTreeMap<String, String> {
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("read owned actual vector rows");
     let mut statement = db
-        .prepare("SELECT node_id, facet, embedding, version_end FROM node_embeddings")
+        .prepare("SELECT node_id, facet, embedding, snapshot_end FROM node_embeddings")
         .expect("actual embeddings");
     let rows = statement
         .query_map([], |row| {

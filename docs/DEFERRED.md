@@ -176,7 +176,7 @@ w9g14_residuals[9]{id,what,why_deferred,unblocked_by}:
   WG3,"AFTER MVP: codex mcp_tool_call parses to Raw; omp text mode emits no tool events — audit tool-call counts undercount for those harnesses","H5 parser-normalization unit, out of W9 scope; claude stream-json path is complete","parser unit any wave; audit agent reads full stream regardless"
   WG4,"fusion spawn_agent transports authority but discards returned audit_run_id (no AgentPromotedToAudit for fusion sub-agents)","emission needs EventEmitter threading through naive.rs/bage.rs callers (out of W9-C allowlist)","small workflow unit"
   WG5,"resume-cache key (run_id,step_key,input_hash) omits authority — same run_id reused across artifacts would replay stale steps","pre-existing; run_id documented as unique-run namespace so contract holds","fold into workflow_defs/W1b persistence review"
-  WG6,"historical vector retrieval: node_embeddings HAS version_start/version_end (vector.rs), but MCP vector search is HEAD-only and refuses a historical pin, version_range and cursor. Do NOT re-plan the version-column migration","the read-side historical query is unbuilt; the refusal is loud, not silent","a vector read path that honours temporal pins"
+  WG6,"historical vector retrieval: node_embeddings HAS snapshot_start/snapshot_end (vector.rs), but MCP vector search is HEAD-only and refuses a historical pin, version_range and cursor. Do NOT re-plan the snapshot-column migration","the read-side historical query is unbuilt; the refusal is loud, not silent","a vector read path that honours temporal pins"
   WG7,"Wm/Wg tools' READ legs not in the B5 conformance sweep (R/RProjection only)","write-leg authority = G14-C (GDD group); their reads funnel through resolve_authority already","G14-C lands the write contract + sweep extension"
   WG8,"B5 behavioral legs exercise the shared resolve_authority funnel, not each tool body — a future R tool with correct schema but a funnel-skipping body escapes behavioral detection","rmcp client feature absent from pin (no per-tool JSON-RPC round-trip in-crate); schema leg + U5 parity + review remain the catch","G12 no-builtin-tools e2e + potential rmcp client-feature test dep"
   WG10,"Engine<WorkflowAgentSpawner> literal-Engine live e2e impossible from hylla-harness (EventEmitter needs hylla-settings dep)","spawner keystone e2e covers mint->isolate->spawn->promote->GC; Engine wrapper covered by e2e_golden vs real subprocesses","add hylla-settings dev-dep to hylla-harness if literal Engine-level live e2e is wanted"
@@ -385,8 +385,8 @@ refusal on band-mutating remedies when a LIVE pin exists (needs a liveness/owner
 `gdd_sessions` row, adjacent to AF26's holder-identity column). Out of MVP scope.
 
 ## AF28 · working_band_state has no storage-contract-suite lock (sol r3 re-QA NIT, routed 2026-07-21)
-The delete-only / edge-remove-only crashed-band classification fix (working rows counted by version_end
-close, not just version_start start) is locked only by a SQLite-ADAPTER unit test
+The delete-only / edge-remove-only crashed-band classification fix (working rows counted by snapshot_end
+close, not just snapshot_start start) is locked only by a SQLite-ADAPTER unit test
 (`working_band_state_flags_delete_only_and_edge_remove_only_crash`, advance.rs). `Storage::working_band_state`
 defaults to `Ok(None)` (traits.rs) and the shared contract suite (hylla-test-support contract.rs) has NO
 case exercising it against a band-capable adapter's delete-only close — so a FUTURE band-capable adapter

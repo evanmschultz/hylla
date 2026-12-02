@@ -931,7 +931,7 @@ pub fn relations_summary(edges: &[Edge]) -> BTreeMap<String, usize> {
 /// Number of vector rows the corpus holds for `node` at HEAD.
 pub fn vector_rows(conn: &rusqlite::Connection, node: &NodeId) -> i64 {
     conn.query_row(
-        "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
+        "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND snapshot_end IS NULL",
         [node.as_str()],
         |row| row.get(0),
     )
@@ -948,7 +948,7 @@ pub fn nonzero(k: u32) -> NonZeroU32 {
 pub fn facets(conn: &rusqlite::Connection, node: &NodeId) -> Result<BTreeSet<String>, String> {
     let read = || -> rusqlite::Result<BTreeSet<String>> {
         conn.prepare(
-            "SELECT facet FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT facet FROM node_embeddings WHERE node_id = ?1 AND snapshot_end IS NULL",
         )?
         .query_map([node.as_str()], |row| row.get(0))?
         .collect()

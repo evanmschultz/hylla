@@ -119,7 +119,7 @@ async fn execute(
         _ => None,
     };
     // ABSENT pin = open windows. Not a defaulted HEAD constant applied here:
-    // `None` travels to storage, which answers it from `version_end IS NULL`.
+    // `None` travels to storage, which answers it from `snapshot_end IS NULL`.
     let snapshot = args
         .snapshot
         .map(|n| SnapshotPredicate::At(Snapshot::new(n)));

@@ -229,7 +229,7 @@ fn open_nodes(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, R
            json_extract(locator_json, '$.start_line'), json_extract(locator_json, '$.start_col'), \
            json_extract(locator_json, '$.end_line'), json_extract(locator_json, '$.end_col'), \
            content \
-         FROM nodes WHERE artifact_id = ?1 AND version_end IS NULL",
+         FROM nodes WHERE artifact_id = ?1 AND snapshot_end IS NULL",
     )
     .expect("prepare open nodes")
     .query_map([artifact], |row| {
@@ -257,7 +257,7 @@ fn open_nodes(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, R
 fn embedded(conn: &rusqlite::Connection, artifact: &str) -> BTreeSet<String> {
     conn.prepare(
         "SELECT node_id FROM node_embeddings \
-         WHERE artifact_id = ?1 AND version_end IS NULL AND facet = 'content'",
+         WHERE artifact_id = ?1 AND snapshot_end IS NULL AND facet = 'content'",
     )
     .expect("prepare embeddings")
     .query_map([artifact], |row| row.get(0))
@@ -273,7 +273,7 @@ fn open_edges(
 ) -> Vec<(String, String, String, String)> {
     conn.prepare(
         "SELECT from_id, to_id, edge_family, relation_kind FROM edges \
-         WHERE artifact_id = ?1 AND version_end IS NULL",
+         WHERE artifact_id = ?1 AND snapshot_end IS NULL",
     )
     .expect("prepare edges")
     .query_map([artifact], |row| {
@@ -630,7 +630,7 @@ type Span = (
 fn open_spans(conn: &rusqlite::Connection, artifact: &str) -> Vec<Span> {
     conn.prepare(
         "SELECT from_id, to_id, relation_kind, span_ordinal, span_start, span_end FROM edges \
-         WHERE artifact_id = ?1 AND version_end IS NULL",
+         WHERE artifact_id = ?1 AND snapshot_end IS NULL",
     )
     .expect("prepare edges")
     .query_map([artifact], |row| {
