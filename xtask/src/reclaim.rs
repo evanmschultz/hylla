@@ -13,7 +13,7 @@
 //! WHY IT NEVER DELETES A DIRECTORY: that failure was CAUSED by an unattended
 //! create-and-forget policy (`mktemp -d` per gate → 166 dirs / 91 GB). Answering an
 //! unattended-create bug with an unattended-delete bug trades one silent disk actor for a
-//! worse one. `docs/constitution/process.md` §12 requires explicit human approval for deletions, so this module
+//! worse one. `docs/constitution/process.md` requires explicit human approval for deletions, so this module
 //! contains no `std::fs::remove_*` call and shells out to no deletion at all: `--execute` runs Cargo's OWN
 //! reclaim subcommands, and every non-Cargo reclaim is PRINTED for a human to approve and run.
 //!
@@ -43,9 +43,9 @@ const MAX_ONEOFF_GATE_DIRS: usize = 0;
 /// `hylla-gate-mobile` = `app/` and `mobile/`, which are workspace-excluded and cannot share it.
 const STANDING_GATE_DIRS: [&str; 3] = ["hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile"];
 
-/// Per-lane and per-reviewer build dirs share the gate prefix but belong to their lanes, whose
-/// owners `cargo clean` them, so they are neither standing nor one-off here.
-const LANE_DIR_PREFIXES: [&str; 2] = ["hylla-gate-lane-", "hylla-gate-mut-"];
+/// Per-lane build dirs share the gate prefix but belong to their lanes, whose owners
+/// `cargo clean` them, so they are neither standing nor one-off here.
+const LANE_DIR_PREFIX: &str = "hylla-gate-lane-";
 
 /// Gate dirs' combined size above this warns. WHY a SIZE tripwire on top of the COUNT one:
 /// Mandated reuse fixed unbounded COUNT, and thereby traded it for unbounded SIZE —
@@ -132,7 +132,7 @@ fn dir_size(root: &Path) -> u64 {
 /// Whether a scratch-root entry named `name` is a gate dir this report owns: the gate prefix,
 /// and not a lane's or a reviewer's build dir. Pure so the classification is unit-tested.
 fn is_gate_dir(name: &str) -> bool {
-    name.starts_with(GATE_PREFIX) && !LANE_DIR_PREFIXES.iter().any(|p| name.starts_with(p))
+    name.starts_with(GATE_PREFIX) && !name.starts_with(LANE_DIR_PREFIX)
 }
 
 /// Every gate target dir under the declared scratch root. Sorted so the report is stable run to
@@ -403,16 +403,15 @@ mod tests {
         }
     }
 
-    /// Lane and reviewer build dirs share the prefix but are the sweep's, so they never count as
+    /// Lane build dirs share the prefix but are the sweep's, so they never count as
     /// one-off gate dirs; a `mktemp -d`-style sibling does.
     #[test]
-    fn gate_dirs_exclude_lane_and_reviewer_dirs() {
+    fn gate_dirs_exclude_lane_dirs() {
         assert!(is_gate_dir("hylla-gate.x7Qz1"));
         assert!(is_gate_dir("hylla-gate-lanetools-probe"));
         for name in [
             "hylla-gate-lane-attach",
             "hylla-gate-lane-attach-tauri",
-            "hylla-gate-mut-unit",
             "hylla-seeds",
             "hylla-lanetest-attach",
             "cas-gate",
