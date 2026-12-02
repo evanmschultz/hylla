@@ -50,7 +50,8 @@ pub use graph_view::{
     GraphViewError, graph_view, passes_decl_level_filter,
 };
 pub use neighbourhood::{
-    Direction, Subgraph, SubgraphNode, TraversalBounds, Truncation, neighbourhood,
+    CappedHub, Direction, Subgraph, SubgraphNode, TraversalBounds, Truncation, WIDE_EDGE_CAP,
+    neighbourhood,
 };
 pub use shortest_path::shortest_path;
 pub use stats::{EnrichmentCounts, GraphStats, enrichment_coverage, graph_stats};
