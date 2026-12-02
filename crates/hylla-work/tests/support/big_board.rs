@@ -8,7 +8,8 @@
 //! this board says nothing of history: `a_column_reads_cost_does_not_grow_with_history`
 //! in `hylla-storage-sqlite` measures that.
 
-// Each test binary reaches a different part of this file.
+// The `it` program, `selection_writes` and `hylla-mcp`'s card tools each reach a different
+// part of this file.
 #![allow(dead_code)]
 
 use std::time::Instant;

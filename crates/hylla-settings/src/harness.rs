@@ -15,7 +15,7 @@
 //! there because an env value has a designated other home, the environment at
 //! spawn time, so refusing it RELOCATES the value; an argv value has no other
 //! home, so refusing it would discard the user's own declaration on a guess
-//! about what a secret looks like. `tests/argv_on_disk.rs` locks that boundary.
+//! about what a secret looks like. `tests/it/argv_on_disk.rs` locks that boundary.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -736,7 +736,7 @@ where
 /// An env value has a designated other home — the environment at spawn time —
 /// so refusing it relocates the value and costs the user nothing; an argv value
 /// has none, so a content screen there would discard a working declaration on a
-/// compiled guess about what a secret looks like. `tests/argv_on_disk.rs` locks
+/// compiled guess about what a secret looks like. `tests/it/argv_on_disk.rs` locks
 /// that boundary, so a scanner added here reddens a test.
 ///
 /// Names are collected into a `BTreeSet`, so the refusal is key-sorted and
@@ -1793,7 +1793,7 @@ mod tests {
         // by variable NAME (`reject_env_values`), and the destructure above
         // spells `env: _`, so omitting it here leaves the test vacuous on a
         // field that screen already covers. `argv` is stored as declared
-        // (`tests/argv_on_disk.rs`), so a column-NAME denylist settles nothing
+        // (`tests/it/argv_on_disk.rs`), so a column-NAME denylist settles nothing
         // about what a column CONTAINS.
         for forbidden in [
             "env",

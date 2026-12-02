@@ -3,7 +3,7 @@
 //!
 //! `hylla-harness` takes no `hylla-settings` edge, so the seed file is read directly and split the
 //! way the runtime's route lowering splits a stored `argv`. That split is a second copy of
-//! `hylla_runtime::routes::to_harness_profile`, so `hylla-runtime/tests/shipped_lowering_lock.rs`
+//! `hylla_runtime::routes::to_harness_profile`, so `hylla-runtime/tests/it/shipped_lowering_lock.rs`
 //! includes this file and fails the moment the two disagree on any shipped profile.
 
 use std::collections::BTreeMap;

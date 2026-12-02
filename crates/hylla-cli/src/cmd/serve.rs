@@ -1321,7 +1321,7 @@ mod tests {
     /// A finished run behind a failed projection keeps its id and status in the reply, so the
     /// caller does not run finished work again, and every one of them reads as the drift or the
     /// real failure it is. The report comes back from `run_declared` in
-    /// `hylla-runtime/tests/developer_resume.rs`; this holds what the reply does with it.
+    /// `hylla-runtime/tests/it/developer_resume.rs`; this holds what the reply does with it.
     #[test]
     fn a_run_behind_a_failed_projection_keeps_its_id_in_the_refusal() {
         use hylla_runtime::RuntimeError;

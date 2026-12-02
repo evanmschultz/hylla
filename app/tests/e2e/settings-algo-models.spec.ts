@@ -263,7 +263,7 @@ const UNSAFE_BUDGET = "9007199254740993";
  * test would find that only for the token it happened to pick.
  *
  * This list and the panel's are held to the Rust domain by
- * `crates/hylla-config/tests/effort_domain_is_one_domain.rs`, which reads both
+ * `crates/hylla-config/tests/it/effort_domain_is_one_domain.rs`, which reads both
  * files. Without it the range is over a hand-kept copy of the thing under test,
  * which is a claim of coverage rather than coverage.
  */
