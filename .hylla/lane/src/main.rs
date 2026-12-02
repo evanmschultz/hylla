@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Parser, Subcommand};
-use hylla_lane::cmd::{commit, cut, free, land, own, release, status, sync};
+use hylla_lane::cmd::{commit, cut, free, land, own, prepare, release, status, sync};
 use hylla_lane::{Done, EXIT_PARTIAL, Error, TOOL, log};
 
 const ABOUT: &str = "The one route for git writes in this repository's worktrees.
@@ -231,6 +231,22 @@ enum Command {
         #[arg(long)]
         keep_build: bool,
     },
+    /// Orch only: give an existing worktree that worktrunk did not make (the stable app's
+    /// checkout) the build settings a new lane gets.
+    ///
+    /// Runs the pre-start hook hylla-build of .config/wt.toml for that worktree, as wt switch
+    /// --create runs it for a new lane: it claims and marks the build folder and writes
+    /// .hylla/cargo-build.toml. Then it writes .hylla/cargo-tauri.toml, naming the folder's -tauri
+    /// sibling. A worktree whose build file already names its folder on a build volume keeps it.
+    /// It refuses the main and the gate checkout, a path git does not list, unapproved hooks, and a
+    /// worktree whose .config/wt.toml differs from the main checkout's. It deletes nothing.
+    Prepare {
+        /// Your board session name (a claim, not a proof).
+        #[arg(long = "as", value_name = "NAME")]
+        name: String,
+        /// The worktree's absolute path.
+        path: Utf8PathBuf,
+    },
     /// Orch only: free the build output of a lane whose branch landed, as lane land does after
     /// its merge.
     ///
@@ -304,6 +320,7 @@ impl Command {
             }
             Self::Release { name, path } => (Some(name), "release", Some(path.to_string())),
             Self::Free { name, path } => (Some(name), "free", Some(path.to_string())),
+            Self::Prepare { name, path } => (Some(name), "prepare", Some(path.to_string())),
             Self::Land {
                 name,
                 docs_only,
@@ -441,6 +458,7 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
         }
         Command::Release { name, path } => release::run(cwd, &name, &path),
         Command::Free { name, path } => free::run(cwd, &name, &path),
+        Command::Prepare { name, path } => prepare::run(cwd, &name, &path),
         Command::Land {
             name,
             docs_only,

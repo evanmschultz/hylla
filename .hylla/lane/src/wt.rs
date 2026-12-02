@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::git::{drop_redirects, failure};
-use crate::machine::WT;
+use crate::machine::{BUILD_HOOK, WT};
 use crate::{Error, Result};
 
 /// Worktrunk, run from one worktree of the repository.
@@ -74,6 +74,27 @@ impl Wt {
             "--format",
             "json",
         ])
+    }
+
+    /// Runs the project's build-folder pre-start hook for the worktree this runs in, as `wt switch
+    /// --create` runs it for a new lane. `--yes` because the caller checked the approvals first.
+    pub fn build_hook(&self) -> Result<()> {
+        let mut cmd = Command::new(WT);
+        drop_redirects(&mut cmd);
+        let args = ["hook", BUILD_HOOK[0], BUILD_HOOK[1], "--yes"];
+        let out = cmd
+            .arg("-C")
+            .arg(self.dir.as_str())
+            .args(args)
+            .output()
+            .map_err(|source| Error::Spawn {
+                program: WT.into(),
+                source,
+            })?;
+        if !out.status.success() {
+            return Err(failure(WT, &self.dir, &args, &out));
+        }
+        Ok(())
     }
 
     /// Removes the worktree at `path` and waits for it. Never forces: worktrunk keeps a dirty
