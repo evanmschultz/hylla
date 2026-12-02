@@ -1597,6 +1597,8 @@ mod tests {
         node_streams: AtomicUsize,
         edge_streams: AtomicUsize,
         refuse_node_reads: Option<ArtifactRef>,
+        /// The snapshot predicate of every edge stream and node label read.
+        read_snapshots: std::sync::Mutex<Vec<Option<hylla_model::SnapshotPredicate>>>,
     }
 
     impl DrainSpy {
@@ -1606,6 +1608,7 @@ mod tests {
                 node_streams: AtomicUsize::new(0),
                 edge_streams: AtomicUsize::new(0),
                 refuse_node_reads: None,
+                read_snapshots: std::sync::Mutex::new(Vec::new()),
             }
         }
         fn refusing_node_reads(inner: Arc<dyn Storage>, artifact: ArtifactRef) -> Self {
@@ -1619,6 +1622,12 @@ mod tests {
         }
         fn edge_streams(&self) -> usize {
             self.edge_streams.load(Ordering::SeqCst)
+        }
+        fn read_snapshots(&self) -> Vec<Option<hylla_model::SnapshotPredicate>> {
+            self.read_snapshots.lock().expect("read log").clone()
+        }
+        fn log_read(&self, snapshot: Option<hylla_model::SnapshotPredicate>) {
+            self.read_snapshots.lock().expect("read log").push(snapshot);
         }
     }
 
@@ -1817,6 +1826,7 @@ mod tests {
             ids: &[NodeId],
             snapshot: Option<hylla_model::SnapshotPredicate>,
         ) -> BoxStream<'_, Result<hylla_storage::NodeLabelRow, StorageError>> {
+            self.log_read(snapshot);
             if let Some(artifact) = &self.refuse_node_reads {
                 let refusal = StorageError::ArtifactNotFound(artifact.clone());
                 return futures::stream::once(async move { Err(refusal) }).boxed();
@@ -1833,6 +1843,7 @@ mod tests {
         }
         fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
             self.edge_streams.fetch_add(1, Ordering::SeqCst);
+            self.log_read(q.snapshot);
             self.inner.edges(q)
         }
         async fn edges_page(
@@ -2468,13 +2479,12 @@ mod tests {
         assert_eq!(v["edges"][0]["verb"], serde_json::json!("calls"));
     }
 
-    /// The flow reads HEAD as every HEAD read does, with no pin: on a store
-    /// that holds closed rows it answers each open row once, the same answer a
-    /// read pinned past every band gives.
+    /// The flow reads HEAD as every HEAD read does: no edge or node label read
+    /// carries a snapshot predicate, and on a store that holds closed rows it
+    /// answers each open row once.
     #[tokio::test]
     async fn flow_view_reads_the_open_rows_at_head() {
         let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let band = |n| SnapshotWindow::open(Snapshot::committed(n).expect("band"));
@@ -2520,12 +2530,11 @@ mod tests {
             .expect("apply band 2");
         let request: hylla_search::analytics::FlowRequest =
             serde_json::from_value(serde_json::json!({ "focus": focus.core.id })).expect("request");
+        let spy = Arc::new(DrainSpy::new(storage));
+        let api = LiveFeApi::new(spy.clone());
 
         let view = api
-            .flow_view(FlowViewQuery {
-                scope: scope.clone(),
-                request: request.clone(),
-            })
+            .flow_view(FlowViewQuery { scope, request })
             .await
             .expect("flow_view");
 
@@ -2536,15 +2545,9 @@ mod tests {
             .collect();
         assert_eq!(placed, vec![("caller", -1), ("focus", 0), ("callee-2", 1)]);
         assert_eq!(view.edges.len(), 2);
-        let pinned = hylla_search::analytics::flow_view(
-            storage.as_ref(),
-            &scope,
-            hylla_model::SnapshotPredicate::At(Snapshot::new(i64::MAX)),
-            &request,
-        )
-        .await
-        .expect("pinned flow");
-        assert_eq!(view, pinned);
+        let reads = spy.read_snapshots();
+        assert!(!reads.is_empty(), "the flow reads through the spy");
+        assert_eq!(reads, vec![None; reads.len()]);
     }
 
     #[tokio::test]
