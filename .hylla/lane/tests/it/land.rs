@@ -24,7 +24,8 @@ const URL: &str = "https://github.invalid/o/r.git";
 /// `$STUB_DIR`: `merge-fails` (its text, or `merge refused` when empty, is the merge's error), `base-oid` (the base every read shows), `view-head` (the head
 /// `pr view` shows), `view-head.<n>` (the head the n-th `pr view` shows), `main-moves` (main gets a commit just before the merge), `merge-swapped`
 /// (the merge has H as first parent), `merge-arms-auto` (the merge only arms auto-merge),
-/// `mergeable` (what `pr view --json=mergeable` says, `MERGEABLE` when absent); and
+/// `mergeable` (what `pr view --json=mergeable` says, `MERGEABLE` when absent), `mergeable-fails`
+/// (its text is that read's error), `list-fails.<k>` (its text is the k-th `pr list`'s error); and
 /// `prs/<n>/pinned` keeps a pull request's head from following its branch.
 const GH: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
@@ -59,6 +60,8 @@ json() {
 numbers() { ls "$store" | sort -n; }
 case "$1 $2" in
 "pr list")
+  k=$(( $(cat "$STUB_DIR/list.count" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$STUB_DIR/list.count"
+  [ -f "$STUB_DIR/list-fails.$k" ] && { cat "$STUB_DIR/list-fails.$k" >&2; exit 1; }
   shift 2
   want=$(opt head "$@"); state=$(opt state "$@")
   sep=''; printf '['
@@ -84,6 +87,7 @@ case "$1 $2" in
 "pr view")
   case "$*" in
   *--json=mergeable" "*)
+    [ -f "$STUB_DIR/mergeable-fails" ] && { cat "$STUB_DIR/mergeable-fails" >&2; exit 1; }
     m=MERGEABLE; [ -f "$STUB_DIR/mergeable" ] && m=$(cat "$STUB_DIR/mergeable")
     printf '{"mergeable":"%s"}\n' "$m";;
   *--json=autoMergeRequest*)
@@ -1579,6 +1583,137 @@ fn a_wait_looks_again_after_a_github_server_error_and_a_404_fails_at_once() {
             assert_eq!(code(&out), 1, "{name}: {o}\n{e}");
             assert!(e.contains(error), "{name}: {e}");
             assert!(!o.contains("no verdict from look"), "{name}: {o}");
+            assert!(!l.in_origin_main(h), "{name}");
+        }
+    }
+}
+
+const NO_RUN: &str = "no .github/workflows/hosted-gate.yml pull request run for this commit yet";
+
+#[test]
+fn a_wait_with_no_pull_request_run_for_20_looks_names_the_cause_once_and_goes_on() {
+    // Each case: what gh says of mergeable (None: that read fails), and the words of the one hint.
+    for (name, mergeable, words) in [
+        (
+            "conflicting",
+            Some("CONFLICTING"),
+            Some(
+                "conflicts with main, and GitHub makes no run for a pull request that conflicts with its base: merge main into the lane with lane sync --as orch --lane",
+            ),
+        ),
+        (
+            "mergeable",
+            Some("MERGEABLE"),
+            Some("close and reopen pull request #1, or push a new head"),
+        ),
+        ("the read fails", None, None),
+    ] {
+        let l = Land::new();
+        let h = &l.head;
+        l.proof(&format!("gate-proof: hosted-pending {h}: {NO_RUN}"), 3);
+        // Look 21 finds the gate green, and step 5 asks once more.
+        for n in [21, 22] {
+            l.proof_at(n, &format!("gate-proof: hosted {h} run {RUN}"), 0);
+        }
+        match mergeable {
+            Some(m) => l.knob("mergeable", m),
+            None => l.knob("mergeable-fails", "gh: Server Error (HTTP 502)"),
+        }
+        let out = l.land(&["--as", "orch", "--hosted", "--wait"]);
+        let (o, e) = (stdout(&out), stderr(&out));
+        assert_eq!(code(&out), 0, "{name}: {o}\n{e}");
+        assert!(l.in_origin_main(h), "{name}");
+        let hints: Vec<&str> = o.lines().filter(|x| x.contains("after 10 min")).collect();
+        match words {
+            Some(words) => {
+                assert_eq!(hints.len(), 1, "{name}: {o}");
+                assert!(hints[0].contains(words), "{name}: {}", hints[0]);
+            }
+            None => assert!(hints.is_empty(), "{name}: {o}"),
+        }
+        let reads = l
+            .gh_calls()
+            .iter()
+            .filter(|c| c.contains("--json=mergeable"))
+            .count();
+        assert_eq!(reads, 1, "{name}: one read of mergeable");
+        assert_eq!(l.cargo_calls().len(), 22, "{name}");
+    }
+}
+
+#[test]
+fn without_a_wait_no_pull_request_run_names_a_conflict_with_main() {
+    for (name, mergeable, named) in [
+        ("conflicting", "CONFLICTING", true),
+        ("mergeable", "MERGEABLE", false),
+    ] {
+        let l = Land::new();
+        let h = &l.head;
+        l.proof(&format!("gate-proof: hosted-pending {h}: {NO_RUN}"), 3);
+        l.knob("mergeable", mergeable);
+        let out = l.land(&["--as", "orch", "--hosted"]);
+        let (o, e) = (stdout(&out), stderr(&out));
+        assert_eq!(code(&out), 75, "{name}: {o}\n{e}");
+        assert!(e.contains(NO_RUN), "{name}: {e}");
+        assert_eq!(
+            e.contains("conflicts with main, and GitHub makes no run for a pull request that conflicts with its base"),
+            named,
+            "{name}: {e}"
+        );
+        assert!(!l.in_origin_main(h), "{name}");
+    }
+}
+
+#[test]
+fn under_a_wait_a_pull_request_list_that_github_failed_is_read_again() {
+    // Each case: the first `pr list`'s error, the flags, and whether the landing goes on.
+    for (name, error, wait, lands) in [
+        (
+            "502 under --wait",
+            "non-200 OK status code: 502 Bad Gateway body: \"\"",
+            true,
+            true,
+        ),
+        (
+            "network under --wait",
+            "error connecting to api.github.com",
+            true,
+            true,
+        ),
+        (
+            "404 under --wait",
+            "HTTP 404: Not Found (https://api.github.com/graphql)",
+            true,
+            false,
+        ),
+        (
+            "502 without --wait",
+            "non-200 OK status code: 502 Bad Gateway body: \"\"",
+            false,
+            false,
+        ),
+    ] {
+        let l = Land::new();
+        let h = &l.head;
+        l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+        l.knob("list-fails.1", error);
+        let mut args = vec!["--as", "orch", "--hosted"];
+        if wait {
+            args.push("--wait");
+        }
+        let out = l.land(&args);
+        let (o, e) = (stdout(&out), stderr(&out));
+        if lands {
+            assert_eq!(code(&out), 0, "{name}: {o}\n{e}");
+            assert!(
+                o.contains("no answer from read 1 of 3 in a row"),
+                "{name}: {o}"
+            );
+            assert!(l.in_origin_main(h), "{name}");
+        } else {
+            assert_eq!(code(&out), 1, "{name}: {o}\n{e}");
+            assert!(e.contains(error), "{name}: {e}");
+            assert!(!o.contains("no answer from read"), "{name}: {o}");
             assert!(!l.in_origin_main(h), "{name}");
         }
     }
