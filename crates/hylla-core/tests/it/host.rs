@@ -4,8 +4,6 @@
 //! No test sleeps to pass time. Each wait is bounded and names what it waited for. The tests of the
 //! tries give tiny waits between them, or waits far past every bound, which only a drop ends.
 
-#![cfg(unix)]
-
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};

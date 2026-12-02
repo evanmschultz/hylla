@@ -1,7 +1,7 @@
 //! The lease, the declaration, the phases of a model change, and the
 //! model call's place among the store calls.
 
-mod support;
+use crate::support;
 
 use hylla_board_embed::{Declared, PROBE_TEXT, Phase, Prepared, Refused, Settings, Turn};
 use pretty_assertions::assert_eq;

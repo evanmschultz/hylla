@@ -1,7 +1,7 @@
 //! A failed piece gets one more try by itself after `failed_retry_wait_ms`,
 //! on a turn that finds nothing else due.
 
-mod support;
+use crate::support;
 
 use hylla_board_embed::{PROBE_TEXT, Refused, Timer, Turn};
 use pretty_assertions::assert_eq;

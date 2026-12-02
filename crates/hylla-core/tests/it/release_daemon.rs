@@ -12,8 +12,8 @@
 //!    --target-dir <out> --release --locked --features start-fault,tauri/custom-protocol
 //!    --bin hylla-sessions`.
 //! 2. Run the proof, then the control, with `HYLLA_CORE_RELEASE_FAULT_DAEMON` set to
-//!    `<out>/release/hylla-sessions`: `cargo test --locked -p hylla-core --test release_daemon --
-//!    --ignored --exact <the test's name> --nocapture`.
+//!    `<out>/release/hylla-sessions`: `cargo test --locked -p hylla-core --test it --
+//!    --ignored --exact release_daemon::<the test's name> --nocapture`.
 //! 3. Build the shipped program: the first command without `start-fault`. It replaces the fault
 //!    program, so none is left in the folder.
 //! 4. Run the shipped check the same way, with `HYLLA_CORE_RELEASE_SHIPPED_DAEMON` set to that
@@ -22,8 +22,6 @@
 //! Each check starts its own daemon from that program, on a socket in a temporary folder, and
 //! ends only that child, through the handle it holds. Every wait is bounded and names what it
 //! waits for. Each fact that holds prints one line.
-
-#![cfg(unix)]
 
 use std::fs;
 use std::io::{BufRead, BufReader};

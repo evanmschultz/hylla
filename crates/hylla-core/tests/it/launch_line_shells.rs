@@ -14,8 +14,6 @@
 //! `fish`. No test sleeps to pass time. `zsh -f` still reads `/etc/zshenv` where one exists; a
 //! stock macOS has none.
 
-#![cfg(unix)]
-
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
