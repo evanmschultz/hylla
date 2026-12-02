@@ -24,7 +24,8 @@
  * Pin button is off and the panel says why. While pinned the sheet takes the
  * lower half: the canvas frames the pinned chain into the upper half, so the
  * box and the chain are both in view. The wide box already sits at the right
- * from the top.
+ * from the top. In the flow layout the map is not drawn, so the panel shows
+ * no Pin, no fold and no map pin of its own: the flow keeps its own pin.
  *
  * The list of next steps (several nodes one edge away, see `stage.ts`) opens
  * at the top of the panel. Esc, Enter and the arrows belong to the canvas's
@@ -186,6 +187,8 @@ export interface NodeDetailPanelProps {
   /** The element focus goes to when the panel closes with focus inside it:
    * the canvas, so the keys keep working where the reader was. */
   returnFocusTo?: () => HTMLElement | null;
+  /** The flow layout is shown: the map's Pin and fold act on nothing there. */
+  flow?: boolean;
 }
 
 /** The name a node is titled by: `name`, or with no name the last part of
@@ -221,11 +224,13 @@ export function NodeDetailPanel({
   selectedFold,
   sheetRef,
   returnFocusTo,
+  flow = false,
 }: NodeDetailPanelProps): React.ReactElement | null {
   const selection = useGraphStore((s) => s.selection);
   const scope = useGraphStore((s) => s.scope);
   const select = useGraphStore((s) => s.select);
-  const pinned = useGraphStore((s) => s.pinned);
+  // The store's pin is the map's: the flow layout shows none of it.
+  const pinned = useGraphStore((s) => s.pinned) && !flow;
   const list = useGraphStore((s) => s.list);
   const setStage = useGraphStore((s) => s.setStage);
   const pinReach = useGraphStore((s) => s.pinReach);
@@ -302,7 +307,7 @@ export function NodeDetailPanel({
   );
 
   if (!detailPanelShown(selection)) return null;
-  const pinRefused = !pinned && pinReach(selection) === "filtered";
+  const pinRefused = !flow && !pinned && pinReach(selection) === "filtered";
 
   // A box opened from the bar lies over the sheet, as the thing just asked
   // for.
@@ -326,7 +331,7 @@ export function NodeDetailPanel({
       Close
     </button>
   );
-  const pinButton = (
+  const pinButton = !flow && (
     <button
       type="button"
       onClick={pinToggle}
@@ -339,7 +344,7 @@ export function NodeDetailPanel({
       <KeyHint>P</KeyHint>
     </button>
   );
-  const foldButton = layout.sheet && (
+  const foldButton = !flow && layout.sheet && (
     <button
       type="button"
       onClick={selectedFold.toggle}
