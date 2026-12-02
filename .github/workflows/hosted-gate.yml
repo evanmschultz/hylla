@@ -611,10 +611,20 @@ jobs:
                   git config --global user.email ci@example.invalid
 
             # Tests start /bin/zsh, the login shell of macOS; Ubuntu has none.
+            # A runner's package mirror can miss for a moment: the lists then arrive without Ubuntu's and
+            # the install finds no zsh. The step tries again before it fails the job.
             - name: Install zsh
               run: |
-                  sudo apt-get update
-                  sudo apt-get install -y --no-install-recommends zsh
+                  for try in 1 2 3 4 5; do
+                      if sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh; then
+                          break
+                      fi
+                      if [ "$try" = 5 ]; then
+                          echo "::error::zsh could not be installed after 5 tries: the runner reached no Ubuntu package mirror"
+                          exit 1
+                      fi
+                      sleep $((try * 10))
+                  done
                   test -x /bin/zsh
 
             # Test helpers rebuild a program whose source is newer than its binary (build_bin in
