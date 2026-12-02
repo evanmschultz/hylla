@@ -32,19 +32,19 @@ pub struct BoardEmbedFailed {
 /// Written in the failed index's terms and held to it, oldest failure
 /// first, after the row `(?4, ?5, ?6)`. The lone `>=` on the failure time
 /// lets the index seek to the cursor; the rest decides ties.
-const PAGE_SQL: &str = "SELECT node_id, version_start, tries, last_error, coalesce(next_try_ms, 0)
+const PAGE_SQL: &str = "SELECT node_id, snapshot_start, tries, last_error, coalesce(next_try_ms, 0)
     FROM board_embed_queue INDEXED BY idx_board_embed_queue_failed
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'failed'
       AND coalesce(next_try_ms, 0) >= ?4
       AND (coalesce(next_try_ms, 0) > ?4 OR node_id > ?5
-           OR (node_id = ?5 AND version_start > ?6))
-    ORDER BY coalesce(next_try_ms, 0), node_id, version_start
+           OR (node_id = ?5 AND snapshot_start > ?6))
+    ORDER BY coalesce(next_try_ms, 0), node_id, snapshot_start
     LIMIT ?7";
 
 const RETRY_KEY_SQL: &str = "UPDATE board_embed_queue
     SET state = 'waiting', tries = 0, last_error = NULL, next_try_ms = NULL
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-      AND version_start = ?5 AND state = 'failed'";
+      AND snapshot_start = ?5 AND state = 'failed'";
 
 /// Held to the failed index, so asking on every idle turn is one seek.
 const ANY_STALE_SQL: &str = "SELECT EXISTS(SELECT 1
@@ -54,18 +54,18 @@ const ANY_STALE_SQL: &str = "SELECT EXISTS(SELECT 1
 
 /// The one row the daily retry wakes: the oldest failure due, held to the
 /// failed index in its order.
-const OLDEST_STALE_SQL: &str = "SELECT node_id, version_start
+const OLDEST_STALE_SQL: &str = "SELECT node_id, snapshot_start
     FROM board_embed_queue INDEXED BY idx_board_embed_queue_failed
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'failed'
       AND coalesce(next_try_ms, 0) <= ?4
-    ORDER BY coalesce(next_try_ms, 0), node_id, version_start
+    ORDER BY coalesce(next_try_ms, 0), node_id, snapshot_start
     LIMIT 1";
 
 /// One try is given back, so one more failure marks the row failed again.
 const RETRY_STALE_SQL: &str = "UPDATE board_embed_queue
     SET state = 'waiting', tries = max(tries - 1, 0), next_try_ms = NULL
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-      AND version_start = ?5 AND state = 'failed'";
+      AND snapshot_start = ?5 AND state = 'failed'";
 
 impl SqliteStorage {
     /// Up to `limit` failed rows of `scope`, oldest failure first, after the
@@ -235,7 +235,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().expect("open");
         conn.execute_batch(
             "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
-                 kind TEXT, name TEXT, version_start INTEGER, version_end INTEGER, content TEXT);",
+                 kind TEXT, name TEXT, snapshot_start INTEGER, snapshot_end INTEGER, content TEXT);",
         )
         .expect("nodes");
         crate::board_embed_queue::ensure_board_embed_queue(&mut conn).expect("queue");

@@ -5527,7 +5527,7 @@ mod tests {
     }
 
     /// Every COMMITTED row of the scope, OPEN OR CLOSED. `snapshot: None` reads
-    /// `version_end IS NULL`, so a closed historical row escapes it entirely and
+    /// `snapshot_end IS NULL`, so a closed historical row escapes it entirely and
     /// a nothing-was-published assertion built on it proves only that nothing
     /// stayed open at HEAD.
     async fn all_committed_rows(storage: &SqliteStorage, scope: &Scope) -> Vec<Node> {

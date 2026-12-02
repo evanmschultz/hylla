@@ -43,7 +43,7 @@ fn assert_default_connection_spills(path: &Utf8Path, pin: Snapshot) -> u64 {
         .query_row(
             "WITH e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges
                  WHERE scope_kind = 'artifact' AND artifact_id = 'hylla.work' AND branch = 'main'
-                 AND version_start <= ?1 AND (version_end IS NULL OR version_end > ?1))
+                 AND snapshot_start <= ?1 AND (snapshot_end IS NULL OR snapshot_end > ?1))
              SELECT count(*), sum(length(from_id) + length(to_id) + length(relation_kind)) FROM e",
             [pin.value()],
             |row| Ok((row.get(0)?, row.get(1)?)),

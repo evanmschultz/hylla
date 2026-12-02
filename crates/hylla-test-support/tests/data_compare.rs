@@ -313,6 +313,8 @@ fn changed_indexed_text_is_named_and_so_is_every_answer_it_moved() {
     let old = data_dir();
     let new = data_dir();
     let path = new.path().join("hylla.db");
+    // The committed store predates the snapshot column names, and this raw
+    // write runs on it unopened, so it names the window end as that store does.
     mutate_one_row(
         &path,
         "UPDATE nodes SET content = replace(content, 'ledger', 'journal')
@@ -910,4 +912,65 @@ fn a_dropped_or_gained_tables_rows_are_counted_in_the_totals() {
     assert!(servers > 0, "control: the fixture ships language servers");
     assert_eq!(tally(1, "lsp_servers"), Some((servers, 0)), "{comparison}");
     assert_eq!(tally(3, "extra"), Some((0, 2)), "{comparison}");
+}
+
+/// Spells every snapshot window column of the corpus and board files under
+/// `dir` by its new name, as the schema step that renamed them does.
+fn rename_snapshot_columns(dir: &Path) {
+    for file in ["hylla.db", "work.db"] {
+        let path = dir.join(file);
+        let columns = read_names(
+            &path,
+            "SELECT m.name || '.' || p.name FROM sqlite_master AS m, pragma_table_info(m.name) AS p
+              WHERE m.type = 'table' AND p.name IN ('version_start', 'version_end')",
+        );
+        assert!(!columns.is_empty(), "control: {file} holds the old names");
+        for column in columns {
+            let (table, old) = column.split_once('.').expect("table.column");
+            let new = old.replacen("version_", "snapshot_", 1);
+            execute_batch(
+                &path,
+                &format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}"),
+            );
+        }
+    }
+}
+
+/// Across the rename of the snapshot window columns, equal data compares
+/// identical with the renamed columns' values compared, and one changed
+/// value is named by the column's new name.
+#[test]
+fn a_renamed_snapshot_column_is_compared_under_its_new_name() {
+    let old = data_dir();
+    let new = data_dir();
+    rename_snapshot_columns(new.path());
+    let comparison = compare_data_dirs(old.path(), new.path()).expect("compare");
+    assert!(comparison.is_identical(), "{comparison}");
+    let nodes = comparison.databases[0]
+        .tables
+        .iter()
+        .find(|t| t.table == "nodes")
+        .expect("nodes compared");
+    assert!(
+        nodes.columns.iter().any(|c| c == "snapshot_start")
+            && nodes.columns.iter().any(|c| c == "snapshot_end"),
+        "the renamed columns are compared: {:?}",
+        nodes.columns
+    );
+
+    let path = new.path().join("hylla.db");
+    mutate_one_row(
+        &path,
+        "UPDATE node_embeddings SET snapshot_end = coalesce(snapshot_end, 0) + 1
+          WHERE rowid = (SELECT min(rowid) FROM node_embeddings)",
+        (),
+    );
+    let report =
+        compare_databases("hylla.db", &old.path().join("hylla.db"), &path).expect("compare");
+    assert_eq!(report.differences.len(), 1, "{:#?}", report.differences);
+    let Difference::RowChanged { table, columns, .. } = &report.differences[0] else {
+        panic!("expected a changed row: {:#?}", report.differences);
+    };
+    assert_eq!(table, "node_embeddings");
+    assert_eq!(columns, &["snapshot_end"]);
 }

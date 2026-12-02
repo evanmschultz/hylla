@@ -101,7 +101,7 @@ fn placed_by_file(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<Strin
     let vectors: BTreeSet<String> = conn
         .prepare(
             "SELECT node_id FROM node_embeddings \
-             WHERE artifact_id = ?1 AND version_end IS NULL AND facet = 'content'",
+             WHERE artifact_id = ?1 AND snapshot_end IS NULL AND facet = 'content'",
         )
         .expect("prepare embeddings")
         .query_map([artifact], |row| row.get(0))
@@ -112,7 +112,7 @@ fn placed_by_file(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<Strin
         .prepare(
             "SELECT node_id, kind, file_path, json_extract(locator_json, '$.start_byte'), \
                json_extract(locator_json, '$.end_byte') \
-             FROM nodes WHERE artifact_id = ?1 AND version_end IS NULL \
+             FROM nodes WHERE artifact_id = ?1 AND snapshot_end IS NULL \
                AND locator_json IS NOT NULL",
         )
         .expect("prepare nodes")
@@ -237,7 +237,7 @@ fn content_vectors_by_node(
            WHERE e.artifact_id = n.artifact_id AND e.node_id = n.node_id \
              AND e.facet = 'content') \
          FROM nodes n WHERE n.artifact_id = ?1 AND n.file_path = ?2 \
-           AND n.version_end IS NULL",
+           AND n.snapshot_end IS NULL",
     )
     .expect("prepare node vectors")
     .query_map([artifact, file], |row| {

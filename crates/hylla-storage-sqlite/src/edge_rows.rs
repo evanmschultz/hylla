@@ -17,23 +17,23 @@ use crate::window::{window_closed, window_open};
 /// violation.
 pub(crate) const INSERT_WORKING_SQL: &str = "INSERT INTO edges
                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
+                     algo_provenance, confidence, confidence_tier, veracity, snapshot_start, snapshot_end,
                      span_ordinal, span_start, span_end)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15)";
 
 /// The edge row write, as [`crate::node_rows::NODE_UPSERT_SQL`] is the node's.
 pub(crate) const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
             (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-             algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
+             algo_provenance, confidence, confidence_tier, veracity, snapshot_start, snapshot_end,
              span_ordinal, span_start, span_end)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-         ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+         ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, snapshot_start)
          DO UPDATE SET
             algo_provenance = excluded.algo_provenance,
             confidence = excluded.confidence,
             confidence_tier = excluded.confidence_tier,
             veracity = excluded.veracity,
-            version_end = excluded.version_end,
+            snapshot_end = excluded.snapshot_end,
             span_ordinal = excluded.span_ordinal,
             span_start = excluded.span_start,
             span_end = excluded.span_end";
@@ -68,20 +68,20 @@ pub(crate) static FULL_FRESH_EDGE_SQL: std::sync::LazyLock<String> =
 /// batch's close point. `apply`'s `close_incident_edges` runs it cached and
 /// counts the close itself.
 pub(crate) const CLOSE_AT_EVICT_SQL: &str = concat!(
-    "UPDATE edges SET version_end = ?1
+    "UPDATE edges SET snapshot_end = ?1
              WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-               AND version_start = ?9 AND ",
+               AND snapshot_start = ?9 AND ",
     window_open!()
 );
 
 /// Closes an edge's open prior window at the incoming row's start.
 /// `apply`'s `close_open_edge_window` runs it cached and reports one close.
 pub(crate) const CLOSE_AT_APPLY_SQL: &str = concat!(
-    "UPDATE edges SET version_end = ?1
+    "UPDATE edges SET snapshot_end = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
            AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-           AND version_start = ?9 AND ",
+           AND snapshot_start = ?9 AND ",
     window_open!()
 );
 
@@ -89,10 +89,10 @@ pub(crate) const CLOSE_AT_APPLY_SQL: &str = concat!(
 /// `advance`'s `execute_edge_plan` runs it uncached for an edge close and
 /// reports one close.
 pub(crate) const CLOSE_AT_ADVANCE_SQL: &str = concat!(
-    "UPDATE edges SET version_end = ?1
+    "UPDATE edges SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-                   AND version_start = ?9 AND ",
+                   AND snapshot_start = ?9 AND ",
     window_open!()
 );
 
@@ -100,9 +100,9 @@ pub(crate) const CLOSE_AT_ADVANCE_SQL: &str = concat!(
 /// committed point. `promote`'s `promote_working` runs it uncached through
 /// `returned_rows` and counts the returned rows.
 pub(crate) const PROMOTE_OPEN_SQL: &str = concat!(
-    "UPDATE edges SET version_start = ?1
+    "UPDATE edges SET snapshot_start = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND version_start > ?5 AND version_start < ?6
+                   AND snapshot_start > ?5 AND snapshot_start < ?6
                    AND ",
     window_open!(),
     "
@@ -112,10 +112,10 @@ pub(crate) const PROMOTE_OPEN_SQL: &str = concat!(
 /// Re-stamps a working close of a pre-session committed edge row forward to
 /// the next committed point. `promote`'s `promote_working` runs it uncached
 /// through `returned_rows` and counts the returned rows.
-pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = "UPDATE edges SET version_end = ?1
+pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = "UPDATE edges SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND (version_start % ?6 = 0 OR version_start < ?6)
-                   AND version_end > ?5 AND version_end < ?1
+                   AND (snapshot_start % ?6 = 0 OR snapshot_start < ?6)
+                   AND snapshot_end > ?5 AND snapshot_end < ?1
                  RETURNING 1";
 
 /// Deletes the closed working edge rows of one band. `promote`'s
@@ -124,7 +124,7 @@ pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = "UPDATE edges SET version
 pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
     "DELETE FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_start > ?4 AND version_start < ?5
+                   AND snapshot_start > ?4 AND snapshot_start < ?5
                    AND ",
     window_closed!(),
     "
@@ -139,12 +139,12 @@ pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
 /// references the outer row by the bare table name `edges`. Params
 /// `(scope_kind, artifact_id, branch, SCALE)`.
 pub(crate) const REOPEN_EDGE_GUARDED_SQL: &str = concat!(
-    "UPDATE edges SET version_end = NULL
+    "UPDATE edges SET snapshot_end = NULL
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND (version_start % ?4 = 0 OR version_start < ?4)
+       AND (snapshot_start % ?4 = 0 OR snapshot_start < ?4)
        AND ",
     window_closed!(),
-    " AND version_end >= ?4 AND version_end % ?4 != 0
+    " AND snapshot_end >= ?4 AND snapshot_end % ?4 != 0
        AND NOT EXISTS (
            SELECT 1 FROM edges AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
@@ -153,11 +153,11 @@ pub(crate) const REOPEN_EDGE_GUARDED_SQL: &str = concat!(
               AND (
                   (",
     window_open!("later."),
-    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > edges.version_start)
+    " AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
+                  OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > edges.snapshot_start)
                   OR (",
     window_closed!("later."),
-    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > edges.version_start)
+    " AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > edges.snapshot_start)
               )
        )
      RETURNING 1"
@@ -166,7 +166,7 @@ pub(crate) const REOPEN_EDGE_GUARDED_SQL: &str = concat!(
 /// EDGE counterpart of [`crate::node_rows::DELETE_WORKING_NODES_SQL`].
 pub(crate) const DELETE_WORKING_EDGES_SQL: &str = "DELETE FROM edges
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND version_start >= ?4 AND version_start % ?4 != 0
+       AND snapshot_start >= ?4 AND snapshot_start % ?4 != 0
      RETURNING 1";
 
 /// Deletes every edge row of one artifact scope that starts at `?3`.
@@ -174,11 +174,11 @@ pub(crate) const DELETE_WORKING_EDGES_SQL: &str = "DELETE FROM edges
 /// the rows an unpublished candidate opened; the count is unused.
 pub(crate) const DELETE_STARTED_AT_SQL: &str = "DELETE FROM edges
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3";
+               AND snapshot_start = ?3";
 
 /// Reopens every edge row of one artifact scope whose window ends at `?3`.
 /// `ingest_checkpoint`'s `invert_applied_candidate` runs it uncached to undo
 /// the closes of an unpublished candidate; the count is unused.
-pub(crate) const REOPEN_ENDED_AT_SQL: &str = "UPDATE edges SET version_end = NULL
+pub(crate) const REOPEN_ENDED_AT_SQL: &str = "UPDATE edges SET snapshot_end = NULL
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3";
+               AND snapshot_end = ?3";
