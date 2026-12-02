@@ -8660,10 +8660,12 @@ while True:
         assert_eq!(not_ready.path, "lib.rs");
     }
 
-    /// A two-file crate one directory below the root the server is opened at,
-    /// ingested with rust-analyzer: every `calls` edge comes from the server's
-    /// call hierarchy and joins two declared units of the graph; a callee
-    /// outside the graph (std) mints no node and no edge.
+    /// A crate one directory below the ingest root, ingested three times by one
+    /// warm rust-analyzer. Unchanged bytes write no row. A change to
+    /// `shapes.rs` restates its own rows, the artifact, and the rows of
+    /// `lib.rs`, whose calls into it the server finds: without those `calls`
+    /// edges `lib.rs` is no dependant of the change, so the test needs the
+    /// real server.
     #[tokio::test(flavor = "multi_thread")]
     async fn unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it() {
         let dir = TempDir::new().expect("tempdir");

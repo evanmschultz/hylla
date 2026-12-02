@@ -1,7 +1,8 @@
 //! A fresh install ingests under the shipped `default` prompt profile with no
 //! seeding step: no `hylla serve`, no `hylla workflow run`, no
 //! config file. The shipped definitions resolve beneath the rows, and resolving
-//! them writes none.
+//! them writes none. The language-server pass is declared off: the subject is
+//! the prompt profile, not the edges a server finds.
 
 use std::path::Path;
 use std::process::Output;
