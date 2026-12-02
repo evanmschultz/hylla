@@ -14,8 +14,8 @@ use hylla_settings::{FileTrust, SettingsDb, SettingsError, TrustDecision};
 use hylla_storage::StorageError;
 use hylla_work::{
     Author, BoardGraph, BoardGraphBounds, CardEdge, CardEdgeKind, CardGraph, CardGraphBounds,
-    CardGraphLeftOut, GraphCard, Sight, Subject, WaitsOnFocus, WorkEdgeKind, WorkError, WorkGraph,
-    WorkHead, WorkNode, WorkNodeKind, WorkNodeVersion,
+    CardGraphLeftOut, CardPlace, GraphCard, Sight, Subject, WaitsOnFocus, WorkEdgeKind, WorkError,
+    WorkGraph, WorkHead, WorkNode, WorkNodeKind, WorkNodeVersion,
 };
 
 use crate::dto::{
@@ -572,7 +572,7 @@ pub(crate) async fn settings_requests_now(
 }
 
 /// [`kanban_card`] as the person reads it now: a request `settings.db` has
-/// decided reads decided ([`BoardView::read_now`]), and an open settings
+/// decided reads decided, as every board read shows it, and an open settings
 /// request on the card says what each setting holds at this moment
 /// ([`settings_requests_now`]). It also carries the card's duties as the
 /// person sees them, read at the view's write. Every screen that shows a card
@@ -586,8 +586,7 @@ pub async fn kanban_card_now(
     settings: &SettingsDb,
     card_id: &str,
 ) -> Result<KanbanCardRead, KanbanBoardError> {
-    let view = BoardView::read_now(work, settings).await?;
-    let mut read = card_in(&view, card_id).await?;
+    let (mut read, at) = one_card(work, Some(settings), card_id, CardPlace::Counted).await?;
     let names = settings.board_names().await?;
     if let Some(card) = read.card.as_mut() {
         settings_requests_now(work, settings, &mut card.questions).await?;
@@ -597,12 +596,12 @@ pub async fn kanban_card_now(
         settings_requests_now(work, settings, &mut card.questions).await?;
         name_tagged_free(card, &names);
     }
-    if read.card.is_some() || read.free_card.is_some() {
+    if let Some(at) = at.filter(|_| read.card.is_some() || read.free_card.is_some()) {
         let id = crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
             id: card_id.to_owned(),
         })?;
         let duties = work
-            .card_duties_at(&id, view.head.at(), &Sight::person(), &names)
+            .card_duties_at(&id, at, &Sight::person(), &names)
             .await?;
         read.duties_unreadable = (duties.unreadable > 0).then_some(duties.unreadable);
         read.duties = Some(duties.duties.into_iter().map(card_duty).collect());
@@ -2016,23 +2015,32 @@ impl BoardView {
         let order = std::sync::Arc::clone(board.order());
         let touched = std::sync::Arc::clone(board.touched());
         let hylla_work::BoardHead { head, created, .. } = board;
-        let mut runs = BTreeMap::new();
-        for id in head.ids_of(WorkNodeKind::Run) {
-            let key = head.key(&id)?.to_owned();
-            let run = KanbanRun {
-                id: id.as_str().to_owned(),
-                run_id: unescape(&id, &key)?,
-                workflow: head.node(&id)?.body,
-            };
-            runs.insert(id, (key, run));
-        }
         Ok(Self {
+            runs: runs_of(&head)?,
             head,
-            runs,
             created,
             touched,
             order,
             ahead: DecisionsAhead::default(),
+        })
+    }
+
+    /// One card's view, as [`WorkGraph::card_board`] read it. Only that
+    /// card's entry reads from it.
+    fn of_card(card: hylla_work::CardBoard) -> Result<Self, KanbanBoardError> {
+        let hylla_work::CardBoard {
+            head,
+            created,
+            order,
+            ahead,
+        } = card;
+        Ok(Self {
+            runs: runs_of(&head)?,
+            head,
+            created,
+            touched: std::sync::Arc::default(),
+            order,
+            ahead,
         })
     }
 
@@ -2049,6 +2057,21 @@ impl BoardView {
         }
         Ok(entry)
     }
+}
+
+/// Every run `head` holds: node id to its escaped key and the run DTO.
+fn runs_of(head: &WorkHead) -> Result<BTreeMap<NodeId, (String, KanbanRun)>, KanbanBoardError> {
+    let mut runs = BTreeMap::new();
+    for id in head.ids_of(WorkNodeKind::Run) {
+        let key = head.key(&id)?.to_owned();
+        let run = KanbanRun {
+            id: id.as_str().to_owned(),
+            run_id: unescape(&id, &key)?,
+            workflow: head.node(&id)?.body,
+        };
+        runs.insert(id, (key, run));
+    }
+    Ok(runs)
 }
 
 /// `entry` as it reads with the decisions in `ahead`: each decided request
@@ -2239,7 +2262,8 @@ pub async fn kanban_board_mark(
 /// One card as the board shows it, for a reader holding that card open. An
 /// archived card is read as the Archived lane shows it, flagged `archived`,
 /// so a reader holding it open, or opening it from that lane, still has it.
-/// Both halves are empty when the card is deleted or was never made.
+/// Both halves are empty when the card is deleted or was never made. It never
+/// reads the whole board: [`WorkGraph::card_board`] says what it reads.
 ///
 /// # Errors
 /// An id that does not name a card, or as [`kanban_board`].
@@ -2247,11 +2271,51 @@ pub async fn kanban_card(
     work: &WorkGraph,
     card_id: &str,
 ) -> Result<KanbanCardRead, KanbanBoardError> {
-    // Refused before the read, as it always was.
-    crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
+    Ok(one_card(work, None, card_id, CardPlace::Counted).await?.0)
+}
+
+/// [`kanban_card`] for a reader that shows no place: a card read by its id
+/// reads no other card of its column, and its `position` is then absent.
+///
+/// # Errors
+/// As [`kanban_card`].
+pub(crate) async fn kanban_card_unplaced(
+    work: &WorkGraph,
+    card_id: &str,
+) -> Result<KanbanCardRead, KanbanBoardError> {
+    Ok(one_card(work, None, card_id, CardPlace::NotShown).await?.0)
+}
+
+/// Card `card_id` at the latest write, with the write it was read at, as the
+/// core reads it ([`WorkGraph::card_board`]): never the whole board. With
+/// `settings`, each decision it holds is laid over the card.
+async fn one_card(
+    work: &WorkGraph,
+    settings: Option<&SettingsDb>,
+    card_id: &str,
+    place: CardPlace,
+) -> Result<(KanbanCardRead, Option<Snapshot>), KanbanBoardError> {
+    let id = crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
         id: card_id.to_owned(),
     })?;
-    card_in(&BoardView::read(work).await?, card_id).await
+    match work.card_board(&id, settings, place).await? {
+        hylla_work::CardBoardRead::Card(card) => {
+            let view = BoardView::of_card(*card)?;
+            Ok((card_in(&view, card_id).await?, Some(view.head.at())))
+        }
+        hylla_work::CardBoardRead::NotACard => Err(KanbanBoardError::NotACard {
+            id: card_id.to_owned(),
+        }),
+        hylla_work::CardBoardRead::Missing => Ok((
+            KanbanCardRead {
+                card: None,
+                free_card: None,
+                duties: None,
+                duties_unreadable: None,
+            },
+            None,
+        )),
+    }
 }
 
 /// Card `card_id` as `view` shows it, as [`kanban_card`] says.
