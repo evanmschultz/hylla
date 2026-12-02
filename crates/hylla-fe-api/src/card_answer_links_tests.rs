@@ -786,6 +786,12 @@ impl Scene {
             .expect("declared");
         let names = self.settings.board_names().await.expect("names");
         let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+        let columns = hylla_work::board_columns(&self.settings)
+            .await
+            .expect("columns");
+        let settled = hylla_work::board_settled(&self.settings)
+            .await
+            .expect("settled");
         let mut cascade = Cascade::new();
         hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
         let limits = hylla_work::WorkLimits::resolve(&cascade).expect("limits");
@@ -807,6 +813,8 @@ impl Scene {
                     queue: &queue,
                     sight: &sight,
                     names: &names,
+                    columns: &columns,
+                    settled: &settled,
                 },
                 &[agent.to_owned()],
                 &limits,

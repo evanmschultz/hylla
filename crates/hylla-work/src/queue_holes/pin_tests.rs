@@ -314,10 +314,17 @@ async fn a_named_cards_place_answers_as_the_whole_history_does() {
         },
         Vec::new(),
     );
+    let columns = crate::BoardColumns::new(
+        ["ready", "running", "done", "secret"],
+        &BTreeSet::from(["secret".to_owned()]),
+    );
+    let settled = hylla_settings::shipped_board_settled().expect("the seed");
     let rules = QueueRules {
         queue: &queue,
         sight: &sight,
         names: &names,
+        columns: &columns,
+        settled: &settled,
     };
     let head = work.head().await.expect("head");
     let cards = [

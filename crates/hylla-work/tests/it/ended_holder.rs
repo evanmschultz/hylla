@@ -4,6 +4,7 @@
 //! process is started.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
@@ -11,16 +12,31 @@ use hylla_model::{
     ArtifactRef, ChangeSet, Node, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_settings::{
-    AgentTypeDeclaration, AgentTypeFreshOrKept, BoardNames, BoardQueue, NewAgentRecord,
-    QueueStateMeans, SettingsDb, SettingsError, ShortId, WhenCutOff, shipped_board_queue,
+    AgentTypeDeclaration, AgentTypeFreshOrKept, BoardNames, BoardQueue, BoardSettled,
+    NewAgentRecord, QueueStateMeans, SettingsDb, SettingsError, ShortId, WhenCutOff,
+    shipped_board_queue, shipped_board_settled,
 };
 use hylla_work::queue_holder::{HolderObservation, HolderUnknown};
 use hylla_work::{
-    Assignment, AssignmentRecord, AssignmentSet, Author, DEVELOPER, DeclaredColumns, EndedHolder,
-    EndedMarks, HolderEnded, NewCard, NoNotice, QueueRules, Reader, Sight, WorkEdgeKind, WorkError,
-    WorkGraph, WorkLimits, WorkNode, WorkNodeKind, ended_notice,
+    Assignment, AssignmentRecord, AssignmentSet, Author, BoardColumns, DEVELOPER, DeclaredColumns,
+    EndedHolder, EndedMarks, HolderEnded, NewCard, NoNotice, QueueRules, Reader, Sight,
+    WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, ended_notice,
 };
 use time::OffsetDateTime;
+
+/// The columns every queue call goes by, with the one a freed card moves into.
+static BOARD_COLUMNS: LazyLock<BoardColumns> = LazyLock::new(board_columns);
+
+/// The shipped settled columns.
+static SETTLED: LazyLock<BoardSettled> = LazyLock::new(settled);
+
+fn board_columns() -> BoardColumns {
+    BoardColumns::new(["ready", "running", "vault"], &BTreeSet::new())
+}
+
+fn settled() -> BoardSettled {
+    shipped_board_settled().expect("the seed")
+}
 
 /// The ended agent's board name.
 const GONE: &str = "b-gone";
@@ -111,6 +127,8 @@ async fn write(work: &WorkGraph, set: AssignmentSet, base: Option<uuid::Uuid>) -
             queue: &declared,
             sight: &sight,
             names: &names,
+            columns: &BOARD_COLUMNS,
+            settled: &SETTLED,
         },
         &known(),
         &limits(),
@@ -678,6 +696,8 @@ async fn ended_holder_the_mark_stays_with_the_same_hands() {
                 queue: &declared,
                 sight: &sight,
                 names: &names,
+                columns: &BOARD_COLUMNS,
+                settled: &SETTLED,
             },
             &limits(),
         )

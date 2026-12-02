@@ -1083,6 +1083,12 @@ async fn held_work(
         .expect("declared");
     let names = w.settings.board_names().await.expect("names");
     let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+    let columns = hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns");
+    let settled = hylla_work::board_settled(&w.settings)
+        .await
+        .expect("settled");
     let row = w
         .work
         .assignment_set(
@@ -1102,6 +1108,8 @@ async fn held_work(
                 queue: &queue,
                 sight: &sight,
                 names: &names,
+                columns: &columns,
+                settled: &settled,
             },
             &[agent.to_owned()],
             &w.limits,
