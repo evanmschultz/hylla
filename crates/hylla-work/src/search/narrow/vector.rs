@@ -1,4 +1,4 @@
-//! The meaning leg of a narrow board search. Which pieces of text the board
+//! The meaning part of a narrow board search. Which pieces of text the board
 //! holds is read from each card's thread edges, never from their rows; the
 //! exact vector scan gives every stored vector its score; and only a piece on
 //! a kept card with no vector yet has its row read, for whether the model
@@ -13,23 +13,54 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
+use std::time::Instant;
 
 use futures::TryStreamExt;
 use hylla_model::{Edge, NodeId, Snapshot};
 use hylla_storage::StorageError;
 
-use super::Narrow;
 use crate::embed::BoardVectors;
+use crate::search::steps::{Part, SearchStep, SearchSteps};
 use crate::search::{
-    BoardSearchReport, CardKind, Found, MatchField, MatchReason, MatchVia, Meaning, Ranked,
+    BoardSearchReport, Card, CardKind, Found, MatchField, MatchReason, MatchVia, Meaning, Ranked,
 };
 use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
 
-/// A piece of card text the meaning leg ranks: the card it is on, and the field
+/// A piece of card text the meaning part ranks: the card it is on, and the field
 /// a match on it reports.
 struct Meant {
     card: usize,
     field: MatchField,
+}
+
+/// What the meaning part reads of a narrow search: the pin and, for each card in
+/// board order, its id, whether it is a board card, and whether the filters
+/// keep it. A copy, so the keyword part may write the rest of the search while
+/// this part runs.
+pub(super) struct Sight {
+    at: Snapshot,
+    ids: Vec<NodeId>,
+    board: Vec<bool>,
+    kept: Vec<bool>,
+}
+
+impl Sight {
+    pub(super) fn of(at: Snapshot, cards: &[Card]) -> Self {
+        Self {
+            at,
+            ids: cards.iter().map(|c| c.id.clone()).collect(),
+            board: cards.iter().map(|c| c.kind == CardKind::Board).collect(),
+            kept: cards.iter().map(|c| c.kept).collect(),
+        }
+    }
+}
+
+/// What the meaning part found: its ranks, what it counted in the report's
+/// meaning fields, and the node and edge rows it read.
+pub(super) struct MeaningRead {
+    pub(super) ranked: Ranked,
+    pub(super) report: BoardSearchReport,
+    pub(super) rows: usize,
 }
 
 /// The embeddable pieces of the board's cards, as the whole board read holds
@@ -46,12 +77,38 @@ impl WorkGraph {
     /// counts it: in `not_embedded` when the model's cap refused it, otherwise
     /// in `not_embedded_yet`, whether it waits for the embed worker, is held
     /// by policy or failed.
+    ///
+    /// Its time and rows are recorded in `steps`.
     pub(super) async fn narrow_vector(
         &self,
-        narrow: &mut Narrow<'_>,
+        sight: &Sight,
+        meaning: crate::search::Meaning<&BoardVectors>,
+        text: &str,
+        steps: &SearchSteps,
+    ) -> Result<MeaningRead, WorkError> {
+        let started = Instant::now();
+        let mut report = BoardSearchReport::default();
+        let mut rows = 0;
+        let ranked = self
+            .meaning_ranked(sight, meaning, text, &mut report, &mut rows, steps)
+            .await?;
+        steps.read(Part::Meaning, rows);
+        steps.ended(SearchStep::MeaningPart, started);
+        Ok(MeaningRead {
+            ranked,
+            report,
+            rows,
+        })
+    }
+
+    async fn meaning_ranked(
+        &self,
+        sight: &Sight,
         meaning: crate::search::Meaning<&BoardVectors>,
         text: &str,
         report: &mut BoardSearchReport,
+        rows_read: &mut usize,
+        steps: &SearchSteps,
     ) -> Result<Ranked, WorkError> {
         let scanned = match meaning {
             Meaning::Ready(vectors) => {
@@ -61,6 +118,7 @@ impl WorkGraph {
                     text,
                     k,
                     usize::try_from(k.get()).unwrap_or(usize::MAX),
+                    steps,
                 )
                 .await?
             }
@@ -69,10 +127,10 @@ impl WorkGraph {
         let (vectors, hits) = match scanned {
             Meaning::Ready(pair) => pair,
             Meaning::Pending { comments } => {
-                let pieces = self.meant_pieces(narrow, comments).await?;
+                let pieces = self.meant_pieces(sight, comments, rows_read, steps).await?;
                 let mut comment_ids = Vec::new();
                 for (id, piece) in pieces.meant {
-                    if narrow.board.cards[piece.card].kept {
+                    if sight.kept[piece.card] {
                         if piece.field == MatchField::Comment {
                             comment_ids.push(id);
                         } else {
@@ -80,8 +138,8 @@ impl WorkGraph {
                         }
                     }
                 }
-                let rows = self.rows_at(&comment_ids, narrow.at).await?;
-                narrow.rows_read += rows.len();
+                let rows = self.rows_at(&comment_ids, sight.at).await?;
+                *rows_read += rows.len();
                 for id in comment_ids {
                     let row = rows.get(&id).ok_or_else(|| StorageError::NodeNotFound {
                         scope: self.scope.clone(),
@@ -96,7 +154,8 @@ impl WorkGraph {
         };
 
         let comments = vectors.embeds_comments();
-        let Pieces { mut meant, known } = self.meant_pieces(narrow, comments).await?;
+        let Pieces { mut meant, known } =
+            self.meant_pieces(sight, comments, rows_read, steps).await?;
         let is_comment = |id: &NodeId| WorkNodeKind::of_id(id) == Some(WorkNodeKind::Comment);
         // The board's own record is never embedded, nor scored through a vector
         // stored for it. With comments off no comment is a piece to ask about.
@@ -107,14 +166,13 @@ impl WorkGraph {
         let mut wanted: Vec<NodeId> = meant
             .iter()
             .filter(|(id, piece)| {
-                narrow.board.cards[piece.card].kept
-                    && (!have.contains(*id) || (comments && is_comment(id)))
+                sight.kept[piece.card] && (!have.contains(*id) || (comments && is_comment(id)))
             })
             .map(|(id, _)| id.clone())
             .collect();
         wanted.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        let rows = self.rows_at(&wanted, narrow.at).await?;
-        narrow.rows_read += rows.len();
+        let rows = self.rows_at(&wanted, sight.at).await?;
+        *rows_read += rows.len();
         let row_of = |id: &NodeId| {
             rows.get(id).ok_or_else(|| {
                 WorkError::Storage(StorageError::NodeNotFound {
@@ -138,8 +196,8 @@ impl WorkGraph {
             .filter(|id| !meant.contains_key(*id) && !known.contains(*id))
             .cloned()
             .collect();
-        let present = self.rows_at(&unplaced, narrow.at).await?;
-        narrow.rows_read += present.len();
+        let present = self.rows_at(&unplaced, sight.at).await?;
+        *rows_read += present.len();
         let mut ranked = Ranked::default();
         let mut embedded: HashSet<NodeId> = HashSet::new();
         for hit in hits {
@@ -154,7 +212,7 @@ impl WorkGraph {
                 continue;
             };
             embedded.insert(found.id.clone());
-            if !narrow.board.cards[piece.card].kept {
+            if !sight.kept[piece.card] {
                 continue;
             }
             // Only each card's nearest piece speaks for it.
@@ -182,7 +240,7 @@ impl WorkGraph {
         // A piece with no vector had no hit, so its row was read above.
         let mut refused: Vec<NodeId> = Vec::new();
         for (id, piece) in &meant {
-            if !narrow.board.cards[piece.card].kept || embedded.contains(id) {
+            if !sight.kept[piece.card] || embedded.contains(id) {
                 continue;
             }
             if row_of(id)?.core.embedding_rejected {
@@ -207,13 +265,15 @@ impl WorkGraph {
     /// in id order holds it, as the whole read's last card does.
     async fn meant_pieces(
         &self,
-        narrow: &mut Narrow<'_>,
+        sight: &Sight,
         comments: bool,
+        rows_read: &mut usize,
+        steps: &SearchSteps,
     ) -> Result<Pieces, WorkError> {
-        let at = narrow.at;
-        let cards: Vec<NodeId> = narrow.board.cards.iter().map(|c| c.id.clone()).collect();
-        let on = self.edges_into_at(&cards, WorkEdgeKind::On, at).await?;
-        narrow.rows_read += on.len();
+        let started = Instant::now();
+        let at = sight.at;
+        let on = self.edges_into_at(&sight.ids, WorkEdgeKind::On, at).await?;
+        *rows_read += on.len();
         let mut questions: Vec<NodeId> = on
             .iter()
             .filter(|(_, from)| WorkNodeKind::of_id(from) == Some(WorkNodeKind::Question))
@@ -224,7 +284,7 @@ impl WorkGraph {
         let answers = self
             .edges_into_at(&questions, WorkEdgeKind::Answers, at)
             .await?;
-        narrow.rows_read += answers.len();
+        *rows_read += answers.len();
         let by_target = |ends: &[(NodeId, NodeId)]| {
             let mut into: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
             for (to, from) in ends {
@@ -236,18 +296,18 @@ impl WorkGraph {
         let answers_of = by_target(answers.as_slice());
         let mut meant = HashMap::new();
         let mut known = HashSet::new();
-        for (idx, card) in narrow.board.cards.iter().enumerate() {
-            known.insert(card.id.clone());
-            if card.kind == CardKind::Board {
+        for (idx, card) in sight.ids.iter().enumerate() {
+            known.insert(card.clone());
+            if sight.board[idx] {
                 meant.insert(
-                    card.id.clone(),
+                    card.clone(),
                     Meant {
                         card: idx,
                         field: MatchField::Body,
                     },
                 );
             }
-            for entry in entries_of.get(&card.id).map_or(&[][..], Vec::as_slice) {
+            for entry in entries_of.get(card).map_or(&[][..], Vec::as_slice) {
                 known.insert(entry.clone());
                 let field = match WorkNodeKind::of_id(entry) {
                     Some(WorkNodeKind::Comment) => MatchField::Comment,
@@ -280,6 +340,7 @@ impl WorkGraph {
                 }
             }
         }
+        steps.ended(SearchStep::ThreadWalk, started);
         Ok(Pieces { meant, known })
     }
 

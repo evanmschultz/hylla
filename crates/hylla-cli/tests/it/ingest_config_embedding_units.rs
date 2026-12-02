@@ -261,6 +261,8 @@ async fn inner_config_style_and_script_units_embed_no_content_while_a_rust_funct
         std::fs::write(repo.join(name), text).expect("write fixture");
     }
     hylla_test_support::fixtures::write_rust_crate(&repo, RUST);
+    // Content vectors come from the parse, so no language server is needed.
+    crate::settings_rows::declare_no_language_server(&data_dir).await;
     let artifact = "github.com/hylla-io/config-units-with-rust";
     ingest(&data_dir, &repo, &echo_server(), artifact);
     let conn = rusqlite::Connection::open(data_dir.join("hylla.db")).expect("open corpus");

@@ -218,13 +218,9 @@ impl Snapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotWindow {
     /// The snapshot at which this row became current.
-    // The serialized keys stay `version_start` / `version_end`: the names
-    // clients and saved rows read.
-    #[serde(rename = "version_start")]
     pub snapshot_start: Snapshot,
     /// The snapshot at which this row stopped being current, or `None` if it
     /// is still open (HEAD).
-    #[serde(rename = "version_end")]
     pub snapshot_end: Option<Snapshot>,
 }
 
@@ -270,7 +266,7 @@ impl SnapshotWindow {
     /// entirely — this is the single check that rides [`crate::ChangeSet::validate`]
     /// (via [`crate::Node`]/[`crate::Edge`] `Validate`) into the storage
     /// `apply`/`apply_cas` `validate_batch` gate, so a deserialized ChangeSet
-    /// carrying `{"version_start":5,"version_end":3}` or a negative start is a
+    /// carrying `{"snapshot_start":5,"snapshot_end":3}` or a negative start is a
     /// typed reject BEFORE any write, never a silently-persisted invalid window.
     ///
     /// READS deliberately do NOT call this: read-path hydration
@@ -832,27 +828,27 @@ mod tests {
         let back: Snapshot = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, s);
 
-        // The window serializes under its wire names, not its field names.
+        // The window serializes under its field names.
         let w = SnapshotWindow {
             snapshot_start: Snapshot(1),
             snapshot_end: Some(Snapshot(3)),
         };
         let wj = serde_json::to_string(&w).expect("serialize window");
-        assert_eq!(wj, r#"{"version_start":1,"version_end":3}"#);
+        assert_eq!(wj, r#"{"snapshot_start":1,"snapshot_end":3}"#);
     }
 
     #[test]
-    fn window_wire_keeps_the_version_names_and_reads_them_back() {
+    fn window_wire_uses_the_snapshot_names_and_reads_them_back() {
         let cases = [
             (
                 "open",
                 raw_window(1, None),
-                r#"{"version_start":1,"version_end":null}"#,
+                r#"{"snapshot_start":1,"snapshot_end":null}"#,
             ),
             (
                 "closed",
                 raw_window(1, Some(3)),
-                r#"{"version_start":1,"version_end":3}"#,
+                r#"{"snapshot_start":1,"snapshot_end":3}"#,
             ),
         ];
         for (name, window, wire) in cases {
@@ -864,9 +860,9 @@ mod tests {
             let back: SnapshotWindow = serde_json::from_str(wire).expect("deserialize");
             assert_eq!(back, window, "{name}");
         }
-        // The field names are not accepted on the wire yet.
+        // The old version names are refused on the wire.
         assert!(
-            serde_json::from_str::<SnapshotWindow>(r#"{"snapshot_start":1,"snapshot_end":3}"#)
+            serde_json::from_str::<SnapshotWindow>(r#"{"version_start":1,"version_end":3}"#)
                 .is_err()
         );
     }

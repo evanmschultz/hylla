@@ -54,6 +54,8 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
         &repo_dir,
         "pub fn distinctivecliingestsearchtarget() -> u32 {\n    42\n}\n",
     );
+    // Search recalls the function by name, so no language server is needed.
+    settings_rows::declare_no_language_server_blocking(&data_dir);
 
     // --- Step 1: `hylla ingest` the fixture repo through the real binary,
     // exactly the code path `cmd::common::open_storage` guards.

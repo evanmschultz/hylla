@@ -26,19 +26,16 @@ pub enum Policy {
     /// In each profile folder, keeps the newest build of each artifact and removes the older
     /// ones: xtask's `build-trim --delete` with one unit kept per group.
     KeepNewest,
-    /// Removes the whole contents of each profile folder but cargo's lock files. The build
-    /// folder's own files (`CACHEDIR.TAG`, the owner marker, `.rustc_info.json`) stay.
+    /// Empties each build folder through xtask's `build-empty --delete --skip-busy`, the one
+    /// reviewed tool that empties a build folder: a lane's build folder keeps its owner marker,
+    /// `CACHEDIR.TAG` and cargo's lock files; a busy folder is skipped.
     Empty,
 }
 
-impl Policy {
-    fn word(self) -> &'static str {
-        match self {
-            Self::KeepNewest => "kept the newest build of each artifact",
-            Self::Empty => "emptied its profile folders",
-        }
-    }
+/// What keep-newest did to a folder, in its line.
+const KEEP_NEWEST_WORD: &str = "kept the newest build of each artifact";
 
+impl Policy {
     fn verb(self) -> &'static str {
         match self {
             Self::KeepNewest => "trimming",
@@ -60,8 +57,9 @@ const KEEP_NEWEST_UNITS: &str = "1";
 /// is another build folder, never a profile folder.
 const BUILD_FOLDER_MARK: &str = ".rustc_info.json";
 
-/// How long one folder's trim may run before freeing stops waiting, ends the trim and leaves
-/// the folder, so a landing never hangs on it.
+/// How long one xtask run of freeing (one folder's trim, or one emptying of all the lane's
+/// folders) may run before freeing stops waiting, ends its cargo and leaves the folders, so a
+/// landing never hangs on it.
 pub const TRIM_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// How often the wait for a trim looks whether it ended.
@@ -118,18 +116,130 @@ pub trait Edge {
     fn files_open(&self, folder: &Path) -> Result<bool, String>;
     /// The bytes the folder takes on disk.
     fn disk_bytes(&self, folder: &Path) -> u64;
+    /// Whether the folder holds cargo's [`BUILD_FOLDER_MARK`] as a file: xtask's build-trim
+    /// refuses a folder without it, as one that is no cargo build folder.
+    fn built_in(&self, folder: &Path) -> bool;
+    /// Whether the folder holds a profile folder, as [`profile_dirs`] finds them: build output
+    /// that a build stopped before cargo wrote its mark can leave.
+    fn holds_output(&self, folder: &Path) -> bool;
     /// Runs the keep-newest policy on the folder.
     fn keep_newest(&self, folder: &Path) -> Result<Freed, String>;
-    /// Runs the empty policy on the folder.
-    fn empty(&self, folder: &Path) -> Result<Freed, String>;
+    /// Runs cargo with `args` in the main checkout: xtask's build-empty, as
+    /// [`build_empty_args`] builds them. An error means it did not run or did not end.
+    fn build_empty(&self, args: &[String]) -> Result<Ran, String>;
 }
 
-/// The one place that decides what freeing removes from `folder`.
-pub fn apply(edge: &dyn Edge, policy: Policy, folder: &Path) -> Result<Freed, String> {
-    match policy {
-        Policy::KeepNewest => edge.keep_newest(folder),
-        Policy::Empty => edge.empty(folder),
+/// How one xtask run ended and what it printed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ran {
+    /// Its exit code; `None` when a signal ended it.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// The argv for cargo in the main checkout that empties `folders` through xtask's
+/// build-empty, skipping a busy one.
+pub fn build_empty_args(folders: &[PathBuf]) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = [
+        "run",
+        "--locked",
+        "--quiet",
+        "--package",
+        "xtask",
+        "--",
+        "build-empty",
+    ]
+    .map(String::from)
+    .into();
+    for folder in folders {
+        let folder = folder
+            .to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", folder.display()))?;
+        args.push(folder.to_owned());
     }
+    args.extend(["--delete", "--skip-busy"].map(String::from));
+    Ok(args)
+}
+
+/// What build-empty's verdict for one folder becomes in freeing's line.
+fn empty_line(folder: &Path, verdict: &str, tail: &str) -> Line {
+    let freed = |how: &str| {
+        let text = match tail
+            .strip_suffix(" GiB")
+            .and_then(|n| n.parse::<f64>().ok())
+        {
+            Some(gib) => format!(
+                "build output: {} freed {gib:.1} GiB ({how})",
+                folder.display()
+            ),
+            None => format!("build output: {} {how}: {tail}", folder.display()),
+        };
+        Line { text, left: false }
+    };
+    match verdict {
+        "emptied" => freed("emptied by xtask build-empty"),
+        "removed" => freed("removed whole by xtask build-empty"),
+        "skipped" => Line::left(
+            folder,
+            &format!("xtask build-empty skipped it as busy: {tail}"),
+        ),
+        "refused" => Line::left(folder, &format!("xtask build-empty refused it: {tail}")),
+        _ => Line::left(folder, &format!("xtask build-empty failed on it: {tail}")),
+    }
+}
+
+/// The verdicts build-empty starts a folder's line with.
+const EMPTY_VERDICTS: [&str; 5] = ["emptied", "removed", "skipped", "refused", "failed"];
+
+/// Reads build-empty's run over `folders`: one line per folder, by the verdict it printed for
+/// that folder, or left when it printed none; then each other line it printed, but its total,
+/// and on a failed exit the last line of its error output. A line is `left` unless the run
+/// ended with exit 0.
+pub fn read_empty(folders: &[PathBuf], ran: &Ran) -> Vec<Line> {
+    let exit = ran
+        .code
+        .map_or_else(|| "a signal ended it".to_owned(), |c| format!("exit {c}"));
+    let mut used = vec![false; ran.stdout.lines().count()];
+    let mut lines = Vec::new();
+    for folder in folders {
+        let prefix = format!("{}: ", folder.display());
+        let found = ran.stdout.lines().enumerate().find_map(|(i, line)| {
+            let (verdict, rest) = line.split_once(' ')?;
+            let tail = rest.strip_prefix(&prefix)?;
+            EMPTY_VERDICTS
+                .contains(&verdict)
+                .then_some((i, verdict, tail))
+        });
+        lines.push(match found {
+            Some((i, verdict, tail)) => {
+                used[i] = true;
+                empty_line(folder, verdict, tail)
+            }
+            None => Line::left(
+                folder,
+                &format!("xtask build-empty printed no line for it ({exit})"),
+            ),
+        });
+    }
+    let left = ran.code != Some(0);
+    let total = |l: &str| l.starts_with("freed ") && l.contains(" GiB in all");
+    for (i, line) in ran.stdout.lines().enumerate() {
+        if used[i] || line.trim().is_empty() || total(line) {
+            continue;
+        }
+        lines.push(Line {
+            text: format!("build output: xtask build-empty: {line}"),
+            left,
+        });
+    }
+    if left && let Some(last) = ran.stderr.lines().rev().find(|l| !l.trim().is_empty()) {
+        lines.push(Line {
+            text: format!("build output: xtask build-empty ({exit}): {}", last.trim()),
+            left,
+        });
+    }
+    lines
 }
 
 /// One printed line about one folder; `left` when the folder was left for a reason.
@@ -299,8 +409,20 @@ pub fn free_lane(edge: &dyn Edge, policy: Policy, scope: &Scope) -> Vec<Line> {
             passed.len()
         ));
     }
-    for folder in passed {
-        lines.push(free_folder(edge, policy, &folder));
+    match policy {
+        Policy::KeepNewest => {
+            for folder in passed {
+                lines.push(free_folder(edge, &folder));
+            }
+        }
+        // build-empty makes its own busy checks, failing closed, and skips a busy folder.
+        Policy::Empty if !passed.is_empty() => {
+            match build_empty_args(&passed).and_then(|args| edge.build_empty(&args)) {
+                Ok(ran) => lines.extend(read_empty(&passed, &ran)),
+                Err(e) => lines.extend(passed.iter().map(|f| Line::left(f, &e))),
+            }
+        }
+        Policy::Empty => {}
     }
     if lines.is_empty() {
         lines.push(Line {
@@ -314,8 +436,8 @@ pub fn free_lane(edge: &dyn Edge, policy: Policy, scope: &Scope) -> Vec<Line> {
     lines
 }
 
-/// Frees one folder that passed the path rule, unless cargo or any process uses it.
-fn free_folder(edge: &dyn Edge, policy: Policy, folder: &Path) -> Line {
+/// Trims one folder that passed the path rule by keep-newest, unless cargo or any process uses it.
+fn free_folder(edge: &dyn Edge, folder: &Path) -> Line {
     match edge.cargo_holds(folder) {
         Ok(false) => {}
         Ok(true) => return Line::left(folder, "a cargo build holds its lock"),
@@ -326,7 +448,28 @@ fn free_folder(edge: &dyn Edge, policy: Policy, folder: &Path) -> Line {
         Ok(true) => return Line::left(folder, "a process has a file open in it"),
         Err(e) => return Line::left(folder, &format!("lsof could not tell: {e}")),
     }
-    let freed = match apply(edge, policy, folder) {
+    // build-trim refuses a folder with no mark as no cargo build folder. An emptied one (build-empty
+    // removes the mark) holds nothing to trim; one with profile folders still holds output, which
+    // only build-empty removes.
+    if !edge.built_in(folder) {
+        if edge.holds_output(folder) {
+            return Line::left(
+                folder,
+                &format!(
+                    "no {BUILD_FOLDER_MARK} but build output present, which build-trim refuses; cargo xtask build-empty empties it"
+                ),
+            );
+        }
+        return Line {
+            text: format!(
+                "build output: {} holds no cargo build (no {BUILD_FOLDER_MARK}), so there is nothing to trim; {} MiB",
+                folder.display(),
+                edge.disk_bytes(folder) / (1024 * 1024)
+            ),
+            left: false,
+        };
+    }
+    let freed = match edge.keep_newest(folder) {
         Ok(freed) => freed,
         Err(e) => return Line::left(folder, &e),
     };
@@ -347,14 +490,12 @@ fn free_folder(edge: &dyn Edge, policy: Policy, folder: &Path) -> Line {
     }
     let text = match freed.gib {
         Some(_) => format!(
-            "build output: {} {size} ({})",
-            folder.display(),
-            policy.word()
+            "build output: {} {size} ({KEEP_NEWEST_WORD})",
+            folder.display()
         ),
         None => format!(
-            "build output: {} {}; {size}",
-            folder.display(),
-            policy.word()
+            "build output: {} {KEEP_NEWEST_WORD}; {size}",
+            folder.display()
         ),
     };
     Line { text, left: false }
@@ -402,7 +543,7 @@ impl Edge for RealEdge<'_> {
 
     fn cargo_holds(&self, folder: &Path) -> Result<bool, String> {
         for profile in profile_dirs(folder) {
-            match hold_locks(&profile, false) {
+            match hold_locks(&profile) {
                 Ok(_) => {}
                 Err(Held::Busy) => return Ok(true),
                 Err(Held::Failed(e)) => return Err(e),
@@ -421,6 +562,14 @@ impl Edge for RealEdge<'_> {
         disk_bytes(folder)
     }
 
+    fn built_in(&self, folder: &Path) -> bool {
+        fs::symlink_metadata(folder.join(BUILD_FOLDER_MARK)).is_ok_and(|m| m.file_type().is_file())
+    }
+
+    fn holds_output(&self, folder: &Path) -> bool {
+        !profile_dirs(folder).is_empty()
+    }
+
     fn keep_newest(&self, folder: &Path) -> Result<Freed, String> {
         let folder = folder
             .to_str()
@@ -436,14 +585,51 @@ impl Edge for RealEdge<'_> {
             folder,
             "--delete",
         ];
-        let mut child = crate::cmd::land::proof_command(self.main, &args)
-            .env(KEEP_VAR, KEEP_NEWEST_UNITS)
+        let out = self.run_bounded(&args, Some((KEEP_VAR, KEEP_NEWEST_UNITS)), "trim")?;
+        if !out.status.success() {
+            return Err(failure(CARGO, self.main, &args, &out).to_string());
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        match stdout
+            .lines()
+            .find(|l| l.starts_with("build trim: skipped"))
+        {
+            Some(line) => Err(line.trim_start_matches("build trim: ").to_owned()),
+            None => Ok(read_trim(&stdout)),
+        }
+    }
+
+    fn build_empty(&self, args: &[String]) -> Result<Ran, String> {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.run_bounded(&args, None, "emptying")?;
+        Ok(Ran {
+            code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+}
+
+impl RealEdge<'_> {
+    /// Runs cargo with `args` in the main checkout, with the proof's environment and `env`, for
+    /// at most [`TRIM_LIMIT`]; past it, ends the cargo and says the `what` did not finish.
+    fn run_bounded(
+        &self,
+        args: &[&str],
+        env: Option<(&str, &str)>,
+        what: &str,
+    ) -> Result<Output, String> {
+        let mut cmd = crate::cmd::land::proof_command(self.main, args);
+        if let Some((key, value)) = env {
+            cmd.env(key, value);
+        }
+        let mut child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("could not start {CARGO}: {e}"))?;
-        // Each pipe is read on its own thread, so a full pipe never stalls the trim.
+        // Each pipe is read on its own thread, so a full pipe never stalls the run.
         let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
@@ -465,40 +651,32 @@ impl Edge for RealEdge<'_> {
         )?;
         if !ended {
             // A reader may wait on a pipe a grandchild still holds, so neither is joined here.
-            return Err(format!(
-                "the trim did not finish in {} minutes",
-                TRIM_LIMIT.as_secs() / 60
-            ));
+            return Err(unfinished(what));
         }
         let status = child
             .wait()
             .map_err(|e| format!("could not wait for {CARGO}: {e}"))?;
-        let out = Output {
+        Ok(Output {
             status,
             stdout: out_reader.join().unwrap_or_default(),
             stderr: err_reader.join().unwrap_or_default(),
-        };
-        if !out.status.success() {
-            return Err(failure(CARGO, self.main, &args, &out).to_string());
-        }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        match stdout
-            .lines()
-            .find(|l| l.starts_with("build trim: skipped"))
-        {
-            Some(line) => Err(line.trim_start_matches("build trim: ").to_owned()),
-            None => Ok(read_trim(&stdout)),
-        }
-    }
-
-    fn empty(&self, folder: &Path) -> Result<Freed, String> {
-        empty_profiles(folder).map(|()| Freed::default())
+        })
     }
 }
 
-/// The time between two looks at a trim under [`TEST_POLL_VAR`], when it names whole
-/// milliseconds, so a test's trim is seen to end at once. The limit counts real time either way.
-fn test_step() -> Option<Duration> {
+/// Why a run that [`TRIM_LIMIT`] ended left its folders. Only cargo is ended: the xtask it started
+/// may still be removing.
+fn unfinished(what: &str) -> String {
+    format!(
+        "the {what} did not finish in {} minutes; its cargo was ended, but its removal may still be running: run lane free again later",
+        TRIM_LIMIT.as_secs() / 60
+    )
+}
+
+/// The time between two looks under [`TEST_POLL_VAR`], when it names whole milliseconds, so a
+/// test's trim is seen to end at once and a sync's pause for a held lock takes no time. A trim's
+/// limit counts real time either way.
+pub(crate) fn test_step() -> Option<Duration> {
     std::env::var(TEST_POLL_VAR)
         .ok()?
         .trim()
@@ -598,17 +776,15 @@ enum Held {
     Failed(String),
 }
 
-/// Holds every cargo lock file in `profile`, exclusively and without waiting, for as long as the
-/// returned files live. With `create`, a missing lock file is made and held, as xtask's
-/// build-trim does before it removes anything, so a build that starts meanwhile waits on it;
-/// without, only the ones that exist are held. One that is a symlink is never opened.
-fn hold_locks(profile: &Path, create: bool) -> Result<Vec<fs::File>, Held> {
+/// Holds every cargo lock file that exists in `profile`, exclusively and without waiting, for as
+/// long as the returned files live; a missing one is not made. One that is a symlink is never
+/// opened.
+fn hold_locks(profile: &Path) -> Result<Vec<fs::File>, Held> {
     let mut held = Vec::new();
     for name in CARGO_LOCKS {
         let path = profile.join(name);
         match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(Held::Failed(format!("{}: {e}", path.display()))),
             Ok(m) if m.file_type().is_symlink() => {
                 return Err(Held::Failed(format!(
@@ -620,9 +796,6 @@ fn hold_locks(profile: &Path, create: bool) -> Result<Vec<fs::File>, Held> {
         }
         let file = fs::OpenOptions::new()
             .read(true)
-            .write(create)
-            .create(create)
-            .truncate(false)
             .open(&path)
             .map_err(|e| Held::Failed(format!("open {}: {e}", path.display())))?;
         match file.try_lock() {
@@ -634,49 +807,6 @@ fn hold_locks(profile: &Path, create: bool) -> Result<Vec<fs::File>, Held> {
         }
     }
     Ok(held)
-}
-
-/// The empty policy: under cargo's locks, made where missing, removes every entry of each
-/// profile folder but the lock files themselves, so a build that waits on a lock never finds a
-/// second one. Only a folder that holds cargo's `.rustc_info.json` is emptied.
-pub fn empty_profiles(folder: &Path) -> Result<(), String> {
-    let mark = folder.join(BUILD_FOLDER_MARK);
-    if !fs::symlink_metadata(&mark).is_ok_and(|m| m.file_type().is_file()) {
-        return Err(format!(
-            "it holds no {BUILD_FOLDER_MARK}, so it is no cargo build folder"
-        ));
-    }
-    let profiles = profile_dirs(folder);
-    let mut held = Vec::new();
-    for profile in &profiles {
-        match hold_locks(profile, true) {
-            Ok(files) => held.extend(files),
-            Err(Held::Busy) => return Err("a cargo build holds its lock".to_owned()),
-            Err(Held::Failed(e)) => return Err(e),
-        }
-    }
-    for profile in &profiles {
-        let entries =
-            fs::read_dir(profile).map_err(|e| format!("read {}: {e}", profile.display()))?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|n| CARGO_LOCKS.contains(&n))
-            {
-                continue;
-            }
-            let removed = if is_real_dir(&path) {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
-            removed.map_err(|e| format!("remove {}: {e}", path.display()))?;
-        }
-    }
-    drop(held);
-    Ok(())
 }
 
 /// The bytes the tree at `path` takes on disk, by allocated blocks. Symlinks are counted as
@@ -717,13 +847,21 @@ mod tests {
         held: Option<Result<bool, String>>,
         open: Option<Result<bool, String>>,
         fails: bool,
+        /// Folders that hold no cargo build.
+        unbuilt: Vec<PathBuf>,
+        /// Folders that hold profile folders.
+        output: Vec<PathBuf>,
         /// What the policy run reports.
         report: Freed,
+        /// How xtask's build-empty ends and what it prints.
+        emptied: Ran,
         acted: Cell<bool>,
         /// How many times the size was walked.
         walks: Cell<usize>,
         said: RefCell<Vec<String>>,
         ran: RefCell<Vec<(&'static str, PathBuf)>>,
+        /// The argv of every build-empty run.
+        argvs: RefCell<Vec<Vec<String>>>,
     }
 
     impl Fake {
@@ -757,11 +895,21 @@ mod tests {
             self.walks.set(self.walks.get() + 1);
             if self.acted.get() { MIB } else { 3 * MIB }
         }
+        fn built_in(&self, folder: &Path) -> bool {
+            !self.unbuilt.iter().any(|p| p == folder)
+        }
+        fn holds_output(&self, folder: &Path) -> bool {
+            self.output.iter().any(|p| p == folder)
+        }
         fn keep_newest(&self, folder: &Path) -> Result<Freed, String> {
             self.act("keep-newest", folder)
         }
-        fn empty(&self, folder: &Path) -> Result<Freed, String> {
-            self.act("empty", folder)
+        fn build_empty(&self, args: &[String]) -> Result<Ran, String> {
+            self.argvs.borrow_mut().push(args.to_vec());
+            if self.fails {
+                return Err("xtask failed".to_owned());
+            }
+            Ok(self.emptied.clone())
         }
     }
 
@@ -849,48 +997,243 @@ mod tests {
         let link = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x-mobile");
         let elsewhere = PathBuf::from("/elsewhere/hylla-build-wt-x");
         let other = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-y");
+        let mut s = scope();
+        s.named = Some(elsewhere.clone());
+        for policy in [Policy::KeepNewest, Policy::Empty] {
+            let fake = Fake {
+                present: vec![own.clone(), tauri.clone(), other.clone(), elsewhere.clone()],
+                links: vec![(link.clone(), other.clone())],
+                ..Fake::default()
+            };
+            let lines = free_lane(&fake, policy, &s);
+            let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.contains("hylla-build-wt-x-mobile left: it leads to")),
+                "{policy:?} {texts:#?}"
+            );
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t
+                        .contains("/elsewhere/hylla-build-wt-x left: it is not directly inside")),
+                "{policy:?} {texts:#?}"
+            );
+            let freed: Vec<PathBuf> = match policy {
+                Policy::KeepNewest => fake.ran.borrow().iter().map(|(_, p)| p.clone()).collect(),
+                Policy::Empty => {
+                    let argvs = fake.argvs.borrow();
+                    assert_eq!(argvs.len(), 1, "one build-empty run for every folder");
+                    argvs[0][7..argvs[0].len() - 2]
+                        .iter()
+                        .map(PathBuf::from)
+                        .collect()
+                }
+            };
+            assert_eq!(freed, vec![own.clone(), tauri.clone()], "{policy:?}");
+        }
+    }
+
+    #[test]
+    fn the_empty_policy_runs_xtask_build_empty_with_this_exact_argv() {
+        let own = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x");
+        let gate = PathBuf::from("/Volumes/HyllaGate/hylla-build-wt-x-mobile");
         let fake = Fake {
-            present: vec![own.clone(), tauri.clone(), other.clone(), elsewhere.clone()],
-            links: vec![(link, other)],
+            present: vec![own, gate],
             ..Fake::default()
         };
-        let mut s = scope();
-        s.named = Some(elsewhere);
-        let lines = free_lane(&fake, Policy::Empty, &s);
-        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(lines.len(), 4, "{texts:#?}");
-        assert!(
-            texts
-                .iter()
-                .any(|t| t.contains("hylla-build-wt-x-mobile left: it leads to")),
-            "{texts:#?}"
-        );
-        assert!(
-            texts
-                .iter()
-                .any(|t| t.contains("/elsewhere/hylla-build-wt-x left: it is not directly inside")),
-            "{texts:#?}"
+        free_lane(&fake, Policy::Empty, &scope());
+        assert_eq!(
+            *fake.argvs.borrow(),
+            vec![vec![
+                "run",
+                "--locked",
+                "--quiet",
+                "--package",
+                "xtask",
+                "--",
+                "build-empty",
+                "/Volumes/HyllaBuild/hylla-build-wt-x",
+                "/Volumes/HyllaGate/hylla-build-wt-x-mobile",
+                "--delete",
+                "--skip-busy",
+            ]]
         );
         assert_eq!(
-            fake.ran
-                .borrow()
-                .iter()
-                .map(|(_, p)| p.clone())
-                .collect::<Vec<_>>(),
-            vec![own, tauri]
+            *fake.said.borrow(),
+            vec!["freeing build output of wt-x: emptying 2 folder(s)…".to_owned()]
+        );
+        assert!(fake.ran.borrow().is_empty(), "no trim runs");
+        assert_eq!(fake.walks.get(), 0, "no size walk");
+    }
+
+    #[test]
+    fn build_empties_verdicts_become_one_line_per_folder() {
+        let own = "/Volumes/HyllaBuild/hylla-build-wt-x";
+        let line = |text: &str, left: bool| Line {
+            text: text.replace("OWN", own),
+            left,
+        };
+        // (case, exit, stdout, stderr, the lines)
+        type Case<'a> = (&'a str, Option<i32>, &'a str, &'a str, Vec<Line>);
+        let cases: Vec<Case> = vec![
+            (
+                "emptied",
+                Some(0),
+                "emptied OWN: 3.4 GiB\nfreed 3.4 GiB in all; 0 skipped as busy\n",
+                "",
+                vec![line(
+                    "build output: OWN freed 3.4 GiB (emptied by xtask build-empty)",
+                    false,
+                )],
+            ),
+            (
+                "a stray removed whole",
+                Some(0),
+                "removed OWN: 0.2 GiB\nfreed 0.2 GiB in all; 0 skipped as busy\n",
+                "",
+                vec![line(
+                    "build output: OWN freed 0.2 GiB (removed whole by xtask build-empty)",
+                    false,
+                )],
+            ),
+            (
+                "skipped as busy",
+                Some(0),
+                "skipped OWN: files are open in it (pids 7)\nfreed 0.0 GiB in all; 1 skipped as busy\n",
+                "",
+                vec![line(
+                    "build output: OWN left: xtask build-empty skipped it as busy: files are open in it (pids 7)",
+                    true,
+                )],
+            ),
+            (
+                "refused",
+                Some(77),
+                "refused OWN: OWN/x is on another volume\nfreed 0.0 GiB in all; 0 skipped as busy\n",
+                "",
+                vec![line(
+                    "build output: OWN left: xtask build-empty refused it: OWN/x is on another volume",
+                    true,
+                )],
+            ),
+            (
+                "failed on I/O",
+                Some(1),
+                "failed OWN: could not list it: eio\nfreed 0.0 GiB in all; 0 skipped as busy\n",
+                "",
+                vec![line(
+                    "build output: OWN left: xtask build-empty failed on it: could not list it: eio",
+                    true,
+                )],
+            ),
+            (
+                "refused off macOS",
+                Some(77),
+                "refused --delete: the build volumes are on a Mac; nothing judged, removed or logged\n",
+                "",
+                vec![
+                    line(
+                        "build output: OWN left: xtask build-empty printed no line for it (exit 77)",
+                        true,
+                    ),
+                    line(
+                        "build output: xtask build-empty: refused --delete: the build volumes are on a Mac; nothing judged, removed or logged",
+                        true,
+                    ),
+                ],
+            ),
+            (
+                "a note on a run that passed",
+                Some(0),
+                "moved the log aside\nemptied OWN: 1.0 GiB\n",
+                "",
+                vec![
+                    line(
+                        "build output: OWN freed 1.0 GiB (emptied by xtask build-empty)",
+                        false,
+                    ),
+                    line(
+                        "build output: xtask build-empty: moved the log aside",
+                        false,
+                    ),
+                ],
+            ),
+            (
+                "xtask did not build",
+                Some(101),
+                "",
+                "error[E0425]: x\nerror: could not compile `xtask`\n\n",
+                vec![
+                    line(
+                        "build output: OWN left: xtask build-empty printed no line for it (exit 101)",
+                        true,
+                    ),
+                    line(
+                        "build output: xtask build-empty (exit 101): error: could not compile `xtask`",
+                        true,
+                    ),
+                ],
+            ),
+            (
+                "ended by a signal",
+                None,
+                "",
+                "",
+                vec![line(
+                    "build output: OWN left: xtask build-empty printed no line for it (a signal ended it)",
+                    true,
+                )],
+            ),
+        ];
+        for (case, code, stdout, stderr, want) in cases {
+            let fake = Fake {
+                present: vec![PathBuf::from(own)],
+                emptied: Ran {
+                    code,
+                    stdout: stdout.replace("OWN", own),
+                    stderr: stderr.to_owned(),
+                },
+                ..Fake::default()
+            };
+            assert_eq!(free_lane(&fake, Policy::Empty, &scope()), want, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_build_empty_that_did_not_run_leaves_each_folder_and_names_why() {
+        let own = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x");
+        let tauri = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x-tauri");
+        let fake = Fake {
+            present: vec![own.clone(), tauri.clone()],
+            fails: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            free_lane(&fake, Policy::Empty, &scope()),
+            vec![
+                Line::left(&own, "xtask failed"),
+                Line::left(&tauri, "xtask failed")
+            ]
         );
     }
 
     #[test]
     fn a_lane_with_no_build_folder_says_so_in_one_line() {
-        let lines = free_lane(&Fake::default(), POLICY, &scope());
-        assert_eq!(
-            lines,
-            vec![Line {
-                text: "build output: no build folder of wt-x to free".to_owned(),
-                left: false,
-            }]
-        );
+        for policy in [Policy::KeepNewest, Policy::Empty] {
+            let fake = Fake::default();
+            let lines = free_lane(&fake, policy, &scope());
+            assert_eq!(
+                lines,
+                vec![Line {
+                    text: "build output: no build folder of wt-x to free".to_owned(),
+                    left: false,
+                }],
+                "{policy:?}"
+            );
+            assert!(fake.argvs.borrow().is_empty(), "{policy:?}");
+        }
     }
 
     #[test]
@@ -924,44 +1267,29 @@ mod tests {
             ),
         ];
         for (case, held, open, why) in cases {
-            for policy in [Policy::KeepNewest, Policy::Empty] {
-                let fake = Fake {
-                    present: vec![own.clone()],
-                    held: held.clone(),
-                    open: open.clone(),
-                    ..Fake::default()
-                };
-                let lines = free_lane(&fake, policy, &scope());
-                assert_eq!(
-                    lines,
-                    vec![Line {
-                        text: format!("build output: {} left: {why}", own.display()),
-                        left: true,
-                    }],
-                    "{case} {policy:?}"
-                );
-                assert!(fake.ran.borrow().is_empty(), "{case} {policy:?}");
-            }
+            let fake = Fake {
+                present: vec![own.clone()],
+                held: held.clone(),
+                open: open.clone(),
+                ..Fake::default()
+            };
+            let lines = free_lane(&fake, Policy::KeepNewest, &scope());
+            assert_eq!(
+                lines,
+                vec![Line {
+                    text: format!("build output: {} left: {why}", own.display()),
+                    left: true,
+                }],
+                "{case}"
+            );
+            assert!(fake.ran.borrow().is_empty(), "{case}");
         }
     }
 
     #[test]
-    fn the_policy_picks_what_runs_and_the_line_names_what_was_freed() {
+    fn keep_newest_trims_each_folder_and_the_line_names_what_was_freed() {
         let own = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x");
-        let policies = [
-            (
-                Policy::KeepNewest,
-                "keep-newest",
-                "trimming",
-                "kept the newest build of each artifact",
-            ),
-            (
-                Policy::Empty,
-                "empty",
-                "emptying",
-                "emptied its profile folders",
-            ),
-        ];
+        let word = KEEP_NEWEST_WORD;
         // (case, what the run reports, the line after the folder, left, size walks)
         let reports = [
             (
@@ -992,49 +1320,50 @@ mod tests {
                 0,
             ),
         ];
-        for (policy, ran, verb, word) in policies {
-            for (case, report, tail, left, walks) in &reports {
-                let fake = Fake {
-                    present: vec![own.clone()],
-                    report: report.clone(),
-                    ..Fake::default()
-                };
-                let lines = free_lane(&fake, policy, &scope());
-                assert_eq!(
-                    lines,
-                    vec![Line {
-                        text: format!(
-                            "build output: {} {}",
-                            own.display(),
-                            tail.replace("{word}", word)
-                        ),
-                        left: *left,
-                    }],
-                    "{case} {policy:?}"
-                );
-                assert_eq!(*fake.ran.borrow(), vec![(ran, own.clone())], "{case}");
-                assert_eq!(
-                    fake.walks.get(),
-                    *walks,
-                    "{case} {policy:?}: one size walk at most"
-                );
-                assert_eq!(
-                    *fake.said.borrow(),
-                    vec![format!("freeing build output of wt-x: {verb} 1 folder(s)…")],
-                    "{case} {policy:?}"
-                );
-            }
+        for (case, report, tail, left, walks) in &reports {
+            let fake = Fake {
+                present: vec![own.clone()],
+                report: report.clone(),
+                ..Fake::default()
+            };
+            let lines = free_lane(&fake, Policy::KeepNewest, &scope());
+            assert_eq!(
+                lines,
+                vec![Line {
+                    text: format!(
+                        "build output: {} {}",
+                        own.display(),
+                        tail.replace("{word}", word)
+                    ),
+                    left: *left,
+                }],
+                "{case}"
+            );
+            assert_eq!(
+                *fake.ran.borrow(),
+                vec![("keep-newest", own.clone())],
+                "{case}"
+            );
+            assert_eq!(fake.walks.get(), *walks, "{case}: one size walk at most");
+            assert_eq!(
+                *fake.said.borrow(),
+                vec!["freeing build output of wt-x: trimming 1 folder(s)…".to_owned()],
+                "{case}"
+            );
         }
     }
 
     #[test]
     fn nothing_is_announced_when_no_folder_passes_the_path_rule() {
-        let fake = Fake {
-            present: vec![PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-y")],
-            ..Fake::default()
-        };
-        free_lane(&fake, POLICY, &scope());
-        assert!(fake.said.borrow().is_empty());
+        for policy in [Policy::KeepNewest, Policy::Empty] {
+            let fake = Fake {
+                present: vec![PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-y")],
+                ..Fake::default()
+            };
+            free_lane(&fake, policy, &scope());
+            assert!(fake.said.borrow().is_empty(), "{policy:?}");
+            assert!(fake.argvs.borrow().is_empty(), "{policy:?}");
+        }
     }
 
     #[test]
@@ -1159,7 +1488,7 @@ mod tests {
                 ..Fake::default()
             };
             assert_eq!(after_land(&fake, Ok(scope()), None, done), done);
-            assert_eq!(fake.ran.borrow().len(), 1);
+            assert_eq!(fake.ran.borrow().len() + fake.argvs.borrow().len(), 1);
             let held = Fake {
                 present: vec![own.clone()],
                 held: Some(Ok(true)),
@@ -1178,8 +1507,178 @@ mod tests {
                 after_land(&kept, Ok(scope()), Some("as --keep-build asks"), done),
                 done
             );
-            assert!(kept.ran.borrow().is_empty());
+            assert!(kept.ran.borrow().is_empty() && kept.argvs.borrow().is_empty());
         }
+    }
+
+    #[test]
+    fn keep_newest_trims_nothing_in_a_folder_with_no_cargo_build_and_says_so() {
+        let own = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x");
+        let mobile = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x-mobile");
+        let empty = format!(
+            "build output: {} holds no cargo build (no .rustc_info.json), so there is nothing to trim; 3 MiB",
+            own.display()
+        );
+        // (case, build-trim fails, the line for the built folder, left)
+        let cases = [
+            (
+                "the built folder is trimmed",
+                false,
+                format!(
+                    "build output: {} {KEEP_NEWEST_WORD}; 1 MiB left",
+                    mobile.display()
+                ),
+                false,
+            ),
+            (
+                "a real failure of build-trim is still left",
+                true,
+                format!("build output: {} left: xtask failed", mobile.display()),
+                true,
+            ),
+        ];
+        for (case, fails, built, left) in cases {
+            let fake = Fake {
+                present: vec![own.clone(), mobile.clone()],
+                unbuilt: vec![own.clone()],
+                fails,
+                ..Fake::default()
+            };
+            let lines = free_lane(&fake, Policy::KeepNewest, &scope());
+            let want = vec![
+                Line {
+                    text: empty.clone(),
+                    left: false,
+                },
+                Line { text: built, left },
+            ];
+            assert_eq!(lines, want, "{case}");
+            assert_eq!(
+                *fake.ran.borrow(),
+                vec![("keep-newest", mobile.clone())],
+                "{case}: build-trim never runs on the folder with no build"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_marked_file_reads_as_a_cargo_build() {
+        let edge = RealEdge {
+            main: Utf8Path::new("/nowhere"),
+        };
+        // (case, how the mark is made, built)
+        type Make = fn(&Path);
+        let cases: [(&str, Make, bool); 4] = [
+            (
+                "the mark as a file",
+                |t| touch(&t.join(BUILD_FOLDER_MARK)),
+                true,
+            ),
+            (
+                "no mark: emptied",
+                |t| touch(&t.join("CACHEDIR.TAG")),
+                false,
+            ),
+            (
+                "the mark as a folder",
+                |t| fs::create_dir_all(t.join(BUILD_FOLDER_MARK)).expect("dir"),
+                false,
+            ),
+            (
+                "the mark as a link",
+                |t| {
+                    touch(&t.join("real"));
+                    std::os::unix::fs::symlink(t.join("real"), t.join(BUILD_FOLDER_MARK))
+                        .expect("link");
+                },
+                false,
+            ),
+        ];
+        for (case, make, built) in cases {
+            let tmp = tempfile::tempdir().expect("tmp");
+            make(tmp.path());
+            assert_eq!(edge.built_in(tmp.path()), built, "{case}");
+        }
+    }
+
+    #[test]
+    fn keep_newest_leaves_a_folder_with_no_mark_but_build_output_and_names_build_empty() {
+        let own = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x");
+        // (case, holds profile folders, the line, left)
+        let cases = [
+            (
+                "emptied: nothing to trim",
+                false,
+                format!(
+                    "build output: {} holds no cargo build (no .rustc_info.json), so there is nothing to trim; 3 MiB",
+                    own.display()
+                ),
+                false,
+            ),
+            (
+                "partly filled after an emptying: left",
+                true,
+                format!(
+                    "build output: {} left: no .rustc_info.json but build output present, which build-trim refuses; cargo xtask build-empty empties it",
+                    own.display()
+                ),
+                true,
+            ),
+        ];
+        for (case, output, text, left) in cases {
+            let fake = Fake {
+                present: vec![own.clone()],
+                unbuilt: vec![own.clone()],
+                output: if output {
+                    vec![own.clone()]
+                } else {
+                    Vec::new()
+                },
+                ..Fake::default()
+            };
+            let lines = free_lane(&fake, Policy::KeepNewest, &scope());
+            assert_eq!(lines, vec![Line { text, left }], "{case}");
+            assert!(
+                fake.ran.borrow().is_empty(),
+                "{case}: build-trim never runs"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_profile_folder_reads_as_build_output() {
+        let edge = RealEdge {
+            main: Utf8Path::new("/nowhere"),
+        };
+        // (case, the files made, holds output)
+        let cases: [(&str, &[&str], bool); 4] = [
+            ("emptied", &["CACHEDIR.TAG", ".hylla-build-owner"], false),
+            ("a debug profile", &["debug/deps/libx.rlib"], true),
+            (
+                "a target triple's profile",
+                &[
+                    "aarch64-apple-darwin/debug/deps/x",
+                    "aarch64-apple-darwin/debug/.fingerprint/x",
+                ],
+                true,
+            ),
+            ("a loose folder", &["notes/x"], false),
+        ];
+        for (case, files, output) in cases {
+            let tmp = tempfile::tempdir().expect("tmp");
+            for f in files {
+                touch(&tmp.path().join(f));
+            }
+            assert_eq!(edge.holds_output(tmp.path()), output, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_run_past_the_limit_says_its_removal_may_still_run() {
+        assert_eq!(
+            unfinished("emptying"),
+            "the emptying did not finish in 5 minutes; its cargo was ended, but its removal may still be running: run lane free again later"
+        );
     }
 
     fn touch(path: &Path) {
@@ -1190,64 +1689,7 @@ mod tests {
     }
 
     #[test]
-    fn emptying_clears_each_profile_folder_and_keeps_the_folders_own_files_and_cargos_locks() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let t = tmp.path();
-        let kept = [
-            "CACHEDIR.TAG",
-            ".hylla-build-owner",
-            ".rustc_info.json",
-            "debug/.cargo-lock",
-            "aarch64-apple-ios/debug/.cargo-lock",
-            "doc/index.html",
-        ];
-        let gone = [
-            "debug/deps/libx-0123456789abcdef.rlib",
-            "debug/.fingerprint/x-0123456789abcdef/lib-x",
-            "debug/build/x-0123456789abcdef/out/o",
-            "debug/lane",
-            "release/incremental/x/s",
-            "aarch64-apple-ios/debug/deps/liby.rlib",
-            "aarch64-apple-ios/debug/.fingerprint/y/lib-y",
-        ];
-        for p in kept.iter().chain(&gone) {
-            touch(&t.join(p));
-        }
-        empty_profiles(t).expect("emptied");
-        for p in kept {
-            assert!(t.join(p).exists(), "{p} kept");
-        }
-        for p in gone {
-            assert!(!t.join(p).exists(), "{p} gone");
-        }
-        assert!(t.join("debug").is_dir() && t.join("release").is_dir());
-    }
-
-    #[test]
-    fn a_held_cargo_lock_reads_as_busy_and_stops_the_emptying() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let t = tmp.path();
-        touch(&t.join(BUILD_FOLDER_MARK));
-        touch(&t.join("debug/.cargo-lock"));
-        touch(&t.join("debug/deps/libx.rlib"));
-        let edge = RealEdge {
-            main: Utf8Path::new("/nowhere"),
-        };
-        assert_eq!(edge.cargo_holds(t), Ok(false));
-        let lock = fs::File::open(t.join("debug/.cargo-lock")).expect("open");
-        lock.try_lock().expect("the test holds the lock");
-        assert_eq!(edge.cargo_holds(t), Ok(true));
-        assert_eq!(
-            empty_profiles(t),
-            Err("a cargo build holds its lock".to_owned())
-        );
-        assert!(t.join("debug/deps/libx.rlib").exists());
-        drop(lock);
-        assert_eq!(edge.cargo_holds(t), Ok(false));
-    }
-
-    #[test]
-    fn emptying_makes_and_holds_cargos_missing_lock_files_and_a_check_makes_none() {
+    fn a_held_cargo_lock_reads_as_busy_and_a_check_makes_no_lock_file() {
         let tmp = tempfile::tempdir().expect("tmp");
         let t = tmp.path();
         touch(&t.join(BUILD_FOLDER_MARK));
@@ -1262,40 +1704,13 @@ mod tests {
                 "{name}: a check makes none"
             );
         }
-        let held = hold_locks(&t.join("debug"), true).expect("held");
-        assert_eq!(held.len(), CARGO_LOCKS.len());
-        for name in CARGO_LOCKS {
-            assert!(t.join("debug").join(name).is_file(), "{name} made");
-        }
-        assert_eq!(edge.cargo_holds(t), Ok(true), "the made locks are held");
-        drop(held);
-        empty_profiles(t).expect("emptied");
-        assert!(!t.join("debug/deps").exists());
-        for name in CARGO_LOCKS {
-            assert!(t.join("debug").join(name).is_file(), "{name} kept");
-        }
-    }
-
-    #[test]
-    fn emptying_refuses_a_folder_without_cargos_mark() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let t = tmp.path();
-        touch(&t.join("debug/deps/libx.rlib"));
-        let cases = [("missing", false), ("a folder, not a file", true)];
-        for (case, as_folder) in cases {
-            if as_folder {
-                fs::create_dir_all(t.join(BUILD_FOLDER_MARK)).expect("mark folder");
-            }
-            assert_eq!(
-                empty_profiles(t),
-                Err(format!(
-                    "it holds no {BUILD_FOLDER_MARK}, so it is no cargo build folder"
-                )),
-                "{case}"
-            );
-            assert!(t.join("debug/deps/libx.rlib").exists(), "{case}");
-            assert!(!t.join("debug/.cargo-lock").exists(), "{case}");
-        }
+        touch(&t.join("debug/.cargo-lock"));
+        assert_eq!(edge.cargo_holds(t), Ok(false));
+        let lock = fs::File::open(t.join("debug/.cargo-lock")).expect("open");
+        lock.try_lock().expect("the test holds the lock");
+        assert_eq!(edge.cargo_holds(t), Ok(true));
+        drop(lock);
+        assert_eq!(edge.cargo_holds(t), Ok(false));
     }
 
     #[test]

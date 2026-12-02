@@ -441,6 +441,34 @@ fn searches() -> Vec<(String, BoardSearch)> {
                 weights: mixed_weights(),
             },
         ),
+        // A long sentence: words most cards hold, so the keyword part's
+        // reasons are read for the page alone.
+        (
+            "mixed long sentence",
+            BoardQuery::Mixed {
+                text: "how do we ship the release build and water the garden tomatoes \
+                       before the route is still open."
+                    .to_owned(),
+                weights: mixed_weights(),
+            },
+        ),
+        (
+            "mixed long sentence typed in part",
+            BoardQuery::Mixed {
+                text: "how do we ship the release build and water the garden tomatoes \
+                       before the route is still op"
+                    .to_owned(),
+                weights: mixed_weights(),
+            },
+        ),
+        // A word outside ASCII: the keyword part reads every hit's row.
+        (
+            "mixed long sentence outside ascii",
+            BoardQuery::Mixed {
+                text: "the café plan is to ship the release build and water the garden".to_owned(),
+                weights: mixed_weights(),
+            },
+        ),
     ] {
         let q = || BoardSearch {
             query: Some(query.clone()),
@@ -612,6 +640,84 @@ async fn every_search_by_meaning_answers_as_the_whole_board_read_does_on(format:
         .await
         .embedding_comments(true);
     agree(&work, &on_above, &settings).await;
+}
+
+/// A row word with an accent the index removes. The keyword part of a mixed
+/// search ranks from the index's word list on a Compact file, and the whole
+/// read removes the same accents, so both give the card the same score.
+#[tokio::test]
+async fn a_mixed_search_answers_as_the_whole_read_on_a_word_the_index_folds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    prepare_board_file(path.as_std_path(), BoardFormat::Compact).expect("board file");
+    let work = WorkGraph::open_at(&path, &cascade()).await.expect("open");
+    let settings = SettingsDb::open(path.with_file_name("settings.db"))
+        .await
+        .expect("settings");
+    hylla_work::board_columns(&settings).await.expect("columns");
+    card(&work, "t", "backlog", "city notes", "the Timișoara plan").await;
+    card(&work, "g", "backlog", "garden plan", "water the tomatoes").await;
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
+    let vectors = vectors(&work, &fixture, 64, KEEP_ALL).await;
+    store_pieces(&work, &vectors, |_| true).await;
+    let req = BoardSearch {
+        query: Some(BoardQuery::Mixed {
+            text: "timisoara plan".to_owned(),
+            weights: mixed_weights(),
+        }),
+        ..BoardSearch::default()
+    };
+    let whole = work
+        .search_board_whole_read_by_meaning(&req, Some(&vectors), Some(&settings))
+        .await
+        .map(|page| reply(&page))
+        .map_err(|e| e.to_string());
+    let narrow = work
+        .search_board_deciding(&req, Some(&vectors), Some(&settings))
+        .await
+        .map(|page| reply(&page))
+        .map_err(|e| e.to_string());
+    assert_eq!(narrow, whole);
+}
+
+/// A row word the index lowercases to other letters than the whole read does:
+/// `ſ` is `s` to the index. The keyword part ranks from the index's word list
+/// on a Compact file, so the word gives the card a keyword score the whole
+/// read does not.
+#[tokio::test]
+#[ignore = "turn back on and fix once the feature is built; card edge-compact-keyword-word-list-folding-2026-11-13"]
+async fn a_mixed_search_answers_as_the_whole_read_on_a_word_the_index_lowercases_otherwise() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    prepare_board_file(path.as_std_path(), BoardFormat::Compact).expect("board file");
+    let work = WorkGraph::open_at(&path, &cascade()).await.expect("open");
+    let settings = SettingsDb::open(path.with_file_name("settings.db"))
+        .await
+        .expect("settings");
+    hylla_work::board_columns(&settings).await.expect("columns");
+    card(&work, "t", "backlog", "city notes", "the ſtate plan").await;
+    card(&work, "g", "backlog", "garden plan", "water the tomatoes").await;
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
+    let vectors = vectors(&work, &fixture, 64, KEEP_ALL).await;
+    store_pieces(&work, &vectors, |_| true).await;
+    let req = BoardSearch {
+        query: Some(BoardQuery::Mixed {
+            text: "state plan".to_owned(),
+            weights: mixed_weights(),
+        }),
+        ..BoardSearch::default()
+    };
+    let whole = work
+        .search_board_whole_read_by_meaning(&req, Some(&vectors), Some(&settings))
+        .await
+        .map(|page| reply(&page))
+        .map_err(|e| e.to_string());
+    let narrow = work
+        .search_board_deciding(&req, Some(&vectors), Some(&settings))
+        .await
+        .map(|page| reply(&page))
+        .map_err(|e| e.to_string());
+    assert_eq!(narrow, whole);
 }
 
 /// Payload rows and VM steps one search ran.

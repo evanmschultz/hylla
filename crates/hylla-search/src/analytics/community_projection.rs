@@ -6,7 +6,7 @@
 //! overridden label by label ([`EdgeKindWeights::overridden_by`]). Shipped
 //! defaults with an easy override is how graph tools treat link weights, and a
 //! required declaration with no default would leave every user stuck on a
-//! choice they have no basis to make (DL-403 item 7). This function holds no
+//! choice they have no basis to make. This function holds no
 //! label name and no fallback weight: a kind the graph carries and the weights
 //! omit is refused, naming it, so a new edge kind is weighed on purpose rather
 //! than silently.

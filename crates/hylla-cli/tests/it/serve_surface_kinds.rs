@@ -238,6 +238,8 @@ async fn settings(dir: &Path) -> hylla_settings::SettingsDb {
 async fn serve_classes_surface_kinds_by_the_declared_rules() {
     let workdir = tempfile::tempdir().expect("tempdir");
     let config_path = write_config(workdir.path());
+    // The frontier's kinds come from the parse, so no language server is needed.
+    settings_rows::declare_no_language_server(&config_path).await;
     ingest_fixture(workdir.path(), &config_path);
 
     // CONTROL: no rules row, so every surface kind is undeclared and serve refuses naming one.

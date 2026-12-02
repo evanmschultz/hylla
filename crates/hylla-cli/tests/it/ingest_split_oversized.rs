@@ -89,6 +89,18 @@ struct World {
     rows: Vec<(&'static str, serde_json::Value)>,
     /// The global `ingest.split.max_chars` the rows declare.
     split_chars: usize,
+    /// Whether an ingest of this world starts its language servers. Only a test of the `calls`
+    /// edges a server finds needs them.
+    language_servers: bool,
+}
+
+impl World {
+    fn with_language_servers(self) -> Self {
+        Self {
+            language_servers: true,
+            ..self
+        }
+    }
 }
 
 fn world(cap: usize, split_chars: usize) -> World {
@@ -124,6 +136,7 @@ fn world_writing(
         repo,
         rows,
         split_chars,
+        language_servers: false,
     }
 }
 
@@ -181,6 +194,9 @@ async fn ingest_declaring(
     split_max_chars: Option<usize>,
 ) -> anyhow::Result<()> {
     declare_code_split(world, split_max_chars.unwrap_or(world.split_chars)).await;
+    if !world.language_servers {
+        crate::settings_rows::declare_no_language_server(world.state.path()).await;
+    }
     run(
         &env_of(world),
         IngestArgs {
@@ -330,7 +346,7 @@ fn assert_pieces_tile(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn oversized_function_and_paragraph_publish_embedded_pieces_with_live_edges() {
-    let world = world(CAP_TOKENS, SPLIT_CHARS);
+    let world = world(CAP_TOKENS, SPLIT_CHARS).with_language_servers();
     let artifact = "github.com/hylla-io/split-oversized";
     ingest(&world, artifact)
         .await
@@ -685,7 +701,7 @@ fn line_col(text: &str, byte: i64) -> (i64, i64) {
 /// `hylla-ingest`'s `a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
-    let world = nested_world();
+    let world = nested_world().with_language_servers();
     let artifact = "github.com/hylla-io/split-recursion";
     ingest(&world, artifact).await.expect("ingest");
 

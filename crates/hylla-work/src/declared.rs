@@ -389,6 +389,32 @@ pub async fn search_board_withholding(
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
+    search_board_timed(
+        work,
+        settings,
+        cascade,
+        req,
+        withheld,
+        &crate::SearchSteps::default(),
+    )
+    .await
+}
+
+/// [`search_board_withholding`], recording in `steps` how long each step took
+/// and the rows each part read. The caller keeps `steps` whether the search
+/// answers, fails or runs out of its deadline, so it can log where the time
+/// went.
+///
+/// # Errors
+/// As [`search_board_as_declared`].
+pub async fn search_board_timed(
+    work: &WorkGraph,
+    settings: Option<&SettingsDb>,
+    cascade: Option<&Cascade>,
+    req: BoardSearchRequest,
+    withheld: BTreeSet<String>,
+    steps: &crate::SearchSteps,
+) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     search_board_reading(
         work,
         settings,
@@ -396,6 +422,7 @@ pub async fn search_board_withholding(
         req,
         withheld,
         DeclarationRead::Current,
+        steps,
     )
     .await
 }
@@ -414,6 +441,7 @@ async fn search_board_reading(
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
     declaration_read: DeclarationRead,
+    steps: &crate::SearchSteps,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     let started = std::time::Instant::now();
     let mode = req.mode.unwrap_or(SearchMode::Keyword);
@@ -478,9 +506,14 @@ async fn search_board_reading(
         };
         let embed_comments = setting.as_ref().is_some_and(|s| s.embed_comments);
         let vectors = match (&query, embedding) {
-            (Some(q), Some(embedding)) if q.needs_vectors() => {
-                Some(vectors(work, cascade, embedding, embed_comments, mode).await?)
-            }
+            (Some(q), Some(embedding)) if q.needs_vectors() => Some(
+                steps
+                    .time(
+                        crate::SearchStep::VectorsOpen,
+                        vectors(work, cascade, embedding, embed_comments, mode),
+                    )
+                    .await?,
+            ),
             _ => None,
         };
         let search = BoardSearch {
@@ -492,6 +525,7 @@ async fn search_board_reading(
             after: req.cursor,
             withheld,
         };
+        steps.ended(crate::SearchStep::Setup, started);
         Ok::<_, BoardSearchRefusal>((search, vectors, modes))
     };
     let (search, vectors, modes) = match deadline {
@@ -504,6 +538,7 @@ async fn search_board_reading(
             vectors.as_ref().map(crate::search::Meaning::as_ref),
             settings,
             deadline,
+            steps,
         )
         .await?;
     Ok(BoardSearchAnswer {
@@ -934,6 +969,7 @@ mod cascade_search_cost {
                             } else {
                                 DeclarationRead::Frozen
                             },
+                            &crate::SearchSteps::default(),
                         )
                         .await
                         .expect("same production search pipeline");

@@ -634,6 +634,13 @@ fn the_new_daemon_of_a_take_over_runs_the_hook_once_after_the_take() {
         .position(|l| *l == taken)
         .unwrap_or_else(|| panic!("no take-over in the log: {log:#?}"));
     assert!(took < ran[0], "the hook ran before the take: {log:#?}");
+    // macOS gives the listener's kernel flags; other systems print none.
+    let flags = "hylla-sessions: after the take-over, listener state 0x";
+    assert_eq!(
+        log.iter().any(|l| l.starts_with(flags)),
+        cfg!(target_os = "macos"),
+        "{log:#?}"
+    );
 }
 
 /// A real take-over from an old daemon whose hook gave it a value to keep:
