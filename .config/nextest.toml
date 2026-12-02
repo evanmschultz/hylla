@@ -174,7 +174,7 @@ filter = '''package(=hylla-storage-sqlite) & (
         test(=reads::tests::addressed_query_profiles_large_bodies_with_exact_membership)
         | test(=reads::tests::card_facts_profile_body_size_with_exact_membership)
     ))
-    | (binary(=work_changes_since) & test(=one_new_close_among_many_closed_rows_costs_the_same_at_100_and_5000))
+    | (binary(=it) & test(=work_changes_since::one_new_close_among_many_closed_rows_costs_the_same_at_100_and_5000))
 )'''
 test-group = 'timing'
 
