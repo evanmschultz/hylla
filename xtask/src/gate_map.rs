@@ -355,7 +355,120 @@ pub const RULES: &[Rule] = &[
         effects: &[RootManifest],
         why: "the workspace manifest",
     },
-    // The gate and hosted CI are defined here; a change to either is judged by everything.
+    // xtask's code that no hosted job runs or plans with reaches xtask alone, as a leaf package's
+    // would: the commands only a person or the run service starts, and xtask's own tests. Every
+    // other xtask file is the gate's own code and runs every job. The gate's code takes a few items
+    // from the run service, so the files that define them stay with the gate.
+    // `hosted_reach` (a test module of this file) fails when a hosted job's code reaches a
+    // narrowed file, or a hosted workflow starts an xtask command it does not trace.
+    Rule {
+        pat: Pat::File("xtask/src/heavy_queue/config.rs"),
+        effects: &[Everything],
+        why: "the run service's configuration; the gate checkout's marker limit is defined here",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/heavy_queue/operator_job.rs"),
+        effects: &[Everything],
+        why: "the run service's jobs; the gate checkout's marker variable and limits are defined \
+              here",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/heavy_queue/service.rs"),
+        effects: &[Everything],
+        why: "the run service; the gate checkout reads the process table through it",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/heavy_queue/fixture_runner.rs"),
+        effects: &[Everything],
+        why: "the process-table read the gate checkout reaches through the run service",
+    },
+    Rule {
+        pat: Pat::Under("xtask/src/heavy_queue/"),
+        effects: &[PackageAt("xtask/")],
+        why: "the local run service, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/heavy_run.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask heavy-run`, the builders' turn locks on this Mac",
+    },
+    Rule {
+        pat: Pat::Under("xtask/src/heavy_run/"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask heavy-run`, the builders' turn locks on this Mac",
+    },
+    Rule {
+        pat: Pat::Under("xtask/src/bin/"),
+        effects: &[PackageAt("xtask/")],
+        why: "the run service's client and the mutant watchdog's programs, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/mutant_watch.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "the mutant watchdog, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/gate_proof.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask gate-proof`, the landing check orch runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/board_db_report.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask board-db-report`, a report a person runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/coverage.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "the coverage floor's judge, which only `cargo xtask ci` runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/doc_counts.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask doc-counts`, which only `cargo xtask ci` and a person run",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/doc_foundation.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask doc-foundation`, which only `cargo xtask ci` and a person run",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/doctor.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask doctor`, this machine's tool check",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/feature_checks.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask feature-checks`, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/reclaim.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask reclaim`, a local disk report",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/scratch.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "the local scratch root's check, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/size.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask size`, the release-time size report",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/test_programs.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "a check that only xtask's own tests run",
+    },
+    Rule {
+        pat: Pat::Under("xtask/tests/"),
+        effects: &[PackageAt("xtask/")],
+        why: "xtask's integration tests, which run only in xtask's own suite",
+    },
+    // The rest of xtask is the gate's own code, and hosted CI is defined under .github/; a change
+    // to either is judged by everything.
     Rule {
         pat: Pat::Under("xtask/"),
         effects: &[Everything],
@@ -1566,10 +1679,25 @@ pub fn holds_mac_gate(text: &str) -> bool {
 /// the pull request, and the nightly runs the macOS job whole.
 pub const MAC_BUILD_INPUTS: [&str; 2] = ["rust-toolchain.toml", ".cargo/config.toml"];
 
+/// Whether `path` names a file whose text can hold compiled platform code, so a platform gate in it
+/// decides what each platform builds: a Rust source (`.rs`, build scripts too), a Cargo manifest
+/// (`Cargo.toml`, for its `[target.'cfg(...)'.*]` tables) and a Cargo config (`.cargo/config.toml`
+/// or `.cargo/config`, at any depth, for its `[target.'cfg(...)']` tables). Prose and data
+/// (markdown, JSON, YAML, text, and every other file) never do, even when they quote a gate.
+fn can_hold_platform_code(path: &str) -> bool {
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let in_cargo_dir = dir == ".cargo" || dir.ends_with("/.cargo");
+    file.ends_with(".rs")
+        || file == "Cargo.toml"
+        || (in_cargo_dir && matches!(file, "config.toml" | "config"))
+}
+
 /// The first of `changed` that holds macOS-specific code: the hosted gate's workflow; one of
-/// [`MAC_BUILD_INPUTS`]; a file whose text in `root`'s working tree, or at `base`, holds a
-/// platform gate ([`holds_mac_gate`]), so an edit that removes a gate counts too; a file gone from
-/// the tree inside a [`MAC_PACKAGES`] package. In doubt a path counts: a name git quoted (it
+/// [`MAC_BUILD_INPUTS`]; and, of the files that can hold platform code ([`can_hold_platform_code`]),
+/// a file whose text in `root`'s working tree, or at `base`, holds a
+/// platform gate ([`holds_mac_gate`]), so an edit that removes a gate counts too; a file whose
+/// module a module file above it declares behind such a gate ([`under_mac_gated_module`]); a file
+/// gone from the tree inside a [`MAC_PACKAGES`] package. In doubt a path counts: a name git quoted (it
 /// starts with `"`), a file that cannot be read for a reason other than its absence, or a base
 /// version that cannot be read for a reason other than the path's absence at `base`. `None` when
 /// no changed file does.
@@ -1588,8 +1716,14 @@ pub fn mac_specific_change(
             {
                 return true;
             }
+            if !can_hold_platform_code(path) {
+                return false;
+            }
             let now = match std::fs::read(root.join(path)) {
-                Ok(bytes) => holds_mac_gate(&String::from_utf8_lossy(&bytes)),
+                Ok(bytes) => {
+                    holds_mac_gate(&String::from_utf8_lossy(&bytes))
+                        || under_mac_gated_module(root, path)
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => pkgs
                     .owner(path)
                     .is_some_and(|i| MAC_PACKAGES.contains(&pkgs.0[i].name.as_str())),
@@ -1598,6 +1732,358 @@ pub fn mac_specific_change(
             now || base.is_some_and(|base| gated_at(root, base, path))
         })
         .cloned()
+}
+
+/// Whether a module file above the Rust file `path`, up to its crate root, declares the module
+/// `path` belongs to behind a platform gate ([`holds_mac_gate`] on the declaration's
+/// attributes, or on the declaring file's own inner attributes, `#![cfg(...)]` at its top): the
+/// Linux jobs never compile such a file, though its own text may hold no gate. The declaring file
+/// is `<parent>/mod.rs`, `<parent>.rs`, `lib.rs` or `main.rs`; else, as [`other_declarers`]
+/// finds them, a target root beside the module's folder, a file with an inline `mod <parent> {}`,
+/// or a file whose `#[path]` attribute names `path`. A target root of its own (a file directly
+/// in `tests/`, `src/bin/`, `benches/` or `examples/`, or a crate's `build.rs`) stops the walk.
+/// In doubt it counts: a file that cannot be read on the way, or one that nothing declares (an
+/// `include!`, a helper no `#[path]` names).
+fn under_mac_gated_module(root: &Path, path: &str) -> bool {
+    let mut path = path.to_owned();
+    // A bound on the walk, so a cycle of `#[path]` declarations counts instead of looping.
+    for _ in 0..64 {
+        let Some((dir, file)) = path.rsplit_once('/') else {
+            return false;
+        };
+        let Some(stem) = file.strip_suffix(".rs") else {
+            return false;
+        };
+        if matches!(stem, "lib" | "main") {
+            return false;
+        }
+        let (name, parent) = match (stem, dir.rsplit_once('/')) {
+            ("mod", Some((parent, name))) => (name, parent),
+            ("mod", None) => return false,
+            _ => (stem, dir),
+        };
+        let mut any_parent = false;
+        let mut declared = None;
+        for at in ["/mod.rs", ".rs", "/lib.rs", "/main.rs"].map(|end| format!("{parent}{end}")) {
+            let text = match std::fs::read(root.join(&at)) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return true,
+            };
+            any_parent = true;
+            if let Some(attrs) = mod_declaration(&text, |n, _| n == name) {
+                if holds_mac_gate(&attrs) || holds_mac_gate(&inner_attributes(&text)) {
+                    return true;
+                }
+                declared.get_or_insert(at);
+            }
+        }
+        if declared.is_none() {
+            if !any_parent && target_root(root, dir, file) {
+                return false;
+            }
+            let Ok(found) = other_declarers(root, &path, name, parent, any_parent) else {
+                return true;
+            };
+            // Linux compiles the file when one declaration of it is ungated.
+            match found.iter().find(|(_, gated)| !gated) {
+                Some((at, _)) => declared = Some(at.clone()),
+                None if !found.is_empty() => return true,
+                None => {}
+            }
+        }
+        match declared {
+            Some(at) => path = at,
+            None => return true,
+        }
+    }
+    true
+}
+
+/// Whether `file` in `dir` is a target's own root, which no module file declares: a file
+/// directly in a target folder ([`target_dir`]), or a `build.rs` beside its crate's
+/// `Cargo.toml`.
+fn target_root(root: &Path, dir: &str, file: &str) -> bool {
+    target_dir(dir) || (file == "build.rs" && root.join(dir).join("Cargo.toml").is_file())
+}
+
+/// Whether each `.rs` file directly in `dir` is a target root: `tests/`, `benches/`,
+/// `examples/` or `src/bin/`, or a `src/` with no `lib.rs` or `main.rs`, whose roots its
+/// `Cargo.toml` names by path.
+fn target_dir(dir: &str) -> bool {
+    let last = dir.rsplit('/').next().unwrap_or(dir);
+    matches!(last, "tests" | "benches" | "examples" | "src")
+        || dir == "src/bin"
+        || dir.ends_with("/src/bin")
+}
+
+/// The nearest folder at or above `dir` that holds a `Cargo.toml`, if any.
+fn crate_dir(root: &Path, dir: &str) -> Option<String> {
+    let mut at = dir;
+    loop {
+        if root.join(at).join("Cargo.toml").is_file() {
+            return Some(at.to_owned());
+        }
+        at = at.rsplit_once('/')?.0;
+    }
+}
+
+/// The files that declare `path`, the module `name` in the folder `parent`, when no module file
+/// of `parent` does, each with whether its declaration is gated ([`holds_mac_gate`] on the
+/// `mod` line's attributes, an inline block's, or the file's inner ones). With no module file of
+/// `parent` at all (`any_parent` false) they are: a target root directly in `parent` with
+/// `mod <name>;`; a module file or target root of the folder above `parent` with an inline
+/// `mod <parent> { ... }` and `mod <name>;`. Always: a file whose `#[path]` attribute names
+/// `path`, searched beside it and, with no module file of `parent`, in the folder above and in
+/// its crate's `tests/` and `src/`. `Err` when a folder or a file there cannot be read.
+fn other_declarers(
+    root: &Path,
+    path: &str,
+    name: &str,
+    parent: &str,
+    any_parent: bool,
+) -> Result<Vec<(String, bool)>, ()> {
+    let read = |at: &str| -> Result<Option<String>, ()> {
+        match std::fs::read(root.join(at)) {
+            Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(()),
+        }
+    };
+    let gated =
+        |attrs: &str, text: &str| holds_mac_gate(attrs) || holds_mac_gate(&inner_attributes(text));
+    let named = |n: &str, _: &str| n == name;
+    let mut found = Vec::new();
+    let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut dirs = vec![dir.to_owned()];
+    if !any_parent {
+        if target_dir(parent) {
+            for at in rs_files(root, parent)? {
+                let text = read(&at)?.unwrap_or_default();
+                if let Some(attrs) = mod_declaration(&text, named) {
+                    found.push((at, gated(&attrs, &text)));
+                }
+            }
+        }
+        if let Some((up, inline)) = parent.rsplit_once('/') {
+            let mut files: Vec<String> = ["/mod.rs", ".rs", "/lib.rs", "/main.rs"]
+                .map(|end| format!("{up}{end}"))
+                .into();
+            if target_dir(up) {
+                files.extend(rs_files(root, up)?);
+            }
+            for at in files {
+                let Some(text) = read(&at)? else {
+                    continue;
+                };
+                if let (Some(outer), Some(attrs)) =
+                    (inline_module(&text, inline), mod_declaration(&text, named))
+                {
+                    let gate = holds_mac_gate(&outer) || gated(&attrs, &text);
+                    found.push((at, gate));
+                }
+            }
+            dirs.push(up.to_owned());
+        }
+        if let Some(krate) = crate_dir(root, dir) {
+            dirs.extend([format!("{krate}/tests"), format!("{krate}/src")]);
+        }
+    }
+    let mut searched = Vec::new();
+    for dir in dirs {
+        if searched.contains(&dir) {
+            continue;
+        }
+        for at in rs_files(root, &dir)? {
+            if at == path {
+                continue;
+            }
+            let text = read(&at)?.unwrap_or_default();
+            let names_path = |_: &str, attrs: &str| {
+                path_attribute(attrs)
+                    .and_then(|value| joined(&dir, &value))
+                    .is_some_and(|resolved| resolved == path)
+            };
+            if let Some(attrs) = mod_declaration(&text, names_path) {
+                found.push((at, gated(&attrs, &text)));
+            }
+        }
+        searched.push(dir);
+    }
+    Ok(found)
+}
+
+/// The `.rs` files directly in `dir`, sorted; none when `dir` does not exist, `Err` when it
+/// cannot be read.
+fn rs_files(root: &Path, dir: &str) -> Result<Vec<String>, ()> {
+    let entries = match std::fs::read_dir(root.join(dir)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(()),
+    };
+    let mut files: Vec<String> = entries
+        .filter_map(|e| {
+            let e = e.ok()?;
+            e.file_type().ok()?.is_file().then_some(())?;
+            e.file_name().into_string().ok()
+        })
+        .filter(|n| n.ends_with(".rs"))
+        .map(|n| format!("{dir}/{n}"))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// The value of the `path = "..."` attribute among `attrs`, with spaces removed.
+fn path_attribute(attrs: &str) -> Option<String> {
+    let flat: String = attrs.chars().filter(|c| !c.is_whitespace()).collect();
+    let (_, after) = flat.split_once("path=\"")?;
+    Some(after.split_once('"')?.0.to_owned())
+}
+
+/// `rel` read from the folder `dir`, with `.` and `..` resolved; `None` when it leaves the
+/// tree.
+fn joined(dir: &str, rel: &str) -> Option<String> {
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for part in rel.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// The inner attributes (`#![...]`) at the top of `text`, joined, skipping blank and comment
+/// lines. An attribute that does not close takes the rest of the text, so its gate still reads.
+fn inner_attributes(text: &str) -> String {
+    let mut rest = text;
+    let mut attrs = String::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.starts_with("//") {
+            rest = rest.split_once('\n').map_or("", |(_, r)| r);
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, r)| r);
+            continue;
+        }
+        let Some(body) = rest
+            .strip_prefix("#!")
+            .map(str::trim_start)
+            .filter(|b| b.starts_with('['))
+        else {
+            return attrs;
+        };
+        let mut depth = 0usize;
+        let close = body.char_indices().find(|&(_, c)| {
+            match c {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let Some((end, _)) = close else {
+            attrs.push_str(rest);
+            return attrs;
+        };
+        attrs.push_str("#!");
+        attrs.push_str(&body[..=end]);
+        rest = &body[end + 1..];
+    }
+}
+
+/// The attributes, joined, of the first `mod <name>;` line in `text` that `wanted` accepts by its
+/// name and attributes. Only the attributes directly above the line count, with comment lines
+/// between them skipped.
+fn mod_declaration(text: &str, wanted: impl Fn(&str, &str) -> bool) -> Option<String> {
+    mod_item(text, ';', wanted)
+}
+
+/// The attributes, joined, of the first inline `mod <name> {` line in `text`, as
+/// [`mod_declaration`] reads them.
+fn inline_module(text: &str, name: &str) -> Option<String> {
+    mod_item(text, '{', |n, _| n == name)
+}
+
+/// The attributes of the first `mod <name>` line in `text` whose name is followed by `opener` and
+/// that `wanted` accepts.
+fn mod_item(text: &str, opener: char, wanted: impl Fn(&str, &str) -> bool) -> Option<String> {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let at = start;
+        start += line.len();
+        let mut rest = line.trim_start();
+        if let Some(after) = rest.strip_prefix("pub") {
+            rest = match after.strip_prefix('(') {
+                Some(scope) => scope.split_once(')').map_or("", |(_, r)| r),
+                None => after,
+            };
+            if !rest.starts_with(char::is_whitespace) {
+                continue;
+            }
+            rest = rest.trim_start();
+        }
+        let Some(rest) = rest.strip_prefix("mod") else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("r#").unwrap_or(rest);
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let (name, tail) = rest.split_at(end);
+        if name.is_empty() || !tail.trim_start().starts_with(opener) {
+            continue;
+        }
+        let attrs = attributes_above(&text[..at]);
+        if wanted(name, &attrs) {
+            return Some(attrs);
+        }
+    }
+    None
+}
+
+/// The outer attributes at the end of `before`, joined, skipping comment lines between them.
+fn attributes_above(before: &str) -> String {
+    let mut rest = before;
+    let mut attrs = String::new();
+    loop {
+        rest = rest.trim_end();
+        let line = rest.rfind('\n').map_or(0, |i| i + 1);
+        if rest[line..].trim_start().starts_with("//") {
+            rest = &rest[..line];
+            continue;
+        }
+        if !rest.ends_with(']') {
+            return attrs;
+        }
+        let mut depth = 0usize;
+        let open = rest.char_indices().rev().find(|&(_, c)| {
+            match c {
+                ']' => depth += 1,
+                '[' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let Some(start) = open
+            .and_then(|(i, _)| rest[..i].strip_suffix('#'))
+            .map(str::len)
+        else {
+            return attrs;
+        };
+        attrs.push_str(&rest[start..]);
+        rest = &rest[..start];
+    }
 }
 
 /// Whether `path` at the revision `base` holds a platform gate. A path absent at `base` does
@@ -3070,6 +3556,9 @@ fn honoured_stamp(stamp: Option<gate_stamp::Stamp>, no_stamps: bool) -> Option<g
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
+
+#[cfg(test)]
+mod hosted_reach;
 
 #[cfg(test)]
 mod tests {
@@ -5569,6 +6058,22 @@ GATE_FLAKES=/owned/flakes
                 "Gate it with `#[cfg(target_os = \"macos\")]`.\n",
             ),
             (HOSTED_GATE_WORKFLOW, "name: hosted gate\n"),
+            (
+                "CONTRIBUTING.md",
+                "Gate macOS code with `#[cfg(target_os = \"macos\")]`.\n",
+            ),
+            (
+                "docs/constitution/gate.md",
+                "The gate reads `cfg(target_os = \"macos\")` and `target_vendor = \"apple\"`.\n",
+            ),
+            (
+                "crates/hylla-cli/tests/fixtures/gate.json",
+                "{\"gate\": \"#[cfg(target_os = \\\"macos\\\")]\"}\n",
+            ),
+            (
+                "crates/hylla-cli/Cargo.toml",
+                "[package]\nname = \"hylla-cli\"\n\n[target.'cfg(target_os = \"macos\")'.dependencies]\nlibc = \"0.2\"\n",
+            ),
         ];
         for (path, text) in files {
             let at = tree.path().join(path);
@@ -5627,6 +6132,30 @@ GATE_FLAKES=/owned/flakes
                 false,
                 false,
             ),
+            (
+                "CONTRIBUTING.md quoting a gate, beside a plain change to a macOS package",
+                &["crates/hylla-cli/src/plain.rs", "CONTRIBUTING.md"],
+                false,
+                true,
+            ),
+            (
+                "a constitution doc quoting a gate, beside a plain change to a macOS package",
+                &["crates/hylla-cli/src/plain.rs", "docs/constitution/gate.md"],
+                false,
+                true,
+            ),
+            (
+                "a JSON fixture holding the gate words, inside a macOS package",
+                &["crates/hylla-cli/tests/fixtures/gate.json"],
+                false,
+                true,
+            ),
+            (
+                "a Cargo.toml with a macOS target table",
+                &["crates/hylla-cli/Cargo.toml"],
+                true,
+                false,
+            ),
         ];
         for (case, changed, runs, in_nightly) in cases {
             let changed: Vec<String> = changed.iter().map(|s| (*s).to_owned()).collect();
@@ -5655,6 +6184,204 @@ GATE_FLAKES=/owned/flakes
             "{by_hand:?}"
         );
         assert_eq!(by_hand["mac_in_nightly"], "false", "{by_hand:?}");
+    }
+
+    /// A file with no gate text of its own counts when a module file above it declares its module
+    /// behind a gate, by `x.rs`, `x/mod.rs` or a `#[path]` line, at any depth, or is gated from
+    /// the inside by an `#![cfg(...)]` at its top; the gate is the one [`holds_mac_gate`] reads in
+    /// a file's text. A module file that cannot be read, or a file nothing declares, counts; a
+    /// target root of its own stops the walk.
+    #[test]
+    fn a_file_under_a_module_declared_only_for_macos_counts() {
+        let d = tempfile::tempdir().unwrap();
+        let tree = d.path();
+        let files: &[(&str, &str)] = &[
+            (
+                "k/src/lib.rs",
+                "pub mod plain;\n\
+                 #[cfg(target_os = \"macos\")]\n\
+                 pub mod mac;\n\
+                 #[cfg(target_os = \"macos\")]\n\
+                 mod dirmac;\n\
+                 /// A doc line.\n\
+                 #[cfg(any(\n    test,\n    target_os = \"macos\"\n))]\n\
+                 // A comment line.\n\
+                 #[allow(dead_code)]\n\
+                 pub(crate) mod multi;\n\
+                 #[cfg(not(target_os = \"macos\"))]\n\
+                 mod notmac;\n\
+                 #[cfg(unix)]\n\
+                 mod unixy;\n\
+                 mod broken;\n\
+                 mod inner_gated;\n\
+                 mod nest {\n    pub mod deep;\n}\n\
+                 #[cfg(target_os = \"macos\")]\n\
+                 mod macnest {\n    pub mod deep_mac;\n}\n",
+            ),
+            ("k/src/mac.rs", "pub mod child;\n"),
+            ("k/src/mac/child.rs", "pub mod grand;\n"),
+            ("k/src/mac/child/grand.rs", "fn g() {}\n"),
+            ("k/src/dirmac/mod.rs", "mod inner;\n"),
+            ("k/src/dirmac/inner.rs", "fn i() {}\n"),
+            (
+                "k/src/plain.rs",
+                "mod leaf;\n#[cfg(target_os = \"macos\")]\n#[path = \"plain_mac.rs\"]\nmod mac_part;\n",
+            ),
+            ("k/src/plain/leaf.rs", "fn l() {}\n"),
+            ("k/src/plain_mac.rs", "fn m() {}\n"),
+            ("k/src/multi.rs", "fn m() {}\n"),
+            ("k/src/notmac.rs", "fn n() {}\n"),
+            ("k/src/unixy.rs", "fn u() {}\n"),
+            ("k/src/swallowed.rs", "fn s() {}\n"),
+            ("k/src/broken/child.rs", "fn c() {}\n"),
+            ("k/src/bin/tool.rs", "fn main() {}\n"),
+            ("k/tests/it/main.rs", "mod case;\n"),
+            ("k/tests/it/case.rs", "fn c() {}\n"),
+            (
+                "k/src/inner_gated.rs",
+                "//! Gated from the inside.\n#![cfg(target_os = \"macos\")]\npub mod kid;\n",
+            ),
+            ("k/src/inner_gated/kid.rs", "fn k() {}\n"),
+            (
+                "k/tests/mac_prog.rs",
+                "//! A test program only macOS compiles.\n\
+                 #![cfg(target_os = \"macos\")]\n\
+                 #[path = \"support/mac_helper.rs\"]\n\
+                 mod mac_helper;\n\
+                 mod mac_common;\n",
+            ),
+            ("k/tests/mac_common/mod.rs", "fn m() {}\n"),
+            ("k/tests/uses_common.rs", "mod common;\n"),
+            ("k/tests/common/mod.rs", "fn c() {}\n"),
+            ("k/src/nest/deep.rs", "fn d() {}\n"),
+            ("k2/src/alone.rs", "fn a() {}\n"),
+            ("k/src/macnest/deep_mac.rs", "fn d() {}\n"),
+            ("k/tests/support/mac_helper.rs", "fn h() {}\n"),
+            (
+                "k/tests/plain_prog.rs",
+                "#[path = \"support/shared.rs\"]\nmod shared;\n",
+            ),
+            ("k/tests/support/shared.rs", "fn s() {}\n"),
+            ("k/tests/support/orphan.rs", "fn o() {}\n"),
+            ("k/tests/plain_test.rs", "fn t() {}\n"),
+        ];
+        for (path, text) in files {
+            let at = tree.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        // `broken.rs` is a directory: the module file above `broken/child.rs` cannot be read.
+        std::fs::create_dir_all(tree.join("k/src/broken.rs")).unwrap();
+        // (case, changed file, counts)
+        let cases: &[(&str, &str, bool)] = &[
+            (
+                "a child of a gated module, by x.rs",
+                "k/src/mac/child.rs",
+                true,
+            ),
+            (
+                "a grandchild of a gated module",
+                "k/src/mac/child/grand.rs",
+                true,
+            ),
+            ("the gated module's own file", "k/src/mac.rs", true),
+            ("a gated module by mod.rs", "k/src/dirmac/mod.rs", true),
+            (
+                "a child of a gated mod.rs module",
+                "k/src/dirmac/inner.rs",
+                true,
+            ),
+            (
+                "a gate over several lines, under a doc and a comment",
+                "k/src/multi.rs",
+                true,
+            ),
+            ("a gate that leaves macOS out", "k/src/notmac.rs", true),
+            (
+                "a sibling's gated #[path] declaration",
+                "k/src/plain_mac.rs",
+                true,
+            ),
+            ("cfg(unix) alone", "k/src/unixy.rs", false),
+            ("an ungated module", "k/src/plain.rs", false),
+            ("a child of an ungated module", "k/src/plain/leaf.rs", false),
+            ("the crate root", "k/src/lib.rs", false),
+            ("a binary's own root", "k/src/bin/tool.rs", false),
+            ("a test program's module", "k/tests/it/case.rs", false),
+            ("a file no module file declares", "k/src/swallowed.rs", true),
+            (
+                "a child of a module file gated from the inside",
+                "k/src/inner_gated/kid.rs",
+                true,
+            ),
+            (
+                "a helper a #[path] line declares from a test program gated from the inside",
+                "k/tests/support/mac_helper.rs",
+                true,
+            ),
+            (
+                "a helper a #[path] line declares from an ungated test program",
+                "k/tests/support/shared.rs",
+                false,
+            ),
+            (
+                "a helper in a subfolder that nothing declares",
+                "k/tests/support/orphan.rs",
+                true,
+            ),
+            ("a test program's own root", "k/tests/plain_test.rs", false),
+            (
+                "a shared test module an ungated test program declares",
+                "k/tests/common/mod.rs",
+                false,
+            ),
+            (
+                "a test module only a gated test program declares",
+                "k/tests/mac_common/mod.rs",
+                true,
+            ),
+            ("a child of an inline module", "k/src/nest/deep.rs", false),
+            (
+                "a root a Cargo.toml names, in a src/ with no lib.rs or main.rs",
+                "k2/src/alone.rs",
+                false,
+            ),
+            (
+                "a child of a gated inline module",
+                "k/src/macnest/deep_mac.rs",
+                true,
+            ),
+            (
+                "a module file above it that cannot be read",
+                "k/src/broken/child.rs",
+                true,
+            ),
+        ];
+        for (case, path, counts) in cases {
+            assert_eq!(
+                under_mac_gated_module(tree, path),
+                *counts,
+                "{case}: {path}"
+            );
+        }
+
+        // The run service's modules, the mutant watchdog and the run service tests' helper are
+        // declared only for macOS, though these files hold no gate of their own.
+        let pkgs = real();
+        let real_cases: &[(&str, bool)] = &[
+            ("xtask/src/heavy_queue/command_runner/run_wide.rs", true),
+            ("xtask/src/mutant_watch.rs", true),
+            ("xtask/tests/support/heavy_issuer.rs", true),
+            ("xtask/tests/support/constitution_harness2.rs", false),
+            ("crates/hylla-mcp/src/tools/admin_agent_types.rs", false),
+            ("crates/hylla-cli/tests/common/mod.rs", false),
+            ("xtask/src/gate_proof.rs", false),
+        ];
+        for (path, counts) in real_cases {
+            let changed = vec![(*path).to_owned()];
+            let got = mac_specific_change(&root(), &pkgs, None, &changed);
+            assert_eq!(got.is_some(), *counts, "{path}: {got:?}");
+        }
     }
 
     /// A push to main planned from the newest green push run of main runs what the change since
