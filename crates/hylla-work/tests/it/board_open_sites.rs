@@ -19,10 +19,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The adapter's file-opening constructors.
-const OPEN_TOKENS: [&str; 3] = [
+const OPEN_TOKENS: [&str; 4] = [
     "SqliteStorage::open_local(",
     "SqliteStorage::open_local_as(",
     "SqliteStorage::open_read_only(",
+    "SqliteStorage::open_corpus_file(",
 ];
 
 /// The board role. Only `hylla-work` opens in it.
@@ -39,8 +40,8 @@ const INVENTORY: &[(&str, usize, &str)] = &[
     ("crates/hylla-work/src/lib.rs", 1, "work.db, board role"),
     // The corpus the CLI and its serve resolve.
     ("crates/hylla-cli/src/cmd/common.rs", 1, "hylla.db, corpus"),
-    // The desktop app's corpus.
-    ("app/src-tauri/src/hylla.rs", 1, "hylla.db, corpus"),
+    // The desktop app's corpus: its file, and the `:memory:` sentinel.
+    ("app/src-tauri/src/hylla.rs", 2, "hylla.db, corpus"),
     // The dev server's `--db` corpus.
     (
         "crates/hylla-fe-api/src/bin/devserver.rs",
