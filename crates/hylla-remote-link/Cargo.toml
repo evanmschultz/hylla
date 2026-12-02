@@ -10,6 +10,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[package.metadata.cargo-shear]
+ignored = ["chacha20poly1305"]
+reasons = { "chacha20poly1305" = "named only to turn on its zeroize feature in the copy snow uses; no code of ours calls it" }
+
 [dependencies]
 # WHY exact: an unaudited crypto library (its README says so) is pinned exactly so no
 # resolver update changes the handshake under us; bump only by a reviewed change.
@@ -24,6 +28,12 @@ snow = { version = "=0.10.2", default-features = false, features = [
     "use-blake2",
     "use-getrandom",
 ] }
+# WHY: snow's own cipher. Naming it here only turns on its `zeroize` feature, which cargo unifies
+# into snow's copy, so the per-message key copy, the derived MAC key buffer and the ChaCha20 state
+# are wiped after use. The pin moves with snow's.
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
+# WHY: our own key types wipe their bytes on drop. The version chacha20poly1305 already resolves.
+zeroize = "=1.9.0"
 thiserror = { workspace = true }
 # `client` feature: the phone-side WebSocket adapter. Off by default so the desktop, which
 # serves through axum, links none of it.
