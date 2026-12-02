@@ -2864,7 +2864,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
         let mut lines = github_output(&pkgs, &p, &rule);
         if let Some(head) = carry_head {
-            lines = carried(root, &pkgs, &resolved_base, head, &lines);
+            lines = carried(root, &pkgs, head, &lines);
         }
         lines.extend(push_base_line);
         for line in lines {
@@ -2877,13 +2877,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 /// The main plan's `lines` less what an earlier run of this pull request passed (`carry`). The
 /// repository and the head branch come from the job's `GITHUB_REPOSITORY` and `GITHUB_HEAD_REF`;
 /// with either missing, nothing is carried.
-fn carried(
-    root: &Path,
-    pkgs: &Packages,
-    base: &str,
-    head: String,
-    lines: &[String],
-) -> Vec<String> {
+fn carried(root: &Path, pkgs: &Packages, head: String, lines: &[String]) -> Vec<String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let (Some(repo), Some(branch)) = (env("GITHUB_REPOSITORY"), env("GITHUB_HEAD_REF")) else {
         eprintln!(
@@ -2901,7 +2895,6 @@ fn carried(
         repo,
         branch,
         head,
-        base: base.to_owned(),
     };
     let outcome = carry::carry(&edges, lines);
     for note in &outcome.notes {

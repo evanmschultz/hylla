@@ -42,18 +42,22 @@
 # THE CARRY. A push to a pull request runs only what changed since an earlier run passed it. The
 # changes job reads, with its own token (`actions: read`), this workflow's completed runs of the
 # pull request's branch, newest first, only those whose head is an ancestor of the new head, at
-# most ten. A job, or a group that passes together (rust build, lsp tools and the six partitions,
-# all eight green), is carried when its newest verdict in those runs is a pass on head E and the
-# map's plan of the change from E to the tree under test does not select it; main's changes since
-# E are in that change. A failure ends the walk; a skip, or a cancel together with its whole run,
-# says nothing, so a job carried once can be carried again from the run where it truly ran. A
-# carried job is skipped, and `gate` names it in the run's summary with E and the run. A job that
-# runs runs its whole pull request scope. Never carried: `quick` (its scans judge advisories that
+# most ten. A job, a group that passes together (rust build, lsp tools and the six partitions,
+# all eight green), or one of frontend's two steps (each run by its own output, judged by the
+# step's own conclusion), is carried when its newest verdict in those runs is a pass on head E and
+# the map's plan of the change from E to the tree under test does not select it; main's changes
+# since E are in that change. A failure ends the walk; a skip, or a cancel together with its whole
+# run, says nothing, so a job carried once can be carried again from the run where it truly ran. A
+# pass on a run's second or later attempt is never carried, since every rerun is named on landing;
+# nor is a lint pass from a run that started on an earlier UTC day, since lint fails an advisory
+# ignore whose date has come. A carried job is skipped, and `gate` names it, or its half, in the
+# run's summary with E and the run. A job that runs runs its whole pull request scope. Never carried: `quick` (its scans judge advisories that
 # change with the world, and it takes a minute), anything on a push to main or a run by hand, and
 # anything after a change to this file, to xtask or to a path the map cannot place, since the map
 # selects every job for those. Any doubt carries nothing: a failed or partial API read, a force
-# push, a main that changed a file and changed it back. xtask/src/gate_map/carry.rs holds the rule
-# and its tests.
+# push, a tree under test that is not the pull request's head merged into main, a main that changed
+# a file and changed it back (every commit of main's first-parent chain since E's merge-base, a
+# merge's own resolution included). xtask/src/gate_map/carry.rs holds the rule and its tests.
 # THE PUSH. A push to main runs only what changed since the newest push run of main that passed,
 # as a pull request runs what changed since its base. `gate-plan --since-green` reads, with the
 # same token, this workflow's completed push runs of main, newest first, at most twenty, and plans

@@ -1044,13 +1044,20 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   (the developer's ruling on card 8ea1e833). What no file check can see goes to the nightly too:
   a change outside a gated file that breaks code inside a gate elsewhere, and the platform's
   run-time checks. On demand they run for every package. Its job `gate` is the one check to
-  require. On a pull request a job, or the test build with its six partitions as one group, that
-  an earlier run of the same pull request passed on an ancestor head does not run again when the
-  map's plan of the change from that head to the tree under test, main's changes included, does
-  not select it; a failure in a newer run, a failed or partial read of the earlier runs, a force
-  push or a main that changed a file and changed it back carries nothing
-  (`xtask/src/gate_map/carry.rs`). `gate` names each carried job, the commit it passed on and the
-  run in the run's summary. Never carried: `quick` with its dependency scans, a push to main, a
+  require. On a pull request a job, the test build with its six partitions as one group, or one
+  of the frontend job's two steps, that an earlier run of the same pull request passed on an
+  ancestor head does not run again when the map's plan of the change from that head to the tree
+  under test, main's changes included, does not select it. A frontend step is judged by its own
+  conclusion, since a green job may have run only the other step. Nothing is carried from a pass
+  on a run's second or later attempt, since every rerun is named on landing, nor a lint pass from
+  a run that started on an earlier UTC day, since lint fails an advisory ignore whose date has
+  come. A failure in a newer run, a failed or partial read of the earlier runs, a force push, a
+  tree under test that is not the pull request's head merged into main, or a main that changed a
+  file and changed it back (every commit of main's first-parent chain counted, a merge's own
+  resolution included) carries nothing (`xtask/src/gate_map/carry.rs`). The packages a carried
+  test or mac-crates run covered are not read back from its run: a package in today's scope that
+  it did not cover was reached by a path changed since, and that change selects the job. `gate`
+  names each carried job, or step, the commit it passed on and the run in the run's summary. Never carried: `quick` with its dependency scans, a push to main, a
   run by hand, and every job after a change to the workflow, to xtask or to a path the map cannot
   place. A push to main runs only what changed since the newest push run of main that passed, as
   a pull request runs what changed since its base: `gate-plan --since-green` reads at most twenty
