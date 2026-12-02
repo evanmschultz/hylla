@@ -48,8 +48,10 @@ export interface CodeFlowCappedHub {
 
 /** What the walk's bounds cut; all zero, false and empty when the answer is whole. */
 export interface CodeFlowTruncation {
-  /** A node at the hop limit still had an edge to follow. */
-  readonly depth_limited: boolean;
+  /** A node at the up side's hop limit still had an edge to follow. */
+  readonly depth_limited_up: boolean;
+  /** A node at the down side's hop limit still had an edge to follow. */
+  readonly depth_limited_down: boolean;
   /** Nodes the node limit kept out, at least. */
   readonly nodes_cut: number;
   /** Edges to those nodes, at least. */

@@ -541,7 +541,8 @@ describe("flowView", () => {
     nodes: [],
     edges: [],
     truncation: {
-      depth_limited: false,
+      depth_limited_up: false,
+      depth_limited_down: false,
       nodes_cut: 0,
       edges_cut: 0,
       capped_hubs: [],

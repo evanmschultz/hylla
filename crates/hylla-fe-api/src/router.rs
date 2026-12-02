@@ -633,9 +633,10 @@ async fn graph_view(
     Ok(Json(state.api.graph_view(q).await?))
 }
 
+/// `WireJson`: an unknown key, inside `request` too, is the typed 400 naming it.
 async fn flow_view(
     State(state): State<RouterState>,
-    Json(q): Json<FlowViewQuery>,
+    WireJson(q): WireJson<FlowViewQuery>,
 ) -> Result<Json<FlowView>, FeError> {
     Ok(Json(state.api.flow_view(q).await?))
 }
@@ -7509,6 +7510,41 @@ mod tests {
                 &serde_json::json!(crate::card_write::recipient_refusal(&not_alive).error),
                 &serde_json::json!(not_alive.to_string()),
             ),
+            "{refused}"
+        );
+    }
+
+    /// A key the flow request does not know, inside `request` too, is the
+    /// typed 400 naming it, never axum's plaintext 422.
+    #[tokio::test]
+    async fn flow_view_refuses_an_unknown_key_with_a_typed_400_naming_it() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let (status, refused) = post_json(
+            &app,
+            "/flow_view",
+            serde_json::json!({
+                "scope": "Corpus",
+                "request": { "focus": "a/focus", "hops_upp": 3 },
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("hops_upp")),
             "{refused}"
         );
     }

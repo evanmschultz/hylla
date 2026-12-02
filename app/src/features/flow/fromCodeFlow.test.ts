@@ -37,7 +37,8 @@ const calls = (from: string, to: string): CodeFlowEdge => ({
 });
 
 const COMPLETE = {
-  depth_limited: false,
+  depth_limited_up: false,
+  depth_limited_down: false,
   nodes_cut: 0,
   edges_cut: 0,
   capped_hubs: [],
@@ -329,12 +330,20 @@ describe("codeFlowLeftOut", () => {
         words: ["The focus node is not in the graph at this time."],
       },
       {
-        name: "the hop limit",
+        name: "the hop limit up",
         flow: {
           ...answer([], []),
-          truncation: { ...COMPLETE, depth_limited: true },
+          truncation: { ...COMPLETE, depth_limited_up: true },
         },
-        words: ["More nodes lie past the hops shown."],
+        words: ["More nodes lie past the hops shown on the up side."],
+      },
+      {
+        name: "the hop limit down",
+        flow: {
+          ...answer([], []),
+          truncation: { ...COMPLETE, depth_limited_down: true },
+        },
+        words: ["More nodes lie past the hops shown on the down side."],
       },
       {
         name: "one node and one edge cut",
@@ -352,14 +361,16 @@ describe("codeFlowLeftOut", () => {
         flow: {
           ...answer([], []),
           truncation: {
-            depth_limited: true,
+            depth_limited_up: true,
+            depth_limited_down: true,
             nodes_cut: 4,
             edges_cut: 7,
             capped_hubs: [{ id: "f", side: "down", shown: 40 }],
           },
         },
         words: [
-          "More nodes lie past the hops shown.",
+          "More nodes lie past the hops shown on the up side.",
+          "More nodes lie past the hops shown on the down side.",
           "At least 4 more nodes past the node limit.",
           "At least 7 more edges to those nodes are not drawn.",
         ],

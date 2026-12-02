@@ -72,7 +72,10 @@ impl FlowMode {
 
 /// What the caller asks for. Each limit left out takes its default, and each one
 /// given is clamped to its range; [`FlowRequest::bounds`] says what was used.
+/// An unknown key is refused naming it, so a misspelt limit never reads as its
+/// default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FlowRequest {
     /// The node the flow centres on.
     pub focus: NodeId,
@@ -185,9 +188,12 @@ pub struct FlowCappedHub {
 /// What the bounds cut. All zero, `false` and empty means the flow is whole.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FlowTruncation {
-    /// A node at a side's hop limit still had an edge to a node not shown, or
-    /// more edges than the edge cap; one flag for both sides.
-    pub depth_limited: bool,
+    /// A node at the up side's hop limit still had an edge to a node not shown,
+    /// or more incoming edges than the edge cap.
+    pub depth_limited_up: bool,
+    /// A node at the down side's hop limit still had an edge to a node not
+    /// shown, or more outgoing edges than the edge cap.
+    pub depth_limited_down: bool,
     /// Distinct nodes the node limit kept out of the flow; none of them is shown.
     /// A lower bound: a cut node is never expanded.
     pub nodes_cut: usize,
@@ -196,8 +202,8 @@ pub struct FlowTruncation {
     pub edges_cut: usize,
     /// Each node and side whose edges the edge cap stopped reading while the walk
     /// went on past the node, in the order met, the down side first within a hop.
-    /// A node at its side's hop limit is never one: `depth_limited` says more
-    /// lies beyond it.
+    /// A node at its side's hop limit is never one: that side's `depth_limited_*`
+    /// flag says more lies beyond it.
     pub capped_hubs: Vec<FlowCappedHub>,
 }
 
@@ -317,7 +323,8 @@ pub async fn flow_view(
     }
 
     let mut truncation = FlowTruncation {
-        depth_limited: pass.depth_limited.iter().any(|limited| *limited),
+        depth_limited_up: pass.depth_limited[UP],
+        depth_limited_down: pass.depth_limited[DOWN],
         ..FlowTruncation::default()
     };
     let cut: HashSet<&NodeId> = pass
@@ -488,8 +495,8 @@ impl Pass {
 /// Walks both sides from `focus`, one hop at a time, the down side first.
 ///
 /// A node at a side's last hop is read too, for its edges to shown nodes and to
-/// learn whether more lies past the hop limit; that is `depth_limited`, never a
-/// capped hub.
+/// learn whether more lies past the hop limit; that is the side's
+/// `depth_limited_*` flag, never a capped hub.
 async fn walk(
     reads: &mut Reads<'_>,
     focus: &NodeId,
@@ -712,6 +719,24 @@ mod tests {
             max_nodes: None,
             max_edges_per_node: None,
         }
+    }
+
+    /// A key the request does not know is refused naming it, so a misspelt
+    /// limit never reads as its default; a key left out still takes it.
+    #[test]
+    fn a_request_refuses_an_unknown_key_and_defaults_an_absent_one() {
+        let focus = node("focus").core.id;
+        let refused = serde_json::from_value::<FlowRequest>(serde_json::json!({
+            "focus": focus,
+            "hops_upp": 3,
+        }))
+        .expect_err("an unknown key is refused")
+        .to_string();
+        assert!(refused.contains("hops_upp"), "{refused}");
+
+        let bare: FlowRequest = serde_json::from_value(serde_json::json!({ "focus": focus }))
+            .expect("the focus alone parses");
+        assert_eq!(bare, ask(&node("focus")));
     }
 
     async fn flow(storage: &dyn Storage, request: &FlowRequest) -> FlowView {
@@ -1355,7 +1380,8 @@ mod tests {
             assert_eq!(
                 view.truncation,
                 FlowTruncation {
-                    depth_limited: true,
+                    depth_limited_up: !down,
+                    depth_limited_down: down,
                     ..FlowTruncation::default()
                 },
                 "{case}"

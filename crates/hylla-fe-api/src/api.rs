@@ -1318,10 +1318,12 @@ impl FeApi for LiveFeApi {
         checked_scope(&q.scope)?;
         // The head, as `graph_stats` reads it: only open rows hold `i64::MAX`.
         let at = hylla_model::SnapshotPredicate::At(Snapshot::new(i64::MAX));
-        Ok(
-            hylla_search::analytics::flow_view(self.storage.as_ref(), &q.scope, at, &q.request)
-                .await?,
-        )
+        hylla_search::analytics::flow_view(self.storage.as_ref(), &q.scope, at, &q.request)
+            .await
+            .map_err(|error| match error {
+                hylla_search::SearchError::Storage(error) => FeError::Storage(error),
+                other => FeError::Search(other),
+            })
     }
 
     async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError> {
@@ -1810,6 +1812,18 @@ mod tests {
                 return futures::stream::once(async move { Err(refusal) }).boxed();
             }
             self.inner.nodes(q)
+        }
+        fn node_labels_by_ids(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            snapshot: Option<hylla_model::SnapshotPredicate>,
+        ) -> BoxStream<'_, Result<hylla_storage::NodeLabelRow, StorageError>> {
+            if let Some(artifact) = &self.refuse_node_reads {
+                let refusal = StorageError::ArtifactNotFound(artifact.clone());
+                return futures::stream::once(async move { Err(refusal) }).boxed();
+            }
+            self.inner.node_labels_by_ids(scope, ids, snapshot)
         }
         async fn nodes_page(
             &self,
@@ -2380,6 +2394,12 @@ mod tests {
             .expect_err("an unknown key is refused")
             .to_string();
         assert!(refused.contains("include_concept_groups"), "{refused}");
+        let mut misspelt = wire.clone();
+        misspelt["request"]["hops_upp"] = serde_json::json!(3);
+        let refused = serde_json::from_value::<FlowViewQuery>(misspelt)
+            .expect_err("an unknown key inside the request is refused")
+            .to_string();
+        assert!(refused.contains("hops_upp"), "{refused}");
 
         let view = api
             .flow_view(serde_json::from_value(wire).expect("the app's request parses"))
@@ -2424,7 +2444,13 @@ mod tests {
         );
         assert_eq!(
             keys(&v["truncation"]),
-            sorted(&["depth_limited", "nodes_cut", "edges_cut", "capped_hubs"])
+            sorted(&[
+                "depth_limited_up",
+                "depth_limited_down",
+                "nodes_cut",
+                "edges_cut",
+                "capped_hubs"
+            ])
         );
         assert_eq!(v["focus"], serde_json::json!(focus.core.id));
         assert_eq!(v["missing_focus"], serde_json::json!(false));
@@ -3130,6 +3156,35 @@ mod tests {
         assert!(
             matches!(&error, FeError::Storage(StorageError::ArtifactNotFound(missing)) if *missing == artifact),
             "graph_stats changed the storage error's variant: {error:?}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A storage refusal under the flow read stays a storage error, so an
+    /// unknown artifact answers 404, as `graph_view` answers it.
+    #[tokio::test]
+    async fn flow_view_keeps_a_storage_refusal_a_storage_error() {
+        let artifact = artifact();
+        let spy = DrainSpy::refusing_node_reads(store().await, artifact.clone());
+        let api = LiveFeApi::new(Arc::new(spy));
+        let focus = node(&artifact, "a.rs#focus", "code.function_item", "focus");
+        let error = api
+            .flow_view(FlowViewQuery {
+                scope: Scope::Artifact(artifact.clone()),
+                request: hylla_search::analytics::FlowRequest {
+                    focus: focus.core.id,
+                    mode: hylla_search::analytics::FlowMode::Calls,
+                    hops_up: None,
+                    hops_down: None,
+                    max_nodes: None,
+                    max_edges_per_node: None,
+                },
+            })
+            .await
+            .expect_err("the store refused the read");
+        assert!(
+            matches!(&error, FeError::Storage(StorageError::ArtifactNotFound(missing)) if *missing == artifact),
+            "flow_view changed the storage error's variant: {error:?}"
         );
         assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
     }

@@ -156,7 +156,10 @@ export function codeFlowLeftOut(flow: CodeFlow): string[] {
   const cut = flow.truncation;
   if (flow.missing_focus)
     words.push("The focus node is not in the graph at this time.");
-  if (cut.depth_limited) words.push("More nodes lie past the hops shown.");
+  if (cut.depth_limited_up)
+    words.push("More nodes lie past the hops shown on the up side.");
+  if (cut.depth_limited_down)
+    words.push("More nodes lie past the hops shown on the down side.");
   if (cut.nodes_cut > 0)
     words.push(
       `At least ${count(cut.nodes_cut, "more node", "more nodes")} past the node limit.`,
