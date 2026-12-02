@@ -342,8 +342,9 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
 }
 
 /// Every `.rs` under `tests/`, named by its path below it with `/`: the suites
-/// at the top, and the shared modules they declare (`background/mod.rs`),
-/// whose names for `Command` reach every suite using them.
+/// at the top and in the one program `it/` (named as if at the top), and the
+/// shared modules they declare (`background/mod.rs`), whose names for
+/// `Command` reach every suite using them.
 fn suites() -> Vec<(String, String)> {
     let top = Path::new(hylla_config::source_root::test_package_dir_str()).join("tests");
     let mut files = Vec::new();
@@ -355,7 +356,8 @@ fn suites() -> Vec<(String, String)> {
                 dirs.push(path);
             } else if path.extension().is_some_and(|e| e == "rs") {
                 let name = path
-                    .strip_prefix(&top)
+                    .strip_prefix(top.join("it"))
+                    .or_else(|_| path.strip_prefix(&top))
                     .expect("a path under tests/")
                     .components()
                     .map(|c| c.as_os_str().to_str().expect("a utf-8 name"))

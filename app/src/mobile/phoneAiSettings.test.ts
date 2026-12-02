@@ -11,7 +11,7 @@ vi.mock("sonner", () => ({ toast }));
 /**
  * Every command the page sent the desktop, at the IPC boundary. The desktop
  * registers `open_settings_window` in its shipped handler list, which
- * `app/src-tauri/tests/shipped_commands.rs` locks.
+ * `app/src-tauri/tests/it/shipped_commands.rs` locks.
  */
 let invoked: [string, unknown][] = [];
 const runtime = () =>

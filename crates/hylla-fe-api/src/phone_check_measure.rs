@@ -26,7 +26,7 @@ const COLUMNS: [&str; 3] = ["todo", "doing", "done"];
 /// Payload rows a check reads after one write of each kind, and a card open
 /// reads, at every board size this measures: today's cost, as a ratchet. A
 /// count that grows fails; one that falls fails until its budget is lowered.
-/// `crates/hylla-work/tests/board_size_budget.rs` holds the other hot reads.
+/// `crates/hylla-work/tests/it/board_size_budget.rs` holds the other hot reads.
 const CHECK_ROWS_AFTER_A_COMMENT: u64 = 2;
 const CHECK_ROWS_AFTER_A_MOVE: u64 = 6;
 const CARD_OPEN_ROWS: u64 = 0;

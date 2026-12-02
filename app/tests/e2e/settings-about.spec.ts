@@ -12,7 +12,7 @@ import { installSettingsIpc, SETTINGS_WINDOW } from "./tauri-ipc-mock";
  * reads the corpus, so the mock answers the app, os and CLI-status calls with
  * fixed values and proves nothing about a backend. The CLI
  * install itself is proven against the real binary in
- * `src-tauri/tests/cli_command.rs` and `cli_install.rs`.
+ * `src-tauri/tests/it/cli_command.rs` and `src-tauri/src/cli_install.rs`.
  */
 
 const ABOUT_URL = "/settings.html?tab=about";

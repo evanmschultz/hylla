@@ -31,7 +31,7 @@ hylla-test-support = { path = "../hylla-test-support" }
 # and reports it as evidence about the shipped one. Dev-dep only; acyclic —
 # hylla-workflow carries no hylla-concept edge.
 hylla-workflow = { path = "../hylla-workflow" }
-# WHY: each test binary that opens the adapter asks the engine linked into it which engine it is.
+# WHY: the crate's one test program opens the adapter and asks the engine linked into it which engine it is (see tests/it/engine_guard).
 rusqlite = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
