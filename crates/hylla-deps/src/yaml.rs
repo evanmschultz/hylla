@@ -461,7 +461,8 @@ fn block_text(body: &str, parent: isize, header: &BlockHeader) -> Result<String,
     // at column 0.
     let floor = usize::try_from(parent + 1).unwrap_or(0);
     let indent = match header.indent {
-        Some(m) => usize::try_from(parent).map_or(m, |p| p + m),
+        // `parent` is -1 at the top level, so `|1` there is column 0.
+        Some(m) => usize::try_from(parent.saturating_add_unsigned(m)).unwrap_or(0),
         None => {
             let first = lines
                 .iter()
@@ -983,6 +984,24 @@ mod tests {
                 entry("g", 8, Yaml::List(vec![text("item"), text("z")])),
             ])
         );
+    }
+
+    /// An indentation indicator counts from the node that holds the scalar:
+    /// at the top level that node sits at column -1, so `|1` is column 0.
+    #[test]
+    fn an_indentation_indicator_counts_from_the_parent() {
+        let cases = [
+            ("top level", "--- |1\nfoo\n", text("foo\n")),
+            (
+                "nested",
+                "a: |1\n  foo\n",
+                Yaml::Map(vec![entry("a", 1, text(" foo\n"))]),
+            ),
+        ];
+        for (name, src, want) in cases {
+            let docs = documents(src, FORMAT).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(docs[0].body, want, "{name}");
+        }
     }
 
     /// A leading empty line with more spaces than the first text line is an
