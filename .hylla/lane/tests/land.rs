@@ -12,6 +12,7 @@ use std::fs;
 
 use camino::Utf8PathBuf;
 use common::{Fixture, REFUSED, code, run_ok, stderr, stdout};
+use hylla_lane::free::{POLICY, Policy};
 
 const FIELDS: &str = "number,state,headRefOid,baseRefName,baseRefOid,isCrossRepository,mergeCommit";
 
@@ -474,6 +475,96 @@ fn the_proven_commit_is_pushed_opened_merged_and_checked() {
     assert_eq!(last["result"], "done");
     assert_eq!(last["commit"], m.as_str());
     assert_eq!(last["pr"], 1);
+}
+
+/// The build-trim call freeing `folder` makes under the policy the tool ships with; the empty
+/// policy runs no cargo and leaves the profile folders empty.
+fn want_trims(l: &Land, folder: &Utf8PathBuf) -> Vec<String> {
+    match POLICY {
+        Policy::KeepNewest => vec![format!(
+            "{}|run --locked --quiet --package xtask -- build-trim {folder} --delete",
+            l.fx.main
+        )],
+        Policy::Empty => {
+            assert!(!folder.join("debug/deps").exists(), "{folder} emptied");
+            Vec::new()
+        }
+    }
+}
+
+/// The cargo calls that ran xtask's build-trim.
+fn trims(l: &Land) -> Vec<String> {
+    l.cargo_calls()
+        .into_iter()
+        .filter(|c| c.contains("build-trim"))
+        .collect()
+}
+
+#[test]
+fn a_landing_frees_the_lanes_build_folder_and_keep_build_leaves_it() {
+    for keep in [false, true] {
+        let l = Land::new();
+        let folder = l.fx.builds.join("hylla-build-wt-feat-l");
+        fs::create_dir_all(folder.join("debug/deps")).expect("folder");
+        fs::create_dir_all(l.fx.builds.join("hylla-build-wt-other")).expect("other");
+        let mut args = vec!["--as", "orch"];
+        if keep {
+            args.push("--keep-build");
+        }
+        let out = l.land(&args);
+        assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+        let text = stdout(&out);
+        if keep {
+            assert!(trims(&l).is_empty(), "{:?}", trims(&l));
+            assert!(
+                text.contains("build output: left, as --keep-build asks"),
+                "{text}"
+            );
+        } else {
+            assert_eq!(trims(&l), want_trims(&l, &folder));
+            assert!(
+                text.contains(&format!("build output: {folder} freed 0 MiB")),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lane_free_frees_only_a_landed_lane_and_only_for_an_orch() {
+    let l = Land::new();
+    let folder = l.fx.builds.join("hylla-build-wt-feat-l");
+    fs::create_dir_all(folder.join("debug/deps")).expect("folder");
+    let lane = l.lane.as_str();
+    let main = l.fx.main.clone();
+
+    let out = l.fx.lane(&main, &["free", "--as", "orch", lane]);
+    assert_refused(&out, "holds commits origin/main lacks");
+    assert_refused(
+        &l.fx.lane(&main, &["free", "--as", "astra5c", lane]),
+        "Only an orch may run lane free",
+    );
+    assert_refused(
+        &l.fx.lane(&main, &["free", "--as", "orch", main.as_str()]),
+        "never frees the main checkout's",
+    );
+    assert!(trims(&l).is_empty(), "{:?}", trims(&l));
+
+    let out = l.land(&["--as", "orch", "--keep-build"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(trims(&l).is_empty(), "{:?}", trims(&l));
+    let out = l.fx.lane(&main, &["free", "--as", "orch", lane]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.starts_with(&format!("build output: {folder} freed 0 MiB (")),
+        "{text}"
+    );
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert_eq!(trims(&l), want_trims(&l, &folder));
+    let last = l.last_log();
+    assert_eq!(last["command"], "free");
+    assert_eq!(last["target"], lane);
 }
 
 #[test]

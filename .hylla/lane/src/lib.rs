@@ -9,6 +9,7 @@
 //! a path after `--` with literal pathspecs.
 
 pub mod cmd;
+pub mod free;
 pub mod git;
 pub mod lanes;
 pub mod log;

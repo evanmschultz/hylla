@@ -2,6 +2,7 @@
 
 pub mod commit;
 pub mod cut;
+pub mod free;
 pub mod land;
 pub mod own;
 pub mod release;
@@ -62,7 +63,7 @@ pub fn refuse_open(lane: &Lane) -> Result<()> {
 /// True when lsof finds a file open under `dir`. Exit 0, or any listed file, means open; exit 1
 /// with nothing listed means free; anything else is a failure, so a broken lsof never reads as
 /// free.
-fn has_open_files(dir: &Utf8Path) -> Result<bool> {
+pub(crate) fn has_open_files(dir: &Utf8Path) -> Result<bool> {
     let mut cmd = Command::new(LSOF);
     drop_redirects(&mut cmd);
     let args = ["+D", dir.as_str()];

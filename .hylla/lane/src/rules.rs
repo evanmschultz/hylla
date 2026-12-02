@@ -14,6 +14,7 @@ pub enum Cmd {
     Sync,
     Release,
     Land,
+    Free,
     /// `commit --conclude-merge`: finishing a merge is orch work, unlike a builder's commit.
     ConcludeMerge,
 }
@@ -28,6 +29,7 @@ impl Cmd {
             Self::Sync => "sync",
             Self::Release => "release",
             Self::Land => "land",
+            Self::Free => "free",
             Self::ConcludeMerge => "commit --conclude-merge",
         }
     }
@@ -50,9 +52,13 @@ pub fn decide(name: &SessionName, cmd: Cmd, owner: Option<&str>) -> Result<(), R
             }),
             None => Err(Refusal::NoOwner),
         },
-        Cmd::Cut | Cmd::Own | Cmd::Sync | Cmd::Release | Cmd::Land | Cmd::ConcludeMerge => {
-            Err(Refusal::OrchOnly { cmd: cmd.word() })
-        }
+        Cmd::Cut
+        | Cmd::Own
+        | Cmd::Sync
+        | Cmd::Release
+        | Cmd::Land
+        | Cmd::Free
+        | Cmd::ConcludeMerge => Err(Refusal::OrchOnly { cmd: cmd.word() }),
     }
 }
 
@@ -127,6 +133,14 @@ pub enum Refusal {
     NotALane { path: String },
     #[error("{path} holds commits no branch reaches; give them a branch first.")]
     Unreachable { path: Utf8PathBuf },
+    #[error(
+        "{path} holds commits origin/main lacks, so its build output stays; land them first, then run lane free again."
+    )]
+    NotLanded { path: Utf8PathBuf },
+    #[error(
+        "lane never frees the main checkout's or the gate checkout's build output; name another lane."
+    )]
+    FreeGateOrMain,
     #[error(
         "{head} has no gate proof ({reason}); prove this exact commit, then run lane land again."
     )]
@@ -253,6 +267,8 @@ impl Refusal {
             Self::BranchElsewhere { .. } => "BranchElsewhere",
             Self::NotALane { .. } => "NotALane",
             Self::Unreachable { .. } => "Unreachable",
+            Self::NotLanded { .. } => "NotLanded",
+            Self::FreeGateOrMain => "FreeGateOrMain",
             Self::NoGateProof { .. } => "NoGateProof",
             Self::NotDocsOnly { .. } => "NotDocsOnly",
             Self::NotInstallScript { .. } => "NotInstallScript",
@@ -285,15 +301,16 @@ mod tests {
         SessionName::parse(s).expect("name")
     }
 
-    const ORCH_ONLY: [Cmd; 6] = [
+    const ORCH_ONLY: [Cmd; 7] = [
         Cmd::Cut,
         Cmd::Own,
         Cmd::Sync,
         Cmd::Release,
         Cmd::Land,
+        Cmd::Free,
         Cmd::ConcludeMerge,
     ];
-    const ALL: [Cmd; 8] = [
+    const ALL: [Cmd; 9] = [
         Cmd::Status,
         Cmd::Commit,
         Cmd::Cut,
@@ -301,6 +318,7 @@ mod tests {
         Cmd::Sync,
         Cmd::Release,
         Cmd::Land,
+        Cmd::Free,
         Cmd::ConcludeMerge,
     ];
 

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Parser, Subcommand};
-use hylla_lane::cmd::{commit, cut, land, own, release, status, sync};
+use hylla_lane::cmd::{commit, cut, free, land, own, release, status, sync};
 use hylla_lane::{Done, EXIT_PARTIAL, Error, TOOL, log};
 
 const ABOUT: &str = "The one route for git writes in this repository's worktrees.
@@ -39,10 +39,14 @@ a branch, never forces a push and never passes --admin or --auto. After the merg
 other lane as lane sync --all does and, when the merge changed .hylla/constitutions.json, runs the rules \
 install (cargo run --locked --quiet --package xtask -- constitution install --root <checkout>, \
 answered yes unless its list names a generated file a person changed) from the main checkout for \
-the main checkout and each lane it merged into.
+the main checkout and each lane it merged into. Last, it frees the landed lane's build output \
+(its build folders on /Volumes/HyllaBuild and /Volumes/HyllaGate, never one cargo or any process \
+uses), unless --keep-build; lane free does the same by hand for a lane whose branch landed. A \
+folder left or a freeing that fails never changes the landing's exit code.
 
 Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped, aborted or kept a conflict in a lane, or \
-land's sync or rules install after its merge left work, which it prints; 75 land --hosted found \
+land's sync or rules install after its merge left work, which it prints, or free left a build \
+folder; 75 land --hosted found \
 no hosted gate verdict yet (no run, its gate check queued or running, or its run in flight \
 again) or --wait ran out, and \
 merged nothing; 77 refused by a rule, land --hosted's refused pushed head and a lane ahead of a \
@@ -222,6 +226,23 @@ enum Command {
             value_parser = clap::value_parser!(u64).range(1..=1440)
         )]
         wait_minutes: u64,
+        /// Leave the landed lane's build folders as they are; by default they are freed after
+        /// the merge.
+        #[arg(long)]
+        keep_build: bool,
+    },
+    /// Orch only: free the build output of a lane whose branch landed, as lane land does after
+    /// its merge.
+    ///
+    /// The lane's head must be in origin/main, or add only clean merges of it. Only the lane's
+    /// own build folders directly in /Volumes/HyllaBuild or /Volumes/HyllaGate are touched; a
+    /// folder a cargo build holds or where any process has a file open is left, and named.
+    Free {
+        /// Your board session name (a claim, not a proof).
+        #[arg(long = "as", value_name = "NAME")]
+        name: String,
+        /// The lane's absolute path.
+        path: Utf8PathBuf,
     },
 }
 
@@ -282,6 +303,7 @@ impl Command {
                 (Some(name), "sync", target)
             }
             Self::Release { name, path } => (Some(name), "release", Some(path.to_string())),
+            Self::Free { name, path } => (Some(name), "free", Some(path.to_string())),
             Self::Land {
                 name,
                 docs_only,
@@ -418,6 +440,7 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
             sync::run(cwd, &name, &target, keep_conflict.is_some())
         }
         Command::Release { name, path } => release::run(cwd, &name, &path),
+        Command::Free { name, path } => free::run(cwd, &name, &path),
         Command::Land {
             name,
             docs_only,
@@ -428,6 +451,7 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
             wait_minutes,
             push_head,
             pushed_head,
+            keep_build,
         } => {
             let mode = land_mode(docs_only, install_script, tooling, hosted);
             let wait = wait.then(|| Duration::from_secs(wait_minutes * 60));
@@ -436,7 +460,7 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
                 (false, true) => land::Pick::PushedHead,
                 (false, false) => land::Pick::Plain,
             };
-            return match land::run(cwd, &name, mode, wait, pick) {
+            return match land::run(cwd, &name, mode, wait, pick, keep_build) {
                 Ok((done, landed)) => (
                     Ok(done),
                     Made {

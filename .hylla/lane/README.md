@@ -17,7 +17,7 @@ boundary. The tool cannot see whether a helper (subagent) calls it. A helper nev
 
 ## Who may run what
 
-| Name | status | commit | cut, own, sync, release, land, commit --conclude-merge |
+| Name | status | commit | cut, own, sync, release, land, free, commit --conclude-merge |
 |---|---|---|---|
 | an orch: `orch`, or `orch` followed by digits | yes | yes, in any lane | yes, on any worktree |
 | anyone else | yes | only in the lane recorded as theirs | no |
@@ -85,7 +85,12 @@ Nobody commits on `main` or in the main checkout.
   checkout, the gate's checkout, a lane with any change (untracked files too), a HEAD no branch
   reaches, and a lane where `lsof` finds a file open in it or in its build folders. Worktrunk
   keeps an unmerged branch; its owner record stays with it.
-- `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]] [--push-head | --pushed-head]]`:
+- `lane free --as <orch> <absolute path>`: frees the build output of a lane whose branch landed,
+  as step 8 of `lane land` does, for a lane an orch names by hand. It fetches `origin` and
+  refuses (77) a lane whose HEAD holds a commit `origin/main` lacks, unless every such commit is
+  a merge git redoes with no conflict to the same tree. It refuses the main checkout and the gate's
+  checkout. It prints one line per build folder, as step 8 does, and exits 3 when a folder was left.
+- `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]] [--push-head | --pushed-head]] [--keep-build]`:
   lands the lane's HEAD (H; with `--hosted`, at times origin's tip of the branch, as below) on
   `main` through a pull request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
   files included, have a branch that is not `main`, and not be the main checkout. The steps:
@@ -172,6 +177,35 @@ Nobody commits on `main` or in the main checkout.
      last install. Each prints one line. A lane the sync did not merge, a failed or declined
      install, or a main checkout not on M prints the line orch runs instead. Any of these leaves
      the landing as it is and exits 3.
+  8. Free the landed lane's build output. It runs after every merge this run made or found, in
+     every mode, and never changes the landing's exit code: the merge is done. It frees nothing
+     with `--keep-build` (`build output: left, as --keep-build asks`), when the lane holds
+     commits that did not land (`--pushed-head`), or in the gate's checkout. The folders it looks
+     at are `hylla-build-<lane folder name, lower case>` and its `-tauri` and `-mobile`
+     siblings, directly in `/Volumes/HyllaBuild` and in `/Volumes/HyllaGate`, and the folder
+     the lane's `.hylla/cargo-build.toml` names. Each folder is judged by its real path: it is
+     freed only when it sits directly in one of the two volumes and is named for this lane, and
+     never when it is `hylla-build-main`, a `hylla-stable-*` folder, a link, or a name another
+     worktree's build folders also have. A folder that is not there is passed over. A folder is
+     left when a cargo lock in one of its profile folders is held (tested without waiting, as
+     xtask's `object_prune::hold_cargo_locks` does), or when `lsof +D` finds a file open in it.
+     One line per folder: `build output: <folder> freed N MiB (<what the policy did>)`, or
+     `build output: <folder> left: <why>`; with no folder at all, `build output: no build folder
+     of <lane folder> to free`. `LANE_BUILD_VOLUME` names one folder to look in, in place of both
+     volumes; only the tests set it, and a value that is not an absolute path to an existing
+     folder frees nothing.
+
+     What is freed is one policy, `POLICY` in `src/free.rs`; a switch is that one line. The
+     developer picks between the two:
+     - `KeepNewest` (now): runs `cargo run --locked --quiet --package xtask -- build-trim
+       <folder> --delete` in the main checkout, with the proof's environment and
+       `XTASK_OBJECT_KEEP_PER_CRATE=1`, so each profile folder (`debug`, `release`, and each
+       target triple's) keeps the newest build of each artifact, and what that build was made
+       from, and loses the older ones. That cargo call may build xtask first, outside the run
+       service, as the proof does.
+     - `Empty`: under cargo's locks, removes every entry of each profile folder but cargo's lock
+       files. `CACHEDIR.TAG`, the owner marker `.hylla-build-owner`, `.rustc_info.json` and
+       every folder that is not a profile folder (`doc`, `tmp`) stay.
 
   With `--hosted`, the proof is the hosted gate on GitHub, not a local receipt, and no local
   receipt is asked. Step 2 checks the main checkout but runs no proof yet; steps 3 and 4 push H and
@@ -331,7 +365,9 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 1: a real failure; the message names the command that failed.
 - 2: a usage error.
 - 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named. For
-  `land`, its merge landed but the sync or rules install after it left work; each is named.
+  `land`, its merge landed but the sync or rules install after it left work; each is named. A
+  build folder that step 8 leaves never sets it. For `free`, a build folder was left; each is
+  named.
 - 75: `land --hosted` found no hosted gate verdict yet (no run, its `gate` check queued or
   running, or its run not yet completed), or `--wait` ran out; the branch is pushed and the pull request open, and nothing is
   merged. Run it again later.
@@ -364,7 +400,8 @@ keeps pull requests as files and merges through a seed clone into the bare `orig
 `cargo` prints the proof line the test wrote. Origin's URL reads as a GitHub repository and
 `insteadOf` sends git to the bare `origin`; the stub `gh` refuses any call without that `--repo`. `GH_CONFIG_DIR` is a temp folder and `GH_HOST` an
 invalid host. `LANE_GATE_VOLUME` names an empty folder of the test's own, so the tool sees no
-gate round unless the test holds the gate lock there. `LANE_TEST_POLL_MS` is 0, so each 30 s step
+gate round unless the test holds the gate lock there. `LANE_BUILD_VOLUME` names another empty folder of
+the test's own, so no test frees a real build folder. `LANE_TEST_POLL_MS` is 0, so each 30 s step
 of a hosted wait sleeps no time. Under the key the budget counts steps, not real time: each step
 spends 30 s of it whatever it slept, so a wait looks no more often than with real 30 s steps.
 Only the tests set it; unset, a step sleeps 30 s and the budget runs on the real clock. The test repositories set

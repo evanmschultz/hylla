@@ -156,6 +156,7 @@ pub fn run(
     mode: Mode,
     wait: Wait,
     pick: Pick,
+    keep_build: bool,
 ) -> Result<(Done, Landed)> {
     // One budget for every wait of this run, so a second judged head never waits anew; its clock
     // starts at the first wait, so the reads before it spend none of it.
@@ -252,7 +253,13 @@ pub fn run(
         // A run whose reply was lost may have ended before the work after the merge; it is
         // repeated, and finds done what was done.
         let done = match &landed.merge {
-            Some(merge) => after_merge(&here, &main, merge, &head, kept(&head)),
+            Some(merge) => free_landed(
+                &here,
+                &main,
+                keep_build,
+                kept(&head),
+                after_merge(&here, &main, merge, &head, kept(&head)),
+            ),
             None => done,
         };
         return Ok((done, landed));
@@ -264,14 +271,9 @@ pub fn run(
         return Ok(match landed_under(&gh, git, &branch, &local, &base)? {
             Some((landed_head, landed)) => {
                 let merge = landed.merge.clone().unwrap_or_default();
-                let done = after_merge(
-                    &here,
-                    &main,
-                    &merge,
-                    &landed_head,
-                    Kept::CleanMerges(&local),
-                );
-                (done, landed)
+                let kept = Kept::CleanMerges(&local);
+                let done = after_merge(&here, &main, &merge, &landed_head, kept);
+                (free_landed(&here, &main, keep_build, kept, done), landed)
             }
             None => (Done::All, Landed::default()),
         });
@@ -455,6 +457,7 @@ pub fn run(
     let merge = verify(&gh, &main_git, git, number, &head, &base, proven.as_deref())?;
     println!("landed {head} as {merge} (#{number})");
     let done = after_merge(&here, &main, &merge, &head, kept(&head));
+    let done = free_landed(&here, &main, keep_build, kept(&head), done);
     Ok((
         done,
         Landed {
@@ -764,6 +767,26 @@ fn after_merge(here: &Here, main: &Utf8Path, merge: &str, landed: &str, kept: Ke
         }
     }
     done
+}
+
+/// The last step after a merge: frees the build output of the lane that landed, as
+/// [`crate::free::after_land`] does, unless `--keep-build` asks to keep it, the lane holds
+/// commits that did not land, or it is the gate's checkout. It never changes `done`.
+fn free_landed(here: &Here, main: &Utf8Path, keep_build: bool, kept: Kept<'_>, done: Done) -> Done {
+    let why = if keep_build {
+        Some("as --keep-build asks")
+    } else if matches!(kept, Kept::Unlanded(_)) {
+        Some("since the lane holds commits that did not land")
+    } else if crate::lanes::is_gate(&here.top) {
+        Some("since the gate's checkout keeps its build folders")
+    } else {
+        None
+    };
+    let scope = match why {
+        Some(_) => Err(String::new()),
+        None => crate::free::Scope::read(&here.git, &here.top),
+    };
+    crate::free::after_land(&crate::free::RealEdge { main }, scope, why, done)
 }
 
 /// The install's argv for cargo in the main checkout, so main's own xtask writes `root`'s rules.
@@ -1176,7 +1199,7 @@ const PROOF_ENV_DROPPED: [&str; 6] = [
 ];
 
 /// The proof's cargo call in the main checkout, without the caller's redirects.
-fn proof_command(main: &Utf8Path, args: &[&str]) -> Command {
+pub(crate) fn proof_command(main: &Utf8Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(CARGO);
     drop_redirects(&mut cmd);
     for var in PROOF_ENV_DROPPED {

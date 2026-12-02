@@ -44,6 +44,25 @@ pub const BUILD_PREFIX: &str = "hylla-build-";
 /// Siblings cargo makes beside a build folder for the two Tauri crates.
 pub const BUILD_SIBLINGS: [&str; 2] = ["-tauri", "-mobile"];
 
+/// The two volumes that hold lane build folders, each directly inside.
+pub const BUILD_VOLUMES: [&str; 2] = ["/Volumes/HyllaBuild", "/Volumes/HyllaGate"];
+
+/// Variable that names one folder to look for build folders in, in place of both volumes, as
+/// `GATE_VOLUME_VAR` does for the gate's files. The tests set it to a folder of their own, so
+/// they never free a real build folder. A value that is not an absolute path to an existing
+/// folder frees nothing.
+pub const BUILD_VOLUME_VAR: &str = "LANE_BUILD_VOLUME";
+
+/// The main checkout's build folder, which no lane frees.
+pub const MAIN_BUILD: &str = "hylla-build-main";
+
+/// Name prefix of the stable app's build folders, which no lane frees.
+pub const STABLE_PREFIX: &str = "hylla-stable-";
+
+/// Cargo's lock files in a profile folder. It must agree with xtask's
+/// `object_prune::LOCK_FILES`.
+pub const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
 /// lsof, named by full path so PATH cannot swap it.
 pub const LSOF: &str = "/usr/sbin/lsof";
 
