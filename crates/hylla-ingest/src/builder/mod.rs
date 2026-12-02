@@ -11,8 +11,8 @@
 //! formats (PDF/EPUB) sourced from a `hylla_doc::DocLoader`; `chunk` splits
 //! each page at the declared size into the `doc.Chunk` enrichment tree under
 //! that `doc.Page`; `plain` builds the two routes a declared file
-//! rule picks rather than a parser — the opt-in plain-text split and `.jsonl`
-//! one record per line.
+//! rule picks rather than a parser — the plain-text split for a text file
+//! with no parser and `.jsonl` one record per line.
 
 pub mod chunk;
 pub mod code;

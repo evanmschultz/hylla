@@ -1,8 +1,7 @@
 //! GitHub Actions workflow surface: `.github/workflows/*.yml`/`*.yaml`.
 //!
-//! One of three narrow "surface" walkers — see [`SurfaceWalker`], the
-//! contract shared with [`super::dockerfile::DockerfileWalker`] and
-//! [`super::lockfile::LockfileWalker`] — that mint a single whole-file node
+//! One of two narrow "surface" walkers — see [`SurfaceWalker`], the
+//! contract shared with [`super::lockfile::LockfileWalker`] — that mint a single whole-file node
 //! per matched file, independent of the main structural ingest walk in
 //! [`crate::walker`]. CI workflow YAML is a build-surface artifact the
 //! cross-surface vulnerability JOIN needs
@@ -23,9 +22,8 @@ use crate::builder::BuildOutput;
 use crate::source::SourceTree;
 use crate::surfaces::locator::whole_file_locator;
 
-/// Shared contract for the three build-surface walkers
-/// ([`GhActionsWalker`], [`super::dockerfile::DockerfileWalker`],
-/// [`super::lockfile::LockfileWalker`]): each scans a repo root for its own
+/// Shared contract for the two build-surface walkers
+/// ([`GhActionsWalker`], [`super::lockfile::LockfileWalker`]): each scans a repo root for its own
 /// narrow, literal file pattern and mints one whole-file node per match —
 /// no containment tree, no registry-backed rename tracking, since these are
 /// flat build-surface artifacts rather than decl-level source.

@@ -1,6 +1,5 @@
-//! bage-driven structural ingest for Hylla.
-//!
-//! Scaffold stub — the wave-2 build fills this crate.
+//! bage-driven structural ingest for Hylla: the walk, the builders, the
+//! language-server passes and the pipeline that applies their graph.
 
 pub mod ask_again;
 pub mod builder;
@@ -9,6 +8,7 @@ pub mod carryover;
 pub mod code_only;
 mod committed_ignore;
 pub mod content_runtime;
+pub mod doc_links;
 pub mod embedding;
 pub mod evict_inventory;
 pub mod git;
@@ -47,14 +47,13 @@ pub mod source;
 pub mod split;
 pub mod unchanged;
 pub mod surfaces {
-    //! Build-surface walkers: `.github/workflows` CI, `Dockerfile`s, and
-    //! dependency lockfiles — flat, whole-file nodes for build artifacts the
+    //! Build-surface walkers: `.github/workflows` CI and dependency
+    //! lockfiles — flat, whole-file nodes for build artifacts the
     //! cross-surface vulnerability JOIN needs, independent of the main
     //! structural ingest walk. See [`gh_actions::SurfaceWalker`] for the
     //! shared contract.
 
     pub(crate) mod classify;
-    pub mod dockerfile;
     pub mod gh_actions;
     mod locator;
     pub mod lockfile;
@@ -73,7 +72,7 @@ pub use code_only::{
 };
 pub use content_runtime::{
     ContentRuntimeError, DeclaredEmbedder, EMBED_CONTENT_ALGO, declared_key_variable,
-    resolve_content_embedding_runtime, resolve_declared_embedder,
+    resolve_content_embedding_runtime, resolve_declared_embedder, resolve_ingest_split_size,
 };
 pub use embedding::{EmbeddingUnits, EmbeddingUnitsError};
 pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};
@@ -103,10 +102,10 @@ pub use refutation::{
     dependants_of, mark_refuted, review_due_nodes,
 };
 pub use report::{
-    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap,
-    ImplementsGapReason, IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap,
-    ReExportGapReason, STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
-    StructuralOnlyReport, UnchangedReport, UnservedLanguage,
+    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, DocLinkReport,
+    ImplementsGap, ImplementsGapReason, IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport,
+    ReExportGap, ReExportGapReason, STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason,
+    SkippedFile, StructuralOnlyReport, UnchangedReport, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,
@@ -120,18 +119,16 @@ pub use split::{
     ClusterOverSize, SplitError, SplitIdCollision, SplitReport, SplitSize, SplitSizeError,
     SplitUnit, split_oversized_content, split_oversized_units,
 };
-pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
 };
 pub use unparseable::{
-    ArtifactTypeCover, PLAIN_TEXT_OPT_IN, PlainTextNeedsSplitSize, Refused, TextRouteRefusal,
-    TypeDoesNotCover, TypeSplitMismatch, UncoveredKind, Unparseable, UnparseableFormat,
-    UnparseableReason, UnservedLayout, UnsupportedLanguage, UnsupportedLanguageFiles,
-    paste_ignores,
+    ArtifactTypeCover, Refused, TextRouteRefusal, TypeDoesNotCover, TypeSplitMismatch,
+    UncoveredKind, Unparseable, UnparseableFormat, UnparseableReason, UnservedLayout,
+    UnsupportedLanguage, UnsupportedLanguageFiles, paste_ignores,
 };
 pub use walker::{
     Walk, WalkError, WalkedFile, folder_files, project_files, walk, walk_declared, walk_source,
-    walk_source_declared, walk_source_routed,
+    walk_source_declared,
 };

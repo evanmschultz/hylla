@@ -1,5 +1,5 @@
 //! [`communities`] — topological community detection over the corpus graph at
-//! one pin: the hierarchical map equation ([`mapeq::detect`], DL-309) run on
+//! one pin: the hierarchical map equation ([`mapeq::detect`]) run on
 //! the weighted [`community_projection`].
 //!
 //! Computed on demand and stored nowhere, so a result is always the graph at
@@ -298,6 +298,7 @@ mod tests {
             .collect();
         out.extend(hylla_model::DEPENDENCY_VERBS);
         out.push(hylla_model::edge::ANNOTATES_VERB);
+        out.push(hylla_model::edge::LINKS_TO_VERB);
         out.push(hylla_deps::nav::DEPENDS_ON_KIND);
         out.extend(["cites", "retracts", "corrects", "concern", "reinstates"]);
         out
@@ -452,7 +453,7 @@ mod tests {
     }
 
     /// A recursive call is dropped and counted before detection, which refuses
-    /// self links outright (DL-402 item 3).
+    /// self links outright.
     #[tokio::test]
     async fn a_self_link_never_reaches_detection() {
         let p = planted(|a, _| vec![edge(&a[0], &a[0], "calls")]).await;
@@ -519,15 +520,16 @@ mod tests {
         );
     }
 
-    /// A finding's `flags` row and a demoted analogy candidate are written by
-    /// shipped code into the scopes detection reads, so detection must run on
-    /// them with no declaration.
+    /// A finding's `flags` row, a demoted analogy candidate and a doc's
+    /// `links-to` row are written by shipped code into the scopes detection
+    /// reads, so detection must run on them with no declaration.
     #[tokio::test]
     async fn labels_shipped_code_writes_need_no_override() {
         let p = planted(|a, b| {
             vec![
                 edge(&a[0], &b[2], "flags"),
                 edge(&a[1], &b[1], "analogous-to-candidate"),
+                edge(&a[2], &b[2], hylla_model::edge::LINKS_TO_VERB),
             ]
         })
         .await;

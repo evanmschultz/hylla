@@ -918,7 +918,7 @@ fn reingest_contained_group(
 /// every section inside the changed range has no post-edit match, which reads
 /// as "deleted" and closes it.
 fn parse_post_blocks(edit: &EditResult, post_bytes: &[u8]) -> Result<Vec<Block>, ReingestError> {
-    let lang = Lang::for_path(&edit.path);
+    let lang = Lang::for_file(&edit.path, post_bytes);
     if lang == Lang::Markdown {
         let sections = hylla_ingest::builder::markdown_sections(post_bytes).map_err(|source| {
             ReingestError::Parse {

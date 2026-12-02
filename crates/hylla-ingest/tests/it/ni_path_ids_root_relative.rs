@@ -24,7 +24,7 @@ fn artifact() -> ArtifactRef {
 }
 
 /// A function calling another plus a cross-file import (edges), a directory
-/// of Markdown files, and one file per build surface.
+/// of Markdown files, one file per build surface, and a Dockerfile.
 fn fixture() -> Files {
     BTreeMap::from([
         (
@@ -289,6 +289,22 @@ const PAIRS: &[(&str, Option<&str>)] = &[
     ("github.com/me/rootrel@main/Cargo.lock", Some("Cargo.lock")),
     ("github.com/me/rootrel@main/Dockerfile", Some("Dockerfile")),
     (
+        "github.com/me/rootrel@main/#content:Dockerfile/from_instruction:a6b392c2a326f364:0",
+        None,
+    ),
+    (
+        "github.com/me/rootrel@main/Dockerfile/#from_instruction-0",
+        None,
+    ),
+    (
+        "github.com/me/rootrel@main/Dockerfile/#interstitial:0",
+        Some("Dockerfile"),
+    ),
+    (
+        "github.com/me/rootrel@main/Dockerfile/anonymous",
+        Some("Dockerfile"),
+    ),
+    (
         "github.com/me/rootrel@main/deps-package/cargo/rootrel/0.1.0",
         None,
     ),
@@ -381,6 +397,11 @@ const EDGES: &[&str] = &[
     // two Rust files directly.
     "github.com/me/rootrel@main-[contains:-]->github.com/me/rootrel@main/src/lib.rs",
     "github.com/me/rootrel@main-[contains:-]->github.com/me/rootrel@main/src/util.rs",
+    // A Dockerfile declares no container either, and holds its instruction
+    // and the line break after it.
+    "github.com/me/rootrel@main-[contains:-]->github.com/me/rootrel@main/Dockerfile",
+    "github.com/me/rootrel@main/Dockerfile-[contains:-]->github.com/me/rootrel@main/Dockerfile/#interstitial:0",
+    "github.com/me/rootrel@main/Dockerfile-[contains:-]->github.com/me/rootrel@main/Dockerfile/anonymous",
     "github.com/me/rootrel@main/docs/guide.md-[contains:-]->github.com/me/rootrel@main/docs/guide.md/guide",
     "github.com/me/rootrel@main/docs/guide.md/guide-[contains:-]->github.com/me/rootrel@main/docs/guide.md/guide/setup",
     "github.com/me/rootrel@main/docs/notes.md-[contains:-]->github.com/me/rootrel@main/docs/notes.md/notes",

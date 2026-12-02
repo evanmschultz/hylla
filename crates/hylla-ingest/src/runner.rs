@@ -5,6 +5,8 @@
 //! accumulate per-file output instead of re-deriving the
 //! bage-vs-markdown-vs-doc fork [`crate::router::route`] already decided.
 
+use bage::inspect::OpenedFile;
+use bage::markdown::{Link, extract_markdown_spans};
 use bage::parser::Lang;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_doc::DocLoader;
@@ -17,6 +19,7 @@ use crate::builder::doc::{DocBuildError, DocBuilder, MarkdownSection};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::plain::{self, TextRouteError};
 use crate::builder::registry::NodeLookup;
+use crate::doc_links::DocLinks;
 use crate::parser::{FileFacts, FileParser, ParseFileError, ParsedFile};
 use crate::plan::MintedKinds;
 use crate::router::Route;
@@ -68,16 +71,6 @@ where
         path: Utf8PathBuf,
         #[source]
         source: std::io::Error,
-    },
-    /// A plain-text file reached the build with no declared split size. The
-    /// pipeline refuses such a walk before any write; a direct caller meets
-    /// this.
-    #[error(
-        "{path} is routed to the plain-text split, which needs a declared split size and none is set"
-    )]
-    NoSplitSize {
-        /// The plain-text file.
-        path: Utf8PathBuf,
     },
 }
 
@@ -138,6 +131,9 @@ pub struct FileBuildOutput {
     /// Each declaration node's name start, where a language server is asked
     /// about it (code route only).
     pub name_starts: Vec<(NodeId, u64)>,
+    /// A Markdown file's links, placed in its blocks; joined to their targets
+    /// once every file is built (Markdown route only).
+    pub doc_links: Option<DocLinks>,
 }
 
 /// One walked file's outcome. A file that cannot be built is an error, never
@@ -160,8 +156,10 @@ pub enum FileOutcome {
 ///
 /// The file's bytes come from `source` (the declared branch's blob, or the
 /// disk file for a non-git root) and are keyed on root-relative
-/// `walked.path`. `split` is the declared size a paged document's text is
-/// chunked at, under the type's `splitter`; `None` keeps each page one chunk.
+/// `walked.path`, unless `held` carries them: a text-route file the caller
+/// already read and checked is built from those bytes and not read again.
+/// `split` is the size a paged document's text and a plain-text file are cut
+/// at, under the type's `splitter` for pages.
 ///
 /// # Errors
 /// Propagates [`RunFileError`] from whichever builder this route dispatches
@@ -176,7 +174,8 @@ pub async fn run_file<R, L, B>(
     version: Snapshot,
     source: &SourceTree,
     walked: &WalkedFile,
-    split: Option<SplitSize>,
+    held: Option<Vec<u8>>,
+    split: SplitSize,
     splitter: Splitter,
 ) -> Result<FileOutcome, RunFileError<R::Error, L::Error>>
 where
@@ -198,7 +197,7 @@ where
                     source,
                 })?;
             let out = DocLoadBuilder::new(loader)
-                .with_split(split, splitter)
+                .with_split(Some(split), splitter)
                 .build_bytes(artifact, version, &walked.path, bytes, blobs)
                 .await?;
             let blobs_stored = u64::from(out.raw.is_some()) + out.pages.len() as u64;
@@ -207,33 +206,33 @@ where
                 edges: out.edges,
                 blobs_stored,
                 name_starts: Vec::new(),
+                doc_links: None,
             }))
         }
         FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(
             run_bage_file(parser, code_reader, artifact, version, source, walked).await?,
         )),
         text_route @ (FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv) => {
-            let src = source
-                .read(&walked.path)
-                .map_err(|source| RunFileError::Read {
-                    path: walked.path.clone(),
-                    source,
-                })?;
+            let src = match held {
+                Some(src) => src,
+                None => source
+                    .read(&walked.path)
+                    .map_err(|source| RunFileError::Read {
+                        path: walked.path.clone(),
+                        source,
+                    })?,
+            };
             let out = match text_route {
                 FileBuilder::Jsonl => plain::build_jsonl(artifact, version, &walked.path, &src)?,
                 FileBuilder::Dotenv => plain::build_dotenv(artifact, version, &walked.path, &src)?,
-                _ => {
-                    let size = split.ok_or_else(|| RunFileError::NoSplitSize {
-                        path: walked.path.clone(),
-                    })?;
-                    plain::build_plain_text(artifact, version, &walked.path, &src, size)?
-                }
+                _ => plain::build_plain_text(artifact, version, &walked.path, &src, split)?,
             };
             Ok(FileOutcome::Built(FileBuildOutput {
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored: 0,
                 name_starts: Vec::new(),
+                doc_links: None,
             }))
         }
     }
@@ -361,10 +360,12 @@ pub(crate) enum ParsedBage {
         parsed: Box<ParsedFile>,
         facts: Option<FileFacts>,
     },
-    /// Markdown's bytes and the heading sections read off its one parse.
+    /// Markdown's bytes and the heading sections and links read off its one
+    /// parse.
     Section {
         src: Vec<u8>,
         sections: Vec<MarkdownSection>,
+        links: Vec<Link>,
     },
 }
 
@@ -385,6 +386,38 @@ impl ParsedBage {
             Self::Section { sections, .. } => crate::builder::doc::minted_kinds(sections),
         }
     }
+}
+
+/// The heading sections and the links of the Markdown `src` at `path`, read
+/// off one tree parsed through `parser`, so it is counted with every other the
+/// ingest builds.
+fn markdown_read<RE>(
+    parser: &FileParser,
+    path: &Utf8Path,
+    src: &[u8],
+) -> Result<(Vec<MarkdownSection>, Vec<Link>), DocBuildError<RE>>
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
+    let tree = parser
+        .markdown_tree(src)
+        .map_err(|source| DocBuildError::Parse {
+            path: path.to_owned(),
+            source,
+        })?;
+    let sections = crate::builder::doc::sections_of_tree(&tree, src);
+    let opened = OpenedFile {
+        path: path.to_string(),
+        lang: Lang::Markdown,
+        tree,
+    };
+    let links = extract_markdown_spans(&opened)
+        .map_err(|source| DocBuildError::Links {
+            path: path.to_owned(),
+            source,
+        })?
+        .links;
+    Ok((sections, links))
 }
 
 /// The heading sections of the Markdown `src`, read through `parser` so the
@@ -428,8 +461,12 @@ where
                     path: walked.path.clone(),
                     source,
                 })?;
-            let sections = markdown_sections(parser, &walked.path, &src)?;
-            Ok(ParsedBage::Section { src, sections })
+            let (sections, links) = markdown_read(parser, &walked.path, &src)?;
+            Ok(ParsedBage::Section {
+                src,
+                sections,
+                links,
+            })
         }
         FileBuilder::Code => {
             let parse_failed = |source| BageBuildError::Parse {
@@ -475,15 +512,23 @@ where
     R: NodeLookup,
 {
     match parsed {
-        ParsedBage::Section { src, sections } => {
+        ParsedBage::Section {
+            src,
+            sections,
+            links,
+        } => {
             let out = DocBuilder::new(code_reader)
                 .build_sections(artifact, version, &walked.path, src, sections)
                 .await?;
+            let file_id = crate::builder::code::file_node_id(artifact, walked.path.as_str());
+            let doc_links =
+                DocLinks::read(&walked.path, &file_id, sections, &out.section_ids, links);
             Ok(FileBuildOutput {
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored: 0,
                 name_starts: Vec::new(),
+                doc_links: Some(doc_links),
             })
         }
         ParsedBage::Code { parsed, .. } => {
@@ -495,6 +540,7 @@ where
                 edges: out.edges,
                 blobs_stored: 0,
                 name_starts: out.name_starts,
+                doc_links: None,
             })
         }
     }
@@ -563,6 +609,7 @@ mod tests {
             &SourceTree::dir(root.clone()),
             &walked,
             None,
+            SplitSize::declared(std::num::NonZeroUsize::new(4000).expect("positive")),
             Splitter::Lines,
         )
         .await
@@ -603,6 +650,7 @@ mod tests {
             &SourceTree::dir(root.clone()),
             &walked,
             None,
+            SplitSize::declared(std::num::NonZeroUsize::new(4000).expect("positive")),
             Splitter::Lines,
         )
         .await
@@ -622,6 +670,57 @@ mod tests {
             1,
             "the Markdown tree is built by the ingest's parser, once"
         );
+    }
+
+    /// A plain-text file the caller already read is built from those bytes,
+    /// with no read: the root holds no such file, so a read would fail.
+    /// Without them the same call reads the file, and fails here.
+    #[tokio::test]
+    async fn held_plain_text_bytes_are_built_with_no_read() {
+        let (_dir, root) = root();
+        let path = camino::Utf8PathBuf::from("notes.txt");
+        let reader = fresh_store().await;
+        let parser = FileParser::new();
+        let (blobs, _blob_dir) = blob_store();
+        let walked = WalkedFile {
+            path: path.clone(),
+            route: router::route(&path).expect("plain text"),
+        };
+        assert_eq!(walked.route, Route::PlainText);
+        let size = SplitSize::checked_against_cap(
+            std::num::NonZeroUsize::new(40).expect("positive"),
+            1_000,
+        )
+        .expect("under the cap");
+        for (case, held) in [("held", Some(b"one\n\ntwo\n".to_vec())), ("not held", None)] {
+            let outcome = run_file::<_, NoLoader, _>(
+                &parser,
+                &reader,
+                None,
+                &blobs,
+                &artifact(),
+                Snapshot::new(1),
+                &SourceTree::dir(root.clone()),
+                &walked,
+                held.clone(),
+                size,
+                Splitter::Lines,
+            )
+            .await;
+            match (held, outcome) {
+                (Some(_), Ok(FileOutcome::Built(out))) => assert!(
+                    out.nodes
+                        .iter()
+                        .any(|n| n.core.content.as_deref() == Some("one\n\ntwo\n")),
+                    "{case}: {:?}",
+                    out.nodes
+                ),
+                (None, Err(RunFileError::Read { path: named, .. })) => {
+                    assert_eq!(named, path, "{case}");
+                }
+                (_, other) => panic!("{case}: {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -649,6 +748,7 @@ mod tests {
             &SourceTree::dir(root.clone()),
             &walked,
             None,
+            SplitSize::declared(std::num::NonZeroUsize::new(4000).expect("positive")),
             Splitter::Lines,
         )
         .await

@@ -187,10 +187,6 @@ pub enum FeError {
     /// nodes published.
     #[error(transparent)]
     TextRoute(hylla_ingest::TextRouteRefusal),
-    /// The plain-text split was declared with no split size. Caller's to fix;
-    /// zero nodes published.
-    #[error(transparent)]
-    PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize),
     /// An over-size unit cannot be split at the declared size: a `_N` id
     /// another node already carries, or one character longer than the size.
     /// Caller's to fix, the size or a name; zero nodes published.
@@ -695,6 +691,17 @@ pub struct IngestSummary {
     /// The skip list applied, each list with the layer that set it. The files
     /// it kept out are in `not_read`.
     pub skip_list: hylla_ingest::skiplist::SkipListReport,
+    /// Markdown links that wrote no `links-to` edge, counted by reason, and
+    /// links whose heading was not found.
+    pub doc_links: hylla_ingest::DocLinkReport,
+    /// The plain-text split this ingest took: every text file Hylla has no
+    /// parser for, named, with the warning that the result is weaker. `None`
+    /// when no file went that way.
+    pub plain_text: Option<hylla_ingest::PlainTextReport>,
+    /// One entry per lock file a reader exists for: its graph's counts, or
+    /// why it was not read. A lock not read keeps its node, but none of its
+    /// packages is in the graph, and the rendered graph cannot show that.
+    pub lockfile_dependencies: Vec<hylla_ingest::surfaces::lockfile::LockfileDependencyReport>,
 }
 
 /// One walked code language no language server served, and how many files of it

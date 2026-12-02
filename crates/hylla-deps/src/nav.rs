@@ -17,7 +17,7 @@
 //! the sole materialization seam (no standalone apply-wrapper; the ingest
 //! surface owns the write).
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
@@ -27,13 +27,13 @@ use hylla_model::{
 use crate::manifest::{LockEdge, LockedDep};
 
 /// The `relation_kind` verb every materialized dep edge carries — a
-/// `DependsOn` edge MUST name its verb (SPEC §2.10; `Edge::validate` rejects a
+/// `DependsOn` edge MUST name its verb (`Edge::validate` rejects a
 /// verb-less `depends_on`), and it is the label the `trace-dependencies` skill
 /// filters `edge_kinds = ["depends_on"]` on.
 pub const DEPENDS_ON_KIND: &str = "depends_on";
 
-/// `<algo-name>@<semver>` stamped on every node/edge this module writes (SPEC
-/// §4.1), so a later change to the dep-nav materializer is distinguishable in
+/// `<algo-name>@<semver>` stamped on every node/edge this module writes, so a
+/// later change to the dep-nav materializer is distinguishable in
 /// provenance from an older run.
 const NAV_PROVENANCE: &str = concat!("hylla-deps@", env!("CARGO_PKG_VERSION"));
 
@@ -57,8 +57,8 @@ pub fn dep_package_id(
         .build()
 }
 
-/// What [`build_dependency_graph`] produced — every count real (SPEC §1.1.22
-/// NO SILENT CAPS). Serde-serializable so it folds into the ingest-layer
+/// What [`build_dependency_graph`] produced — every count real (no silent
+/// caps). Serde-serializable so it folds into the ingest-layer
 /// `IngestReport` (and its `--json` wire) verbatim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct DepGraphReport {
@@ -66,10 +66,10 @@ pub struct DepGraphReport {
     pub packages_written: u64,
     /// `depends_on` edges produced between resolved packages.
     pub edges_written: u64,
-    /// Lock edges whose child could not be resolved to a locked package (name
-    /// absent from `packages`, or ambiguous across several locked versions
-    /// with no disambiguating version in the lockfile) — REPORTED, never
+    /// Lock edges with an end that is no locked package — REPORTED, never
     /// silently dropped, so a caller sees exactly how complete the graph is.
+    /// The ingest adds the required dependencies the reader itself left
+    /// unresolved.
     pub edges_unresolved: u64,
     /// Lock edges whose endpoints collapse to ONE `deps.Package` node — a
     /// package depending on itself under different features or targets, which
@@ -77,6 +77,11 @@ pub struct DepGraphReport {
     /// silently dropped; the raw declaration survives on the `build.Lockfile`
     /// node.
     pub edges_self_referential: u64,
+    /// Optional dependencies the lock names but does not pin: no edge and
+    /// no fault, counted apart from [`Self::edges_unresolved`]. The ingest
+    /// adds the reader's count; a report written before it existed reads 0.
+    #[serde(default)]
+    pub optional_not_locked: u64,
 }
 
 /// The within-corpus dependency graph one lockfile encodes: `deps.Package.<Eco>`
@@ -99,10 +104,8 @@ pub struct DependencyGraph {
 /// `apply` lands them (the storage invariant — a partial graph never becomes
 /// visible), alongside whatever else that ingest writes.
 ///
-/// Child resolution stays within-corpus by construction: a [`LockEdge`]'s
-/// `to_version` (present only when the lockfile disambiguates) pins the child
-/// exactly; otherwise the child is the SINGLE locked version of that name. An
-/// edge whose child resolves to no locked package is counted in
+/// An edge goes to the exact `(to_package, to_version)` its reader named. An
+/// edge with an end that is not among `packages` is counted in
 /// [`DepGraphReport::edges_unresolved`] and skipped — never a fabricated
 /// endpoint, so the materialized graph has no dangling `depends_on` target.
 /// An edge whose endpoints collapse to one node is likewise counted, in
@@ -118,14 +121,10 @@ pub fn build_dependency_graph(
 ) -> DependencyGraph {
     let scope = Scope::Artifact(artifact.clone());
 
-    // package name -> its locked versions, for resolving a version-less edge.
-    let mut versions_by_name: HashMap<&str, Vec<&str>> = HashMap::new();
-    for p in packages {
-        versions_by_name
-            .entry(p.package.as_str())
-            .or_default()
-            .push(p.version.as_str());
-    }
+    let locked: HashSet<(&str, &str)> = packages
+        .iter()
+        .map(|p| (p.package.as_str(), p.version.as_str()))
+        .collect();
 
     let mut nodes = Vec::with_capacity(packages.len());
     for p in packages {
@@ -152,12 +151,14 @@ pub fn build_dependency_graph(
     let mut unresolved = 0u64;
     let mut self_referential = 0u64;
     for e in edges {
-        let Some(child_version) = resolve_child_version(e, &versions_by_name) else {
+        let is_locked = |package: &str, version: &str| locked.contains(&(package, version));
+        if !is_locked(&e.from_package, &e.from_version) || !is_locked(&e.to_package, &e.to_version)
+        {
             unresolved += 1;
             continue;
-        };
+        }
         let from = dep_package_id(artifact, ecosystem, &e.from_package, &e.from_version);
-        let to = dep_package_id(artifact, ecosystem, &e.to_package, &child_version);
+        let to = dep_package_id(artifact, ecosystem, &e.to_package, &e.to_version);
         // Feature/target variance is not representable at the
         // `(ecosystem, name, version)` key, so a self dev-dependency collapses
         // to a vacuous X-requires-X edge `Edge::validate` rejects and dependency
@@ -188,32 +189,12 @@ pub fn build_dependency_graph(
         edges_written: graph_edges.len() as u64,
         edges_unresolved: unresolved,
         edges_self_referential: self_referential,
+        optional_not_locked: 0,
     };
     DependencyGraph {
         nodes,
         edges: graph_edges,
         report,
-    }
-}
-
-/// Resolves a [`LockEdge`]'s child to a concrete locked version: the edge's
-/// own `to_version` when the lockfile stated it, else the SINGLE locked
-/// version of that name. `None` when the name is absent OR ambiguous across
-/// several locked versions with no disambiguating version — the caller counts
-/// it unresolved rather than guessing (NO SILENT CAPS).
-fn resolve_child_version(
-    edge: &LockEdge,
-    versions_by_name: &HashMap<&str, Vec<&str>>,
-) -> Option<String> {
-    if let Some(v) = &edge.to_version {
-        return Some(v.clone());
-    }
-    match versions_by_name
-        .get(edge.to_package.as_str())
-        .map(Vec::as_slice)
-    {
-        Some([only]) => Some((*only).to_string()),
-        _ => None,
     }
 }
 
@@ -226,9 +207,8 @@ mod tests {
     use super::*;
     use crate::manifest::{CargoManifestParser, ManifestParser};
 
-    /// A five-package chain `root -> a -> b -> c -> d`, plus a second locked
-    /// version of `shared` a version-less edge must NOT resolve to — real
-    /// Cargo.lock shape, not a mock.
+    /// A five-package chain `root -> a -> b -> c -> d` — real Cargo.lock
+    /// shape, not a mock.
     const CARGO_LOCK: &str = r#"
 [[package]]
 name = "root"
@@ -358,32 +338,42 @@ version = "0.1.0"
         }
     }
 
+    /// An edge to a version the lock does not pin, or from a package it does
+    /// not pin, is counted, never written: no `depends_on` edge points at a
+    /// node nothing made. The edge to the pinned version still lands.
     #[test]
-    fn version_less_edge_to_an_ambiguous_child_is_reported_unresolved() {
+    fn an_edge_with_an_end_that_is_not_locked_is_reported_unresolved() {
         let art = artifact();
-        // `p` depends on `shared` with NO version, but two `shared` are locked
-        // — unresolvable, must be counted not fabricated.
         let lock = r#"
 [[package]]
 name = "p"
 version = "1.0.0"
-dependencies = ["shared"]
 
 [[package]]
 name = "shared"
 version = "1.0.0"
-
-[[package]]
-name = "shared"
-version = "2.0.0"
 "#;
         let packages = CargoManifestParser.parse_lock(lock).unwrap();
-        let edges = CargoManifestParser.parse_lock_edges(lock).unwrap();
+        let edge = |from: &str, from_version: &str, to: &str, to_version: &str| LockEdge {
+            from_package: from.into(),
+            from_version: from_version.into(),
+            to_package: to.into(),
+            to_version: to_version.into(),
+        };
+        let edges = [
+            edge("p", "1.0.0", "shared", "1.0.0"),
+            edge("p", "1.0.0", "shared", "github.com/u/shared/abc"),
+            edge("p", "9.9.9", "shared", "1.0.0"),
+        ];
         let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
-        assert_eq!(graph.report.edges_written, 0);
+        assert_eq!(graph.report.edges_written, 1);
         assert_eq!(
-            graph.report.edges_unresolved, 1,
-            "ambiguous child reported, not guessed"
+            graph.edges[0].to,
+            dep_package_id(&art, "cargo", "shared", "1.0.0")
+        );
+        assert_eq!(
+            graph.report.edges_unresolved, 2,
+            "edges to or from no locked package are reported, not written"
         );
     }
 }

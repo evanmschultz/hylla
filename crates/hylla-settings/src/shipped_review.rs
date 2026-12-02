@@ -8,6 +8,7 @@
 
 use crate::agent_types::AGENT_TYPE_SEED_SET;
 use crate::artifact_type::ARTIFACT_TYPE_SEED_SET;
+use crate::enrich_kinds::ENRICHMENT_KIND_RULES_SEED_SET;
 use crate::harness::PROFILE_SEED_SET;
 use crate::lsp::LSP_SEED_SET;
 use crate::routes::ROUTE_SEED_SET;
@@ -29,11 +30,12 @@ enum SeededSet {
     AgentTypes,
     StartComponents,
     StartProfiles,
+    EnrichmentKindRules,
 }
 
 impl SeededSet {
     /// In the order a review lists them.
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::LanguageServers,
         Self::HarnessProfiles,
         Self::AgentRoutes,
@@ -42,6 +44,7 @@ impl SeededSet {
         Self::AgentTypes,
         Self::StartComponents,
         Self::StartProfiles,
+        Self::EnrichmentKindRules,
     ];
 
     /// The `<set>` half of a row's id.
@@ -55,6 +58,7 @@ impl SeededSet {
             Self::AgentTypes => AGENT_TYPE_SEED_SET,
             Self::StartComponents => START_COMPONENT_SEED_SET,
             Self::StartProfiles => START_PROFILE_SEED_SET,
+            Self::EnrichmentKindRules => ENRICHMENT_KIND_RULES_SEED_SET,
         }
     }
 
@@ -72,6 +76,7 @@ impl SeededSet {
             Self::AgentTypes => db.agent_types_shipped_differences().await,
             Self::StartComponents => db.start_components_shipped_differences().await,
             Self::StartProfiles => db.start_profiles_shipped_differences().await,
+            Self::EnrichmentKindRules => db.enrichment_kind_rules_shipped_differences().await,
         }
     }
 
@@ -85,14 +90,15 @@ impl SeededSet {
             Self::AgentTypes => db.agent_type_reset_to_shipped(key).await,
             Self::StartComponents => db.start_component_reset_to_shipped(key).await,
             Self::StartProfiles => db.start_profile_reset_to_shipped(key).await,
+            Self::EnrichmentKindRules => db.enrichment_kind_rules_reset_to_shipped(key).await,
         }
     }
 }
 
 impl SettingsDb {
     /// Every language server, harness profile, agent route, artifact type, language's unit
-    /// rules, agent type, start component and start profile whose stored row is not what this
-    /// release ships. Composites are added by the workflow crate, which owns their shipped
+    /// rules, agent type, start component, start profile and the enrichment kind rules whose
+    /// stored row is not what this release ships. Composites are added by the workflow crate, which owns their shipped
     /// bodies.
     ///
     /// # Errors
@@ -313,13 +319,7 @@ mod tests {
         let names: std::collections::BTreeSet<_> =
             SeededSet::ALL.into_iter().map(SeededSet::name).collect();
         assert_eq!(names.len(), SeededSet::ALL.len(), "one name per set");
-        for set in [
-            "settings",
-            "workflow_composites",
-            "unit_kind_rules",
-            "",
-            "nope",
-        ] {
+        for set in ["workflow_composites", "unit_kind_rules", "", "nope"] {
             assert_eq!(SeededSet::from_name(set), None, "{set}");
             let id = format!("{set}/rust");
             let err = db.reset_to_shipped(&id).await.expect_err(&id);
