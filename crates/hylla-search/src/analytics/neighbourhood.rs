@@ -163,7 +163,7 @@ pub async fn neighbourhood(
     let max_nodes = bounds.max_nodes.get() as usize;
     let mut walk = Walk::default();
     let mut presence = Presence::default();
-    presence.learn(storage, scope, at, starts).await?;
+    presence.learn(storage, scope, Some(at), starts).await?;
 
     let mut frontier = Vec::new();
     for start in starts {
@@ -206,7 +206,7 @@ pub async fn neighbourhood(
             .flatten()
             .map(|(_, neighbour)| neighbour.clone())
             .collect();
-        presence.learn(storage, scope, at, &reached).await?;
+        presence.learn(storage, scope, Some(at), &reached).await?;
 
         let mut next = Vec::new();
         for (node, hop) in frontier.iter().zip(hops) {
@@ -257,12 +257,13 @@ pub(super) struct Presence {
 }
 
 impl Presence {
-    /// Reads the rows of every id in `ids` not judged yet, in one label read.
+    /// Reads the rows of every id in `ids` not judged yet, in one label read,
+    /// at `at`, or at HEAD when it is `None`.
     pub(super) async fn learn(
         &mut self,
         storage: &dyn Storage,
         scope: &Scope,
-        at: SnapshotPredicate,
+        at: Option<SnapshotPredicate>,
         ids: &[NodeId],
     ) -> Result<(), SearchError> {
         let mut unknown = Vec::new();
@@ -275,7 +276,7 @@ impl Presence {
         if unknown.is_empty() {
             return Ok(());
         }
-        let mut found = open_node_labels_by_ids(storage, scope, &unknown, Some(at)).await?;
+        let mut found = open_node_labels_by_ids(storage, scope, &unknown, at).await?;
         for id in unknown {
             match found.remove(&id) {
                 Some(label) => {
@@ -309,8 +310,16 @@ async fn followable(
         if !follows {
             continue;
         }
-        let (edges, more) =
-            read_side(storage, scope, at, node, &bounds.edge_kinds, outgoing, cap).await?;
+        let (edges, more) = read_side(
+            storage,
+            scope,
+            Some(at),
+            node,
+            &bounds.edge_kinds,
+            outgoing,
+            cap,
+        )
+        .await?;
         if more {
             capped.push(CappedHub {
                 id: node.clone(),
@@ -332,12 +341,13 @@ async fn followable(
 }
 
 /// The edges of `node` in one direction whose label is one of `edge_kinds`
-/// (every edge when empty), at most `cap` of them, and whether at least one more
-/// exists. It takes at most `cap + 1` rows from the edge stream.
+/// (every edge when empty), at `at` or at HEAD when it is `None`, at most `cap`
+/// of them, and whether at least one more exists. It takes at most `cap + 1`
+/// rows from the edge stream.
 pub(super) async fn read_side(
     storage: &dyn Storage,
     scope: &Scope,
-    at: SnapshotPredicate,
+    at: Option<SnapshotPredicate>,
     node: &NodeId,
     edge_kinds: &[String],
     outgoing: bool,
@@ -348,7 +358,7 @@ pub(super) async fn read_side(
         kinds: edge_kinds.iter().map(|k| k.as_str().into()).collect(),
         from: outgoing.then(|| node.clone()),
         to: (!outgoing).then(|| node.clone()),
-        snapshot: Some(at),
+        snapshot: at,
         version: None,
         git: None,
     });
