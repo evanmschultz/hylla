@@ -81,7 +81,7 @@ impl Fixture {
         );
         settings_rows::declare_embedding_at(&state, &format!("{embed}/v1"));
 
-        // A real ingest, so reads that route a node's language see what production sees.
+        // A real ingest, so reads that route a node's language see the nodes production writes.
         hylla_workflow::seed_shipped_defaults(
             &hylla_settings::SettingsDb::open(state.join("settings.db").to_str().expect("utf8"))
                 .await

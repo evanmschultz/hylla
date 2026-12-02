@@ -1,20 +1,16 @@
 # nextest config — per-test hang guard.
 #
-# A test that runs in milliseconds locally but deadlocks on the CI runner
-# (observed 2026-07-14: a subprocess/spawn test hung the "Run tests" phase for
-# ~77min until the job timeout, with NO named culprit). slow-timeout terminates
-# a stuck test and REPORTS it by name, turning a silent whole-job hang into a
-# normal, attributable test failure. The whole suite runs in ~12s locally, so
-# 45s×2 = 90s only ever fires on a genuine deadlock, never a legitimately slow
-# test. `terminate-after` sends SIGTERM→SIGKILL to the test's PROCESS GROUP —
-# note a descendant that calls setsid/setpgid escapes that group, so this names
-# and kills the test, not necessarily every grandchild.
+# A subprocess or spawn test that deadlocks on a runner would hang the "Run tests" phase until the
+# job's own timeout, with NO named culprit. slow-timeout terminates a stuck test and REPORTS it by
+# name, turning a silent whole-job hang into a normal, attributable test failure. 45s×2 = 90s is
+# far above a test's normal time, so it fires on a deadlock, not on a slow test.
+# `terminate-after` sends SIGTERM→SIGKILL to the test's PROCESS GROUP — a descendant that calls
+# setsid/setpgid escapes that group, so this names and kills the test, not necessarily every
+# grandchild.
 #
-# global-timeout: suite-wide ceiling. Per-test guards don't cover teardown
-# waits outside the test group or an accumulation of many slow tests; the
-# whole suite runs ~12s locally / single-digit minutes warm on CI, so 20m only
-# fires on a systemic wedge — and fails the RUN PHASE instead of eating the
-# job's 90min cap.
+# global-timeout: suite-wide ceiling. Per-test guards don't cover teardown waits outside the test
+# group or an accumulation of many slow tests; 20m fires only on a systemic wedge — and fails the
+# RUN PHASE instead of eating the job's 90min cap.
 # hylla-foundation is red by design until its behaviours land; its verdict is
 # the known-red ratchet in `cargo xtask foundation`, which passes
 # `--ignore-default-filter`. A plain workspace run cannot read that list, so it
@@ -43,11 +39,10 @@ path = "junit.xml"
 [profile.gate]
 test-threads = "num-cpus"
 
-# Foundation tests drive real ingest and, as the foundation lands, real
-# language servers, whose cold start is slower than any other suite's tests;
-# one also declares a server that never answers. Each must still end on its
-# own and be NAMED: 60s x 3 = killed at 180s, roughly 50x the slowest
-# foundation test today and far inside the 20m run ceiling.
+# Foundation tests drive real ingest and real language servers, whose cold
+# start is slower than any other suite's tests; one also declares a server
+# that never answers. Each must still end on its own and be NAMED: 60s x 3 =
+# killed at 180s, far inside the 20m run ceiling.
 #
 # threads-required: ONE foundation test is not one thread of work. Each drives
 # a real ingest that spawns a language server per fixture language —
@@ -120,7 +115,7 @@ filter = '''package(=hylla-work) & binary(=it) & (
 test-group = 'timing'
 
 # Search cost across board sizes: each builds several large boards and measures the rows or steps
-# a search reads; one reached the 90 s kill under load.
+# a search reads; under load one can reach the 90 s kill.
 [[profile.default.overrides]]
 filter = '''package(=hylla-work) & binary(=it) & (
     test(=board_search_narrow::a_keyword_search_costs_what_its_hits_name_on_any_board_size)
@@ -144,8 +139,8 @@ filter = '''package(=hylla-work) & binary(=it) & (
 test-group = 'timing'
 
 # Big-board cost measures: each seeds a board of hundreds or thousands of cards in SQLite and then
-# measures a read. Two seeds beside each other on a full gate run take the seed alone past the 90 s
-# kill (88 s measured, against 13 s alone); card
+# measures a read. Two seeds beside each other on a full gate run take one seed alone to 88 s, at
+# the edge of the 90 s kill, against 13 s with no other seed beside it; card
 # slow-three-board-channel-measure-tests-time-out-at-90-s-when-the-machine-is-at-its-edge-2026-11-22.
 [[profile.default.overrides]]
 filter = '''package(=hylla-mcp) & kind(lib) & (
@@ -198,16 +193,16 @@ test-group = 'timing'
 filter = 'package(=hylla-work) & binary(=it) & test(=notice_cost::the_bell_list_reads_live_rows_only)'
 test-group = 'timing'
 
-# Cursor cost at growing history: it seeds several long histories and reached the 90 s kill beside
+# Cursor cost at growing history: it seeds several long histories and can reach the 90 s kill beside
 # the board-size budgets on a full gate run.
 [[profile.default.overrides]]
 filter = 'package(=hylla-work) & kind(lib) & test(=head::cursor::tests::one_new_item_costs_the_same_however_many_were_sent_before)'
 test-group = 'timing'
 
 # COST AND MEASURE TESTS, by where they live, not one by one: each seeds a large board or a long
-# history and measures a read or a write. On a full gate run beside the sessions' own builds, one
-# after another of them reached the 90 s kill (seven in one day, a different one each round), so the
-# whole family runs one at a time. A new test in one of these modules or files joins by its place.
+# history and measures a read or a write. On a full gate run beside the sessions' own builds, any
+# of them can reach the 90 s kill, a different one each round, so the whole family runs one at a
+# time. A new test in one of these modules or files joins by its place.
 [[profile.default.overrides]]
 filter = '''package(=hylla-mcp) & kind(lib) & (
     test(/read_cost_tests::/) | test(/measure/)
@@ -286,7 +281,8 @@ test-group = 'deadline'
 # TWO THREADS: a test that starts a language server or a compile does more than one thread of
 # work, so it takes two of the run's slots. The foundation's own weight is above.
 
-# Real rust-analyzer or gopls sessions, started by the test.
+# Real rust-analyzer, gopls or tsc sessions, started by the test. A test that refuses before any
+# server spawns (a project no locate command names) is not here.
 [[profile.default.overrides]]
 filter = '''package(=hylla-ingest) & kind(lib) & (
     test(/^lsp::pool::tests::/)
@@ -294,15 +290,22 @@ filter = '''package(=hylla-ingest) & kind(lib) & (
     | test(=lsp::session::tests::real_gopls_initialize_with_declared_time_is_a_healthy_control)
     | test(=lsp::session::tests::real_gopls_initialize_reaches_declared_jsonl_before_shutdown)
     | test(=lsp::session::tests::real_gopls_document_timeout_trace_names_path_and_position)
+    | test(=lsp::session::tests::shipped_gopls_missing_tool_and_healthy_control)
     | test(=pipeline::tests::a_call_in_a_nested_piece_narrower_than_no_outer_piece_is_the_nested_one_s)
-    | test(=pipeline::tests::a_crate_in_no_workspace_refuses_the_ingest_naming_it)
     | test(=pipeline::tests::a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary)
+    | test(=pipeline::tests::a_latest_signal_is_withdrawn_by_a_later_gopls_message)
+    | test(=pipeline::tests::a_nested_type_straddling_a_cut_implements_from_its_own_node)
+    | test(=pipeline::tests::a_once_signal_holds_through_a_later_gopls_message)
     | test(=pipeline::tests::a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge)
     | test(=pipeline::tests::a_real_server_not_ready_by_the_declared_deadline_refuses_the_ingest)
     | test(=pipeline::tests::a_real_server_ready_by_the_declared_deadline_ingests_the_same_crate)
+    | test(=pipeline::tests::a_served_language_declaring_no_call_hierarchy_kind_refuses)
+    | test(=pipeline::tests::a_served_language_never_asked_for_implements_is_named_in_the_report)
     | test(=pipeline::tests::a_split_unit_gets_calls_edges_on_every_piece_that_holds_a_call)
     | test(=pipeline::tests::a_warm_server_answers_from_the_new_head_not_the_file_it_held_open)
     | test(=pipeline::tests::call_hierarchy_builds_calls_edges_between_declared_units)
+    | test(=pipeline::tests::external_calls_name_in_tree_callees_relative_to_the_artifact_root)
+    | test(=pipeline::tests::go_types_are_not_asked_for_calls_and_calls_still_join)
     | test(=pipeline::tests::ready_session_is_closed_when_the_ingest_fails_after_it_opened)
     | test(=pipeline::tests::real_server_timing_covers_success_and_a_failed_calls_phase)
     | test(=pipeline::tests::same_branch_reingest_reuses_its_server_at_its_own_checkout)
