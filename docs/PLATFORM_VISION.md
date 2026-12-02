@@ -3,7 +3,7 @@ Summary, unprotected: the developer's latest answer on the board wins. Intent on
 
 ## what-hylla-is
 - local-first knowledge-graph workbench: code/docs/papers → versioned graph → grounded context to agents over MCP; tenets: always a graph · traceable content · auditable actions (→ `docs/constitution/architecture.md`)
-- core = provider, never decider: findings + `suggested_next` + UNKNOWNS, no verdicts; harness layer (workflow, runner, fusion, audit) = separate crates on top (SPEC INV-004)
+- core = provider, never decider: findings + `suggested_next` + UNKNOWNS, no verdicts; harness layer (workflow, runner, fusion, audit) = separate crates on top
 - GDD = develop anything, on a copy, never live; MVP code + Markdown; merge = fast-forward git merge through Hylla, conflicts loud, then promote the copy's graph; never re-ingests
 - GDD guards: ingest refuses on working rows (until copy lands); contained-arm ambiguity = typed fail-loud; GDD MCP = default edit + commit surface, user-declared others enforced + audited
 
@@ -45,7 +45,7 @@ Summary, unprotected: the developer's latest answer on the board wins. Intent on
 - crash recovery universal: GDD WAL resume/abandon · ingest keeps finished work, reruns only what failed · enrichment completion persisted, restart re-offers only unsummarised (→ `docs/constitution/architecture.md` `Crash recovery universal`)
 
 ## workflows-fusion-audit
-- workflow = user-declared DAG, JSON in settings.db, + capability-scoped rquickjs hooks; primitives `agent | parallel | pipeline | conditional | loop`; `judge`, `fusion` = shipped definitions (SPEC INV-209, INV-210; → `docs/constitution/architecture.md` `Workflows`)
+- workflow = user-declared DAG, JSON in settings.db, + capability-scoped rquickjs hooks; primitives `agent | parallel | pipeline | conditional | loop`; `judge`, `fusion` = shipped definitions (→ `docs/constitution/architecture.md` `Workflows`)
 - engine owes primitives, definition owes behaviour: declared events with durable cause ids, suspend/resume, per-step retry; FE = viewer/editor only
 - fusion = BOTH paths, user-selectable: naive judge-compose | bage unit-level; lock-in nothing; users compose own; per-agent contribution % logged
 - audit: full tool-call stream → `audit.db`, queryable per workflow/agent/run; RunDir transcript promoted before GC; retention settable; ground truth vs self-report; end-of-run audit agent classifies vs declared taxonomy
