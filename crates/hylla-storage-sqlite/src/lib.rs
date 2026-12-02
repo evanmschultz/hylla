@@ -2238,6 +2238,18 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    fn node_labels_by_ids(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        snapshot: Option<hylla_model::SnapshotPredicate>,
+    ) -> BoxStream<'_, Result<hylla_storage::NodeLabelRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::node_labels_by_ids(self, scope, ids, snapshot),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
     fn edges_by_ids_at(
         &self,
         scope: &Scope,
