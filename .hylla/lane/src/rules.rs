@@ -156,6 +156,10 @@ pub enum Refusal {
     )]
     PushedHeadClosed { head: String, number: u64 },
     #[error(
+        "the pushed head {head} is green but GitHub cannot merge it into main (conflicts); nothing was pushed: the lane's head {local} holds main merged in, and lane land --hosted --push-head pushes it, which starts a new hosted run."
+    )]
+    PushedHeadConflicts { head: String, local: String },
+    #[error(
         "the lane's head {local} holds commits newer than the pushed head {head}, whose hosted gate {state}; nothing was pushed: lane land --hosted --pushed-head lands the pushed head as it is and leaves the lane's newer commits unpushed, and lane land --hosted --push-head pushes the lane's head, which cancels the pushed head's run."
     )]
     AheadOfPushedHead {
@@ -248,6 +252,7 @@ impl Refusal {
             Self::NotHosted { .. } => "NotHosted",
             Self::PushedHeadNotHosted { .. } => "PushedHeadNotHosted",
             Self::PushedHeadClosed { .. } => "PushedHeadClosed",
+            Self::PushedHeadConflicts { .. } => "PushedHeadConflicts",
             Self::AheadOfPushedHead { .. } => "AheadOfPushedHead",
             Self::PushedLaneHeadNotHosted { .. } => "PushedLaneHeadNotHosted",
             Self::NoPushedHead { .. } => "NoPushedHead",
@@ -405,6 +410,10 @@ mod tests {
             Refusal::PushedHeadClosed {
                 head: "h".into(),
                 number: 1,
+            },
+            Refusal::PushedHeadConflicts {
+                head: "h".into(),
+                local: "l".into(),
             },
             Refusal::AheadOfPushedHead {
                 head: "h".into(),

@@ -70,6 +70,10 @@ pub enum Error {
     Parse { what: String, detail: String },
     #[error("{0}")]
     Failed(String),
+    /// A proof that ended with no verdict at all: killed by a signal, or no line printed. It
+    /// fails as `Failed` does; only a hosted wait looks again after one.
+    #[error("{0}")]
+    NoVerdict(String),
     #[error(
         "{head} has no hosted gate verdict yet ({state}); nothing was merged; run lane land --hosted again later, or with --wait."
     )]

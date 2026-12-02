@@ -22,7 +22,8 @@ const URL: &str = "https://github.invalid/o/r.git";
 /// The stub gh. `__ORIGIN__` and `__SEED__` are filled in by the fixture. Knobs, as files in
 /// `$STUB_DIR`: `merge-fails`, `base-oid` (the base every read shows), `view-head` (the head
 /// `pr view` shows), `main-moves` (main gets a commit just before the merge), `merge-swapped`
-/// (the merge has H as first parent), `merge-arms-auto` (the merge only arms auto-merge); and
+/// (the merge has H as first parent), `merge-arms-auto` (the merge only arms auto-merge),
+/// `mergeable` (what `pr view --json=mergeable` says, `MERGEABLE` when absent); and
 /// `prs/<n>/pinned` keeps a pull request's head from following its branch.
 const GH: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
@@ -77,6 +78,9 @@ case "$1 $2" in
   echo "https://github.invalid/o/r/pull/$n";;
 "pr view")
   case "$*" in
+  *--json=mergeable" "*)
+    m=MERGEABLE; [ -f "$STUB_DIR/mergeable" ] && m=$(cat "$STUB_DIR/mergeable")
+    printf '{"mergeable":"%s"}\n' "$m";;
   *--json=autoMergeRequest*)
     if [ -f "$store/$3/auto" ]; then echo '{"autoMergeRequest":{"mergeMethod":"MERGE"}}'; else echo '{"autoMergeRequest":null}'; fi;;
   *) json "$3" view; echo;;
@@ -112,7 +116,8 @@ esac
 /// The stub cargo: logs its folder and argv. A rules install prints its list and question, names
 /// the path in `install.changed` as changed when that file exists, logs the line it reads on
 /// stdin and says it wrote nothing; any answer but yes fails as the install does. Any other call prints the proof the test wrote for this call
-/// (`proof.<n>` for the n-th call when present, else `proof`). With `origin-moves.<n>`, the
+/// (`proof.<n>` for the n-th call when present, else `proof`); with `proof.<n>.signal` the n-th
+/// call kills itself, as a cargo whose xtask was replaced under it can end. With `origin-moves.<n>`, the
 /// n-th call puts a new commit on origin's main through the seed clone and fetches it into the
 /// main checkout, as another session's landing and fetch would while the proof runs.
 const CARGO: &str = r#"#!/bin/sh
@@ -134,6 +139,7 @@ if [ -f "$STUB_DIR/origin-moves.$n" ]; then
     && "$G" push -q origin main ) >&2 || exit 3
   "$G" fetch -q origin >&2 || exit 3
 fi
+[ -f "$STUB_DIR/proof.$n.signal" ] && kill -KILL $$
 f="$STUB_DIR/proof.$n"
 [ -f "$f.out" ] || f="$STUB_DIR/proof"
 cat "$f.out"
@@ -668,7 +674,7 @@ fn the_install_script_and_tooling_routes_ask_for_their_own_proof_and_say_so() {
         (
             "--tooling",
             "tooling",
-            "tooling only, with no gate round; lane land checked only that every changed path is a tooling path. Lint and the tool's own tests on this commit are the lander's duty, named on the card.",
+            "tooling only, with no gate round; lane land checked only that every changed path is a tooling or docs path. Lint and the tool's own tests on this commit are the lander's duty, named on the card.",
         ),
     ] {
         let l = Land::new();
@@ -1289,6 +1295,68 @@ fn a_failed_hosted_gate_refuses_with_its_failed_jobs_and_run_and_merges_nothing(
 }
 
 #[test]
+fn a_wait_looks_again_after_a_look_killed_by_a_signal_and_lands_on_the_next_green_one() {
+    let l = Land::new();
+    let h = &l.head;
+    l.knob("proof.1.signal", "");
+    l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted", "--wait"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains("hosted gate: no verdict from look 1 of 3 in a row (gate-proof gave exit signal and 0 line(s)"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(l.in_origin_main(h));
+    assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, h); 3]);
+}
+
+#[test]
+fn three_looks_in_a_row_with_no_verdict_end_the_wait_with_their_error_and_merge_nothing() {
+    let l = Land::new();
+    let h = &l.head;
+    l.knob("proof.1.signal", "");
+    // A look that prints no line at all counts as one with no verdict too.
+    l.proof_at(2, "", 0);
+    l.knob("proof.3.signal", "");
+    l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted", "--wait"]);
+    assert_eq!(code(&out), 1, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(
+        stderr(&out).contains(&format!(
+            "gate-proof gave exit signal and 0 line(s), not one verdict for {h}"
+        )),
+        "{}",
+        stderr(&out)
+    );
+    for look in ["look 1 of 3", "look 2 of 3"] {
+        assert!(stdout(&out).contains(look), "{look}: {}", stdout(&out));
+    }
+    assert!(!stdout(&out).contains("look 3 of 3"), "{}", stdout(&out));
+    assert_eq!(l.pr_state(1), "OPEN");
+    assert!(!l.in_origin_main(h));
+    assert!(
+        !l.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+        "{:?}",
+        l.gh_calls()
+    );
+    assert_eq!(l.cargo_calls().len(), 3);
+}
+
+#[test]
+fn without_a_wait_a_look_killed_by_a_signal_fails_at_once() {
+    let l = Land::new();
+    let h = &l.head;
+    l.knob("proof.1.signal", "");
+    l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_eq!(code(&out), 1, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(stderr(&out).contains("exit signal"), "{}", stderr(&out));
+    assert!(!l.in_origin_main(h));
+    assert_eq!(l.cargo_calls().len(), 1);
+}
+
+#[test]
 fn wait_needs_hosted_and_hosted_takes_no_other_proof() {
     let l = Land::new();
     for args in [
@@ -1393,6 +1461,88 @@ fn a_lane_with_only_merges_of_main_on_its_pushed_head_lands_that_head_and_pushes
         stdout(&out)
     );
     assert_eq!(l.ref_updates("feat-l"), 1);
+}
+
+#[test]
+fn a_green_pushed_head_github_cannot_merge_refuses_and_push_head_pushes_the_lanes_head() {
+    // Each case: GitHub's mergeable word and whether --push-head is passed.
+    for (mergeable, push_head) in [
+        ("CONFLICTING", false),
+        ("CONFLICTING", true),
+        ("MERGEABLE", false),
+        ("UNKNOWN", false),
+    ] {
+        let case = format!("{mergeable} push-head {push_head}");
+        let l = Land::new();
+        let r = l.head.clone();
+        let local = l.merge_main_on_top();
+        l.knob("mergeable", mergeable);
+        l.proof(&format!("gate-proof: hosted {r} run {RUN}"), 0);
+        if push_head {
+            // The lane's head that --push-head pushes has no verdict yet.
+            l.proof_at(
+                2,
+                &format!(
+                    "gate-proof: hosted-pending {local}: the gate check is in_progress; run {RUN}"
+                ),
+                3,
+            );
+        }
+        let mut args = vec!["--as", "orch", "--hosted"];
+        if push_head {
+            args.push("--push-head");
+        }
+        let out = l.land(&args);
+        let calls = l.gh_calls();
+        let merges = calls.iter().filter(|c| c.starts_with("pr merge")).count();
+        let asked = calls
+            .iter()
+            .filter(|c| *c == "pr view 1 --json=mergeable")
+            .count();
+        assert_eq!(asked, 1, "{case}: {calls:?}");
+        match (mergeable, push_head) {
+            ("CONFLICTING", false) => {
+                assert_refused(
+                    &out,
+                    &format!(
+                        "the pushed head {r} is green but GitHub cannot merge it into main (conflicts); nothing was pushed: the lane's head {local} holds main merged in, and lane land --hosted --push-head pushes it, which starts a new hosted run."
+                    ),
+                );
+                assert_eq!(l.ref_updates("feat-l"), 1, "{case}: only the push by hand");
+                assert_eq!(merges, 0, "{case}");
+                assert_eq!(l.pr_state(1), "OPEN", "{case}");
+            }
+            ("CONFLICTING", true) => {
+                assert_eq!(code(&out), 75, "{case}: {}\n{}", stdout(&out), stderr(&out));
+                assert!(
+                    stdout(&out).contains(&format!(
+                        "the pushed head {r} is green but GitHub cannot merge it into main (conflicts); pushing the lane's head {local}, as --push-head asks"
+                    )),
+                    "{case}: {}",
+                    stdout(&out)
+                );
+                assert_eq!(
+                    l.origin_ref("feat-l").as_deref(),
+                    Some(local.as_str()),
+                    "{case}"
+                );
+                assert_eq!(merges, 0, "{case}");
+                assert_eq!(
+                    l.cargo_calls(),
+                    vec![hosted_proof(&l, &r), hosted_proof(&l, &local)],
+                    "{case}"
+                );
+            }
+            _ => {
+                assert_eq!(code(&out), 0, "{case}: {}\n{}", stdout(&out), stderr(&out));
+                assert_eq!(l.ref_updates("feat-l"), 1, "{case}: only the push by hand");
+                let m = l.merged(1);
+                let second =
+                    l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
+                assert_eq!(second.trim(), r, "{case}");
+            }
+        }
+    }
 }
 
 #[test]

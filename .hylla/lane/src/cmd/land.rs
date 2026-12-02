@@ -28,6 +28,7 @@
 use std::cell::OnceCell;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -37,7 +38,7 @@ use crate::cmd::refuse_busy;
 use crate::cmd::sync::{Outcome, done_of, sync_lanes};
 use crate::git::{Git, drop_redirects, failure};
 use crate::lanes::{Here, Repo, gate_round_runs, main_checkout};
-use crate::machine::{CARGO, GH};
+use crate::machine::{CARGO, GH, TEST_POLL_VAR};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
@@ -56,8 +57,8 @@ pub enum Mode {
     /// Only the install script and its test file changed, which AGENTS.md lands with no gate
     /// round once its own tests ran and a verifier read it.
     InstallScript,
-    /// Only tooling paths changed, which AGENTS.md lands with no gate round once lint and the
-    /// tool's own tests pass on the exact commit.
+    /// Only tooling paths, or tooling and docs or rules paths, changed, which AGENTS.md lands
+    /// with no gate round once lint and the tool's own tests pass on the exact commit.
     Tooling,
     /// The hosted gate's `gate` check passed on the pull request's exact head commit.
     Hosted,
@@ -99,6 +100,14 @@ const POLL: Duration = Duration::from_secs(30);
 
 /// gate-proof's exit while the hosted gate has no verdict yet.
 const PROOF_PENDING: i32 = 3;
+
+/// gh's `mergeable` for a pull request that conflicts with its base.
+const CONFLICTING: &str = "CONFLICTING";
+
+/// How many looks in a row a wait takes that end with no verdict at all before it gives up. Such
+/// a look says nothing about the gate: something that rebuilt or replaced xtask in the main
+/// checkout can end it by a signal.
+const DEAD_LOOKS: u32 = 3;
 
 /// What a landing made or found, for the log.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -290,6 +299,24 @@ pub fn run(
             // new pull request beside one a person closed: only --push-head does either.
             let (why, refusal) = match open(&r) {
                 Ok((number, pr)) => match judge(&pr, &r) {
+                    // A green pushed head under clean merges of main that GitHub cannot merge:
+                    // the lane's head holds main merged in, and only --push-head sends it up.
+                    // GitHub's UNKNOWN, while it still computes, merges as before.
+                    Ok(())
+                        if pushed.is_some()
+                            && pr.state == "OPEN"
+                            && gh.mergeable(number)? == CONFLICTING =>
+                    {
+                        (
+                            format!(
+                                "the pushed head {r} is green but GitHub cannot merge it into main (conflicts)"
+                            ),
+                            Refusal::PushedHeadConflicts {
+                                head: r.clone(),
+                                local: local.clone(),
+                            },
+                        )
+                    }
                     Ok(()) => break 'picked (r, (number, pr)),
                     Err(Error::Refused(Refusal::NotHosted { reason, .. })) => (
                         format!("the pushed head {r} has no passing hosted gate ({reason})"),
@@ -461,12 +488,24 @@ fn judge_open(
                 head,
                 wait,
                 || prove(main, mode, head, repo),
-                std::thread::sleep,
+                sleep_step,
                 || waited(clock, Instant::now()),
             )?;
         }
     }
     Ok(())
+}
+
+/// Sleeps one wait step: `step`, or what [`TEST_POLL_VAR`] names, read once.
+fn sleep_step(step: Duration) {
+    static TEST_STEP: OnceLock<Option<Duration>> = OnceLock::new();
+    let test = TEST_STEP.get_or_init(|| test_step(std::env::var(TEST_POLL_VAR).ok().as_deref()));
+    std::thread::sleep(test.unwrap_or(step));
+}
+
+/// The step [`TEST_POLL_VAR`]'s value names, when it is a whole number of milliseconds.
+fn test_step(value: Option<&str>) -> Option<Duration> {
+    value?.trim().parse().ok().map(Duration::from_millis)
 }
 
 /// `remote`, origin's tip of the branch, when it is a commit this repository holds and
@@ -981,7 +1020,8 @@ fn out_of_wait(waited: Duration, limit: Duration, state: &str) -> String {
 
 /// Asks for the hosted proof until it is no longer pending. Without a wait, a pending verdict
 /// ends the landing at once; with one, it asks every `POLL` until the wait is spent, printing
-/// each new state.
+/// each new state. A look with no verdict at all is looked at again in the same budget, one line
+/// each time, and the [`DEAD_LOOKS`]-th in a row ends the wait with its error.
 fn await_hosted(
     head: &str,
     wait: Wait,
@@ -994,9 +1034,24 @@ fn await_hosted(
     };
     println!("{}", wait_line(head, limit.saturating_sub(elapsed())));
     let mut last = String::new();
+    let mut dead = 0;
     loop {
         match prove() {
+            Err(Error::NoVerdict(why)) => {
+                dead += 1;
+                if dead >= DEAD_LOOKS || elapsed() + POLL > limit {
+                    return Err(Error::NoVerdict(why));
+                }
+                println!(
+                    "hosted gate: no verdict from look {dead} of {DEAD_LOOKS} in a row ({}); looking again in {} s",
+                    why.lines().next().unwrap_or_default(),
+                    POLL.as_secs()
+                );
+                last.clear();
+                sleep(POLL);
+            }
             Err(Error::Pending { state, .. }) => {
+                dead = 0;
                 let spent = elapsed();
                 if spent + POLL > limit {
                     return Err(Error::Pending {
@@ -1041,10 +1096,16 @@ fn prove(main: &Utf8Path, mode: Mode, head: &str, repo: &str) -> Result<()> {
             source,
         })?;
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let no_verdict = out.status.code().is_none() || stdout.lines().all(|l| l.trim().is_empty());
     read_proof(mode, head, out.status.code(), &stdout).map_err(|e| match e {
         Error::Failed(why) => {
             let detail = failure(CARGO, main, &args, &out);
-            Error::Failed(format!("{why}; {detail}"))
+            let why = format!("{why}; {detail}");
+            if no_verdict {
+                Error::NoVerdict(why)
+            } else {
+                Error::Failed(why)
+            }
         }
         other => other,
     })
@@ -1273,7 +1334,7 @@ fn pull_request(gh: &Gh<'_>, branch: &str, head: &str, subject: &str, mode: Mode
             "Lands {head}: the install script alone, with no gate round; lane land checked only that every changed path is the install script or its test file. Its own tests and a verifier's read are the lander's duty, named on the card."
         ),
         Mode::Tooling => format!(
-            "Lands {head}: tooling only, with no gate round; lane land checked only that every changed path is a tooling path. Lint and the tool's own tests on this commit are the lander's duty, named on the card."
+            "Lands {head}: tooling only, with no gate round; lane land checked only that every changed path is a tooling or docs path. Lint and the tool's own tests on this commit are the lander's duty, named on the card."
         ),
         Mode::Hosted => format!(
             "Lands {head}: the hosted gate's gate check on this exact commit, checked by lane land before the merge."
@@ -1475,6 +1536,23 @@ impl Gh<'_> {
             what: "gh pr list".into(),
             detail: e.to_string(),
         })
+    }
+
+    /// GitHub's word on whether pull request `number` merges into its base: `MERGEABLE`,
+    /// [`CONFLICTING`], or `UNKNOWN` while it still computes.
+    fn mergeable(&self, number: u64) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Mergeable {
+            mergeable: String,
+        }
+        let n = number.to_string();
+        let text = self.run(&["pr", "view", &n, "--json=mergeable"])?;
+        serde_json::from_str::<Mergeable>(&text)
+            .map(|m| m.mergeable)
+            .map_err(|e| Error::Parse {
+                what: format!("gh pr view {n} --json=mergeable"),
+                detail: e.to_string(),
+            })
     }
 
     fn view(&self, number: u64) -> Result<Pr> {
@@ -1869,6 +1947,114 @@ mod tests {
             let got = out_of_wait(Duration::from_secs(waited), Duration::from_secs(limit), "q");
             assert_eq!(got, want, "{waited} {limit}");
         }
+    }
+
+    #[test]
+    fn only_a_whole_number_of_milliseconds_shortens_a_wait_step() {
+        for (value, want) in [
+            (None, None),
+            (Some("0"), Some(Duration::ZERO)),
+            (Some("5"), Some(Duration::from_millis(5))),
+            (Some(""), None),
+            (Some("-1"), None),
+            (Some("1.5"), None),
+            (Some("30s"), None),
+        ] {
+            assert_eq!(test_step(value), want, "{value:?}");
+        }
+    }
+
+    fn dead() -> Result<()> {
+        Err(Error::NoVerdict(format!(
+            "gate-proof gave exit signal and 0 line(s), not one verdict for {H}"
+        )))
+    }
+
+    #[test]
+    fn a_wait_looks_again_after_a_look_with_no_verdict_and_gives_up_after_three_in_a_row() {
+        let green = || -> Result<()> { Ok(()) };
+        let refused = || -> Result<()> {
+            Err(Refusal::NotHosted {
+                head: H.into(),
+                reason: "failed".into(),
+            }
+            .into())
+        };
+        // Each case: the looks' answers in order, what the wait ends with, and how many 30 s
+        // sleeps it took.
+        type Answer = fn() -> Result<()>;
+        let cases: [(&str, Vec<Answer>, &str, u32); 6] = [
+            ("dead then green lands", vec![dead, green], "ok", 1),
+            (
+                "three dead in a row fail",
+                vec![dead, dead, dead],
+                "no verdict",
+                2,
+            ),
+            (
+                "a pending look resets the count",
+                vec![dead, dead, || pending("queued"), dead, dead, green],
+                "ok",
+                5,
+            ),
+            (
+                "a refusal after a dead look stands",
+                vec![dead, refused],
+                "refused",
+                1,
+            ),
+            ("a verdict is never overridden", vec![green, dead], "ok", 0),
+            (
+                "dead, dead, refused",
+                vec![dead, dead, refused],
+                "refused",
+                2,
+            ),
+        ];
+        for (name, answers, want, sleeps) in cases {
+            let slept = std::cell::Cell::new(Duration::ZERO);
+            let mut next = answers.into_iter();
+            let got = await_hosted(
+                H,
+                Some(Duration::from_secs(600)),
+                || next.next().expect("asked too often")(),
+                |d| slept.set(slept.get() + d),
+                || slept.get(),
+            );
+            let end = match &got {
+                Ok(()) => "ok",
+                Err(Error::NoVerdict(_)) => "no verdict",
+                Err(Error::Refused(_)) => "refused",
+                Err(_) => "other",
+            };
+            assert_eq!(end, want, "{name}: {got:?}");
+            assert_eq!(slept.get(), POLL * sleeps, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_look_with_no_verdict_ends_the_landing_without_a_wait_or_once_the_budget_is_spent() {
+        let mut asked = 0;
+        let got = await_hosted(
+            H,
+            None,
+            || {
+                asked += 1;
+                dead()
+            },
+            |_| panic!("no sleep without --wait"),
+            || Duration::ZERO,
+        );
+        assert!(matches!(got, Err(Error::NoVerdict(_))), "{got:?}");
+        assert_eq!(asked, 1);
+        let got = await_hosted(
+            H,
+            Some(Duration::from_secs(60)),
+            dead,
+            |_| panic!("no sleep past the budget"),
+            || Duration::from_secs(45),
+        );
+        assert!(matches!(got, Err(Error::NoVerdict(_))), "{got:?}");
     }
 
     #[test]

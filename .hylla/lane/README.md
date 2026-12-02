@@ -125,12 +125,13 @@ Nobody commits on `main` or in the main checkout.
      tool crates `.hylla/lane/`, `.hylla/build-clean/` and `.hylla/launcher/`, and `scripts/`
      other than the install script)
      lands with `--tooling`, once `cargo xtask ci-job lint` and the tool's own tests pass on H:
-     every changed path must be a tooling path. A tooling path is under one of those folders, a
+     every changed path must be a tooling path or a docs or rules path as `--docs-only` takes it,
+     since each of those lands with no gate round. A tooling path is under one of those folders, a
      tool's own `.md` there included, and is not an install-script file. Nothing else under
-     `.hylla/` is tooling: `.hylla/constitutions.json`, `.hylla/cargo-build.toml`,
-     `.hylla/cargo-tauri.toml`, `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the
-     rules, the app build or the gate. A path outside the set refuses with gate-proof's
-     reason, and a change that also touches app or core code lands after a gate round. No
+     `.hylla/` is tooling: `.hylla/cargo-build.toml`, `.hylla/cargo-tauri.toml`,
+     `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the app build or the gate, and
+     `.hylla/constitutions.json` passes only as a rules path. The install script is neither. A
+     path outside both sets refuses with gate-proof's reason (`not a tooling or docs path`), and a change that also touches app or core code lands after a gate round. No
      changed path refuses in both modes, as for `--docs-only`.
   3. Push H to `origin`'s branch by its hash, unless the branch is H already. A remote branch with
      commits H does not hold refuses; the push is never forced. The refusal says how many commits
@@ -194,7 +195,13 @@ Nobody commits on `main` or in the main checkout.
   `gate-proof: hosted-pending H: <state>`): without `--wait`, `lane land` prints the state and
   exits 75 with the pull request open and nothing merged, and a later run reuses that pull request.
   With `--wait` it asks again every 30 s, prints each new state and gives up, exit 75, after
-  `--wait-minutes` (120 by default, 1 to 1440). Step 5 then asks the hosted proof again, as for
+  `--wait-minutes` (120 by default, 1 to 1440). A look that ends with no verdict at all (its
+  cargo killed by a signal, as when something rebuilt or replaced xtask in the main checkout, or
+  no line printed) is no verdict yet under `--wait`: it prints `hosted gate: no verdict from look
+  <k> of 3 in a row (...)`, looks again 30 s later in the same budget, and the third such look in
+  a row, or one when the budget is spent, fails with its error (exit 1), nothing merged. A look
+  that printed a verdict is never looked at again. Without `--wait` such a look fails at once.
+  Step 5 then asks the hosted proof again, as for
   every proof; a main that moved meanwhile refuses nothing here either.
 
   With `--hosted`, H is picked right after the fetch of step 1. When origin's branch exists, is
@@ -220,7 +227,13 @@ Nobody commits on `main` or in the main checkout.
   land --hosted --push-head.` With `--push-head` (only with `--hosted`) these two cases print `the pushed head R has no passing hosted gate (<reason>)`
   or `pull request #N for the pushed head R was closed`, then `; pushing the lane's head L, as
   --push-head asks`, and go on with HEAD as H, as when nothing was pushed before. When R's proof
-  passes, `--push-head` changes nothing: R lands and nothing is pushed.
+  passes, `--push-head` changes nothing: R lands and nothing is pushed. When R's proof passes but
+  `gh pr view --json mergeable` says `CONFLICTING` (GitHub cannot make the merge of R into
+  main), it pushes nothing and exits 77: `the pushed head R is green but GitHub cannot merge it
+  into main (conflicts); nothing was pushed: the lane's head L holds main merged in, and lane land
+  --hosted --push-head pushes it, which starts a new hosted run.` With `--push-head` it prints
+  those first words, then `; pushing the lane's head L, as --push-head asks`, and judges HEAD,
+  which has no verdict yet. `UNKNOWN` (GitHub still computing) merges R as before.
 
   When HEAD holds real commits over R (a commit that is not a clean merge of main on top, as when
   the builder committed a fix while R's run was going) and the lane's branch has any open pull
@@ -346,7 +359,9 @@ keeps pull requests as files and merges through a seed clone into the bare `orig
 `cargo` prints the proof line the test wrote. Origin's URL reads as a GitHub repository and
 `insteadOf` sends git to the bare `origin`; the stub `gh` refuses any call without that `--repo`. `GH_CONFIG_DIR` is a temp folder and `GH_HOST` an
 invalid host. `LANE_GATE_VOLUME` names an empty folder of the test's own, so the tool sees no
-gate round unless the test holds the gate lock there. The test repositories set
+gate round unless the test holds the gate lock there. `LANE_TEST_POLL_MS` is 0, so each 30 s step
+of a hosted wait sleeps no time; the wait still counts 30 s steps in its budget and its lines.
+Only the tests set it; unset, a step sleeps 30 s. The test repositories set
 `commit.gpgsign` false. Nothing reaches the real lanes, the real repository, the real gate, the
 network or GitHub. The stub `cargo` stands in for xtask, so these tests never reach the hosted
 judge's own `gh api` reads; xtask's unit tests judge canned check-run JSON instead.

@@ -185,7 +185,8 @@ impl Fixture {
             .env("STUB_DIR", &self.stub)
             .env("GH_CONFIG_DIR", self.home.join(".config/gh"))
             .env("GH_HOST", "github.invalid")
-            .env("LANE_GATE_VOLUME", &self.gate);
+            .env("LANE_GATE_VOLUME", &self.gate)
+            .env("LANE_TEST_POLL_MS", "0");
         cmd
     }
 

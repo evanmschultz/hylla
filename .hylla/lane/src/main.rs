@@ -149,7 +149,7 @@ enum Command {
     ///
     /// The main checkout's xtask judges the proof: a changed-job receipt for the exact commit, or
     /// with --docs-only, only docs or rules paths changed; with --install-script, only the install
-    /// script and its test file; with --tooling, only tooling paths; with --hosted, the hosted
+    /// script and its test file; with --tooling, only tooling or docs paths; with --hosted, the hosted
     /// gate's gate check passed on the pull request's exact head commit. The lane must be clean. A second run
     /// after a lost reply repeats no write and does the work after the merge again. After it, the main checkout fast-forwards and
     /// every other lane is synced as lane sync --all does; when the merge changed
