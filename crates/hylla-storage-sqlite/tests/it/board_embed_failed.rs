@@ -2,12 +2,10 @@
 //! a retry someone asks for, and the worker's retry after its wait. Real
 //! files on a temp folder.
 
-mod board_embed_support;
-
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use board_embed_support::*;
+use crate::board_embed_support::*;
 use hylla_storage_sqlite::{
     BoardEmbedClock, BoardEmbedFailed, BoardEmbedFence, BoardEmbedFenceLost, BoardEmbedRefused,
     BoardEmbedResult, SqliteError, SqliteStorage, WriteContention,

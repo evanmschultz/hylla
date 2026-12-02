@@ -3,13 +3,11 @@
 //! and every claim mints a new epoch, so an older task of the same owner
 //! can never write again. Real files on a temp folder, in both formats.
 
-mod board_embed_support;
-
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use board_embed_support::*;
+use crate::board_embed_support::*;
 use hylla_storage_sqlite::{
     BoardEmbedFence, BoardEmbedFenceLost, BoardEmbedRefused, BoardEmbedResult, SqliteError,
 };
