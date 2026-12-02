@@ -432,10 +432,54 @@ jobs:
                   python-version: 3.14.10
 
             # No `version:` input: the hash-pinned `packageManager` field is the pin.
+            # Its failure does not end the job: the next step finishes the switch or fails.
             - name: Install pnpm
+              id: pnpm
+              continue-on-error: true
               uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
               with:
                   package_json_file: mobile/package.json
+
+            # The action switches its own pnpm to the pin with `pnpm self-update`, which reads npm's
+            # registry to check the release's signature. This step checks the switch and finishes it when it failed.
+            # A registry that could not be read (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE) is tried
+            # again; a release that does not match its signature or checksum, and every other failure,
+            # stops the job at once. It runs in the action's folder: in the checkout, self-update would
+            # rewrite the pin.
+            - name: Switch pnpm to its pin
+              run: |
+                  want=$(sed -n 's/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p' mobile/package.json)
+                  test -n "$want"
+                  cd ~/setup-pnpm
+                  for try in 1 2 3 4 5; do
+                      hash -r
+                      if [ "$(pnpm --version)" = "$want" ]; then
+                          exit 0
+                      fi
+                      if out=$(pnpm self-update "$want" 2>&1); then
+                          echo "$out"
+                          continue
+                      fi
+                      echo "$out"
+                      case "$out" in
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)
+                              echo "::error::pnpm $want does not match its signed npm release: the job stops without trying again"
+                              exit 1
+                              ;;
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;
+                          *)
+                              echo "::error::pnpm $want could not be installed, and not because the registry could not be read: see the lines above"
+                              exit 1
+                              ;;
+                      esac
+                      if [ "$try" = 5 ]; then
+                          echo "::error::pnpm $want could not be installed after 5 tries: the runner could not read npm's registry"
+                          exit 1
+                      fi
+                      sleep $((try * 10))
+                  done
+                  hash -r
+                  test "$(pnpm --version)" = "$want"
 
             - name: Install Node
               uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -702,10 +746,54 @@ jobs:
 
             # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
             # setup-node's pnpm cache asks pnpm where its store is.
+            # Its failure does not end the job: the next step finishes the switch or fails.
             - name: Install pnpm
+              id: pnpm
+              continue-on-error: true
               uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
               with:
                   package_json_file: app/package.json
+
+            # The action switches its own pnpm to the pin with `pnpm self-update`, which reads npm's
+            # registry to check the release's signature. This step checks the switch and finishes it when it failed.
+            # A registry that could not be read (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE) is tried
+            # again; a release that does not match its signature or checksum, and every other failure,
+            # stops the job at once. It runs in the action's folder: in the checkout, self-update would
+            # rewrite the pin.
+            - name: Switch pnpm to its pin
+              run: |
+                  want=$(sed -n 's/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p' app/package.json)
+                  test -n "$want"
+                  cd ~/setup-pnpm
+                  for try in 1 2 3 4 5; do
+                      hash -r
+                      if [ "$(pnpm --version)" = "$want" ]; then
+                          exit 0
+                      fi
+                      if out=$(pnpm self-update "$want" 2>&1); then
+                          echo "$out"
+                          continue
+                      fi
+                      echo "$out"
+                      case "$out" in
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)
+                              echo "::error::pnpm $want does not match its signed npm release: the job stops without trying again"
+                              exit 1
+                              ;;
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;
+                          *)
+                              echo "::error::pnpm $want could not be installed, and not because the registry could not be read: see the lines above"
+                              exit 1
+                              ;;
+                      esac
+                      if [ "$try" = 5 ]; then
+                          echo "::error::pnpm $want could not be installed after 5 tries: the runner could not read npm's registry"
+                          exit 1
+                      fi
+                      sleep $((try * 10))
+                  done
+                  hash -r
+                  test "$(pnpm --version)" = "$want"
 
             - name: Install Node, with the pnpm store cache
               uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -847,10 +935,54 @@ jobs:
 
             # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
             # setup-node's pnpm cache asks pnpm where its store is.
+            # Its failure does not end the job: the next step finishes the switch or fails.
             - name: Install pnpm
+              id: pnpm
+              continue-on-error: true
               uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
               with:
                   package_json_file: app/package.json
+
+            # The action switches its own pnpm to the pin with `pnpm self-update`, which reads npm's
+            # registry to check the release's signature. This step checks the switch and finishes it when it failed.
+            # A registry that could not be read (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE) is tried
+            # again; a release that does not match its signature or checksum, and every other failure,
+            # stops the job at once. It runs in the action's folder: in the checkout, self-update would
+            # rewrite the pin.
+            - name: Switch pnpm to its pin
+              run: |
+                  want=$(sed -n 's/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p' app/package.json)
+                  test -n "$want"
+                  cd ~/setup-pnpm
+                  for try in 1 2 3 4 5; do
+                      hash -r
+                      if [ "$(pnpm --version)" = "$want" ]; then
+                          exit 0
+                      fi
+                      if out=$(pnpm self-update "$want" 2>&1); then
+                          echo "$out"
+                          continue
+                      fi
+                      echo "$out"
+                      case "$out" in
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)
+                              echo "::error::pnpm $want does not match its signed npm release: the job stops without trying again"
+                              exit 1
+                              ;;
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;
+                          *)
+                              echo "::error::pnpm $want could not be installed, and not because the registry could not be read: see the lines above"
+                              exit 1
+                              ;;
+                      esac
+                      if [ "$try" = 5 ]; then
+                          echo "::error::pnpm $want could not be installed after 5 tries: the runner could not read npm's registry"
+                          exit 1
+                      fi
+                      sleep $((try * 10))
+                  done
+                  hash -r
+                  test "$(pnpm --version)" = "$want"
 
             - name: Install Node, with the pnpm store cache
               uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -923,10 +1055,54 @@ jobs:
 
             # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
             # setup-node's pnpm cache asks pnpm where its store is.
+            # Its failure does not end the job: the next step finishes the switch or fails.
             - name: Install pnpm
+              id: pnpm
+              continue-on-error: true
               uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
               with:
                   package_json_file: app/package.json
+
+            # The action switches its own pnpm to the pin with `pnpm self-update`, which reads npm's
+            # registry to check the release's signature. This step checks the switch and finishes it when it failed.
+            # A registry that could not be read (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE) is tried
+            # again; a release that does not match its signature or checksum, and every other failure,
+            # stops the job at once. It runs in the action's folder: in the checkout, self-update would
+            # rewrite the pin.
+            - name: Switch pnpm to its pin
+              run: |
+                  want=$(sed -n 's/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p' app/package.json)
+                  test -n "$want"
+                  cd ~/setup-pnpm
+                  for try in 1 2 3 4 5; do
+                      hash -r
+                      if [ "$(pnpm --version)" = "$want" ]; then
+                          exit 0
+                      fi
+                      if out=$(pnpm self-update "$want" 2>&1); then
+                          echo "$out"
+                          continue
+                      fi
+                      echo "$out"
+                      case "$out" in
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)
+                              echo "::error::pnpm $want does not match its signed npm release: the job stops without trying again"
+                              exit 1
+                              ;;
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;
+                          *)
+                              echo "::error::pnpm $want could not be installed, and not because the registry could not be read: see the lines above"
+                              exit 1
+                              ;;
+                      esac
+                      if [ "$try" = 5 ]; then
+                          echo "::error::pnpm $want could not be installed after 5 tries: the runner could not read npm's registry"
+                          exit 1
+                      fi
+                      sleep $((try * 10))
+                  done
+                  hash -r
+                  test "$(pnpm --version)" = "$want"
 
             - name: Install Node, with the pnpm store cache
               uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -1073,10 +1249,54 @@ jobs:
 
             # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
             # setup-node's pnpm cache asks pnpm where its store is.
+            # Its failure does not end the job: the next step finishes the switch or fails.
             - name: Install pnpm
+              id: pnpm
+              continue-on-error: true
               uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
               with:
                   package_json_file: app/package.json
+
+            # The action switches its own pnpm to the pin with `pnpm self-update`, which reads npm's
+            # registry to check the release's signature. This step checks the switch and finishes it when it failed.
+            # A registry that could not be read (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE) is tried
+            # again; a release that does not match its signature or checksum, and every other failure,
+            # stops the job at once. It runs in the action's folder: in the checkout, self-update would
+            # rewrite the pin.
+            - name: Switch pnpm to its pin
+              run: |
+                  want=$(sed -n 's/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p' app/package.json)
+                  test -n "$want"
+                  cd ~/setup-pnpm
+                  for try in 1 2 3 4 5; do
+                      hash -r
+                      if [ "$(pnpm --version)" = "$want" ]; then
+                          exit 0
+                      fi
+                      if out=$(pnpm self-update "$want" 2>&1); then
+                          echo "$out"
+                          continue
+                      fi
+                      echo "$out"
+                      case "$out" in
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)
+                              echo "::error::pnpm $want does not match its signed npm release: the job stops without trying again"
+                              exit 1
+                              ;;
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;
+                          *)
+                              echo "::error::pnpm $want could not be installed, and not because the registry could not be read: see the lines above"
+                              exit 1
+                              ;;
+                      esac
+                      if [ "$try" = 5 ]; then
+                          echo "::error::pnpm $want could not be installed after 5 tries: the runner could not read npm's registry"
+                          exit 1
+                      fi
+                      sleep $((try * 10))
+                  done
+                  hash -r
+                  test "$(pnpm --version)" = "$want"
 
             - name: Install Node, with the pnpm store cache
               uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
