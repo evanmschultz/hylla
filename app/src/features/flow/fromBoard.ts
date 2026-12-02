@@ -40,13 +40,24 @@ export type FlowRead = KanbanCardGraph | KanbanBoardGraph;
 const isCardRead = (read: FlowRead): read is KanbanCardGraph =>
   "waits_on_focus" in read;
 
-/** The nouns a flow's words use for a node and a tie; each takes an "s" to plural. */
+/**
+ * The nouns a flow's words use for a node and an edge, each in its one and
+ * its many form. `edge` follows "a" in the sentence of a whole graph with no
+ * edges.
+ */
 export interface FlowNouns {
-  readonly card: string;
-  readonly tie: string;
+  readonly node: string;
+  readonly nodes: string;
+  readonly edge: string;
+  readonly edges: string;
 }
 
-const BOARD_NOUNS: FlowNouns = { card: "card", tie: "tie" };
+export const BOARD_NOUNS: FlowNouns = {
+  node: "card",
+  nodes: "cards",
+  edge: "tie",
+  edges: "ties",
+};
 
 export interface FlowInput {
   /**
@@ -180,17 +191,19 @@ export function shownWords(
   input: FlowInput,
   nouns: FlowNouns = BOARD_NOUNS,
 ): string[] {
-  const { card, tie } = nouns;
+  const { node, nodes, edge, edges } = nouns;
   const words = [
-    `${count(input.nodes.length, card, `${card}s`)} · ${count(input.edges.length, tie, `${tie}s`)}`,
+    `${count(input.nodes.length, node, nodes)} · ${count(input.edges.length, edge, edges)}`,
   ];
   if (input.edges.length === 0)
     words.push(
-      input.whole ? `No ${card} has a ${tie}.` : `This ${card} has no ${tie}s.`,
+      input.whole
+        ? `No ${node} has a ${edge}.`
+        : `This ${node} has no ${edges}.`,
     );
   if (input.dropped > 0)
     words.push(
-      `${count(input.dropped, tie, `${tie}s`)} not drawn: an end is not a ${card} here, or it repeats a ${tie}.`,
+      `${count(input.dropped, edge, edges)} not drawn: an end is not a ${node} here, or it repeats a ${edge}.`,
     );
   return words;
 }
