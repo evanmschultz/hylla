@@ -247,6 +247,7 @@ async fn a_write_lands_at_once_while_another_process_holds_a_read() {
 /// old mode and still opens and reads, as it did before the opener switched:
 /// a file whose own bits refuse a write, and one whose folder refuses the side
 /// file.
+// Needs a user other than root: root ignores the file and folder modes.
 #[tokio::test]
 async fn a_corpus_file_that_cannot_be_written_still_opens_in_its_old_mode() {
     use std::os::unix::fs::PermissionsExt;
