@@ -29,6 +29,7 @@ use crate::proto::{
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
 use crate::serve::LaunchSlot;
+use crate::socket_state::{self, SocketState};
 
 /// One line to stderr, never `eprintln!`: that panics when stderr cannot be
 /// written, and stderr's reader (the app that launched the daemon) may have
@@ -700,6 +701,14 @@ impl Daemon {
     /// [`crate::serve::KEPT_DROP_BOUND`].
     pub(crate) fn keep(&self, value: Box<dyn Any + Send>) {
         *lock(&self.core.kept) = Some(value);
+    }
+
+    /// ", listener state …" with the kernel's flags of this daemon's
+    /// listener, or nothing where the system gives none.
+    pub(crate) fn listener_state_words(&self) -> String {
+        self.core.host.as_ref().map_or_else(String::new, |h| {
+            socket_state::words("listener state", h.listener.as_raw_fd())
+        })
     }
 
     /// This daemon's own slot for the launch handler, shared with its core.
@@ -1826,7 +1835,10 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
     if let (Ending::End, Holder::This, Some(kept), Some(accepted)) =
         (&ending, &holder, &kept, &accepted)
     {
-        how.push_str(&EndFacts::read(accepted, conn_fd, kept.as_raw_fd()).words(accepted));
+        let listener = core.host.as_ref().map(|h| h.listener.as_raw_fd());
+        how.push_str(
+            &EndFacts::read(accepted, conn_fd, kept.as_raw_fd(), listener).words(accepted),
+        );
     }
     drop(kept);
     log_end(id, conn_fd, &held_name, &how);
@@ -2171,10 +2183,15 @@ struct EndFacts {
     /// Whether the pid read at accept (or, failing that, now) still runs. A
     /// pid can be reused between accept and end, so this reads the pid only.
     alive: Liveness,
+    /// The kernel's flags of the kept clone; `None` where the system gives none.
+    state: Option<Result<SocketState, i32>>,
+    /// The kernel's flags of the daemon's listener, which accepted sockets
+    /// copy; `None` where the system gives none or no listener is held.
+    listener: Option<Result<SocketState, i32>>,
 }
 
 impl EndFacts {
-    fn read(accepted: &Accepted, fd: RawFd, kept: RawFd) -> Self {
+    fn read(accepted: &Accepted, fd: RawFd, kept: RawFd, listener: Option<RawFd>) -> Self {
         let peer_now = peer_pid(kept);
         let alive = accepted
             .peer
@@ -2186,13 +2203,16 @@ impl EndFacts {
             peek: peek_len(kept),
             peer_now,
             alive,
+            state: socket_state::read(kept),
+            listener: listener.and_then(socket_state::read),
         }
     }
 
     /// A short suffix for the end line. "socket" and "kept" say whether the
     /// descriptor number and the kept clone still name the file accepted;
     /// "peek" says what a read would get now; "peer" names the pid read at
-    /// accept and whether a process runs under that pid.
+    /// accept and whether a process runs under that pid; "state" and
+    /// "listener state" give the kernel's flags where the system has them.
     fn words(&self, accepted: &Accepted) -> String {
         let same = |now: &Result<FdIdentity, i32>| match (accepted.socket, now) {
             (_, Err(e)) => errno_words(*e),
@@ -2228,9 +2248,11 @@ impl EndFacts {
             }
         };
         format!(
-            " [socket {}, kept {}, peek {peek}, {peer}]",
+            " [socket {}, kept {}, peek {peek}, {peer}{}{}]",
             same(&self.now),
-            same(&self.kept)
+            same(&self.kept),
+            socket_state::fact_words("state", self.state),
+            socket_state::fact_words("listener state", self.listener),
         )
     }
 }
@@ -4242,7 +4264,7 @@ mod tests {
             } else {
                 daemon_end.as_raw_fd()
             };
-            let said = EndFacts::read(&accepted, fd, kept.as_raw_fd()).words(&accepted);
+            let said = EndFacts::read(&accepted, fd, kept.as_raw_fd(), None).words(&accepted);
             assert!(said.starts_with(&format!(" {want}")), "{case}: {said}");
             assert!(
                 said.contains(&format!("peer {pid} alive (by pid)")),
@@ -4310,6 +4332,8 @@ mod tests {
                             peek: Ok(0),
                             peer_now: Err(libc::ENOTCONN),
                             alive: Liveness::Alive,
+                            state: None,
+                            listener: None,
                         }
                         .words(&Accepted {
                             socket: Ok(SOCKET),

@@ -34,6 +34,8 @@ pub mod ring;
 #[cfg(unix)]
 pub mod serve;
 #[cfg(unix)]
+mod socket_state;
+#[cfg(unix)]
 pub mod terminals;
 
 #[cfg(unix)]

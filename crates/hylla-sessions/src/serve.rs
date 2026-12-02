@@ -586,6 +586,11 @@ fn run(
                 "hylla-sessions: serving {} (taken over)",
                 socket.display()
             ));
+            // Its own line, so the take-over line stays the same everywhere.
+            let flags = daemon.listener_state_words();
+            if !flags.is_empty() {
+                crate::daemon::log_line(&format!("hylla-sessions: after the take-over{flags}"));
+            }
             let wait = HookWait {
                 bound: import_hook_bound(timeout),
                 log: crate::daemon::log_line,
