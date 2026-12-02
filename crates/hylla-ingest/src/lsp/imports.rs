@@ -26,7 +26,7 @@ use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::{LspSessions, SessionScope};
+use crate::lsp::session::{SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, Ask, ContainmentDepth, OnRefusal, SymbolError};
 use crate::parser::FileFacts;
 
@@ -181,7 +181,7 @@ impl Plan {
 }
 
 /// One definition as the server reported it, against the query that asked.
-struct Definition {
+pub(crate) struct Definition {
     from: NodeId,
     from_file: NodeId,
     path: String,
@@ -189,34 +189,30 @@ struct Definition {
     character: u32,
 }
 
-/// Asks every session where each definite use of an imported name is defined,
-/// and turns the answers into `imports` edges. Up to `in_flight` questions
-/// are outstanding on each server at once.
-///
-/// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `documents` reads. Each server first passes its readiness gate
-/// (`ready`): an empty answer from a server that has not loaded the project
-/// would otherwise read as "defined nowhere".
+/// What the pass asks each served language, and the files its answers
+/// resolve onto. Built without a server.
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct ImportsPlan {
+    plans: BTreeMap<String, Plan>,
+    index: BTreeMap<Utf8PathBuf, FileIndex>,
+}
+
+/// Plans the pass: every definite use of an imported name in a file of a
+/// `served` language, attributed to the innermost unit holding it.
 ///
 /// # Errors
-/// [`ImportEdgeError`] naming the file or server that failed.
+/// [`ImportEdgeError`] when a file cannot be read or a node classified.
 #[allow(clippy::too_many_arguments)]
-pub async fn build(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
+pub(crate) fn plan(
+    served: &HashSet<String>,
     units: &EmbeddingUnits,
     documents: &Documents,
-    ready: &Arc<ReadyGates>,
     names: &HashMap<NodeId, u64>,
     facts: &[FileFacts],
     artifact: &ArtifactRef,
-    version: Snapshot,
     nodes: &[Node],
     depth: &ContainmentDepth,
-) -> Result<ImportEdges, ImportEdgeError> {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
+) -> Result<ImportsPlan, ImportEdgeError> {
     let mut declared: HashMap<Utf8PathBuf, HashSet<u64>> = HashMap::new();
     for named in symbols::named_inside(nodes, names) {
         declared
@@ -325,28 +321,45 @@ pub async fn build(
         }
     }
 
-    let plans = Arc::new(plans);
-    let absolute = root.to_owned();
-    let answers = {
-        let plans = Arc::clone(&plans);
-        let ready = Arc::clone(ready);
-        sessions
-            .run_each(parallelism, move |scope, client| {
-                let Some(plan) = plans.get(scope.language()) else {
-                    return Ok((Vec::new(), Vec::new()));
-                };
-                definitions(
-                    client,
-                    &absolute,
-                    scope,
-                    &plan.within(scope),
-                    &ready,
-                    in_flight,
-                )
-            })
-            .await
-    };
+    Ok(ImportsPlan { plans, index })
+}
 
+impl ImportsPlan {
+    /// One session's share of the pass, on the blocking pool: its gate, then
+    /// every planned use in the files it answers for.
+    pub(crate) fn ask_session(
+        &self,
+        scope: &SessionScope,
+        client: &mut Client,
+        root: &Utf8Path,
+        ready: &ReadyGates,
+        in_flight: NonZeroUsize,
+    ) -> Result<Asked, PassFailure> {
+        let Some(plan) = self.plans.get(scope.language()) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        definitions(client, root, scope, &plan.within(scope), ready, in_flight)
+    }
+}
+
+/// What one session answered: the definitions found, and the uses that found
+/// none outside their own file.
+pub(crate) type Asked = (Vec<Definition>, Vec<UnresolvedImport>);
+
+/// Turns the sessions' answers into the pass's edges. Asks nothing: the first
+/// failed session, in the order given, fails the pass.
+///
+/// # Errors
+/// [`ImportEdgeError`] naming the server that failed, or a position outside
+/// its file.
+pub(crate) fn fold(
+    plan: &ImportsPlan,
+    answers: Vec<SessionOutput<Result<Asked, PassFailure>>>,
+    root: &Utf8Path,
+    artifact: &ArtifactRef,
+    version: Snapshot,
+) -> Result<ImportEdges, ImportEdgeError> {
+    let index = &plan.index;
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     let mut unresolved: Vec<UnresolvedImport> = Vec::new();
@@ -613,7 +626,7 @@ fn innermost(units: &[Unit], byte: u64) -> Option<&Unit> {
         .min_by_key(|u| (std::cmp::Reverse(u.depth), u.end - u.start))
 }
 
-fn imports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+pub(crate) fn imports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from,
         to,

@@ -18,7 +18,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use bage::lsp::{Client, LspError, PositionQuery, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -31,8 +30,10 @@ use crate::embedding::EmbeddingUnits;
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::{LspSessions, SessionScope};
-use crate::lsp::symbols::{self, Ask, LanguageSymbols, OnRefusal, Plan, Query, SymbolError};
+use crate::lsp::session::{SessionOutput, SessionScope};
+use crate::lsp::symbols::{
+    self, Ask, ByLanguage, LanguageSymbols, OnRefusal, Plan, Query, SymbolError,
+};
 use crate::report::{ImplementsGap, ImplementsGapReason};
 
 /// Provenance of every edge this pass builds.
@@ -127,7 +128,7 @@ impl ImplementsEdges {
 }
 
 /// One implementor, already resolved by the server to its own declaration.
-struct Implementor {
+pub(crate) struct Implementor {
     /// The declaration that was queried: what is implemented.
     of: NodeId,
     /// Absolute path the server named.
@@ -138,39 +139,36 @@ struct Implementor {
 
 /// One language's answers, and whether its server can answer at all.
 #[derive(Default)]
-struct Answered {
+pub(crate) struct Answered {
     found: Vec<Implementor>,
     unsupported: bool,
 }
 
-/// Asks every session what implements each of its language's declarations,
-/// with up to `in_flight` questions outstanding on each server at once.
-///
-/// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `documents` reads. Readiness is gated exactly as the call pass
-/// gates it: an empty implementation list from a server that has not loaded
-/// the project would otherwise read as "nothing implements this".
+/// What the pass asks each served language, and the declarations its answers
+/// resolve onto. Built without a server.
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct ImplementsPlan {
+    by_language: ByLanguage,
+    queries: BTreeMap<String, Plan>,
+    unnamed_declarations: Vec<NodeId>,
+    unqueried_languages: Vec<String>,
+}
+
+/// Plans the pass: every implementable declaration of a `served` language,
+/// at its own name.
 ///
 /// # Errors
-/// [`ImplementsEdgeError`] naming the node, file, or server that failed.
-#[allow(clippy::too_many_arguments)]
-pub async fn build(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
+/// [`ImplementsEdgeError::Symbols`] when the declarations cannot be gathered.
+pub(crate) fn plan(
+    served: &HashSet<String>,
     units: &EmbeddingUnits,
     documents: &Documents,
-    ready: &Arc<ReadyGates>,
     names: &HashMap<NodeId, u64>,
-    artifact: &ArtifactRef,
-    version: Snapshot,
     nodes: &[Node],
     depth: &symbols::ContainmentDepth,
-) -> Result<ImplementsEdges, ImplementsEdgeError> {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
+) -> Result<ImplementsPlan, ImplementsEdgeError> {
     let mut by_language = symbols::collect(
-        &served,
+        served,
         units,
         documents,
         names,
@@ -180,35 +178,63 @@ pub async fn build(
         EmbeddingUnits::is_implementable as symbols::Select,
     )?;
     let (queries, unnamed_declarations) = symbols::plan(&mut by_language);
-    let unqueried_languages = unqueried(&served, &queries);
+    let unqueried_languages = unqueried(served, &queries);
+    Ok(ImplementsPlan {
+        by_language,
+        queries,
+        unnamed_declarations,
+        unqueried_languages,
+    })
+}
 
-    let by_language = Arc::new(by_language);
-    let queries = Arc::new(queries);
-    let absolute = root.to_owned();
-    let answers = {
-        let declared = Arc::clone(&by_language);
-        let queries = Arc::clone(&queries);
-        let ready = Arc::clone(ready);
-        sessions
-            .run_each(parallelism, move |scope, client| {
-                let language = scope.language();
-                let (Some(plan), Some(declared)) = (queries.get(language), declared.get(language))
-                else {
-                    return Ok(Answered::default());
-                };
-                implementors(
-                    client,
-                    &absolute,
-                    scope,
-                    &plan.within(scope),
-                    declared,
-                    &ready,
-                    in_flight,
-                )
-            })
-            .await
-    };
+impl ImplementsPlan {
+    /// One session's share of the pass, on the blocking pool: its gate, then
+    /// every planned declaration in the files it answers for.
+    pub(crate) fn ask_session(
+        &self,
+        scope: &SessionScope,
+        client: &mut Client,
+        root: &Utf8Path,
+        ready: &ReadyGates,
+        in_flight: NonZeroUsize,
+    ) -> Result<Answered, PassFailure> {
+        let language = scope.language();
+        let (Some(plan), Some(declared)) =
+            (self.queries.get(language), self.by_language.get(language))
+        else {
+            return Ok(Answered::default());
+        };
+        implementors(
+            client,
+            root,
+            scope,
+            &plan.within(scope),
+            declared,
+            ready,
+            in_flight,
+        )
+    }
+}
 
+/// Turns the sessions' answers into the pass's edges and gaps. Asks nothing:
+/// the first failed session, in the order given, fails the pass.
+///
+/// # Errors
+/// [`ImplementsEdgeError`] naming the server that failed, or a position
+/// outside its file.
+pub(crate) fn fold(
+    plan: &ImplementsPlan,
+    answers: Vec<SessionOutput<Result<Answered, PassFailure>>>,
+    root: &Utf8Path,
+    artifact: &ArtifactRef,
+    version: Snapshot,
+) -> Result<ImplementsEdges, ImplementsEdgeError> {
+    let ImplementsPlan {
+        by_language,
+        unnamed_declarations,
+        unqueried_languages,
+        ..
+    } = plan;
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut unsupported_languages = Vec::new();
     for answer in answers {
@@ -276,9 +302,9 @@ pub async fn build(
             .into_iter()
             .map(|(from, to)| implements_edge(from, to, &scope, version))
             .collect(),
-        unnamed_declarations,
+        unnamed_declarations: unnamed_declarations.clone(),
         unsupported_languages,
-        unqueried_languages,
+        unqueried_languages: unqueried_languages.clone(),
     })
 }
 
@@ -590,7 +616,7 @@ fn names_its_own_obligation(site_symbols: &[symbols::Symbol], at: u64, query: &N
     symbols::innermost(site_symbols, at).is_some_and(|s| &s.id == query)
 }
 
-fn implements_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+pub(crate) fn implements_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from,
         to,
@@ -610,6 +636,8 @@ fn implements_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::lsp::symbols::{Query, Symbol};
 
