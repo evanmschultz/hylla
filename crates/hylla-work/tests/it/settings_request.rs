@@ -1329,8 +1329,8 @@ async fn a_decided_request_leaves_waiting_on_you_in_the_same_write() {
         let card_now = w.work.history(&card.id).await.expect("history");
         let answer_at = w.work.history(&decided.answer.id).await.expect("history");
         assert_eq!(
-            card_now.last().expect("a version").window.version_start,
-            answer_at[0].window.version_start,
+            card_now.last().expect("a version").window.snapshot_start,
+            answer_at[0].window.snapshot_start,
             "{key}: the move and the answer are one write"
         );
         let head = w.work.head().await.expect("head");
@@ -1452,8 +1452,8 @@ async fn a_card_already_in_the_decided_column_still_says_the_outcome() {
     let card_now = w.work.history(&card.id).await.expect("history");
     let answer_at = w.work.history(&decided.answer.id).await.expect("history");
     assert_eq!(
-        card_now.last().expect("a version").window.version_start,
-        answer_at[0].window.version_start,
+        card_now.last().expect("a version").window.snapshot_start,
+        answer_at[0].window.snapshot_start,
         "the body and the answer are one write"
     );
 }

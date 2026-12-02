@@ -350,7 +350,11 @@ impl Pieces for BoardPieces {
     /// comments is off. Text is also held when board embedding is off, or
     /// when the declared model is not the one this turn bound. A decision
     /// that cannot be read is an error, and the worker then sends nothing.
-    async fn read(&self, node_id: &NodeId, version_start: Snapshot) -> Result<PieceNow, PortError> {
+    async fn read(
+        &self,
+        node_id: &NodeId,
+        snapshot_start: Snapshot,
+    ) -> Result<PieceNow, PortError> {
         let row = match self
             .graph
             .storage
@@ -361,7 +365,7 @@ impl Pieces for BoardPieces {
             Err(StorageError::NodeNotFound { .. }) => return Ok(PieceNow::Gone),
             Err(error) => return Err(work(WorkError::Storage(error))),
         };
-        if row.version.version_start != version_start {
+        if row.version.snapshot_start != snapshot_start {
             return Ok(PieceNow::Gone);
         }
         let node = crate::decode(&row).map_err(work)?;

@@ -1178,11 +1178,11 @@ async fn being_assigned_hands_over_in_the_same_write() {
     assert_eq!(said.len(), 1);
     let head = work.head().await.expect("head");
     assert_eq!(
-        head.version(&top.id).expect("row").window.version_start,
+        head.version(&top.id).expect("row").window.snapshot_start,
         head.version(&said[0].id)
             .expect("line")
             .window
-            .version_start,
+            .snapshot_start,
         "one write"
     );
 
@@ -1325,11 +1325,11 @@ async fn finishing_hands_over_the_next_and_only_the_assignee_may_report() {
     assert_eq!(offer.line, said[0].id);
     let head = work.head().await.expect("head");
     assert_eq!(
-        head.version(&done.id).expect("row").window.version_start,
+        head.version(&done.id).expect("row").window.snapshot_start,
         head.version(&said[0].id)
             .expect("line")
             .window
-            .version_start,
+            .snapshot_start,
         "one write"
     );
 }
@@ -3379,8 +3379,8 @@ async fn reassigning_tells_the_old_hands_and_the_new() {
         head.version(&to_new[0].id)
             .expect("line")
             .window
-            .version_start,
-        head.version(&moved.id).expect("row").window.version_start,
+            .snapshot_start,
+        head.version(&moved.id).expect("row").window.snapshot_start,
         "one write"
     );
 
@@ -3553,11 +3553,11 @@ async fn a_blockers_release_pushes_to_the_agent_it_held() {
     );
     let head = work.head().await.expect("head");
     assert_eq!(
-        head.version(&done.id).expect("row").window.version_start,
+        head.version(&done.id).expect("row").window.snapshot_start,
         head.version(&said[0].id)
             .expect("line")
             .window
-            .version_start,
+            .snapshot_start,
         "one write"
     );
     assert!(
@@ -3689,7 +3689,7 @@ async fn one_release_pushes_each_agent_its_own_next() {
     );
     assert_eq!(lines(&work, &c).await.len(), 1);
     let head = work.head().await.expect("head");
-    let start = |id: &NodeId| head.version(id).expect("row").window.version_start;
+    let start = |id: &NodeId| head.version(id).expect("row").window.snapshot_start;
     assert_eq!(
         start(&lines(&work, &a).await[0].id),
         start(&lines(&work, &c).await[0].id),
@@ -7034,7 +7034,7 @@ async fn the_assignees_move_to_done_finishes_its_row_in_the_same_write() {
     assert_eq!(means_of(&row), QueueStateMeans::Finished, "{row:?}");
     assert_eq!(row.author.as_str(), "b-an1");
     let head = work.head().await.expect("head");
-    let start = |id: &NodeId| head.version(id).expect("version").window.version_start;
+    let start = |id: &NodeId| head.version(id).expect("version").window.snapshot_start;
     assert_eq!(start(&a.id), start(&r1.id), "one write");
     let said = lines(&work, &b).await;
     assert_eq!(said.len(), 1, "{said:?}");
@@ -7264,7 +7264,7 @@ async fn a_move_finishes_every_started_duty_of_its_mover_on_the_card() {
     both.sort();
     assert_eq!(moved.finished, both);
     let head = work.head().await.expect("head");
-    let start_of = |id: &NodeId| head.version(id).expect("version").window.version_start;
+    let start_of = |id: &NodeId| head.version(id).expect("version").window.snapshot_start;
     assert_eq!(start_of(&first.id), start_of(&second.id), "one write");
     for (on, to, freed_by) in [(&b, "b-an2", &first), (&c, "b-an3", &second)] {
         let said = lines(&work, on).await;

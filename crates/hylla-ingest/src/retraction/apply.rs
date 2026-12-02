@@ -11,7 +11,7 @@
 //!   [`Storage::apply`] (STRUCTURAL leg);
 //! - sets the paper node's `veracity` ([`veracity_for`]) via
 //!   [`Storage::apply_cas`] under [`CasIntent::VeracityWrite`] (VERACITY leg),
-//!   so the flip is lost-update-free (anchored on `version_start` +
+//!   so the flip is lost-update-free (anchored on `snapshot_start` +
 //!   content-fingerprint) AND versioned (window-closed — a pre-retraction
 //!   `as_of` read still sees the old value);
 //! - records the raw evidence via [`Storage::record_external_facts`] (the
@@ -222,7 +222,7 @@ pub struct RetractionForwardConflict {
     pub doi: String,
     /// The paper root node whose HEAD blocked the write (its `NodeId` as text).
     pub node_id: String,
-    /// The paper root's current open-row `version_start` (packed `i64`).
+    /// The paper root's current open-row `snapshot_start` (packed `i64`).
     pub head_snapshot: i64,
     /// The run's derived veracity-write snapshot (packed `i64`) — `<=` head after
     /// a concurrent advance, hence the block.
@@ -240,7 +240,7 @@ pub struct RetractionWorkingBandConflict {
     pub doi: String,
     /// The working-band paper root node (its `NodeId` as text).
     pub node_id: String,
-    /// The paper root's working-band open-row `version_start` (packed `i64`;
+    /// The paper root's working-band open-row `snapshot_start` (packed `i64`;
     /// `value % SCALE != 0`).
     pub head_snapshot: i64,
 }
@@ -462,7 +462,7 @@ where
 /// blocks another DOI's write.
 ///
 /// # Lost-update-free veracity (W1)
-/// Each flip reads the paper's open row, anchors on `version_start` +
+/// Each flip reads the paper's open row, anchors on `snapshot_start` +
 /// [`NodeCore::content_fingerprint`], and CAS-writes forward. A concurrent
 /// writer that advanced the paper between read and write drifts the CAS
 /// ([`StorageError::CasDrift`]); the fix is a bounded RE-READ + re-anchor +
@@ -645,7 +645,7 @@ where
         let notice_exists = notice_head
             .as_ref()
             .is_some_and(|n| n.core.name == notice_name);
-        let notice_band = notice_head.map(|n| n.version.version_start.band());
+        let notice_band = notice_head.map(|n| n.version.snapshot_start.band());
 
         // Per-paper-root planning: decide idempotency + which legs each root
         // still needs, and fold each processed HEAD's band into the run-band max.
@@ -657,13 +657,13 @@ where
             // M3: a matched HEAD at a NON-committed working band cannot take a
             // committed veracity band without corrupting a live GDD session —
             // report + skip this root (both legs), siblings unaffected.
-            if paper_head.version.version_start.is_working() {
+            if paper_head.version.snapshot_start.is_working() {
                 report
                     .working_band_blocked
                     .push(RetractionWorkingBandConflict {
                         doi: doi.clone(),
                         node_id: binding.node_id.to_string(),
-                        head_snapshot: paper_head.version.version_start.value(),
+                        head_snapshot: paper_head.version.snapshot_start.value(),
                     });
                 continue;
             }
@@ -686,7 +686,7 @@ where
                 continue;
             }
 
-            let head_band = paper_head.version.version_start.band();
+            let head_band = paper_head.version.snapshot_start.band();
             max_head_band = Some(max_head_band.map_or(head_band, |m| m.max(head_band)));
             group_bindings.push(PlannedBinding {
                 node_id: binding.node_id.clone(),
@@ -899,7 +899,7 @@ where
 /// Flips ONE paper root's `veracity` via a lost-update-free CAS (W1). Reads the
 /// paper's open row FRESH, returns cleanly on an already-target row (a concurrent
 /// satisfy — phase 1 owns idempotency accounting), reports a concurrent-forward
-/// advance, else anchors on `version_start` +
+/// advance, else anchors on `snapshot_start` +
 /// [`NodeCore::content_fingerprint`] and writes forward under
 /// [`CasIntent::VeracityWrite`]. A [`StorageError::CasDrift`] splits two ways: a
 /// working-band refusal ([`CasDriftCause::WorkingBandClobber`]) is a live GDD session
@@ -945,23 +945,23 @@ where
         // common path. This fires ONLY when a concurrent writer advanced HEAD
         // to/beyond the derived band between phase 1 and this CAS — writing here
         // would be a backward clobber of that newer state, so report + leave it.
-        if snapshot.value() <= head.version.version_start.value() {
+        if snapshot.value() <= head.version.snapshot_start.value() {
             report.forward_blocked.push(RetractionForwardConflict {
                 doi: intent.doi.clone(),
                 node_id: intent.node_id.to_string(),
-                head_snapshot: head.version.version_start.value(),
+                head_snapshot: head.version.snapshot_start.value(),
                 target_snapshot: snapshot.value(),
             });
             return Ok(());
         }
 
-        // Anchor on the CURRENT open row (version_start + content fingerprint):
+        // Anchor on the CURRENT open row (snapshot_start + content fingerprint):
         // a concurrent advance drifts one or both, catching a lost update.
         let mut anchors = BTreeMap::new();
         anchors.insert(
             intent.node_id.clone(),
             VeracityAnchor {
-                expected_version_start: head.version.version_start,
+                expected_snapshot_start: head.version.snapshot_start,
                 expected_content_hash: head.core.content_fingerprint(),
             },
         );
@@ -983,7 +983,7 @@ where
 
         let expect = CasExpectation {
             node_id: intent.node_id.clone(),
-            expected_version_start: head.version.version_start,
+            expected_snapshot_start: head.version.snapshot_start,
             intent: CasIntent::VeracityWrite { anchors },
         };
 
@@ -1908,10 +1908,10 @@ mod tests {
     #[derive(Clone, Copy)]
     enum DriftMode {
         /// A concurrent structural re-ingest ADVANCING the paper to `committed(2)`
-        /// with new content — drifts `version_start`, so the retraction's stale
+        /// with new content — drifts `snapshot_start`, so the retraction's stale
         /// anchor is rejected and the retry must carry the new content forward.
         Advance,
-        /// An in-place content mutation at the SAME `version_start`:
+        /// An in-place content mutation at the SAME `snapshot_start`:
         /// drifts only the content-fingerprint anchor, so the veracity
         /// CAS keeps drifting WITHOUT ever forward-blocking — the persistent-loss
         /// shape that must surface as `retry_exhausted`, not a clobber.
@@ -1997,7 +1997,7 @@ mod tests {
                     self.inner
                         .advance_working(hylla_storage::WorkingAdvance {
                             node: mutated,
-                            expected_snapshot: head.version.version_start,
+                            expected_snapshot: head.version.snapshot_start,
                             expected_region_hash: head.core.content_fingerprint(),
                         })
                         .await?;
@@ -2246,7 +2246,7 @@ mod tests {
         // The live working row is untouched: the refusal is a refusal, not a
         // partial write the report happens to describe.
         let head = head_paper(&store).await;
-        assert!(head.version.version_start.is_working());
+        assert!(head.version.snapshot_start.is_working());
         assert_eq!(head.core.veracity, None);
     }
 
@@ -2419,7 +2419,7 @@ mod tests {
         anchors.insert(
             root.clone(),
             VeracityAnchor {
-                expected_version_start: Snapshot::committed(1).unwrap(),
+                expected_snapshot_start: Snapshot::committed(1).unwrap(),
                 expected_content_hash: hylla_model::content_fingerprint(
                     "doc.Doc", "A Paper", None, None,
                 ),
@@ -2737,7 +2737,7 @@ mod tests {
         assert_eq!(r.veracity_writes, 1);
         assert!(r.forward_blocked.is_empty());
         assert_eq!(
-            head_paper(&store).await.version.version_start,
+            head_paper(&store).await.version.snapshot_start,
             Snapshot::committed(3).unwrap(),
             "reinstate lands at HEAD+1, converging past the stale meta floor"
         );
@@ -2905,7 +2905,7 @@ mod tests {
             .expect("a");
         assert_eq!(head_a.core.veracity, Some(0.0));
         assert_eq!(
-            head_a.version.version_start,
+            head_a.version.snapshot_start,
             Snapshot::committed(6).unwrap()
         );
         let head_b = Storage::get_node(&store, &scope, &paper_b)
@@ -2913,7 +2913,7 @@ mod tests {
             .expect("b");
         assert_eq!(head_b.core.veracity, Some(0.0));
         assert_eq!(
-            head_b.version.version_start,
+            head_b.version.snapshot_start,
             Snapshot::committed(6).unwrap()
         );
 
@@ -2980,7 +2980,10 @@ mod tests {
         // HEAD flipped to 0.0 at the derived band 5.
         let after = head_paper(&store).await;
         assert_eq!(after.core.veracity, Some(0.0));
-        assert_eq!(after.version.version_start, Snapshot::committed(5).unwrap());
+        assert_eq!(
+            after.version.snapshot_start,
+            Snapshot::committed(5).unwrap()
+        );
         // Time-travel intact: as_of band 4 still the prior 0.5 state.
         let at4 = nodes_at(
             &store,
@@ -3283,7 +3286,7 @@ mod tests {
 
         let head = head_paper(&store).await;
         assert_eq!(head.core.veracity, None, "restored");
-        assert_eq!(head.version.version_start, Snapshot::committed(3).unwrap());
+        assert_eq!(head.version.snapshot_start, Snapshot::committed(3).unwrap());
         let meta = Storage::get_artifact(&store, &art).await.expect("meta");
         assert_eq!(meta.latest_version, Snapshot::committed(3).unwrap());
         // Both verb edges exist at HEAD (retracts from the crashed run, reinstates now).
@@ -3490,7 +3493,7 @@ mod tests {
         let working = Snapshot::working(1, 1).unwrap();
         let head_before = head_paper(&store).await;
         assert!(
-            head_before.version.version_start.is_working(),
+            head_before.version.snapshot_start.is_working(),
             "precondition: HEAD is a working band"
         );
 
@@ -3514,7 +3517,7 @@ mod tests {
         // Node untouched (still the working-band edit, veracity None).
         let head = head_paper(&store).await;
         assert_eq!(head.core.veracity, None);
-        assert_eq!(head.version.version_start, working);
+        assert_eq!(head.version.snapshot_start, working);
     }
 
     /// M4: a FOREIGN node (a `file.Source`) squatting on the deterministic notice
@@ -3581,7 +3584,7 @@ mod tests {
         assert_eq!(foreign.core.kind, "file.Source");
         assert_eq!(foreign.core.content.as_deref(), Some("fn main() {}"));
         assert_eq!(
-            foreign.version.version_start,
+            foreign.version.snapshot_start,
             Snapshot::committed(1).unwrap()
         );
         // The paper never flipped.

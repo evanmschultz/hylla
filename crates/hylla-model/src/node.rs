@@ -30,12 +30,12 @@ use crate::snapshot::SnapshotWindow;
 
 /// Deterministic xxHash64 fingerprint of a node's CONTENT-defining fields — the
 /// second CAS anchor a locator-less paper root has, keyed alongside
-/// `version_start` on the [`crate::ChangeSet`] `VeracityWrite` path.
+/// `snapshot_start` on the [`crate::ChangeSet`] `VeracityWrite` path.
 ///
-/// WHY it exists: `version_start` alone is NOT a sufficient CAS token for a
-/// veracity write. A same-`version_start` in-place re-apply (the idempotent /
+/// WHY it exists: `snapshot_start` alone is NOT a sufficient CAS token for a
+/// veracity write. A same-`snapshot_start` in-place re-apply (the idempotent /
 /// crash wipe+redo path) mutates a paper root's content WITHOUT advancing the
-/// snapshot, so a stale-read veracity CAS gated on `version_start` only would
+/// snapshot, so a stale-read veracity CAS gated on `snapshot_start` only would
 /// pass and clobber the concurrent re-ingest. A code node closes
 /// this via its locator's `region_hash`; a paper root has no locator, so this
 /// content fingerprint IS its region-hash analog (the GDD anchor idiom).
@@ -46,7 +46,7 @@ use crate::snapshot::SnapshotWindow;
 /// `col` excluded, see the locator block below). It
 /// DELIBERATELY excludes `veracity` and `enrichment`: those are the grafted
 /// weights (`apply_cas` carries the open row's values forward), so a legitimate
-/// in-place enrichment/veracity submit at the same `version_start` must NOT read
+/// in-place enrichment/veracity submit at the same `snapshot_start` must NOT read
 /// as content drift, and the veracity write itself changes `veracity` (folding
 /// it in would make the CAS self-defeatingly always-mismatch).
 ///
@@ -81,7 +81,7 @@ pub fn content_fingerprint(
         Some(l) => {
             buf.push(1);
             // `file_path` IS structural content: a re-ingest that relocates a
-            // node to a new path rewrites it, so a same-`version_start`
+            // node to a new path rewrites it, so a same-`snapshot_start`
             // in-place move must read as content drift and reject a stale
             // VeracityWrite CAS — folding the path in is what makes it. `start_
             // line/col`/`end_line/col` are excluded as DERIVED/REDUNDANT, NOT as
@@ -297,7 +297,7 @@ pub enum NodeError {
         expected_prefix: String,
     },
     /// Propagated from the node's [`SnapshotWindow`] — a negative
-    /// `version_start` or a non-forward closed window, caught at the write
+    /// `snapshot_start` or a non-forward closed window, caught at the write
     /// boundary (rides [`crate::ChangeSet::validate`]). See
     /// [`SnapshotWindow::validate`].
     #[error("node version window invalid: {0}")]
@@ -537,7 +537,7 @@ impl NodeCore {
     /// content anchor. The caller-side counterpart to the gate's
     /// row-derived hash: a retraction-pipeline writer reads a paper root, calls
     /// this on what it read, and passes the result as its CAS expectation so a
-    /// concurrent same-`version_start` content mutation is caught, never
+    /// concurrent same-`snapshot_start` content mutation is caught, never
     /// clobbered.
     #[must_use]
     pub fn content_fingerprint(&self) -> HashHex {
@@ -687,7 +687,7 @@ impl Validate for NodeCore {
 pub struct Node {
     /// Identity, kind, and locator.
     pub core: NodeCore,
-    /// The `(version_start, version_end)` lineage window this row is valid
+    /// The `(snapshot_start, snapshot_end)` lineage window this row is valid
     /// for.
     pub version: SnapshotWindow,
     /// Enrichment state, once the bottom-up summary pipeline has reached
@@ -1487,8 +1487,8 @@ mod tests {
         let node = Node {
             core: node_core(),
             version: SnapshotWindow {
-                version_start: crate::snapshot::Snapshot::new(5),
-                version_end: Some(crate::snapshot::Snapshot::new(3)),
+                snapshot_start: crate::snapshot::Snapshot::new(5),
+                snapshot_end: Some(crate::snapshot::Snapshot::new(3)),
             },
             enrichment: None,
         };
@@ -1503,8 +1503,8 @@ mod tests {
         let node = Node {
             core: node_core(),
             version: SnapshotWindow {
-                version_start: crate::snapshot::Snapshot::new(-1),
-                version_end: None,
+                snapshot_start: crate::snapshot::Snapshot::new(-1),
+                snapshot_end: None,
             },
             enrichment: None,
         };

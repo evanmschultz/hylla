@@ -479,8 +479,8 @@ impl SqliteStorage {
     /// checkpoint is `Applied` every write door is gated, TX1 itself required
     /// `candidate > base == head` (`prevalidate_candidate_request`), no
     /// committed state above head (`reject_unpublished_committed_state`), and
-    /// zero working rows — therefore rows at `version_start = candidate` or
-    /// `version_end = candidate` in this artifact scope were written by that TX1
+    /// zero working rows — therefore rows at `snapshot_start = candidate` or
+    /// `snapshot_end = candidate` in this artifact scope were written by that TX1
     /// and only by it. `snapshot_versions` needs no inversion because mappings
     /// are written only in finalization.
     ///
@@ -556,7 +556,7 @@ impl SqliteStorage {
         }
         // Every statement below carries the FULL artifact predicate: other
         // artifacts legitimately close windows at the same snapshot value, and a
-        // bare `version_end = ?` would silently reopen their history. The
+        // bare `snapshot_end = ?` would silently reopen their history. The
         // bystander artifact in
         // `abandon_unwedges_stranded_applied_checkpoint_exactly` locks this.
         let scoped = (
@@ -668,8 +668,8 @@ fn record_retained_summary_replacements(
         if !seen.insert(&target.node_id)
             || request
                 .expected_base
-                .is_none_or(|base| target.expected_version_start > base)
-            || target.expected_version_start >= request.candidate
+                .is_none_or(|base| target.expected_snapshot_start > base)
+            || target.expected_snapshot_start >= request.candidate
             || request
                 .changes
                 .nodes
@@ -699,7 +699,7 @@ fn record_retained_summary_replacements(
                 request.artifact.artifact_id.as_str(),
                 request.artifact.branch.as_str(),
                 target.node_id.as_str(),
-                target.expected_version_start.value()
+                target.expected_snapshot_start.value()
             ],
             |row| {
                 Ok((
@@ -735,7 +735,7 @@ fn record_retained_summary_replacements(
              (scope_kind, artifact_id, branch, node_id, snapshot_start, generation_uuid, invalidated_at) \
              VALUES ('artifact', ?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
-                target.node_id.as_str(), target.expected_version_start.value(), target.expected_uuid,
+                target.node_id.as_str(), target.expected_snapshot_start.value(), target.expected_uuid,
                 request.candidate.value()],
         )?;
     }
@@ -790,13 +790,13 @@ fn prevalidate_candidate_request(
         .changes
         .nodes
         .iter()
-        .map(|node| node.version.version_start)
+        .map(|node| node.version.snapshot_start)
         .chain(
             request
                 .changes
                 .edges
                 .iter()
-                .map(|edge| edge.version.version_start),
+                .map(|edge| edge.version.snapshot_start),
         )
     {
         if snapshot != request.candidate {
@@ -811,13 +811,13 @@ fn prevalidate_candidate_request(
         }
     }
     for write in &request.embeddings {
-        if write.expected_version_start != request.candidate {
+        if write.expected_snapshot_start != request.candidate {
             return Err(corrupt(
                 &request.artifact,
                 format!(
                     "embedding {} anchors snapshot {}, expected candidate {}",
                     write.node_id,
-                    write.expected_version_start.value(),
+                    write.expected_snapshot_start.value(),
                     request.candidate.value()
                 ),
             ));
@@ -1427,7 +1427,7 @@ mod tests {
         EmbeddingWrite {
             node_id: node.core.id.clone(),
             facet: EmbeddingFacet::Content,
-            expected_version_start: node.version.version_start,
+            expected_snapshot_start: node.version.snapshot_start,
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(vector),
         }
@@ -1709,7 +1709,7 @@ mod tests {
             .push(hylla_storage::RetainedSummaryInvalidation {
                 node_id: node.core.id.clone(),
                 expected_uuid: uuid,
-                expected_version_start: c1,
+                expected_snapshot_start: c1,
                 expected_content_fingerprint: node.core.content_fingerprint(),
             });
         for fault in ["uuid", "fingerprint", "duplicate", "future", "rewritten"] {
@@ -1723,7 +1723,7 @@ mod tests {
                 "duplicate" => invalid
                     .retained_summary_invalidations
                     .push(invalid.retained_summary_invalidations[0].clone()),
-                "future" => invalid.retained_summary_invalidations[0].expected_version_start = c2,
+                "future" => invalid.retained_summary_invalidations[0].expected_snapshot_start = c2,
                 "rewritten" => {
                     let mut rewritten = node.clone();
                     rewritten.version = SnapshotWindow::open(c2);
@@ -1915,7 +1915,7 @@ mod tests {
                 .await
                 .expect("candidate node")
                 .version
-                .version_start,
+                .snapshot_start,
             candidate
         );
 
@@ -4144,7 +4144,7 @@ mod tests {
                 EmbeddingWrite {
                     node_id: gamma_c2.core.id.clone(),
                     facet: EmbeddingFacet::Content,
-                    expected_version_start: c2,
+                    expected_snapshot_start: c2,
                     expected_content_fingerprint: gamma_c2.core.content_fingerprint(),
                     outcome: EmbeddingOutcome::RejectedOverCap,
                 },

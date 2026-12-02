@@ -923,12 +923,12 @@ async fn a_refused_mint_writes_no_membership_edge() {
             },
             CasExpectation {
                 node_id: concept_id.clone(),
-                expected_version_start: version,
+                expected_snapshot_start: version,
                 intent: CasIntent::ConceptMutation {
                     anchors: BTreeMap::from([(
                         concept_id.clone(),
                         hylla_storage::traits::ConceptMutationAnchor {
-                            expected_version_start: version,
+                            expected_snapshot_start: version,
                             expected_aliases: BTreeSet::new(),
                         },
                     )]),
@@ -1008,12 +1008,12 @@ async fn a_membership_write_failing_after_the_mint_persists_neither() {
             },
             CasExpectation {
                 node_id: concept_id.clone(),
-                expected_version_start: version,
+                expected_snapshot_start: version,
                 intent: CasIntent::ConceptMutation {
                     anchors: BTreeMap::from([(
                         concept_id.clone(),
                         hylla_storage::traits::ConceptMutationAnchor {
-                            expected_version_start: version,
+                            expected_snapshot_start: version,
                             expected_aliases: BTreeSet::new(),
                         },
                     )]),
@@ -1047,7 +1047,7 @@ async fn a_membership_write_failing_after_the_mint_persists_neither() {
     );
     let edges = expresses_edges_to(&store, &concept_id).await;
     assert_eq!(edges.len(), 1, "only the seeded edge survives");
-    assert_eq!(edges[0].version.version_start, ahead);
+    assert_eq!(edges[0].version.snapshot_start, ahead);
 }
 
 #[tokio::test]
@@ -1508,12 +1508,12 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
         edges: Vec::new(),
     };
     let anchor = hylla_storage::traits::ConceptMutationAnchor {
-        expected_version_start: c1,
+        expected_snapshot_start: c1,
         expected_aliases: BTreeSet::new(),
     };
     let prune_expectation = CasExpectation {
         node_id: sense.as_node_id().clone(),
-        expected_version_start: c1,
+        expected_snapshot_start: c1,
         intent: CasIntent::ConceptMutation {
             anchors: BTreeMap::from([(sense.as_node_id().clone(), anchor)]),
             retirements: BTreeSet::from([sense.as_node_id().clone()]),
@@ -2045,13 +2045,13 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
     assert_eq!(concept_nodes.len(), 1, "exactly one physical concept node");
 
     // The concept node lands at a COMMITTED-band
-    // `version_start` (`% SCALE == 0`, `is_working() == false`), never a raw
+    // `snapshot_start` (`% SCALE == 0`, `is_working() == false`), never a raw
     // band-0 working-looking value a GDD/reconcile residue sweep could destroy.
     let concept_vstart = concept_nodes[0]
         .as_ref()
         .expect("stream item")
         .version
-        .version_start;
+        .snapshot_start;
     assert_eq!(
         concept_vstart.seq(),
         0,
@@ -2242,7 +2242,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
     .await;
     let minted = minted[0].as_ref().unwrap();
     let concept_id = minted.core.id.clone();
-    let vstart = minted.version.version_start;
+    let vstart = minted.version.snapshot_start;
 
     // Simulate a legacy pre-E6 row: same id, committed band, `content: None`.
     store
@@ -2395,7 +2395,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
     .await;
     let minted = minted[0].as_ref().unwrap();
     let concept_id = minted.core.id.clone();
-    let vstart = minted.version.version_start;
+    let vstart = minted.version.snapshot_start;
 
     // Simulate a legacy WHITESPACE-only summary row: same id, committed band.
     store
@@ -2965,8 +2965,8 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
     assert_eq!(edge.confidence_tier, ConfidenceTier::Inferred);
 
     // The analogy edge lands at a COMMITTED-band
-    // `version_start`, never a raw band-0 working-looking value.
-    let edge_vstart = edge.version.version_start;
+    // `snapshot_start`, never a raw band-0 working-looking value.
+    let edge_vstart = edge.version.snapshot_start;
     assert_eq!(
         edge_vstart.seq(),
         0,

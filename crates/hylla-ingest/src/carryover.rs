@@ -171,7 +171,7 @@ pub(crate) fn carry(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CarriedSummary {
     node_id: NodeId,
-    version_start: Snapshot,
+    snapshot_start: Snapshot,
     content_fingerprint: HashHex,
     summary: String,
 }
@@ -196,7 +196,7 @@ pub fn carried_summaries(nodes: &[Node]) -> Vec<CarriedSummary> {
             (enrichment.status == EnrichmentStatus::Enriched && !enrichment.summary.is_empty())
                 .then(|| CarriedSummary {
                     node_id: node.core.id.clone(),
-                    version_start: node.version.version_start,
+                    snapshot_start: node.version.snapshot_start,
                     content_fingerprint: node.core.content_fingerprint(),
                     summary: enrichment.summary.clone(),
                 })
@@ -296,7 +296,7 @@ pub fn lower_carried_summaries(
             EmbedOutcome::Embedded(vector) => writes.push(EmbeddingWrite {
                 node_id: target.node_id,
                 facet: EmbeddingFacet::Summary,
-                expected_version_start: target.version_start,
+                expected_snapshot_start: target.snapshot_start,
                 expected_content_fingerprint: target.content_fingerprint,
                 outcome: EmbeddingOutcome::Embedded(vector),
             }),
@@ -558,7 +558,7 @@ mod tests {
             carried_summaries(&candidate),
             vec![CarriedSummary {
                 node_id: id("unrelated"),
-                version_start: unrelated.version.version_start,
+                snapshot_start: unrelated.version.snapshot_start,
                 content_fingerprint: unrelated.core.content_fingerprint(),
                 summary: "summary of unrelated".to_owned(),
             }]

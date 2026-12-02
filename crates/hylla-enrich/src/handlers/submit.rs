@@ -164,7 +164,7 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
             (
                 child.id,
                 EnrichmentChildAnchor {
-                    expected_version_start: child.version_start,
+                    expected_snapshot_start: child.snapshot_start,
                     expected_content_hash: child.content_fingerprint,
                     expected_prior_enrichment: child.enrichment,
                 },
@@ -173,7 +173,7 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
         .collect::<BTreeMap<_, _>>();
     let expected_content_fingerprint = context.node.core.content_fingerprint();
     let expected_prior_enrichment = context.node.enrichment.clone();
-    let expected_version_start = context.node.version.version_start;
+    let expected_snapshot_start = context.node.version.snapshot_start;
     let mut updated = context.node;
     updated.enrichment = Some(enrichment);
 
@@ -195,7 +195,7 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
             cs,
             CasExpectation {
                 node_id: item.node_id,
-                expected_version_start,
+                expected_snapshot_start,
                 intent: CasIntent::EnrichmentSubmit {
                     expected_content_fingerprint,
                     expected_prior_enrichment,

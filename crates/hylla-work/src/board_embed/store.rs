@@ -65,7 +65,7 @@ fn write_of(result: PieceResult) -> EmbeddingWrite {
     EmbeddingWrite {
         node_id: result.node_id,
         facet: EmbeddingFacet::Content,
-        expected_version_start: result.version_start,
+        expected_snapshot_start: result.snapshot_start,
         expected_content_fingerprint: result.fingerprint,
         outcome: match result.result {
             TextResult::Vector(vector) => EmbeddingOutcome::Embedded(vector),
@@ -262,7 +262,7 @@ impl Store for BoardStore {
             .into_iter()
             .map(|row| Waiting {
                 node_id: row.node_id,
-                version_start: row.version_start,
+                snapshot_start: row.snapshot_start,
                 tries: row.tries,
             })
             .collect())
@@ -301,7 +301,7 @@ impl Store for BoardStore {
     ) -> Result<Fenced<()>, PortError> {
         let failure = BoardEmbedPieceFailure {
             node_id: failure.node_id,
-            version_start: failure.version_start,
+            snapshot_start: failure.snapshot_start,
             content_fingerprint: failure.fingerprint,
             error: failure.error,
             retry_in_ms: failure.retry_in_ms,
@@ -329,7 +329,7 @@ impl Store for BoardStore {
         let keys = |pieces: &[Waiting]| -> Vec<_> {
             pieces
                 .iter()
-                .map(|piece| (piece.node_id.clone(), piece.version_start))
+                .map(|piece| (piece.node_id.clone(), piece.snapshot_start))
                 .collect()
         };
         let aside = BoardEmbedSetAside {

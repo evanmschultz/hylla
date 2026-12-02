@@ -159,7 +159,7 @@ impl WorkGraph {
                             },
                             CasExpectation {
                                 node_id: first.id.clone(),
-                                expected_version_start: at,
+                                expected_snapshot_start: at,
                                 intent: CasIntent::CreateGroup {
                                     anchors: BTreeMap::new(),
                                     moves: BTreeMap::new(),
