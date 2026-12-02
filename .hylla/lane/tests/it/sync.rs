@@ -266,6 +266,52 @@ fn one_lane_merges_and_a_second_run_finds_it_current() {
 }
 
 #[test]
+fn a_lane_whose_index_lock_another_git_holds_is_skipped_untouched_with_its_lock_kept() {
+    let fx = Fixture::new();
+    let ff = fx.make_lane("lock-ff-l");
+    let merge = fx.make_lane("lock-merge-l");
+    fx.commit_in(&merge, "own.txt", "mine\n");
+    let tip = fx.advance_origin("c.txt", "c\n");
+    let held: Vec<_> = [&ff, &merge]
+        .into_iter()
+        .map(|lane| {
+            let git_dir = fx.git_text(lane, &["rev-parse", "--absolute-git-dir"]);
+            let lock = std::path::Path::new(git_dir.trim()).join("index.lock");
+            std::fs::write(&lock, "").expect("lock");
+            (lane, fx.head(lane), lock)
+        })
+        .collect();
+
+    let out = fx.lane(&fx.main, &["sync", "--as", "orch", "--all"]);
+    assert_eq!(code(&out), 3, "{}\n{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    for (lane, head, lock) in &held {
+        assert!(
+            text.contains(&format!(
+                "{lane} skipped: another git process holds its lock; run lane sync --as orch --lane {lane} again\n"
+            )),
+            "{text}"
+        );
+        assert_eq!(&fx.head(lane), head, "{lane}");
+        assert!(no_merge_in_progress(&fx, lane), "{lane}");
+        assert!(lock.exists(), "{lane}: a lock is never removed");
+    }
+
+    for (_, _, lock) in &held {
+        std::fs::remove_file(lock).expect("free");
+    }
+    let again = fx.lane(&fx.main, &["sync", "--as", "orch", "--all"]);
+    assert_eq!(code(&again), 0, "{}\n{}", stdout(&again), stderr(&again));
+    for (lane, _, _) in &held {
+        assert_eq!(
+            fx.git_code(lane, &["merge-base", "--is-ancestor", &tip, "HEAD"]),
+            0,
+            "{lane}"
+        );
+    }
+}
+
+#[test]
 fn a_detached_lane_is_skipped() {
     let fx = Fixture::new();
     let lane = fx.make_lane("det-l");

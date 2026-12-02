@@ -74,7 +74,13 @@ Nobody commits on `main` or in the main checkout.
   merge needs the index to match HEAD), and is test-merged first with
   `git merge-tree --write-tree`: on a conflict it is named and left untouched, so no
   `merge --abort` runs over its changes. In a lane with no change to a tracked file, a conflict is
-  aborted, so the lane is as it was, and named. Merge commits take git's own message.
+  aborted, so the lane is as it was, and named. Merge commits take git's own message. When git
+  refuses a lane's merge because another git process holds its index lock (git's `Unable to
+  create '<path>/index.lock': File exists.`), git has not begun the merge, so nothing is aborted:
+  the sync pauses 2 s and tries that lane again, at most 5 tries in all. Before each new try it
+  looks whether the lane already holds `origin/main` (the other process merged it); then the line
+  is `already current`. A lock held through every try gives `<lane> skipped: another git process
+  holds its lock; run lane sync --as orch --lane <lane> again`. The sync never removes a lock file.
 - `lane sync --as <orch> --keep-conflict <absolute path>`: the same for that one lane, never
   with `--lane` or `--all`, but a conflict is not aborted: the merge stays in progress and the
   line names every conflicting file. Resolve and stage each, then run
