@@ -142,8 +142,9 @@ impl Conn {
                 source,
             })?;
         let io = |e: io::Error| ClientError::Proto(e.into());
-        stream.set_read_timeout(Some(timeout)).map_err(io)?;
-        stream.set_write_timeout(Some(timeout)).map_err(io)?;
+        // A daemon that refused and closed first leaves its `Refused` to read.
+        proto::unless_peer_closed(stream.set_read_timeout(Some(timeout))).map_err(io)?;
+        proto::unless_peer_closed(stream.set_write_timeout(Some(timeout))).map_err(io)?;
         Ok(Self { stream, timeout })
     }
 
@@ -237,12 +238,13 @@ fn classify(e: ProtoError, timeout: Duration) -> ClientError {
     match e {
         ProtoError::Truncated => ClientError::DaemonGone(Gone::CutShort),
         ProtoError::Io(io) => match io.kind() {
-            // A timed-out read on a unix socket surfaces as either kind.
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
-                ClientError::NoReply { waited: timeout }
-            }
+            kind if is_time_out(kind) => ClientError::NoReply { waited: timeout },
             io::ErrorKind::ConnectionReset => ClientError::DaemonGone(Gone::Reset),
             io::ErrorKind::BrokenPipe => ClientError::DaemonGone(Gone::BrokenPipe),
+            // No path here yields it today: `proto::read_frame` reports a cut
+            // frame as `Truncated`, and a socket's own read and write never
+            // return it. A reader that reports a cut frame this way, as
+            // `read_exact` does, means the same end.
             io::ErrorKind::UnexpectedEof => ClientError::DaemonGone(Gone::CutShort),
             _ => ClientError::Proto(ProtoError::Io(io)),
         },
@@ -274,22 +276,38 @@ fn readable(stream: &UnixStream, wait: Duration) -> io::Result<bool> {
     }
 }
 
-/// The stderr line of a read in a move that failed: which connection, its
-/// descriptor, and how much of the frame had arrived, so a cut frame, a
-/// clean end and a reset read apart. Ids and counts only, never output.
+/// The stderr line of a read in a move or a rejoin that failed: which
+/// connection, its descriptor, and how much of the frame had arrived, so a
+/// cut frame, a clean end and a reset read apart. Ids and counts only, never
+/// output.
 fn move_read_words(
     session: &str,
     which: &str,
+    reason: &str,
     fd: std::os::fd::RawFd,
     arrived: usize,
     error: &dyn std::fmt::Display,
 ) -> String {
     format!(
         "hylla-sessions: a client of {session:?} in pid {}: its first read on the {which} \
-         connection of a move (descriptor {fd}) failed with {arrived} byte(s) of the frame in: \
-         {error}",
+         connection of a {reason} (descriptor {fd}) failed with {arrived} byte(s) of the frame \
+         in: {error}",
         std::process::id()
     )
+}
+
+/// Whether a failed first read after a move is worth its log line: an end or
+/// a protocol fault. A quiet shell's time-out says nothing of the move.
+fn says_of_the_move(e: &ClientError) -> bool {
+    matches!(
+        e,
+        ClientError::DaemonGone(_) | ClientError::Proto(_) | ClientError::ProtocolMismatch { .. }
+    )
+}
+
+/// A timed-out read on a unix socket surfaces as either kind.
+fn is_time_out(kind: io::ErrorKind) -> bool {
+    matches!(kind, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -368,17 +386,6 @@ impl Ends {
             current: Some(stream.try_clone()?),
             ..Self::default()
         })))
-    }
-}
-
-/// macOS refuses to configure a socket its peer already closed, as the daemon
-/// does straight after telling a client of an exit. No call on such a socket
-/// can block: a read returns what the peer sent before closing, then the end,
-/// and a write fails at once. So that refusal leaves nothing to bound.
-fn unless_peer_closed(set: io::Result<()>) -> io::Result<()> {
-    match set {
-        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
-        other => other,
     }
 }
 
@@ -610,7 +617,7 @@ impl Client {
     /// the socket.
     pub fn into_parts(self) -> Result<Parts, ClientError> {
         let mut reader = self.reader;
-        unless_peer_closed(reader.stream.set_read_timeout(None))
+        proto::unless_peer_closed(reader.stream.set_read_timeout(None))
             .map_err(|e| ClientError::Proto(e.into()))?;
         reader.read_timeout = None;
         Ok(Parts {
@@ -714,10 +721,11 @@ impl Reader {
             let frame = match read {
                 Ok(frame) => frame,
                 Err(e) => {
-                    if first_after_move {
+                    if first_after_move && says_of_the_move(&e) {
                         crate::daemon::log_line(&move_read_words(
                             &self.session,
                             "new",
+                            "move",
                             self.stream.as_raw_fd(),
                             arrived,
                             &e,
@@ -768,7 +776,7 @@ impl Reader {
         let shared = self.line.clone();
         let mut line = lock(&shared);
         let deadline = Instant::now() + Duration::from_millis(moving.wait_ms);
-        match self.move_line(&mut line, deadline) {
+        match self.move_line(&mut line, deadline, "move") {
             Ok(missed) => {
                 self.after_move = true;
                 Ok(missed)
@@ -794,7 +802,7 @@ impl Reader {
         let shared = self.line.clone();
         let mut line = lock(&shared);
         let deadline = Instant::now() + self.timeout;
-        match self.move_line(&mut line, deadline) {
+        match self.move_line(&mut line, deadline, "rejoin") {
             Ok(missed) => {
                 line.broken = None;
                 Ok(missed)
@@ -810,7 +818,14 @@ impl Reader {
         }
     }
 
-    fn move_line(&mut self, line: &mut Line, deadline: Instant) -> Result<Vec<u8>, String> {
+    /// Closes the old connection and attaches again on a new one. `reason`
+    /// names why, a move or a rejoin, for the log line of a failed read.
+    fn move_line(
+        &mut self,
+        line: &mut Line,
+        deadline: Instant,
+        reason: &str,
+    ) -> Result<Vec<u8>, String> {
         // Attaching again would take the session from whoever holds it now.
         if lock(&self.ends).let_go {
             return Err(LET_GO.to_owned());
@@ -854,10 +869,12 @@ impl Reader {
                 ));
             }
             Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            // Nothing more was due, so even a time-out here is a fault.
             Err(e) => {
                 crate::daemon::log_line(&move_read_words(
                     &self.session,
                     "old",
+                    reason,
                     self.stream.as_raw_fd(),
                     arrived,
                     &e,
@@ -918,9 +935,9 @@ impl Reader {
         if wait.is_zero() {
             return Err("it did not answer in time".to_owned());
         }
-        stream
-            .set_read_timeout(Some(wait))
-            .and_then(|()| stream.set_write_timeout(Some(wait)))
+        // A daemon that refused and closed first leaves its `Refused` to read.
+        proto::unless_peer_closed(stream.set_read_timeout(Some(wait)))
+            .and_then(|()| proto::unless_peer_closed(stream.set_write_timeout(Some(wait))))
             .map_err(|e| e.to_string())?;
         let mut conn = Conn {
             stream,
@@ -948,8 +965,10 @@ impl Reader {
         let read = conn.stream.try_clone().map_err(|e| e.to_string())?;
         // A session that ended meanwhile is told of its exit, and the daemon
         // closes this connection straight after.
-        unless_peer_closed(read.set_read_timeout(self.read_timeout))
-            .and_then(|()| unless_peer_closed(conn.stream.set_write_timeout(Some(line.timeout))))
+        proto::unless_peer_closed(read.set_read_timeout(self.read_timeout))
+            .and_then(|()| {
+                proto::unless_peer_closed(conn.stream.set_write_timeout(Some(line.timeout)))
+            })
             .map_err(|e| e.to_string())?;
         Ok((attached, missed, conn.stream, read))
     }
@@ -1291,7 +1310,7 @@ fn agent_launch_after(
     after_sent();
     // A daemon may answer and close before this runs: its answer then waits to be read, and
     // the refusal to set a wait on such a socket must not read as "no answer came".
-    unless_peer_closed(conn.stream.set_read_timeout(Some(AGENT_LAUNCH_BOUND)))
+    proto::unless_peer_closed(conn.stream.set_read_timeout(Some(AGENT_LAUNCH_BOUND)))
         .map_err(|e| sent(ClientError::Proto(e.into())))?;
     conn.timeout = AGENT_LAUNCH_BOUND;
     match conn.frame() {
@@ -1378,25 +1397,69 @@ mod tests {
             );
             assert_eq!(arrived, sent.len(), "{case}");
         }
-        let line = move_read_words(
-            "count",
-            "new",
-            7,
-            3,
-            &ClientError::DaemonGone(Gone::CutShort),
-        );
-        assert!(
-            line.starts_with("hylla-sessions: a client of \"count\" in pid "),
-            "{line}"
-        );
-        assert!(
-            line.ends_with(
+        let cut = ClientError::DaemonGone(Gone::CutShort);
+        let cases = [
+            (
+                "new",
+                "move",
                 ": its first read on the new connection of a move (descriptor 7) failed with 3 \
                  byte(s) of the frame in: the session daemon closed the connection (end of file \
-                 part way through a frame)"
+                 part way through a frame)",
             ),
-            "{line}"
-        );
+            (
+                "old",
+                "rejoin",
+                ": its first read on the old connection of a rejoin (descriptor 7) failed with 3 \
+                 byte(s) of the frame in: the session daemon closed the connection (end of file \
+                 part way through a frame)",
+            ),
+        ];
+        for (which, reason, ends) in cases {
+            let line = move_read_words("count", which, reason, 7, 3, &cut);
+            assert!(
+                line.starts_with("hylla-sessions: a client of \"count\" in pid "),
+                "{line}"
+            );
+            assert!(line.ends_with(ends), "{line}");
+        }
+    }
+
+    /// Only an end, a protocol fault or a protocol mismatch on the new
+    /// connection's first read after a move is logged; a quiet shell's
+    /// time-out is not. Catches: a move line for a shell that only printed
+    /// nothing, or a mismatch that goes unlogged.
+    #[test]
+    fn a_move_line_is_written_only_for_an_end_or_a_fault() {
+        let waited = Duration::from_secs(1);
+        let cases = [
+            ("a cut frame", ClientError::DaemonGone(Gone::CutShort), true),
+            (
+                "a fault",
+                ClientError::Proto(ProtoError::UnknownTag(200)),
+                true,
+            ),
+            (
+                "a protocol mismatch",
+                ClientError::ProtocolMismatch {
+                    daemon: 2,
+                    client: 1,
+                    pid: 7,
+                },
+                true,
+            ),
+            ("a quiet shell", ClientError::NoReply { waited }, false),
+        ];
+        for (case, error, logged) in cases {
+            assert_eq!(says_of_the_move(&error), logged, "{case}");
+        }
+        let reads = [
+            ("would block", io::ErrorKind::WouldBlock, true),
+            ("timed out", io::ErrorKind::TimedOut, true),
+            ("reset", io::ErrorKind::ConnectionReset, false),
+        ];
+        for (case, kind, quiet) in reads {
+            assert_eq!(is_time_out(kind), quiet, "{case}");
+        }
     }
 
     use super::*;
