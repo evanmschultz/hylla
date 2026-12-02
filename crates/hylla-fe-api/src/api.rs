@@ -69,7 +69,7 @@ pub trait FeApi: Send + Sync {
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError>;
 
     /// What calls one node and what it calls, in columns, at the scope's head:
-    /// [`hylla_search::analytics::flow_view`], forwarded unchanged.
+    /// [`hylla_search::analytics::flow_view()`], forwarded unchanged.
     async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError>;
 
     /// Runs `q` at the retrieval mode `q.mode` DECLARES, or refuses naming what

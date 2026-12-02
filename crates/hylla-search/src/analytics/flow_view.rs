@@ -1,4 +1,4 @@
-//! [`flow_view`]: what calls one focus node and what it calls, in columns.
+//! [`flow_view()`]: what calls one focus node and what it calls, in columns.
 //!
 //! Callers sit in the columns below zero, callees in the columns above zero, and
 //! the focus at zero: a node's column is its hop count from the focus, negative
@@ -58,7 +58,7 @@ pub enum FlowMode {
 }
 
 impl FlowMode {
-    /// The edge labels this mode follows, as [`TraversalBounds::edge_kinds`]
+    /// The edge labels this mode follows, as [`TraversalBounds::edge_kinds`](crate::analytics::TraversalBounds::edge_kinds)
     /// matches them: the verb of a `depends_on` edge, else the family.
     #[must_use]
     pub fn edge_kinds(self) -> &'static [&'static str] {
