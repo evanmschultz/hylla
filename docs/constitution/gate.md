@@ -499,7 +499,7 @@ the whole-workspace lint and the whole front-end suite (card a62797e3-da9f-46eb-
 `cargo xtask gate-plan --base main` alone prints what the lane owes without running it.
 
 **LAND THROUGH A PULL REQUEST.** The one proof is the hosted gate's check `gate`, green on the pull
-request's exact head commit (card a62797e3-da9f-46eb-b543-914352be7c02).
+request's exact head commit (card a62797e3-da9f-46eb-b543-914352be7c02). A docs or rules change, the install script and a tooling change land with no `gate` check, as AGENTS.md "Git and worktrees" says.
 
 **Only after `gate` passes, orch lands the pull request**, with `lane land --hosted`
 (AGENTS.md, "Git and worktrees"), or by hand with git and `gh` for a change `lane land` does not
@@ -894,7 +894,7 @@ rule), so the devserver cannot start undeclared and no compiled fallback may be 
 
 ## Local check ownership and owed automation
 
-**Only the hosted gate's check `gate` holds a merge.** The `format` and `dependencies` jobs
+**Only the hosted gate's check `gate` holds a merge**, but for the changes AGENTS.md "Git and worktrees" lands with no `gate` check. The `format` and `dependencies` jobs
 (`ci.yml`) and the nightly jobs (`nightly.yml`) hold none; a red one is a
 card. Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
 Other hosted results, workflow YAML, workflow drift checks, hosted cache keys and hosted shard
@@ -1230,7 +1230,8 @@ setting belongs to the shell that owns the pipeline, and there the outer shell o
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
 orch commits, brings the board up to date and pushes (standing-authorized); the hosted check `gate`
-on the exact head SHA is the merge proof. The
+on the exact head SHA is the merge proof, but for the changes AGENTS.md "Git and worktrees" lands
+with no `gate` check. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage**.
 
 Sandbox note: loopback-bind tests fail under sandbox solely because local port binding is denied —
