@@ -4,8 +4,10 @@
 //! what was written since, as every board read moves it. Otherwise the card is
 //! read by its id: the card, its thread and what the thread renders, its run
 //! when the card is a run's step, its first version, and, when its place is
-//! asked, the cards of its column. That read never builds the whole board, so
-//! a card opens at the same cost on a board of ten cards and of ten thousand.
+//! asked, the cards of its column. That read never builds the whole board: it
+//! does not grow with the cards of other columns. It grows with the card's own
+//! column, one small order row per card there, and with each pending decision,
+//! which adds the column the decision sends its card to and that card's row.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -38,10 +40,12 @@ pub struct CardBoard {
 /// Whether a read of one card counts its place in its column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardPlace {
-    /// Counted: a card read by its id then reads every card of its column.
+    /// Counted: a card read by its id then reads the order row of every card
+    /// of its column, and of the column a pending decision sends a card to.
     Counted,
     /// Not counted: the reader shows no place. A card read by its id reads no
-    /// other card, and its entry has no position.
+    /// other card, and its entry has no position. A card taken from a held
+    /// board keeps the position the board already holds: it costs no read.
     NotShown,
 }
 
@@ -208,5 +212,279 @@ impl WorkGraph {
             Arc::make_mut(&mut head.rows).insert(run, Arc::new(row));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hylla_model::{ArtifactRef, NodeId, Scope};
+
+    use super::{CardBoardRead, CardPlace};
+    use crate::{
+        Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNode,
+        WorkNodeKind,
+    };
+
+    async fn graph(storage: &Arc<hylla_storage_sqlite::SqliteStorage>) -> WorkGraph {
+        let storage: Arc<dyn hylla_storage::Storage> = storage.clone();
+        WorkGraph::from_storage(storage).await.expect("schema")
+    }
+
+    fn author() -> Author {
+        Author::new("orchestrator").expect("author")
+    }
+
+    fn columns() -> DeclaredColumns {
+        DeclaredColumns::new(["todo", "done"]).expect("columns")
+    }
+
+    async fn card(work: &WorkGraph, key: &str, column: &str) -> WorkNode {
+        work.create_card(
+            NewCard {
+                key: key.to_owned(),
+                author: author(),
+                title: format!("Card {key}"),
+                column: column.to_owned(),
+                body: "What it is about.".to_owned(),
+                to: Vec::new(),
+            },
+            &columns(),
+        )
+        .await
+        .expect("card")
+    }
+
+    async fn made(
+        work: &WorkGraph,
+        kind: WorkNodeKind,
+        key: &str,
+        body: &str,
+        edges: &[(WorkEdgeKind, NodeId)],
+    ) -> WorkNode {
+        work.create(
+            NewWorkNode {
+                kind,
+                key: key.to_owned(),
+                author: author(),
+                body: body.to_owned(),
+                to: Vec::new(),
+            },
+            edges,
+        )
+        .await
+        .expect("node")
+    }
+
+    /// What a read of one id found, in a form a case can name.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Found {
+        Card,
+        NotACard,
+        Missing,
+    }
+
+    fn found(read: &CardBoardRead) -> Found {
+        match read {
+            CardBoardRead::Card(_) => Found::Card,
+            CardBoardRead::NotACard => Found::NotACard,
+            CardBoardRead::Missing => Found::Missing,
+        }
+    }
+
+    /// A board of one store: a free card with a comment, a card beside it, an
+    /// archived card, a run with a step card, and a card another scope's
+    /// graph wrote into the same store.
+    struct Seeded {
+        store: Arc<hylla_storage_sqlite::SqliteStorage>,
+        free: NodeId,
+        beside: NodeId,
+        comment: NodeId,
+        archived: NodeId,
+        run: NodeId,
+        step: NodeId,
+        elsewhere: NodeId,
+    }
+
+    async fn seeded() -> Seeded {
+        let store = Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("open work.db"),
+        );
+        let work = graph(&store).await;
+        let beside = card(&work, "beside", "todo").await.id;
+        let free = card(&work, "free", "todo").await.id;
+        let comment = made(
+            &work,
+            WorkNodeKind::Comment,
+            "on-free",
+            "A comment.",
+            &[(WorkEdgeKind::On, free.clone())],
+        )
+        .await
+        .id;
+        let archived = card(&work, "archived", "todo").await;
+        work.archive_card(&archived, author())
+            .await
+            .expect("archive");
+        let run = made(&work, WorkNodeKind::Run, "run%2F0", "wf-unit", &[])
+            .await
+            .id;
+        let step = made(
+            &work,
+            WorkNodeKind::Card,
+            "run%2F0:step%3A0",
+            "todo",
+            &[(WorkEdgeKind::StepOf, run.clone())],
+        )
+        .await
+        .id;
+        let mut other = graph(&store).await;
+        other.artifact = ArtifactRef::new("hylla.work.other", "main").expect("artifact");
+        other.scope = Scope::Artifact(other.artifact.clone());
+        let elsewhere = card(&other, "elsewhere", "todo").await.id;
+        Seeded {
+            store,
+            free,
+            beside,
+            comment,
+            archived: archived.id,
+            run,
+            step,
+            elsewhere,
+        }
+    }
+
+    /// What each id names, the same whether the graph holds the board or
+    /// reads the card by its id: a card, a node that is not one, or nothing.
+    /// A card another scope wrote is nothing to this graph.
+    #[tokio::test]
+    async fn each_id_reads_as_what_it_names_with_and_without_a_held_board() {
+        let s = seeded().await;
+        let never = graph(&s.store)
+            .await
+            .id_for(WorkNodeKind::Card, "never-made")
+            .expect("id");
+        let cases = [
+            ("a free card", s.free.clone(), Found::Card),
+            ("an archived card", s.archived.clone(), Found::Card),
+            ("a run's step card", s.step.clone(), Found::Card),
+            ("an id never written", never, Found::Missing),
+            ("a comment", s.comment.clone(), Found::NotACard),
+            ("a run", s.run.clone(), Found::NotACard),
+            (
+                "a card in another scope",
+                s.elsewhere.clone(),
+                Found::Missing,
+            ),
+        ];
+        for held in [false, true] {
+            for (name, id, expected) in &cases {
+                let work = graph(&s.store).await;
+                if held {
+                    work.board_head().await.expect("board");
+                }
+                let read = work
+                    .card_board(id, None, CardPlace::Counted)
+                    .await
+                    .expect("read");
+                assert_eq!(found(&read), *expected, "{name}, board held: {held}");
+            }
+        }
+    }
+
+    /// A free card read by its id holds its thread, its first version and its
+    /// place among its column's cards; asked no place, it reads no column.
+    #[tokio::test]
+    async fn a_free_card_read_by_id_holds_its_thread_maker_and_place() {
+        let s = seeded().await;
+        let work = graph(&s.store).await;
+        let CardBoardRead::Card(read) = work
+            .card_board(&s.free, None, CardPlace::Counted)
+            .await
+            .expect("read")
+        else {
+            panic!("a card");
+        };
+        assert!(read.head.rows.contains_key(&s.comment), "its thread");
+        assert_eq!(
+            read.created
+                .get(&s.free)
+                .map(|first| first.node.author.as_str()),
+            Some("orchestrator"),
+            "its maker"
+        );
+        let free = read.order.position("todo", &s.free);
+        let beside = read.order.position("todo", &s.beside);
+        assert!(free.is_some() && beside.is_some(), "its column is placed");
+        assert_ne!(free, beside);
+        let CardBoardRead::Card(read) = work
+            .card_board(&s.free, None, CardPlace::NotShown)
+            .await
+            .expect("read")
+        else {
+            panic!("a card");
+        };
+        assert!(
+            read.order.columns.is_empty(),
+            "no place asked, no column read"
+        );
+    }
+
+    /// With a held board the place costs no read, so a card is placed even
+    /// when no place was asked.
+    #[tokio::test]
+    async fn a_held_board_places_the_card_even_when_no_place_is_asked() {
+        let s = seeded().await;
+        let work = graph(&s.store).await;
+        work.board_head().await.expect("board");
+        let CardBoardRead::Card(read) = work
+            .card_board(&s.free, None, CardPlace::NotShown)
+            .await
+            .expect("read")
+        else {
+            panic!("a card");
+        };
+        assert!(read.order.position("todo", &s.free).is_some());
+    }
+
+    /// An archived card takes no place in a column, so its read places no
+    /// column and gives it no position.
+    #[tokio::test]
+    async fn an_archived_card_read_by_id_reads_no_column() {
+        let s = seeded().await;
+        let work = graph(&s.store).await;
+        let CardBoardRead::Card(read) = work
+            .card_board(&s.archived, None, CardPlace::Counted)
+            .await
+            .expect("read")
+        else {
+            panic!("a card");
+        };
+        assert!(read.order.columns.is_empty(), "no column is read");
+        assert_eq!(read.order.position("todo", &s.archived), None);
+    }
+
+    /// A run's step card is shown with its run, so its read holds the run's
+    /// row though its thread names no run; a free card's holds none.
+    #[tokio::test]
+    async fn a_step_card_read_by_id_holds_its_runs_row() {
+        let s = seeded().await;
+        let work = graph(&s.store).await;
+        for (name, id, holds_run) in [
+            ("a run's step card", &s.step, true),
+            ("a free card", &s.free, false),
+        ] {
+            let CardBoardRead::Card(read) = work
+                .card_board(id, None, CardPlace::Counted)
+                .await
+                .expect("read")
+            else {
+                panic!("{name}: a card");
+            };
+            assert_eq!(read.head.rows.contains_key(&s.run), holds_run, "{name}");
+        }
     }
 }
