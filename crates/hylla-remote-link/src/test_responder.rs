@@ -5,14 +5,20 @@
 //! handle the test drives. One shared responder so the crate's tests and the phone shell's tests
 //! exercise the same desktop behaviour. Test-only: it panics on harness failures and is compiled
 //! only under the `test-responder` feature.
+//!
+//! Under that feature the client also writes through [`PhoneStream`], so a test can hold the
+//! phone's writes ([`DesktopLink::phone_writes`]) and know a send is stuck without timing it.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -60,6 +66,7 @@ enum Command {
     Frame(Vec<u8>),
     Close { code: u16, reason: String },
     StopReading(oneshot::Sender<()>),
+    SilentAfterClose(oneshot::Sender<()>),
     ReadAgain,
     UnreadBytes(oneshot::Sender<usize>),
 }
@@ -91,6 +98,8 @@ pub struct DesktopLink {
     commands: mpsc::UnboundedSender<Command>,
     inbound: mpsc::UnboundedReceiver<Inbound>,
     records: mpsc::UnboundedReceiver<SeenRecord>,
+    /// The phone's address and this desktop's, as the phone's own stream names them.
+    ends: Option<(SocketAddr, SocketAddr)>,
 }
 
 impl DesktopLink {
@@ -131,6 +140,32 @@ impl DesktopLink {
             .await
             .expect("responder stopped reading within the bound")
             .expect("responder connection alive");
+    }
+
+    /// Reads on until the phone's sealed CLOSE, then leaves the socket open, unread and unanswered,
+    /// as with a peer that never finishes the closing handshake. Returns only once the connection
+    /// has taken this, for the same reason as [`Self::stop_reading`].
+    pub async fn silent_after_close(&self) {
+        let (ack, acked) = oneshot::channel();
+        self.commands
+            .send(Command::SilentAfterClose(ack))
+            .expect("responder connection alive");
+        tokio::time::timeout(WAIT, acked)
+            .await
+            .expect("responder took the silent close within the bound")
+            .expect("responder connection alive");
+    }
+
+    /// The writes of the phone at the other end of this link, for the test to hold.
+    pub fn phone_writes(&self) -> PhoneWrites {
+        let ends = self
+            .ends
+            .expect("the responder read both ends of its socket");
+        phones()
+            .iter()
+            .find(|(listed, _)| *listed == ends)
+            .map(|(_, valve)| PhoneWrites(valve.clone()))
+            .expect("the phone dialled through PhoneStream, so its writes are listed")
     }
 
     /// Bytes the kernel holds for this socket, unread. A queue that stops growing while the phone
@@ -252,6 +287,171 @@ impl InProcessDesktop {
     }
 }
 
+/// One open phone stream: its own address and the desktop's, and its valve.
+type Phone = ((SocketAddr, SocketAddr), Arc<Valve>);
+
+/// Every phone stream still open, so a desktop link finds the writes of the phone at the other
+/// end of its socket.
+static PHONES: Mutex<Vec<Phone>> = Mutex::new(Vec::new());
+
+/// A panic in one test leaves the list valid, and a stream must still leave it when dropped.
+fn phones() -> MutexGuard<'static, Vec<Phone>> {
+    PHONES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug, Default)]
+struct Valve {
+    state: Mutex<ValveState>,
+    changed: Notify,
+}
+
+#[derive(Debug, Default)]
+struct ValveState {
+    held: bool,
+    /// The phone tried a write since the last hold.
+    entered: bool,
+    /// Every task with a write, flush or shutdown waiting on the hold, each once.
+    writers: Vec<Waker>,
+}
+
+impl Valve {
+    fn state(&self) -> MutexGuard<'_, ValveState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// True while held: the caller's write waits for the release, and the test hears it tried.
+    fn holds(&self, cx: &Context<'_>) -> bool {
+        let mut state = self.state();
+        if !state.held {
+            return false;
+        }
+        let waker = cx.waker();
+        if !state.writers.iter().any(|w| w.will_wake(waker)) {
+            state.writers.push(waker.clone());
+        }
+        if !state.entered {
+            state.entered = true;
+            self.changed.notify_waiters();
+        }
+        true
+    }
+
+    /// Opens the valve and wakes every waiting write, flush and shutdown.
+    fn open(&self) {
+        let writers = {
+            let mut state = self.state();
+            state.held = false;
+            std::mem::take(&mut state.writers)
+        };
+        writers.into_iter().for_each(Waker::wake);
+    }
+}
+
+/// The phone's writes on one link. Held, every write, flush and shutdown the phone tries stays
+/// pending until [`Self::release`], as with a peer whose socket has no room left; reads pass.
+#[derive(Clone, Debug)]
+pub struct PhoneWrites(Arc<Valve>);
+
+impl PhoneWrites {
+    /// Holds every write from now on and forgets any earlier try, so [`Self::entered`] waits for
+    /// a new one. The valve cannot see record bounds, so call it while the client is idle: a hold
+    /// that lands between two partial writes of one record splits that record on the wire.
+    pub fn hold(&self) {
+        let mut state = self.0.state();
+        state.held = true;
+        state.entered = false;
+    }
+
+    /// Returns once the phone has tried a write since [`Self::hold`]: that write is now stuck.
+    pub async fn entered(&self) {
+        let tried = async {
+            loop {
+                let changed = self.0.changed.notified();
+                let mut changed = std::pin::pin!(changed);
+                changed.as_mut().enable();
+                if self.0.state().entered {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        tokio::time::timeout(WAIT, tried)
+            .await
+            .expect("the phone tried a write within the bound");
+    }
+
+    /// Lets every write through again and wakes every one waiting.
+    pub fn release(&self) {
+        self.0.open();
+    }
+}
+
+/// The phone's TCP stream as the client writes through it under this feature: the same stream,
+/// behind a valve a test reaches through [`DesktopLink::phone_writes`]. Open, it passes every
+/// call straight through.
+#[derive(Debug)]
+pub(crate) struct PhoneStream {
+    tcp: TcpStream,
+    valve: Arc<Valve>,
+}
+
+impl PhoneStream {
+    pub(crate) fn new(tcp: TcpStream) -> Self {
+        let valve = Arc::new(Valve::default());
+        if let (Ok(phone), Ok(desktop)) = (tcp.local_addr(), tcp.peer_addr()) {
+            phones().push(((phone, desktop), valve.clone()));
+        }
+        Self { tcp, valve }
+    }
+}
+
+impl Drop for PhoneStream {
+    fn drop(&mut self) {
+        phones().retain(|(_, valve)| !Arc::ptr_eq(valve, &self.valve));
+        self.valve.open();
+    }
+}
+
+impl AsyncRead for PhoneStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().tcp).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PhoneStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        if this.valve.holds(cx) {
+            return Poll::Pending;
+        }
+        Pin::new(&mut this.tcp).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if this.valve.holds(cx) {
+            return Poll::Pending;
+        }
+        Pin::new(&mut this.tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if this.valve.holds(cx) {
+            return Poll::Pending;
+        }
+        Pin::new(&mut this.tcp).poll_shutdown(cx)
+    }
+}
+
 async fn serve(
     tcp: TcpStream,
     keys: StaticKeypair,
@@ -260,6 +460,7 @@ async fn serve(
     bounds: LinkBounds,
     admitted: mpsc::UnboundedSender<Admitted>,
 ) {
+    let ends = tcp.peer_addr().ok().zip(tcp.local_addr().ok());
     let expected = path.clone();
     // The signature is tungstenite's `Callback`; the large error type is theirs.
     #[allow(clippy::result_large_err)]
@@ -345,10 +546,12 @@ async fn serve(
             commands: commands_tx,
             inbound,
             records,
+            ends,
         },
     });
     let mut driven = true;
     let mut reading = true;
+    let mut silent_after_close = false;
     loop {
         tokio::select! {
             command = commands.recv(), if driven => match command {
@@ -367,6 +570,11 @@ async fn serve(
                 }
                 Some(Command::StopReading(ack)) => {
                     reading = false;
+                    // The test may already have failed and stopped listening.
+                    let _ = ack.send(());
+                }
+                Some(Command::SilentAfterClose(ack)) => {
+                    silent_after_close = true;
                     // The test may already have failed and stopped listening.
                     let _ = ack.send(());
                 }
@@ -408,8 +616,12 @@ async fn serve(
                     }
                     Ok(Some(close @ Inbound::Close { .. })) => {
                         let _ = inbound_tx.send(close);
-                        let _ = ws.close(Some(bare_normal_close())).await;
-                        return;
+                        if silent_after_close {
+                            reading = false;
+                        } else {
+                            let _ = ws.close(Some(bare_normal_close())).await;
+                            return;
+                        }
                     }
                     Err(_) => {
                         let _ = ws.close(Some(bare_normal_close())).await;
@@ -447,4 +659,53 @@ async fn reject(mut ws: WebSocketStream<TcpStream>) {
             reason: REJECT_REASON.into(),
         }))
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Wake;
+
+    use super::*;
+
+    /// Counts its wakes.
+    #[derive(Default)]
+    struct Counter(AtomicUsize);
+
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn release_wakes_a_held_write_and_a_held_flush_polled_by_two_tasks() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let tcp = TcpStream::connect(listener.local_addr().expect("addr"))
+            .await
+            .expect("connect");
+        let mut stream = PhoneStream::new(tcp);
+        let writes = PhoneWrites(stream.valve.clone());
+        writes.hold();
+
+        let (writer, flusher) = (Arc::new(Counter::default()), Arc::new(Counter::default()));
+        let writer_waker = Waker::from(writer.clone());
+        let flusher_waker = Waker::from(flusher.clone());
+        let write = Pin::new(&mut stream).poll_write(&mut Context::from_waker(&writer_waker), b"x");
+        assert!(write.is_pending(), "a held write waits");
+        let flush = Pin::new(&mut stream).poll_flush(&mut Context::from_waker(&flusher_waker));
+        assert!(flush.is_pending(), "a held flush waits");
+
+        writes.release();
+        assert_eq!(
+            writer.0.load(Ordering::SeqCst),
+            1,
+            "the held write was woken"
+        );
+        assert_eq!(
+            flusher.0.load(Ordering::SeqCst),
+            1,
+            "the held flush was woken"
+        );
+    }
 }
