@@ -50,16 +50,15 @@ pub struct AuthorizationReadySnapshot {
 
 /// Store-backed logic for `hylla_enrichment_ready`: streams every node plus
 /// every containment and dependency edge in `scope` AS OF `at` (cursor-drained —
-/// SPEC §1.1.22 NO SILENT CAPS, so a large scope's ready-queue is never silently
+/// no silent caps, so a large scope's ready-queue is never silently
 /// partial), classifies each node's readiness state, and returns the
 /// dep-leveled frontier gated on both edge kinds.
 ///
 /// The whole frontier is computed over the SAME pinned view (`at` bounds both
 /// the node AND the edge stream), and working-band rows are skipped
-/// (`version_start.is_working()`) exactly like [`super::context::read_node_at`]:
+/// (`snapshot_start.is_working()`) exactly like [`super::context::read_node_at`]:
 /// a bound spawn's ready-queue reflects the committed snapshot it is pinned to,
-/// never a later ingest nor another session's in-flight working edit (SPEC
-/// §14.1 authority).
+/// never a later ingest nor another session's in-flight working edit.
 ///
 /// Satisfied nodes — policy-ineligible, or already carrying a durable summary —
 /// stay in the plan (they must keep counting SATISFIED as dependencies, or a
@@ -95,7 +94,7 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         let node = node.map_err(HandlerError::Store)?;
         // Skip in-flight working rows: a bounded frontier is over committed
         // state only (a working edit straddling the pin must never surface).
-        if node.version.version_start.is_working() {
+        if node.version.snapshot_start.is_working() {
             continue;
         }
         let ineligible = matches!(policy.classify(&node.core)?, Eligibility::Ineligible(_));
@@ -330,7 +329,7 @@ mod tests {
     }
 
     /// A type is offered only once the trait it implements carries a summary,
-    /// and a barrel only once the name it re-exports does (DL-398).
+    /// and a barrel only once the name it re-exports does.
     #[tokio::test]
     async fn implements_and_re_exports_hold_the_dependant_back() {
         let storage = store().await;
@@ -703,7 +702,7 @@ mod tests {
         assert_eq!(ready_ids, StdHashSet::from([parent.core.id.clone()]));
     }
 
-    /// DL-124 mixed-SCC regression: a malformed containment CYCLE holding one
+    /// Mixed-SCC regression: a malformed containment CYCLE holding one
     /// `registry.SlotAnchor` bookkeeping row and one summarizable decl collapses
     /// into ONE unit, so the pre-satisfied-marking alone could not keep the
     /// anchor out of dispatch (the unit is emitted because its decl member is

@@ -99,7 +99,7 @@ pub(crate) fn request_digest(
     for target in targets {
         encoder.bytes(target.node_id.as_str().as_bytes());
         encoder.bytes(target.expected_uuid.as_bytes());
-        encode_snapshot(&mut encoder, &target.expected_version_start);
+        encode_snapshot(&mut encoder, &target.expected_snapshot_start);
         encoder.bytes(target.expected_content_fingerprint.as_str().as_bytes());
     }
     encode_embedding_request(&mut encoder, input.changes, input.embedding)?;
@@ -537,7 +537,7 @@ fn encode_embedding_write(
     let EmbeddingWrite {
         node_id,
         facet,
-        expected_version_start,
+        expected_snapshot_start,
         expected_content_fingerprint,
         outcome,
     } = write;
@@ -546,7 +546,7 @@ fn encode_embedding_write(
         EmbeddingFacet::Content => 0,
         EmbeddingFacet::Summary => 1,
     });
-    encode_snapshot(encoder, expected_version_start);
+    encode_snapshot(encoder, expected_snapshot_start);
     encode_hash(encoder, expected_content_fingerprint);
     match outcome {
         EmbeddingOutcome::Embedded(vector) => {
@@ -582,16 +582,16 @@ fn encode_scope(encoder: &mut CanonicalEncoder, scope: &Scope) {
 
 fn encode_window(encoder: &mut CanonicalEncoder, window: &SnapshotWindow) {
     let SnapshotWindow {
-        version_start,
-        version_end,
+        snapshot_start,
+        snapshot_end,
     } = window;
-    encode_snapshot(encoder, version_start);
-    encode_option(encoder, version_end.as_ref(), encode_snapshot);
+    encode_snapshot(encoder, snapshot_start);
+    encode_option(encoder, snapshot_end.as_ref(), encode_snapshot);
 }
 
 fn encode_target(encoder: &mut CanonicalEncoder, target: &crate::embedding::EmbeddingTarget) {
     encode_node_id(encoder, target.node_id());
-    encode_snapshot(encoder, &target.version_start());
+    encode_snapshot(encoder, &target.snapshot_start());
     encode_hash(encoder, target.content_fingerprint());
 }
 
@@ -887,7 +887,7 @@ mod tests {
         let first = hylla_storage::RetainedSummaryInvalidation {
             node_id: node("a", Some("a")).core.id,
             expected_uuid: "11111111-1111-4111-8111-111111111111".into(),
-            expected_version_start: Snapshot::new(0),
+            expected_snapshot_start: Snapshot::new(0),
             expected_content_fingerprint: HashHex::parse("0123456789abcdef").unwrap(),
         };
         let mut second = first.clone();
@@ -913,7 +913,7 @@ mod tests {
             let mut changed = first.clone();
             match field {
                 "uuid" => changed.expected_uuid.push('x'),
-                "start" => changed.expected_version_start = Snapshot::new(2),
+                "start" => changed.expected_snapshot_start = Snapshot::new(2),
                 "fingerprint" => {
                     changed.expected_content_fingerprint =
                         HashHex::parse("fedcba9876543210").unwrap()
@@ -933,7 +933,7 @@ mod tests {
         EmbeddingWrite {
             node_id,
             facet: EmbeddingFacet::Content,
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_fingerprint: HashHex::parse("0123456789abcdef").unwrap(),
             outcome: EmbeddingOutcome::Embedded(vector),
         }
@@ -1158,7 +1158,7 @@ mod tests {
         changed.nodes[0].core.embedding_rejected = true;
         assert_ne!(baseline, vectorless_digest(&artifact, &changed).unwrap());
         changed = base.clone();
-        changed.nodes[0].version.version_end = Some(Snapshot::new(2));
+        changed.nodes[0].version.snapshot_end = Some(Snapshot::new(2));
         assert_ne!(baseline, vectorless_digest(&artifact, &changed).unwrap());
         changed = base.clone();
         changed.evict_file_paths.push(Utf8PathBuf::from(""));
@@ -1266,8 +1266,8 @@ mod tests {
         edge_flip!(|edge: &mut Edge| edge.confidence = 0.75);
         edge_flip!(|edge: &mut Edge| edge.confidence_tier = ConfidenceTier::Ambiguous);
         edge_flip!(|edge: &mut Edge| edge.veracity = Some(0.5));
-        edge_flip!(|edge: &mut Edge| edge.version.version_start = Snapshot::new(2));
-        edge_flip!(|edge: &mut Edge| edge.version.version_end = Some(Snapshot::new(3)));
+        edge_flip!(|edge: &mut Edge| edge.version.snapshot_start = Snapshot::new(2));
+        edge_flip!(|edge: &mut Edge| edge.version.snapshot_end = Some(Snapshot::new(3)));
         let spanned = |ordinal, start, end| {
             move |edge: &mut Edge| {
                 edge.edge_family = EdgeFamily::Contains;
@@ -1371,7 +1371,7 @@ mod tests {
                 &[EmbeddingWrite {
                     node_id: changes.nodes[0].core.id.clone(),
                     facet: EmbeddingFacet::Content,
-                    expected_version_start: Snapshot::new(1),
+                    expected_snapshot_start: Snapshot::new(1),
                     expected_content_fingerprint: HashHex::parse("0123456789abcdef").unwrap(),
                     outcome: EmbeddingOutcome::RejectedOverCap,
                 }],

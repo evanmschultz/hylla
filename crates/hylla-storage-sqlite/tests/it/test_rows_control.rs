@@ -78,8 +78,8 @@ fn digest(seed: char) -> IngestDigest {
 }
 
 fn bounds(window: &SnapshotWindow) -> (i64, Option<i64>) {
-    let end = window.version_end.map(Snapshot::value);
-    (window.version_start.value(), end)
+    let end = window.snapshot_end.map(Snapshot::value);
+    (window.snapshot_start.value(), end)
 }
 
 /// The four pins that place a closed committed window: its start, the last pin

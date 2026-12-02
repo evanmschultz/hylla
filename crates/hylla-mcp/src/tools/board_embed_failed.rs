@@ -471,7 +471,7 @@ mod tests {
                     .expect("node");
                 let failure = BoardEmbedPieceFailure {
                     node_id: (*id).clone(),
-                    version_start: node.version.version_start,
+                    snapshot_start: node.version.snapshot_start,
                     content_fingerprint: node.core.content_fingerprint(),
                     error: REASON.to_owned(),
                     retry_in_ms: 10,

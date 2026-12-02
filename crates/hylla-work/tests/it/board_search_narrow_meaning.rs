@@ -127,7 +127,7 @@ async fn store_change_line_vectors(vectors: &BoardVectors, vector: &[f32]) -> Ve
         .map(|row| EmbeddingWrite {
             node_id: row.core.id.clone(),
             facet: EmbeddingFacet::Content,
-            expected_version_start: row.version.version_start,
+            expected_snapshot_start: row.version.snapshot_start,
             expected_content_fingerprint: row.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(vector.to_vec()),
         })
@@ -196,7 +196,7 @@ async fn store_pieces(
             Some(EmbeddingWrite {
                 node_id: id.clone(),
                 facet: EmbeddingFacet::Content,
-                expected_version_start: row.version.version_start,
+                expected_snapshot_start: row.version.snapshot_start,
                 expected_content_fingerprint: row.core.content_fingerprint(),
                 outcome,
             })

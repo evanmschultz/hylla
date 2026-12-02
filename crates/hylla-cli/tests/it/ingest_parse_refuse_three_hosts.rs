@@ -1718,7 +1718,7 @@ async fn open_edit_session(w: &World, artifact: &str) -> hylla_model::NodeId {
     storage
         .advance_working(hylla_storage::WorkingAdvance {
             node: edited,
-            expected_snapshot: original.version.version_start,
+            expected_snapshot: original.version.snapshot_start,
             expected_region_hash: original.core.locator.expect("located").region_hash,
         })
         .await

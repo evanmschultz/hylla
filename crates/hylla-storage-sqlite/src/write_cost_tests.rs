@@ -4,7 +4,7 @@
 //! A card write lands a new version of its column's node, so that node holds
 //! one version per card ever written into the column. Each statement below
 //! reads that node by its identity, and the primary key does not hold
-//! `version_end`, so a statement that steps through every version of the
+//! `snapshot_end`, so a statement that steps through every version of the
 //! node does more work with every card. The embedding sweep runs on every
 //! write that closes a node window, which every card write does, and must
 //! read only the vectors of the nodes that write closed.
@@ -186,7 +186,7 @@ impl Board {
     /// anchored on the column's open row, landing the column's next version.
     async fn write_card(&mut self, storage: &SqliteStorage) {
         let anchor = VeracityAnchor {
-            expected_version_start: Snapshot::new(self.column_version),
+            expected_snapshot_start: Snapshot::new(self.column_version),
             expected_content_hash: hylla_model::content_fingerprint(
                 "work.column",
                 "todo",
@@ -207,7 +207,7 @@ impl Board {
                 },
                 CasExpectation {
                     node_id: card_id,
-                    expected_version_start: Snapshot::new(self.column_version),
+                    expected_snapshot_start: Snapshot::new(self.column_version),
                     intent: CasIntent::CreateGroup {
                         anchors: BTreeMap::from([(column_id(&self.artifact), anchor)]),
                         moves: BTreeMap::new(),
@@ -396,7 +396,7 @@ async fn column_history_reads_of_a_card_write_are_flat_across_card_history() {
             .await
             .expect("the guard's read itself");
         assert_eq!(
-            head.version.version_start.value(),
+            head.version.snapshot_start.value(),
             board.column_version,
             "the measured text answers what the read answers"
         );

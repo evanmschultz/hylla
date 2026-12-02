@@ -377,7 +377,7 @@ async fn mixed_search_does_not_use_a_published_vector_after_only_the_provider_ro
     let write = EmbeddingWrite {
         node_id: id,
         facet: EmbeddingFacet::Content,
-        expected_version_start: row.version.version_start,
+        expected_snapshot_start: row.version.snapshot_start,
         expected_content_fingerprint: row.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(vec![1.0, 0.0, 0.0]),
     };

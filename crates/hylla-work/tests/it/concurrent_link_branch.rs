@@ -166,8 +166,8 @@ async fn cards_racing_onto_one_new_branch_all_land_on_one_node() {
     );
     for pair in history.windows(2) {
         assert_eq!(
-            pair[0].window.version_end,
-            Some(pair[1].window.version_start),
+            pair[0].window.snapshot_end,
+            Some(pair[1].window.snapshot_start),
             "a reopened branch row must close where the next opens"
         );
         assert_ne!(
@@ -563,12 +563,12 @@ async fn a_mint_aimed_below_a_committed_rival_is_refused_and_lands_above_it() {
     let history = work.history(&branch_id).await.expect("branch history");
     assert_eq!(history.len(), 2, "the re-mint is a second version");
     assert_eq!(
-        history[0].window.version_end,
-        Some(history[1].window.version_start),
+        history[0].window.snapshot_end,
+        Some(history[1].window.snapshot_start),
         "the two windows meet"
     );
     assert!(
-        history[1].window.version_start > recorded,
+        history[1].window.snapshot_start > recorded,
         "the retry lands above everything recorded, not at the stale aim"
     );
     assert!(history[1].window.is_open());
@@ -655,7 +655,7 @@ async fn a_delete_aimed_below_rival_writes_closes_above_them() {
     .expect("card rows");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(
-        rows[0].version.version_end,
+        rows[0].version.snapshot_end,
         Some(deleted.closed_at),
         "the report names where the card actually closed"
     );
@@ -690,7 +690,7 @@ async fn a_create_aimed_below_a_rival_write_lands_above_it() {
         .expect("rival create");
     let rival_at = work.history(&rival.id).await.expect("rival history")[0]
         .window
-        .version_start;
+        .snapshot_start;
     assert!(rival_at > stale_head, "the rival moved the head");
 
     let unknown = work
@@ -716,7 +716,7 @@ async fn a_create_aimed_below_a_rival_write_lands_above_it() {
 
     let created_at = work.history(&created.id).await.expect("history")[0]
         .window
-        .version_start;
+        .snapshot_start;
     assert!(
         created_at > rival_at,
         "created at {created_at:?}, not above the rival's {rival_at:?}"
@@ -756,8 +756,8 @@ async fn a_mint_landing_above_a_rivals_row_reopens_it_intact() {
     assert!(!history[0].window.is_open());
     assert!(history[1].window.is_open());
     assert_eq!(
-        history[0].window.version_end,
-        Some(history[1].window.version_start)
+        history[0].window.snapshot_end,
+        Some(history[1].window.snapshot_start)
     );
     assert_ne!(
         history[0].node.uuid, history[1].node.uuid,

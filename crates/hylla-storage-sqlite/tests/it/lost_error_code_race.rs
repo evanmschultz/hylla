@@ -58,7 +58,7 @@ fn concept(segment: &str, content: &str) -> Node {
 fn create_missing(id: &NodeId) -> CasExpectation {
     CasExpectation {
         node_id: id.clone(),
-        expected_version_start: Snapshot::committed(1).expect("c1"),
+        expected_snapshot_start: Snapshot::committed(1).expect("c1"),
         intent: CasIntent::InitializeContent {
             expected: InitializeContentExpected::Missing,
             requires_open: std::collections::BTreeSet::new(),

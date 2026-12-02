@@ -162,7 +162,7 @@ async fn a_refused_batch_is_sent_again_one_piece_at_a_time() {
         rig.store.row().failures,
         vec![PieceFailure {
             node_id: node("b"),
-            version_start: hylla_model::Snapshot::new(1),
+            snapshot_start: hylla_model::Snapshot::new(1),
             fingerprint: fingerprint(2),
             error: "the provider refused this text".to_owned(),
             retry_in_ms: 4_000,
@@ -337,7 +337,7 @@ async fn a_batch_that_times_out_is_sent_one_piece_at_a_time_and_only_the_slow_pi
         rig.store.row().failures,
         vec![PieceFailure {
             node_id: node("a"),
-            version_start: hylla_model::Snapshot::new(1),
+            snapshot_start: hylla_model::Snapshot::new(1),
             fingerprint: fingerprint(1),
             error: "the model did not answer in 30000 ms".to_owned(),
             retry_in_ms: 1_000,

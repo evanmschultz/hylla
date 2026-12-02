@@ -380,7 +380,7 @@ async fn apply(
             let Some(row) = rows.get(id) else {
                 continue;
             };
-            let start = row.version.version_start;
+            let start = row.version.snapshot_start;
             let now = if start > held.upto {
                 let opened = reach
                     .opened

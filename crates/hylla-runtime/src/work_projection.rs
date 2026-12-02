@@ -77,7 +77,7 @@ pub enum ProjectionError {
 pub struct ColumnWindow {
     /// The column the card sat in.
     pub column: String,
-    /// When it sat there; `version_end == None` is the current column.
+    /// When it sat there; `snapshot_end == None` is the current column.
     pub window: SnapshotWindow,
 }
 

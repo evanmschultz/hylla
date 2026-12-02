@@ -195,7 +195,7 @@ fn shown(head: &WorkHead, names: &[String], sent: &HashSet<NodeId>) -> Shown {
                 edge.from.clone(),
                 edge.to.clone(),
                 edge.relation_kind.as_deref().map(str::to_owned),
-                edge.version.version_start,
+                edge.version.snapshot_start,
             )
         })
         .collect();

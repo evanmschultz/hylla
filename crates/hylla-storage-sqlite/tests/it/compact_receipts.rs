@@ -161,7 +161,7 @@ async fn land_node(
     node.core.content = Some("a card body".into());
     let expect = CasExpectation {
         node_id: node.core.id.clone(),
-        expected_version_start: at,
+        expected_snapshot_start: at,
         intent: CasIntent::InitializeContent {
             expected: InitializeContentExpected::Missing,
             requires_open: BTreeSet::new(),
@@ -1172,12 +1172,12 @@ async fn retire(
     };
     let expect = CasExpectation {
         node_id: row.core.id.clone(),
-        expected_version_start: row.version.version_start,
+        expected_snapshot_start: row.version.snapshot_start,
         intent: CasIntent::Retire {
             anchors: std::collections::BTreeMap::from([(
                 row.core.id.clone(),
                 hylla_storage::RetireAnchor {
-                    expected_version_start: row.version.version_start,
+                    expected_snapshot_start: row.version.snapshot_start,
                     expected_content_hash: hash,
                 },
             )]),

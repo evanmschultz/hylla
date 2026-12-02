@@ -42,7 +42,8 @@ pub trait Pieces: Send + Sync {
         Ok(self.revision().await? == revision)
     }
 
-    async fn read(&self, node_id: &NodeId, version_start: Snapshot) -> Result<PieceNow, PortError>;
+    async fn read(&self, node_id: &NodeId, snapshot_start: Snapshot)
+    -> Result<PieceNow, PortError>;
 
     /// Whether the setting that parks pieces now lets them be read again.
     async fn parked_lifted(&self) -> Result<bool, PortError>;

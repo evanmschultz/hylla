@@ -189,7 +189,7 @@ impl Sandbox {
     async fn assert_snapshot_of(&self, id: &str) {
         let node = self.node(id).await;
         assert_eq!(
-            node.version.version_start.0, SNAPSHOT,
+            node.version.snapshot_start.0, SNAPSHOT,
             "the ingest committed elsewhere, so the runs below would pin an empty graph"
         );
     }
@@ -1147,7 +1147,7 @@ async fn the_shipped_concept_process_extracts_per_container_then_judges_per_pair
         .node_in(OTHER_ARTIFACT, &other_function)
         .await
         .version
-        .version_start
+        .snapshot_start
         .0;
 
     summarise_all(&s, ARTIFACT);

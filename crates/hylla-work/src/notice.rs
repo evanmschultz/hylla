@@ -558,7 +558,7 @@ impl WorkGraph {
                     (
                         row.core.id.clone(),
                         RetireAnchor {
-                            expected_version_start: row.version.version_start,
+                            expected_snapshot_start: row.version.snapshot_start,
                             expected_content_hash: row.core.content_fingerprint(),
                         },
                     )
@@ -592,7 +592,7 @@ impl WorkGraph {
                         },
                         CasExpectation {
                             node_id: first.clone(),
-                            expected_version_start: anchors[&first].expected_version_start,
+                            expected_snapshot_start: anchors[&first].expected_snapshot_start,
                             intent: CasIntent::Retire {
                                 anchors: anchors.clone(),
                                 absent: BTreeSet::new(),

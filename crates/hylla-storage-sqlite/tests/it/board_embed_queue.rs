@@ -297,7 +297,7 @@ async fn the_page_is_soonest_due_first_then_key_order_and_honours_its_limit() {
                     .await
                     .expect("page")
                     .into_iter()
-                    .map(|row| (row.node_id.to_string(), row.version_start.value()))
+                    .map(|row| (row.node_id.to_string(), row.snapshot_start.value()))
                     .collect::<Vec<_>>()
             }
         };

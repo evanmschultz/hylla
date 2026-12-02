@@ -130,7 +130,7 @@ pub fn lower(
                 }
                 for edge in matched {
                     let mut closed = edge.clone();
-                    closed.version.version_end = Some(at);
+                    closed.version.snapshot_end = Some(at);
                     membership_batches
                         .entry(scope_key(&edge.scope))
                         .or_insert_with(|| (edge.scope.clone(), Vec::new()))
@@ -171,7 +171,7 @@ pub fn lower(
                     .entry(sense_id.as_node_id().clone())
                     .or_insert_with(|| {
                         let mut closed = live_row.clone();
-                        closed.version.version_end = Some(at);
+                        closed.version.snapshot_end = Some(at);
                         closed
                     });
             }
@@ -187,7 +187,7 @@ pub fn lower(
                         alias_id: alias_id.clone(),
                     })?;
                 let mut closed = live_edge.clone();
-                closed.version.version_end = Some(at);
+                closed.version.snapshot_end = Some(at);
                 corpus_edges.push(closed);
                 anchor_senses.insert(canonical_id.as_node_id().clone(), canonical_id.clone());
             }
@@ -242,7 +242,7 @@ pub fn lower(
         anchors.insert(
             id.clone(),
             ConceptMutationAnchor {
-                expected_version_start: live_row.version.version_start,
+                expected_snapshot_start: live_row.version.snapshot_start,
                 expected_aliases: live
                     .aliases
                     .iter()
