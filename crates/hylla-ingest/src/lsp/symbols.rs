@@ -41,9 +41,15 @@ pub(crate) struct Symbol {
     pub(crate) id: NodeId,
     pub(crate) start: u64,
     pub(crate) end: u64,
-    /// Where the grammar read its name, inside its span: the position it is
-    /// asked about. `None` leaves it unasked.
+    /// Where the grammar read its name, inside its span, or its
+    /// [`Symbol::binding`] where a server places it there
+    /// ([`admit_bound_names`]): the position it is asked about. `None` leaves
+    /// it unasked.
     pub(crate) name_at: Option<u64>,
+    /// Where the grammar read the name of a function expression's binding,
+    /// before its own bytes (`const f = () => …`): where a server names it as a
+    /// callee ([`bound_at`]). `None` for a declaration that spells its own name.
+    pub(crate) binding: Option<u64>,
     /// Containers standing above it, from [`ContainmentDepth`]: what
     /// [`innermost`] resolves by.
     pub(crate) depth: u32,
@@ -253,6 +259,7 @@ pub(crate) fn collect(
                 .get(&node.core.id)
                 .copied()
                 .filter(|at| (start..end).contains(at)),
+            binding: None,
             depth: depth.of_node(&node.core.id),
             queryable: queryable(units, &node.core).map_err(|e| SymbolError::Units(Box::new(e)))?,
         });
@@ -262,8 +269,8 @@ pub(crate) fn collect(
 
 /// One plan per language: every QUERYABLE declaration's name position. Sorts
 /// each file's symbols outermost-first, which is what [`innermost`] resolves
-/// against. Returns the queryable declarations with no name the grammar read
-/// inside their own span, so no position names them to a server.
+/// against. Returns the queryable declarations with no name position, so no
+/// position names them to a server.
 pub(crate) fn plan(by_language: &mut ByLanguage) -> (BTreeMap<String, Plan>, Vec<NodeId>) {
     let mut unnamed = Vec::new();
     let mut plans: BTreeMap<String, Plan> = BTreeMap::new();
@@ -481,6 +488,169 @@ fn read_answer<T>(
     }
 }
 
+/// A node whose name the grammar read inside its own bytes: its file, where
+/// that name starts, and its span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NamedSpan<'n> {
+    pub(crate) path: &'n Utf8Path,
+    pub(crate) at: u64,
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+}
+
+/// Each of `nodes` whose name (`names`) lies inside its own bytes. A name read
+/// before a node's bytes is a binding's (`const f = () => …`): only the calls
+/// pass asks a server about it, and only where [`admit_bound_names`] admits it.
+pub(crate) fn named_inside<'n>(
+    nodes: &'n [Node],
+    names: &'n HashMap<NodeId, u64>,
+) -> impl Iterator<Item = NamedSpan<'n>> + 'n {
+    nodes.iter().filter_map(|node| {
+        let locator = node.core.locator.as_ref()?;
+        let at = *names.get(&node.core.id)?;
+        (locator.start_byte..locator.end_byte)
+            .contains(&at)
+            .then_some(NamedSpan {
+                path: &locator.file_path,
+                at,
+                start: locator.start_byte,
+                end: locator.end_byte,
+            })
+    })
+}
+
+/// Gives each declaration with no name inside its own bytes the name its
+/// grammar read before them, from `names`, as its [`Symbol::binding`]: a
+/// function expression bound to a name (`const f = () => …`). A callee a server
+/// places at that name is that function ([`bound_at`]).
+///
+/// The function is also asked about at that name, as its [`Symbol::name_at`],
+/// only where its server places a call item there ([`placed_at_binding`]). The
+/// declaration that binds it is the one of `declared` named at the same byte
+/// whose bytes hold the function: a variable declaration or a class field. An
+/// object key or an assignment binds through no such declaration, so it is
+/// never asked; a function not asked stays unnamed.
+pub(crate) fn admit_bound_names<'d>(
+    by_language: &mut ByLanguage,
+    names: &HashMap<NodeId, u64>,
+    declared: impl IntoIterator<Item = NamedSpan<'d>>,
+) {
+    // Per file, each binding name with the spans of the declarations named there.
+    let mut binders: HashMap<Utf8PathBuf, HashMap<u64, Vec<(u64, u64)>>> = HashMap::new();
+    for language in by_language.values_mut() {
+        for (path, (_, file_symbols)) in &mut language.files {
+            for symbol in file_symbols.iter_mut().filter(|s| s.name_at.is_none()) {
+                symbol.binding = names
+                    .get(&symbol.id)
+                    .copied()
+                    .filter(|at| *at < symbol.start);
+                if let Some(at) = symbol.binding {
+                    binders
+                        .entry(path.clone())
+                        .or_default()
+                        .entry(at)
+                        .or_default();
+                }
+            }
+        }
+    }
+    for named in declared {
+        if let Some(spans) = binders
+            .get_mut(named.path)
+            .and_then(|file| file.get_mut(&named.at))
+        {
+            spans.push((named.start, named.end));
+        }
+    }
+    for language in by_language.values_mut() {
+        for (path, (document, file_symbols)) in &mut language.files {
+            let Some(file) = binders.get(path) else {
+                continue;
+            };
+            for symbol in file_symbols.iter_mut() {
+                let Some(at) = symbol.binding else {
+                    continue;
+                };
+                let binder = file
+                    .get(&at)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(start, end)| *start <= at && symbol.end <= *end)
+                    .min_by_key(|(start, end)| end - start);
+                if binder.is_some_and(|&(start, _)| {
+                    placed_at_binding(document.text(), start, at, symbol.start, symbol.end)
+                }) {
+                    symbol.name_at = Some(at);
+                }
+            }
+        }
+    }
+}
+
+/// Whether a TypeScript or JavaScript server places a call item at `at`, the
+/// binding name of the function expression `start..end`, which the declaration
+/// starting at `binder` binds. It places one for a `const` variable and a class
+/// field whose value is the function itself, unwrapped, under a plain name,
+/// and for a function that spells no name of its own. It places none for a
+/// `let` or `var` variable, and none for a wrapped value (`(f)`, `f as T`): asked
+/// there, it answers empty and the unit reads as a gap that is not one.
+fn placed_at_binding(text: &str, binder: u64, at: u64, start: u64, end: u64) -> bool {
+    let at_byte = |byte: u64| usize::try_from(byte).ok();
+    let (Some(binder), Some(at), Some(start), Some(end)) =
+        (at_byte(binder), at_byte(at), at_byte(start), at_byte(end))
+    else {
+        return false;
+    };
+    let (Some(keyword), Some(named), Some(own), Some(after)) = (
+        text.get(binder..at),
+        text.get(at..start),
+        text.get(start..end),
+        text.get(end..),
+    ) else {
+        return false;
+    };
+    let word = |s: &str| -> usize { s.find(|c: char| !is_name_char(c)).unwrap_or(s.len()) };
+    let starts_word = |s: &str, w: &str| s.strip_prefix(w).is_some_and(|rest| word(rest) == 0);
+    if ["let", "var", "using", "await"]
+        .iter()
+        .any(|w| starts_word(keyword, w))
+    {
+        return false;
+    }
+    let name = word(named);
+    if name == 0 || named.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let assigned = named[name..].trim_end().ends_with('=');
+    let own = own
+        .strip_prefix("async")
+        .filter(|rest| word(rest) == 0)
+        .unwrap_or(own)
+        .trim_start();
+    let named_itself = own
+        .strip_prefix("function")
+        .filter(|rest| word(rest) == 0)
+        .is_some_and(|rest| word(rest.trim_start().trim_start_matches('*').trim_start()) > 0);
+    let after = after.trim_start();
+    let wrapped = starts_word(after, "as")
+        || starts_word(after, "satisfies")
+        || (after.starts_with('!') && !after.starts_with("!="));
+    assigned && !named_itself && !wrapped
+}
+
+/// A character of a JavaScript identifier.
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The declaration a server places at `byte` though its own bytes start
+/// after it: a function expression bound to a name, whose
+/// [`Symbol::binding`] [`admit_bound_names`] read there. A name inside a
+/// declaration's bytes is found by [`innermost`].
+pub(crate) fn bound_at(symbols: &[Symbol], byte: u64) -> Option<&Symbol> {
+    symbols.iter().find(|s| s.binding == Some(byte))
+}
+
 /// The DEEPEST declaration whose span holds `byte`, by [`ContainmentDepth`].
 ///
 /// Width is only the tie-break containment cannot make. It was the whole rule,
@@ -520,6 +690,7 @@ mod tests {
             start,
             end,
             name_at: None,
+            binding: None,
             depth,
             queryable: true,
         }
@@ -555,6 +726,294 @@ mod tests {
         LspError::Closed {
             method: "textDocument/definition".to_owned(),
         }
+    }
+
+    /// A declaration with no name inside its own bytes takes the name its
+    /// grammar read before them as its binding (a function expression's); a
+    /// name inside them stays, a declaration with no name read stays unnamed,
+    /// and a name read after its start is no binding. With no declaration
+    /// that binds it, a binding is never asked about.
+    #[test]
+    fn a_function_bound_to_a_name_takes_that_name() {
+        let bound = nested("bound", 20, 40, 1);
+        let mut own = nested("own", 50, 90, 1);
+        own.name_at = Some(59);
+        let unnamed = nested("unnamed", 100, 120, 1);
+        let late = nested("late", 130, 140, 1);
+        let names = HashMap::from([
+            (bound.id.clone(), 6),
+            (own.id.clone(), 59),
+            (late.id.clone(), 135),
+        ]);
+        let mut language = LanguageSymbols::default();
+        language.files.insert(
+            Utf8PathBuf::from("a.ts"),
+            (
+                Arc::new(Document::new(String::new())),
+                vec![bound, own, unnamed, late],
+            ),
+        );
+        let mut by_language = ByLanguage::from([("typescript".to_owned(), language)]);
+        admit_bound_names(&mut by_language, &names, std::iter::empty());
+        let read: Vec<(Option<u64>, Option<u64>)> = by_language["typescript"].files
+            [Utf8Path::new("a.ts")]
+        .1
+        .iter()
+        .map(|s| (s.name_at, s.binding))
+        .collect();
+        assert_eq!(
+            read,
+            vec![
+                (None, Some(6)),
+                (Some(59), None),
+                (None, None),
+                (None, None)
+            ]
+        );
+    }
+
+    const BOUND_TS: &str = "const f = () => 1;
+let g = () => 2;
+const o = { k: () => 3 };
+h = () => 4;
+class K {
+  m = () => 5;
+}
+";
+
+    /// One function expression of [`BOUND_TS`]: its binding name and the
+    /// first occurrence of its own text after that name.
+    fn bound_symbol(name: &str, own: &str) -> (Symbol, u64) {
+        let at = BOUND_TS
+            .find(&format!("{name} "))
+            .or_else(|| BOUND_TS.find(&format!("{name}:")));
+        let at = at.expect("binding name") as u64;
+        let start = at as usize + BOUND_TS[at as usize..].find(own).expect("function");
+        (
+            nested(name, start as u64, (start + own.len()) as u64, 2),
+            at,
+        )
+    }
+
+    /// The declaration spelling `text`, named at `name`, as the builder
+    /// reads it.
+    fn declaration(text: &str, name: &str) -> NamedSpan<'static> {
+        let start = BOUND_TS.find(text).expect("declaration");
+        NamedSpan {
+            path: Utf8Path::new("bound.ts"),
+            at: (start + text.find(name).expect("name")) as u64,
+            start: start as u64,
+            end: (start + text.len()) as u64,
+        }
+    }
+
+    /// A function bound to a name is asked about at that name only where the
+    /// server places a call item there: a `const` variable and a class field.
+    /// A `let` variable has a declaration but no item; an object key and an
+    /// assignment have no declaration of their own named there. Every one
+    /// keeps its binding, so a callee found there still binds to it.
+    #[test]
+    fn a_binding_is_asked_only_where_the_server_places_an_item() {
+        let rows = [
+            ("const", "f", "() => 1", true),
+            ("let", "g", "() => 2", false),
+            ("object key", "k", "() => 3", false),
+            ("assignment", "h", "() => 4", false),
+            ("class field", "m", "() => 5", true),
+        ];
+        let symbols: Vec<(Symbol, u64)> = rows
+            .iter()
+            .map(|(_, name, own, _)| bound_symbol(name, own))
+            .collect();
+        let names: HashMap<NodeId, u64> = symbols
+            .iter()
+            .map(|(symbol, at)| (symbol.id.clone(), *at))
+            .collect();
+        let declared = [
+            declaration("const f = () => 1;", "f"),
+            declaration("let g = () => 2;", "g"),
+            declaration("const o = { k: () => 3 };", "o"),
+            declaration("m = () => 5;", "m"),
+        ];
+        let mut language = LanguageSymbols::default();
+        language.files.insert(
+            Utf8PathBuf::from("bound.ts"),
+            (
+                Arc::new(Document::new(BOUND_TS.to_owned())),
+                symbols.iter().map(|(symbol, _)| symbol.clone()).collect(),
+            ),
+        );
+        let mut by_language = ByLanguage::from([("typescript".to_owned(), language)]);
+        admit_bound_names(&mut by_language, &names, declared);
+        let file = &by_language["typescript"].files[Utf8Path::new("bound.ts")].1;
+        for ((case, _, _, asked), (_, at)) in rows.iter().zip(&symbols) {
+            let symbol = file
+                .iter()
+                .find(|s| s.binding == Some(*at))
+                .unwrap_or_else(|| panic!("{case}: its binding is kept"));
+            assert_eq!(symbol.name_at.is_some(), *asked, "{case}");
+            assert_eq!(
+                bound_at(file, *at).map(|s| &s.id),
+                Some(&symbol.id),
+                "{case}: a callee at the binding is the function"
+            );
+        }
+    }
+
+    /// The text around a binding decides whether the server places an item
+    /// there: the declaration's keyword, the name, the value being the
+    /// function itself, and the function spelling no name of its own.
+    #[test]
+    fn the_server_places_an_item_at_a_plain_const_or_field_binding() {
+        let rows = [
+            (
+                "const arrow",
+                "const f = () => 1;",
+                "const",
+                "f",
+                "() => 1",
+                true,
+            ),
+            (
+                "typed const",
+                "const f: () => number = () => 1;",
+                "const",
+                "f",
+                "() => 1",
+                true,
+            ),
+            (
+                "async arrow",
+                "const f = async () => 1;",
+                "const",
+                "f",
+                "async () => 1",
+                true,
+            ),
+            (
+                "function expression",
+                "const f = function () { return 1; };",
+                "const",
+                "f",
+                "function () { return 1; }",
+                true,
+            ),
+            (
+                "generator",
+                "const f = function* () {};",
+                "const",
+                "f",
+                "function* () {}",
+                true,
+            ),
+            (
+                "named function expression",
+                "const f = function g() { return 1; };",
+                "const",
+                "f",
+                "function g() { return 1; }",
+                false,
+            ),
+            (
+                "parenthesised",
+                "const f = (() => 1);",
+                "const",
+                "f",
+                "() => 1",
+                false,
+            ),
+            (
+                "cast",
+                "const f = function () {} as F;",
+                "const",
+                "f",
+                "function () {}",
+                false,
+            ),
+            (
+                "satisfies",
+                "const f = function () {} satisfies F;",
+                "const",
+                "f",
+                "function () {}",
+                false,
+            ),
+            ("let", "let f = () => 1;", "let", "f", "() => 1", false),
+            (
+                "typed let",
+                "let f: () => void = () => {};",
+                "let",
+                "f",
+                "() => {}",
+                false,
+            ),
+            ("var", "var f = () => 1;", "var", "f", "() => 1", false),
+            ("class field", "  f = () => 1;", "f", "f", "() => 1", true),
+            (
+                "field with modifiers and a type",
+                "  private static f: () => number = () => 1;",
+                "private",
+                "f",
+                "() => 1",
+                true,
+            ),
+            (
+                "private field",
+                "  #f = () => 1;",
+                "#f",
+                "#f",
+                "() => 1",
+                false,
+            ),
+        ];
+        for (case, text, binder, name, own, placed) in rows {
+            let at = |needle: &str| text.find(needle).expect("in text") as u64;
+            let start = text.rfind(own).expect("function") as u64;
+            assert_eq!(
+                placed_at_binding(text, at(binder), at(name), start, start + own.len() as u64),
+                placed,
+                "{case}"
+            );
+        }
+    }
+
+    /// Only a name inside a node's own bytes is the node's: a function's
+    /// binding name before its bytes (`const f = () => …`, `{ k: () => … }`) is
+    /// left to the calls pass, so a pass reading names inside spans never
+    /// takes it for the function's own.
+    #[tokio::test]
+    async fn only_a_name_inside_a_nodes_own_bytes_is_named_inside() {
+        use hylla_model::{Scope, Snapshot};
+        let src = "const f = () => 1;\nconst o = { k: () => 2 };\n";
+        let parsed = crate::parser::FileParser::new()
+            .parse_bytes(Utf8Path::new("a.ts"), src.as_bytes())
+            .expect("parse");
+        let store =
+            crate::pipeline::StorageNodeLookup::holding(&Scope::Artifact(artifact()), Vec::new())
+                .await;
+        let built = crate::builder::CodeBuilder::new(&store)
+            .build_file(
+                &artifact(),
+                Snapshot::committed(1).expect("snapshot"),
+                &parsed,
+            )
+            .await
+            .expect("build");
+        let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+        let named: Vec<(&str, &str)> = named_inside(&built.nodes, &names)
+            .map(|n| {
+                let at = n.at as usize;
+                let name = &src[at..at + 1];
+                (name, &src[n.start as usize..n.end as usize])
+            })
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                ("f", "const f = () => 1;"),
+                ("o", "const o = { k: () => 2 };")
+            ]
+        );
     }
 
     /// Ten asks, one per line of one file; with four in flight they go in
