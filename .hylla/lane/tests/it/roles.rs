@@ -1,4 +1,4 @@
-//! Only an orch runs cut, own, sync and release; a name that is not a session name is refused.
+//! Only an orch runs cut, own, sync, release and prepare; a name that is not a session name is refused.
 
 use crate::common;
 
@@ -12,12 +12,13 @@ fn a_builder_is_refused_every_orch_command() {
     let before = fx.git_text(&fx.main, &["for-each-ref"]);
     for who in ["astra5c", "orchx", "verifier"] {
         let p = lane.as_str();
-        let runs: [Vec<&str>; 5] = [
+        let runs: [Vec<&str>; 6] = [
             vec!["cut", "--as", who, "--for", who, "new-b"],
             vec!["cut", "--as", who, "--for", who, "new-b", "--slot", p],
             vec!["own", "--as", who, "--for", who, p],
             vec!["sync", "--as", who, "--all"],
             vec!["release", "--as", who, p],
+            vec!["prepare", "--as", who, p],
         ];
         for args in runs {
             let out = fx.lane(&lane, &args);
