@@ -30,8 +30,10 @@ use crate::embedding::EmbeddingUnits;
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::{LspSessions, SessionScope};
-use crate::lsp::symbols::{self, Ask, ContainmentDepth, OnRefusal, Symbol, SymbolError};
+use crate::lsp::session::{SessionOutput, SessionScope};
+use crate::lsp::symbols::{
+    self, Ask, ByLanguage, ContainmentDepth, OnRefusal, Symbol, SymbolError,
+};
 use crate::parser::FileFacts;
 use crate::report::{ReExportGap, ReExportGapReason};
 
@@ -114,7 +116,7 @@ struct Name {
 
 /// One language's work.
 #[derive(Debug, Default)]
-struct Plan {
+pub(crate) struct Plan {
     sites: Vec<Site>,
 }
 
@@ -132,36 +134,38 @@ impl Plan {
     }
 }
 
-/// Asks each session where every name its language's re-exporting statements
-/// forward is defined, and links each statement's holder to what it exposes.
-/// Up to `in_flight` questions are outstanding on each server at once.
-///
-/// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `documents` reads. Each server first passes its readiness gate
-/// (`ready`), which never asks at a re-exported name: such a name may be
-/// defined nowhere.
+/// What the pass asks each served language, the declarations its answers
+/// resolve onto, and the gaps planning already found. Built without a server.
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct ReExportsPlan {
+    declared: ByLanguage,
+    /// Root-relative path of every file of the candidate: an answer elsewhere
+    /// is external.
+    files: HashSet<String>,
+    plans: BTreeMap<String, Plan>,
+    /// Statements with no name to place.
+    gaps: Vec<ReExportGap>,
+}
+
+/// Plans the pass: every name a re-exporting statement of a `served`
+/// language exposes, at its own position.
 ///
 /// # Errors
-/// [`ReExportError`] naming the file or server that failed.
+/// [`ReExportError`] when the declarations cannot be gathered or a position
+/// is outside its file.
 #[allow(clippy::too_many_arguments)]
-pub async fn build(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
+pub(crate) fn plan(
+    served: &HashSet<String>,
     units: &EmbeddingUnits,
     documents: &Documents,
-    ready: &Arc<ReadyGates>,
     names: &HashMap<NodeId, u64>,
     facts: &[FileFacts],
     artifact: &ArtifactRef,
-    version: Snapshot,
     nodes: &[Node],
     depth: &ContainmentDepth,
-) -> Result<ReExportEdges, ReExportError> {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
+) -> Result<ReExportsPlan, ReExportError> {
     let mut declared = symbols::collect(
-        &served,
+        served,
         units,
         documents,
         names,
@@ -175,10 +179,10 @@ pub async fn build(
             file_symbols.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
         }
     }
-    let files: HashSet<&str> = nodes
+    let files: HashSet<String> = nodes
         .iter()
         .filter(|n| n.core.kind.as_str() == hylla_model::node::SOURCE_FILE_KIND)
-        .map(|n| n.core.name.as_str())
+        .map(|n| n.core.name.to_string())
         .collect();
 
     let mut plans: BTreeMap<String, Plan> = BTreeMap::new();
@@ -236,25 +240,59 @@ pub async fn build(
         }
     }
 
-    let plans = Arc::new(plans);
-    let absolute = root.to_owned();
-    let answers = {
-        let plans = Arc::clone(&plans);
-        let ready = Arc::clone(ready);
-        sessions
-            .run_each(parallelism, move |scope, client| {
-                let Some(plan) = plans.get(scope.language()) else {
-                    return Ok((Plan::default(), Vec::new()));
-                };
-                // The sites this session was asked about travel with their
-                // answers: a language may be split across project sessions.
-                let plan = plan.within(scope);
-                definitions(client, &absolute, scope, &plan, &ready, in_flight)
-                    .map(|found| (plan, found))
-            })
-            .await
-    };
+    Ok(ReExportsPlan {
+        declared,
+        files,
+        plans,
+        gaps,
+    })
+}
 
+/// What one session answered: the sites it was asked about, which travel with
+/// their answers because a language may be split across project sessions, and
+/// per site one answer list per name.
+pub(crate) type Asked = (Plan, Vec<Vec<Vec<SymbolLocation>>>);
+
+impl ReExportsPlan {
+    /// One session's share of the pass, on the blocking pool: its gate, then
+    /// every planned name in the files it answers for.
+    pub(crate) fn ask_session(
+        &self,
+        scope: &SessionScope,
+        client: &mut Client,
+        root: &Utf8Path,
+        ready: &ReadyGates,
+        in_flight: NonZeroUsize,
+    ) -> Result<Asked, PassFailure> {
+        let Some(plan) = self.plans.get(scope.language()) else {
+            return Ok((Plan::default(), Vec::new()));
+        };
+        let plan = plan.within(scope);
+        definitions(client, root, scope, &plan, ready, in_flight).map(|found| (plan, found))
+    }
+}
+
+/// Turns the sessions' answers into the pass's edges and gaps. Asks nothing:
+/// the first failed session, in the order given, fails the pass.
+///
+/// # Errors
+/// [`ReExportError`] naming the server that failed, or a position outside its
+/// file.
+pub(crate) fn fold(
+    plan: &ReExportsPlan,
+    answers: Vec<SessionOutput<Result<Asked, PassFailure>>>,
+    root: &Utf8Path,
+    documents: &Documents,
+    artifact: &ArtifactRef,
+    version: Snapshot,
+) -> Result<ReExportEdges, ReExportError> {
+    let ReExportsPlan {
+        declared,
+        files,
+        gaps,
+        ..
+    } = plan;
+    let mut gaps = gaps.clone();
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     for answer in answers {
@@ -491,7 +529,7 @@ fn gap(
     }
 }
 
-fn re_exports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+pub(crate) fn re_exports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from,
         to,
