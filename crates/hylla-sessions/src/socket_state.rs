@@ -43,7 +43,7 @@ impl SocketState {
     }
 }
 
-/// ", <label> <state words>", or nothing where the system gives no state.
+/// `, <label> <state words>`, or nothing where the system gives no state.
 pub(crate) fn fact_words(label: &str, read: Option<Result<SocketState, i32>>) -> String {
     match read {
         None => String::new(),
