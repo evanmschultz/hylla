@@ -13,7 +13,7 @@ use hylla_work::{Changed, Place, Sight, SightHead, Subject, WorkError, WorkGraph
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{KanbanEntry, KanbanFreeCard};
-use crate::work_board::{KanbanBoardError, file_of, kanban_card};
+use crate::work_board::{KanbanBoardError, file_of, kanban_card_unplaced};
 
 /// Why the picker or a card's link status could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -424,9 +424,10 @@ pub(crate) fn fill_page(
     Ok(())
 }
 
-/// The board card `card_id`, refused unless it is one.
+/// The board card `card_id`, refused unless it is one. The picker shows no
+/// place, so its column's other cards are not read.
 async fn free_card(work: &WorkGraph, card_id: &str) -> Result<KanbanFreeCard, LinksError> {
-    kanban_card(work, card_id)
+    kanban_card_unplaced(work, card_id)
         .await?
         .free_card
         .ok_or_else(|| LinksError::NotACard {

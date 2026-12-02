@@ -98,6 +98,9 @@ mod phone_check_measure;
 #[path = "board_head_tests.rs"]
 mod board_head_tests;
 
+#[path = "one_card_read_tests.rs"]
+mod one_card_read_tests;
+
 /// Counts every storage call a read makes, over the real adapter, changing
 /// nothing it forwards.
 pub(crate) struct CallCount {

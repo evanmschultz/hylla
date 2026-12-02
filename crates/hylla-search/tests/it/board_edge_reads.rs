@@ -208,19 +208,13 @@ async fn a_read_by_to_at_a_pin_seeks() {
     assert!(seeks, "to at a pin: {report}");
 }
 
-/// The read scans today. Card
-/// found-two-single-node-edge-reads-scan-the-table-and-one-card-read-loads-the-whole-board-2026-11-30.
 #[tokio::test]
-#[ignore = "a read by to_id at HEAD scans; turn back on and fix once the feature is built; card found-two-single-node-edge-reads-scan-the-table-and-one-card-read-loads-the-whole-board-2026-11-30"]
 async fn a_read_by_to_at_head_seeks() {
     let (seeks, report) = measure(None, true).await;
     assert!(seeks, "to at HEAD: {report}");
 }
 
-/// The read scans today. Card
-/// found-two-single-node-edge-reads-scan-the-table-and-one-card-read-loads-the-whole-board-2026-11-30.
 #[tokio::test]
-#[ignore = "a read by from_id at a pin scans; turn back on and fix once the feature is built; card found-two-single-node-edge-reads-scan-the-table-and-one-card-read-loads-the-whole-board-2026-11-30"]
 async fn a_read_by_from_at_a_pin_seeks() {
     let (seeks, report) = measure(pin(), false).await;
     assert!(seeks, "from at a pin: {report}");

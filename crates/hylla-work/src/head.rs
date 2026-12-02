@@ -20,6 +20,7 @@ use super::{
 };
 use crate::Reader;
 
+mod card_board;
 mod cursor;
 pub(crate) mod receipts;
 #[cfg(test)]
@@ -29,6 +30,7 @@ mod saved_order;
 
 use receipts::HeldReceipts;
 
+pub use card_board::{CardBoard, CardBoardRead, CardPlace};
 pub use cursor::{CursorAdvance, CursorWake, FullReadReason, RecipientCursor};
 pub use saved_order::SavedOrders;
 
