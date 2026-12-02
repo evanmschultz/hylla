@@ -14,7 +14,8 @@
 //! cancels the tip's run, and with neither the landing refuses; any open pull request of the
 //! branch counts, whatever head GitHub shows on it yet, and a closed one for the tip refuses as
 //! above. A tip whose run was refused is worth nothing, so HEAD is pushed in its place with no
-//! flag. Every wait of one run shares the one `--wait` budget, counted from its first wait. The proof
+//! flag. Every wait of one run shares the one `--wait` budget, counted from its first wait; the looks again
+//! for a head this run just pushed (at most 4 x 30 s) spend none of it. The proof
 //! is asked again right before the merge. A local proof judges H on origin/main, so origin/main
 //! is read before and after it, and a base that moved in between, or one GitHub shows other than
 //! it, refuses; a merge that then sits on another base fails. The hosted proof judges H alone:
@@ -107,6 +108,11 @@ const CONFLICTING: &str = "CONFLICTING";
 /// a look says nothing about the gate: something that rebuilt or replaced xtask in the main
 /// checkout can end it by a signal, and GitHub or the network can fail one read of it.
 const DEAD_LOOKS: u32 = 3;
+
+/// How many more looks, one [`POLL`] apart, a run that has just pushed takes before it refuses a
+/// pull request that still shows another head: GitHub shows a new head some seconds after the
+/// push, and four more looks wait about two minutes for it.
+const HEAD_LOOKS: u32 = 4;
 
 /// What a landing made or found, for the log.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -283,7 +289,7 @@ pub fn run(
     if mode != Mode::Hosted {
         prove(&main, mode, &head, &repo)?;
     }
-    let open = |head: &str| open_pr(git, &gh, &branch, head, mode);
+    let open = |head: &str| open_pr(git, &gh, &branch, head, mode, &clock);
     let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo, &clock);
     // A head pushed by --push-head that the proof refuses says so in its refusal.
     let judge_pushed = |pr: &Pr, head: &str| {
@@ -483,8 +489,16 @@ fn conflicts(git: &Git, base: &str, r: &str, local: &str, lane: &Utf8Path) -> Re
     })
 }
 
-/// Pushes H, opens or reuses its pull request and reads it.
-fn open_pr(git: &Git, gh: &Gh<'_>, branch: &str, head: &str, mode: Mode) -> Result<(u64, Pr)> {
+/// Pushes H, opens or reuses its pull request and reads it. After a push of this run, a pull
+/// request that still shows the old head is looked at again, as [`await_head`] says.
+fn open_pr(
+    git: &Git,
+    gh: &Gh<'_>,
+    branch: &str,
+    head: &str,
+    mode: Mode,
+    clock: &WaitClock,
+) -> Result<(u64, Pr)> {
     let subject = git
         .run(&["log", "-1", "--format=%s", head])?
         .trim()
@@ -492,10 +506,47 @@ fn open_pr(git: &Git, gh: &Gh<'_>, branch: &str, head: &str, mode: Mode) -> Resu
     // A push moves the head of every open pull request from the branch, one into another base
     // too: that one refuses first.
     gh.ours(branch)?;
-    push(git, branch, head)?;
-    let number = pull_request(gh, branch, head, &subject, mode)?;
-    let pr = gh.view(number)?;
-    Ok((number, pr))
+    let pushed = push(git, branch, head)?;
+    await_head(
+        pushed,
+        || {
+            let number = pull_request(gh, branch, head, &subject, mode)?;
+            let pr = gh.view(number)?;
+            // check_open gives another base or another repository before another head, so only
+            // the head, which a wait can heal, is looked at again.
+            if pr.state == "OPEN" {
+                check_open(&pr, head)?;
+            }
+            Ok((number, pr))
+        },
+        |step| clock.pause(step),
+    )
+}
+
+/// Runs `look`, which reads the pull request. When this run has just `pushed`, a look that finds
+/// the pull request still showing another head is taken again, [`HEAD_LOOKS`] more times, one
+/// [`POLL`] apart; without a push of this run that refusal stands at once. Every other refusal
+/// (closed, another base, another repository, several pull requests) stands at once too. Its
+/// sleeps are [`WaitClock::pause`]s: at most `HEAD_LOOKS` x `POLL`, outside the `--wait` budget.
+fn await_head<T>(
+    pushed: bool,
+    mut look: impl FnMut() -> Result<T>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<T> {
+    let mut left = if pushed { HEAD_LOOKS } else { 0 };
+    loop {
+        match look() {
+            Err(Error::Refused(Refusal::PrHeadMoved { number, shown })) if left > 0 => {
+                left -= 1;
+                println!(
+                    "pull request #{number} still shows head {shown} after this run's push; looking again in {} s",
+                    POLL.as_secs()
+                );
+                sleep(POLL);
+            }
+            other => return other,
+        }
+    }
 }
 
 /// While the pull request is open, checks that it targets main and shows H, and in the hosted
@@ -531,6 +582,8 @@ struct WaitClock {
     test: Option<Duration>,
     start: OnceCell<Instant>,
     stepped: Cell<Duration>,
+    /// Real time paused after the budget's clock started, which the budget does not count.
+    paused: Cell<Duration>,
 }
 
 impl WaitClock {
@@ -543,6 +596,7 @@ impl WaitClock {
             test,
             start: OnceCell::new(),
             stepped: Cell::new(Duration::ZERO),
+            paused: Cell::new(Duration::ZERO),
         }
     }
 
@@ -557,11 +611,21 @@ impl WaitClock {
         }
     }
 
+    /// Sleeps one look step of `step` outside every wait for the hosted gate. It spends none of
+    /// the `--wait` budget: on the real clock, a pause after the first wait is taken back out.
+    fn pause(&self, step: Duration) {
+        let real = self.test.unwrap_or(step);
+        std::thread::sleep(real);
+        if self.test.is_none() && self.start.get().is_some() {
+            self.paused.set(self.paused.get() + real);
+        }
+    }
+
     /// What this run's waits have spent of the budget.
     fn waited(&self) -> Duration {
         match self.test {
             Some(_) => self.stepped.get(),
-            None => waited(&self.start, Instant::now()),
+            None => waited(&self.start, Instant::now()).saturating_sub(self.paused.get()),
         }
     }
 }
@@ -1335,12 +1399,12 @@ fn one_sentence(reason: &str) -> String {
     reason.trim().trim_end_matches('.').replace(". ", "; ")
 }
 
-/// Pushes H to origin's branch unless origin already holds it. A remote branch with commits H
-/// does not hold refuses: the push is never forced.
-fn push(git: &Git, branch: &str, head: &str) -> Result<()> {
+/// Pushes H to origin's branch unless origin already holds it, and says whether it pushed. A
+/// remote branch with commits H does not hold refuses: the push is never forced.
+fn push(git: &Git, branch: &str, head: &str) -> Result<bool> {
     let remote = remote_tip(git, branch)?;
     match remote.as_deref() {
-        Some(r) if r == head => return Ok(()),
+        Some(r) if r == head => return Ok(false),
         None => {}
         Some(r) => {
             let known = git.test(&["cat-file", "-e", &format!("{r}^{{commit}}")])?;
@@ -1356,7 +1420,7 @@ fn push(git: &Git, branch: &str, head: &str) -> Result<()> {
         &format!("{head}:refs/heads/{branch}"),
     ])?;
     match remote_tip(git, branch)? {
-        Some(r) if r == head => Ok(()),
+        Some(r) if r == head => Ok(true),
         other => Err(Error::Failed(format!(
             "after the push origin's {branch} is {}, not {head}",
             other.as_deref().unwrap_or("absent")
@@ -2322,6 +2386,169 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn moved() -> Result<&'static str> {
+        Err(Refusal::PrHeadMoved {
+            number: 437,
+            shown: "e".repeat(40),
+        }
+        .into())
+    }
+
+    #[test]
+    fn only_after_its_own_push_a_run_looks_again_for_the_pull_requests_head() {
+        // (case, pushed by this run, looks that show another head before the right one, the looks
+        // taken, lands)
+        let cases = [
+            ("no push: refuses at once", false, 1, 1, false),
+            ("no push: the right head lands", false, 0, 1, true),
+            ("pushed: shown after one sleep", true, 1, 2, true),
+            (
+                "pushed: shown on the last look",
+                true,
+                HEAD_LOOKS,
+                HEAD_LOOKS + 1,
+                true,
+            ),
+            ("pushed: never shown", true, 99, HEAD_LOOKS + 1, false),
+        ];
+        for (case, pushed, stale, want_looks, lands) in cases {
+            let looks = Cell::new(0);
+            let slept = Cell::new(Duration::ZERO);
+            let got = await_head(
+                pushed,
+                || {
+                    looks.set(looks.get() + 1);
+                    if looks.get() <= stale {
+                        moved()
+                    } else {
+                        Ok("pr")
+                    }
+                },
+                |step| slept.set(slept.get() + step),
+            );
+            assert_eq!(looks.get(), want_looks, "{case}");
+            assert_eq!(slept.get(), POLL * (want_looks - 1), "{case}");
+            if lands {
+                assert_eq!(got.expect(case), "pr", "{case}");
+            } else {
+                assert!(
+                    matches!(
+                        got,
+                        Err(Error::Refused(Refusal::PrHeadMoved { number: 437, .. }))
+                    ),
+                    "{case}"
+                );
+            }
+        }
+        // About two minutes of looking, never more.
+        assert_eq!(POLL * HEAD_LOOKS, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn a_look_for_the_head_ends_at_once_on_any_other_refusal() {
+        // (case, the refusal, its name)
+        let cases = [
+            ("closed", Refusal::PrClosed { number: 1 }, "PrClosed"),
+            (
+                "another base",
+                Refusal::PrNotMain {
+                    number: 1,
+                    base: "dev".to_owned(),
+                },
+                "PrNotMain",
+            ),
+            (
+                "several",
+                Refusal::PrSeveral {
+                    branch: "b".to_owned(),
+                    count: 2,
+                },
+                "PrSeveral",
+            ),
+        ];
+        for (case, refusal, name) in cases {
+            let looks = Cell::new(0);
+            let got: Result<()> = await_head(
+                true,
+                || {
+                    looks.set(looks.get() + 1);
+                    Err(refusal.clone().into())
+                },
+                |_| panic!("{case}: no sleep for another refusal"),
+            );
+            match got {
+                Err(Error::Refused(r)) => assert_eq!(r.kind(), name, "{case}"),
+                other => panic!("{case}: {other:?}"),
+            }
+            assert_eq!(looks.get(), 1, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_pull_request_into_another_base_or_repository_refuses_as_that_before_its_head() {
+        let base = Pr {
+            number: 7,
+            state: "OPEN".to_owned(),
+            head_ref_oid: "e".repeat(40),
+            base_ref_name: DEFAULT_BRANCH.to_owned(),
+            base_ref_oid: String::new(),
+            is_cross_repository: false,
+            merge_commit: None,
+        };
+        // (case, the pull request, the refusal's name)
+        let cases = [
+            (
+                "another base and another head",
+                Pr {
+                    base_ref_name: "dev".to_owned(),
+                    ..base.clone()
+                },
+                "PrNotMain",
+            ),
+            (
+                "another repository and another head",
+                Pr {
+                    is_cross_repository: true,
+                    ..base.clone()
+                },
+                "PrNotMain",
+            ),
+            ("only another head", base.clone(), "PrHeadMoved"),
+        ];
+        for (case, pr, name) in cases {
+            match check_open(&pr, H) {
+                Err(Error::Refused(r)) => assert_eq!(r.kind(), name, "{case}"),
+                other => panic!("{case}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_look_for_the_head_spends_none_of_the_wait_budget() {
+        // Under the test step the budget counts steps: a pause is no step.
+        let clock = WaitClock::new(Some(Duration::ZERO));
+        for _ in 0..HEAD_LOOKS {
+            clock.pause(POLL);
+        }
+        assert_eq!(clock.waited(), Duration::ZERO);
+        clock.sleep(POLL);
+        assert_eq!(clock.waited(), POLL);
+        // On the real clock a pause after the first wait is taken back out of the budget.
+        let step = Duration::from_millis(5);
+        let real = WaitClock::new(None);
+        real.pause(step);
+        assert_eq!(
+            real.paused.get(),
+            Duration::ZERO,
+            "no clock yet: nothing to take out"
+        );
+        let before = Instant::now();
+        let _ = real.waited();
+        real.pause(step);
+        assert_eq!(real.paused.get(), step);
+        assert!(real.waited() + step <= before.elapsed());
     }
 
     #[test]
