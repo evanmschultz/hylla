@@ -70,7 +70,7 @@ pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
     offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
-    search_board_withholding,
+    search_board_timed, search_board_withholding,
 };
 pub use draft::{
     Draft, DraftError, DraftLines, DraftLink, DraftLinkTarget, DraftRecord, DraftTarget, DraftText,
@@ -105,7 +105,7 @@ pub use receipt_write::ReceiptWrite;
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     EntriesFound, EntryAsk, EntryPage, EntryPageError, EntryShown, EntryWords, MatchField,
-    MatchReason, MatchVia, MixedWeights, SearchMode,
+    MatchReason, MatchVia, MixedWeights, SearchMode, SearchRows, SearchStep, SearchSteps,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, SightHead, Subject};
