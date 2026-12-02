@@ -137,7 +137,7 @@ END"
         (
             "board_text_au",
             format!(
-                "CREATE TRIGGER board_text_au AFTER UPDATE OF kind, name, content, version_end ON nodes WHEN ({old}) OR ({new}) BEGIN
+                "CREATE TRIGGER board_text_au AFTER UPDATE OF kind, name, content, snapshot_end ON nodes WHEN ({old}) OR ({new}) BEGIN
     DELETE FROM board_text WHERE rowid = OLD.rowid AND ({old});
     INSERT INTO board_text(rowid, key, text) SELECT NEW.rowid, {}, {} WHERE {new};
 END",
@@ -208,7 +208,7 @@ pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError
 /// Whether a qualifying row of the scope closed after the pin: such a row was
 /// open at the pin and has left the index. Seeks `idx_nodes_closed` from the
 /// pin on, so it reads only what closed since.
-const OUTRUN_SQL: &str = "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND version_end > ?4 AND kind IN ('work.card','work.comment','work.question','work.answer','work.outcome','work.attachment'))";
+const OUTRUN_SQL: &str = "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND snapshot_end > ?4 AND kind IN ('work.card','work.comment','work.question','work.answer','work.outcome','work.attachment'))";
 
 /// What a pinned read of the Compact index must prove before it answers.
 #[derive(Debug, Clone)]

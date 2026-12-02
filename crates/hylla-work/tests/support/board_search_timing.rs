@@ -276,7 +276,7 @@ fn verify_embedding_rows(dir: &tempfile::TempDir, manifest: &Manifest, populated
     )
     .expect("owned fixture database");
     let mut statement = db
-        .prepare("SELECT node_id, facet, embedding, version_end FROM node_embeddings")
+        .prepare("SELECT node_id, facet, embedding, snapshot_end FROM node_embeddings")
         .expect("embedding rows");
     let rows: Vec<(String, String, Vec<u8>, Option<i64>)> = statement
         .query_map([], |row| {

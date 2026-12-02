@@ -33,7 +33,7 @@ async fn a_corrupt_work_vector_is_reported_once_on_real_serve_stderr() {
             .name("broken")
             .insert(&conn)
             .expect("node");
-        conn.execute("UPDATE nodes SET version_end=-1 WHERE node_id=?1", [NODE])
+        conn.execute("UPDATE nodes SET snapshot_end=-1 WHERE node_id=?1", [NODE])
             .expect("corrupt fixture window");
         EmbeddingRow::new(scope, NODE, "content", vec![0u8; 32], Window::open(start))
             .insert(&conn)
