@@ -265,6 +265,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "fonts.spec.ts": "not-readiness",
   "graph-canvas.spec.ts": "not-readiness",
   "graph-code-flow.spec.ts": "not-readiness",
+  // Opens the ingest form and checks the canvas box; it reads no renderer state.
+  "graph-frame.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),
   "graph-nav-breakpoints.spec.ts": "not-readiness",
   "graph-reachable.spec.ts": "not-readiness",
