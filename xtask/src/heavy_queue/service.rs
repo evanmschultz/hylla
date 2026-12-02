@@ -197,7 +197,10 @@ const DROPPED: &str = "the runner dropped the run without reporting its end";
 /// The end of a queued run whose admitted request the service no longer has.
 const LOST_START: &str = "the service lost what the run starts";
 /// The one denial for a run that is missing or another session's, so it tells nothing of either.
-const NO_SUCH_RUN: &str = "no such run for this session";
+/// It names the sweep's limit ([`super::store::RUN_KEEP_HOURS`]), since an ended run's folder is gone once
+/// that passes.
+const NO_SUCH_RUN: &str =
+    "no such run for this session; an ended run is removed 48 hours after its end";
 /// The start of the end reason of a run whose dispatch recheck failed.
 pub const DISPATCH_REFUSED: &str = "refused at dispatch";
 /// The end reason of a run whose runner accepted a cancel.
@@ -1294,7 +1297,9 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
     leftover_lines.extend(at_start.unreadable.iter().map(set_aside_line));
-    store.sweep(now, &Limits::default())?;
+    if let Some(line) = store.sweep(now, &Limits::default())?.line() {
+        warn(line);
+    }
     let runs = store.read_runs()?;
     // A lock that names a run with no record is a claim only the attested reconcile frees.
     let names = lost_slots::lock_names(&*slots);
@@ -4148,6 +4153,9 @@ impl Shared {
     fn sweep(&self, inner: &mut Inner, now: u64) {
         match inner.store.sweep(now, &Limits::default()) {
             Ok(swept) => {
+                if let Some(line) = swept.line() {
+                    warn(line);
+                }
                 for id in swept.runs.iter().chain(&swept.orphans) {
                     inner.run_stops.remove(id);
                     inner.attested_stops.remove(id);
@@ -5689,6 +5697,18 @@ mod restart_state_tests;
 // setups.
 #[cfg(test)]
 mod quit_tests;
+
+#[cfg(test)]
+mod keep_tests {
+    use super::NO_SUCH_RUN;
+    use crate::heavy_queue::store::RUN_KEEP_HOURS;
+
+    #[test]
+    fn the_no_such_run_denial_names_the_sweeps_limit() {
+        let limit = format!("removed {RUN_KEEP_HOURS} hours after its end");
+        assert!(NO_SUCH_RUN.ends_with(&limit), "{NO_SUCH_RUN}");
+    }
+}
 
 // The run limit beside a live beside operator job, over the admission tests' harness and the
 // operator job tests' setups.
