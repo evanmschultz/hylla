@@ -192,18 +192,21 @@ export function shownWords(
   nouns: FlowNouns = BOARD_NOUNS,
 ): string[] {
   const { node, nodes, edge, edges } = nouns;
+  /** A noun with its article: "an edge", "a tie". */
+  const a = (noun: string) =>
+    /^[aeiou]/i.test(noun) ? `an ${noun}` : `a ${noun}`;
   const words = [
     `${count(input.nodes.length, node, nodes)} · ${count(input.edges.length, edge, edges)}`,
   ];
   if (input.edges.length === 0)
     words.push(
       input.whole
-        ? `No ${node} has a ${edge}.`
+        ? `No ${node} has ${a(edge)}.`
         : `This ${node} has no ${edges}.`,
     );
   if (input.dropped > 0)
     words.push(
-      `${count(input.dropped, edge, edges)} not drawn: an end is not a ${node} here, or it repeats a ${edge}.`,
+      `${count(input.dropped, edge, edges)} not drawn: an end is not ${a(node)} here, or it repeats ${a(edge)}.`,
     );
   return words;
 }
