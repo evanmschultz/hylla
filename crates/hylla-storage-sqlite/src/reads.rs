@@ -37,7 +37,7 @@ use rusqlite::{Connection, Row};
 
 use hylla_storage::{
     BoardFormat, EdgeLabelCount, GraphEdgeRow, GraphHead, GraphNodeRow, NodeKindCount,
-    WorkReceiptRow, WorkingBandState,
+    NodeLabelRow, WorkReceiptRow, WorkingBandState,
 };
 
 use crate::conn::Conn;
@@ -163,6 +163,13 @@ const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edg
 /// locator or JSON column is selected, so none is read or decoded.
 const GRAPH_NODE_COLUMNS: &str = "node_id, CAST(kind AS BLOB) AS kind, \
      CAST(name AS BLOB) AS name, enrichment_json IS NOT NULL";
+
+/// The columns [`SqliteStorage::node_labels_by_ids`] reads, in
+/// [`row_to_node_label`]'s order: the identity, the kind and name (cast to BLOB
+/// for the reason [`NODE_COLUMNS`] gives) and the veracity. No row body, locator
+/// or JSON column is selected, so none is read or decoded.
+const NODE_LABEL_COLUMNS: &str = "node_id, CAST(kind AS BLOB) AS kind, \
+     CAST(name AS BLOB) AS name, veracity";
 
 /// The columns [`SqliteStorage::graph_edges`] reads, in [`row_to_graph_edge`]'s
 /// order: the two ends, the family and the verb, none of the provenance.
@@ -1493,6 +1500,37 @@ impl SqliteStorage {
                 count_payload(&payload_rows);
                 row_to_node(row)
             },
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// Streams the label of each of `ids` that `snapshot` selects in `scope`, in
+    /// id order. The read is [`SqliteStorage::nodes`]'s own [`node_keyset_read`],
+    /// so it keeps that read's working-band rule, narrowed to `ids` on the primary
+    /// key and projected to [`NODE_LABEL_COLUMNS`]. It reads no row body, so it
+    /// counts no payload row.
+    pub fn node_labels_by_ids(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        snapshot: Option<SnapshotPredicate>,
+    ) -> BoxStream<'static, Result<NodeLabelRow, SqliteError>> {
+        if ids.is_empty() {
+            return Box::pin(futures::stream::empty());
+        }
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot,
+                ..Default::default()
+            },
+            NODE_LABEL_COLUMNS,
+        );
+        read.restrict_to_identities(ids);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_node_label,
             STREAM_CHUNK_ROWS,
         ))
     }
@@ -3313,6 +3351,25 @@ fn row_to_graph_node(row: &Row<'_>) -> Result<GraphNodeRow, SqliteError> {
         kind,
         name,
         enriched,
+    })
+}
+
+/// Reads one row of a `NODE_LABEL_COLUMNS`-shaped `SELECT`, failing on a NULL
+/// kind or name and a corrupt id exactly as [`row_to_node`] does, and reading
+/// the veracity as [`row_to_node`] reads it.
+fn row_to_node_label(row: &Row<'_>) -> Result<NodeLabelRow, SqliteError> {
+    let node_id: String = row.get(0)?;
+    let kind = crate::text::blob_text(row, 1, "kind")?
+        .ok_or_else(|| SqliteError::CorruptRow("node kind is NULL".to_string()))?;
+    let name = crate::text::blob_text(row, 2, "name")?
+        .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?;
+    let veracity: Option<f64> = row.get(3)?;
+    Ok(NodeLabelRow {
+        id: parse_node_id(&node_id)?,
+        kind,
+        name,
+        #[allow(clippy::cast_possible_truncation)]
+        veracity: veracity.map(|v| v as f32),
     })
 }
 
@@ -9730,6 +9787,275 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The label read of named ids answers what the scope read at the same
+    /// snapshot answers for those ids, label for label: at HEAD, at a committed
+    /// pin, at a pin after a row closed, and at a working pin. An id with no row
+    /// is omitted. The working band is the store's own rule, so both reads must
+    /// agree on a row a session has open, on one it closed and on a ghost it made.
+    #[tokio::test]
+    async fn node_labels_by_ids_answer_as_the_scope_read_does() {
+        use std::collections::{HashMap, HashSet};
+
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("pin");
+        let c2 = Snapshot::committed(2).expect("pin");
+        let session = Snapshot::working(1, 5).expect("working pin");
+        let mut kept = make_node(&artifact, "kept", c1.value());
+        kept.core.name = "committed-v1".into();
+        kept.core.veracity = Some(0.25);
+        let retired = make_node(&artifact, "retired", c1.value());
+        let other = make_node(&artifact, "other", c1.value());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![kept.clone(), retired.clone(), other]),
+        )
+        .await;
+        // Closed with no successor: present at the first pin, gone at the second.
+        storage
+            .conn
+            .execute(
+                "UPDATE nodes SET snapshot_end = ?1 WHERE node_id = ?2",
+                (c2.value(), retired.core.id.as_str().to_owned()),
+            )
+            .await
+            .expect("retire");
+        let mut wip = make_node(&artifact, "kept", session.value());
+        wip.core.name = "wip".into();
+        let ghost = make_node(
+            &artifact,
+            "ghost",
+            Snapshot::working(1, 1).expect("working").value(),
+        );
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![wip, ghost.clone()]))
+            .await
+            .expect("working rows");
+        let missing = NodeIdBuilder::new(&artifact).segment("missing").build();
+        let named = vec![
+            kept.core.id.clone(),
+            retired.core.id.clone(),
+            ghost.core.id.clone(),
+            missing.clone(),
+        ];
+
+        let at = |pin| Some(SnapshotPredicate::At(pin));
+        for (case, snapshot, ids, expected) in [
+            ("HEAD", None, named.clone(), vec![&kept, &ghost]),
+            (
+                "a committed pin",
+                at(c1),
+                named.clone(),
+                vec![&kept, &retired],
+            ),
+            (
+                "a pin after a row closed",
+                at(c2),
+                named.clone(),
+                vec![&kept],
+            ),
+            (
+                "a working pin",
+                at(session),
+                named.clone(),
+                vec![&kept, &retired, &ghost],
+            ),
+            ("only an absent id", None, vec![missing.clone()], vec![]),
+        ] {
+            let wanted: HashSet<NodeId> = ids.iter().cloned().collect();
+            let oracle: HashMap<NodeId, (String, String, Option<f32>)> = storage
+                .nodes(NodeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot,
+                    ..Default::default()
+                })
+                .try_filter(|node| std::future::ready(wanted.contains(&node.core.id)))
+                .map_ok(|node| {
+                    (
+                        node.core.id,
+                        (
+                            node.core.kind.to_string(),
+                            node.core.name.to_string(),
+                            node.core.veracity,
+                        ),
+                    )
+                })
+                .try_collect()
+                .await
+                .expect("scope read");
+            let rows: Vec<NodeLabelRow> =
+                hylla_storage::Storage::node_labels_by_ids(&storage, &scope, &ids, snapshot)
+                    .try_collect()
+                    .await
+                    .unwrap_or_else(|err| panic!("{case}: label read: {err:?}"));
+            let labels: HashMap<NodeId, (String, String, Option<f32>)> = rows
+                .iter()
+                .map(|row| {
+                    (
+                        row.id.clone(),
+                        (row.kind.clone(), row.name.clone(), row.veracity),
+                    )
+                })
+                .collect();
+            assert_eq!(labels.len(), rows.len(), "{case}: one row per id");
+            assert_eq!(labels, oracle, "{case}: the scope read's answer");
+            let present: HashSet<NodeId> = expected.iter().map(|n| n.core.id.clone()).collect();
+            assert_eq!(
+                labels.keys().cloned().collect::<HashSet<_>>(),
+                present,
+                "{case}: the ids present"
+            );
+        }
+    }
+
+    /// The label read of a few named ids in a scope of 50,000 nodes reads those
+    /// rows alone and no payload column. Every row's locator is broken, which
+    /// the full read refuses, so a label read that took a payload column would
+    /// fail here, and it counts no payload row. Each statement it issues seeks
+    /// the primary key on the id and scans no table, and a read costs a small
+    /// share of the VM steps of a read that visits every row of the scope.
+    #[tokio::test]
+    async fn node_labels_by_ids_read_only_the_named_rows_and_no_payload() {
+        use futures::TryStreamExt;
+
+        const NODES: i64 = 50_000;
+        const PROBES: i64 = 50;
+        const CONTROL_RATIO: u64 = 100;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = |n: i64| {
+            NodeIdBuilder::new(&artifact)
+                .segment(format!("fn_{n:05}"))
+                .build()
+        };
+        let prefix = id(0)
+            .as_str()
+            .strip_suffix("fn_00000")
+            .expect("the segment ends the id")
+            .to_owned();
+        let (kind, artifact_id, branch) = scope_columns(&scope);
+        let columns = (
+            kind.to_owned(),
+            artifact_id.to_owned(),
+            branch.to_owned(),
+            prefix,
+        );
+        let start = Snapshot::committed(1).expect("pin").value();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    &format!(
+                        "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {NODES})
+                         INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                             locator_json, snapshot_start, content, veracity)
+                         SELECT ?1, ?2, ?3, ?4 || printf('fn_%05d', i), 'code.Function',
+                                printf('fn_%05d', i), '{{', {start}, 'a body', 0.5
+                         FROM n"
+                    ),
+                    (&columns.0, &columns.1, &columns.2, &columns.3),
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("seed the nodes");
+        let mut ids: Vec<NodeId> = (0..PROBES).map(|p| id(p * (NODES / PROBES))).collect();
+        ids.push(id(NODES + 1));
+        let committed = Snapshot::committed(1).expect("pin");
+        let full: Result<Vec<Node>, _> = storage
+            .nodes_by_ids_at(&scope, &ids, committed)
+            .try_collect()
+            .await;
+        assert!(full.is_err(), "the full read must refuse: {full:?}");
+
+        let mut faults = Vec::new();
+        for (shape, snapshot) in [
+            ("HEAD", None),
+            ("a committed pin", Some(SnapshotPredicate::At(committed))),
+            (
+                "a working pin",
+                Some(SnapshotPredicate::At(
+                    Snapshot::working(1, 1).expect("working pin"),
+                )),
+            ),
+        ] {
+            let control = {
+                let before = storage.reader_vm_step_count();
+                let rows = storage
+                    .node_ids(NodeQuery {
+                        scope: Some(scope.clone()),
+                        kinds: vec!["no_such_kind".into()],
+                        snapshot,
+                        ..Default::default()
+                    })
+                    .count()
+                    .await;
+                assert_eq!(rows, 0);
+                storage.reader_vm_step_count() - before
+            };
+            let _ = take_issued_statements();
+            let _ = take_issued_params();
+            let payload = storage.reader_payload_row_count();
+            let before = storage.reader_vm_step_count();
+            let rows: Vec<NodeLabelRow> =
+                hylla_storage::Storage::node_labels_by_ids(&storage, &scope, &ids, snapshot)
+                    .try_collect()
+                    .await
+                    .unwrap_or_else(|err| panic!("{shape}: label read: {err:?}"));
+            let steps = storage.reader_vm_step_count() - before;
+            let statements = take_issued_statements();
+            let params = take_issued_params();
+            assert_eq!(rows.len() as i64, PROBES, "{shape}: the named rows");
+            assert!(
+                rows.iter().all(|row| row.kind == "code.Function"
+                    && row.id.as_str().ends_with(row.name.as_str())
+                    && row.veracity == Some(0.5)),
+                "{shape}: {rows:?}"
+            );
+            assert_eq!(
+                storage.reader_payload_row_count(),
+                payload,
+                "{shape}: the label read counted payload rows"
+            );
+            assert!(!statements.is_empty(), "{shape}: no statement issued");
+            for (sql, params) in statements.into_iter().zip(params) {
+                let select = sql.split(" FROM nodes").next().unwrap_or_default();
+                for payload in [
+                    "content",
+                    "locator_json",
+                    "enrichment_json",
+                    "external_calls_json",
+                    "split_label_json",
+                ] {
+                    if select.contains(payload) {
+                        faults.push(format!("{shape}: selects {payload}: {sql}"));
+                    }
+                }
+                let plan = plan_of(&storage, sql, params).await;
+                let seeks = plan.iter().any(|step| {
+                    step.starts_with("SEARCH nodes USING") && step.contains("node_id=?")
+                });
+                let scans = plan
+                    .iter()
+                    .any(|step| step.starts_with("SCAN nodes") || step.contains("TEMP B-TREE"));
+                if !seeks || scans {
+                    faults.push(format!("{shape}: plan {plan:?}"));
+                }
+            }
+            eprintln!("NODE_LABELS {shape}: {steps} steps; the unindexed control {control}");
+            if steps * CONTROL_RATIO >= control {
+                faults.push(format!(
+                    "{shape}: {steps} steps, the unindexed control {control}"
+                ));
+            }
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
     }
 
     #[tokio::test]
