@@ -23,7 +23,7 @@ fn artifact() -> ArtifactRef {
 /// Real bage blocks for `src` as `path` — the same outline ingest mints
 /// nodes from, so probe fixtures carry bage's OWN names/kinds/spans.
 fn blocks_of(path: &str, src: &str) -> Vec<Block> {
-    let lang = Lang::for_path(path);
+    let lang = Lang::for_file(path, src.as_bytes());
     let tree = Adapter::new().parse(lang, src.as_bytes()).expect("parse");
     read_blocks(
         &OpenedFile {
@@ -1078,7 +1078,7 @@ async fn probe_edit_target_deleted_to_empty_closes_node_and_child() {
             .as_ref()
             .map(|l| (l.start_byte, l.end_byte))
     );
-    assert_eq!(out_a.version.version_end, Some(Snapshot::new(2)));
+    assert_eq!(out_a.version.snapshot_end, Some(Snapshot::new(2)));
     let out_m = cs.nodes.iter().find(|n| n.core.id == m_id).unwrap();
     assert!(
         !out_m.version.is_open(),
@@ -1146,7 +1146,7 @@ async fn probe_comment_only_region_delete_closes_node_and_child() {
             .as_ref()
             .map(|l| (l.start_byte, l.end_byte))
     );
-    assert_eq!(out_a.version.version_end, Some(Snapshot::new(2)));
+    assert_eq!(out_a.version.snapshot_end, Some(Snapshot::new(2)));
     let out_m = cs.nodes.iter().find(|n| n.core.id == m_id).unwrap();
     assert!(
         !out_m.version.is_open(),

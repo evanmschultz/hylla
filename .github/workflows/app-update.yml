@@ -429,7 +429,10 @@ jobs:
 
             # The keychain is this job's own, with a password made here; it never becomes the default.
             # The .p12 is opened with its password read from env and packed again under the
-            # keychain's password, so the stored password is never an argument.
+            # keychain's password, so the stored password is never an argument. The re-pack reads a
+            # file, never a pipe: `pkcs12 -export` reads its -in input twice, the key and then the
+            # certificates, and a pipe gives the second read nothing ("unable to load certificates").
+            # The key in that file stays encrypted under the keychain's password.
             - name: Import the signing certificate
               env:
                   APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -445,9 +448,14 @@ jobs:
                   KC_PASSWORD="$(/usr/bin/openssl rand -hex 32)"
                   export KC_PASSWORD
                   printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$dir/given.p12"
-                  /usr/bin/openssl pkcs12 -in "$dir/given.p12" -passin env:APPLE_CERTIFICATE_PASSWORD -nodes \
-                      | /usr/bin/openssl pkcs12 -export -passout env:KC_PASSWORD -out "$dir/signing.p12"
+                  /usr/bin/openssl pkcs12 -in "$dir/given.p12" -passin env:APPLE_CERTIFICATE_PASSWORD \
+                      -passout env:KC_PASSWORD -out "$dir/keys.pem" \
+                      || { rm -f "$dir/given.p12" "$dir/keys.pem"; echo "::error::the secret APPLE_CERTIFICATE could not be opened: not a .p12, or APPLE_CERTIFICATE_PASSWORD does not open it"; exit 1; }
                   rm -f "$dir/given.p12"
+                  /usr/bin/openssl pkcs12 -export -in "$dir/keys.pem" -passin env:KC_PASSWORD \
+                      -passout env:KC_PASSWORD -out "$dir/signing.p12" \
+                      || { rm -f "$dir/keys.pem" "$dir/signing.p12"; echo "::error::the .p12 opened but could not be packed again: it must hold the private key and its certificate"; exit 1; }
+                  rm -f "$dir/keys.pem"
                   # The keychain's password goes on the input of `security -i`, never as an argument:
                   # one command per call, so the exit code is that command's. The interactive mode
                   # splits a line at spaces, so no path here may hold a space or a quote.

@@ -414,6 +414,63 @@
   overflow-wrap: anywhere;
 }
 
+/* The list a step opens when it reaches several boxes, beside the box it
+   opened from. Each name is a 44 px target; the name that has the keys is
+   marked by a ring as well as its fill. */
+.flow-step {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  width: min(20rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: var(--fs-body, 0.75rem);
+  line-height: 1.25;
+}
+
+.flow-step-label {
+  box-sizing: border-box;
+  min-height: 2rem;
+  margin: 0;
+  padding: 0.5rem 0.5rem 0.25rem;
+  font-weight: var(--weight-bold, 700);
+}
+
+.flow-step-list {
+  min-height: 0;
+  max-height: 16.5rem;
+  margin: 0;
+  padding: 0 0.25rem 0.25rem;
+  list-style: none;
+  overflow-y: auto;
+  outline: none;
+}
+
+.flow-step-list:focus-visible {
+  box-shadow: inset 0 0 0 0.125rem var(--ring);
+}
+
+.flow-step-option {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.flow-step-option[aria-selected="true"] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  outline: 0.125rem solid var(--ring);
+  outline-offset: -0.125rem;
+}
+
 /* The selected box's title on a narrow surface: one line under the drawing,
    cut with an ellipsis only when it cannot fit; its whole text stays in the
    page for a reader. */

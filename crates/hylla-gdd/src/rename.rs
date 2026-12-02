@@ -22,7 +22,7 @@ use thiserror::Error;
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RenameError {
     /// `next_version` was not strictly forward of the node's (or one of its
-    /// edges') current open `version_start` — propagated from
+    /// edges') current open `snapshot_start` — propagated from
     /// [`SnapshotWindow::close`], the same forward-only guard the storage
     /// `apply()` layer itself enforces.
     #[error(transparent)]
@@ -43,7 +43,7 @@ pub struct RenamePlan {
     /// The new identity to open a fresh version under.
     pub new_id: NodeId,
     /// The version this whole transition lands at — strictly forward of
-    /// `old`'s (and every touching edge's) current `version_start`.
+    /// `old`'s (and every touching edge's) current `snapshot_start`.
     pub next_version: Snapshot,
     /// Every edge whose `from` or `to` is `old.core.id` (both directions;
     /// the caller may pass either endpoint's edges or both).
@@ -59,7 +59,7 @@ pub struct RenamePlan {
 /// # Errors
 /// [`RenameError::NonForwardVersion`] if `plan.next_version` is not
 /// strictly forward of the old node's, or any touching edge's, current
-/// `version_start`.
+/// `snapshot_start`.
 pub fn rename_changeset(plan: RenamePlan) -> Result<ChangeSet, RenameError> {
     let RenamePlan {
         scope,
@@ -167,12 +167,12 @@ mod tests {
 
         assert_eq!(cs.nodes.len(), 2);
         let closed = cs.nodes.iter().find(|n| n.core.id == old.core.id).unwrap();
-        assert_eq!(closed.version.version_start, Snapshot::new(1));
-        assert_eq!(closed.version.version_end, Some(Snapshot::new(2)));
+        assert_eq!(closed.version.snapshot_start, Snapshot::new(1));
+        assert_eq!(closed.version.snapshot_end, Some(Snapshot::new(2)));
 
         let opened = cs.nodes.iter().find(|n| n.core.id == new_id).unwrap();
         assert!(opened.version.is_open());
-        assert_eq!(opened.version.version_start, Snapshot::new(2));
+        assert_eq!(opened.version.snapshot_start, Snapshot::new(2));
         assert_eq!(opened.core.kind, old.core.kind, "kind carries forward");
     }
 
@@ -222,7 +222,7 @@ mod tests {
         assert!(
             closed
                 .iter()
-                .all(|e| e.version.version_end == Some(Snapshot::new(2)))
+                .all(|e| e.version.snapshot_end == Some(Snapshot::new(2)))
         );
     }
 

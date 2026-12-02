@@ -175,7 +175,7 @@ impl World {
                 vec![EmbeddingWrite {
                     node_id: node.core.id.clone(),
                     facet: EmbeddingFacet::Content,
-                    expected_version_start: node.version.version_start,
+                    expected_snapshot_start: node.version.snapshot_start,
                     expected_content_fingerprint: node.core.content_fingerprint(),
                     outcome: EmbeddingOutcome::Embedded(hylla_ingest::testing::expected_vector()),
                 }],

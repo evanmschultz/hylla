@@ -69,10 +69,13 @@
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
 //!              data and backups folders (board_db_report.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
-//!              [--event <e>]]: the one change map — which gate tiers and ci-job
-//!              jobs the change set since the merge-base can affect, every skip named;
-//!              `--path` asks about named paths instead; `--shell` prints the assignments the
-//!              gate recipe evaluates; `--github-output` prints the job selection as key=value;
+//!              [--event <e>] [--carry <pull request head> | --since-green]]: the one change
+//!              map — which gate tiers and ci-job jobs the change set since the merge-base can
+//!              affect, every skip named; `--path` asks about named paths instead; `--shell`
+//!              prints the assignments the gate recipe evaluates; `--github-output` prints the
+//!              job selection as key=value; `--carry` leaves out what an earlier run of the same
+//!              pull request passed (gate_map/carry.rs); `--since-green` plans a push to main
+//!              from its newest green run (gate_map/push_base.rs);
 //!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
 //!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
@@ -112,6 +115,7 @@ mod board_db_report;
 mod build_trim;
 mod cargo_delta;
 mod case_guard;
+mod check_mine;
 mod ci_job;
 mod constitution;
 mod coverage;
@@ -134,6 +138,8 @@ mod incremental_cap;
 mod job_log;
 mod job_times;
 mod licences;
+#[cfg(test)]
+mod module_lines;
 mod nightly_timer;
 mod no_fonts;
 mod object_prune;
@@ -239,6 +245,11 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
             workspace_root,
         ),
+        // The verdict is the exit code, so it leaves through `exit`, not `Result`.
+        Some("check-mine") => std::process::exit(check_mine::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )?),
         Some("gate-plan") => gate_map::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -272,7 +283,7 @@ fn main() -> Result<()> {
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
                  |build-trim <build folder> [--delete]\
                  |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
-                 | --github-output [--event <e>]] | --backend [--path <p>...]\
+                 | --github-output [--event <e>] [--carry <pull request head> | --since-green]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
                  | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
                  -- <nextest command> | gate-flakes load <label>\
@@ -282,6 +293,7 @@ fn main() -> Result<()> {
                  [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
                  |gate-proof [--docs-only|--install-script|--tooling] <commit> | gate-proof --hosted <host/owner/name> <commit>\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\
+                 |check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]\
                  |nightly-timer <install [--holder <operator>]|remove|status>>",
                 other.unwrap_or("<none>")
             );

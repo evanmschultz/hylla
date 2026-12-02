@@ -224,9 +224,10 @@ async fn a_declared_split_size_publishes_enumerated_pieces_with_live_edges() {
     }
 }
 
-/// The control on the test above: the SAME fixture and the SAME cap with NO
-/// declared size still aborts, so the pass there comes from the split and not
-/// from a cap nothing reached.
+/// The control on the test above: the SAME fixture and the SAME cap with a
+/// runtime that declares no size of its own still aborts, so the pass there
+/// comes from the declared size and not from a cap nothing reached. Such an
+/// ingest cuts at the shipped size, whose pieces are still over this cap.
 #[tokio::test]
 async fn the_same_ingest_without_a_declared_size_still_aborts() {
     let storage = store().await;
@@ -245,7 +246,7 @@ async fn the_same_ingest_without_a_declared_size_still_aborts() {
             Snapshot::committed(1).expect("committed snapshot"),
         )
         .await
-        .expect_err("no declared size leaves the unit over cap");
+        .expect_err("the shipped size leaves the pieces over cap");
     assert!(
         format!("{error:?}").contains("SplitDeferred"),
         "expected the undeclared route to defer, got {error:?}"

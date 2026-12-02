@@ -1,0 +1,22 @@
+// Declaration constructs a Protocol Buffers file can carry.
+syntax = "proto3";
+
+package sample;
+
+enum Mood {
+  MOOD_UNSPECIFIED = 0;
+  MOOD_HAPPY = 1;
+}
+
+message Greeting {
+  string name = 1;
+  Mood mood = 2;
+
+  message Inner {
+    int32 count = 1;
+  }
+}
+
+service Speaker {
+  rpc Speak (Greeting) returns (Greeting);
+}

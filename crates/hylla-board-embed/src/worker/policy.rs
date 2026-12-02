@@ -59,7 +59,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             }
             let now = self
                 .pieces
-                .read(&piece.waiting.node_id, piece.waiting.version_start)
+                .read(&piece.waiting.node_id, piece.waiting.snapshot_start)
                 .await;
             match now {
                 Ok(PieceNow::Allowed { fingerprint, .. }) if fingerprint == piece.fingerprint => {

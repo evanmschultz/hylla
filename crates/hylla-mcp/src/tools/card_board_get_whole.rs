@@ -100,7 +100,7 @@ impl HyllaServer {
                     reason: "card at HEAD has no first version".to_owned(),
                 })
             })?;
-            let first = first.window.version_start;
+            let first = first.window.snapshot_start;
             let place = placed.of_card(&head, &card, first).map_err(work_err)?;
             let mut view = card_view(
                 &head,

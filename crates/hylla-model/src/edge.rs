@@ -4,9 +4,10 @@
 //! we are (`confidence`), and a coarse trust bucket (`confidence_tier`) so a
 //! consumer can filter/rank without re-deriving trust from provenance
 //! strings. `confidence_tier` mirrors the GDD drift-sourcing taxonomy:
-//! `EXTRACTED` (tree-sitter structural or LSP-semantic — exact, high-trust),
-//! `INFERRED` (LLM/heuristic — used when no LSP or crossing a code↔non-code
-//! boundary), `AMBIGUOUS` (multiple unresolved candidates).
+//! `EXTRACTED` (tree-sitter structural, LSP-semantic, or an exact path a link
+//! names in a file's bytes — exact, high-trust), `INFERRED` (LLM/heuristic —
+//! used when no language server resolves a reference), `AMBIGUOUS` (multiple
+//! unresolved candidates).
 
 use std::fmt;
 
@@ -34,8 +35,8 @@ pub enum EdgeFamily {
     /// `relation_kind` is always `None`.
     Contains,
     /// Dependency/reference relationship refined by a `relation_kind` verb
-    /// (`imports`, `calls`, `cites`, `analogous-to`, …). `relation_kind` is
-    /// always `Some`.
+    /// (`imports`, `calls`, `cites`, `links-to`, `analogous-to`, …).
+    /// `relation_kind` is always `Some`.
     DependsOn,
     /// Value-definition edge (a symbol defines a constant/enum value).
     /// `relation_kind` is always `None`.
@@ -109,11 +110,12 @@ impl fmt::Display for EdgeFamily {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ConfidenceTier {
-    /// Tree-sitter structural fact or LSP-semantic resolution — exact,
+    /// Tree-sitter structural fact, LSP-semantic resolution, or an exact path
+    /// a link names in a file's bytes (a doc linking code included) — exact,
     /// high-trust.
     Extracted,
-    /// LLM/heuristic judgment — used when no LSP is available or the edge
-    /// crosses a code↔non-code boundary.
+    /// LLM/heuristic judgment — used when no language server resolves a
+    /// reference.
     Inferred,
     /// Multiple candidates were plausible and could not be resolved to one;
     /// never auto-rewritten, flagged for review.
@@ -175,7 +177,7 @@ pub enum EdgeError {
         end: bool,
     },
     /// Propagated from the edge's [`SnapshotWindow`] — a negative
-    /// `version_start` or a non-forward closed window, caught at the write
+    /// `snapshot_start` or a non-forward closed window, caught at the write
     /// boundary (rides [`crate::ChangeSet::validate`]). See
     /// [`SnapshotWindow::validate`].
     #[error("edge version window invalid: {0}")]
@@ -268,7 +270,7 @@ pub struct Edge {
     /// `[0.0, 1.0]` fail-loud; `#[serde(default)]` keeps pre-veracity JSON
     /// deserializing to `None`.
     pub veracity: Option<f32>,
-    /// The `(version_start, version_end)` lineage window this edge is valid
+    /// The `(snapshot_start, snapshot_end)` lineage window this edge is valid
     /// for.
     pub version: SnapshotWindow,
     /// Placement of `to` inside `from` when `to` is one of the pieces tiling
@@ -387,6 +389,13 @@ pub const DEPENDENCY_VERBS: [&str; 5] = [
 /// [`DEPENDENCY_VERBS`] verb either — a summary accumulates through what a
 /// node USES, and a marker on it is neither used by it nor a user of it.
 pub const ANNOTATES_VERB: &str = "annotates";
+
+/// The verb from a doc block to the file or heading a Markdown link in it
+/// names. Read from the file's bytes, so the edge is extracted, not inferred.
+///
+/// Not a [`DEPENDENCY_VERBS`] verb: a doc that links another neither uses it
+/// nor waits for its summary. `cites` stays the verb for papers.
+pub const LINKS_TO_VERB: &str = "links-to";
 
 impl Edge {
     /// The semantic relation name for display/grouping: the `relation_kind`
@@ -773,8 +782,8 @@ mod tests {
         e.to = e.from.clone();
         e.relation_kind = Some(SmolStr::from("imports"));
         e.version = SnapshotWindow {
-            version_start: Snapshot::new(5),
-            version_end: Some(Snapshot::new(3)),
+            snapshot_start: Snapshot::new(5),
+            snapshot_end: Some(Snapshot::new(3)),
         };
         assert_eq!(
             e.validate().unwrap_err(),
@@ -974,8 +983,8 @@ mod tests {
         // not — Edge::validate surfaces InvalidWindow. Previously validated Ok.
         let mut e = edge();
         e.version = SnapshotWindow {
-            version_start: Snapshot::new(5),
-            version_end: Some(Snapshot::new(3)),
+            snapshot_start: Snapshot::new(5),
+            snapshot_end: Some(Snapshot::new(3)),
         };
         assert_eq!(
             e.validate().unwrap_err(),
@@ -987,8 +996,8 @@ mod tests {
     fn edge_validate_rejects_negative_window_start() {
         let mut e = edge();
         e.version = SnapshotWindow {
-            version_start: Snapshot::new(-1),
-            version_end: None,
+            snapshot_start: Snapshot::new(-1),
+            snapshot_end: None,
         };
         assert_eq!(
             e.validate().unwrap_err(),

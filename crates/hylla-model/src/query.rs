@@ -32,14 +32,14 @@ use crate::snapshot::Snapshot;
 /// Two distinct read shapes are encoded:
 ///
 /// - [`At`](Self::At) — POINT-IN-TIME / `as_of`: the single row whose half-open
-///   window `[version_start, version_end)` CONTAINS the snapshot (state *as of*
+///   window `[snapshot_start, snapshot_end)` CONTAINS the snapshot (state *as of*
 ///   that snapshot). This is the sugar the old `as_of_version` field carried;
 ///   build it via [`SnapshotPredicate::at`].
 /// - the four INEQUALITIES ([`Before`](Self::Before)/[`AtOrBefore`](Self::AtOrBefore)/
 ///   [`After`](Self::After)/[`AtOrAfter`](Self::AtOrAfter)) — HISTORY selection by
-///   the row's `version_start` (the snapshot each row BECAME current at), so a
+///   the row's `snapshot_start` (the snapshot each row BECAME current at), so a
 ///   single identity can yield MULTIPLE historical rows (e.g. `>= s` = every
-///   version that opened at or after `s`). `version_start` is the natural axis:
+///   version that opened at or after `s`). `snapshot_start` is the natural axis:
 ///   it is the monotonic per-row birth clock, unlike the point containment `At`
 ///   uses.
 ///
@@ -51,15 +51,15 @@ pub enum SnapshotPredicate {
     /// `=` point-in-time: the row whose window contains this snapshot (the
     /// `as_of` read). Sugar constructor: [`SnapshotPredicate::at`].
     At(Snapshot),
-    /// `<` rows whose `version_start` is strictly before this snapshot.
+    /// `<` rows whose `snapshot_start` is strictly before this snapshot.
     Before(Snapshot),
-    /// `<=` rows whose `version_start` is at or before this snapshot.
+    /// `<=` rows whose `snapshot_start` is at or before this snapshot.
     AtOrBefore(Snapshot),
-    /// `>` rows whose `version_start` is strictly after this snapshot.
+    /// `>` rows whose `snapshot_start` is strictly after this snapshot.
     After(Snapshot),
-    /// `>=` rows whose `version_start` is at or after this snapshot.
+    /// `>=` rows whose `snapshot_start` is at or after this snapshot.
     AtOrAfter(Snapshot),
-    /// Rows whose window CLOSED strictly after this snapshot: `version_end`
+    /// Rows whose window CLOSED strictly after this snapshot: `snapshot_end`
     /// set and greater than it, whenever the row opened. What a reader that
     /// last looked at this snapshot needs to learn what was replaced or
     /// deleted since, without reading the whole history.

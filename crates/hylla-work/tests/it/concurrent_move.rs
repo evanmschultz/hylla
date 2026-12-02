@@ -118,8 +118,8 @@ async fn two_handles_moving_one_card_yield_one_winner_and_typed_drift() {
     );
     for pair in history.windows(2) {
         assert_eq!(
-            pair[0].window.version_end,
-            Some(pair[1].window.version_start),
+            pair[0].window.snapshot_end,
+            Some(pair[1].window.snapshot_start),
             "each move closes the old window exactly where the new one opens"
         );
     }

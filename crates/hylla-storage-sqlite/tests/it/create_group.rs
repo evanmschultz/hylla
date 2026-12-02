@@ -84,7 +84,7 @@ fn moving_group(
 ) -> CasExpectation {
     CasExpectation {
         node_id: id(gated),
-        expected_version_start: Snapshot::committed(band).expect("committed"),
+        expected_snapshot_start: Snapshot::committed(band).expect("committed"),
         intent: CasIntent::CreateGroup { anchors, moves },
     }
 }
@@ -128,7 +128,7 @@ fn anchor_of(node: &Node) -> (NodeId, VeracityAnchor) {
     (
         node.core.id.clone(),
         VeracityAnchor {
-            expected_version_start: node.version.version_start,
+            expected_snapshot_start: node.version.snapshot_start,
             expected_content_hash: node.core.content_fingerprint(),
         },
     )
@@ -575,7 +575,7 @@ async fn a_malformed_anchored_group_is_refused_before_any_write() {
         ("the gated node anchored", gated, "column", anchors()),
     ];
     for (what, cs, gated, anchors) in cases {
-        let band = cs.nodes[0].version.version_start.value() / Snapshot::SCALE;
+        let band = cs.nodes[0].version.snapshot_start.value() / Snapshot::SCALE;
         let err = storage
             .apply_cas(cs, anchored_group(gated, band, anchors))
             .await

@@ -133,7 +133,7 @@ pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
 
 /// EDGE counterpart of [`crate::node_rows::REOPEN_GUARDED_SQL`]: re-opens a
 /// committed incident edge a Structural-CAS+evict crash sweep closed into the
-/// working band (`version_end` at the working `batch_version`), guarded by the
+/// working band (`snapshot_end` at the working `batch_version`), guarded by the
 /// SAME `NOT EXISTS` conflict predicate so a committed-DELETED edge is never
 /// resurrected. UNALIASED UPDATE target (SQLite); the correlated `later` subquery
 /// references the outer row by the bare table name `edges`. Params

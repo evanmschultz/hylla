@@ -125,7 +125,7 @@ pub enum WorkEmbeddingResultState {
 pub struct WorkEmbeddingCoverageKey {
     pub node_id: hylla_model::NodeId,
     pub facet: crate::EmbeddingFacet,
-    pub version_start: hylla_model::Snapshot,
+    pub snapshot_start: hylla_model::Snapshot,
     pub content_fingerprint: hylla_model::HashHex,
 }
 

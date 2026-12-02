@@ -191,7 +191,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.60.2",
+ "windows-sys 0.59.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -531,8 +531,8 @@ dependencies = [
 
 [[package]]
 name = "bage"
-version = "0.22.0"
-source = "git+https://github.com/hylla-io/bage?tag=v0.22.0#f3d7787a0007075a09ed8be71592c246415898ce"
+version = "0.24.0"
+source = "git+https://github.com/hylla-io/bage?tag=v0.24.0#56e3fa9cf88d11517fe52a08dcd042b7bb2b3f8f"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -542,20 +542,33 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tree-sitter",
+ "tree-sitter-astro-next",
  "tree-sitter-bash",
+ "tree-sitter-containerfile",
  "tree-sitter-css",
  "tree-sitter-go",
+ "tree-sitter-gomod-orchard",
  "tree-sitter-html",
+ "tree-sitter-ini",
  "tree-sitter-javascript",
  "tree-sitter-json",
  "tree-sitter-make",
  "tree-sitter-md",
+ "tree-sitter-powershell",
+ "tree-sitter-proto",
  "tree-sitter-python",
+ "tree-sitter-requirements",
+ "tree-sitter-rst",
+ "tree-sitter-ruby",
  "tree-sitter-rust",
+ "tree-sitter-sequel",
+ "tree-sitter-svelte-ng",
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
+ "tree-sitter-vue-next",
  "tree-sitter-xml",
  "tree-sitter-yaml",
+ "tree-sitter-zsh",
  "xxhash-rust",
 ]
 
@@ -959,6 +972,7 @@ dependencies = [
  "cipher",
  "cpufeatures 0.3.0",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -971,6 +985,7 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -1600,7 +1615,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1849,7 +1864,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2452,7 +2467,7 @@ dependencies = [
  "gobject-sys 0.21.5",
  "libc",
  "system-deps 7.0.8",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2800,7 +2815,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b305d85504de270ad3525d726a6b69cc59ee7b2269b014387651107ab9f0755b"
 dependencies = [
  "bstr",
- "hashbrown 0.17.1",
+ "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -3642,7 +3657,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-agent-skill"
-version = "0.0.16"
+version = "0.0.17"
 
 [[package]]
 name = "hylla-app"
@@ -3716,7 +3731,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-audit"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "camino",
  "hylla-sqlite",
@@ -3727,7 +3742,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-blob-fs"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "camino",
@@ -3740,7 +3755,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-board-embed"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "hylla-model",
@@ -3749,7 +3764,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-chat-client"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "hylla-config",
  "hylla-llm",
@@ -3758,7 +3773,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-checks"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "futures",
@@ -3770,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-cli"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "anyhow",
  "camino",
@@ -3810,7 +3825,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-concept"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "futures",
@@ -3829,7 +3844,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-config"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "camino",
  "dirs 7.0.0",
@@ -3844,7 +3859,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-core"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "hylla-config",
  "hylla-runtime",
@@ -3855,8 +3870,9 @@ dependencies = [
 
 [[package]]
 name = "hylla-deps"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
+ "bage",
  "camino",
  "futures",
  "hylla-findings",
@@ -3870,7 +3886,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-doc"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "camino",
  "hylla-blob-fs",
@@ -3886,7 +3902,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-enrich"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "futures",
@@ -3901,7 +3917,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-fe-api"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "axum",
@@ -3932,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-findings"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "camino",
  "serde",
@@ -3943,7 +3959,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-gdd"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "bage",
  "camino",
@@ -3955,7 +3971,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-harness"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "camino",
  "hylla-agent-skill",
@@ -3979,7 +3995,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-ingest"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "bage",
@@ -4010,7 +4026,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-llm"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "reqwest 0.13.4",
@@ -4024,7 +4040,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-log"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "hylla-config",
  "thiserror 2.0.20",
@@ -4034,7 +4050,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-mcp"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "camino",
@@ -4078,7 +4094,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-model"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "camino",
  "serde",
@@ -4091,7 +4107,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-prompt"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "camino",
  "hylla-config",
@@ -4119,16 +4135,18 @@ dependencies = [
 name = "hylla-remote-link"
 version = "0.0.1"
 dependencies = [
+ "chacha20poly1305",
  "futures",
  "snow",
  "thiserror 2.0.20",
  "tokio",
  "tokio-tungstenite",
+ "zeroize",
 ]
 
 [[package]]
 name = "hylla-runtime"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "futures",
  "hylla-agent-skill",
@@ -4154,7 +4172,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-search"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "futures",
  "hylla-model",
@@ -4168,7 +4186,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-sessions"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "anyhow",
  "clap",
@@ -4184,7 +4202,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-settings"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "camino",
  "focaccia",
@@ -4207,7 +4225,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-skill"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "futures",
  "hylla-model",
@@ -4220,7 +4238,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-sqlite"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "rusqlite",
  "thiserror 2.0.20",
@@ -4230,7 +4248,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-storage"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "futures",
@@ -4244,7 +4262,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-storage-sqlite"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "futures",
@@ -4261,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-test-support"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "futures",
  "h2",
@@ -4282,7 +4300,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-work"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "camino",
@@ -4308,7 +4326,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-workflow"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "hylla-settings",
  "rquickjs",
@@ -5529,7 +5547,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5948,7 +5966,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.45.0",
 ]
 
 [[package]]
@@ -6503,7 +6521,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7124,7 +7142,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7182,7 +7200,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8629,7 +8647,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9079,10 +9097,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-astro-next"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "794a4a59fc2d88e49b4bc41fef9522d77184a36f4e68bbaf545cd1eb2364c46e"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-bash"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-containerfile"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4811d55a5a2c32bb024b441c32b7417c3ec1af1a080a25fa20d321627b65a2b"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -9109,10 +9147,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-gomod-orchard"
+version = "0.5.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d237b29aebbbff10caafcd62f573bad48448edb4ee228bf8c61614564b4c576"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-html"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "261b708e5d92061ede329babaaa427b819329a9d427a1d710abb0f67bbef63ee"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-ini"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "387f79682cd53b7c0a5777c96e601a02b9965a787984ef86dbb8952bdab2d62f"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -9165,6 +9223,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-powershell"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa49d15e5b291030a548447445e0547992eff1438e7cd9133bfec99a9ba962a9"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-proto"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968b11baece8316bb26363c0c2c54900c35b71d4e85e5617dda2687bc4368c2d"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-python"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9175,10 +9253,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-requirements"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed29064ba695cb72a992d9f3fd9678a1000fd619954f0bc62afd937c61d9bbba"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-rst"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5dfcdcad099da73915f36bf5fa5be7e81d1e7ffaa38913d7189697cc6ea177d7"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-ruby"
+version = "0.23.1"
+source = "git+https://github.com/tree-sitter/tree-sitter-ruby?rev=ad907a69da0c8a4f7a943a7fe012712208da6dee#ad907a69da0c8a4f7a943a7fe012712208da6dee"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-rust"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-sequel"
+version = "0.3.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "711e236e1ae0708f911d8413c3b5656f522416cba683ea91589aebc49eda1b5a"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-svelte-ng"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef0a71f9cf5e94373cc86c64893630c8a29bb25d3390a248268d08af2165fa37"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -9205,6 +9332,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-vue-next"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9ac89acaa8165aaabfa8ae9683aa423b0d2bf42c815dae5ca031a36a75525f1"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-xml"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9219,6 +9356,16 @@ name = "tree-sitter-yaml"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "53c223db85f05e34794f065454843b0668ebc15d240ada63e2b5939f43ce7c97"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-zsh"
+version = "0.64.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6754e5a3ccff5f019acbf5c5f6ed249ab1381ca73677751f7acdcd4dc101c7c"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -9874,7 +10021,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

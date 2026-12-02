@@ -14,9 +14,11 @@
 //! The local gate recipe (`docs/constitution/gate.md`) evaluates `--shell` and runs only what
 //! the plan selects, minus the heavy tiers a `ci-job changed` job carries ([`HEAVY`]).
 //! `ci-job changed` runs each job of [`TIER_JOBS`] when one of its tiers is selected, and each
-//! job of [`PATH_JOBS`] when its paths change. Hosted CI ([`GITHUB_JOBS`]) runs no tier: a pull
-//! request gets only the format check and the dependency scans, and the nightly workflow
-//! (`.github/workflows/nightly.yml`) runs the nightly jobs on a schedule. Neither holds a merge.
+//! job of [`PATH_JOBS`] when its paths change. The hosted gate
+//! (`.github/workflows/hosted-gate.yml`) selects its jobs with this map too (`--github-output`),
+//! and its `gate` check is the merge gate. `.github/workflows/ci.yml` ([`GITHUB_JOBS`]) runs no
+//! tier, only the format check and the dependency scans, and holds no merge; nor does the nightly
+//! workflow (`.github/workflows/nightly.yml`), which runs the nightly jobs on a schedule.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -25,6 +27,9 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
+
+mod carry;
+mod push_base;
 
 /// One tier of the local gate recipe. Each name is the word the recipe passes to `runs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1213,7 +1218,7 @@ impl PathJob {
 }
 
 /// A change whose paths cannot change what the scans read does not run them in `ci-job changed`.
-/// Hosted CI's `deps` job runs the same scans on every pull request and once a day, whatever
+/// `ci.yml`'s `deps` job runs the same scans on every pull request and once a day, whatever
 /// changed ([`GITHUB_JOBS`]).
 pub const PATH_JOBS: &[PathJob] = &[PathJob {
     job: "deps-security",
@@ -1268,8 +1273,10 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
 ];
 
 /// The jobs `ci.yml` runs on GitHub for a pull request, each with the local `ci-job` job it
-/// mirrors and how much of it. Both run on every pull request, whatever changed, and hold no merge: the map selects
-/// neither, and no tier is left to them. `.github/workflows/ci.yml` defines them.
+/// mirrors and how much of it. Both run on every pull request, whatever changed, and hold no
+/// merge: the map selects neither, and no tier is left to them. `.github/workflows/ci.yml`
+/// defines them. The merge gate is the hosted gate's `gate` check, whose jobs the map selects
+/// ([`github_output`]).
 pub const GITHUB_JOBS: &[(&str, &str, &str)] = &[
     (
         "fmt",
@@ -1310,8 +1317,8 @@ pub const REAL_APP_LOCAL: &str = "it drives the macOS desktop app, so it stays l
 /// The tiers too heavy for the gate recipe. One a `ci-job` job carries ([`TIER_JOBS`]) is
 /// skipped in the recipe and left to that job: in `ci-job changed`, the other local checkpoint,
 /// or for [`ci_job::OFF_ROUND_JOBS`] in `ci-job nightly`; one no job carries stays in the
-/// recipe, since a check no gate runs is not one. No tier is left to hosted
-/// CI, whose pull-request jobs run none ([`GITHUB_JOBS`]). `--heavy` runs any of them here on
+/// recipe, since a check no gate runs is not one. No tier is left to
+/// `ci.yml`, whose jobs run none ([`GITHUB_JOBS`]). `--heavy` runs any of them here on
 /// demand.
 pub const HEAVY: &[Tier] = &[
     Tier::TauriTest,
@@ -1634,9 +1641,10 @@ pub fn mac_rule(
     }
 }
 
-/// The [`MacRule`] of a push to main: the change `before..HEAD` itself, not from a merge-base, so
-/// a force push that drops a commit is judged too. A `before` that names no commit here (GitHub's
-/// all-zero id, or a commit a force push left out of the fetch) runs every macOS package.
+/// The [`MacRule`] of a push to main with no green run to plan from: the change `before..HEAD`
+/// itself, not from a merge-base, so a force push that drops a commit is judged too. A `before`
+/// that names no commit here (GitHub's all-zero id, or a commit a force push left out of the
+/// fetch) runs every macOS package.
 pub fn push_mac_rule(root: &Path, pkgs: &Packages, before: Option<&str>) -> Result<MacRule> {
     let resolved = match before {
         Some(rev) => commit_of(root, rev)?,
@@ -1649,10 +1657,17 @@ pub fn push_mac_rule(root: &Path, pkgs: &Packages, before: Option<&str>) -> Resu
         );
         return Ok(MacRule::Every);
     };
-    let changed = ci_job::changed_files(root, &[&before, "HEAD"])?;
-    let delta = delta_for(root, &before, pkgs, &changed);
-    let change = plan_with(pkgs, &changed, READS, &delta, None);
+    let (changed, change) = plan_between(root, pkgs, &before)?;
     Ok(mac_rule(root, pkgs, Some(&before), &change, &changed))
+}
+
+/// The paths changed from the commit `from` to HEAD itself, not from a merge-base, and their plan,
+/// the root lock and manifest compared against `from`.
+fn plan_between(root: &Path, pkgs: &Packages, from: &str) -> Result<(Vec<String>, Plan)> {
+    let changed = ci_job::changed_files(root, &[from, "HEAD"])?;
+    let delta = delta_for(root, from, pkgs, &changed);
+    let plan = plan_with(pkgs, &changed, READS, &delta, None);
+    Ok((changed, plan))
 }
 
 /// The commit `rev` names in `root`, or `None` when it names none there.
@@ -2353,7 +2368,7 @@ pub fn shell(
 }
 
 /// The human report, for stderr and for a lane reading what it owes: each tier as `decisions`
-/// decides it, then what `ci-job changed` runs with this change, then what hosted CI runs.
+/// decides it, then what `ci-job changed` runs with this change, then what `ci.yml` runs.
 pub fn report(
     pkgs: &Packages,
     p: &Plan,
@@ -2397,7 +2412,7 @@ pub fn report(
         out.push(format!("  ALSO  {job:<16} {when}"));
     }
     out.push(format!("  test packages: {}", test_packages(pkgs, p)));
-    out.push("gate-plan: hosted CI, every pull request, holds no merge:".to_owned());
+    out.push("gate-plan: ci.yml, every pull request, holds no merge:".to_owned());
     for (job, mirrors, what) in GITHUB_JOBS {
         out.push(format!("  ALSO  {job:<16} mirrors {mirrors}: {what}"));
     }
@@ -2429,7 +2444,8 @@ fn untracked_warning(path: &str) -> String {
 }
 
 const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
-     [--shell [--heavy <tier,...|all>] [--no-stamps] | --github-output [--event <github event>]] \
+     [--shell [--heavy <tier,...|all>] [--no-stamps] \
+     | --github-output [--event <github event>] [--carry <pull request head> | --since-green]] \
      | --backend [--path <p>...] \
      | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...> --scope <JSON> --head <commit> \
      --flakes <the run's flake dir>";
@@ -2479,10 +2495,17 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// as well, the root lock and manifest are compared against that revision. `--shell` prints the
 /// recipe's assignments, `--heavy` running heavy tiers locally on demand. `--github-output`
 /// prints the job selection as `key=value` lines; `--event` other than `pull_request` selects
-/// every job. `mac-crates` follows [`MacRule`]: `pull_request` judges the change from its
-/// merge-base, and `push` with `--base` naming main's commit before the push judges
-/// `<base>..HEAD` itself ([`push_mac_rule`]); every other event, or a push whose base does not
-/// resolve, runs every macOS package.
+/// every job. `--carry`, with `--event pull_request` only, leaves out what an earlier run of the
+/// same pull request passed and the change since does not reach (`carry`), and adds the `carried`
+/// line. `--since-green`, with `--event push` and `--base` naming main's commit before the push,
+/// plans the change from the head of the newest green push run of main to HEAD, as a pull request
+/// is planned, and adds the `push_base` line, `<head>:<run>`, empty when every job runs
+/// (`push_base`); a base run that did not start today also selects the day-bound jobs
+/// (`push_base::day_bound`). `mac-crates` follows [`MacRule`]: `pull_request` judges the change from its
+/// merge-base, a push planned from a green run judges the change since its head, and any other
+/// `push` with `--base` naming main's commit before the push judges `<base>..HEAD` itself
+/// ([`push_mac_rule`]); every other event, or a push whose base does not resolve, runs every
+/// macOS package.
 /// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths: `shared` when no
 /// byte any binary is built from differs, so a base's prebuilt binaries could serve them.
 /// `--shell` skips a tier a passing gate ran on this exact tree unless `--no-stamps`; `--record`
@@ -2503,6 +2526,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut recorded_scope: Option<String> = None;
     let mut recorded_head: Option<String> = None;
     let mut flakes_run: Option<PathBuf> = None;
+    let mut carry_head: Option<String> = None;
+    let mut since_green = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -2575,6 +2600,15 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                         .clone(),
                 )
             }
+            "--carry" => {
+                carry_head = Some(
+                    it.next()
+                        .filter(|h| !h.is_empty())
+                        .context("gate-plan: --carry needs the pull request's head commit")?
+                        .clone(),
+                )
+            }
+            "--since-green" => since_green = true,
             "--backend" => backend = true,
             other => bail!("gate-plan: unexpected argument '{other}'\n{USAGE}"),
         }
@@ -2625,6 +2659,22 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     if event.is_some() && !github {
         bail!("gate-plan: --event selects jobs, with --github-output\n{USAGE}");
     }
+    if carry_head.is_some()
+        && (!github || event.as_deref() != Some("pull_request") || !paths.is_empty())
+    {
+        bail!(
+            "gate-plan: --carry reads a pull request's earlier runs, with --github-output \
+             --event pull_request and no --path\n{USAGE}"
+        );
+    }
+    if since_green
+        && (!github || event.as_deref() != Some("push") || base_arg.is_none() || !paths.is_empty())
+    {
+        bail!(
+            "gate-plan: --since-green plans a push to main from its newest green run, with \
+             --github-output --event push --base <before> and no --path\n{USAGE}"
+        );
+    }
     if backend {
         if base_arg.is_some() || shell_out {
             bail!("gate-plan: --backend takes only --path\n{USAGE}");
@@ -2661,6 +2711,23 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             .map(|(_, mb)| mb)
             .unwrap_or_default(),
     };
+    let green = if since_green {
+        match green_push(root, &pkgs, &resolved_base) {
+            Ok(g) => Some(g),
+            Err(why) => {
+                eprintln!("gate-plan: push: every job runs: {why}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let push_base_line = since_green.then(|| match &green {
+        Some(g) => format!("push_base={}:{}", g.head, g.run),
+        None => "push_base=".to_owned(),
+    });
+    let green_head = green.as_ref().map(|g| g.head.clone());
+    let day_bound = green.as_ref().and_then(|g| g.day_bound.clone());
     let (label, changed, p) = match (&event, base_arg.as_deref()) {
         (Some(e), _) if e != "pull_request" => {
             (format!("event {e}"), Vec::new(), every_job_plan(&pkgs, e))
@@ -2685,6 +2752,19 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             };
             (label, changed, p)
         }
+    };
+    // A push planned from a green run of main is judged like a pull request: on its change alone.
+    let (label, changed, p) = match green {
+        Some(g) => (
+            format!(
+                "{}, the head of push run {} (the newest green run of main)",
+                short(&g.head),
+                g.run
+            ),
+            g.changed,
+            g.plan,
+        ),
+        None => (label, changed, p),
     };
     let n = changed.len();
     if paths.is_empty() && event.is_none() {
@@ -2767,7 +2847,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 let base = (!resolved_base.is_empty()).then_some(resolved_base.as_str());
                 mac_rule(root, &pkgs, base, &p, &changed)
             }
-            Some("push") => push_mac_rule(root, &pkgs, base_arg.as_deref())?,
+            Some("push") => match &green_head {
+                Some(head) => mac_rule(root, &pkgs, Some(head), &p, &changed),
+                None => push_mac_rule(root, &pkgs, base_arg.as_deref())?,
+            },
             _ => MacRule::Every,
         };
         if let MacRule::Changed { reached, why } = &rule {
@@ -2782,14 +2865,103 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 ),
             }
         }
-        for line in github_output(&pkgs, &p, &rule) {
+        let mut lines = github_output(&pkgs, &p, &rule);
+        if let Some(head) = carry_head {
+            lines = carried(root, &pkgs, head, &lines);
+        }
+        if let Some(why) = &day_bound {
+            let jobs: Vec<&str> = push_base::day_bound().collect();
+            eprintln!("gate-plan: push: {} run: {why}", jobs.join(" and "));
+            lines = push_base::select_day_bound(lines);
+        }
+        lines.extend(push_base_line);
+        for line in lines {
             println!("{line}");
         }
     }
     Ok(())
 }
 
-/// The plan of an event that runs every job: a run by hand, the nightly, a push to main.
+/// The main plan's `lines` less what an earlier run of this pull request passed (`carry`). The
+/// repository and the head branch come from the job's `GITHUB_REPOSITORY` and `GITHUB_HEAD_REF`;
+/// with either missing, nothing is carried.
+fn carried(root: &Path, pkgs: &Packages, head: String, lines: &[String]) -> Vec<String> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (Some(repo), Some(branch)) = (env("GITHUB_REPOSITORY"), env("GITHUB_HEAD_REF")) else {
+        eprintln!(
+            "gate-plan: carry: nothing carried: GITHUB_REPOSITORY or GITHUB_HEAD_REF is unset"
+        );
+        return lines
+            .iter()
+            .cloned()
+            .chain(["carried=".to_owned()])
+            .collect();
+    };
+    let edges = carry::GitHub {
+        root,
+        pkgs,
+        repo,
+        branch,
+        head,
+    };
+    let outcome = carry::carry(&edges, lines);
+    for note in &outcome.notes {
+        eprintln!("gate-plan: {note}");
+    }
+    eprintln!("gate-plan: carry: {} job(s) carried", outcome.carried.len());
+    outcome.lines
+}
+
+/// A push to main planned from the newest green push run of main: its head and run, the paths
+/// changed since that head, the plan of them, and why the day-bound jobs run whatever that plan
+/// selects (`push_base::day_bound`), when they do.
+struct GreenPush {
+    head: String,
+    run: u64,
+    changed: Vec<String>,
+    plan: Plan,
+    day_bound: Option<String>,
+}
+
+/// `--since-green`: the push's plan from the newest green push run of main ([`push_base`]), or why
+/// every job runs. `before` is main's commit before the push, empty when it names none here. The
+/// repository comes from the job's `GITHUB_REPOSITORY`.
+fn green_push(root: &Path, pkgs: &Packages, before: &str) -> Result<GreenPush, String> {
+    let repo = std::env::var("GITHUB_REPOSITORY")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "GITHUB_REPOSITORY is unset".to_owned())?;
+    let edges = push_base::GitHub { root, repo };
+    match push_base::base(&edges, (!before.is_empty()).then_some(before)) {
+        push_base::Base::Every(why) => Err(why),
+        push_base::Base::Green {
+            head,
+            run,
+            day_bound,
+        } => {
+            let (changed, plan) = plan_between(root, pkgs, &head).map_err(|e| {
+                format!(
+                    "the change since {} cannot be measured: {e:#}",
+                    short(&head)
+                )
+            })?;
+            eprintln!(
+                "gate-plan: push: planned from {}, the head of push run {run}, the newest green run of main",
+                short(&head)
+            );
+            Ok(GreenPush {
+                head,
+                run,
+                changed,
+                plan,
+                day_bound,
+            })
+        }
+    }
+}
+
+/// The plan of an event that runs every job: a run by hand, the nightly, a push to main that has
+/// no green run of main to plan from.
 fn every_job_plan(pkgs: &Packages, event: &str) -> Plan {
     plan_with(
         pkgs,
@@ -4035,48 +4207,73 @@ mod tests {
     /// The real-app harness's module name. It is a helper: a function it holds is no test.
     const HARNESS: &str = "real_app";
 
-    /// The files under `tests` that hold tests: each `tests/*.rs` program, each `tests/it/*.rs`
-    /// module and each module folder of `tests/it`, but never the harness module of `it`, as
-    /// `real_app.rs` or `real_app/`.
+    /// The files under `tests` that hold tests: each program, `tests/x.rs` or `tests/x/main.rs` with
+    /// its folder, and `tests/it/main.rs` with each module it declares, `it/x.rs` and its folder
+    /// `it/x/`, or `it/x/mod.rs` and its folder. Never the harness module of `it`, `real_app`, nor a
+    /// file of `it` that `main.rs` declares no module for: cargo compiles none of those as tests.
     fn test_files(tests: &Path) -> Vec<PathBuf> {
-        let rs_in = |dir: &Path| -> Vec<PathBuf> {
+        let entries = |dir: &Path| -> Vec<PathBuf> {
             std::fs::read_dir(dir)
                 .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
                 .map(|e| e.unwrap().path())
-                .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "rs"))
                 .collect()
         };
-        let mut files = rs_in(tests);
         let one = tests.join("it");
-        if one.is_dir() {
-            files.extend(
-                rs_in(&one)
-                    .into_iter()
-                    .filter(|p| p.file_stem().is_none_or(|s| s != HARNESS)),
-            );
-            for entry in std::fs::read_dir(&one).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() && path.join("mod.rs").is_file() && !path.ends_with(HARNESS) {
-                    rs_files(&path, &mut files);
-                }
+        let mut files = Vec::new();
+        for path in entries(tests) {
+            if path.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            } else if path.is_dir() && path != one && path.join("main.rs").is_file() {
+                rs_files(&path, &mut files);
+            }
+        }
+        let Ok(main) = std::fs::read_to_string(one.join("main.rs")) else {
+            return files;
+        };
+        files.push(one.join("main.rs"));
+        for path in entries(&one) {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let module = match name.strip_suffix(".rs") {
+                Some("main") => continue,
+                Some(stem) if path.is_file() => stem.to_owned(),
+                None if path.is_dir() => name,
+                _ => continue,
+            };
+            if module == HARNESS || !crate::module_lines::declares(&main, &module) {
+                continue;
+            }
+            if path.is_file() {
+                files.push(path);
+            } else {
+                rs_files(&path, &mut files);
             }
         }
         files
     }
 
-    /// The embedded-test check reads programs, modules of `it` and their folders, never the
-    /// harness.
+    /// The embedded-test check reads programs, a folder program too, and the modules `it` declares
+    /// with their folders, a folder beside its `x.rs` too; never the harness, nor a helper folder
+    /// or file of `it` that no `mod` line names.
     #[test]
     fn the_embedded_test_files_leave_out_the_harness() {
         let dir = tempfile::tempdir().unwrap();
         let tests = dir.path();
         for (path, body) in [
             ("program.rs", "fn a() {}"),
+            ("prog/main.rs", "mod part;"),
+            ("prog/part.rs", "fn e() {}"),
             ("real_app/mod.rs", "fn helper() {}"),
-            ("it/main.rs", "mod flat;"),
+            (
+                "it/main.rs",
+                "mod flat;\nmod nested;\npub(crate) mod beside;\nmod real_app;",
+            ),
             ("it/flat.rs", "fn b() {}"),
             ("it/nested/mod.rs", "mod inner;"),
             ("it/nested/inner.rs", "fn c() {}"),
+            ("it/beside.rs", "mod sub;"),
+            ("it/beside/sub.rs", "fn d() {}"),
+            ("it/helpers/mod.rs", "fn helper() {}"),
+            ("it/stray.rs", "fn helper() {}"),
             ("it/real_app/mod.rs", "fn helper() {}"),
             ("it/real_app.rs", "fn helper() {}"),
         ] {
@@ -4092,10 +4289,14 @@ mod tests {
         assert_eq!(
             found,
             [
+                "it/beside.rs",
+                "it/beside/sub.rs",
                 "it/flat.rs",
                 "it/main.rs",
                 "it/nested/inner.rs",
                 "it/nested/mod.rs",
+                "prog/main.rs",
+                "prog/part.rs",
                 "program.rs"
             ]
         );
@@ -4574,28 +4775,10 @@ GATE_FLAKES=/owned/flakes
         ),
     ];
 
-    /// Whether `main`, the text of a `tests/it/main.rs`, declares the module `name`: a
-    /// `mod name;` line, after its attributes and a `pub`.
-    fn declares_module(main: &str, name: &str) -> bool {
-        main.lines().any(|line| {
-            let mut line = line.split("//").next().unwrap_or("").trim();
-            while line.starts_with("#[") {
-                match line.find(']') {
-                    Some(close) => line = line[close + 1..].trim_start(),
-                    None => return false,
-                }
-            }
-            let line = line.strip_prefix("pub ").unwrap_or(line);
-            line.strip_prefix("mod ")
-                .and_then(|rest| rest.trim().strip_suffix(';'))
-                .is_some_and(|m| m.trim() == name)
-        })
-    }
-
-    /// The `real_app_*` suites under `tests`, each with where it sits: `tests/x.rs` a program,
-    /// `tests/it/x.rs` or `tests/it/x/mod.rs` a module of `it` when `tests/it/main.rs`
-    /// declares it, as cargo compiles no other. A suite in both is a half-done move, named in the
-    /// problems.
+    /// The `real_app_*` suites under `tests`, each with where it sits: `tests/x.rs` or
+    /// `tests/x/main.rs` a program, `tests/it/x.rs` or `tests/it/x/mod.rs` a module of `it` when
+    /// `tests/it/main.rs` declares it, as cargo compiles no other. A suite in both is a half-done
+    /// move, named in the problems.
     fn real_app_suites_found(tests: &Path) -> (BTreeMap<String, Layout>, Vec<String>) {
         let mut found = BTreeMap::new();
         let mut problems = Vec::new();
@@ -4612,13 +4795,16 @@ GATE_FLAKES=/owned/flakes
                 let suite = match name.strip_suffix(".rs") {
                     Some(stem) if path.is_file() => stem.to_owned(),
                     None if layout == Layout::Module && path.join("mod.rs").is_file() => name,
+                    None if layout == Layout::Program && path.join("main.rs").is_file() => name,
                     _ => continue,
                 };
                 if !suite.starts_with("real_app_") {
                     continue;
                 }
                 if layout == Layout::Module
-                    && !main.as_deref().is_some_and(|m| declares_module(m, &suite))
+                    && !main
+                        .as_deref()
+                        .is_some_and(|m| crate::module_lines::declares(m, &suite))
                 {
                     continue;
                 }
@@ -4717,11 +4903,12 @@ GATE_FLAKES=/owned/flakes
         assert_eq!(found.keys().collect::<Vec<_>>(), ["real_app_files"]);
         write(
             "it/main.rs",
-            "mod common;\n#[cfg(test)] pub mod real_app_card_text; // the card text\nmod real_app_board_specs;\n// mod real_app_undeclared;\n",
+            "mod common;\n#[cfg(test)] pub mod real_app_card_text; // the card text\npub(crate) mod real_app_board_specs;\n// mod real_app_undeclared;\n",
         );
         let (found, _) = real_app_suites_found(tests);
         assert!(!found.contains_key("real_app_undeclared"), "{found:?}");
         assert_eq!(found.get("real_app_card_text"), Some(&Layout::Module));
+        assert_eq!(found.get("real_app_board_specs"), Some(&Layout::Module));
         let good =
             "binary(real_app_files) | binary(=it) & test(/^real_app_(card_text|board_specs)::/)";
         assert_eq!(
@@ -4762,6 +4949,10 @@ GATE_FLAKES=/owned/flakes
                 .any(|p| p.contains("real_app_files is in both")),
             "{problems:?}"
         );
+        // A program may be a folder with its own `main.rs`.
+        put("real_app_folder/main.rs");
+        let (found, _) = real_app_suites_found(tests);
+        assert_eq!(found.get("real_app_folder"), Some(&Layout::Program));
     }
 
     /// A file a crate compiles in is a Rust change, whatever its suffix or directory; the app's
@@ -5380,8 +5571,10 @@ GATE_FLAKES=/owned/flakes
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, text).unwrap();
         }
-        // A push to main runs every other job, so its plan is the every-job plan; its macOS rule
-        // still judges the change alone.
+        // A push to main with no green run of main to plan from runs every other job, so its plan
+        // is the every-job plan; its macOS rule still judges the change alone. A push planned from
+        // a green run is a pull request's case (`a_push_from_a_green_run_runs_only_what_it_reaches`
+        // below).
         let every = every_job_plan(&pkgs, "push");
         // (case, changed paths, mac_crates on a pull request and on a push, mac_in_nightly)
         let cases: &[(&str, &[&str], bool, bool)] = &[
@@ -5458,6 +5651,95 @@ GATE_FLAKES=/owned/flakes
             "{by_hand:?}"
         );
         assert_eq!(by_hand["mac_in_nightly"], "false", "{by_hand:?}");
+    }
+
+    /// A push to main planned from the newest green push run of main runs what the change since
+    /// that run's head reaches, as a pull request does: a docs merge no Rust and no macOS job, a
+    /// merge under xtask or `.github/` every job. A push with no green run to plan from runs every
+    /// job; its macOS job follows the change before..HEAD (`push_mac_rule`).
+    #[test]
+    fn a_push_from_a_green_run_runs_only_what_it_reaches() {
+        let pkgs = real();
+        let tree = tempfile::tempdir().unwrap();
+        let files: &[(&str, &str)] = &[
+            (HOSTED_GATE_WORKFLOW, "name: hosted gate\n"),
+            (".github/workflows/nightly.yml", "name: nightly\n"),
+            ("xtask/src/ci_job.rs", "pub fn plain() {}\n"),
+            ("docs/notes.md", "Notes.\n"),
+        ];
+        for (path, text) in files {
+            let at = tree.path().join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let jobs = [
+            "lint",
+            "test",
+            "tauri_suites",
+            "frontend_static",
+            "frontend_unit",
+            "mac_crates",
+        ];
+        // (case, the paths changed since the green run's head, the jobs that run)
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            ("a docs merge", &["docs/notes.md"], &[]),
+            (
+                "a merge under xtask",
+                &["xtask/src/ci_job.rs"],
+                &[
+                    "lint",
+                    "test",
+                    "tauri_suites",
+                    "frontend_static",
+                    "frontend_unit",
+                ],
+            ),
+            (
+                "a merge of the hosted gate's workflow",
+                &[HOSTED_GATE_WORKFLOW],
+                &[
+                    "lint",
+                    "test",
+                    "tauri_suites",
+                    "frontend_static",
+                    "frontend_unit",
+                    "mac_crates",
+                ],
+            ),
+            (
+                "a merge under .github/ that is not the hosted gate",
+                &[".github/workflows/nightly.yml"],
+                &[
+                    "lint",
+                    "test",
+                    "tauri_suites",
+                    "frontend_static",
+                    "frontend_unit",
+                ],
+            ),
+        ];
+        for (case, changed, runs) in cases {
+            let changed: Vec<String> = changed.iter().map(|s| (*s).to_owned()).collect();
+            let change = plan(&pkgs, &changed);
+            let rule = mac_rule(tree.path(), &pkgs, None, &change, &changed);
+            let o = outputs_by(&pkgs, &change, &rule);
+            for job in jobs {
+                assert_eq!(
+                    o[job],
+                    runs.contains(&job).to_string(),
+                    "{case}: {job}: {o:?}"
+                );
+            }
+            let every = change.everything.is_some();
+            assert_eq!(every, !runs.is_empty(), "{case}: {:?}", change.everything);
+            if every {
+                assert_eq!(o["test_packages"], "--workspace", "{case}");
+            }
+        }
+        let every = outputs_by(&pkgs, &every_job_plan(&pkgs, "push"), &MacRule::Every);
+        for job in jobs {
+            assert_eq!(every[job], "true", "no green run: {job}: {every:?}");
+        }
     }
 
     /// What a file check reads beyond the working tree: a gate the change removed reads at the

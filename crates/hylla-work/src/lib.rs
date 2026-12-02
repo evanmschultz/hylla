@@ -1621,7 +1621,7 @@ pub struct NewCard {
 pub struct WorkNodeVersion {
     /// The node as that version reads.
     pub node: WorkNode,
-    /// When it was current; `version_end == None` is HEAD.
+    /// When it was current; `snapshot_end == None` is HEAD.
     pub window: SnapshotWindow,
 }
 
@@ -2671,7 +2671,7 @@ impl ColumnGuard {
             (
                 self.id.clone(),
                 VeracityAnchor {
-                    expected_version_start: row.version.version_start,
+                    expected_snapshot_start: row.version.snapshot_start,
                     expected_content_hash: row.core.content_fingerprint(),
                 },
             )
@@ -2949,7 +2949,7 @@ fn addressed_route(row: &Node) -> Result<hylla_storage::WorkAddressedRoute, Work
     }
     Ok(hylla_storage::WorkAddressedRoute {
         node_id: row.core.id.clone(),
-        version_start: row.version.version_start,
+        snapshot_start: row.version.snapshot_start,
         validation_content: payload.to_string(),
         recipients: recipients.into_iter().collect(),
     })
@@ -3463,12 +3463,12 @@ impl WorkGraph {
             let is_receipt_source = source_windows.get(&row.core.id).is_some_and(|windows| {
                 windows.iter().any(|window| {
                     window
-                        .version_end
-                        .is_none_or(|end| row.version.version_start < end)
+                        .snapshot_end
+                        .is_none_or(|end| row.version.snapshot_start < end)
                         && row
                             .version
-                            .version_end
-                            .is_none_or(|end| window.version_start < end)
+                            .snapshot_end
+                            .is_none_or(|end| window.snapshot_start < end)
                 })
             });
             if row.core.kind != WorkNodeKind::Receipt.as_str() && !carries_receipt {
@@ -3512,28 +3512,28 @@ impl WorkGraph {
             }
             routes.push(hylla_storage::WorkReceiptRoute {
                 node_id: row.core.id,
-                version_start: row.version.version_start,
+                snapshot_start: row.version.snapshot_start,
                 recipient: record.to,
             });
         }
         for (id, edges) in source_windows {
             let mut windows = validated_windows.remove(&id).unwrap_or_default();
-            windows.sort_unstable_by_key(|window| window.version_start);
+            windows.sort_unstable_by_key(|window| window.snapshot_start);
             for edge in edges {
-                let mut covered_until = edge.version_start;
+                let mut covered_until = edge.snapshot_start;
                 let mut covered = false;
                 for window in &windows {
-                    if window.version_start > covered_until {
+                    if window.snapshot_start > covered_until {
                         break;
                     }
-                    match window.version_end {
+                    match window.snapshot_end {
                         None => {
                             covered = true;
                             break;
                         }
                         Some(end) => {
                             covered_until = covered_until.max(end);
-                            if edge.version_end.is_some_and(|end| covered_until >= end) {
+                            if edge.snapshot_end.is_some_and(|end| covered_until >= end) {
                                 covered = true;
                                 break;
                             }
@@ -5049,7 +5049,7 @@ impl WorkGraph {
                     },
                     CasExpectation {
                         node_id: id.clone(),
-                        expected_version_start: window.version_start,
+                        expected_snapshot_start: window.snapshot_start,
                         intent: if riders.is_empty() && guarded.is_none() {
                             CasIntent::InitializeContent {
                                 expected: InitializeContentExpected::Missing,
@@ -5510,7 +5510,7 @@ impl WorkGraph {
             anchors.insert(
                 id.clone(),
                 RetireAnchor {
-                    expected_version_start: row.version.version_start,
+                    expected_snapshot_start: row.version.snapshot_start,
                     expected_content_hash: row.core.content_fingerprint(),
                 },
             );
@@ -5576,7 +5576,7 @@ impl WorkGraph {
                     },
                     CasExpectation {
                         node_id: expected.id.clone(),
-                        expected_version_start: anchors[&expected.id].expected_version_start,
+                        expected_snapshot_start: anchors[&expected.id].expected_snapshot_start,
                         intent: CasIntent::Retire {
                             anchors: anchors.clone(),
                             absent: absent.clone(),
@@ -5768,7 +5768,7 @@ impl WorkGraph {
             // at; a mark read before that row would aim too low.
             let advanced = match &expect.intent {
                 CasIntent::VeracityWrite { anchors } | CasIntent::CreateGroup { anchors, .. } => {
-                    anchors.values().map(|a| a.expected_version_start).max()
+                    anchors.values().map(|a| a.expected_snapshot_start).max()
                 }
                 _ => None,
             };
@@ -5795,7 +5795,7 @@ impl WorkGraph {
                         })?;
                         Ok(hylla_storage::WorkReceiptRoute {
                             node_id: row.core.id.clone(),
-                            version_start: row.version.version_start,
+                            snapshot_start: row.version.snapshot_start,
                             recipient: record.to,
                         })
                     })
@@ -5908,12 +5908,12 @@ impl WorkGraph {
         }
         let content = encode(id, &Payload::of(&updated))?;
 
-        // The one guarded intent whose gate is version_start AND content
+        // The one guarded intent whose gate is snapshot_start AND content
         // fingerprint with a mandatory advance: a work row has no locator for a
         // region anchor, and each version's content carries its own uuid, so the
         // fingerprint pins the exact version the caller read.
         let anchor = VeracityAnchor {
-            expected_version_start: current.version.version_start,
+            expected_snapshot_start: current.version.snapshot_start,
             expected_content_hash: current.core.content_fingerprint(),
         };
         let (_, landed) = self
@@ -5945,7 +5945,7 @@ impl WorkGraph {
                     },
                     CasExpectation {
                         node_id: id.clone(),
-                        expected_version_start: current.version.version_start,
+                        expected_snapshot_start: current.version.snapshot_start,
                         intent: CasIntent::VeracityWrite {
                             anchors: BTreeMap::from([(id.clone(), anchor.clone())]),
                         },
@@ -6456,7 +6456,7 @@ impl WorkGraph {
         // so dropping a link costs what the drop names, never the board's history.
         let mut opened_by_link = BTreeMap::<Snapshot, Option<WorkNode>>::new();
         for edge in &unwanted {
-            let start = edge.version.version_start;
+            let start = edge.version.snapshot_start;
             if opened_by_link.contains_key(&start) {
                 continue;
             }
@@ -6465,7 +6465,7 @@ impl WorkGraph {
                 .nodes_by_ids_at(&self.scope, std::slice::from_ref(&card.id), start)
                 .try_collect()
                 .await?;
-            let version = match rows.iter().find(|row| row.version.version_start == start) {
+            let version = match rows.iter().find(|row| row.version.snapshot_start == start) {
                 Some(row) => Some(decode(row)?),
                 None => None,
             };
@@ -6475,7 +6475,7 @@ impl WorkGraph {
             .into_iter()
             .filter(|e| {
                 opened_by_link
-                    .get(&e.version.version_start)
+                    .get(&e.version.snapshot_start)
                     .and_then(Option::as_ref)
                     .is_some_and(|v| links_item(&v.links, &e.to))
             })
@@ -6608,13 +6608,13 @@ impl WorkGraph {
             anchors.insert(
                 read.id.clone(),
                 VeracityAnchor {
-                    expected_version_start: current.version.version_start,
+                    expected_snapshot_start: current.version.snapshot_start,
                     expected_content_hash: current.core.content_fingerprint(),
                 },
             );
             currents.push(current);
         }
-        let first_start = anchors[&first].expected_version_start;
+        let first_start = anchors[&first].expected_snapshot_start;
         for rider in &riders {
             for (edge, target) in &rider.links {
                 // A link to a node this same write creates takes its kind from
@@ -6703,7 +6703,7 @@ impl WorkGraph {
                 let expect = match &created {
                     Some(gated) => CasExpectation {
                         node_id: gated.clone(),
-                        expected_version_start: window.version_start,
+                        expected_snapshot_start: window.snapshot_start,
                         intent: CasIntent::CreateGroup {
                             anchors: anchors.clone(),
                             moves: moves
@@ -6715,7 +6715,7 @@ impl WorkGraph {
                     },
                     None => CasExpectation {
                         node_id: first.clone(),
-                        expected_version_start: first_start,
+                        expected_snapshot_start: first_start,
                         intent: CasIntent::VeracityWrite {
                             anchors: anchors.clone(),
                         },
@@ -6773,7 +6773,7 @@ impl WorkGraph {
         let anchors = BTreeMap::from([(
             stored.core.id.clone(),
             VeracityAnchor {
-                expected_version_start: stored.version.version_start,
+                expected_snapshot_start: stored.version.snapshot_start,
                 expected_content_hash: stored.core.content_fingerprint(),
             },
         )]);
@@ -6789,7 +6789,7 @@ impl WorkGraph {
                     },
                     CasExpectation {
                         node_id: stored.core.id.clone(),
-                        expected_version_start: stored.version.version_start,
+                        expected_snapshot_start: stored.version.snapshot_start,
                         intent: CasIntent::VeracityWrite {
                             anchors: anchors.clone(),
                         },
@@ -7010,7 +7010,7 @@ impl WorkGraph {
                 })
             })
             .collect::<Result<Vec<_>, WorkError>>()?;
-        history.sort_by_key(|v| v.window.version_start);
+        history.sort_by_key(|v| v.window.snapshot_start);
         Ok(history)
     }
 
@@ -7055,7 +7055,7 @@ impl WorkGraph {
         for row in &rows {
             let earlier = first
                 .get(&row.core.id)
-                .is_none_or(|held| row.version.version_start < held.version.version_start);
+                .is_none_or(|held| row.version.snapshot_start < held.version.snapshot_start);
             if earlier {
                 first.insert(row.core.id.clone(), row);
             }
@@ -8080,7 +8080,7 @@ mod tests {
                     },
                     CasExpectation {
                         node_id: id.clone(),
-                        expected_version_start: window.version_start,
+                        expected_snapshot_start: window.snapshot_start,
                         intent: CasIntent::InitializeContent {
                             expected: InitializeContentExpected::Missing,
                             requires_open: BTreeSet::new(),

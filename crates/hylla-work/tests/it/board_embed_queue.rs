@@ -60,7 +60,7 @@ async fn queue(file: &SqliteStorage) -> BTreeMap<NodeId, i64> {
         .expect("page");
     let rows: BTreeMap<NodeId, i64> = page
         .iter()
-        .map(|row| (row.node_id.clone(), row.version_start.value()))
+        .map(|row| (row.node_id.clone(), row.snapshot_start.value()))
         .collect();
     assert_eq!(rows.len(), page.len(), "one row per node: {page:?}");
     let counts = file
@@ -180,7 +180,7 @@ async fn one_comment(work: &WorkGraph, card: &NodeId, i: usize) {
         .expect("comment");
 }
 
-/// `(rows in nodes, rows with a version_end)`, read raw.
+/// `(rows in nodes, rows with a snapshot_end)`, read raw.
 fn node_rows(path: &Utf8Path) -> (i64, i64) {
     raw(path)
         .query_row(

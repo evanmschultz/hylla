@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::lsp::imports::UnresolvedImport;
 use crate::report::{
-    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, EmbeddingReceiptSeed,
+    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, DocLinkReport, EmbeddingReceiptSeed,
     EmbeddingRuleProvenance, EmbeddingRunReportError, ImplementsGap, IngestReport, ReExportGap,
     ServerWithoutReadySignal, SkippedFile, UnchangedReport, UnservedLanguage,
 };
@@ -72,6 +72,10 @@ pub(crate) struct ReceiptSeed {
     /// predates it rewrote every row, so it kept none.
     #[serde(default)]
     pub(crate) unchanged: UnchangedReport,
+    /// Defaulted for the same reason as `unserved_languages`: a binary that
+    /// predates it read no link.
+    #[serde(default)]
+    pub(crate) doc_links: DocLinkReport,
     /// What this ingest's vectors were made under. Defaulted to unrecorded,
     /// which the next ingest reads as "unknown" and so keeps no row.
     #[serde(default)]
@@ -228,6 +232,7 @@ pub(crate) fn assemble_report(
         carried_summary_vectors: seed.carried_summary_vectors,
         unresolved_imports: seed.unresolved_imports,
         unchanged: seed.unchanged,
+        doc_links: seed.doc_links,
         // The pipeline sets these from the call itself; a receipt holds neither.
         ignore_patterns: Vec::new(),
         files_ignored_by_call: 0,
@@ -320,6 +325,7 @@ mod tests {
         assert_eq!(seed.carried_summary_vectors, 0);
         assert!(seed.unresolved_imports.is_empty(), "{seed:?}");
         assert_eq!(seed.unchanged, UnchangedReport::default());
+        assert_eq!(seed.doc_links, DocLinkReport::default());
     }
 
     /// A resumed ingest reports the same `implements` gap the interrupted one
@@ -420,6 +426,7 @@ mod tests {
             carried_summary_vectors,
             unresolved_imports: Vec::new(),
             unchanged: UnchangedReport::default(),
+            doc_links: DocLinkReport::default(),
             embedding_declaration: EmbeddingDeclaration::default(),
             kept_against: None,
         }
@@ -491,8 +498,8 @@ mod tests {
         assert_eq!(decoded.kept_against, None);
     }
 
-    /// A resumed ingest names the same unresolved imports and the same kept
-    /// rows the interrupted one found: the resume asks no server and reads no
+    /// A resumed ingest names the same unresolved imports, the same kept rows
+    /// and the same link counts the interrupted one found: the resume asks no server and reads no
     /// prior graph, so the seed is the only place either survives the crash.
     #[test]
     fn unresolved_imports_and_kept_rows_survive_the_checkpoint_into_the_report() {
@@ -507,9 +514,16 @@ mod tests {
             nodes: 40,
             edges: 70,
         };
+        let doc_links = DocLinkReport {
+            outside_artifact: 1,
+            with_scheme: 2,
+            self_links: 3,
+            anchor_misses: 4,
+        };
         let seed = ReceiptSeed {
             unresolved_imports: vec![unresolved.clone()],
             unchanged,
+            doc_links,
             ..seed_carrying(0)
         };
         let decoded = decode_seed(&encode_seed(&seed).expect("encode")).expect("decode");
@@ -517,6 +531,7 @@ mod tests {
             assemble_report(decoded, ApplyReport::default(), applied(0)).expect("assemble");
         assert_eq!(report.unresolved_imports, [unresolved]);
         assert_eq!(report.unchanged, unchanged);
+        assert_eq!(report.doc_links, doc_links);
     }
 
     fn applied(embedded: u64) -> EmbeddingApplyReport {

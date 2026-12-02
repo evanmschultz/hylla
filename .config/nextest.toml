@@ -63,9 +63,10 @@ test-threads = "num-cpus"
 filter = 'package(hylla-foundation)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 threads-required = 4
+test-group = 'real-server'
 
-# Two groups of tests run one at a time, so one never competes with another for the cores it
-# measures (developer, 2026-11-13). A group bounds its members against each other only; every other
+# Three groups of tests run one at a time, so one never competes with another for the cores it
+# measures (developer, 2026-11-13), and real language servers start one test at a time. A group bounds its members against each other only; every other
 # test still runs beside them. Each filter names exact targets and tests, and
 # `xtask/tests/nextest_groups.rs` fails when one no longer exists in the tree.
 #
@@ -80,14 +81,29 @@ threads-required = 4
 # dead daemon's typed error, the agent start deadline and stop, the land-forward retry wait, a
 # search answering while work.db is held, and the run service tests' helper killing a hung child.
 # They run in every round that reaches them, one at a time.
+#
+# REAL-SERVER: every test that starts a real language server (rust-analyzer, gopls, tsc), in this
+# process or in a child `hylla ingest`, including the foundation suite. Each index starts on its own cores
+# and a server that misses its ready deadline fails the test, so at most one such test runs in a run.
+# Each filter below also weighs its test at two slots, so `xtask/tests/nextest_groups.rs` reads it.
 [test-groups]
 timing = { max-threads = 1 }
 deadline = { max-threads = 1 }
+real-server = { max-threads = 1 }
 
-# The board-size budgets: the 3500-card read budget and the write cost take 40 to 70 s under load,
-# close to the kill; the 500-card read and the seed check share their fixture.
+# The board-size read budgets: the rows and steps each hot read and keyword search reads, on boards
+# of up to 3,500 cards. The same module's ratchets on the bytes and rows a write stores, and its
+# seed check, run in every round.
 [[profile.default.overrides]]
-filter = 'package(=hylla-work) & binary(=it) & test(/^board_size_budget::/)'
+filter = '''package(=hylla-work) & binary(=it) & (
+    test(=board_size_budget::each_hot_read_stays_within_its_row_budget_at_500_cards)
+    | test(=board_size_budget::each_hot_read_stays_within_its_row_budget_at_3500_cards)
+    | test(=board_size_budget::a_compact_keyword_search_reads_its_one_card_at_any_board_size)
+    | test(=board_size_budget::a_compact_keyword_page_reads_its_own_cards_alone_at_any_board_size)
+    | test(=board_size_budget::a_legacy_prefix_search_also_reads_a_row_whose_stored_uuid_begins_with_the_typed_characters)
+    | test(=board_size_budget::a_search_that_finds_nothing_costs_the_same_whatever_the_threads_hold)
+    | test(=board_size_budget::short_prefix_search_cost_on_each_format)
+)'''
 test-group = 'timing'
 
 # Deadline: each search must answer within 2 s while work.db is held.
@@ -294,6 +310,7 @@ filter = '''package(=hylla-ingest) & kind(lib) & (
     | test(=pipeline::tests::unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it)
 )'''
 threads-required = 2
+test-group = 'real-server'
 
 # Integration tests that ingest a fixture with a real rust-analyzer session.
 [[profile.default.overrides]]
@@ -305,6 +322,7 @@ filter = '''package(=hylla-ingest) & binary(=it) & (
     | test(/^reingest_parity::/)
 )'''
 threads-required = 2
+test-group = 'real-server'
 
 [[profile.default.overrides]]
 filter = '''package(=hylla-ingest) & binary(=it) & (
@@ -312,6 +330,7 @@ filter = '''package(=hylla-ingest) & binary(=it) & (
     | test(=pipeline::retained_caller_reversioned_target_update_route)
 )'''
 threads-required = 2
+test-group = 'real-server'
 
 # A real `hylla ingest`, whose shipped declarations start the fixture's language servers.
 [[profile.default.overrides]]
@@ -322,6 +341,29 @@ filter = '''package(=hylla-cli) & binary(=it) & (
     | test(/^serve_prompt_profile_pin::/)
 )'''
 threads-required = 2
+test-group = 'real-server'
+
+# The other `hylla` program tests that ingest a Rust crate or a TypeScript project with the shipped
+# server, and the scripted-agent tests that do so in their setup.
+[[profile.default.overrides]]
+filter = '''package(=hylla-cli) & binary(=it) & (
+    test(/^fresh_install_ingest::/)
+    | test(/^ingest_config_embedding_units::/)
+    | test(/^ingest_parse_refuse_three_hosts::/)
+    | test(/^ingest_split_oversized::/)
+    | test(/^ingest_typescript_tsc_lsp::/)
+    | test(/^one_node_agents::/)
+    | test(/^scripted_agent_drain::/)
+    | test(/^search_after_cli_ingest::/)
+    | test(/^serve_surface_kinds::/)
+    | test(/^shipped_projections_gate::/)
+    | test(=workflow_run_command::a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path)
+    | test(=workflow_run_command::a_fresh_install_runs_enrich_through_the_seeded_route_with_its_model_in_argv)
+    | test(=workflow_run_command::a_fresh_install_runs_the_shipped_enrichment_definition_by_name)
+    | test(=workflow_run_command::live_seeded_enrichment_route_runs_real_claude_on_subscription)
+)'''
+threads-required = 2
+test-group = 'real-server'
 
 # `hylla_test_support::build_scripted_*_agent` runs `cargo build` for its agent binary when it is
 # older than its source.

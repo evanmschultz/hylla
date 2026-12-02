@@ -266,7 +266,7 @@ pub(crate) fn write_routes(
         conn.execute(
             "INSERT INTO work_receipt_routes (scope_kind,artifact_id,branch,node_id,snapshot_start,recipient)
              VALUES (?,?,?,?,?,?) ON CONFLICT(scope_kind,artifact_id,branch,node_id,snapshot_start) DO UPDATE SET recipient=excluded.recipient",
-            (kind, artifact, branch, route.node_id.as_str(), route.version_start.value(), &route.recipient),
+            (kind, artifact, branch, route.node_id.as_str(), route.snapshot_start.value(), &route.recipient),
         )?;
     }
     Ok(())
@@ -294,10 +294,10 @@ pub(crate) fn write_addressed_routes(
     routes: &[hylla_storage::WorkAddressedRoute],
 ) -> Result<(), SqliteError> {
     for route in routes {
-        conn.execute("DELETE FROM work_addressed_routes WHERE scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND snapshot_start=?", (kind,artifact,branch,route.node_id.as_str(),route.version_start.value()))?;
-        conn.execute("INSERT INTO work_addressed_versions(scope_kind,artifact_id,branch,node_id,snapshot_start,validation_content) VALUES(?,?,?,?,?,?) ON CONFLICT(scope_kind,artifact_id,branch,node_id,snapshot_start) DO UPDATE SET validation_content=excluded.validation_content", (kind,artifact,branch,route.node_id.as_str(),route.version_start.value(),&route.validation_content))?;
+        conn.execute("DELETE FROM work_addressed_routes WHERE scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND snapshot_start=?", (kind,artifact,branch,route.node_id.as_str(),route.snapshot_start.value()))?;
+        conn.execute("INSERT INTO work_addressed_versions(scope_kind,artifact_id,branch,node_id,snapshot_start,validation_content) VALUES(?,?,?,?,?,?) ON CONFLICT(scope_kind,artifact_id,branch,node_id,snapshot_start) DO UPDATE SET validation_content=excluded.validation_content", (kind,artifact,branch,route.node_id.as_str(),route.snapshot_start.value(),&route.validation_content))?;
         for recipient in &route.recipients {
-            conn.execute("INSERT INTO work_addressed_routes(scope_kind,artifact_id,branch,node_id,snapshot_start,recipient) VALUES(?,?,?,?,?,?)", (kind,artifact,branch,route.node_id.as_str(),route.version_start.value(),recipient))?;
+            conn.execute("INSERT INTO work_addressed_routes(scope_kind,artifact_id,branch,node_id,snapshot_start,recipient) VALUES(?,?,?,?,?,?)", (kind,artifact,branch,route.node_id.as_str(),route.snapshot_start.value(),recipient))?;
         }
     }
     Ok(())
@@ -332,7 +332,7 @@ mod tests {
         node.core.kind = "work.comment".into();
         let route = WorkAddressedRoute {
             node_id: node.core.id.clone(),
-            version_start: node.version.version_start,
+            snapshot_start: node.version.snapshot_start,
             validation_content: "{}".into(),
             recipients: vec!["reader".into()],
         };
@@ -420,14 +420,14 @@ mod tests {
             let id = node.core.id.clone();
             let route = WorkAddressedRoute {
                 node_id: id.clone(),
-                version_start: at,
+                snapshot_start: at,
                 validation_content: "{}".into(),
                 recipients: vec!["reader".into()],
             };
             let changes = make_changeset(scope.clone(), vec![node]);
             let expect = CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: at,
+                expected_snapshot_start: at,
                 intent: CasIntent::CreateGroup {
                     anchors: BTreeMap::new(),
                     moves: BTreeMap::new(),
@@ -451,7 +451,7 @@ mod tests {
             let mut wrong_id = route.clone();
             wrong_id.node_id = make_node(&artifact, "wrong-item", at.value()).core.id;
             let mut wrong_version = route.clone();
-            wrong_version.version_start = Snapshot::committed(2).expect("wrong pin");
+            wrong_version.snapshot_start = Snapshot::committed(2).expect("wrong pin");
             for (case, batch, routes) in [
                 ("eviction", evicting, vec![route.clone()]),
                 (
@@ -604,7 +604,7 @@ mod tests {
         let id = node.core.id.clone();
         let route = WorkReceiptRoute {
             node_id: id.clone(),
-            version_start: at,
+            snapshot_start: at,
             recipient: "reader".into(),
         };
         let edge = Edge {
@@ -624,7 +624,7 @@ mod tests {
         changes.edges.push(edge);
         let expect = CasExpectation {
             node_id: id.clone(),
-            expected_version_start: at,
+            expected_snapshot_start: at,
             intent: CasIntent::CreateGroup {
                 anchors: BTreeMap::new(),
                 moves: BTreeMap::new(),
@@ -638,7 +638,7 @@ mod tests {
         existing.core.kind = "work.receipt".into();
         let existing_route = WorkReceiptRoute {
             node_id: existing.core.id.clone(),
-            version_start: existing.version.version_start,
+            snapshot_start: existing.version.snapshot_start,
             recipient: "original-reader".into(),
         };
         storage
@@ -699,7 +699,7 @@ mod tests {
         wrong.node_id = changes.edges[0].to.clone();
         invalid.push(("wrong route identity", changes.clone(), vec![wrong]));
         let mut wrong = route.clone();
-        wrong.version_start = Snapshot::committed(1).expect("wrong version");
+        wrong.snapshot_start = Snapshot::committed(1).expect("wrong version");
         invalid.push(("wrong route version", changes.clone(), vec![wrong]));
         let mut batch = changes.clone();
         batch.edges[0].from = make_node(&artifact, "other-source", at.value()).core.id;
@@ -817,7 +817,7 @@ mod tests {
         node.core.kind = "work.receipt".into();
         let route = WorkReceiptRoute {
             node_id: node.core.id.clone(),
-            version_start: at,
+            snapshot_start: at,
             recipient: "reader".into(),
         };
         let initial = storage
@@ -887,7 +887,7 @@ mod tests {
         assert_eq!(stored, 1);
         let foreign_route = WorkReceiptRoute {
             node_id: make_node(&artifact, "foreign-route", at.value()).core.id,
-            version_start: at,
+            snapshot_start: at,
             recipient: "other-reader".into(),
         };
         assert!(

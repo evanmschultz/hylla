@@ -30,12 +30,12 @@ use crate::snapshot::SnapshotWindow;
 
 /// Deterministic xxHash64 fingerprint of a node's CONTENT-defining fields — the
 /// second CAS anchor a locator-less paper root has, keyed alongside
-/// `version_start` on the [`crate::ChangeSet`] `VeracityWrite` path.
+/// `snapshot_start` on the [`crate::ChangeSet`] `VeracityWrite` path.
 ///
-/// WHY it exists: `version_start` alone is NOT a sufficient CAS token for a
-/// veracity write. A same-`version_start` in-place re-apply (the idempotent /
+/// WHY it exists: `snapshot_start` alone is NOT a sufficient CAS token for a
+/// veracity write. A same-`snapshot_start` in-place re-apply (the idempotent /
 /// crash wipe+redo path) mutates a paper root's content WITHOUT advancing the
-/// snapshot, so a stale-read veracity CAS gated on `version_start` only would
+/// snapshot, so a stale-read veracity CAS gated on `snapshot_start` only would
 /// pass and clobber the concurrent re-ingest. A code node closes
 /// this via its locator's `region_hash`; a paper root has no locator, so this
 /// content fingerprint IS its region-hash analog (the GDD anchor idiom).
@@ -46,7 +46,7 @@ use crate::snapshot::SnapshotWindow;
 /// `col` excluded, see the locator block below). It
 /// DELIBERATELY excludes `veracity` and `enrichment`: those are the grafted
 /// weights (`apply_cas` carries the open row's values forward), so a legitimate
-/// in-place enrichment/veracity submit at the same `version_start` must NOT read
+/// in-place enrichment/veracity submit at the same `snapshot_start` must NOT read
 /// as content drift, and the veracity write itself changes `veracity` (folding
 /// it in would make the CAS self-defeatingly always-mismatch).
 ///
@@ -81,7 +81,7 @@ pub fn content_fingerprint(
         Some(l) => {
             buf.push(1);
             // `file_path` IS structural content: a re-ingest that relocates a
-            // node to a new path rewrites it, so a same-`version_start`
+            // node to a new path rewrites it, so a same-`snapshot_start`
             // in-place move must read as content drift and reject a stale
             // VeracityWrite CAS — folding the path in is what makes it. `start_
             // line/col`/`end_line/col` are excluded as DERIVED/REDUNDANT, NOT as
@@ -136,6 +136,14 @@ pub const SLOT_ANCHOR_KIND: &str = "registry.SlotAnchor";
 /// [`NodeCore::embedding_eligibility`] would report
 /// [`EmbeddingIneligibleReason::NoContent`] for a file that HAS bytes.
 pub const SOURCE_FILE_KIND: &str = "file.Source";
+
+/// The kind prefix of every lock file node, `build.Lockfile.<tag>`.
+///
+/// Public because the lock file surface mints its kinds under it and
+/// [`NodeCore::embedding_eligibility`] refuses every one of them: the developer
+/// ruled that a lock file is never enriched, with no embedding and no summary,
+/// only graph navigation.
+pub const LOCKFILE_KIND_PREFIX: &str = "build.Lockfile.";
 
 /// Whether a node may enter the structural-exit content-embedding pass.
 ///
@@ -208,6 +216,10 @@ pub enum EmbeddingIneligibleReason {
     /// would be a confident falsehood; the omission is a decode failure and is
     /// reported as one.
     NonUtf8Source,
+    /// A lock file, by its kind (`LOCKFILE_KIND_PREFIX`): read as a package
+    /// graph, never embedded however much text it holds. Like `Bookkeeping`,
+    /// it wins over content and locator.
+    LockFile,
     /// The node's language declares its parser kind a container or graph-only,
     /// so its raw content never becomes a content vector however much text it
     /// holds. Decided by the per-language declaration, never by
@@ -297,7 +309,7 @@ pub enum NodeError {
         expected_prefix: String,
     },
     /// Propagated from the node's [`SnapshotWindow`] — a negative
-    /// `version_start` or a non-forward closed window, caught at the write
+    /// `snapshot_start` or a non-forward closed window, caught at the write
     /// boundary (rides [`crate::ChangeSet::validate`]). See
     /// [`SnapshotWindow::validate`].
     #[error("node version window invalid: {0}")]
@@ -537,7 +549,7 @@ impl NodeCore {
     /// content anchor. The caller-side counterpart to the gate's
     /// row-derived hash: a retraction-pipeline writer reads a paper root, calls
     /// this on what it read, and passes the result as its CAS expectation so a
-    /// concurrent same-`version_start` content mutation is caught, never
+    /// concurrent same-`snapshot_start` content mutation is caught, never
     /// clobbered.
     #[must_use]
     pub fn content_fingerprint(&self) -> HashHex {
@@ -557,18 +569,20 @@ impl NodeCore {
     /// 1. `kind ==` [`SLOT_ANCHOR_KIND`], by exact full-kind equality and never
     ///    a prefix match ⇒ `Ineligible(Bookkeeping)` ALWAYS, even for a
     ///    malformed anchor carrying content and/or a locator.
-    /// 2. `content: Some(non-whitespace)` ⇒ `Eligible`.
-    /// 3. `content: Some(empty | whitespace-only)` ⇒ `Ineligible(NoContent)`
+    /// 2. `kind` under [`LOCKFILE_KIND_PREFIX`] ⇒ `Ineligible(LockFile)`
+    ///    ALWAYS: a lock file's whole-file locator never reaches the provider.
+    /// 3. `content: Some(non-whitespace)` ⇒ `Eligible`.
+    /// 4. `content: Some(empty | whitespace-only)` ⇒ `Ineligible(NoContent)`
     ///    EVEN IF a locator exists: `Some("")` explicitly asserts the node's own
     ///    text IS empty, so falling through to the locator would embed bytes the
     ///    node declared it does not carry.
-    /// 4. `content: None` + locator with `start_byte < end_byte` ⇒ `Eligible`
+    /// 5. `content: None` + locator with `start_byte < end_byte` ⇒ `Eligible`
     ///    (the mainline `doc.Section` shape); no locator, or an
     ///    empty/degenerate range ⇒ `Ineligible(NoContent)` — EXCEPT for
     ///    [`SOURCE_FILE_KIND`], whose producer blanks `content` only on a UTF-8
     ///    decode failure ⇒ `Ineligible(NonUtf8Source)`.
     ///
-    /// **Caller obligations (B1R).** Arm-4 `Eligible` REQUIRES resolving the
+    /// **Caller obligations (B1R).** Arm-5 `Eligible` REQUIRES resolving the
     /// EXACT locator-range bytes as embed input; `name`/`kind` substitution
     /// would persist a fabricated vector, and non-UTF-8 bytes there MUST yield a
     /// typed reported per-item outcome, never `from_utf8_lossy` (see
@@ -579,10 +593,13 @@ impl NodeCore {
     #[must_use]
     pub fn embedding_eligibility(&self) -> EmbeddingEligibility {
         use EmbeddingEligibility::{Eligible, Ineligible};
-        use EmbeddingIneligibleReason::{Bookkeeping, NoContent, NonUtf8Source};
+        use EmbeddingIneligibleReason::{Bookkeeping, LockFile, NoContent, NonUtf8Source};
 
         if self.kind == SLOT_ANCHOR_KIND {
             return Ineligible(Bookkeeping);
+        }
+        if self.kind.starts_with(LOCKFILE_KIND_PREFIX) {
+            return Ineligible(LockFile);
         }
         match self.content.as_deref() {
             Some(c) if !c.trim().is_empty() => Eligible,
@@ -687,7 +704,7 @@ impl Validate for NodeCore {
 pub struct Node {
     /// Identity, kind, and locator.
     pub core: NodeCore,
-    /// The `(version_start, version_end)` lineage window this row is valid
+    /// The `(snapshot_start, snapshot_end)` lineage window this row is valid
     /// for.
     pub version: SnapshotWindow,
     /// Enrichment state, once the bottom-up summary pipeline has reached
@@ -1422,6 +1439,54 @@ mod tests {
     }
 
     #[test]
+    fn lock_file_kinds_are_never_embedded_table() {
+        // Rows: (kind, content, locator byte range, expected, why). Every
+        // `build.Lockfile.<tag>` is refused whatever it carries, by the
+        // prefix with its dot; a package node carries no text, so it is
+        // `NoContent`; a kind that only looks like a lock file keeps its
+        // structural answer.
+        const LOCK_FILE: EmbeddingEligibility =
+            EmbeddingEligibility::Ineligible(EmbeddingIneligibleReason::LockFile);
+        type Case = (&'static str, Option<&'static str>, Option<(u64, u64)>);
+        let cases: [(Case, EmbeddingEligibility, &str); 9] = [
+            (
+                ("build.Lockfile.Cargo", None, Some((0, 10))),
+                LOCK_FILE,
+                "whole file",
+            ),
+            (
+                ("build.Lockfile.Npm", None, Some((0, 10))),
+                LOCK_FILE,
+                "npm",
+            ),
+            (
+                ("build.Lockfile.Bun", Some("x"), None),
+                LOCK_FILE,
+                "content",
+            ),
+            (
+                ("build.Lockfile.Uv", Some("x"), Some((0, 10))),
+                LOCK_FILE,
+                "both",
+            ),
+            (("build.Lockfile.Pdm", None, None), LOCK_FILE, "nothing"),
+            (("deps.Package.npm", None, None), NO_CONTENT, "package"),
+            (("build.LockfileX", None, Some((0, 10))), ELIGIBLE, "no dot"),
+            (("ci.Workflow", None, Some((0, 10))), ELIGIBLE, "other"),
+            (
+                ("Build.Lockfile.Cargo", None, Some((0, 10))),
+                ELIGIBLE,
+                "case",
+            ),
+        ];
+        for ((kind, content, range), expected, why) in cases {
+            let node = shaped(kind, content, range);
+            assert_eq!(node.embedding_eligibility(), expected, "{why}");
+        }
+        assert_eq!(LOCKFILE_KIND_PREFIX, "build.Lockfile.");
+    }
+
+    #[test]
     fn non_utf8_source_file_is_not_reported_as_no_content() {
         // The producer shape a non-UTF-8 file exits ingest with
         // (hylla-ingest `builder::code::file_node`: locator-less, `content: None`
@@ -1487,8 +1552,8 @@ mod tests {
         let node = Node {
             core: node_core(),
             version: SnapshotWindow {
-                version_start: crate::snapshot::Snapshot::new(5),
-                version_end: Some(crate::snapshot::Snapshot::new(3)),
+                snapshot_start: crate::snapshot::Snapshot::new(5),
+                snapshot_end: Some(crate::snapshot::Snapshot::new(3)),
             },
             enrichment: None,
         };
@@ -1503,8 +1568,8 @@ mod tests {
         let node = Node {
             core: node_core(),
             version: SnapshotWindow {
-                version_start: crate::snapshot::Snapshot::new(-1),
-                version_end: None,
+                snapshot_start: crate::snapshot::Snapshot::new(-1),
+                snapshot_end: None,
             },
             enrichment: None,
         };

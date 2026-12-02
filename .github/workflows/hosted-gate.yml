@@ -7,9 +7,10 @@
 # THE JOBS, and what each runs. Each calls the repository's own entry point where one exists, so a
 # hosted run and a local run do the same thing.
 #   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
-#               change, the same map the local gate uses. A run by hand runs every job, and a
-#               push to main every job but mac-crates, which follows its rule below (`--event`
-#               other than `pull_request`).
+#               change, the same map the local gate uses: on a pull request the change from its
+#               base, less what THE CARRY below takes from an earlier run; on a push to main the
+#               change since the newest green push run of main (THE PUSH below). A run by hand
+#               runs every job (`--event` other than `pull_request` and `push`).
 #   quick       The format checks and the locked reads that `ci-job lint` runs first
 #               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
 #               point of its own), and `ci-job deps-security` when the map selects it.
@@ -29,23 +30,70 @@
 #               the check cannot read. Cargo.lock and the Cargo.toml files do not count by
 #               themselves: every builder builds a dependency change on macOS, on the developer's
 #               Mac, before the pull request, and the nightly runs the job whole. A push is
-#               judged on `before..HEAD` itself; a `before` that names no commit runs every
-#               package. Otherwise nightly.yml's mac-crates job runs it, for every package (the
+#               judged on the change since its base (THE PUSH), or, when every other job runs,
+#               on `before..HEAD` itself; a `before` that names no commit runs every package.
+#               Otherwise nightly.yml's mac-crates job runs it, for every package (the
 #               developer's ruling on card 8ea1e833). What no file check can see goes to the
 #               nightly too: a change outside a gated file that breaks code inside a gate
 #               elsewhere, and the platform's run-time checks. A run by hand runs it for every
 #               package.
 #   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here.
 #   gate        The fan-in.
+# THE CARRY. A push to a pull request runs only what changed since an earlier run passed it. The
+# changes job reads, with its own token (`actions: read`), this workflow's completed runs of the
+# pull request's branch, newest first, only those whose head is an ancestor of the new head, at
+# most ten. A job, a group that passes together (rust build, lsp tools and the six partitions,
+# all eight green), or one of frontend's two steps (each run by its own output, judged by the
+# step's own conclusion), is carried when its newest verdict in those runs is a pass on head E and
+# the map's plan of the change from E to the tree under test does not select it; main's changes
+# since E are in that change. A failure ends the walk; a skip, or a cancel together with its whole
+# run, says nothing, so a job carried once can be carried again from the run where it truly ran. A
+# pass on a run's second or later attempt is never carried, since every rerun is named on landing;
+# nor is a lint pass from a run that started on an earlier UTC day, since lint fails an advisory
+# ignore whose date has come. A carried job is skipped, and `gate` names it, or its half, in the
+# run's summary with E and the run. A job that runs runs its whole pull request scope. Never carried: `quick` (its scans judge advisories that
+# change with the world, and it takes a minute), anything on a push to main or a run by hand, and
+# anything after a change to this file, to xtask or to a path the map cannot place, since the map
+# selects every job for those. The plan is the pull request's own code, so the map's word is not
+# the only guard: before the plan is trusted, the changes job reads the changed paths with plain
+# git, and a change under .github/ or to a file the plan is built from (the Plan step names each),
+# or a git error, runs every job as a run by hand does, carries nothing and checks that each
+# selection is true. Any doubt carries nothing: a failed or partial API read, a force
+# push, a tree under test that is not the pull request's head merged into main, a main that changed
+# a file and changed it back (every commit of main's first-parent chain since E's merge-base, a
+# merge's own resolution included). xtask/src/gate_map/carry.rs holds the rule and its tests.
+# THE PUSH. A push to main runs only what changed since the newest push run of main that passed,
+# as a pull request runs what changed since its base. `gate-plan --since-green` reads, with the
+# same token, this workflow's completed push runs of main, newest first, at most twenty, and plans
+# from the head of the first whose own `gate` job passed on the run's first attempt and is an
+# ancestor of the pushed head (a run whose every job was skipped concludes `success` too, and a
+# rerun is named on landing). A red or cancelled run does not move that base, so a job red on
+# main, or a merge whose waiting run a newer push replaced, is judged again by the next run. When
+# that run started on an earlier UTC day, or its start cannot be read, lint and the dependency
+# scans run whatever the change reaches: lint fails an advisory ignore whose date has come, and
+# the scans judge advisories that change with the world. Any doubt runs every job: a `before`
+# that names no commit or is no ancestor (a force push), a failed API read, no green run among
+# the twenty, a change that cannot be measured. `gate` names the base in the run's summary.
+# xtask/src/gate_map/push_base.rs holds the rule and its tests.
+#
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
 # coverage and the foundation ratchet. nightly.yml runs some of them; the local gate runs the rest.
 #
 # THE BUILD CACHE. Each Rust job restores a cache of ~/.cargo's downloads and its build folders
 # (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
-# then of any. Only a push to main saves one (`SAVE_CACHE`), and nightly.yml's mac-crates job saves
-# mac-crates' under the same key, so a pull request always starts from main's newest build and
-# never writes. "Source times": a checkout gives every file a new modified
+# then of any. Only a push to main saves one (`SAVE_CACHE`), so a pull request always starts from
+# main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
+# keeps its newest entry, which the fallback key finds. A job saves only when its own build or
+# test step succeeded (the step its save names): a failed or cancelled step can stop a build half
+# done, and a half-built target/ recorded as built on its commit would test stale code, since
+# "Source times" then gives an old time to the sources of a crate that run never rebuilt. For the
+# same reason a job saves only when it builds the same set in every run: changes (xtask), lint
+# (the whole workspace), rust-build (the whole workspace archive) and mac-tauri (both Tauri
+# crates whole). mac-crates tests only the packages a change reaches, so it never saves: a commit
+# recorded over a build of some packages would give old times to another package's newer change.
+# Only nightly.yml's mac-crates job, which tests every package, saves that cache.
+# "Source times": a checkout gives every file a new modified
 # time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
 # one old time, and only the files that differ from the commit the cache was built on (kept in
 # target/.ci-cache-marker) get the current one. With no marker every file counts as changed: a wrong
@@ -78,10 +126,14 @@ on:
 # No job writes to the repository; each job names the one read it needs.
 permissions: {}
 
-# A new push to a pull request cancels its older run. Runs on main never cancel each other: each
-# one saves the cache the next pull request starts from.
+# A new push to a pull request cancels its older run: the newer run's plan holds the older run's
+# change (THE CARRY). A push to main never cancels a running run: main's runs take longer than the
+# time between merges, so cancelling would leave main with no verdict and no green base. Within
+# the group GitHub keeps one waiting run and replaces it with a newer one; the running one
+# finishes, and the waiting one plans from the last green run, so it covers every merge between
+# (THE PUSH). A run by hand has a group of its own.
 concurrency:
-    group: hosted-gate-${{ github.event.pull_request.number || github.ref }}
+    group: hosted-gate-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.event_name) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -104,6 +156,9 @@ jobs:
         timeout-minutes: 30
         permissions:
             contents: read
+            # The carry reads this workflow's earlier runs of the pull request and their jobs, and a
+            # push reads main's earlier push runs.
+            actions: read
         outputs:
             lint: ${{ steps.plan.outputs.lint }}
             test: ${{ steps.plan.outputs.test }}
@@ -115,6 +170,8 @@ jobs:
             frontend_static: ${{ steps.plan.outputs.frontend_static }}
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
             deps_security: ${{ steps.plan.outputs.deps_security }}
+            carried: ${{ steps.plan.outputs.carried }}
+            push_base: ${{ steps.plan.outputs.push_base }}
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -159,19 +216,50 @@ jobs:
                   fi
 
             # The map's report goes to stderr, into this log; only its key=value lines reach stdout.
+            # A pull request's plan is the branch's own code, so a change to that code does not judge
+            # itself (THE CARRY): every job runs, nothing is carried, and each selection must say so.
+            # The paths, each a file whose bug could shrink the plan:
+            #   .github/                          this workflow, this guard and the verdict;
+            #   .cargo/config.toml                the `cargo xtask` alias that runs the plan;
+            #   xtask/Cargo.toml                  the plan program's dependencies and features;
+            #   xtask/src/main.rs                 the `gate-plan` command;
+            #   xtask/src/gate_map.rs, gate_map/  the map, the carry and the push base;
+            #   xtask/src/ci_job.rs, ci_job/      the changed files and the jobs the map selects from;
+            #   xtask/src/cargo_delta.rs          the packages a lock or manifest change reaches;
+            #   xtask/src/ts_imports.rs           the front-end files that call native code.
             - name: Plan
               id: plan
               env:
                   EVENT: ${{ github.event_name }}
                   BASE_SHA: ${{ github.event.pull_request.base.sha }}
-                  # Main's commit before the push: mac-crates judges the pushed change against it.
+                  # Main's commit before the push: a push with no green run of main to plan from
+                  # judges mac-crates against it.
                   BEFORE_SHA: ${{ github.event.before }}
+                  # THE CARRY: the pull request's head; THE CARRY and THE PUSH: the token `gh api`
+                  # reads earlier runs with.
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
+                  plan_code='^(\.github/|\.cargo/config\.toml$|xtask/Cargo\.toml$|xtask/src/(main\.rs|gate_map\.rs|gate_map/|ci_job\.rs|ci_job/|cargo_delta\.rs|ts_imports\.rs))'
+                  own=
                   if [ "$EVENT" = pull_request ]; then
-                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" > "$RUNNER_TEMP/plan"
+                      if mb="$(git merge-base "$BASE_SHA" HEAD)" && changed="$(git diff --name-only --no-renames "$mb" HEAD)"; then
+                          own="$(grep -E -m 1 "$plan_code" <<< "$changed" || true)"
+                      else
+                          own="the pull request's changed paths, which git cannot read"
+                      fi
+                  fi
+                  if [ -n "$own" ]; then
+                      echo "::notice::every job runs and nothing is carried: $own is the plan's own code"
+                      cargo xtask gate-plan --github-output --event workflow_dispatch > "$RUNNER_TEMP/plan"
+                      for job in lint test tauri_suites frontend_static frontend_unit deps_security mac_crates; do
+                          grep -qx "$job=true" "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out $job"; exit 1; }
+                      done
+                  elif [ "$EVENT" = pull_request ]; then
+                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" --carry "$HEAD_SHA" > "$RUNNER_TEMP/plan"
                   elif [ "$EVENT" = push ]; then
-                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" > "$RUNNER_TEMP/plan"
+                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" --since-green > "$RUNNER_TEMP/plan"
                   else
                       cargo xtask gate-plan --github-output --event "$EVENT" > "$RUNNER_TEMP/plan"
                   fi
@@ -180,11 +268,11 @@ jobs:
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.plan.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.plan.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -374,20 +462,21 @@ jobs:
                   fi
 
             - name: Lint
+              id: lint
               run: cargo xtask ci-job lint
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: cargo xtask build-trim target --delete
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -563,10 +652,20 @@ jobs:
                   git config --global user.email ci@example.invalid
 
             # Tests start /bin/zsh, the login shell of macOS; Ubuntu has none.
+            # A runner's package mirror can miss for a moment: the lists then arrive without Ubuntu's and
+            # the install finds no zsh. The step tries again before it fails the job.
             - name: Install zsh
               run: |
-                  sudo apt-get update
-                  sudo apt-get install -y --no-install-recommends zsh
+                  for try in 1 2 3 4 5; do
+                      if sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh; then
+                          break
+                      fi
+                      if [ "$try" = 5 ]; then
+                          echo "::error::zsh could not be installed after 5 tries: the runner reached no Ubuntu package mirror"
+                          exit 1
+                      fi
+                      sleep $((try * 10))
+                  done
                   test -x /bin/zsh
 
             # Test helpers rebuild a program whose source is newer than its binary (build_bin in
@@ -914,6 +1013,7 @@ jobs:
             # The packages of `gate_map::MAC_PACKAGES` the change reached; all of them on a run by
             # hand. The job runs only when there is one.
             - name: Tests
+              id: tests
               env:
                   PACKAGES: ${{ needs.changes.outputs.mac_packages }}
               run: |
@@ -927,26 +1027,7 @@ jobs:
                   cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
                       -E 'not group(=timing)' --no-tests=warn --no-fail-fast
 
-            # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
-            - name: Trim before the save
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
-              run: cargo xtask build-trim target --delete
-
-            # Main only: a pull request reads main's build and never writes one.
-            - name: Record the built commit
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
-              run: git rev-parse HEAD > target/.ci-cache-marker
-
-            - name: Save the build cache
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
-              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-              with:
-                  path: |
-                      ~/.cargo/registry/index/
-                      ~/.cargo/registry/cache/
-                      ~/.cargo/git/db/
-                      target/
-                  key: ${{ steps.cache.outputs.cache-primary-key }}
+            # No save: this job tests only the packages the change reached (THE BUILD CACHE).
 
     mac-tauri:
         name: mac tauri
@@ -1044,12 +1125,13 @@ jobs:
                   fi
 
             - name: Tauri suites
+              id: suites
               run: cargo xtask ci-job tauri-suites
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output,
             # in each of the three build folders.
             - name: Trim before the save
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.suites.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: |
                   cargo xtask build-trim target --delete
                   cargo xtask build-trim app/src-tauri/target --delete
@@ -1057,11 +1139,11 @@ jobs:
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.suites.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.suites.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -1084,9 +1166,11 @@ jobs:
         steps:
             # A job the map selected must have passed; a job it left out must be skipped or passed. A
             # selection that is missing counts as selected, so a failed `changes` never reads as "nothing
-            # needed".
+            # needed". A carried job is one the map left out in this run; the summary names where it
+            # passed. On a push the summary names the green run of main the plan started from.
             - name: Verdict
               env:
+                  EVENT: ${{ github.event_name }}
                   NEEDS: ${{ toJSON(needs) }}
                   LINT: ${{ needs.changes.outputs.lint }}
                   TEST: ${{ needs.changes.outputs.test }}
@@ -1095,8 +1179,33 @@ jobs:
                   MAC_IN_NIGHTLY: ${{ needs.changes.outputs.mac_in_nightly }}
                   FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
                   FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
+                  CARRIED: ${{ needs.changes.outputs.carried }}
+                  PUSH_BASE: ${{ needs.changes.outputs.push_base }}
               run: |
                   set -euo pipefail
+                  # `<commit>:<run>` on a push planned from the newest green run of main; empty when
+                  # every job ran.
+                  if [ "$EVENT" = push ]; then
+                      if [ -n "${PUSH_BASE:-}" ]; then
+                          line="planned from ${PUSH_BASE%%:*}, the head of the newest green run of main, $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${PUSH_BASE#*:}"
+                      else
+                          line="every job: no green run of main to plan from; the changes job's log says why"
+                      fi
+                      echo "push: $line"
+                      echo "### A push to main" >> "$GITHUB_STEP_SUMMARY"
+                      echo "- $line" >> "$GITHUB_STEP_SUMMARY"
+                  fi
+                  # `<job>:<commit>:<run>` per carried job, space-separated.
+                  if [ -n "${CARRIED:-}" ]; then
+                      echo "### Carried from an earlier run of this pull request" >> "$GITHUB_STEP_SUMMARY"
+                      for item in $CARRIED; do
+                          job="${item%%:*}"
+                          rest="${item#*:}"
+                          line="$job: not selected in this run, green on ${rest%%:*} in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${rest#*:}"
+                          echo "carried: $line"
+                          echo "- $line" >> "$GITHUB_STEP_SUMMARY"
+                      done
+                  fi
                   selected() { if [ "$1" = false ]; then echo false; else echo true; fi; }
                   frontend=false
                   if [ "$(selected "$FRONTEND_STATIC")" = true ] || [ "$(selected "$FRONTEND_UNIT")" = true ]; then

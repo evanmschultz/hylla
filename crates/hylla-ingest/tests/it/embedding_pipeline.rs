@@ -468,7 +468,7 @@ async fn reject_refuses_over_cap_content_before_any_provider_request_or_write() 
     let error = result.expect_err("over-cap content under reject must refuse the ingest");
     let rendered = error.to_string();
     assert!(
-        rendered.contains("example/reject-over-cap@main/lib.rs/huge ("),
+        rendered.contains("example/reject-over-cap@main/lib.rs/huge_"),
         "refusal must name the offending node, got: {rendered}"
     );
     match error {
@@ -478,9 +478,13 @@ async fn reject_refuses_over_cap_content_before_any_provider_request_or_write() 
         } => match *source {
             EmbeddingLowerError::OverCapRefused { events } => {
                 let nodes: Vec<&str> = events.iter().map(|event| event.node.as_str()).collect();
+                // Cut at the ingest's size like every ingest, so the
+                // offenders are the huge function's pieces.
                 assert!(
-                    nodes.contains(&"example/reject-over-cap@main/lib.rs/huge"),
-                    "offenders must include the huge function, got {nodes:?}"
+                    nodes
+                        .iter()
+                        .any(|node| node.starts_with("example/reject-over-cap@main/lib.rs/huge_")),
+                    "offenders must include the huge function's pieces, got {nodes:?}"
                 );
                 assert!(
                     !nodes.iter().any(|node| node.ends_with("/answer")),
@@ -583,8 +587,9 @@ async fn reject_refuses_provider_isolated_over_cap_content_before_apply() {
         } => match *source {
             EmbeddingLowerError::OverCapRefused { events } => {
                 assert!(
-                    events.iter().any(|event| event.node
-                        == "example/provider-over-cap@main/lib.rs/huge"
+                    events.iter().any(|event| event
+                        .node
+                        .starts_with("example/provider-over-cap@main/lib.rs/huge_")
                         && event.tokens.is_none()),
                     "provider-isolated offender must be named, got {events:?}"
                 );

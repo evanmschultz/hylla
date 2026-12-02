@@ -1435,6 +1435,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
     let mut from = None;
     // The session this connection attaches to, for a close sent over it.
     let mut held_name = String::new();
+    // Read once here, before the request can attach, and once more at a clean
+    // end; never per frame, and never for a request that holds no session.
+    let accepted = matches!(
+        request,
+        Request::Open(_) | Request::Create(_) | Request::Attach(_)
+    )
+    .then(|| Accepted::read(conn_fd));
     let found = match request {
         Request::List => {
             return proto::write_json(&mut stream, Tag::Listing, &listing(&core.sessions));
@@ -1806,13 +1813,23 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
     // running either way.
     let mut sink = lock(&session.sink);
     let holder = sink.client.as_ref().map(|(held, _)| *held);
-    if holder == Some(id) {
-        sink.client = None;
-    }
+    let kept = if holder == Some(id) {
+        sink.client.take().map(|(_, kept)| kept)
+    } else {
+        None
+    };
     let exited = sink.exited.is_some();
     drop(sink);
     let holder = Holder::read(core, id, holder, exited);
-    log_end(id, conn_fd, &held_name, &ending_words(&ending, &holder));
+    let mut how = ending_words(&ending, &holder);
+    // A clean end while this connection held the session: say what the socket was.
+    if let (Ending::End, Holder::This, Some(kept), Some(accepted)) =
+        (&ending, &holder, &kept, &accepted)
+    {
+        how.push_str(&EndFacts::read(accepted, conn_fd, kept.as_raw_fd()).words(accepted));
+    }
+    drop(kept);
+    log_end(id, conn_fd, &held_name, &how);
     ended
 }
 
@@ -2110,6 +2127,293 @@ fn ending_words(ending: &Ending, holder: &Holder) -> String {
     match failed {
         None => what,
         Some(kind) => format!("{what}; then a read failed: {kind}"),
+    }
+}
+
+/// What a connection's descriptor named when it was accepted, so its end can
+/// tell a socket the system ended from a descriptor number another file took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Accepted {
+    socket: Result<FdIdentity, i32>,
+    peer: Result<libc::pid_t, i32>,
+}
+
+impl Accepted {
+    fn read(fd: RawFd) -> Self {
+        Self {
+            socket: fd_identity(fd),
+            peer: peer_pid(fd),
+        }
+    }
+}
+
+/// The file a descriptor names: its device, its inode and its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FdIdentity {
+    dev: u64,
+    ino: u64,
+    kind: u32,
+}
+
+/// What a clean end of file left behind, read once as the connection ends,
+/// never per frame. Each fact that did not read holds its errno.
+#[derive(Debug)]
+struct EndFacts {
+    /// The connection's descriptor number, read again now.
+    now: Result<FdIdentity, i32>,
+    /// The clone the sink kept of the connection.
+    kept: Result<FdIdentity, i32>,
+    /// A peek on the kept clone: the bytes waiting, at most `PEEK_CAP`; 0 is
+    /// its end.
+    peek: Result<usize, i32>,
+    /// The peer's pid, read again from the kept clone.
+    peer_now: Result<libc::pid_t, i32>,
+    /// Whether the pid read at accept (or, failing that, now) still runs. A
+    /// pid can be reused between accept and end, so this reads the pid only.
+    alive: Liveness,
+}
+
+impl EndFacts {
+    fn read(accepted: &Accepted, fd: RawFd, kept: RawFd) -> Self {
+        let peer_now = peer_pid(kept);
+        let alive = accepted
+            .peer
+            .or(peer_now)
+            .map_or(Liveness::Unknown, pid_liveness);
+        Self {
+            now: fd_identity(fd),
+            kept: fd_identity(kept),
+            peek: peek_len(kept),
+            peer_now,
+            alive,
+        }
+    }
+
+    /// A short suffix for the end line. "socket" and "kept" say whether the
+    /// descriptor number and the kept clone still name the file accepted;
+    /// "peek" says what a read would get now; "peer" names the pid read at
+    /// accept and whether a process runs under that pid.
+    fn words(&self, accepted: &Accepted) -> String {
+        let same = |now: &Result<FdIdentity, i32>| match (accepted.socket, now) {
+            (_, Err(e)) => errno_words(*e),
+            (Err(e), Ok(_)) => format!("unknown, unreadable at accept (errno {e})"),
+            (Ok(was), Ok(now)) if was == *now => "same".to_owned(),
+            (Ok(_), Ok(now)) => format!("changed (now {})", kind_words(now.kind)),
+        };
+        let peek = match self.peek {
+            Ok(0) => "end".to_owned(),
+            Ok(n) if n >= PEEK_CAP => format!("{PEEK_CAP} or more bytes"),
+            Ok(n) => format!("{n} bytes"),
+            Err(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK => {
+                "open, nothing to read".to_owned()
+            }
+            Err(e) => errno_words(e),
+        };
+        let peer = match (accepted.peer, self.peer_now) {
+            (Err(e), Err(_)) => format!("peer {}", errno_words(e)),
+            (Ok(pid), now) | (Err(_), now @ Ok(pid)) => {
+                let alive = match self.alive {
+                    Liveness::Alive => "alive (by pid)".to_owned(),
+                    Liveness::Zombie => "zombie (by pid)".to_owned(),
+                    Liveness::Gone => "gone".to_owned(),
+                    Liveness::Unreadable(e) => format!("liveness {}", errno_words(e)),
+                    Liveness::Unknown => "liveness unknown".to_owned(),
+                };
+                let now = match now {
+                    Ok(now) if now == pid => String::new(),
+                    Ok(now) => format!(", now {now}"),
+                    Err(e) => format!(", now {}", errno_words(e)),
+                };
+                format!("peer {pid} {alive}{now}")
+            }
+        };
+        format!(
+            " [socket {}, kept {}, peek {peek}, {peer}]",
+            same(&self.now),
+            same(&self.kept)
+        )
+    }
+}
+
+fn errno_words(errno: i32) -> String {
+    format!("unreadable (errno {errno})")
+}
+
+// mode_t is 16 bits wide on macOS and 32 on Linux.
+#[allow(clippy::useless_conversion)]
+fn kind_words(kind: u32) -> String {
+    let named = [
+        (libc::S_IFSOCK, "socket"),
+        (libc::S_IFREG, "file"),
+        (libc::S_IFIFO, "pipe"),
+        (libc::S_IFCHR, "character device"),
+        (libc::S_IFDIR, "directory"),
+        (libc::S_IFLNK, "link"),
+        (libc::S_IFBLK, "block device"),
+    ];
+    named
+        .iter()
+        .find(|(mode, _)| u32::from(*mode) == kind)
+        .map_or_else(|| format!("kind {kind:o}"), |(_, name)| (*name).to_owned())
+}
+
+fn last_errno() -> i32 {
+    io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+// mode_t is 16 bits wide on macOS and 32 on Linux.
+#[allow(clippy::useless_conversion)]
+fn fd_identity(fd: RawFd) -> Result<FdIdentity, i32> {
+    // SAFETY: an all-zero stat is a valid value of a plain C struct.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: fstat writes only into the live local it is given; a closed
+    // descriptor number gives EBADF.
+    if unsafe { libc::fstat(fd, &mut stat) } == -1 {
+        return Err(last_errno());
+    }
+    // st_dev is signed on macOS and unsigned on Linux, and st_ino is narrower
+    // on some targets; only equality is used.
+    #[allow(clippy::unnecessary_cast)]
+    let (dev, ino) = (stat.st_dev as u64, stat.st_ino as u64);
+    Ok(FdIdentity {
+        dev,
+        ino,
+        kind: u32::from(stat.st_mode & libc::S_IFMT),
+    })
+}
+
+/// The bytes waiting on a socket, without taking them and without waiting.
+fn peek_len(fd: RawFd) -> Result<usize, i32> {
+    let mut buf = [0u8; PEEK_CAP];
+    // SAFETY: recv writes at most `buf.len()` bytes into a live local; MSG_PEEK
+    // leaves them on the socket and MSG_DONTWAIT never blocks.
+    let n = unsafe {
+        libc::recv(
+            fd,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    usize::try_from(n).map_err(|_| last_errno())
+}
+
+/// The pid of the process on the other end of a socket.
+fn peer_pid(fd: RawFd) -> Result<libc::pid_t, i32> {
+    #[cfg(target_vendor = "apple")]
+    {
+        let mut pid: libc::pid_t = 0;
+        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        // SAFETY: getsockopt writes at most `len` bytes into a live local.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERPID,
+                (&raw mut pid).cast(),
+                &mut len,
+            )
+        };
+        if rc == -1 {
+            return Err(last_errno());
+        }
+        Ok(pid)
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: getsockopt writes at most `len` bytes into a live local.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len,
+            )
+        };
+        if rc == -1 {
+            return Err(last_errno());
+        }
+        Ok(cred.pid)
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    {
+        let _ = fd;
+        Err(libc::ENOTSUP)
+    }
+}
+
+/// What a process under a pid is now, read without any signal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Liveness {
+    Alive,
+    Zombie,
+    Gone,
+    Unreadable(i32),
+    Unknown,
+}
+
+/// The most bytes a peek reads.
+const PEEK_CAP: usize = 512;
+
+/// The process state `<sys/proc.h>` gives a zombie.
+#[cfg(target_vendor = "apple")]
+const SZOMB: u32 = 5;
+
+/// What runs under `pid` now, by the system's process table; never a signal.
+fn pid_liveness(pid: libc::pid_t) -> Liveness {
+    // 0 and below name a process group, never one process.
+    if pid <= 0 {
+        return Liveness::Unknown;
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        let Ok(size) = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()) else {
+            return Liveness::Unknown;
+        };
+        // SAFETY: an all-zero proc_bsdinfo is a valid value of a C struct of
+        // integers and byte arrays.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        // SAFETY: the buffer is live, writable and exactly `size` bytes long.
+        let got = unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+        };
+        if got == size {
+            return if info.pbi_status == SZOMB {
+                Liveness::Zombie
+            } else {
+                Liveness::Alive
+            };
+        }
+        match last_errno() {
+            libc::ESRCH => Liveness::Gone,
+            e => Liveness::Unreadable(e),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => match stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.trim_start().chars().next())
+            {
+                Some('Z') => Liveness::Zombie,
+                Some(_) => Liveness::Alive,
+                None => Liveness::Unknown,
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Liveness::Gone,
+            Err(e) => Liveness::Unreadable(e.raw_os_error().unwrap_or(0)),
+        }
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    {
+        Liveness::Unknown
     }
 }
 
@@ -3878,6 +4182,87 @@ mod tests {
         );
     }
 
+    const SOCKET: FdIdentity = FdIdentity {
+        dev: 1,
+        ino: 2,
+        kind: 0o140_000,
+    };
+
+    /// The facts a clean end reads, from real descriptors: a client that
+    /// closed, one still open, one with bytes waiting, and a descriptor number
+    /// that names another file than the one accepted. Catches: a probe that
+    /// cannot tell a reused number from a socket the system ended, or one
+    /// that names the wrong peer.
+    #[test]
+    fn a_clean_end_says_what_the_socket_was() {
+        let pid = std::process::id();
+        let other = tempfile::tempfile().unwrap();
+        // (case, what the client sends, whether it then closes, whether the
+        // number names another file, the words wanted)
+        let cases: [(&str, &[u8], bool, bool, &str); 4] = [
+            (
+                "a client that closed",
+                b"",
+                true,
+                false,
+                "[socket same, kept same, peek end, ",
+            ),
+            (
+                "a client still open",
+                b"",
+                false,
+                false,
+                "[socket same, kept same, peek open, nothing to read, ",
+            ),
+            (
+                "bytes waiting",
+                b"abc",
+                false,
+                false,
+                "[socket same, kept same, peek 3 bytes, ",
+            ),
+            (
+                "a number another file took",
+                b"",
+                false,
+                true,
+                "[socket changed (now file), kept same, peek open, nothing to read, ",
+            ),
+        ];
+        for (case, sent, close, reused, want) in cases {
+            let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+            let accepted = Accepted::read(daemon_end.as_raw_fd());
+            let kept = daemon_end.try_clone().unwrap();
+            client_end.write_all(sent).unwrap();
+            if close {
+                drop(client_end);
+            }
+            let fd = if reused {
+                other.as_raw_fd()
+            } else {
+                daemon_end.as_raw_fd()
+            };
+            let said = EndFacts::read(&accepted, fd, kept.as_raw_fd()).words(&accepted);
+            assert!(said.starts_with(&format!(" {want}")), "{case}: {said}");
+            assert!(
+                said.contains(&format!("peer {pid} alive (by pid)")),
+                "{case}: {said}"
+            );
+        }
+    }
+
+    /// A pid that names no single process is never read, and this process
+    /// reads alive. Catches: a probe that reads a process group as one
+    /// process, or one that cannot read a live pid.
+    #[test]
+    fn a_pid_of_zero_or_below_reads_unknown() {
+        for pid in [0, -1] {
+            assert_eq!(pid_liveness(pid), Liveness::Unknown, "{pid}");
+        }
+        let own = libc::pid_t::try_from(std::process::id()).unwrap();
+        assert_eq!(pid_liveness(own), Liveness::Alive);
+    }
+
     /// The attach and end lines name the daemon's pid and the connection's
     /// descriptor beside the client's id, and an attach whose write failed
     /// never reads as attached. Catches: a line that drops the descriptor,
@@ -3909,6 +4294,34 @@ mod tests {
                 format!(
                     "hylla-sessions: client 1 of \"count\" ended in pid {pid}, descriptor 12: \
                      the client closed it"
+                ),
+            ),
+            (
+                "an end with what the socket was",
+                end_words(
+                    1,
+                    12,
+                    "count",
+                    &format!(
+                        "the client closed it{}",
+                        EndFacts {
+                            now: Ok(SOCKET),
+                            kept: Ok(SOCKET),
+                            peek: Ok(0),
+                            peer_now: Err(libc::ENOTCONN),
+                            alive: Liveness::Alive,
+                        }
+                        .words(&Accepted {
+                            socket: Ok(SOCKET),
+                            peer: Ok(1234),
+                        })
+                    ),
+                ),
+                format!(
+                    "hylla-sessions: client 1 of \"count\" ended in pid {pid}, descriptor 12: \
+                     the client closed it [socket same, kept same, peek end, peer 1234 alive (by pid), \
+                     now unreadable (errno {})]",
+                    libc::ENOTCONN
                 ),
             ),
         ];

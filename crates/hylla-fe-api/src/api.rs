@@ -152,7 +152,6 @@ impl IntoResponse for FeError {
             | FeError::TypeDoesNotCover(_)
             | FeError::TypeSplitMismatch(_)
             | FeError::TextRoute(_)
-            | FeError::PlainTextNeedsSplitSize(_)
             | FeError::Split(_)
             | FeError::CallIgnore(_)
             // Same class: a prompt body this corpus declares it wants and does
@@ -235,10 +234,6 @@ impl FeError {
             }
             FeError::TypeSplitMismatch(refusal) => {
                 body["type_split_mismatch"] =
-                    serde_json::to_value(refusal).expect("refusal serializes");
-            }
-            FeError::PlainTextNeedsSplitSize(refusal) => {
-                body["plain_text_needs_split_size"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
             }
             FeError::EditSessionOpen(refusal) => {
@@ -372,7 +367,6 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
         IngestError::EditSessionOpen(refusal) => FeError::EditSessionOpen(refusal),
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
-        IngestError::PlainTextNeedsSplitSize(refusal) => FeError::PlainTextNeedsSplitSize(refusal),
         IngestError::Split(refusal) => FeError::Split(refusal),
         // The only gate this host installs is [`PromptProfileGate`]'s, and it
         // runs on memory after the walk: every refusal it raises is about the
@@ -424,6 +418,9 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
         files_ignored_by_call: report.files_ignored_by_call,
         not_read: report.not_read,
         skip_list: report.skip_list,
+        doc_links: report.doc_links,
+        plain_text: report.plain_text,
+        lockfile_dependencies: report.lockfile_dependencies,
     }
 }
 
@@ -1357,7 +1354,7 @@ impl FeApi for LiveFeApi {
         // Whole-store dashboard = current HEAD, all open rows (incl any open
         // working-band). `graph_stats` is snapshot-bounded; `At(i64::MAX)`
         // selects exactly the open-window rows, since a closed row's
-        // `version_end` is never past `i64::MAX`. A per-artifact pinned
+        // `snapshot_end` is never past `i64::MAX`. A per-artifact pinned
         // dashboard is a separate FE surface, not this whole-store one.
         if let Some(scope) = &scope {
             checked_scope(scope)?;
@@ -2159,8 +2156,8 @@ mod tests {
             let node = node.expect("history row");
             rows.push((
                 node.core.id.to_string(),
-                node.version.version_start.value(),
-                node.version.version_end.map(Snapshot::value),
+                node.version.snapshot_start.value(),
+                node.version.snapshot_end.map(Snapshot::value),
             ));
         }
         rows.sort();
@@ -2581,7 +2578,7 @@ mod tests {
             let artifact = artifact();
             let scope = Scope::Artifact(artifact.clone());
             // Committed band + open windows: the inequality arms read
-            // committed-only and select on `version_start`.
+            // committed-only and select on `snapshot_start`.
             let mut hot = node(&artifact, "hot.rs", "code.Function", "fearmterm");
             hot.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
             let mut cold = node(&artifact, "cold.rs", "code.Function", "fearmterm");
@@ -3091,7 +3088,7 @@ mod tests {
         let mut saw_node = false;
         while let Some(node) = node_stream.next().await {
             saw_node = true;
-            let vs = node.unwrap().version.version_start.value();
+            let vs = node.unwrap().version.snapshot_start.value();
             assert!(
                 Snapshot::new(vs).is_committed(),
                 "node {vs} on a committed boundary"
@@ -3559,7 +3556,7 @@ mod tests {
         storage
             .advance_working(WorkingAdvance {
                 node: edited,
-                expected_snapshot: original.version.version_start,
+                expected_snapshot: original.version.snapshot_start,
                 expected_region_hash: original.core.locator.clone().unwrap().region_hash,
             })
             .await
@@ -3603,10 +3600,9 @@ mod tests {
         assert_eq!(head.core.content.as_deref(), Some("EDITED"));
     }
 
-    /// A text-route, missing-size or split refusal is fixed by the caller —
-    /// the file, the ignore list or a declared size — so each maps to its own
-    /// variant and answers 400, and the missing-size refusal carries its file
-    /// list as data beside the message.
+    /// A text-route or split refusal is fixed by the caller — the file, the
+    /// ignore list or a declared size — so each maps to its own variant and
+    /// answers 400.
     #[tokio::test]
     async fn text_route_and_split_refusals_are_the_callers_to_fix() {
         let over = || hylla_ingest::ClusterOverSize {
@@ -3617,7 +3613,7 @@ mod tests {
         let unit = NodeIdBuilder::new(&ArtifactRef::new("github.com/me/split", "main").unwrap())
             .segment("a.rs")
             .build();
-        let cases: [(&str, IngestError<CodeOnlyDocLoadError>); 3] = [
+        let cases: [(&str, IngestError<CodeOnlyDocLoadError>); 2] = [
             (
                 "text route",
                 IngestError::TextRoute(hylla_ingest::TextRouteRefusal {
@@ -3626,12 +3622,7 @@ mod tests {
                         line: 2,
                         reason: "EOF".into(),
                     }],
-                }),
-            ),
-            (
-                "no split size",
-                IngestError::PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize {
-                    files: vec!["notes.txt".into()],
+                    not_read: hylla_ingest::NotRead::default(),
                 }),
             ),
             (
@@ -3647,25 +3638,15 @@ mod tests {
             assert!(
                 matches!(
                     (case, &error),
-                    ("text route", FeError::TextRoute(_))
-                        | ("no split size", FeError::PlainTextNeedsSplitSize(_))
-                        | ("split", FeError::Split(_))
+                    ("text route", FeError::TextRoute(_)) | ("split", FeError::Split(_))
                 ),
                 "{case}: mapped to {error:?}"
             );
-            let body = error.wire_body();
             assert_eq!(
                 error.into_response().status(),
                 StatusCode::BAD_REQUEST,
                 "{case}"
             );
-            if case == "no split size" {
-                assert_eq!(
-                    body["plain_text_needs_split_size"]["files"],
-                    serde_json::json!(["notes.txt"]),
-                    "{body}"
-                );
-            }
         }
     }
 
@@ -5455,7 +5436,7 @@ mod tests {
             .map(|n| hylla_storage::EmbeddingWrite {
                 node_id: n.core.id.clone(),
                 facet: hylla_storage::EmbeddingFacet::Content,
-                expected_version_start: n.version.version_start,
+                expected_snapshot_start: n.version.snapshot_start,
                 expected_content_fingerprint: n.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(
                     hylla_ingest::testing::expected_vector(),
@@ -5531,7 +5512,7 @@ mod tests {
             vec![hylla_storage::EmbeddingWrite {
                 node_id: node.core.id.clone(),
                 facet: hylla_storage::EmbeddingFacet::Content,
-                expected_version_start: node.version.version_start,
+                expected_snapshot_start: node.version.snapshot_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(
                     hylla_ingest::testing::expected_vector(),
@@ -5627,7 +5608,7 @@ mod tests {
             vec![hylla_storage::EmbeddingWrite {
                 node_id: node.core.id.clone(),
                 facet: hylla_storage::EmbeddingFacet::Content,
-                expected_version_start: node.version.version_start,
+                expected_snapshot_start: node.version.snapshot_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(
                     hylla_ingest::testing::expected_vector(),
@@ -5850,7 +5831,34 @@ mod tests {
                 "files_ignored_by_call",
                 "not_read",
                 "skip_list",
+                "doc_links",
+                "plain_text",
+                "lockfile_dependencies",
             ]
+        );
+    }
+
+    /// A lock file not read reaches the app with its reader and reason.
+    #[test]
+    fn ingest_summary_names_a_lock_file_not_read() {
+        let report = hylla_ingest::IngestReport {
+            lockfile_dependencies: serde_json::from_value(serde_json::json!([{
+                "path": "old/pnpm-lock.yaml",
+                "ecosystem": "npm",
+                "graph": {"packages_written": 0, "edges_written": 0,
+                          "edges_unresolved": 0, "edges_self_referential": 0},
+                "not_read": {"reader": "Pnpm", "reason": "lockfileVersion 5.4 is not read"}
+            }]))
+            .expect("lock report"),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        let lock = &v["lockfile_dependencies"][0];
+        assert_eq!(lock["path"], "old/pnpm-lock.yaml", "{v}");
+        assert_eq!(lock["not_read"]["reader"], "Pnpm", "{v}");
+        assert_eq!(
+            lock["not_read"]["reason"], "lockfileVersion 5.4 is not read",
+            "{v}"
         );
     }
 

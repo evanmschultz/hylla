@@ -6,7 +6,7 @@
 //! row — per keystroke (the Go G3/G5 "one integer per edit" tar pit). Session
 //! identity is INFERRED FROM THE OPEN ROW'S BAND, never a session handle:
 //!
-//! - open row COMMITTED (`version_start` on a band boundary, `is_working() ==
+//! - open row COMMITTED (`snapshot_start` on a band boundary, `is_working() ==
 //!   false`) ⇒ the session's FIRST edit: the committed row is closed at
 //!   `working(N,1)` and ONE new working row is inserted at `working(N,1)`,
 //!   carrying the committed row's enrichment forward. This is the ONLY history
@@ -36,7 +36,7 @@
 //! the FIRST working row for an identity that has NO open row yet, at the
 //! caller-derived `working(N, seq)`. It is the create/move-dest write path that
 //! keeps a whole-file leg off `apply`'s committed-only guard (which typed-rejects
-//! any working-band `version_start` once the artifact has committed history).
+//! any working-band `snapshot_start` once the artifact has committed history).
 //! Unlike an advance/close it runs no prior-row CAS — its gate is open-row
 //! ABSENCE (an existing open row is a LOUD [`WorkingAdvanceConflict::AlreadyOpen`]
 //! reject). Opens, advances, and closes mix freely in ONE all-or-nothing fold
@@ -163,7 +163,7 @@ fn canonical_confidence(confidence: f32) -> f32 {
 /// `true` for a primary-key / unique constraint failure (SQLite EXTENDED
 /// codes `SQLITE_CONSTRAINT_PRIMARYKEY` 1555 / `SQLITE_CONSTRAINT_UNIQUE`
 /// 2067). An OPEN INSERT that
-/// hits one means the caller reused an existing row's `version_start`; the
+/// hits one means the caller reused an existing row's `snapshot_start`; the
 /// forward guard normally prevents it, but a raced re-open must map to a
 /// branchable `SeqReused` conflict rather than an opaque `Backend` (ruling 3).
 fn is_pk_unique_violation(err: &SqliteError) -> bool {
@@ -193,7 +193,7 @@ fn validate_edge_identity(
 }
 
 /// Derives the NEW working snapshot (+`first_edit`) an op moves to — for an
-/// advance the row's new `version_start`, for a close the `working(N, next
+/// advance the row's new `snapshot_start`, for a close the `working(N, next
 /// seq)` its window is closed AT. Seq exhaustion (`seq == SCALE-1`) fails LOUD
 /// via `Snapshot::working`'s range guard, never a silent wrap into band N+1.
 ///
@@ -242,17 +242,17 @@ fn derive_new_snapshot(
 ///
 /// The band is the `MAX` over FIVE committed signals, unioned so NO commit path
 /// can advance committed truth without moving this value (the pre-fix
-/// nodes-`version_start`-only scan missed delete-only / edge-only / EMPTY
-/// promotes, whose committed advance rides the mapping or a `version_end`
-/// boundary with no new `version_start` — the executed P5/P6 dead-end where the
+/// nodes-`snapshot_start`-only scan missed delete-only / edge-only / EMPTY
+/// promotes, whose committed advance rides the mapping or a `snapshot_end`
+/// boundary with no new `snapshot_start` — the executed P5/P6 dead-end where the
 /// next session re-minted the RETIRED band into an uncommittable edit):
-/// - (a) committed NODE `version_start`s (`% SCALE == 0`);
-/// - (b) committed EDGE `version_start`s (edges are mint-only today but
+/// - (a) committed NODE `snapshot_start`s (`% SCALE == 0`);
+/// - (b) committed EDGE `snapshot_start`s (edges are mint-only today but
 ///   `promote_working` re-stamps them to `committed(N+1)`, so a delete-only /
 ///   edge-only commit's head lives HERE);
 /// - (c) committed `version_END` boundaries (`% SCALE == 0`), nodes AND edges —
 ///   a delete-only commit re-stamps its pre-session close to `committed(N+1)`
-///   with NO new `version_start`, so the closed boundary IS the head signal (P5);
+///   with NO new `snapshot_start`, so the closed boundary IS the head signal (P5);
 /// - (d) the artifact's `snapshot_versions` mapping bands — an EMPTY promote
 ///   advances committed truth ONLY through the write-once mapping (no row moves
 ///   at all), so the mapping band is the sole head signal there (P6).
@@ -514,15 +514,15 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
 /// is no prior row to anchor a snapshot/`region_hash` against). An existing open
 /// row is a typed [`WorkingAdvanceConflict::AlreadyOpen`] reject naming the node;
 /// otherwise it plans a fresh INSERT at the node's caller-derived
-/// `version.version_start` (honored verbatim — see [`WorkingOpen`]), carrying the
+/// `version.snapshot_start` (honored verbatim — see [`WorkingOpen`]), carrying the
 /// node's OWN enrichment blob (a create's is normally `None`). Performs NO
 /// writes, so a reject here (before any `execute_plan`) guarantees zero writes
 /// across the fold.
 fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePlan, SqliteError> {
     let id = &o.node.core.id;
-    let open_at = o.node.version.version_start;
+    let open_at = o.node.version.snapshot_start;
 
-    // An open mints a fresh HEAD row (`version_end` is written NULL): a caller
+    // An open mints a fresh HEAD row (`snapshot_end` is written NULL): a caller
     // that supplied a CLOSED window would have it silently coerced open, so a
     // `Some(_)` end is a LOUD reject (F-D3s-1a-2 ruling 3).
     if o.node.version.is_closed() {
@@ -571,7 +571,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     // Anti-clobber gate (open-row ABSENCE) + FORWARD guard in ONE aggregate read
     // under the write lock (race-free check-then-insert): the identity must have
     // NO open row, and the fresh open must land STRICTLY forward of every prior
-    // window boundary (max open `version_start` or max closed `version_end`) — a
+    // window boundary (max open `snapshot_start` or max closed `snapshot_end`) — a
     // backward re-open would put TWO rows in scope at one `as_of` (the ruled-out
     // overlap; runtime-proven probe S1). An all-rows aggregate always returns one
     // row (counts 0 / MAX NULL for a fresh identity).
@@ -655,7 +655,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
 /// caller-carried `veracity` verbatim. Shared by an
 /// advance's first-edit close+insert and an OPEN's create/move-dest insert — the
 /// two write legs that mint a brand-new working row. A plain INSERT (never an
-/// upsert): the caller already proved the target `version_start` is free (a
+/// upsert): the caller already proved the target `snapshot_start` is free (a
 /// first edit closed the committed row; an open asserted no open row and lands
 /// strictly above closed history), so a PK collision here is a real invariant
 /// break the backend surfaces LOUD rather than a silent `DO UPDATE` resurrection.
@@ -709,7 +709,7 @@ fn insert_working_row(
     )
     .map_err(|e| {
         // A PK/unique collision here = the caller reused an existing row's
-        // `version_start` (the forward guard normally rules this out): map to a
+        // `snapshot_start` (the forward guard normally rules this out): map to a
         // branchable `SeqReused` conflict, never an opaque `Backend` (ruling 3).
         let err = SqliteError::from(e);
         if is_pk_unique_violation(&err) {
@@ -760,7 +760,7 @@ fn execute_plan(
         // `working(N, next seq)` with NO successor row — the node is invisible
         // at HEAD (`snapshot_end IS NOT NULL`) yet still resolvable at a prior
         // committed `as_of`. The forward guard runs through the domain model
-        // (never a raw `<`); the `version_start = open_start` guard makes a
+        // (never a raw `<`); the `snapshot_start = open_start` guard makes a
         // 0-row close impossible (the CAS already proved the open row).
         WorkingSetOp::Close(_) => {
             SnapshotWindow::open(op.expected_snapshot()).close(new_snapshot)?;
@@ -803,7 +803,7 @@ fn execute_plan(
             // IN-PLACE advance: UPDATE the open working row's snapshot + content
             // fields; NO new row (the identity's row count is unchanged) and the
             // enrichment columns are left intact (a working edit never rewrites
-            // enrichment). The `version_start = ?` guard makes a 0-row update
+            // enrichment). The `snapshot_start = ?` guard makes a 0-row update
             // impossible (the CAS already proved the open row), never silent.
             let node = &req.node;
             let new_file_path = node
@@ -851,7 +851,7 @@ fn execute_plan(
 /// One EDGE op's VALIDATED plan (D3s-1a) — the edge counterpart of
 /// [`AdvancePlan`]. An `EdgeOpen` plans a fresh INSERT (`open_start` unused,
 /// `windows_closed = 0`); an `EdgeClose` plans a bare window-close
-/// (`open_start` = the open row's `version_start` CAS guard, `windows_closed =
+/// (`open_start` = the open row's `snapshot_start` CAS guard, `windows_closed =
 /// 1`). Produced by the read leg ([`validate_and_plan_edge`]), consumed by the
 /// write leg ([`execute_edge_plan`]) so all CAS runs before any write.
 struct EdgePlan {
@@ -907,7 +907,7 @@ fn validate_and_plan_edge_open(
     o: &WorkingEdgeOpen,
 ) -> Result<EdgePlan, SqliteError> {
     let edge = &o.edge;
-    let open_at = edge.version.version_start;
+    let open_at = edge.version.snapshot_start;
     // One place to name this edge identity's reject (closure to avoid repeating
     // the 5-field spread on every early return).
     let mk_conflict = |conflict: WorkingEdgeConflict| {
@@ -1006,7 +1006,7 @@ fn validate_and_plan_edge_open(
 /// [`edge_content_fingerprint`] (`ContentHash`) — the locator-less drift guard
 /// replacing a node's `region_hash`. Missing ⇒ `NoOpenRow`, duplicated ⇒
 /// `MultipleOpenRows`. Plans the window-close at `working(N, next seq)` derived
-/// from the open row's actual `version_start`.
+/// from the open row's actual `snapshot_start`.
 fn validate_and_plan_edge_close(
     tx: &Connection,
     c: &WorkingEdgeClose,
@@ -1177,7 +1177,7 @@ fn execute_edge_plan(
                 ],
             )
             .map_err(|e| {
-                // PK/unique collision ⇒ reused `version_start` on this identity:
+                // PK/unique collision ⇒ reused `snapshot_start` on this identity:
                 // branchable `SeqReused`, never opaque `Backend` (ruling 3).
                 let err = SqliteError::from(e);
                 if is_pk_unique_violation(&err) {
@@ -1200,7 +1200,7 @@ fn execute_edge_plan(
 
         // EDGECLOSE: close the open row's window at working(N, next seq) with NO
         // successor row. Forward guard through the domain model (never a raw
-        // `<`); the `version_start = open_start` guard makes a 0-row close
+        // `<`); the `snapshot_start = open_start` guard makes a 0-row close
         // impossible (the CAS already proved the open row).
         WorkingSetOp::EdgeClose(c) => {
             let (scope_kind, artifact_id, branch) = scope_columns(&c.scope);
@@ -1596,7 +1596,7 @@ mod tests {
     }
 
     /// Builds a [`WorkingSetOp::Open`] fold entry for `segment` opening a fresh
-    /// row at `open_at` (create / move-dest). The node's `version_start` is
+    /// row at `open_at` (create / move-dest). The node's `snapshot_start` is
     /// the snapshot it opens at, honored verbatim by the adapter.
     fn open_op(
         a: &ArtifactRef,
@@ -1615,7 +1615,7 @@ mod tests {
         })
     }
 
-    /// The single OPEN row's `(version_start, name, content)` for `id`, or
+    /// The single OPEN row's `(snapshot_start, name, content)` for `id`, or
     /// `None` when the identity has no open row (e.g. after a close). Lets the
     /// zero-write assertions check field-level state, not just row counts.
     async fn open_row_fields(
@@ -1880,7 +1880,7 @@ mod tests {
             .find(|n| n.core.id == id)
             .expect("original still resolves at At(7)");
         assert_eq!(orig.core.name.as_str(), "legacy-committed");
-        assert_eq!(orig.version.version_start, Snapshot::new(7));
+        assert_eq!(orig.version.snapshot_start, Snapshot::new(7));
     }
 
     /// C0-FE (M1 clamp): a `committed(0)` open row (value 0, head band 0)
@@ -1966,7 +1966,7 @@ mod tests {
         for segment in ["n", "fresh"] {
             let id = NodeIdBuilder::new(&a).segment(segment).build();
             let got = store.get_node(&scope, &id).await.expect("open row");
-            assert!(got.version.version_start.is_working(), "{segment}");
+            assert!(got.version.snapshot_start.is_working(), "{segment}");
             assert_eq!(got.core.split_label.as_ref(), Some(&label), "{segment}");
         }
     }
@@ -2222,7 +2222,7 @@ mod tests {
             .expect("first edit");
 
         // as_of committed(2): must resolve the closed committed row, not the
-        // working row (which sits at version_start = 2*SCALE+1 > 2*SCALE).
+        // working row (which sits at snapshot_start = 2*SCALE+1 > 2*SCALE).
         let scope = Scope::Artifact(a.clone());
         let as_of = NodeQuery {
             scope: Some(scope.clone()),
@@ -2239,7 +2239,7 @@ mod tests {
             .find(|n| n.core.id == id)
             .expect("committed row visible at as_of committed(2)");
         assert_eq!(node.core.name.as_str(), "at-committed");
-        assert_eq!(node.version.version_start, Snapshot::committed(2).unwrap());
+        assert_eq!(node.version.snapshot_start, Snapshot::committed(2).unwrap());
 
         // HEAD still sees the working edit.
         let head = NodeQuery {
@@ -2257,7 +2257,7 @@ mod tests {
             .expect("HEAD row");
         assert_eq!(head_node.core.name.as_str(), "at-working");
         assert_eq!(
-            head_node.version.version_start,
+            head_node.version.snapshot_start,
             Snapshot::working(2, 1).unwrap()
         );
     }
@@ -2530,7 +2530,7 @@ mod tests {
         ));
 
         // Field-level zero-write proof: every seed row is byte-intact — its
-        // open `version_start` still at working(2,2), its `name`/`content` the
+        // open `snapshot_start` still at working(2,2), its `name`/`content` the
         // pre-fold seed values (an advance would have bumped the seq AND
         // rewritten name→"{seg}-edit"/content).
         let seed_start = Snapshot::working(2, 2).unwrap().value();
@@ -2642,7 +2642,7 @@ mod tests {
         );
     }
 
-    /// Reads the `version_end` of the (single) row for `id`, or `None` when the
+    /// Reads the `snapshot_end` of the (single) row for `id`, or `None` when the
     /// row is still open — the close-point assertion for a mid-session delete.
     async fn row_version_end(store: &SqliteStorage, id: &str) -> Option<i64> {
         let mut rows = store
@@ -2797,7 +2797,7 @@ mod tests {
         assert_eq!(report.new_snapshot, Snapshot::working(2, 1).unwrap());
 
         // One row, zero open, and it is a COMMITTED-band row (its
-        // `version_start` is committed(2), a SCALE multiple) — just closed.
+        // `snapshot_start` is committed(2), a SCALE multiple) — just closed.
         assert_eq!(row_counts(&store, id.as_str()).await, (1, 0, 0));
         assert_eq!(
             row_version_end(&store, id.as_str()).await,
@@ -2828,7 +2828,7 @@ mod tests {
             .find(|n| n.core.id == id)
             .expect("committed row visible at as_of committed(2)");
         assert_eq!(node.core.name.as_str(), "at-committed");
-        assert_eq!(node.version.version_start, Snapshot::committed(2).unwrap());
+        assert_eq!(node.version.snapshot_start, Snapshot::committed(2).unwrap());
     }
 
     /// Close-of-WORKING-row: an already-working row is closed at
@@ -3193,8 +3193,8 @@ mod tests {
         })
     }
 
-    /// Raw `(version_start, version_end)` rows for an edge identity, ordered by
-    /// `version_start` — the field-level state a zero-write/round-trip assertion
+    /// Raw `(snapshot_start, snapshot_end)` rows for an edge identity, ordered by
+    /// `snapshot_start` — the field-level state a zero-write/round-trip assertion
     /// checks (avoids depending on the reader's dangling/snapshot semantics).
     async fn edge_rows(
         store: &SqliteStorage,
@@ -3272,7 +3272,7 @@ mod tests {
         ))
         .await;
         assert_eq!(head.len(), 1, "working edge visible at HEAD");
-        assert_eq!(head[0].version.version_start, working);
+        assert_eq!(head[0].version.snapshot_start, working);
 
         // Reader as_of committed(2) does NOT — the working row sits above the band.
         let as_of: Vec<Edge> = futures::StreamExt::collect::<Vec<_>>(futures::StreamExt::map(
@@ -3561,7 +3561,7 @@ mod tests {
 
     /// Ruling 1 (node Open leg): a NEGATIVE open snapshot is rejected with ZERO
     /// writes. The reject now fires at ITEM-LEVEL — `Node::validate`'s window
-    /// guard (`SnapshotWindow::validate`) rejects a negative `version_start`
+    /// guard (`SnapshotWindow::validate`) rejects a negative `snapshot_start`
     /// BEFORE the working-band backend gate runs (validate-all-before-any-write,
     /// item validation precedes backend gates by design). The semantic ("a
     /// negative snapshot is not a mintable working band, zero writes") is
@@ -3590,7 +3590,7 @@ mod tests {
     }
 
     /// Ruling 3 (node Open leg): an open carrying a CLOSED window
-    /// (`version_end: Some`) is a typed `ClosedOpenWindow` reject — never a
+    /// (`snapshot_end: Some`) is a typed `ClosedOpenWindow` reject — never a
     /// silent coercion of the caller's end to an open HEAD row.
     #[tokio::test]
     async fn node_open_with_closed_window_is_rejected() {
@@ -3602,7 +3602,7 @@ mod tests {
             "new",
             REGION_A,
         );
-        node.version.version_end = Some(Snapshot::working(2, 2).unwrap());
+        node.version.snapshot_end = Some(Snapshot::working(2, 2).unwrap());
         let err = store
             .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
             .await
@@ -3698,7 +3698,7 @@ mod tests {
     async fn edge_open_with_closed_window_is_rejected() {
         let (store, a) = fresh().await;
         let mut edge = dep_edge(&a, "f", "t", Snapshot::working(2, 1).unwrap().value());
-        edge.version.version_end = Some(Snapshot::working(2, 2).unwrap());
+        edge.version.snapshot_end = Some(Snapshot::working(2, 2).unwrap());
         let err = store
             .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
             .await
@@ -4016,14 +4016,14 @@ mod tests {
         );
     }
 
-    /// B0-CLOSE: an edge whose open row lands at a band-0 `version_start` (7) is
+    /// B0-CLOSE: an edge whose open row lands at a band-0 `snapshot_start` (7) is
     /// COMMITTED content under the single-source predicate, so an `EdgeClose`
     /// targeting it is a mint-only `CommittedClose` reject — a band-0 open row can
     /// never be closed through the working-band leg (`apply`/`promote`'s job).
     #[tokio::test]
     async fn b0_close_edge_at_band0_is_committed_close_reject() {
         let (store, a) = fresh().await;
-        // Seed a committed band-0 edge (version_start 7): `apply` accepts it — 7 is
+        // Seed a committed band-0 edge (snapshot_start 7): `apply` accepts it — 7 is
         // NOT a working band under `is_gdd_working_band`, so `reject_working_band`
         // passes it as legacy committed content.
         let edge = dep_edge(&a, "f", "t", 7);
@@ -4398,7 +4398,7 @@ mod tests {
             "d",
             REGION_A,
         );
-        del.version.version_end = Some(Snapshot::working(2, 3).unwrap());
+        del.version.snapshot_end = Some(Snapshot::working(2, 3).unwrap());
         store
             .seed_raw(changeset(&a, del))
             .await
@@ -4406,7 +4406,7 @@ mod tests {
 
         // EDGE-REMOVE-only residue: same shape on the edge stream, higher seq.
         let mut del_e = dep_edge(&a, "f", "t", Snapshot::committed(1).unwrap().value());
-        del_e.version.version_end = Some(Snapshot::working(2, 5).unwrap());
+        del_e.version.snapshot_end = Some(Snapshot::working(2, 5).unwrap());
         store
             .seed_raw(ChangeSet {
                 scope: Scope::Artifact(a.clone()),

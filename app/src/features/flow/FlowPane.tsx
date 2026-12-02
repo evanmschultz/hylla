@@ -1,12 +1,12 @@
 /**
- * A flow, drawn: a graph read through {@link useBoardFlow}, laid out on the
+ * A flow, drawn: a graph read through {@link useFlowRead}, laid out on the
  * layout worker and drawn by the flow surface. Nodes are boxes and ties are
  * edges. Every state, and what the read left out, is said in words; the
  * `words` prop holds the nouns and the lines that name what the graph is of.
  *
  * Clicks and keys pick nodes by {@link flowPickStep}: a click selects a node
- * and lights its chain, a second click pins it, Enter or a double click goes
- * in by `onOpen`. The surface's key shows the selected node's whole title.
+ * and lights its chain, a second click pins it, an arrow key steps to the
+ * next node, Enter or a double click goes in by `onOpen`. The surface's key shows the selected node's whole title.
  *
  * The header holds the direction choice; a new direction lays the same graph
  * out again and keeps what is picked. A newer graph keeps the last drawing on
@@ -48,7 +48,8 @@ interface Drawn {
 /** Why the layout of a graph failed. */
 interface LayoutFailure {
   readonly input: FlowInput;
-  readonly words: string;
+  /** The error, as text; the pane's words go before it when it is shown. */
+  readonly error: string;
 }
 
 /** What names the graph a pane draws. */
@@ -77,8 +78,8 @@ export function FlowPane({
   readonly label: string;
   readonly direction: FlowDirection;
   readonly onDirectionChange: (next: FlowDirection) => void;
-  /** Goes in to a node: Enter on it, or a double click. */
-  readonly onOpen: (cardId: string) => void;
+  /** Goes in to a node, by its id: Enter on it, or a double click. */
+  readonly onOpen: (id: string) => void;
 }): ReactElement {
   const [layouter] = useState(() => createLevelLayoutClient());
   useEffect(() => () => layouter.dispose(), [layouter]);
@@ -115,15 +116,12 @@ export function FlowPane({
           (error instanceof DOMException && error.name === "AbortError")
         )
           return;
-        setFailed({
-          input,
-          words: `${words.layoutFailed}: ${String(error)}`,
-        });
+        setFailed({ input, error: String(error) });
       });
     return () => {
       current = false;
     };
-  }, [input, layouter, direction, words.layoutFailed]);
+  }, [input, layouter, direction]);
 
   const drawnInput = drawn?.input ?? null;
   const links = useMemo(() => {
@@ -149,13 +147,14 @@ export function FlowPane({
     setPick(step.pick);
     if (step.open !== null) onOpen(step.open);
   };
+  // The failure line is built here, so new words for it lay nothing out again.
   const status =
     flow.state !== "ready"
       ? flow.words
       : failed !== null && failed.input === flow.input
         ? drawn === null
-          ? failed.words
-          : `${failed.words} — ${DRAWING_KEPT_WORDS}`
+          ? `${words.layoutFailed}: ${failed.error}`
+          : `${words.layoutFailed}: ${failed.error} — ${DRAWING_KEPT_WORDS}`
         : drawn === null || drawn.input !== flow.input
           ? words.layingOut
           : [...shownWords(drawn.input, words), ...flow.leftOut].join(" ");
@@ -193,6 +192,7 @@ export function FlowPane({
               boxHeight={drawn.input.height}
               nodes={drawn.input.nodes}
               edges={drawn.input.edges}
+              edgeEnds={drawn.input.graph}
               lit={chain?.nodes ?? null}
               litEdges={chain?.edges ?? null}
               dimmed={chain !== null}
@@ -205,6 +205,7 @@ export function FlowPane({
               onNodeDoubleClick={(id) => act({ kind: "double", id })}
               onNodeEnter={(id) => act({ kind: "enter", id })}
               onNodePin={(id) => act({ kind: "pin", id })}
+              onNodeStep={(id) => act({ kind: "step", id })}
               onUnpin={() => act({ kind: "unpin" })}
               onClearSelection={() => act({ kind: "escape" })}
               onBackgroundClick={() => act({ kind: "background" })}

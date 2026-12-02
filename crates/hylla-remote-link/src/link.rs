@@ -15,9 +15,11 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::Duration;
 
-/// X25519 public key length (snow 0.10.0 `Dh25519::pub_len`).
+use zeroize::{Zeroize, Zeroizing};
+
+/// X25519 public key length (snow `Dh25519::pub_len`).
 pub const KEY_LEN: usize = 32;
-/// Noise psk length (snow 0.10.0 `constants::PSKLEN`); the secret is the PAIR psk.
+/// Noise psk length (snow `constants::PSKLEN`); the secret is the PAIR psk.
 pub const SECRET_LEN: usize = 32;
 pub const LINK_VERSION: &str = "2";
 const SCHEME: &str = "http://";
@@ -96,11 +98,24 @@ pub enum LinkFormatError {
     BadHandshakeTimeout,
 }
 
-/// The one-time pairing secret. Debug is redacted so no log line can carry it.
+/// The one-time pairing secret. Debug is redacted so no log line can carry it, and drop wipes
+/// it; a clone is a second owner that wipes its own copy.
 #[derive(Clone)]
 pub struct PairingSecret([u8; SECRET_LEN]);
 
+impl Drop for PairingSecret {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for PairingSecret {}
+
 impl PairingSecret {
+    fn wipe(&mut self) {
+        self.0.zeroize();
+    }
+
     pub fn from_bytes(bytes: [u8; SECRET_LEN]) -> Self {
         Self(bytes)
     }
@@ -235,19 +250,31 @@ impl PairingLink {
     }
 
     pub fn to_link_string(&self) -> String {
-        let mut out = format!(
-            "{SCHEME}{}/#v={LINK_VERSION}&k={}&p={}&h={}",
-            self.addr,
-            encode_hex(&self.desktop_key),
-            encode_hex(self.secret.as_bytes()),
-            self.handshake_timeout_ms
-        );
-        if !self.also.is_empty() {
+        let addr = self.addr.to_string();
+        let key = encode_hex(&self.desktop_key);
+        let secret = Zeroizing::new(encode_hex(self.secret.as_bytes()));
+        let timeout = self.handshake_timeout_ms.to_string();
+        let also = if self.also.is_empty() {
+            String::new()
+        } else {
             let listed: Vec<String> = self.also.iter().map(SocketAddr::to_string).collect();
-            out.push_str("&a=");
-            out.push_str(&listed.join(","));
-        }
-        out
+            format!("&a={}", listed.join(","))
+        };
+        // One sized allocation: a growing buffer would free unwiped copies of the secret.
+        let parts: [&str; 11] = [
+            SCHEME,
+            addr.as_str(),
+            "/#v=",
+            LINK_VERSION,
+            "&k=",
+            key.as_str(),
+            "&p=",
+            secret.as_str(),
+            "&h=",
+            timeout.as_str(),
+            also.as_str(),
+        ];
+        parts.concat()
     }
 
     /// The host the link names.
@@ -312,14 +339,15 @@ fn decode_hex<const N: usize>(field: LinkField, text: &str) -> Result<[u8; N], L
             expected: N * 2,
         });
     }
-    let mut out = [0u8; N];
+    // Wiped on every path out, a refused half-decoded secret too; the caller owns the copy it gets.
+    let mut out = Zeroizing::new([0u8; N]);
     let (pairs, _) = bytes.as_chunks::<2>();
     for (slot, &[hi, lo]) in out.iter_mut().zip(pairs) {
         let hi = nibble(hi).ok_or(LinkFormatError::NotHex(field))?;
         let lo = nibble(lo).ok_or(LinkFormatError::NotHex(field))?;
         *slot = (hi << 4) | lo;
     }
-    Ok(out)
+    Ok(*out)
 }
 
 fn nibble(c: u8) -> Option<u8> {
@@ -328,5 +356,28 @@ fn nibble(c: u8) -> Option<u8> {
         b'a'..=b'f' => Some(c - b'a' + 10),
         b'A'..=b'F' => Some(c - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wipes_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
+    #[test]
+    fn wipe_zeroes_the_pairing_secret() {
+        wipes_on_drop::<PairingSecret>();
+        let mut secret = PairingSecret::from_bytes([5u8; SECRET_LEN]);
+        let mut clone = secret.clone();
+        secret.wipe();
+        assert_eq!(secret.as_bytes(), &[0u8; SECRET_LEN]);
+        assert_eq!(
+            clone.as_bytes(),
+            &[5u8; SECRET_LEN],
+            "a clone owns its own copy"
+        );
+        clone.wipe();
+        assert_eq!(clone.as_bytes(), &[0u8; SECRET_LEN]);
     }
 }

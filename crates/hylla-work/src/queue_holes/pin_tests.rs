@@ -35,7 +35,7 @@ async fn a_cards_history_stops_at_its_pin() {
 
     let at_pin = work.card_history(pin).await.expect("read");
     assert_eq!(at_pin.len(), 1, "{at_pin:?}");
-    assert!(at_pin[0].version.version_start <= pin, "{at_pin:?}");
+    assert!(at_pin[0].version.snapshot_start <= pin, "{at_pin:?}");
     assert_eq!(
         work.card_history(later).await.expect("read").len(),
         2,

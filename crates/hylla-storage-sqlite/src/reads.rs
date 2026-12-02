@@ -11,12 +11,12 @@
 //!   caller draining the stream to completion sees everything. Only
 //!   `nodes_page`/`edges_page` ever return fewer than all matching rows, and
 //!   they always say so via [`hylla_model::Page::truncated`].
-//! - **Real time-travel**: `snapshot = None` reads HEAD (`version_end IS
+//! - **Real time-travel**: `snapshot = None` reads HEAD (`snapshot_end IS
 //!   NULL`); `Some(SnapshotPredicate::At(v))` selects whichever row's window
 //!   actually contains `v` — including a closed history row `apply()` left
 //!   behind when it closed a prior window (see `crate::apply`'s module doc) —
 //!   and the four inequality comparators select COMMITTED history by
-//!   `version_start`. Working-band GDD rows (the in-flight edit overlay) are
+//!   `snapshot_start`. Working-band GDD rows (the in-flight edit overlay) are
 //!   excluded from every COMMITTED read: the four inequalities (F2) AND an
 //!   `At(committed)` point-in-time read (the RETRO ghost).
 //!   Only HEAD and a working-pinned `At(working)` read keep the overlay; see
@@ -282,7 +282,7 @@ impl SqliteStorage {
     /// [`SqliteStorage::reconcile_working_band`] deletes on, so legacy raw
     /// sub-`SCALE` committed content (`Snapshot::new(1..)`) is never mistaken for
     /// GDD residue. `max_working` folds the MAX over BOTH endpoints of BOTH tables
-    /// (a mid-session delete CLOSES a row at a working `version_end`, consuming that
+    /// (a mid-session delete CLOSES a row at a working `snapshot_end`, consuming that
     /// seq even though no row starts there — a resume must mint strictly above it),
     /// and `row_count` counts every row, nodes + edges, carrying a working stamp
     /// on EITHER endpoint (open edits, closed residue, and delete-only closes). `band`/`max_seq` derive from the packed `max_working`
@@ -333,9 +333,9 @@ impl SqliteStorage {
         // `None`. `?1` (SCALE) is reused across every arm (SQLite numbered params).
         //
         // `row_count` counts a row that carries a working stamp on EITHER endpoint:
-        // a working `version_start` (an open working edit) OR a working
-        // `version_end` (a mid-session delete/edge-remove CLOSE, whose
-        // `version_start` stays COMMITTED — `% SCALE = 0` — and has NO successor
+        // a working `snapshot_start` (an open working edit) OR a working
+        // `snapshot_end` (a mid-session delete/edge-remove CLOSE, whose
+        // `snapshot_start` stays COMMITTED — `% SCALE = 0` — and has NO successor
         // row). Counting only working starts would classify a delete-only /
         // edge-remove-only crashed session as FRESH (`row_count = 0` while
         // `max_working` is populated), silently continuing a dead session's band.
@@ -415,7 +415,7 @@ impl SqliteStorage {
 
     /// Backs [`hylla_storage::Storage::graph_head`]: the cheap O(1) live-head
     /// marker for `scope` — open (HEAD) node/edge counts + the greatest open
-    /// `version_start`, via ONE `COUNT`/`MAX` aggregate per table, never a row
+    /// `snapshot_start`, via ONE `COUNT`/`MAX` aggregate per table, never a row
     /// drain (that would defeat a poll marker's whole point).
     ///
     /// `snapshot_end IS NULL` restricts to the currently-open window — the SAME
@@ -638,7 +638,7 @@ impl SqliteStorage {
     /// The read walks settings requests alone, so it costs what they hold and no
     /// ordinary question, however many a board has answered. Both clauses are literal:
     /// a bound kind does not imply the partial index's predicate. Without the hint
-    /// the planner walks every open row of the scope by `version_start`.
+    /// the planner walks every open row of the scope by `snapshot_start`.
     fn work_pending_request_read(scope: Scope, at: Snapshot, indexed: bool) -> KeysetRead {
         let mut read = node_keyset_read(
             &NodeQuery {
@@ -1019,7 +1019,7 @@ impl SqliteStorage {
             snapshot: Some(SnapshotPredicate::At(at)),
             ..EdgeQuery::default()
         });
-        // As in the facts read: a usable `version_start` would draw the planner
+        // As in the facts read: a usable `snapshot_start` would draw the planner
         // to a range over every edge rather than the seek on `from_id`.
         let step_clauses: Vec<String> = edge_clauses
             .iter()
@@ -1085,7 +1085,7 @@ impl SqliteStorage {
             snapshot: Some(SnapshotPredicate::At(at)),
             ..EdgeQuery::default()
         });
-        // Left usable, `version_start` makes the planner prefer a range over every
+        // Left usable, `snapshot_start` makes the planner prefer a range over every
         // edge to the primary key's seek on `from_id`.
         let step_clauses: Vec<String> = edge_clauses
             .iter()
@@ -1279,7 +1279,7 @@ impl SqliteStorage {
             snapshot: Some(SnapshotPredicate::At(at)),
             ..EdgeQuery::default()
         });
-        // As in the facts read: a usable `version_start` would draw the planner to a
+        // As in the facts read: a usable `snapshot_start` would draw the planner to a
         // range over every edge rather than the seek on `from_id`.
         let step_clauses: Vec<String> = edge_clauses
             .iter()
@@ -2448,7 +2448,7 @@ fn where_clause(clauses: &[String]) -> String {
 /// projection differing, so the two can only ever select the same rows.
 ///
 /// The keys run in the primary key's order — scope, identity, then
-/// `version_start` — so every chunk, scoped or not, seeks that index to its
+/// `snapshot_start` — so every chunk, scoped or not, seeks that index to its
 /// resume point. Keyed any other way, an unscoped chunk scans and sorts the
 /// whole table, and a drain costs the square of the table.
 fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
@@ -2606,7 +2606,7 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
         "edges"
     };
     if q.scope.is_some() && q.from.is_some() {
-        // Left usable, a pin's `version_start` bound draws the planner to a
+        // Left usable, a pin's `snapshot_start` bound draws the planner to a
         // range over every edge opened before the pin rather than the primary
         // key's seek on `from_id`.
         for clause in &mut clauses {
@@ -2653,7 +2653,7 @@ fn bulk_edge_keyset_read(
         read.table = "edges INDEXED BY idx_edges_into";
         read.keys = vec!["to_id", "from_id", "edge_family", "relation_kind"];
     } else {
-        // Left usable, `version_start` draws the planner to a range over every
+        // Left usable, `snapshot_start` draws the planner to a range over every
         // edge opened before the pin, a bloom filter and a sort, rather than
         // the primary key's seek on each `from_id`.
         for clause in &mut read.clauses {
@@ -2665,13 +2665,13 @@ fn bulk_edge_keyset_read(
 }
 
 /// Whether `pred` can select more than one window of one identity, which is
-/// what decides whether `version_start` belongs in a stream's keys.
+/// what decides whether `snapshot_start` belongs in a stream's keys.
 ///
 /// HEAD and a point-in-time read select at most one window per identity, and
 /// keying them on the identity alone is what keeps a revision committed
 /// between two chunks from yielding one node twice: its successor window
 /// shares the identity the stream already passed. A range read selects every
-/// window it covers, so it needs `version_start` to tell them apart.
+/// window it covers, so it needs `snapshot_start` to tell them apart.
 fn selects_several_windows(pred: Option<SnapshotPredicate>) -> bool {
     match pred {
         None | Some(SnapshotPredicate::At(_)) => false,
@@ -3156,8 +3156,8 @@ fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
     let name = crate::text::blob_text(row, 5, "name")?
         .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?;
     let locator_json: Option<String> = row.get(6)?;
-    let version_start: i64 = row.get(7)?;
-    let version_end: Option<i64> = row.get(8)?;
+    let snapshot_start: i64 = row.get(7)?;
+    let snapshot_end: Option<i64> = row.get(8)?;
     let enrichment_json: Option<String> = row.get(9)?;
     let content = crate::text::blob_text(row, 10, "content")?;
     // NULL veracity hydrates to `None` (no external fact asserted) — the
@@ -3200,8 +3200,8 @@ fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
             structural_only,
         },
         version: SnapshotWindow {
-            version_start: Snapshot::new(version_start),
-            version_end: version_end.map(Snapshot::new),
+            snapshot_start: Snapshot::new(snapshot_start),
+            snapshot_end: snapshot_end.map(Snapshot::new),
         },
         enrichment,
     })
@@ -3255,8 +3255,8 @@ fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
     let algo_provenance: String = row.get(7)?;
     let confidence: f64 = row.get(8)?;
     let confidence_tier: String = row.get(9)?;
-    let version_start: i64 = row.get(10)?;
-    let version_end: Option<i64> = row.get(11)?;
+    let snapshot_start: i64 = row.get(10)?;
+    let snapshot_end: Option<i64> = row.get(11)?;
     // NULL veracity → `None`; production never writes `Some` on edges yet
     // (EG1-gated), but the column round-trips faithfully regardless.
     let veracity: Option<f64> = row.get(12)?;
@@ -3286,8 +3286,8 @@ fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
         #[allow(clippy::cast_possible_truncation)]
         veracity: veracity.map(|v| v as f32),
         version: SnapshotWindow {
-            version_start: Snapshot::new(version_start),
-            version_end: version_end.map(Snapshot::new),
+            snapshot_start: Snapshot::new(snapshot_start),
+            snapshot_end: snapshot_end.map(Snapshot::new),
         },
         span,
     };
@@ -3504,7 +3504,7 @@ mod tests {
                 .await
                 .expect("history");
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].version.version_start, expected);
+            assert_eq!(rows[0].version.snapshot_start, expected);
         }
     }
 
@@ -3637,7 +3637,7 @@ mod tests {
             .iter()
             .map(|source| hylla_storage::WorkReceiptRoute {
                 node_id: source.clone(),
-                version_start: at,
+                snapshot_start: at,
                 recipient: "reader".into(),
             })
             .collect();
@@ -3660,7 +3660,7 @@ mod tests {
             .iter()
             .map(|item| hylla_storage::WorkAddressedRoute {
                 node_id: item.core.id.clone(),
-                version_start: item.version.version_start,
+                snapshot_start: item.version.snapshot_start,
                 validation_content: item.core.content.clone().expect("content"),
                 recipients: vec!["reader".into()],
             })
@@ -3764,7 +3764,7 @@ mod tests {
                     generation,
                     &[hylla_storage::WorkReceiptRoute {
                         node_id: source,
-                        version_start: at,
+                        snapshot_start: at,
                         recipient: "reader".into(),
                     }],
                 )
@@ -4112,7 +4112,7 @@ mod tests {
         );
         let seen: Vec<_> = std::iter::once(first)
             .chain(rest)
-            .map(|node| (node.core.id, node.version.version_start, node.core.content))
+            .map(|node| (node.core.id, node.version.snapshot_start, node.core.content))
             .collect();
         let expected: Vec<_> = ids
             .iter()
@@ -4124,7 +4124,7 @@ mod tests {
         let moved: Vec<_> = drain(storage.nodes_by_ids_at(&scope, &requested, later))
             .await
             .into_iter()
-            .filter(|node| node.version.version_start == later)
+            .filter(|node| node.version.snapshot_start == later)
             .map(|node| node.core.id)
             .collect();
         assert_eq!(moved, sql_order(&written));
@@ -4581,7 +4581,7 @@ mod tests {
             id = Some(node.core.id.clone());
             routes.push(WorkAddressedRoute {
                 node_id: node.core.id.clone(),
-                version_start: pin,
+                snapshot_start: pin,
                 validation_content: content,
                 recipients: vec![recipient.into()],
             });
@@ -4650,7 +4650,7 @@ mod tests {
                     state.generation,
                     &[WorkAddressedRoute {
                         node_id: node.core.id.clone(),
-                        version_start: pin,
+                        snapshot_start: pin,
                         validation_content: serde_json::json!({"column":"stale","pinned":true})
                             .to_string(),
                         recipients: vec![],
@@ -4774,8 +4774,8 @@ mod tests {
         assert_eq!(compact.len(), 1);
         assert_eq!(full[0].core.id, local_id);
         assert_eq!(compact[0].core.id, local_id);
-        assert_eq!(compact[0].version.version_start, at);
-        assert_eq!(full[0].version.version_start, at);
+        assert_eq!(compact[0].version.snapshot_start, at);
+        assert_eq!(full[0].version.snapshot_start, at);
 
         let mut sources = Vec::new();
         let mut edges = Vec::new();
@@ -4880,12 +4880,12 @@ mod tests {
                     &[
                         hylla_storage::WorkReceiptRoute {
                             node_id: source_id.clone(),
-                            version_start: at,
+                            snapshot_start: at,
                             recipient: "old-reader".into()
                         },
                         hylla_storage::WorkReceiptRoute {
                             node_id: source_id.clone(),
-                            version_start: later,
+                            snapshot_start: later,
                             recipient: "new-reader".into()
                         },
                     ]
@@ -4950,7 +4950,7 @@ mod tests {
             .generation;
         let route = hylla_storage::WorkReceiptRoute {
             node_id: source_id.clone(),
-            version_start: at,
+            snapshot_start: at,
             recipient: "reader".into(),
         };
         storage
@@ -5164,7 +5164,7 @@ mod tests {
             }
             routes.push(hylla_storage::WorkReceiptRoute {
                 node_id: node.core.id.clone(),
-                version_start: at,
+                snapshot_start: at,
                 recipient: if index == 2048 {
                     "reader".into()
                 } else {
@@ -6658,7 +6658,7 @@ mod tests {
                     state.generation,
                     &[hylla_storage::WorkAddressedRoute {
                         node_id: card.core.id.clone(),
-                        version_start: at,
+                        snapshot_start: at,
                         validation_content: compact.to_string(),
                         recipients: vec![],
                     }]
@@ -9371,13 +9371,13 @@ mod tests {
         let mut rows = Vec::new();
         for key in ["overlay", "superseded"] {
             let mut first = make_node(&artifact, key, c1.value());
-            first.version.version_end = Some(w1);
+            first.version.snapshot_end = Some(w1);
             rows.push(first);
         }
         rows.push(make_node(&artifact, "overlay", w1.value()));
         rows.push(make_node(&artifact, "superseded", c3.value()));
         let mut deleted = make_node(&artifact, "deleted", c1.value());
-        deleted.version.version_end = Some(c3);
+        deleted.version.snapshot_end = Some(c3);
         rows.push(deleted);
         storage
             .seed_raw(make_changeset(scope.clone(), rows))
@@ -9435,8 +9435,8 @@ mod tests {
             .await
             .expect("historical identity");
         assert_eq!(old.core.name.as_str(), "first");
-        assert_eq!(old.version.version_start, Snapshot::new(1));
-        assert_eq!(old.version.version_end, Some(Snapshot::new(2)));
+        assert_eq!(old.version.snapshot_start, Snapshot::new(1));
+        assert_eq!(old.version.snapshot_end, Some(Snapshot::new(2)));
         assert!(matches!(
             port.get_node_at(&Scope::Corpus, &first.core.id, Snapshot::new(1))
                 .await,
@@ -9495,14 +9495,14 @@ mod tests {
         assert_eq!(historical.len(), 1);
         let row = historical.remove(0);
         assert_eq!(row.core.name.as_str(), "v1-name");
-        assert_eq!(row.version.version_start, Snapshot::new(1));
-        assert_eq!(row.version.version_end, Some(Snapshot::new(2)));
+        assert_eq!(row.version.snapshot_start, Snapshot::new(1));
+        assert_eq!(row.version.snapshot_end, Some(Snapshot::new(2)));
     }
 
     /// Each of the five typed comparators returns the correct node set across a
     /// three-snapshot lineage (rows `[1,2)`, `[2,3)`, `[3,∞)`): `At` =
     /// point-in-time containment, the four inequalities select history by
-    /// `version_start`. Out-of-range predicates return the empty set, never
+    /// `snapshot_start`. Out-of-range predicates return the empty set, never
     /// panic (fail-quiet-empty is correct here — an empty result is a valid
     /// answer, distinct from the typed errors the MCP resolver raises).
     #[tokio::test]
@@ -9510,7 +9510,7 @@ mod tests {
         let storage = store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        // COMMITTED bands 1/2/3 (version_start = N*SCALE) — the range/history
+        // COMMITTED bands 1/2/3 (snapshot_start = N*SCALE) — the range/history
         // comparators are committed-only (F2), so the lineage MUST be built on
         // band boundaries, not raw unscaled snapshots.
         for band in 1..=3 {
@@ -9520,7 +9520,7 @@ mod tests {
             apply(&storage, make_changeset(scope.clone(), vec![n])).await;
         }
 
-        // version_start values present: 1·SCALE, 2·SCALE, 3·SCALE.
+        // snapshot_start values present: 1·SCALE, 2·SCALE, 3·SCALE.
         let names = |pred: Option<SnapshotPredicate>| {
             let storage = &storage;
             let scope = scope.clone();
@@ -9542,22 +9542,22 @@ mod tests {
         let s = Snapshot::committed(2).unwrap();
         // At(2·SCALE): the row whose window contains it = [2·SCALE,3·SCALE) → v2.
         assert_eq!(names(Some(SnapshotPredicate::At(s))).await, vec!["v2-name"]);
-        // Before(2·SCALE): version_start < 2·SCALE → v1.
+        // Before(2·SCALE): snapshot_start < 2·SCALE → v1.
         assert_eq!(
             names(Some(SnapshotPredicate::Before(s))).await,
             vec!["v1-name"]
         );
-        // AtOrBefore(2·SCALE): version_start <= 2·SCALE → v1, v2.
+        // AtOrBefore(2·SCALE): snapshot_start <= 2·SCALE → v1, v2.
         assert_eq!(
             names(Some(SnapshotPredicate::AtOrBefore(s))).await,
             vec!["v1-name", "v2-name"]
         );
-        // After(2·SCALE): version_start > 2·SCALE → v3.
+        // After(2·SCALE): snapshot_start > 2·SCALE → v3.
         assert_eq!(
             names(Some(SnapshotPredicate::After(s))).await,
             vec!["v3-name"]
         );
-        // AtOrAfter(2·SCALE): version_start >= 2·SCALE → v2, v3.
+        // AtOrAfter(2·SCALE): snapshot_start >= 2·SCALE → v2, v3.
         assert_eq!(
             names(Some(SnapshotPredicate::AtOrAfter(s))).await,
             vec!["v2-name", "v3-name"]
@@ -9581,7 +9581,7 @@ mod tests {
         );
     }
 
-    /// F2 falsification lock: a WORKING-band row (`version_start % SCALE != 0`,
+    /// F2 falsification lock: a WORKING-band row (`snapshot_start % SCALE != 0`,
     /// an in-flight GDD edit) is INVISIBLE to every committed-range/history
     /// comparator (`Before`/`AtOrBefore`/`After`/`AtOrAfter`) yet still VISIBLE
     /// to the EXACT `At(working)` read — a GDD session reads its own state, but
@@ -9629,7 +9629,7 @@ mod tests {
             }
         };
 
-        // The working row's version_start (1·SCALE+5) falls inside every one of
+        // The working row's snapshot_start (1·SCALE+5) falls inside every one of
         // these committed windows, yet it is excluded as working-band — only the
         // committed row is ever returned.
         assert_eq!(
@@ -9710,7 +9710,7 @@ mod tests {
             assert_eq!(nodes.len(), expected, "node pin {pin:?}");
             if let Some(node) = nodes.first() {
                 assert_eq!(node.core.id, id);
-                assert_eq!(node.version.version_start, working);
+                assert_eq!(node.version.snapshot_start, working);
             }
             for (incoming, endpoint) in [(false, &id), (true, &target)] {
                 let edges: Vec<Edge> = storage
@@ -9726,7 +9726,7 @@ mod tests {
                 if let Some(edge) = edges.first() {
                     assert_eq!(edge.from, id);
                     assert_eq!(edge.to, target);
-                    assert_eq!(edge.version.version_start, working);
+                    assert_eq!(edge.version.snapshot_start, working);
                 }
             }
         }
@@ -9825,7 +9825,7 @@ mod tests {
     /// `working(1,1)`, an open working successor above it) must STILL resolve its
     /// committed truth at `At(committed(*))` mid-session — a working end-stamp is
     /// a not-yet-promoted close and does NOT hide the row from committed
-    /// time-travel. Pre-fix the `version_end > v` guard hid the original at
+    /// time-travel. Pre-fix the `snapshot_end > v` guard hid the original at
     /// `At(committed(2))` (`working(1,1) < 2·SCALE`), so the identity vanished
     /// from committed truth. HEAD sees the working successor; a working-pinned
     /// read sees it too; committed points see the committed original.
@@ -9842,7 +9842,7 @@ mod tests {
         // working(1,1)).
         let mut committed = make_node(&artifact, "orig", c1.value());
         committed.core.name = "committed-truth".into();
-        committed.version.version_end = Some(w1);
+        committed.version.snapshot_end = Some(w1);
         storage
             .seed_raw(make_changeset(scope.clone(), vec![committed]))
             .await
@@ -9904,7 +9904,7 @@ mod tests {
     /// otherwise `At(committed(3))` double-resolves BOTH the stale residue and the
     /// later truth. Shape: `orig` = `[committed(1), working(1,1))` stranded residue
     /// + `[committed(3), None)` later committed truth. Pre-fix the working-end-stamp
-    /// honor disjunct (`version_end % SCALE <> 0`) resurfaced the residue at
+    /// honor disjunct (`snapshot_end % SCALE <> 0`) resurfaced the residue at
     /// `At(committed(3))`; D6's correlated committed-successor `NOT EXISTS` withdraws
     /// the honor because `committed(3)` (`% SCALE = 0`, `> working(1,1)`, `<= 3·SCALE`)
     /// supersedes it → EXACTLY the later truth resolves. Edges carve out identically.
@@ -9921,7 +9921,7 @@ mod tests {
         // close that was never promoted (working end-stamp still on the row).
         let mut stale = make_node(&artifact, "orig", c1.value());
         stale.core.name = "stale-residue".into();
-        stale.version.version_end = Some(w1);
+        stale.version.snapshot_end = Some(w1);
         storage
             .seed_raw(make_changeset(scope.clone(), vec![stale]))
             .await
@@ -9936,7 +9936,7 @@ mod tests {
 
         // EDGE: same shape on the edge stream (both streams carve out).
         let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
-        stale_e.version.version_end = Some(w1);
+        stale_e.version.snapshot_end = Some(w1);
         storage
             .seed_raw({
                 let mut cs = make_changeset(scope.clone(), vec![]);
@@ -9977,7 +9977,7 @@ mod tests {
                 snapshot: Some(SnapshotPredicate::At(c3)),
                 ..Default::default()
             })
-            .map(|r| r.expect("edge").version.version_start.value())
+            .map(|r| r.expect("edge").version.snapshot_start.value())
             .collect::<Vec<_>>()
             .await;
         assert_eq!(
@@ -10017,9 +10017,9 @@ mod tests {
         let c2 = Snapshot::committed(2).unwrap();
         let w1 = Snapshot::working(1, 1).unwrap();
         let mut in_flight = make_node(&artifact, "in-flight", c1.value());
-        in_flight.version.version_end = Some(w1);
+        in_flight.version.snapshot_end = Some(w1);
         let mut committed = make_node(&artifact, "closed", c1.value());
-        committed.version.version_end = Some(c2);
+        committed.version.snapshot_end = Some(c2);
         storage
             .seed_raw(make_changeset(scope.clone(), vec![in_flight, committed]))
             .await
@@ -10040,9 +10040,9 @@ mod tests {
     /// D6 SAME-BAND BOUNDARY (the finding-6 double-resolve): a stranded residue
     /// `[committed(1), working(3,1))` whose WORKING close stamp
     /// (`working(3,1) = 3*SCALE+1`) sits ABOVE the later committed truth's
-    /// `version_start` (`committed(3) = 3*SCALE`). The ordinary `version_end > v`
+    /// `snapshot_start` (`committed(3) = 3*SCALE`). The ordinary `snapshot_end > v`
     /// arm (now committed-end-only) must NOT resolve the working stamp, and the
-    /// successor probe (now anchored on `version_start`, not `version_end`) must
+    /// successor probe (now anchored on `snapshot_start`, not `snapshot_end`) must
     /// still detect the band-3 truth as the successor. `At(committed(3))` resolves
     /// EXACTLY the truth — never both.
     #[tokio::test]
@@ -10056,7 +10056,7 @@ mod tests {
 
         let mut stale = make_node(&artifact, "orig", c1.value());
         stale.core.name = "stale-residue".into();
-        stale.version.version_end = Some(w31);
+        stale.version.snapshot_end = Some(w31);
         storage
             .seed_raw(make_changeset(scope.clone(), vec![stale]))
             .await
@@ -10069,7 +10069,7 @@ mod tests {
             .expect("seed later truth");
 
         let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
-        stale_e.version.version_end = Some(w31);
+        stale_e.version.snapshot_end = Some(w31);
         storage
             .seed_raw({
                 let mut cs = make_changeset(scope.clone(), vec![]);
@@ -10108,7 +10108,7 @@ mod tests {
                 snapshot: Some(SnapshotPredicate::At(c3)),
                 ..Default::default()
             })
-            .map(|r| r.expect("edge").version.version_start.value())
+            .map(|r| r.expect("edge").version.snapshot_start.value())
             .collect::<Vec<_>>()
             .await;
         assert_eq!(
@@ -10479,7 +10479,7 @@ mod tests {
     }
 
     /// `graph_head` reports the OPEN node/edge counts + the greatest open
-    /// `version_start` in scope, via the aggregate — the F1 poll marker.
+    /// `snapshot_start` in scope, via the aggregate — the F1 poll marker.
     #[tokio::test]
     async fn graph_head_reports_open_counts_and_max_snapshot() {
         let storage = store().await;
@@ -10594,7 +10594,7 @@ mod tests {
         Stream,
     }
 
-    /// Head `version_start`s the read returned for the one revised identity.
+    /// Head `snapshot_start`s the read returned for the one revised identity.
     async fn racing_read(
         storage: &SqliteStorage,
         read: RacingRead,
@@ -10605,7 +10605,7 @@ mod tests {
             RacingRead::GetNode => storage
                 .get_node(scope, id)
                 .await
-                .map(|n| vec![n.version.version_start.value()]),
+                .map(|n| vec![n.version.snapshot_start.value()]),
             RacingRead::Stream => {
                 let q = NodeQuery {
                     scope: Some(scope.clone()),
@@ -10613,7 +10613,7 @@ mod tests {
                 };
                 storage
                     .nodes(q)
-                    .map(|r| r.map(|n| n.version.version_start.value()))
+                    .map(|r| r.map(|n| n.version.snapshot_start.value()))
                     .collect::<Vec<_>>()
                     .await
                     .into_iter()
@@ -10819,8 +10819,8 @@ mod tests {
                 .map(|row| {
                     (
                         row.core.id,
-                        row.version.version_start,
-                        row.version.version_end,
+                        row.version.snapshot_start,
+                        row.version.snapshot_end,
                     )
                 })
                 .collect()
@@ -10882,7 +10882,7 @@ mod tests {
         read
     }
 
-    /// `version_start <= ?` lets the planner reach for the index on when a row opened,
+    /// `snapshot_start <= ?` lets the planner reach for the index on when a row opened,
     /// which costs every row the board has written by the pin. Each statement the real
     /// read issues, the first and a resumed one, seeks the primary key by id instead, with
     /// and without stats. The one scan left is of the caller's own list of ids.
@@ -11169,7 +11169,7 @@ mod tests {
                 .map(|n| {
                     (
                         n.core.id.as_str().to_owned(),
-                        n.version.version_start.value(),
+                        n.version.snapshot_start.value(),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -11294,7 +11294,7 @@ mod tests {
                     artifact.branch.to_string(),
                     e.from.as_str().to_owned(),
                     e.to.as_str().to_owned(),
-                    e.version.version_start.value(),
+                    e.version.snapshot_start.value(),
                 )
             })
             .collect()
@@ -11521,7 +11521,7 @@ mod tests {
         let rest = drain(stream).await;
         let seen: Vec<(String, i64)> = std::iter::once(first)
             .chain(rest)
-            .map(|n| (n.core.name.to_string(), n.version.version_start.value()))
+            .map(|n| (n.core.name.to_string(), n.version.snapshot_start.value()))
             .collect();
         assert_eq!(
             seen,

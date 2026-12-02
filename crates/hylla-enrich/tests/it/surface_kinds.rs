@@ -1,4 +1,4 @@
-//! A repo carrying a lockfile, a CI workflow and a Dockerfile enriches to an
+//! A repo carrying lockfiles of several kinds and a CI workflow enriches to an
 //! empty frontier: the kinds ingest's surface builders mint are classed by the
 //! shipped enrichment kind rules, never refused, and never offered to an agent.
 //! Without those rules the same corpus stops the frontier naming the kind.
@@ -77,14 +77,30 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
 const WORKFLOW: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    \
 steps:\n      - uses: actions/checkout@v4\n      - run: cargo test\n";
 
-const DOCKERFILE: &str = "FROM rust:1.80\nRUN cargo build\n";
+/// The other lock kinds, each in the smallest form its reader reads.
+const OTHER_LOCKS: [(&str, &str); 4] = [
+    (
+        "web/bun.lock",
+        "{\"lockfileVersion\": 1, \"workspaces\": {\"\": {\"name\": \"web\", \"version\": \"1.0.0\"}}, \"packages\": {}}\n",
+    ),
+    ("py/uv.lock", "version = 1\n"),
+    ("pdm/pdm.lock", "[metadata]\nlock_version = \"4.5.0\"\n"),
+    (
+        "pipenv/Pipfile.lock",
+        "{\"_meta\": {\"pipfile-spec\": 6}, \"default\": {}, \"develop\": {}}\n",
+    ),
+];
 
 /// Kinds the surface builders mint over the fixture above.
-const SURFACE_KINDS: [&str; 4] = [
+const SURFACE_KINDS: [&str; 8] = [
     "build.Lockfile.Cargo",
     "deps.Package.cargo",
+    "deps.Package.npm",
     "ci.Workflow",
-    "build.Dockerfile",
+    "build.Lockfile.Bun",
+    "build.Lockfile.Uv",
+    "build.Lockfile.Pdm",
+    "build.Lockfile.Pipenv",
 ];
 
 fn artifact() -> ArtifactRef {
@@ -107,7 +123,7 @@ fn embedder() -> hylla_enrich::SummaryEmbeddingRuntime {
     .expect("the shared test declaration is self-consistent")
 }
 
-/// The production pipeline over a repo holding code and all three surfaces.
+/// The production pipeline over a repo holding code and both surfaces.
 async fn ingested() -> (RealStore, TempDir) {
     let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage
@@ -126,7 +142,9 @@ async fn ingested() -> (RealStore, TempDir) {
     write("lib.rs", LIB_RS);
     write("Cargo.lock", CARGO_LOCK);
     write(".github/workflows/ci.yml", WORKFLOW);
-    write("Dockerfile", DOCKERFILE);
+    for (at, body) in OTHER_LOCKS {
+        write(at, body);
+    }
     let root = Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8");
     code_only_pipeline(
         storage.clone(),
@@ -265,6 +283,25 @@ async fn surface_kinds_complete_the_frontier_under_the_shipped_rules() {
     );
 }
 
+/// Every kind the lockfile surface can mint, whatever lock kind made it, is
+/// declared by the shipped rules: a lock kind added to ingest without a rule
+/// would stop the frontier on every repo that holds one.
+#[test]
+fn every_kind_the_lockfile_surface_mints_is_declared_by_the_shipped_rules() {
+    let declared = hylla_settings::shipped_enrichment_kind_rules()
+        .expect("shipped rules")
+        .declared()
+        .expect("valid rules");
+    let missing: Vec<String> = hylla_ingest::surfaces::lockfile::minted_kinds()
+        .into_iter()
+        .filter(|kind| !declared.contains_key(kind))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "no enrichment kind rule for {missing:?}"
+    );
+}
+
 #[tokio::test]
 async fn without_the_kind_rules_a_surface_kind_stops_the_frontier_by_name() {
     let (store, _repo) = ingested().await;
@@ -284,10 +321,16 @@ async fn without_the_kind_rules_a_surface_kind_stops_the_frontier_by_name() {
     .await
     .expect_err("an undeclared surface kind must stop the frontier");
     match &refused {
-        HandlerError::Eligibility(EligibilityError::UnknownKind { kind, .. }) => assert!(
-            SURFACE_KINDS.contains(&kind.as_str()),
-            "the refusal names a surface kind: {refused}"
-        ),
+        HandlerError::Eligibility(EligibilityError::UnknownKind { kind, .. }) => {
+            assert!(
+                SURFACE_KINDS.contains(&kind.as_str()),
+                "the refusal names a surface kind: {refused}"
+            );
+            assert!(
+                refused.to_string().contains("hylla settings review"),
+                "the refusal names the command that fixes it: {refused}"
+            );
+        }
         other => panic!("expected a typed unknown-kind refusal, got {other:?}"),
     }
 }

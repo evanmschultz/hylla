@@ -305,11 +305,11 @@ pub fn reingest_changeset(
 
 /// Builds the graph-leg compare-and-set expectation for the
 /// edited node, derived from the SAME pre-edit `existing` node the re-ingest
-/// folds the edit into: its identity, its currently-open `version_start`, and
+/// folds the edit into: its identity, its currently-open `snapshot_start`, and
 /// its pre-edit `region_hash`. The graph write ([`hylla_storage::Storage::
 /// apply_cas`]) must find this exact open row still in place; if the node was
 /// concurrently mutated — or returned to a prior content value (ABA, caught by
-/// `version_start`) — between the file-edit resolve and the graph write, the
+/// `snapshot_start`) — between the file-edit resolve and the graph write, the
 /// edit is rejected LOUD rather than silently orphaning the landed file edit
 /// from its graph projection.
 ///
@@ -324,7 +324,7 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
         .ok_or_else(|| ReingestError::NotByteAddressable(existing.core.id.clone()))?;
     Ok(CasExpectation {
         node_id: existing.core.id.clone(),
-        expected_version_start: existing.version.version_start,
+        expected_snapshot_start: existing.version.snapshot_start,
         // GDD structural re-ingest — the region+version anchored CAS; the region
         // anchor lives INSIDE the intent.
         intent: CasIntent::Structural {
@@ -381,9 +381,9 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
 /// coordinates would silently corrupt every sibling range; a full re-derive
 /// is the ultimate safety net.
 ///
-/// `next_version` MUST exceed every node's current `version_start` (the caller
+/// `next_version` MUST exceed every node's current `snapshot_start` (the caller
 /// passes one past the max of the artifact HEAD and every node's own
-/// `version_start`) so `apply()`'s forward-only window-close accepts the whole
+/// `snapshot_start`) so `apply()`'s forward-only window-close accepts the whole
 /// batch.
 ///
 /// # Errors
@@ -532,7 +532,7 @@ pub fn reingest_intersection_changeset(
 /// — and a contained-child deletion rides the SAME atomic fold.
 ///
 /// Each op's CAS expectation is derived from the node's PRE-EDIT open row: its
-/// current `version_start` (the working/committed snapshot the adapter's CAS
+/// current `snapshot_start` (the working/committed snapshot the adapter's CAS
 /// must still find — first-edit-vs-in-place is INFERRED from its band,
 /// so this fold never carries a session flag) and its pre-edit `region_hash`
 /// (the per-node content OCC anchor).
@@ -559,20 +559,20 @@ pub fn reingest_intersection_working_set(
     edit: &EditResult,
     post_bytes: &[u8],
 ) -> Result<Vec<WorkingSetOp>, ReingestError> {
-    // Throwaway forward-only snapshot = one past every open row's version_start.
+    // Throwaway forward-only snapshot = one past every open row's snapshot_start.
     // Discarded (see the doc): it only satisfies the classification's internal
     // forward-only close guard; no committed value here reaches storage.
     //
     // BC1 EXEMPT (inventory-verified): this is the ONE `Snapshot::new`
     // prod site NOT converted to `Snapshot::committed`. The value is a bare
-    // `max(version_start) + 1` guard input, never a band; encoding it as a
+    // `max(snapshot_start) + 1` guard input, never a band; encoding it as a
     // committed band (`* SCALE`) would change the close-guard comparison, and
     // since the value never reaches `storage.apply()` there is no band-0
     // data-loss surface to close here. Mechanical conversion = WRONG here.
     let throwaway = Snapshot::new(
         same_file_nodes
             .iter()
-            .map(|n| n.version.version_start.value())
+            .map(|n| n.version.snapshot_start.value())
             .max()
             .unwrap_or(0)
             + 1,
@@ -597,7 +597,7 @@ pub fn reingest_intersection_working_set(
         let original = pre_edit
             .get(&node.core.id)
             .expect("folded node id is always one of same_file_nodes");
-        let expected_snapshot = original.version.version_start;
+        let expected_snapshot = original.version.snapshot_start;
         let expected_region_hash = original
             .core
             .locator
@@ -918,7 +918,7 @@ fn reingest_contained_group(
 /// every section inside the changed range has no post-edit match, which reads
 /// as "deleted" and closes it.
 fn parse_post_blocks(edit: &EditResult, post_bytes: &[u8]) -> Result<Vec<Block>, ReingestError> {
-    let lang = Lang::for_path(&edit.path);
+    let lang = Lang::for_file(&edit.path, post_bytes);
     if lang == Lang::Markdown {
         let sections = hylla_ingest::builder::markdown_sections(post_bytes).map_err(|source| {
             ReingestError::Parse {
@@ -1540,7 +1540,7 @@ mod tests {
         );
 
         assert!(updated.version.is_open());
-        assert_eq!(updated.version.version_start, Snapshot::new(2));
+        assert_eq!(updated.version.snapshot_start, Snapshot::new(2));
     }
 
     #[test]
@@ -1618,7 +1618,7 @@ mod tests {
         );
         assert_eq!(lb.file_raw_hash.as_str(), edit.new_file_raw_hash);
         assert_eq!(lb.file_norm_hash.as_str(), edit.new_file_norm_hash);
-        assert_eq!(out_b.version.version_start, Snapshot::new(2));
+        assert_eq!(out_b.version.snapshot_start, Snapshot::new(2));
 
         let out_a = cs.nodes.iter().find(|n| n.core.id == a.core.id).unwrap();
         assert_eq!(
@@ -1828,7 +1828,7 @@ mod tests {
 
         let out_m = cs.nodes.iter().find(|n| n.core.id == m.core.id).unwrap();
         assert!(out_m.version.is_open(), "surviving child stays open");
-        assert_eq!(out_m.version.version_start, Snapshot::new(2));
+        assert_eq!(out_m.version.snapshot_start, Snapshot::new(2));
         let lm = out_m.core.locator.as_ref().unwrap();
         let live_m_start = post.find("fn m").unwrap();
         assert_eq!(lm.start_byte, live_m_start as u64, "re-parsed live span");
@@ -1880,7 +1880,7 @@ mod tests {
             !out_m2.version.is_open(),
             "deleted child's window is CLOSED at next_version"
         );
-        assert_eq!(out_m2.version.version_end, Some(Snapshot::new(2)));
+        assert_eq!(out_m2.version.snapshot_end, Some(Snapshot::new(2)));
     }
 
     /// The WORKING-BAND fold: every SURVIVING file node projects to a
@@ -2119,7 +2119,7 @@ mod tests {
             !out_st.version.is_open(),
             "deleted struct node's window is CLOSED, not refreshed onto the impl span"
         );
-        assert_eq!(out_st.version.version_end, Some(Snapshot::new(2)));
+        assert_eq!(out_st.version.snapshot_end, Some(Snapshot::new(2)));
 
         let out_imp = cs.nodes.iter().find(|n| n.core.id == imp.core.id).unwrap();
         assert!(out_imp.version.is_open(), "impl node untouched by deletion");

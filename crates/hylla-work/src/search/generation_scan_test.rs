@@ -222,7 +222,7 @@ async fn check_scan(change: AfterScan) {
         writes.push(EmbeddingWrite {
             node_id: id,
             facet: EmbeddingFacet::Content,
-            expected_version_start: row.version.version_start,
+            expected_snapshot_start: row.version.snapshot_start,
             expected_content_fingerprint: row.core.content_fingerprint(),
             outcome,
         });
@@ -332,7 +332,7 @@ async fn check_scan(change: AfterScan) {
                         vec![EmbeddingWrite {
                             node_id: marker.clone(),
                             facet: EmbeddingFacet::Content,
-                            expected_version_start: row.version.version_start,
+                            expected_snapshot_start: row.version.snapshot_start,
                             expected_content_fingerprint: row.core.content_fingerprint(),
                             outcome: EmbeddingOutcome::Embedded(if changed_width {
                                 vec![4., 3.]

@@ -1,6 +1,6 @@
 //! The text routes a DECLARED file rule chooses, never a parser: the
-//! opt-in plain-text split, `.jsonl` as one record per line, and an env
-//! template (`.env.example`) as one entry per variable.
+//! plain-text split for a text file with no parser, `.jsonl` as one record
+//! per line, and an env template (`.env.example`) as one entry per variable.
 //!
 //! All are byte-addressable, so every node carries a real locator and its own
 //! bytes, and the nodes under one file PARTITION it: their concatenation is the
@@ -8,7 +8,8 @@
 //! is not UTF-8, a `.jsonl` line that is not one JSON value, an env template
 //! line that is not an assignment, and a character longer than the declared
 //! size are each refused by name — never skipped, never read as something
-//! weaker.
+//! weaker. A plain-text file that is not UTF-8 never reaches here: the
+//! ingest leaves it out and names it as not read.
 //!
 //! Every plain-text node carries the `plain-text` label as a field — the
 //! label, the splitter version and the size it cut at — so a
@@ -127,8 +128,8 @@ pub fn plain_text_pieces(
     if text.is_empty() {
         return Ok(Vec::new());
     }
-    // The plain-text route's own rule, under any type: the
-    // opt-in is this call's declaration for these files.
+    // The plain-text route's own rule, under any type: the route is this
+    // call's own default for these files.
     split_text(text, size.chars(), hylla_model::Splitter::Paragraphs).map_err(|source| {
         TextRouteError::ClusterOverSize {
             path: path.to_owned(),

@@ -635,7 +635,7 @@ async fn a_delete_never_lands_at_or_before_an_earlier_close() {
         .expect("card");
     let version = work.node_version(&after.id).await.expect("version");
     assert!(
-        version.window.version_start > second.closed_at,
+        version.window.snapshot_start > second.closed_at,
         "a create after the deletes opens after them"
     );
 }

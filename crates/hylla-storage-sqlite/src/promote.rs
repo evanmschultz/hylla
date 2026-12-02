@@ -7,24 +7,24 @@
 //! residue from mid-session deletes). At `hylla_gdd_commit` time the whole band
 //! is promoted at once:
 //!
-//! - OPEN working rows (`version_start` strictly inside band `N`,
+//! - OPEN working rows (`snapshot_start` strictly inside band `N`,
 //!   `snapshot_end IS NULL`) RE-STAMP to `committed(N+1)` — the edits and
 //!   session-created nodes become the new committed HEAD.
-//! - CLOSED working residue (a `version_start` inside band `N` whose window is
+//! - CLOSED working residue (a `snapshot_start` inside band `N` whose window is
 //!   closed) is DELETED — a create-then-delete / edit-then-delete node that
 //!   never reached commit does not persist (uncommitted GDD-only states do not
 //!   persist).
 //! - PRE-SESSION CLOSES are RE-STAMPED FORWARD (the
 //!   "pre-session rows close at (N+1)*SCALE" mandate): a committed row a
-//!   first-edit closed INTO the band (`version_start` on a committed boundary,
-//!   `version_end` a working snapshot in `(N*SCALE, (N+1)*SCALE)`) has its
-//!   `version_end` re-stamped to `committed(N+1)`. A legacy band-0 RAW committed
-//!   original (`version_start < SCALE`) is re-stamped too — the predicate is the
-//!   COMPLEMENT of `is_gdd_working_band` on `version_start` (`% SCALE == 0 OR
+//!   first-edit closed INTO the band (`snapshot_start` on a committed boundary,
+//!   `snapshot_end` a working snapshot in `(N*SCALE, (N+1)*SCALE)`) has its
+//!   `snapshot_end` re-stamped to `committed(N+1)`. A legacy band-0 RAW committed
+//!   original (`snapshot_start < SCALE`) is re-stamped too — the predicate is the
+//!   COMPLEMENT of `is_gdd_working_band` on `snapshot_start` (`% SCALE == 0 OR
 //!   < SCALE`). The pre-edit node survives as durable history (so
 //!   `as_of committed(N)` reads stay intact) but now closes at the committed
 //!   boundary, NOT mid-band — otherwise reconcile/abandon's reopen predicate
-//!   (the same complement + `version_end` working) would match it and RESURRECT
+//!   (the same complement + `snapshot_end` working) would match it and RESURRECT
 //!   the pre-edit original after a clean promote.
 //! - The write-once `snapshot_versions` mapping is recorded at `committed(N+1)`.
 //!
@@ -38,7 +38,7 @@
 //! Both `nodes` AND `edges` carry a working band (D3s-1a wired mint-only
 //! `EdgeOpen`/`EdgeClose` legs via [`crate::advance`]), so promotion re-stamps
 //! and drops residue on BOTH tables in the SAME transaction. Edges are
-//! mint-only (D3s-1a): an edge working row's `version_start` is ALWAYS inside
+//! mint-only (D3s-1a): an edge working row's `snapshot_start` is ALWAYS inside
 //! band `N` (no committed edge is ever closed INTO the band, unlike a node's
 //! first-edit), so the pre-session-close re-stamp matches ZERO edge rows today —
 //! it is mirrored on the edge table for symmetry with the node leg (the
@@ -260,7 +260,7 @@ impl SqliteStorage {
                 // a multi-band situation is a LOUD signal, not a silent partial commit.
                 // Distinct working bands (from EITHER endpoint, nodes AND edges) other
                 // than `req.band`, collected in-txn before the re-stamp mutates band N.
-                // Band N's own rows all key on band N (`version_start`/`version_end /
+                // Band N's own rows all key on band N (`snapshot_start`/`snapshot_end /
                 // SCALE == req.band`) and are excluded by `band != ?5`.
                 let mut other_working_bands = Vec::new();
                 {
@@ -299,7 +299,7 @@ impl SqliteStorage {
                 }
 
                 // RE-STAMP open working rows of band N to committed(N+1). The
-                // `version_start > band_scale AND < next_scale` interval selects exactly
+                // `snapshot_start > band_scale AND < next_scale` interval selects exactly
                 // the working seqs `1..SCALE` and excludes committed(N) (= band_scale),
                 // so a closed committed history row is never touched. No PK collision:
                 // band N+1 is a fresh committed band with no prior row.
@@ -319,23 +319,23 @@ impl SqliteStorage {
 
                 // RE-STAMP pre-session CLOSES forward (THE mandate, with the
                 // band-0 extension): a committed row a first-edit closed
-                // INTO band N has `version_start` on a committed boundary (`% SCALE == 0`)
+                // INTO band N has `snapshot_start` on a committed boundary (`% SCALE == 0`)
                 // OR is a legacy band-0 RAW committed value (`< SCALE`, e.g. `new(7)`) —
-                // the COMPLEMENT of `is_gdd_working_band` on `version_start`, so a band-0
+                // the COMPLEMENT of `is_gdd_working_band` on `snapshot_start`, so a band-0
                 // original's close is re-stamped too (pre-fix the `% SCALE = 0`-only
                 // predicate left it mid-band and reconcile/abandon RESURRECTED it, the
-                // executed B1 BLOCKER). Its `version_end` is a working snapshot strictly
+                // executed B1 BLOCKER). Its `snapshot_end` is a working snapshot strictly
                 // inside `(band_scale, next_scale)` — the `> band_scale` guard keeps
-                // legacy raw sub-`SCALE` window closes (`version_end < SCALE`) safe.
+                // legacy raw sub-`SCALE` window closes (`snapshot_end < SCALE`) safe.
                 // On
                 // commit those pre-session rows "close at (N+1)*SCALE". Re-stamping
-                // `version_end` forward to `next_scale` (committed(N+1)) is load-bearing:
+                // `snapshot_end` forward to `next_scale` (committed(N+1)) is load-bearing:
                 // otherwise the row stays closed MID-BAND and reconcile/abandon's reopen
-                // predicate (`version_start % SCALE = 0 AND version_end` working) matches
+                // predicate (`snapshot_start % SCALE = 0 AND snapshot_end` working) matches
                 // it and RESURRECTS the pre-edit original (executed clean-promote ->
                 // abandon reopened=1 BLOCKER). After this a clean promote leaves ZERO
                 // rows matching that predicate, so the reopen leg is decidable. The
-                // interval is exclusive at both ends: `version_end = band_scale`
+                // interval is exclusive at both ends: `snapshot_end = band_scale`
                 // (committed(N) history) and `= next_scale` (already forward) are
                 // untouched; no committed boundary lies strictly inside, so only working
                 // closes match. Distinct from the open re-stamp (those are HEAD, counted
@@ -358,7 +358,7 @@ impl SqliteStorage {
 
                 // DELETE closed working residue of band N (mid-session create/edit-
                 // then-delete states that never commit). The re-stamped rows are now at
-                // `version_start = next_scale` (NOT < next_scale) and open, so they can
+                // `snapshot_start = next_scale` (NOT < next_scale) and open, so they can
                 // never match this closed-row delete.
                 let residue_ids = returned_node_ids(
                     &tx,
@@ -399,7 +399,7 @@ impl SqliteStorage {
                 )?;
 
                 // EDGE leg, SAME txn (D3s-2): re-stamp OPEN working edge rows of band N
-                // to committed(N+1) — mint-only, so an edge working row's version_start
+                // to committed(N+1) — mint-only, so an edge working row's snapshot_start
                 // is always inside `(band_scale, next_scale)` and never a committed
                 // boundary; no PK collision (band N+1 is fresh). The re-stamped rows
                 // then sit at `next_scale` (open), never matching the closed-residue
@@ -605,7 +605,7 @@ mod tests {
     }
 
     /// `(total rows, open rows)` for the identity, plus the single open row's
-    /// `version_start` when present.
+    /// `snapshot_start` when present.
     async fn row_state(store: &SqliteStorage, id: &str) -> (i64, i64, Option<i64>) {
         let mut rows = store
             .conn
@@ -1401,7 +1401,7 @@ mod tests {
     /// B0-FE-PROMOTE: a legacy band-0 RAW committed row
     /// (`Snapshot::new(7)`) first-edited then promoted — the pre-session close of
     /// the band-0 original is RE-STAMPED forward (`restamped_closes == 1`, the
-    /// complement predicate reaches `version_start < SCALE`), so `At(committed(2))`
+    /// complement predicate reaches `snapshot_start < SCALE`), so `At(committed(2))`
     /// resolves the SINGLE edited HEAD row. Pre-fix the `% SCALE = 0`-only
     /// predicate left the band-0 close mid-band (restamped_closes 0, immortal dup).
     #[tokio::test]
@@ -1509,11 +1509,11 @@ mod tests {
     }
 
     /// P5: a DELETE-ONLY commit advances committed truth with NO
-    /// new `version_start` — the pre-session close re-stamps to `committed(N+1)`
+    /// new `snapshot_start` — the pre-session close re-stamps to `committed(N+1)`
     /// (head-source arm c) and the mapping records `committed(N+1)` (arm d). The
     /// next session's first edit of a still-`committed(1)` sibling MUST mint the
     /// CURRENT band 2, then `promote(2)` commits. Pre-fix
-    /// `artifact_head_committed_band` scanned committed NODE `version_start`s
+    /// `artifact_head_committed_band` scanned committed NODE `snapshot_start`s
     /// only, so head read 1, the edit RE-MINTED the retired band 1 (whose
     /// `committed(2)` mapping already existed) → `promote(1)` typed-rejected and
     /// the edit was UNCOMMITTABLE (the executed delete-flow dead-end at commit #2).
@@ -1556,7 +1556,7 @@ mod tests {
 
         // Session 2: edit `b` (still committed(1)). MUST mint the CURRENT band 2 —
         // head advanced via `a`'s re-stamped close (arm c) + the committed(2)
-        // mapping (arm d), with NO new committed version_start anywhere.
+        // mapping (arm d), with NO new committed snapshot_start anywhere.
         let r = store
             .advance_working(WorkingAdvance {
                 node: located_node(&a, "b", 0, "b-v1"),
@@ -1624,7 +1624,7 @@ mod tests {
         assert_eq!(report.restamped_closes, 0, "nothing closed");
 
         // Edit x (still committed(1)): head advanced to band 2 via the MAPPING
-        // alone — no version_start/version_end boundary moved.
+        // alone — no snapshot_start/snapshot_end boundary moved.
         let r = store
             .advance_working(WorkingAdvance {
                 node: located_node(&a, "x", 0, "x-v1"),
