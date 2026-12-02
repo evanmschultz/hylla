@@ -3,7 +3,7 @@
 //!
 //! # Why a crate of its own
 //!
-//! Prompt templates key on `(profile, node_type, action)` (DL-253), and until
+//! Prompt templates key on `(profile, node_type, action)`, and until
 //! something chooses a profile the first half of that key never varies: the
 //! axis is expressible and unreachable. Ingest is where the choice belongs —
 //! it is the moment a user says what this corpus IS (`math-books`,
@@ -25,7 +25,7 @@
 //! nothing rather than reaching for the reserved `default` one, whose bodies are
 //! a shipped starting point and not this corpus's declared choice.
 //!
-//! # Bound: this ingest, and nothing else (DL-378 item 7)
+//! # Bound: this ingest, and nothing else
 //!
 //! The ingest walks and parses every file before the first write, so the kinds
 //! one ingest will summarize are known then ([`hylla_ingest::plan_kinds`]). The
@@ -256,7 +256,7 @@ pub enum ProfileResolveError {
         /// Every declared type, ascending.
         declared: Vec<String>,
     },
-    /// The artifact type declares no splitter and size (DL-395 item 3): a row
+    /// The artifact type declares no splitter and size: a row
     /// an earlier release wrote that nobody has declared them on since.
     #[error(
         "Artifact type \"{artifact_type}\" declares no splitter and size, so its break points \
@@ -527,7 +527,7 @@ impl Taxonomy {
     /// The `(registry key, action)` coordinate one RAW ingest kind requires, or
     /// the reason it requires none.
     ///
-    /// The whole per-NODE half of DL-253 turns on this: a body is selected by
+    /// The whole per-NODE half of the key turns on this: a body is selected by
     /// the kind of the node in hand, so the raw kind is carried all the way to
     /// the registry key rather than being decided once per run.
     ///
@@ -560,7 +560,7 @@ impl Taxonomy {
 }
 
 /// The prompt check one ingest runs on its own plan: a usable body for every
-/// kind it will summarize, and nothing else (DL-378 item 7).
+/// kind it will summarize, and nothing else.
 ///
 /// ONE implementation, installed by every ingest host through
 /// [`resolve_ingest_declaration`]. The pipeline runs it after the walk and before
@@ -685,8 +685,7 @@ pub fn shipped_components() -> Result<&'static [ComponentSeed], ProfileResolveEr
         .map_err(|e| ProfileResolveError::Shipped(Box::new(e)))
 }
 
-/// The shipped prompt definitions standing beneath `settings`' rows (DL-390
-/// item 2): a fresh install resolves them with no seeding step, a stored row
+/// The shipped prompt definitions standing beneath `settings`' rows: a fresh install resolves them with no seeding step, a stored row
 /// shadows one, and a user's deletion hides one.
 async fn shipped_layer(settings: &SettingsDb) -> Result<ShippedPromptLayer, ProfileResolveError> {
     Ok(settings.prompt_shipped_layer(shipped_components()?).await?)
@@ -839,7 +838,7 @@ pub async fn resolve_declared_profile(
     })
 }
 
-/// What one ingest DECLARED (DL-383 item 3): its artifact type, and the prompt
+/// What one ingest DECLARED: its artifact type, and the prompt
 /// set it is summarized under, checked against each other.
 ///
 /// Both halves are required. There is no recorded pin read, no per-type
@@ -1229,7 +1228,7 @@ mod tests {
         }
     }
 
-    /// DL-378 item 7: a mixed Python + TypeScript walk needs EXACTLY those
+    /// A mixed Python + TypeScript walk needs EXACTLY those
     /// languages' coordinates plus the artifact's, and nothing from any other
     /// language the taxonomy declares.
     #[tokio::test]
@@ -1321,7 +1320,7 @@ mod tests {
         }
     }
 
-    /// DL-378 item 7, "and nothing else": under the SHIPPED rules a crate of
+    /// "And nothing else": under the SHIPPED rules a crate of
     /// functions owes the function, file, any declared container and artifact
     /// coordinates, and no body for a trait or macro it does not hold.
     #[tokio::test]
@@ -1503,7 +1502,7 @@ mod tests {
         );
     }
 
-    /// EXACT after NFC (DL-266): a case variant is a DIFFERENT profile and is
+    /// EXACT after NFC: a case variant is a DIFFERENT profile and is
     /// refused, never folded onto the declared one's bodies.
     #[tokio::test]
     async fn a_case_variant_is_a_different_profile_and_is_refused() {
@@ -1661,7 +1660,7 @@ mod tests {
 
     const SUMMARIZE: &str = "summarize";
 
-    /// THE §1 ROUTE: a stored redeclaration reaches the taxonomy and CHANGES
+    /// THE ROUTE: a stored redeclaration reaches the taxonomy and CHANGES
     /// what the kind resolves to. Control is the same taxonomy built with no
     /// settings.db, which must keep the shipped coordinate — without it a
     /// declaration that did nothing would look identical to one that worked.
@@ -1810,7 +1809,7 @@ mod tests {
         );
     }
 
-    /// DL-390 item 2: the shipped `default` resolves on a store nothing ever
+    /// The shipped `default` resolves on a store nothing ever
     /// seeded, serving the SHIPPED bodies, and the read writes no row. The
     /// control is a name nothing ships, which the same store still refuses.
     #[tokio::test]

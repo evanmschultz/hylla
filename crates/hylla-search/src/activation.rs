@@ -1,5 +1,5 @@
 //! Activation decay — the pure recency/usage curve `hylla-search` applies to
-//! the NON-VERSIONED activation side-table (INV-118's third axis).
+//! the NON-VERSIONED activation side-table (its third axis).
 //!
 //! Storage (`hylla-storage-sqlite`'s `activation` table) persists only the raw
 //! counters (`usage_count`, `last_used_snapshot`); the SEMANTICS — how a usage
@@ -45,7 +45,7 @@ use hylla_model::Snapshot;
 use hylla_model::weights::{PositiveWeight, UnitWeight};
 
 /// Computes a node's activation multiplier `r ∈ [floor, 1]` from its raw usage
-/// counters, decayed by recency (INV-117's `r(activation)` factor).
+/// counters, decayed by recency (the `r(activation)` factor).
 ///
 /// Monotone DECREASING in the snapshot distance `now_snapshot - last_used`
 /// (older use = weaker signal) and INCREASING in `usage_count` (more use =

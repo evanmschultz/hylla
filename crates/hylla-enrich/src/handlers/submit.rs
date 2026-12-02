@@ -1,6 +1,6 @@
 //! `hylla_submit_summary` — the ONE gated write path stamping the 6 flat
 //! `enrichment_*` predicates onto a node, and the summary's own vector with
-//! them: a summary is ALWAYS embedded (DL-320 item 3), so the embedding route
+//! them: a summary is ALWAYS embedded, so the embedding route
 //! is a parameter of this path rather than a later caller's option.
 //!
 //! Batched with independent PER-ITEM results (never abort the whole batch on
@@ -52,7 +52,7 @@ pub trait EnrichmentSubmitStore: EnrichmentStore {
     /// summary's own vector.
     ///
     /// The vector is a PARAMETER, not a follow-up call: a summary is always
-    /// embedded (DL-320 item 3), and two calls could land the text and lose the
+    /// embedded, and two calls could land the text and lose the
     /// vector, leaving a node permanently unsearchable by its summary with
     /// nothing left to retry.
     async fn apply_enrichment_cas(
@@ -510,7 +510,7 @@ mod tests {
         assert_eq!(stored.enrichment.expect("enrichment").review_pass, 2);
     }
 
-    /// DL-124, one batch, one real SQLite store: an ineligible TARGET is a
+    /// One batch, one real SQLite store: an ineligible TARGET is a
     /// typed refusal that writes nothing, while a legitimate contentless
     /// `doc.Doc` sibling in the SAME batch is accepted.
     #[tokio::test]

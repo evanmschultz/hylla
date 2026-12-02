@@ -31,8 +31,7 @@ Decided and load-bearing:
   declared actually happened — and HARD-FAILS passing the real error UP, never hiding or papering
   over it.** Our own defaults ship as **downloadable, user-editable DEFINITIONS**, never as
   compiled-in behaviour. The analogy is a type-safe language: do nearly anything, but be told when
-  you broke your OWN stated intention, or when something silent happened. This is SPEC INV-001.
-  Within that scope, a compiled constant a user cannot override by declaration is a
+  you broke your OWN stated intention, or when something silent happened.  Within that scope, a compiled constant a user cannot override by declaration is a
   violation even when its VALUE is the one we want; inside it, the only exceptions
   are ones the developer has ruled fixed — today: a summary is ALWAYS embedded (below).
   **Calling an agent is JUST running a CLI command.** ONE `argv` list the user declares, with
@@ -54,8 +53,7 @@ Decided and load-bearing:
   default definition, never in a compiled rule that refuses a user's own settings. The direct,
   harness-free agent loop for workflows is after MVP.
   *Conformance to this rule is state: derive it from the code, never from this file.*
-- **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,
-  DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION; EVERYTHING ELSE IN THE CORPUS STANDS ON
+- **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED. THESE ARE THE FOUNDATION; EVERYTHING ELSE IN THE CORPUS STANDS ON
   THEM.** The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md
   (`d726cd0f`), given its vocabulary by Code-Craft / HCGS (Sounthiraraj et al., Cisco,
   arXiv:2504.08975) — credit both wherever the model is described. Read
@@ -103,13 +101,13 @@ Decided and load-bearing:
   full raw content is reproducible from the graph alone. (8) Vector search is EXACT
   by default and never silently under-returns; the approximate index is a declared, tested,
   benchmarked mode for large corpora. (9) Every retrieval claim is benchmarked
-  against known-good baselines, including a graphify head-to-head (DL-348 item 9). (10) Foundation
+  against known-good baselines, including a graphify head-to-head. (10) Foundation
   tests on a real sample artifact stay red until the founding behaviour exists, and no one may mark
-  them done or skip them (DL-348 item 10). (11) Every agent uses Context7 as evidence (§8).
-  **Only the developer defers or drops a ruled requirement, project-wide (DL-348 item 11);** any
+  them done or skip them. (11) Every agent uses Context7 as evidence (§8).
+  **Only the developer defers or drops a ruled requirement, project-wide ** any
   other deferral is void. *Broken if: any of clauses (1)-(10)
   above is not met.*
-- **Provider-not-decider CORE (SPEC INV-004).** Core crates supply grounded
+- **Provider-not-decider CORE.** Core crates supply grounded
   graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS — NEVER
   verdicts. HARNESS LAYER (workflow engine, harness runner, fusion, audit) = separate crates ON
   TOP; provider purity = core-crate-boundary invariant, not repo-wide ban.
@@ -130,7 +128,7 @@ Decided and load-bearing:
   cross-artifact polysemous correctness may NOT be claimed until E8 lands.*
 - **Summary enforcement**: `hylla_enrichment_context` + `hylla_submit_summary` +
   `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped
-  child-completeness gate. Enrichment agent-driven by default (SPEC INV-095). **ALL summary and concept
+  child-completeness gate. Enrichment agent-driven by default **ALL summary and concept
   GENERATION, and doc-link edge work, runs on the direct OpenAI-compatible API route, with
   Hylla's graph tools in-process and nothing else by default, as the RECOMMENDED route. Claude Code
   stays available and is the route for GDD. MCP sampling
@@ -158,7 +156,7 @@ Decided and load-bearing:
   write unit.
   **Reads cursor-drained by default.** Explicit `limit` = truncation only, and truncation is ALWAYS
   REPORTED. Search tools = thin projections over storage search capability. Nebula seam guard: no
-  caller assumes one engine's FTS5 or free-transaction semantics (SPEC INV-030). **Production corpus adapters MUST expose
+  caller assumes one engine's FTS5 or free-transaction semantics **Production corpus adapters MUST expose
   vector capability** (EMBEDDINGS REQUIRED, below): a vector-less adapter may satisfy the ABSTRACT
   storage seam, but ingest REJECTS it before mutation.
 - **Versioning = REAL time-travel.** Window-closing in atomic `apply()`, typed temporal predicates
@@ -240,8 +238,8 @@ Decided and load-bearing:
   come from another agent.
   **Merge:** the user checks green → byte-verify structural ingest
   → fast-forward git merge through Hylla (conflicts loud, fixed with GDD) → enrichment of changed
-  nodes, everything above them and their dependents (a dependant of a changed node re-summarises
-  (DL-348 item 3); interim until the summary checker design is ruled
+  nodes, everything above them and their dependents (a dependant of a changed node re-summarises;
+  interim until the summary checker design is ruled
   and built) → promotion into the parent branch, replaced nodes' windows closing at merge →
   automatic cleanup. **A GDD merge never re-ingests.** Non-code merge fails loud if an original
   changed since the copy. Copy history retention is a DECLARED, DOCUMENTED setting.
@@ -264,11 +262,11 @@ Decided and load-bearing:
   abandon = delete working rows + git restore; an unmapped git HEAD MUST fail loud with ZERO
   mutation (`GddToolError::UnmappedGitHead`), subject to documented orphan/external-HEAD residuals;
   PROACTIVE external-commit detection is roadmap RM16. **Contained-arm ambiguity MUST return a
-  typed fail-loud error, never a silent close** (SPEC INV-179).
+  typed fail-loud error, never a silent close**.
   **REQUIRED: ingest MUST REFUSE on any GDD working rows** — fail-loud report,
   zero mutation, NO auto-clean (reaffirmed until the copy ships); cleanup only
-  under an explicit recorded override, committing inside the candidate-apply transaction (SPEC
-  INV-077). **A read failure REFUSES too**: an unreadable band read as "no session" restores the
+  under an explicit recorded override, committing inside the candidate-apply transaction.
+  **A read failure REFUSES too**: an unreadable band read as "no session" restores the
   destructive sweep through the back door. **Never use ingest as cleanup.** Conformance is state —
   derive it from the code, never from this file.
 - **Workflows**: declarative **USER-DECLARED**-typed DAG skeleton (serde JSON, settings.db,
@@ -305,7 +303,7 @@ Decided and load-bearing:
   default definitions, never compiled enums (this supersedes the earlier closed-list ruling on closure only — the
   researched content survives as seed rows).** An undeclared name is refused LOUDLY, which is stronger
   than a closed list because it also refuses what a closed list never anticipated.
-- **Harness runner + universal agent isolation (SPEC INV-200)**: EVERY agent Hylla launches —
+- **Harness runner + universal agent isolation**: EVERY agent Hylla launches —
   workflow, fusion, judge, AND hylla-internal enrichment/summary + concept-mapping — runs in its OWN
   short-lived isolated tmp dir w/ own settings.json + own lagom-gated MCP config — **the REQUIRED
   default workflow definition, which MUST be test-proven to harden.** Users declare otherwise if
@@ -349,7 +347,7 @@ Decided and load-bearing:
   a network or tool gate. Seeing an unredacted value takes biometrics, and each model call
   gets one audit record. Whether it is built is state: derive it from the code.
   Embeddings = own openai-compat adapter (user-configured); everything customizable.
-- **Agent tool-call audit (SPEC INV-213, INV-214)**: every hylla-spawned agent's full tool-call stream
+- **Agent tool-call audit**: every hylla-spawned agent's full tool-call stream
   → durable `audit.db` (its own db, distinct from corpus, settings and work), settable retention window,
   queryable per workflow/agent/run; ground truth for honesty checks. Rundir transcript promotes to
   audit.db on completion before GC.
@@ -377,8 +375,7 @@ Decided and load-bearing:
   interpolates untrusted content without it — editable and improvable, never loseable by omission.
   This reduces the injection surface; it does not close it, and nothing here claims otherwise.
 - **SEVEN INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT default ·
-  PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC INV-003, INV-124, INV-095, INV-116, INV-141, in
-  that order) · **ENFORCE-THE-DECLARATION** —
+  PER-MODEL THRESHOLDS · GENERATED TOOL DOCS · **ENFORCE-THE-DECLARATION** —
   Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the
   user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**
   (outside an explicitly declared, LABELLED structural-only ingest; a summary is
@@ -411,7 +408,7 @@ Decided and load-bearing:
   an explicitly declared structural-only ingest instead MUST label its nodes and artifact metadata as
   carrying no embeddings and no summaries. Outside that labelled mode, an oversized
   unit SPLITS losslessly into `_N` nodes rather than being rejected, code embeds by
-  declared mode and the language's declared unit rule (DL-328, DL-348 item 6) and non-code chunks embed content and their summary when one exists, and an embedding-enabled ingest
+  declared mode and the language's declared unit rule and non-code chunks embed content and their summary when one exists, and an embedding-enabled ingest
   containing eligible content MUST HARD-FAIL rather than publish a wholly vector-less result. **The
   one exception is a declared, loud user override (amending the hard-fail rule):** it publishes
   the ingest labelled limited, and every search on it says so. Without that override, the hard-fail rule stands.
@@ -419,7 +416,7 @@ Decided and load-bearing:
   invariant is about eligible content, never a raw row count.
   **WHY:** vector search IS the differentiator — graphify cannot do vector search at all, so parity
   is the FLOOR and embeddings are how we pass it; and the embeddings PREFILTER is load-bearing for
-  concept mapping (SPEC INV-122: prefilter AND LLM verdict, never slug-match alone).
+  concept mapping (prefilter AND LLM verdict, never slug-match alone).
   *Broken if: an embedding-enabled ingest containing ELIGIBLE content that publishes a node with
   no embedding, unless a declared override published it labelled limited; a limited
   ingest that is unlabelled, or a search on it that does not say so; an embedding-enabled surface accepting a missing embedding declaration; a
@@ -453,12 +450,12 @@ Decided and load-bearing:
 - **Embeddings guard + tiering + usage skills**: per-model `max_input_tokens` pre-flight
   guard, a typed per-item over-cap outcome, batch isolates offender, reported (never silent) fallback —
   for CONTENT the answer is SPLIT into `_N` nodes, and rejecting or aborting an
-  oversized content unit is a defect, never a successful outcome; a model-capacity failure is loud
-  (SPEC DES-120); node-split op user+orch-decidable, FE + orch MCP
-  only (SPEC INV-085); per-algo model + reasoning-effort tiering keys editable FE + orch MCP, gated agent
-  MCP config-mutation-free (SPEC INV-144); Hylla MUST ship harness usage skills — agent-protocol skill
-  seeded into every spawned RunDir + user onboarding skill, tool docs from generated registry
-  (SPEC DES-151, INV-141). Contributors BYO embeddings (no bundled default, fail-loud unset).
+  oversized content unit is a defect, never a successful outcome; a model-capacity failure is loud;
+  node-split op user+orch-decidable, FE + orch MCP
+  only; per-algo model + reasoning-effort tiering keys editable FE + orch MCP, gated agent
+  MCP config-mutation-free; Hylla MUST ship harness usage skills — agent-protocol skill
+  seeded into every spawned RunDir + user onboarding skill, tool docs from generated registry.
+  Contributors BYO embeddings (no bundled default, fail-loud unset).
 - **Trust boundary**: TWO surfaces, distinct rules.
   (1) **Ingestion** — **MVP INGESTION RUNS CODE, ASSUMES ITS INPUT IS TRUSTED, AND BUILDS NO TRUST
   MACHINERY (superseding the earlier never-execute clause).** LSP-assisted ingest is MVP and
@@ -481,7 +478,7 @@ Decided and load-bearing:
   legitimate wanted features. Verify-stage discipline: agents do NOT hunt untrusted-repo exec vulns on
   GDD paths (trusted by definition); they DO hunt them on ingest/static-analysis/PDF surfaces.
   pdfium hostile-PDF class: a pure-Rust pre-parse gate is MVP; only the subprocess+OS-sandbox
-  worker is roadmap (RM22; SPEC DES-171).
+  worker is roadmap (RM22).
   (3) **EVERYTHING THAT COULD CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST** —
   ingesting, and opening a file to view it: approve or deny, an expandable why, and an invitation to
   help make it safe. Sandboxing stays roadmap; the prompt is the MVP answer, and it amends "no trust

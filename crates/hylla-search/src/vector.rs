@@ -153,8 +153,8 @@ mod tests {
 
     use super::*;
 
-    /// The vector width these tests configure — a PARAMETER, not a contract
-    /// (dim-as-parameter ruling DL-88/89). Storage backs a vector index ONLY
+    /// The vector width these tests configure — a PARAMETER, not a contract.
+    /// Storage backs a vector index ONLY
     /// once a width is configured, so every vector test sets one first.
     const TEST_DIM: usize = 8;
 
