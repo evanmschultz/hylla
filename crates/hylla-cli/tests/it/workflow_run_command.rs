@@ -594,7 +594,8 @@ async fn workflow_run_refuses_a_row_whose_envelope_disagrees_with_its_body() {
 
 /// A sandbox holding one ingested Rust function for the shipped `enrich` drive to summarise:
 /// the corpus, an embeddings server the ingest and every server the run starts reach, and the
-/// directory the agent records into.
+/// directory the agent records into. The ingest starts no language server: a summary needs no
+/// cross-file edge.
 struct Ingested {
     dir: tempfile::TempDir,
     config: Utf8PathBuf,
@@ -624,6 +625,7 @@ impl Ingested {
             &repo,
             "pub fn workflowruncommandtarget() -> u32 {\n    7\n}\n",
         );
+        crate::settings_rows::declare_no_language_server(config.as_std_path()).await;
         let out = Command::new(hylla_bin())
             .env("HYLLA_DATA_DIR", &config)
             .args(["ingest", "repo", repo.to_str().expect("utf8")])

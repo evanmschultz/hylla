@@ -95,6 +95,8 @@ impl Fixture {
             &repo,
             &format!("pub fn {FUNCTION}() -> u32 {{\n    7\n}}\n"),
         );
+        // The gate is the subject, not the edges a language server finds.
+        settings_rows::declare_no_language_server(&state).await;
         let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", &state)
             .args(["ingest", "repo", repo.to_str().expect("utf8")])

@@ -56,6 +56,8 @@ async fn a_fresh_install_ingests_under_the_shipped_default_with_no_serve() {
         &repo,
         "pub fn freshinstalltarget() -> u32 {\n    7\n}\n",
     );
+    // The subject is the prompt profile, not the edges a language server finds.
+    settings_rows::declare_no_language_server(&data).await;
 
     // THE CONTROL first, on the same fresh root: a profile nothing ships is
     // still refused, so the accept below is the shipped layer and not a gate
