@@ -93,10 +93,10 @@ pub struct BuildOutput {
     /// minted from source text.
     pub edges: Vec<Edge>,
     /// Each declaration node's name start, where a language server is asked
-    /// about it. A name the grammar read outside the declaration's own bytes
-    /// (a function expression named by its binding) is left out: the server
-    /// places such a declaration outside the span the answer is checked
-    /// against.
+    /// about it: inside the declaration's own bytes, or before them for a
+    /// function expression named by its binding (`const f = () => …`), which
+    /// a server places at that name. A pass that checks an answer against the
+    /// declaration's bytes reads only a name inside them.
     pub name_starts: Vec<(NodeId, u64)>,
 }
 
@@ -364,10 +364,9 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 out.edges.push(rename_edge(&id, &naive_id, &scope, version));
             }
 
-            if let Some(at) = block
-                .name_start
-                .filter(|at| (block.locator.start_byte..block.locator.end_byte).contains(at))
-            {
+            // A grammar reads a name inside the declaration's bytes, or before
+            // them where a binding names a function expression.
+            if let Some(at) = block.name_start.filter(|at| *at < block.locator.end_byte) {
                 out.name_starts.push((id.clone(), at));
             }
             out.nodes.push(decl_node(&id, &scope, block, version));
