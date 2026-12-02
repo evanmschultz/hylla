@@ -29,15 +29,18 @@ const DIRECTIONS = Object.keys(DIRECTION_LABEL) as FlowDirection[];
 export function FlowDirectionChoice({
   value,
   onChange,
+  touch = isPhoneBuild(),
 }: {
   readonly value: FlowDirection;
   readonly onChange: (next: FlowDirection) => void;
+  /** Items a finger presses: 44 px at least. Left out, the phone build's. */
+  readonly touch?: boolean;
 }): ReactElement {
   return (
     <ToggleGroup
       type="single"
       variant="outline"
-      size={isPhoneBuild() ? "touch" : "sm"}
+      size={touch ? "touch" : "sm"}
       aria-label="Direction"
       data-testid="flow-direction"
       value={value}

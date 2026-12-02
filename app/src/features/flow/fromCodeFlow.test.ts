@@ -1,4 +1,9 @@
-import type { CodeFlow, CodeFlowEdge, CodeFlowNode } from "@/lib/hylla";
+import type {
+  CodeFlow,
+  CodeFlowEdge,
+  CodeFlowMode,
+  CodeFlowNode,
+} from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import { FLOW_TONES } from "./flowColors";
 import { shownWords } from "./fromBoard";
@@ -451,5 +456,43 @@ describe("codeFlowLeftOut", () => {
     for (const c of cases) {
       expect(codeFlowLeftOut(c.flow), c.name).toEqual(c.words);
     }
+  });
+
+  it("names the hop limit's sides by the edges the mode follows", () => {
+    const flow: CodeFlow = {
+      ...answer([], []),
+      truncation: {
+        ...COMPLETE,
+        depth_limited_up: true,
+        depth_limited_down: true,
+      },
+    };
+    const cases: { mode: CodeFlowMode; words: string[] }[] = [
+      {
+        mode: "calls",
+        words: [
+          "More callers lie past the hops shown.",
+          "More callees lie past the hops shown.",
+        ],
+      },
+      {
+        mode: "deps",
+        words: [
+          "More nodes that depend on this lie past the hops shown.",
+          "More nodes this depends on lie past the hops shown.",
+        ],
+      },
+      {
+        mode: "contains",
+        words: [
+          "More containers lie past the hops shown.",
+          "More contained nodes lie past the hops shown.",
+        ],
+      },
+    ];
+    for (const c of cases) {
+      expect(codeFlowLeftOut(flow, c.mode), c.mode).toEqual(c.words);
+    }
+    expect(codeFlowLeftOut(flow)).toEqual(cases[0].words);
   });
 });

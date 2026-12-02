@@ -15,7 +15,7 @@
  * lookup per node and two per edge.
  */
 
-import type { CodeFlow } from "@/lib/hylla";
+import type { CodeFlow, CodeFlowMode } from "@/lib/hylla";
 import type { FlowEdgeContent, FlowNodeContent } from "./FlowSurface";
 import type { FlowTone } from "./flowColors";
 import type { FlowInput, FlowNouns } from "./fromBoard";
@@ -154,17 +154,44 @@ const count = (n: number, one: string, many: string) =>
   n === 1 ? `1 ${one}` : `${n} ${many}`;
 
 /**
+ * What lies past each side's last hop, in the words of the edges a mode
+ * follows: an edge's `from` end is up, so the up side holds callers,
+ * dependents or containers, and the down side what those reach.
+ */
+export const CODE_FLOW_PAST_HOPS: Readonly<
+  Record<CodeFlowMode, { readonly up: string; readonly down: string }>
+> = {
+  calls: {
+    up: "More callers lie past the hops shown.",
+    down: "More callees lie past the hops shown.",
+  },
+  deps: {
+    up: "More nodes that depend on this lie past the hops shown.",
+    down: "More nodes this depends on lie past the hops shown.",
+  },
+  contains: {
+    up: "More containers lie past the hops shown.",
+    down: "More contained nodes lie past the hops shown.",
+  },
+};
+
+/**
  * What the core cut, in words, one sentence a part; empty when the answer
  * is whole. The core's counts are lower bounds, and are said so.
+ *
+ * @param mode the mode the answer was read in: it names the two sides.
  */
-export function codeFlowLeftOut(flow: CodeFlow): string[] {
+export function codeFlowLeftOut(
+  flow: CodeFlow,
+  mode: CodeFlowMode = "calls",
+): string[] {
   const words: string[] = [];
   const cut = flow.truncation;
+  const past = CODE_FLOW_PAST_HOPS[mode];
   if (flow.missing_focus)
     words.push("The focus node is not in the graph at this time.");
-  if (cut.depth_limited_up) words.push("More callers lie past the hops shown.");
-  if (cut.depth_limited_down)
-    words.push("More callees lie past the hops shown.");
+  if (cut.depth_limited_up) words.push(past.up);
+  if (cut.depth_limited_down) words.push(past.down);
   if (cut.nodes_cut > 0)
     words.push(
       `At least ${count(cut.nodes_cut, "more node", "more nodes")} past the node limit.`,
