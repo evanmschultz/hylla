@@ -1,5 +1,4 @@
 //! Declared settings cross the shared translation boundary without choosing new values.
-#![cfg(feature = "settings-translation")]
 
 use hylla_ingest::settings_translation::{server_candidate, session_bounds};
 
