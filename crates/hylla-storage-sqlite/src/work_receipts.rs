@@ -264,8 +264,8 @@ pub(crate) fn write_routes(
 ) -> Result<(), SqliteError> {
     for route in routes {
         conn.execute(
-            "INSERT INTO work_receipt_routes (scope_kind,artifact_id,branch,node_id,version_start,recipient)
-             VALUES (?,?,?,?,?,?) ON CONFLICT(scope_kind,artifact_id,branch,node_id,version_start) DO UPDATE SET recipient=excluded.recipient",
+            "INSERT INTO work_receipt_routes (scope_kind,artifact_id,branch,node_id,snapshot_start,recipient)
+             VALUES (?,?,?,?,?,?) ON CONFLICT(scope_kind,artifact_id,branch,node_id,snapshot_start) DO UPDATE SET recipient=excluded.recipient",
             (kind, artifact, branch, route.node_id.as_str(), route.version_start.value(), &route.recipient),
         )?;
     }
@@ -294,10 +294,10 @@ pub(crate) fn write_addressed_routes(
     routes: &[hylla_storage::WorkAddressedRoute],
 ) -> Result<(), SqliteError> {
     for route in routes {
-        conn.execute("DELETE FROM work_addressed_routes WHERE scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND version_start=?", (kind,artifact,branch,route.node_id.as_str(),route.version_start.value()))?;
-        conn.execute("INSERT INTO work_addressed_versions(scope_kind,artifact_id,branch,node_id,version_start,validation_content) VALUES(?,?,?,?,?,?) ON CONFLICT(scope_kind,artifact_id,branch,node_id,version_start) DO UPDATE SET validation_content=excluded.validation_content", (kind,artifact,branch,route.node_id.as_str(),route.version_start.value(),&route.validation_content))?;
+        conn.execute("DELETE FROM work_addressed_routes WHERE scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND snapshot_start=?", (kind,artifact,branch,route.node_id.as_str(),route.version_start.value()))?;
+        conn.execute("INSERT INTO work_addressed_versions(scope_kind,artifact_id,branch,node_id,snapshot_start,validation_content) VALUES(?,?,?,?,?,?) ON CONFLICT(scope_kind,artifact_id,branch,node_id,snapshot_start) DO UPDATE SET validation_content=excluded.validation_content", (kind,artifact,branch,route.node_id.as_str(),route.version_start.value(),&route.validation_content))?;
         for recipient in &route.recipients {
-            conn.execute("INSERT INTO work_addressed_routes(scope_kind,artifact_id,branch,node_id,version_start,recipient) VALUES(?,?,?,?,?,?)", (kind,artifact,branch,route.node_id.as_str(),route.version_start.value(),recipient))?;
+            conn.execute("INSERT INTO work_addressed_routes(scope_kind,artifact_id,branch,node_id,snapshot_start,recipient) VALUES(?,?,?,?,?,?)", (kind,artifact,branch,route.node_id.as_str(),route.version_start.value(),recipient))?;
         }
     }
     Ok(())

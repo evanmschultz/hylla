@@ -612,7 +612,7 @@ pub enum StorageError {
 
     /// A plain [`crate::traits::Storage::apply`] batch (the GENERAL write unit)
     /// carried TWO+ rows for ONE node/edge identity. The
-    /// adapter's ordered `ON CONFLICT (… version_start) DO UPDATE` upsert would
+    /// adapter's ordered `ON CONFLICT (… snapshot_start) DO UPDATE` upsert would
     /// resolve them as a silent in-place clobber, whose OUTCOME depends on
     /// batch order — a
     /// `[V@c2 open, V[c2,c3) closed]` pair lands the identity with NO open row
@@ -706,7 +706,7 @@ pub enum StorageError {
     /// the advance. A LOUD, zero-write reject carrying a typed
     /// [`WorkingAdvanceConflict`] discriminant — callers branch on the
     /// discriminant, NEVER on `Display` text — never the silent 0-row no-op an
-    /// in-place `UPDATE ... WHERE version_start = ?` would otherwise become.
+    /// in-place `UPDATE ... WHERE snapshot_start = ?` would otherwise become.
     #[error("working-advance conflict on node {id}: {conflict}")]
     WorkingAdvance {
         /// The node whose open row failed the compare-and-set.

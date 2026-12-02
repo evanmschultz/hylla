@@ -1193,7 +1193,7 @@ async fn a_bad_row_elsewhere_keeps_no_decision_from_its_card() {
     let changed = plain
         .execute(
             "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
-             WHERE node_id = ?1 AND version_end IS NULL",
+             WHERE node_id = ?1 AND snapshot_end IS NULL",
             [bad.id.as_str()],
         )
         .expect("write the row");

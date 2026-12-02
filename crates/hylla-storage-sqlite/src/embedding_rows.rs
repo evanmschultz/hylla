@@ -20,7 +20,7 @@ use crate::window::window_open;
 /// count is unused.
 pub(crate) const INSERT_OPEN_SQL: &str = "INSERT INTO node_embeddings
                                     (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                                     version_start, version_end)
+                                     snapshot_start, snapshot_end)
                                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)";
 
 /// Closes the open row of a facet that starts at `?6`, ending its window at
@@ -29,9 +29,9 @@ pub(crate) const INSERT_OPEN_SQL: &str = "INSERT INTO node_embeddings
 /// `close_retired_embedding_windows` runs it through `returned_rows` and
 /// requires one changed row.
 pub(crate) const CLOSE_RETIRED_SQL: &str = concat!(
-    "UPDATE node_embeddings SET version_end = ?7
+    "UPDATE node_embeddings SET snapshot_end = ?7
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND facet = ?5 AND version_start = ?6
+                       AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
                        AND ",
     window_open!(),
     "
@@ -44,9 +44,9 @@ pub(crate) const CLOSE_RETIRED_SQL: &str = concat!(
 /// `sweep_embedding_windows` runs it through `returned_rows` and counts the
 /// row as retired when one row changed.
 pub(crate) const CLOSE_SWEPT_SQL: &str = concat!(
-    "UPDATE node_embeddings SET version_end = ?7
+    "UPDATE node_embeddings SET snapshot_end = ?7
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND facet = ?5 AND version_start = ?6
+                   AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
                    AND ",
     window_open!(),
     "
@@ -59,7 +59,7 @@ pub(crate) const CLOSE_SWEPT_SQL: &str = concat!(
 /// `write_prevalidated_embedding_outcomes` runs it with `tx.execute`, before a
 /// newer vector and for a node rejected over the cap; the count is unused.
 pub(crate) const CLOSE_OPEN_FACET_SQL: &str = concat!(
-    "UPDATE node_embeddings SET version_end = ?6
+    "UPDATE node_embeddings SET snapshot_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                                    AND node_id = ?4 AND facet = ?5 AND ",
     window_open!()
@@ -73,7 +73,7 @@ pub(crate) const CLOSE_OPEN_FACET_SQL: &str = concat!(
 pub(crate) const DELETE_RETIRED_AT_START_SQL: &str = concat!(
     "DELETE FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND facet = ?5 AND version_start = ?6
+                       AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
                        AND ",
     window_open!(),
     "
@@ -87,7 +87,7 @@ pub(crate) const DELETE_RETIRED_AT_START_SQL: &str = concat!(
 pub(crate) const DELETE_OPEN_AT_START_SQL: &str = concat!(
     "DELETE FROM node_embeddings
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND version_start = ?6
+                                   AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
                                    AND ",
     window_open!()
 );
@@ -98,12 +98,12 @@ pub(crate) const DELETE_OPEN_AT_START_SQL: &str = concat!(
 /// unpublished candidate opened; the count is unused.
 pub(crate) const DELETE_STARTED_AT_SQL: &str = "DELETE FROM node_embeddings
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                   AND version_start = ?3";
+                   AND snapshot_start = ?3";
 
 /// Reopens every row of one artifact scope whose window ends at `?3`.
 ///
 /// `invert_applied_candidate` runs it with `tx.execute` to undo the closes of
 /// an unpublished candidate; the count is unused.
-pub(crate) const REOPEN_ENDED_AT_SQL: &str = "UPDATE node_embeddings SET version_end = NULL
+pub(crate) const REOPEN_ENDED_AT_SQL: &str = "UPDATE node_embeddings SET snapshot_end = NULL
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                   AND version_end = ?3";
+                   AND snapshot_end = ?3";

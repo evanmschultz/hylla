@@ -52,7 +52,7 @@ async fn work_db_opens_with_a_corrupt_embedding_row_and_carries_the_warning() {
             .insert(&conn)
             .expect("the node");
         conn.execute(
-            "UPDATE nodes SET version_end = -1
+            "UPDATE nodes SET snapshot_end = -1
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = 'main'
                AND node_id = ?2",
             rusqlite::params![ARTIFACT, NODE],
@@ -84,7 +84,7 @@ async fn work_db_opens_with_a_corrupt_embedding_row_and_carries_the_warning() {
     let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
     let end: Option<i64> = conn
         .query_row(
-            "SELECT version_end FROM node_embeddings WHERE node_id = ?1",
+            "SELECT snapshot_end FROM node_embeddings WHERE node_id = ?1",
             [NODE],
             |row| row.get(0),
         )
@@ -136,9 +136,9 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
         let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
         let changed = conn
             .execute(
-                "UPDATE nodes SET version_end = -1
+                "UPDATE nodes SET snapshot_end = -1
                  WHERE node_id = ?1
-                   AND version_start = (SELECT MIN(version_start) FROM nodes WHERE node_id = ?1)",
+                   AND snapshot_start = (SELECT MIN(snapshot_start) FROM nodes WHERE node_id = ?1)",
                 [&id],
             )
             .expect("the corrupt close");
@@ -146,15 +146,15 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
         conn.execute(
             "INSERT INTO node_embeddings
                 (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                 version_start, version_end)
+                 snapshot_start, snapshot_end)
              SELECT scope_kind, artifact_id, branch, node_id, 'content', zeroblob(32),
-                    version_start, NULL
-             FROM nodes WHERE node_id = ?1 AND version_end = -1",
+                    snapshot_start, NULL
+             FROM nodes WHERE node_id = ?1 AND snapshot_end = -1",
             [&id],
         )
         .expect("its open vector");
         conn.query_row(
-            "SELECT version_start FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
             [&id],
             |row| row.get(0),
         )
@@ -182,7 +182,7 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
 
     let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
     let open: Vec<i64> = conn
-        .prepare("SELECT version_start FROM nodes WHERE node_id = ?1 AND version_end IS NULL")
+        .prepare("SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL")
         .expect("prepare")
         .query_map([&id], |row| row.get(0))
         .expect("query")

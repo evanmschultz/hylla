@@ -47,9 +47,9 @@ impl SqliteStorage {
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(
-                    "SELECT uuid, version_start, version_end FROM nodes
+                    "SELECT uuid, snapshot_start, snapshot_end FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                     ORDER BY version_start",
+                     ORDER BY snapshot_start",
                 )?;
                 let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
                 let mut windows = Vec::new();
@@ -85,10 +85,10 @@ impl SqliteStorage {
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(
-                    "SELECT uuid, version_start, version_end FROM edges
+                    "SELECT uuid, snapshot_start, snapshot_end FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-                     ORDER BY version_start",
+                     ORDER BY snapshot_start",
                 )?;
                 let mut rows = stmt.query((
                     scope_kind,
@@ -142,7 +142,7 @@ impl SqliteStorage {
                     let found = conn
                         .query_row(
                             &format!(
-                                "SELECT scope_kind, artifact_id, branch, version_start, version_end
+                                "SELECT scope_kind, artifact_id, branch, snapshot_start, snapshot_end
                                  FROM {table} WHERE uuid = ?1"
                             ),
                             [uuid.as_str()],
@@ -203,7 +203,7 @@ pub(crate) fn forget_unnamed_working_snapshots(
         if !table_present(tx, table)? {
             continue;
         }
-        for column in ["version_start", "version_end"] {
+        for column in ["snapshot_start", "snapshot_end"] {
             named.push(format!(
                 "SELECT {column} FROM {table}
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND {}",
@@ -296,10 +296,10 @@ pub(crate) async fn undated_window_ends(storage: &SqliteStorage) -> (Vec<(String
                     continue;
                 }
                 let ends = format!(
-                    "SELECT scope_kind, artifact_id, branch, version_start AS s FROM {table}
+                    "SELECT scope_kind, artifact_id, branch, snapshot_start AS s FROM {table}
                      UNION ALL
-                     SELECT scope_kind, artifact_id, branch, version_end FROM {table}
-                     WHERE version_end IS NOT NULL"
+                     SELECT scope_kind, artifact_id, branch, snapshot_end FROM {table}
+                     WHERE snapshot_end IS NOT NULL"
                 );
                 read += conn.query_row(&format!("SELECT count(*) FROM ({ends})"), (), |row| {
                     row.get::<_, i64>(0)
@@ -379,7 +379,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                &format!("SELECT uuid, version_start, version_end FROM {table} ORDER BY rowid"),
+                &format!("SELECT uuid, snapshot_start, snapshot_end FROM {table} ORDER BY rowid"),
                 (),
             )
             .await

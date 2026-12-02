@@ -47,7 +47,7 @@ const ADDRESSED_BY_ROUTE: &str = "EXISTS (SELECT 1 FROM work_addressed_routes ro
     JOIN json_each(?5) recipient ON recipient.value = route.recipient \
     WHERE route.scope_kind = nodes.scope_kind AND route.artifact_id = nodes.artifact_id \
     AND route.branch = nodes.branch AND route.node_id = nodes.node_id \
-    AND route.version_start = nodes.version_start)";
+    AND route.snapshot_start = nodes.snapshot_start)";
 
 /// The recipient a receipt node's own record names, or NULL when it names none
 /// a reader could trust.
@@ -63,7 +63,7 @@ const RECEIPTS_READY: &str = "EXISTS (SELECT 1 FROM work_receipt_projection_stat
 const RECIPIENT_BY_ROUTE: &str = "(SELECT route.recipient FROM work_receipt_routes route \
     WHERE route.scope_kind = nodes.scope_kind AND route.artifact_id = nodes.artifact_id \
     AND route.branch = nodes.branch AND route.node_id = nodes.node_id \
-    AND route.version_start = nodes.version_start)";
+    AND route.snapshot_start = nodes.snapshot_start)";
 
 /// Every statement the read runs, in the order it runs them. Each binds `?1`
 /// to `?3` as the scope, `?4` the cursor, `?5` the recipients as a JSON list
@@ -81,28 +81,28 @@ struct Statements {
 /// Columns of `nodes_opened`: id, kind, number, addressed.
 fn nodes_opened_sql(addressed: &str) -> String {
     format!(
-        "SELECT node_id, CAST(kind AS BLOB), version_start, \
+        "SELECT node_id, CAST(kind AS BLOB), snapshot_start, \
          CASE WHEN kind IN {ADDRESSABLE_KINDS} THEN ({addressed}) ELSE 0 END \
          FROM nodes INDEXED BY idx_nodes_opened \
-         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND version_start > ?4 \
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND snapshot_start > ?4 \
          AND kind != 'work.receipt' \
-         ORDER BY version_start, node_id LIMIT ?6"
+         ORDER BY snapshot_start, node_id LIMIT ?6"
     )
 }
 
 const NODES_CLOSED_SQL: &str = concat!(
-    "SELECT node_id, CAST(kind AS BLOB), version_end, 0 \
+    "SELECT node_id, CAST(kind AS BLOB), snapshot_end, 0 \
     FROM nodes INDEXED BY idx_nodes_closed \
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
     AND ",
     window_closed!(),
-    " AND version_end > ?4 \
+    " AND snapshot_end > ?4 \
     AND kind != 'work.receipt' \
-    ORDER BY version_end, node_id LIMIT ?6"
+    ORDER BY snapshot_end, node_id LIMIT ?6"
 );
 
 fn edges_sql(index: &str, column: &str) -> String {
-    let open_guard = if column == "version_end" {
+    let open_guard = if column == "snapshot_end" {
         concat!("AND ", window_closed!(), " ")
     } else {
         ""
@@ -120,12 +120,12 @@ fn edges_sql(index: &str, column: &str) -> String {
 /// SQL; a row that cannot be read is kept whoever it is for.
 fn receipt_nodes_sql(recipient: &str) -> String {
     format!(
-        "SELECT node_id, version_start, item, recipient, stage, at FROM ( \
-           SELECT nodes.node_id AS node_id, nodes.version_start AS version_start, \
+        "SELECT node_id, snapshot_start, item, recipient, stage, at FROM ( \
+           SELECT nodes.node_id AS node_id, nodes.snapshot_start AS snapshot_start, \
              (SELECT edge.to_id FROM edges edge \
                WHERE edge.scope_kind = nodes.scope_kind AND edge.artifact_id = nodes.artifact_id \
                AND edge.branch = nodes.branch AND edge.from_id = nodes.node_id \
-               AND edge.relation_kind = 'receipt_of' AND edge.version_start = nodes.version_start \
+               AND edge.relation_kind = 'receipt_of' AND edge.snapshot_start = nodes.snapshot_start \
                ORDER BY edge.to_id LIMIT 1) AS item, \
              ({recipient}) AS recipient, \
              CASE WHEN json_valid(nodes.content) \
@@ -137,25 +137,25 @@ fn receipt_nodes_sql(recipient: &str) -> String {
                THEN json_extract(nodes.content, '$.receipt.at') END AS at \
            FROM nodes INDEXED BY idx_nodes_opened \
            WHERE nodes.scope_kind = ?1 AND nodes.artifact_id = ?2 AND nodes.branch = ?3 \
-           AND nodes.version_start > ?4 AND nodes.kind = 'work.receipt') \
+           AND nodes.snapshot_start > ?4 AND nodes.kind = 'work.receipt') \
          WHERE item IS NULL OR recipient IS NULL OR at IS NULL OR stage IS NULL \
            OR stage NOT IN ('delivered', 'received', 'pushed') \
            OR recipient IN (SELECT value FROM json_each(?5)) \
-         ORDER BY version_start, node_id LIMIT ?6"
+         ORDER BY snapshot_start, node_id LIMIT ?6"
     )
 }
 
 /// A `receipt_of` edge whose source is no receipt node opened with it: the
 /// full read's decoder refuses that, so the reader must do it.
-const RECEIPT_EDGES_WITHOUT_NODE_SQL: &str = "SELECT from_id, version_start \
+const RECEIPT_EDGES_WITHOUT_NODE_SQL: &str = "SELECT from_id, snapshot_start \
     FROM edges INDEXED BY idx_edges_opened \
-    WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND version_start > ?4 \
+    WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND snapshot_start > ?4 \
     AND relation_kind = 'receipt_of' \
     AND NOT EXISTS (SELECT 1 FROM nodes source WHERE source.scope_kind = edges.scope_kind \
         AND source.artifact_id = edges.artifact_id AND source.branch = edges.branch \
-        AND source.node_id = edges.from_id AND source.version_start = edges.version_start \
+        AND source.node_id = edges.from_id AND source.snapshot_start = edges.snapshot_start \
         AND source.kind = 'work.receipt') \
-    ORDER BY version_start, from_id LIMIT ?6";
+    ORDER BY snapshot_start, from_id LIMIT ?6";
 
 /// The Compact receipt table's rows for the reader above the cursor. The
 /// table holds one board, so the scope is not a column and `?1` to `?3` go
@@ -183,8 +183,8 @@ impl Statements {
         Self {
             nodes_opened: nodes_opened_sql(&addressed),
             nodes_closed: NODES_CLOSED_SQL.to_owned(),
-            edges_opened: edges_sql("idx_edges_opened", "version_start"),
-            edges_closed: edges_sql("idx_edges_closed", "version_end"),
+            edges_opened: edges_sql("idx_edges_opened", "snapshot_start"),
+            edges_closed: edges_sql("idx_edges_closed", "snapshot_end"),
             receipt_nodes: receipt_nodes_sql(&recipient),
             receipt_edges_without_node: RECEIPT_EDGES_WITHOUT_NODE_SQL.to_owned(),
             compact_receipts: (format == BoardFormat::Compact).then_some(COMPACT_RECEIPTS_SQL),
