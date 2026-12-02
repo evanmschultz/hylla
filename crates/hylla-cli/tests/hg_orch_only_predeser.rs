@@ -1,10 +1,11 @@
 //! HG3-GATE: the registry-classified settings-admin family is refused by the
 //! real MCP dispatcher before rmcp deserializes each tool's parameters.
 
-use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -28,6 +29,29 @@ const HELPER_DENIED: &str = "denied";
 const LIST_WIRE: &str = "hylla_settings_model_list";
 const RESPONSE_CEILING: Duration = Duration::from_secs(30);
 const POLL_SLICE: Duration = Duration::from_millis(100);
+/// How many of a child's last stderr lines a failure message carries, and the longest one kept.
+/// The capture is bounded by both, so a chatty child cannot grow the test's memory.
+const STDERR_TAIL_LINES: usize = 60;
+const STDERR_LINE_LIMIT: usize = 2_000;
+/// The serve children log their start steps to stderr at debug; stdout stays JSON-RPC only because
+/// the CLI host installs its subscriber on stderr (`LogSink::Stderr` in `host.rs`).
+const CHILD_RUST_LOG: &str = "info,hylla_cli=debug,hylla_work=debug,hylla_settings=debug,\
+hylla_mcp=debug,hylla_storage_sqlite=debug,hylla_workflow=debug";
+
+/// Counts the bytes a pipe delivered, so a failure can say whether anything arrived at all, a
+/// partial line included.
+struct CountingRead<R> {
+    inner: R,
+    seen: Arc<AtomicUsize>,
+}
+
+impl<R: Read> Read for CountingRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.seen.fetch_add(n, Ordering::Relaxed);
+        Ok(n)
+    }
+}
 
 #[derive(Clone, Copy)]
 enum StdoutKind {
@@ -39,7 +63,10 @@ struct RpcChild {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: Receiver<String>,
-    stderr: Arc<Mutex<String>>,
+    stderr: Arc<Mutex<VecDeque<String>>>,
+    stdout_bytes: Arc<AtomicUsize>,
+    label: String,
+    spawned: Instant,
     stdout_reader: Option<JoinHandle<()>>,
     stderr_reader: Option<JoinHandle<()>>,
     stdout_kind: StdoutKind,
@@ -47,7 +74,8 @@ struct RpcChild {
 }
 
 impl RpcChild {
-    fn spawn(command: &mut Command, stdout_kind: StdoutKind) -> Self {
+    fn spawn(command: &mut Command, stdout_kind: StdoutKind, label: &str) -> Self {
+        let spawned = Instant::now();
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -58,9 +86,14 @@ impl RpcChild {
         let child_stdout = child.stdout.take().expect("MCP child stdout");
         let child_stderr = child.stderr.take().expect("MCP child stderr");
 
+        let stdout_bytes = Arc::new(AtomicUsize::new(0));
+        let counted_stdout = CountingRead {
+            inner: child_stdout,
+            seen: Arc::clone(&stdout_bytes),
+        };
         let (stdout_tx, stdout) = mpsc::channel();
         let stdout_reader = std::thread::spawn(move || {
-            for line in BufReader::new(child_stdout).lines() {
+            for line in BufReader::new(counted_stdout).lines() {
                 match line {
                     Ok(line) if !line.trim().is_empty() => {
                         if stdout_tx.send(line).is_err() {
@@ -73,7 +106,7 @@ impl RpcChild {
             }
         });
 
-        let stderr = Arc::new(Mutex::new(String::new()));
+        let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_LINES)));
         let stderr_sink = Arc::clone(&stderr);
         let stderr_reader = std::thread::spawn(move || {
             for line in BufReader::new(child_stderr).lines() {
@@ -81,8 +114,10 @@ impl RpcChild {
                     return;
                 };
                 let mut sink = stderr_sink.lock().expect("stderr sink");
-                sink.push_str(&line);
-                sink.push('\n');
+                if sink.len() == STDERR_TAIL_LINES {
+                    sink.pop_front();
+                }
+                sink.push_back(line.chars().take(STDERR_LINE_LIMIT).collect());
             }
         });
 
@@ -91,6 +126,9 @@ impl RpcChild {
             stdin: Some(stdin),
             stdout,
             stderr,
+            stdout_bytes,
+            label: label.to_owned(),
+            spawned,
             stdout_reader: Some(stdout_reader),
             stderr_reader: Some(stderr_reader),
             stdout_kind,
@@ -113,7 +151,14 @@ impl RpcChild {
                 .unwrap_or(Duration::ZERO);
             assert!(
                 !remaining.is_zero(),
-                "MCP child stayed alive without response id={expected_id}; stderr={}",
+                "{} child stayed alive without response id={expected_id}: waited {:?} of the {:?} ceiling, \
+                 {:?} since spawn; stdout bytes received={}; last stderr lines (the last one is the step it \
+                 stalled after)=\n{}",
+                self.label,
+                started.elapsed(),
+                RESPONSE_CEILING,
+                self.spawned.elapsed(),
+                self.stdout_bytes.load(Ordering::Relaxed),
                 self.stderr_text()
             );
             let line = match self.stdout.recv_timeout(remaining.min(POLL_SLICE)) {
@@ -246,10 +291,14 @@ impl RpcChild {
 
     fn stderr_text(&self) -> String {
         let stderr = self.stderr.lock().expect("stderr sink");
-        if stderr.trim().is_empty() {
+        if stderr.iter().all(|line| line.trim().is_empty()) {
             "<empty>".to_owned()
         } else {
-            stderr.trim_end().to_owned()
+            stderr
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n")
         }
     }
 
@@ -685,7 +734,10 @@ fn write_cli_config(root: &tempfile::TempDir) -> std::path::PathBuf {
 
 fn spawn_cli(data_dir: &std::path::Path, bound: bool) -> RpcChild {
     let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
-    command.env("HYLLA_DATA_DIR", data_dir).arg("serve");
+    command
+        .env("HYLLA_DATA_DIR", data_dir)
+        .env("RUST_LOG", CHILD_RUST_LOG)
+        .arg("serve");
     if bound {
         command.args([
             "--artifact-id",
@@ -696,7 +748,12 @@ fn spawn_cli(data_dir: &std::path::Path, bound: bool) -> RpcChild {
             "@LATEST",
         ]);
     }
-    RpcChild::spawn(&mut command, StdoutKind::JsonOnly)
+    let label = if bound {
+        "bound serve"
+    } else {
+        "unbound serve"
+    };
+    RpcChild::spawn(&mut command, StdoutKind::JsonOnly, label)
 }
 
 fn spawn_helper(mode: &str) -> RpcChild {
@@ -709,7 +766,7 @@ fn spawn_helper(mode: &str) -> RpcChild {
             "--quiet",
         ])
         .env(HELPER_MODE_ENV, mode);
-    RpcChild::spawn(&mut command, StdoutKind::Libtest)
+    RpcChild::spawn(&mut command, StdoutKind::Libtest, &format!("{mode} helper"))
 }
 
 fn run_pipe_helper(mode: &str) {
