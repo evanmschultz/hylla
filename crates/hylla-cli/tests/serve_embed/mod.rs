@@ -241,7 +241,7 @@ pub fn open_card_vectors(data_dir: &Path, key: &str) -> i64 {
         return 0;
     };
     conn.query_row(
-        "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
+        "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND snapshot_end IS NULL",
         [format!("hylla.work@main/card/{key}")],
         |row| row.get(0),
     )

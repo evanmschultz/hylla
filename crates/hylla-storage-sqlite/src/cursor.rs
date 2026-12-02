@@ -129,7 +129,7 @@ impl ResumeKey {
         }
         let fits = values.len() == keys.len()
             && values.iter().zip(keys).all(|(value, key)| {
-                if *key == "version_start" {
+                if *key == "snapshot_start" {
                     matches!(value, Value::Integer(_))
                 } else {
                     matches!(value, Value::Text(_))
@@ -156,7 +156,7 @@ mod tests {
         "to_id",
         "edge_family",
         "relation_kind",
-        "version_start",
+        "snapshot_start",
     ];
 
     fn text(raw: &str) -> Value {
@@ -201,11 +201,11 @@ mod tests {
         let cursor = ResumeKey::new(ResumeKind::Node, vec![text("x")])
             .expect("key")
             .into_cursor();
-        for keys in [&["node_id", "version_start"][..], &[][..]] {
+        for keys in [&["node_id", "snapshot_start"][..], &[][..]] {
             let err = ResumeKey::decode(&cursor, ResumeKind::Node, keys).unwrap_err();
             assert!(matches!(err, SqliteError::CorruptRow(_)), "{keys:?}");
         }
-        let err = ResumeKey::decode(&cursor, ResumeKind::Node, &["version_start"]).unwrap_err();
+        let err = ResumeKey::decode(&cursor, ResumeKind::Node, &["snapshot_start"]).unwrap_err();
         assert!(matches!(err, SqliteError::CorruptRow(_)), "wrong type");
     }
 

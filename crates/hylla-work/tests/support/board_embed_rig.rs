@@ -225,7 +225,7 @@ impl Rig {
         hylla_model::Snapshot::new(
             self.raw()
                 .query_row(
-                    "SELECT version_start FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                    "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
                     [id.as_str()],
                     |row| row.get(0),
                 )
@@ -402,7 +402,7 @@ impl Rig {
         self.raw()
             .query_row(
                 "SELECT count(*) FROM node_embeddings
-                 WHERE node_id = ?1 AND facet = 'content' AND version_end IS NULL",
+                 WHERE node_id = ?1 AND facet = 'content' AND snapshot_end IS NULL",
                 [id.as_str()],
                 |row| row.get(0),
             )
@@ -415,7 +415,7 @@ impl Rig {
         let mut stmt = conn
             .prepare(
                 "SELECT node_id, embedding FROM node_embeddings
-                 WHERE facet = 'content' AND version_end IS NULL ORDER BY node_id",
+                 WHERE facet = 'content' AND snapshot_end IS NULL ORDER BY node_id",
             )
             .expect("prepare");
         stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -427,7 +427,7 @@ impl Rig {
     pub fn all_open_vectors(&self) -> i64 {
         self.raw()
             .query_row(
-                "SELECT count(*) FROM node_embeddings WHERE facet = 'content' AND version_end IS NULL",
+                "SELECT count(*) FROM node_embeddings WHERE facet = 'content' AND snapshot_end IS NULL",
                 [],
                 |row| row.get(0),
             )

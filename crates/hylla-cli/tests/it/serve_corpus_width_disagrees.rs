@@ -92,10 +92,10 @@ fn orphaned_open_vectors(env: &Env) -> i64 {
         &env.data_dir,
         "node_embeddings",
         "SELECT count(e.node_id) FROM node_embeddings AS e
-         WHERE e.version_end IS NULL AND NOT EXISTS (
+         WHERE e.snapshot_end IS NULL AND NOT EXISTS (
              SELECT 1 FROM nodes AS n
              WHERE n.node_id = e.node_id AND n.artifact_id = e.artifact_id
-               AND n.branch = e.branch AND n.version_end IS NULL)",
+               AND n.branch = e.branch AND n.snapshot_end IS NULL)",
     )
 }
 
@@ -103,7 +103,7 @@ fn closed_vectors(env: &Env) -> i64 {
     serve_embed::corpus_count(
         &env.data_dir,
         "node_embeddings",
-        "SELECT count(node_id) FROM node_embeddings WHERE version_end IS NOT NULL",
+        "SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NOT NULL",
     )
 }
 

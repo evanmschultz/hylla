@@ -1332,7 +1332,7 @@ fn corpus_edges(s: &Sandbox, kind: &str) -> Vec<(String, f64)> {
         .expect("open the corpus")
         .prepare(
             "SELECT algo_provenance, confidence FROM edges \
-             WHERE relation_kind = ?1 AND version_end IS NULL",
+             WHERE relation_kind = ?1 AND snapshot_end IS NULL",
         )
         .expect("prepare the edge read")
         .query_map([kind], |row| Ok((row.get(0)?, row.get(1)?)))

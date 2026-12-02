@@ -91,7 +91,7 @@ fn node_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, i
     pairs(
         conn,
         "SELECT kind, count(node_id) FROM nodes \
-         WHERE artifact_id = ?1 AND version_end IS NULL GROUP BY kind",
+         WHERE artifact_id = ?1 AND snapshot_end IS NULL GROUP BY kind",
         artifact,
     )
 }
@@ -102,8 +102,8 @@ fn embedded_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<Strin
         conn,
         "SELECT n.kind, count(e.node_id) FROM node_embeddings e \
          JOIN nodes n ON n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id \
-           AND n.branch = e.branch AND n.node_id = e.node_id AND n.version_end IS NULL \
-         WHERE e.artifact_id = ?1 AND e.version_end IS NULL AND e.facet = 'content' \
+           AND n.branch = e.branch AND n.node_id = e.node_id AND n.snapshot_end IS NULL \
+         WHERE e.artifact_id = ?1 AND e.snapshot_end IS NULL AND e.facet = 'content' \
          GROUP BY n.kind",
         artifact,
     )
@@ -114,7 +114,7 @@ fn embedded_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<Strin
 fn stored_contents(conn: &rusqlite::Connection, artifact: &str) -> Vec<(String, Option<String>)> {
     pairs(
         conn,
-        "SELECT kind, content FROM nodes WHERE artifact_id = ?1 AND version_end IS NULL \
+        "SELECT kind, content FROM nodes WHERE artifact_id = ?1 AND snapshot_end IS NULL \
          ORDER BY json_extract(locator_json, '$.start_byte')",
         artifact,
     )
@@ -212,7 +212,7 @@ async fn redeclaring_line_as_a_unit_embeds_lines() {
     let lines: i64 = conn
         .query_row(
             "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 AND kind = 'code.line' \
-             AND version_end IS NULL AND trim(content) != ''",
+             AND snapshot_end IS NULL AND trim(content) != ''",
             [artifact],
             |row| row.get(0),
         )

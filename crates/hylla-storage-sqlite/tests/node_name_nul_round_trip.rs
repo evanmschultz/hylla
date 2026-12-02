@@ -106,7 +106,7 @@ async fn raw_column(path: &Path, id: &NodeId, column: &str) -> Vec<u8> {
         .query_row(
             &format!(
                 "SELECT CAST({column} AS BLOB) FROM nodes \
-                 WHERE node_id = ?1 AND version_end IS NULL"
+                 WHERE node_id = ?1 AND snapshot_end IS NULL"
             ),
             [id.as_str()],
             |row| row.get(0),

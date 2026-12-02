@@ -13042,7 +13042,7 @@ mod tests {
 
     /// V2b-F1 resurrection case: create→delete→create at an IDENTICAL path does
     /// NOT flip the closed delete row back open through the
-    /// `ON CONFLICT(...,version_start) DO UPDATE` upsert. Consulting the closed
+    /// `ON CONFLICT(...,snapshot_start) DO UPDATE` upsert. Consulting the closed
     /// row's consumed seq, the recreate lands at a DISTINCT, higher
     /// version_start (working(1,3)); the delete row stays closed at [w1,w2).
     /// BEFORE the fix the recreate reused version_start working(1,1), the exact

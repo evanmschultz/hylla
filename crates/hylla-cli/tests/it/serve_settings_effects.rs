@@ -2158,9 +2158,9 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
                 .execute(
                     "UPDATE nodes SET content = json_set(content, '$.author', 'probe-forged') \
                      WHERE artifact_id = 'hylla.work' AND node_id LIKE 'hylla.work@main/column/%' \
-                     AND version_end IS NULL AND version_start = (SELECT version_start \
+                     AND snapshot_end IS NULL AND snapshot_start = (SELECT snapshot_start \
                      FROM nodes WHERE artifact_id = 'hylla.work' AND node_id = ?1 \
-                     AND version_end IS NULL)",
+                     AND snapshot_end IS NULL)",
                     [card],
                 )
                 .expect("name another writer on the column the ask versioned");
@@ -2188,9 +2188,9 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
                     "UPDATE nodes SET content = json_set(content, '$.order', \
                      json_array('probe-reordered')) \
                      WHERE artifact_id = 'hylla.work' AND node_id LIKE 'hylla.work@main/column/%' \
-                     AND version_end IS NULL AND version_start = (SELECT version_start \
+                     AND snapshot_end IS NULL AND snapshot_start = (SELECT snapshot_start \
                      FROM nodes WHERE artifact_id = 'hylla.work' AND node_id = ?1 \
-                     AND version_end IS NULL)",
+                     AND snapshot_end IS NULL)",
                     [card],
                 )
                 .expect("set an order on the column the ask versioned");

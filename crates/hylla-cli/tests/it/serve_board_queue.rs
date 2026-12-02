@@ -4293,14 +4293,14 @@ fn break_row(data_dir: &Path, id: &str) -> String {
     let changed = plain
         .execute(
             "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
-             WHERE node_id = ?1 AND version_end IS NULL",
+             WHERE node_id = ?1 AND snapshot_end IS NULL",
             [id],
         )
         .expect("write the row");
     assert_eq!(changed, 1, "{id}");
     plain
         .query_row(
-            "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
             [id],
             |row| row.get(0),
         )
@@ -4312,8 +4312,8 @@ fn row_versions(data_dir: &Path, id: &str) -> Vec<(String, bool)> {
     let plain = rusqlite::Connection::open(data_dir.join("work.db")).expect("plain connection");
     let mut versions = plain
         .prepare(
-            "SELECT content, version_end IS NOT NULL FROM nodes \
-             WHERE node_id = ?1 ORDER BY version_start",
+            "SELECT content, snapshot_end IS NOT NULL FROM nodes \
+             WHERE node_id = ?1 ORDER BY snapshot_start",
         )
         .expect("the read");
     versions

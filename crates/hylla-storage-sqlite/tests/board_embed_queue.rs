@@ -66,9 +66,9 @@ const TEXT: &str = r#"{"body":"some text"}"#;
 fn queued(conn: &Connection) -> Vec<(String, i64, String, i64)> {
     let mut stmt = conn
         .prepare(
-            "SELECT n.name, q.version_start / ?1, q.state, q.tries FROM board_embed_queue q
-             JOIN nodes n USING (scope_kind, artifact_id, branch, node_id, version_start)
-             ORDER BY n.name, q.version_start",
+            "SELECT n.name, q.snapshot_start / ?1, q.state, q.tries FROM board_embed_queue q
+             JOIN nodes n USING (scope_kind, artifact_id, branch, node_id, snapshot_start)
+             ORDER BY n.name, q.snapshot_start",
         )
         .expect("prepare");
     stmt.query_map([Snapshot::SCALE], |row| {
@@ -158,7 +158,7 @@ async fn a_close_or_a_delete_removes_the_row_and_a_new_version_queues_again() {
         insert(&conn, "a", "work.card", 1, CARD);
         insert(&conn, "b", "work.comment", 2, TEXT);
         conn.execute(
-            "UPDATE nodes SET version_end = ?1 WHERE name = 'a'",
+            "UPDATE nodes SET snapshot_end = ?1 WHERE name = 'a'",
             [Snapshot::SCALE * 3],
         )
         .expect("close");
@@ -203,7 +203,7 @@ async fn a_version_changed_in_place_moves_the_row_to_the_new_key() {
         let conn = raw(&path);
         insert(&conn, "a", "work.card", 1, CARD);
         conn.execute(
-            "UPDATE nodes SET version_start = ?1 WHERE name = 'a'",
+            "UPDATE nodes SET snapshot_start = ?1 WHERE name = 'a'",
             [Snapshot::SCALE * 2],
         )
         .expect("a new version start");
@@ -260,7 +260,7 @@ async fn new_text_at_the_same_key_starts_again_and_other_updates_keep_the_row() 
             .expect("delete");
         assert_eq!(queue_rows(&conn), 0, "{format:?}: deleted");
         conn.execute(
-            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, version_start, state, tries)
+            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, snapshot_start, state, tries)
              VALUES ('artifact', 'hylla.work', 'main', ?1, ?2, 'too_long', 4)",
             rusqlite::params![id("a"), Snapshot::SCALE],
         )
@@ -502,7 +502,7 @@ fn nodes_rows(conn: &Connection) -> Vec<Vec<rusqlite::types::Value>> {
     let mut stmt = conn
         .prepare(
             "SELECT * FROM nodes
-             ORDER BY scope_kind, artifact_id, branch, node_id, version_start",
+             ORDER BY scope_kind, artifact_id, branch, node_id, snapshot_start",
         )
         .expect("prepare");
     let columns = stmt.column_count();
@@ -581,7 +581,7 @@ fn queue_table_rows(conn: &Connection) -> Vec<Vec<rusqlite::types::Value>> {
     let mut stmt = conn
         .prepare(
             "SELECT * FROM board_embed_queue
-             ORDER BY scope_kind, artifact_id, branch, node_id, version_start",
+             ORDER BY scope_kind, artifact_id, branch, node_id, snapshot_start",
         )
         .expect("prepare");
     let columns = stmt.column_count();

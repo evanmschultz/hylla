@@ -383,7 +383,7 @@ async fn a_duty_edge_does_not_hold_a_purged_card_and_closes_with_it() {
     let plain = rusqlite::Connection::open(data.path().join("work.db")).expect("plain");
     let open: i64 = plain
         .query_row(
-            "SELECT COUNT(*) FROM edges WHERE version_end IS NULL AND (from_id = ?1 OR to_id = ?1)",
+            "SELECT COUNT(*) FROM edges WHERE snapshot_end IS NULL AND (from_id = ?1 OR to_id = ?1)",
             [card.id.as_str()],
             |row| row.get(0),
         )

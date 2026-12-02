@@ -8,9 +8,9 @@
 //! discriminator, NULL-paired with `version`); served by [`crate::mapping`]).
 //! Both graph
 //! tables are keyed by `(scope_kind, artifact_id,
-//! branch, <identity columns>, version_start)` — the composite primary key
+//! branch, <identity columns>, snapshot_start)` — the composite primary key
 //! that lets [`crate::apply`]'s window-closing upsert coexist with a real
-//! history row: closing a window only ever touches `version_end` on the
+//! history row: closing a window only ever touches `snapshot_end` on the
 //! prior row, it never deletes it, so a second `apply()` for the same
 //! identity leaves BOTH rows physically present (real time-travel).
 //!
@@ -98,8 +98,8 @@ macro_rules! edges_columns {
     confidence REAL NOT NULL,
     confidence_tier TEXT NOT NULL,
     veracity REAL,
-    version_start INTEGER NOT NULL,
-    version_end INTEGER,
+    snapshot_start INTEGER NOT NULL,
+    snapshot_end INTEGER,
     span_ordinal INTEGER,
     span_start INTEGER,
     span_end INTEGER,
@@ -109,7 +109,7 @@ macro_rules! edges_columns {
     CHECK ("#,
             edge_span_rule!(),
             r#"),
-    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, snapshot_start)
 )"#
         )
     };
@@ -132,8 +132,8 @@ macro_rules! nodes_columns {
     name TEXT NOT NULL,
     file_path TEXT,
     locator_json TEXT,
-    version_start INTEGER NOT NULL,
-    version_end INTEGER,
+    snapshot_start INTEGER NOT NULL,
+    snapshot_end INTEGER,
     enrichment_json TEXT,
     enrichment_status TEXT,
     review_due INTEGER,
@@ -147,7 +147,7 @@ macro_rules! nodes_columns {
     uuid TEXT NOT NULL UNIQUE "#,
             hylla_sqlite::uuid_v4_default!(),
             r#",
-    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
 )"#
         )
     };
@@ -385,9 +385,11 @@ macro_rules! ingest_checkpoints_columns {
 /// 3: a semver release number is stored as the decimal number
 /// ([`hylla_model::VersionScheme::SemverDecimal`]); a stored number the
 /// decimal form cannot hold keeps its bit-packed form, and reading it refuses.
+/// 4: the snapshot window columns are named `snapshot_start` and
+/// `snapshot_end` ([`ensure_snapshot_column_names`]).
 /// A file stamped higher was written by a newer build and is refused at open,
 /// because this build would read it through column assumptions it predates.
-pub const CORPUS_SCHEMA_VERSION: i64 = 3;
+pub const CORPUS_SCHEMA_VERSION: i64 = 4;
 
 // A Compact board file must read as newer than every corpus version, so each
 // build that predates Compact refuses it before writing.
@@ -467,15 +469,19 @@ pub(crate) fn snapshot_trigger_sql(table: &str) -> String {
             undated = undated(end),
         )
     };
-    let when = format!("{} OR {}", undated("version_start"), undated("version_end"));
-    let body = format!("{}\n{}", record("version_start"), record("version_end"));
+    let when = format!(
+        "{} OR {}",
+        undated("snapshot_start"),
+        undated("snapshot_end")
+    );
+    let body = format!("{}\n{}", record("snapshot_start"), record("snapshot_end"));
     format!(
         "CREATE TRIGGER IF NOT EXISTS {table}_snapshot_ai AFTER INSERT ON {table}
     WHEN {when} BEGIN
 {body}
 END;
 CREATE TRIGGER IF NOT EXISTS {table}_snapshot_au
-    AFTER UPDATE OF version_start, version_end ON {table}
+    AFTER UPDATE OF snapshot_start, snapshot_end ON {table}
     WHEN {when} BEGIN
 {body}
 END;"
@@ -593,13 +599,13 @@ CREATE TABLE IF NOT EXISTS summary_replacements_due (
     artifact_id TEXT NOT NULL,
     branch TEXT NOT NULL,
     node_id TEXT NOT NULL,
-    version_start INTEGER NOT NULL,
+    snapshot_start INTEGER NOT NULL,
     generation_uuid TEXT NOT NULL,
-    invalidated_at INTEGER NOT NULL CHECK (invalidated_at > version_start),
+    invalidated_at INTEGER NOT NULL CHECK (invalidated_at > snapshot_start),
     uuid TEXT NOT NULL UNIQUE "#,
     hylla_sqlite::uuid_v4_default!(),
     r#",
-    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at)
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start, invalidated_at)
 );
 "#
 );
@@ -662,21 +668,21 @@ CREATE INDEX IF NOT EXISTS idx_nodes_review_due
 const HIGH_WATER_INDEX_SQL: &str = concat!(
     r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_high_water
-    ON nodes (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
+    ON nodes (scope_kind, artifact_id, branch, COALESCE(snapshot_end, snapshot_start));
 CREATE INDEX IF NOT EXISTS idx_edges_high_water
-    ON edges (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
+    ON edges (scope_kind, artifact_id, branch, COALESCE(snapshot_end, snapshot_start));
 CREATE INDEX IF NOT EXISTS idx_nodes_opened
-    ON nodes (scope_kind, artifact_id, branch, version_start);
+    ON nodes (scope_kind, artifact_id, branch, snapshot_start);
 CREATE INDEX IF NOT EXISTS idx_edges_opened
-    ON edges (scope_kind, artifact_id, branch, version_start);
+    ON edges (scope_kind, artifact_id, branch, snapshot_start);
 CREATE INDEX IF NOT EXISTS idx_edges_into
-    ON edges (scope_kind, artifact_id, branch, to_id, version_start);
+    ON edges (scope_kind, artifact_id, branch, to_id, snapshot_start);
 CREATE INDEX IF NOT EXISTS idx_nodes_closed
-    ON nodes (scope_kind, artifact_id, branch, version_end) WHERE "#,
+    ON nodes (scope_kind, artifact_id, branch, snapshot_end) WHERE "#,
     window_closed!(),
     r#";
 CREATE INDEX IF NOT EXISTS idx_edges_closed
-    ON edges (scope_kind, artifact_id, branch, version_end) WHERE "#,
+    ON edges (scope_kind, artifact_id, branch, snapshot_end) WHERE "#,
     window_closed!(),
     r#";
 "#
@@ -685,25 +691,25 @@ CREATE INDEX IF NOT EXISTS idx_edges_closed
 /// The name of [`OPEN_EDGE_INTO_INDEX_SQL`].
 const OPEN_EDGE_INTO_INDEX: &str = "idx_edges_open_by_to";
 
-/// One entry per open edge, keyed by its target and then the rest of its
-/// identity. Eviction's close of a retired node's edges seeks the edges into
-/// it here; the edges out of it ride the primary key. A HEAD read of the edges
-/// into one node walks them here in the stream's own key order: with only the
-/// target in the key, the planner walks the whole scope in primary-key order
-/// rather than sort. The text is what `sqlite_master` stores, so a current
-/// file compares equal and a narrower definition under the same name is
-/// written again ([`ensure_open_edge_into_index`]).
+/// One entry per open edge, keyed by its target alone. Eviction's close of a
+/// retired node's edges seeks the edges into it here; the edges out of it ride
+/// the primary key. A HEAD read of the edges into one node names this index
+/// and sorts that node's open edges itself. The rest of the identity stays out
+/// of the key: every board write opens an edge and would pay for those bytes
+/// in this entry. The text is what `sqlite_master` stores, so a current file
+/// compares equal and any other definition under the same name is written
+/// again ([`ensure_open_edge_into_index`]).
 const OPEN_EDGE_INTO_INDEX_SQL: &str = concat!(
-    "CREATE INDEX idx_edges_open_by_to\n    ON edges (scope_kind, artifact_id, branch, to_id, from_id, edge_family, relation_kind)\n    WHERE ",
+    "CREATE INDEX idx_edges_open_by_to\n    ON edges (scope_kind, artifact_id, branch, to_id)\n    WHERE ",
     window_open!()
 );
 
 /// One entry per open node window, so a read of an identity's open row seeks
 /// that row alone. The primary key's index holds every version of the
-/// identity and not `version_end`, so the same read through it walks the whole
+/// identity and not `snapshot_end`, so the same read through it walks the whole
 /// history; a board column that has taken thousands of cards holds thousands.
 /// A read is allowed this index only when its own WHERE holds the term
-/// `version_end IS NULL` as written here.
+/// `snapshot_end IS NULL` as written here.
 const OPEN_NODE_INDEX_SQL: &str = concat!(
     r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_open
@@ -751,6 +757,9 @@ impl SqliteStorage {
                 // Before any DDL: a newer build's file, or a Compact file
                 // outside the board role, is refused untouched.
                 let format = read_board_format(conn, this.role)?;
+                // This build's indexes and triggers name the snapshot columns
+                // by their current names, so an older file is renamed first.
+                ensure_snapshot_column_names(conn)?;
                 conn.execute_batch(SCHEMA_SQL)?;
                 ensure_enrichment_columns(conn)?;
                 ensure_snapshot_version_scheme_column(conn)?;
@@ -914,10 +923,10 @@ pub(crate) const WORK_CARD_PLACE: &str = "(CASE WHEN json_valid(content) THEN CA
 
 /// The end of a row's window as a pin sees it, so a read seeks past the versions closed
 /// before its pin. A working close counts as no end, because a committed pin still sees
-/// that row. `version_end IS NULL` as a partial index would lose a card moved after the
+/// that row. `snapshot_end IS NULL` as a partial index would lose a card moved after the
 /// reader took its pin. The scale must be a literal: an index holds no bound value. A
 /// test holds it to `Snapshot::SCALE`.
-pub(crate) const WORK_LIVE_END: &str = "(CASE WHEN version_end IS NULL OR version_end % 1000000 <> 0 THEN 9223372036854775807 ELSE version_end END)";
+pub(crate) const WORK_LIVE_END: &str = "(CASE WHEN snapshot_end IS NULL OR snapshot_end % 1000000 <> 0 THEN 9223372036854775807 ELSE snapshot_end END)";
 
 /// What makes a question a settings request. A row of bad JSON counts, so it reaches
 /// the reader instead of disappearing as an ordinary question. A read must repeat this
@@ -934,19 +943,19 @@ fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> 
     conn.execute_batch(&format!(
         "DROP INDEX IF EXISTS idx_work_card_place;
          CREATE INDEX IF NOT EXISTS idx_work_card_open_place ON nodes
-         (scope_kind, artifact_id, branch, {WORK_CARD_PLACE}, {WORK_LIVE_END}, node_id, version_start, version_end)
+         (scope_kind, artifact_id, branch, {WORK_CARD_PLACE}, {WORK_LIVE_END}, node_id, snapshot_start, snapshot_end)
          WHERE kind='work.card';
          CREATE INDEX IF NOT EXISTS idx_work_card_live ON nodes
-         (scope_kind, artifact_id, branch, node_id, {WORK_LIVE_END}, version_start, version_end)
+         (scope_kind, artifact_id, branch, node_id, {WORK_LIVE_END}, snapshot_start, snapshot_end)
          WHERE kind='work.card';
          CREATE INDEX IF NOT EXISTS idx_work_on_into ON edges
-         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, version_start, version_end)
+         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, snapshot_start, snapshot_end)
          WHERE relation_kind = 'on';
          CREATE INDEX IF NOT EXISTS idx_work_answers_into ON edges
-         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, version_start, version_end)
+         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, snapshot_start, snapshot_end)
          WHERE relation_kind = 'answers';
          CREATE INDEX IF NOT EXISTS idx_work_requests ON nodes
-         (scope_kind, artifact_id, branch, node_id, version_start, version_end)
+         (scope_kind, artifact_id, branch, node_id, snapshot_start, snapshot_end)
          WHERE kind='work.question' AND {WORK_QUESTION_IS_REQUEST};"
     ))?;
     Ok(())
@@ -957,7 +966,7 @@ fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> 
 /// column (an embedding, enrichment or review flag) changes no route or receipt, so the
 /// projection triggers skip it and the projections stay valid.
 pub(crate) const WORK_PROJECTION_NODE_COLUMNS: &str =
-    "scope_kind, artifact_id, branch, node_id, kind, version_start, version_end, content";
+    "scope_kind, artifact_id, branch, node_id, kind, snapshot_start, snapshot_end, content";
 
 /// The stored definition of trigger `name`, as `sqlite_master` holds it.
 pub(crate) fn trigger_sql(conn: &Connection, name: &str) -> Result<Option<String>, SqliteError> {
@@ -1091,12 +1100,12 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
             artifact_id TEXT NOT NULL,
             branch TEXT NOT NULL,
             node_id TEXT NOT NULL,
-            version_start INTEGER NOT NULL,
+            snapshot_start INTEGER NOT NULL,
             recipient TEXT NOT NULL,
-            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
         );
         CREATE INDEX IF NOT EXISTS idx_work_receipt_recipient
-            ON work_receipt_routes (scope_kind, artifact_id, branch, recipient, node_id, version_start);",
+            ON work_receipt_routes (scope_kind, artifact_id, branch, recipient, node_id, snapshot_start);",
     )?;
     tx.execute("UPDATE work_receipt_projection_state SET generation=generation+1, validated_generation=NULL", [])?;
     tx.execute_batch(
@@ -1109,17 +1118,17 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
         CREATE TABLE IF NOT EXISTS work_addressed_versions (
             uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
             scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
-            node_id TEXT NOT NULL, version_start INTEGER NOT NULL, validation_content TEXT NOT NULL,
-            PRIMARY KEY(scope_kind,artifact_id,branch,node_id,version_start)
+            node_id TEXT NOT NULL, snapshot_start INTEGER NOT NULL, validation_content TEXT NOT NULL,
+            PRIMARY KEY(scope_kind,artifact_id,branch,node_id,snapshot_start)
         );
         CREATE TABLE IF NOT EXISTS work_addressed_routes (
             uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
             scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
-            node_id TEXT NOT NULL, version_start INTEGER NOT NULL, recipient TEXT NOT NULL,
-            PRIMARY KEY(scope_kind,artifact_id,branch,node_id,version_start,recipient)
+            node_id TEXT NOT NULL, snapshot_start INTEGER NOT NULL, recipient TEXT NOT NULL,
+            PRIMARY KEY(scope_kind,artifact_id,branch,node_id,snapshot_start,recipient)
         );
         CREATE INDEX IF NOT EXISTS idx_work_addressed_recipient ON work_addressed_routes
-            (scope_kind,artifact_id,branch,recipient,node_id,version_start);
+            (scope_kind,artifact_id,branch,recipient,node_id,snapshot_start);
         UPDATE work_addressed_projection_state SET generation=generation+1,validated_generation=NULL;"
     )?;
     for (name, definition) in &triggers {
@@ -1277,6 +1286,10 @@ fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, Sqlite
 ///    many and in which table. It runs before step 2's rebuilds: the full
 ///    shape of `ingest_checkpoints` refuses the bit-packed token unless this
 ///    step left a checkpoint.
+///
+/// Version 4's step, the rename of the snapshot columns, runs before the open's
+/// other DDL ([`ensure_snapshot_column_names`]), which stamps a file at
+/// version 3 itself; here a file below 3 is stamped after its other steps.
 ///
 /// A file already at its version takes no lock. Otherwise the version is read
 /// again under the write lock, so two handles opening one legacy file cannot
@@ -1548,11 +1561,11 @@ fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), Sql
                 "INSERT INTO snapshots
                      (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
                  SELECT scope_kind, artifact_id, branch, snapshot, ?1, 1 FROM (
-                     SELECT scope_kind, artifact_id, branch, version_start AS snapshot
+                     SELECT scope_kind, artifact_id, branch, snapshot_start AS snapshot
                          FROM {table}
                      UNION
-                     SELECT scope_kind, artifact_id, branch, version_end
-                         FROM {table} WHERE version_end IS NOT NULL
+                     SELECT scope_kind, artifact_id, branch, snapshot_end
+                         FROM {table} WHERE snapshot_end IS NOT NULL
                  ) AS named
                  WHERE NOT EXISTS (
                      SELECT 1 FROM snapshots AS s
@@ -1575,6 +1588,85 @@ fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), Sql
 fn backfilled_time(upgraded_at: &str) -> Result<String, SqliteError> {
     let upgraded_ms = hylla_sqlite::utc::parse_ms(upgraded_at)?;
     Ok(hylla_sqlite::utc::format_ms(upgraded_ms - 1_000)?)
+}
+
+/// The tables whose rows name a snapshot window by its start, and by its end
+/// where the table holds one.
+const SNAPSHOT_COLUMN_TABLES: [&str; 9] = [
+    "nodes",
+    "edges",
+    "node_embeddings",
+    "summary_replacements_due",
+    "work_receipt_routes",
+    "work_addressed_versions",
+    "work_addressed_routes",
+    "board_embed_queue",
+    "work_embedding_coverage",
+];
+
+/// Each snapshot window column's name before version 4, and its name now.
+const SNAPSHOT_COLUMN_RENAMES: [(&str, &str); 2] = [
+    ("version_start", "snapshot_start"),
+    ("version_end", "snapshot_end"),
+];
+
+/// Renames the snapshot window columns of a file written before version 4,
+/// `version_start` and `version_end`, to `snapshot_start` and `snapshot_end`,
+/// in every table of [`SNAPSHOT_COLUMN_TABLES`] the file holds.
+///
+/// `ALTER TABLE … RENAME COLUMN` rewrites each key, index and trigger that
+/// names the column in place, so the stored text reads as this build writes it
+/// and no row is copied. A column is renamed only while its table holds no
+/// column of the new name, so a current file finds nothing to do.
+///
+/// It runs before any other DDL of the open, because this build's indexes and
+/// triggers name the new columns, and outside [`stamp_schema_version`], whose
+/// steps run after them. A file stamped version 3 owes no other step, so the
+/// same transaction stamps it version 4: a build that knows only version 3
+/// then refuses the renamed file, even when the rest of this open fails. A file
+/// below 3 keeps its stamp, so [`stamp_schema_version`] still runs its owed
+/// steps; a Compact file is never below 4. A file with nothing to rename takes
+/// no lock; one with something is read again under the write lock, so two
+/// handles cannot both rename it.
+///
+/// # Errors
+/// [`SqliteError::Backend`] on any SQL failure; the file is left unchanged.
+pub(crate) fn ensure_snapshot_column_names(conn: &mut Connection) -> Result<(), SqliteError> {
+    if snapshot_column_renames(conn)?.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for (table, old, new) in snapshot_column_renames(&tx)? {
+        tx.execute(
+            &format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}"),
+            (),
+        )?;
+    }
+    let found: i64 = tx.query_row("PRAGMA user_version", (), |row| row.get(0))?;
+    if found == CORPUS_SCHEMA_VERSION - 1 {
+        // `PRAGMA user_version` takes no bound parameter; the value is this
+        // crate's own constant.
+        tx.execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))?;
+    }
+    Ok(tx.commit()?)
+}
+
+/// Each `(table, old name, new name)` rename [`ensure_snapshot_column_names`]
+/// still owes this file.
+fn snapshot_column_renames(
+    conn: &Connection,
+) -> Result<Vec<(&'static str, &'static str, &'static str)>, SqliteError> {
+    let mut renames = Vec::new();
+    for table in SNAPSHOT_COLUMN_TABLES {
+        // An absent table has no columns, and so owes nothing.
+        let columns = table_columns(conn, table)?;
+        for (old, new) in SNAPSHOT_COLUMN_RENAMES {
+            if columns.iter().any(|c| c == old) && !columns.iter().any(|c| c == new) {
+                renames.push((table, old, new));
+            }
+        }
+    }
+    Ok(renames)
 }
 
 /// Rebuilds a `nodes` table that predates its `uuid` column, so every
@@ -1849,7 +1941,7 @@ fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
     {
         let mut stmt = tx.prepare(concat!(
             "SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                            relation_kind, version_start, span_ordinal, span_start, span_end
+                            relation_kind, snapshot_start, span_ordinal, span_start, span_end
                          FROM edges WHERE NOT (",
             edge_span_rule!(),
             ") LIMIT 1"
@@ -1859,7 +1951,7 @@ fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
             return Err(SqliteError::CorruptRow(format!(
                 "edges row has a partial span, so the span CHECK cannot be added: \
                      scope_kind={} artifact_id={} branch={} from_id={} to_id={} \
-                     edge_family={} relation_kind={} version_start={} \
+                     edge_family={} relation_kind={} snapshot_start={} \
                      ordinal={:?} start={:?} end={:?}",
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -1899,9 +1991,9 @@ fn edges_checked(conn: &Connection) -> Result<bool, SqliteError> {
 }
 
 /// Writes [`OPEN_EDGE_INTO_INDEX_SQL`] when the file holds no index of that
-/// name or another definition under it. An older build opening the file
-/// finds the name and keeps the wider index, so the two never rewrite it in
-/// turn.
+/// name or another definition under it, such as one keyed on the whole edge
+/// identity. A build that creates the index with `IF NOT EXISTS` keeps
+/// whatever definition it finds.
 ///
 /// One immediate transaction, checked again under the lock, so two handles
 /// opening one file cannot both write it.
@@ -2040,7 +2132,7 @@ fn ensure_structural_only_columns(conn: &Connection) -> Result<(), SqliteError> 
 /// **Backfill is load-bearing, not cosmetic (U3):** a just-added column is
 /// `NULL` on every pre-existing row, so `WHERE enrichment_status = ?`
 /// would forever miss blob-enriched rows written before the upgrade
-/// (historical rows never re-upsert at the same `version_start`, so the
+/// (historical rows never re-upsert at the same `snapshot_start`, so the
 /// drift is permanent, not self-healing) — silently returning wrong filter
 /// results and falsifying the schema doc's "can never drift" claim. Each
 /// added column is therefore backfilled via `json_extract(enrichment_json,
@@ -2185,7 +2277,7 @@ mod tests {
                     )?;
                     assert_eq!(
                         ddl,
-                        format!("CREATE INDEX {index}\n    ON {table} (scope_kind, artifact_id, branch, COALESCE(version_end, version_start))")
+                        format!("CREATE INDEX {index}\n    ON {table} (scope_kind, artifact_id, branch, COALESCE(snapshot_end, snapshot_start))")
                     );
                 }
                 Ok(())
@@ -2265,7 +2357,7 @@ mod tests {
                 )?;
                 assert_eq!(
                     ddl,
-                    "CREATE INDEX idx_nodes_open\n    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE version_end IS NULL"
+                    "CREATE INDEX idx_nodes_open\n    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE snapshot_end IS NULL"
                 );
                 let get_node = crate::reads::get_node_sql();
                 for (name, sql) in [
@@ -2293,11 +2385,11 @@ mod tests {
             .expect("open-window index");
     }
 
-    /// A file holding the open-edge index under its older, target-only
-    /// definition gains this build's on open, keeps its edges, and a second
-    /// open leaves the index as it is.
+    /// A file holding the open-edge index keyed on the whole edge identity
+    /// gains this build's target-only definition on open and keeps its edges.
+    /// The rewrite runs once: a second open changes no schema.
     #[tokio::test]
-    async fn ensure_schema_widens_the_open_edge_index_of_an_existing_database() {
+    async fn ensure_schema_narrows_the_open_edge_index_of_an_existing_database() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
         let storage = SqliteStorage::open_local(&path).await.expect("open");
@@ -2307,15 +2399,15 @@ mod tests {
             .execute_batch(
                 "DROP INDEX idx_edges_open_by_to;
                  CREATE INDEX idx_edges_open_by_to
-                     ON edges (scope_kind, artifact_id, branch, to_id)
-                     WHERE version_end IS NULL;
+                     ON edges (scope_kind, artifact_id, branch, to_id, from_id, edge_family, relation_kind)
+                     WHERE snapshot_end IS NULL;
                  INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                     relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                     relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
                  VALUES ('artifact', 'history', 'main', 'a', 'b', 'depends_on', 'calls', 'test',
                      1, 'EXTRACTED', 1);",
             )
             .await
-            .expect("a file with the older index");
+            .expect("a file with the full-identity index");
         drop(storage);
 
         let stored = |storage: SqliteStorage| async move {
@@ -2329,20 +2421,29 @@ mod tests {
                     )?;
                     let edges: i64 =
                         conn.query_row("SELECT count(*) FROM edges", (), |row| row.get(0))?;
-                    Ok((sql, edges))
+                    let schema_version: i64 =
+                        conn.query_row("PRAGMA schema_version", (), |row| row.get(0))?;
+                    Ok((sql, edges, schema_version))
                 })
                 .await
-                .expect("the index and the edges")
+                .expect("the index, the edges and the schema version")
         };
+        let mut versions = Vec::new();
         for open in ["upgrade", "idempotent reopen"] {
             let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
             reopened.ensure_schema().await.expect(open);
+            let (sql, edges, schema_version) = stored(reopened).await;
             assert_eq!(
-                stored(reopened).await,
+                (sql, edges),
                 (OPEN_EDGE_INTO_INDEX_SQL.to_owned(), 1),
                 "{open}"
             );
+            versions.push(schema_version);
         }
+        assert_eq!(
+            versions[0], versions[1],
+            "the second open rewrote the schema"
+        );
     }
 
     /// A file written before the open-window index gains it on open, and the
@@ -2419,7 +2520,7 @@ mod tests {
                 [],
             )?;
             conn.execute_batch(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
                  VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','work.receipt','r',1000000,'{}');"
             )?;
             let state: (i64, Option<i64>) = conn.query_row(
@@ -2429,7 +2530,7 @@ mod tests {
             assert_eq!(state, (1, None));
             conn.execute("UPDATE work_receipt_projection_state SET validated_generation=generation", [])?;
             for index in 0..32 {
-                conn.execute("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES ('artifact','hylla.work','main',?,'work.comment','comment',1000000,'{}')", [format!("ordinary-{index}")])?;
+                conn.execute("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content) VALUES ('artifact','hylla.work','main',?,'work.comment','comment',1000000,'{}')", [format!("ordinary-{index}")])?;
                 conn.execute("UPDATE nodes SET content='moved' WHERE node_id=?", [format!("ordinary-{index}")])?;
             }
             let unchanged: (i64, Option<i64>) = conn.query_row(
@@ -2447,7 +2548,7 @@ mod tests {
             assert_eq!(state, (1, Some(1)), "rollback restores projection readiness");
             for (sql, expected) in [
                 ("UPDATE nodes SET content='changed' WHERE node_id='hylla.work@main/receipt/r'", 2),
-                ("INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start) VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','hylla.work@main/card/c','depends_on','receipt_of','fixture',1,'extracted',1000000)", 3),
+                ("INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start) VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','hylla.work@main/card/c','depends_on','receipt_of','fixture',1,'extracted',1000000)", 3),
                 ("UPDATE edges SET confidence=0.5 WHERE relation_kind='receipt_of'", 4),
                 ("DELETE FROM edges WHERE relation_kind='receipt_of'", 5),
                 ("DELETE FROM nodes WHERE node_id='hylla.work@main/receipt/r'", 6),
@@ -2473,7 +2574,7 @@ mod tests {
             .await
             .expect("work schema");
         storage.conn.with_conn(|conn| {
-            conn.execute_batch("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES('artifact','hylla.work','main','item','work.receipt','item',1000000,'{}');")?;
+            conn.execute_batch("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content) VALUES('artifact','hylla.work','main','item','work.receipt','item',1000000,'{}');")?;
             for (sql,branches) in [
                 ("UPDATE nodes SET kind='work.comment' WHERE node_id='item'",vec!["main"]),
                 ("UPDATE nodes SET kind='work.receipt' WHERE node_id='item'",vec!["main"]),
@@ -2523,9 +2624,9 @@ mod tests {
             .expect("work schema");
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
                  VALUES ('artifact','hylla.work','main','source','work.comment','source',1000000,'{}');
-                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
                  VALUES ('artifact','hylla.work','main','source','target','depends_on','on','fixture',1,'extracted',1000000);"
             )?;
             for (sql, branches) in [
@@ -2539,7 +2640,7 @@ mod tests {
                 ("UPDATE edges SET relation_kind='on'", vec!["other"]),
                 ("UPDATE edges SET branch='main', relation_kind='receipt_of'", vec!["main", "other"]),
                 ("DELETE FROM nodes WHERE node_id='source'", vec!["main"]),
-                ("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES ('artifact','hylla.work','main','source','work.comment','source',1000000,'{}')", vec!["main"]),
+                ("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content) VALUES ('artifact','hylla.work','main','source','work.comment','source',1000000,'{}')", vec!["main"]),
             ] {
                 conn.execute("DELETE FROM work_receipt_projection_state", [])?;
                 conn.execute(sql, [])?;
@@ -2723,9 +2824,9 @@ mod tests {
             .expect("work schema");
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
-                "INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                "INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
                  VALUES('artifact','hylla.work','main','card','work.card','card',1000000,'{\"to\":[\"orch\"],\"body\":\"qzvflagbody\"}');
-                 INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
                  VALUES('artifact','hylla.work','main','receipt','work.receipt','receipt',1000000,'{}');
                  INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation,validated_generation) VALUES('artifact','hylla.work','main',5,5)
                  ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=5,validated_generation=5;
@@ -2772,10 +2873,10 @@ mod tests {
             // Controls: a routed column still invalidates each projection.
             conn.execute("UPDATE nodes SET content = '{\"to\":[\"planner\"]}' WHERE node_id = 'card'", [])?;
             assert_eq!(states(conn)?, vec![(6, None), (5, Some(5))], "recipient change");
-            conn.execute("UPDATE nodes SET version_end = 2000000 WHERE node_id = 'receipt'", [])?;
+            conn.execute("UPDATE nodes SET snapshot_end = 2000000 WHERE node_id = 'receipt'", [])?;
             assert_eq!(states(conn)?, vec![(6, None), (6, None)], "receipt close");
             conn.execute("UPDATE work_addressed_projection_state SET validated_generation = generation", [])?;
-            conn.execute("UPDATE nodes SET version_end = 2000000 WHERE node_id = 'card'", [])?;
+            conn.execute("UPDATE nodes SET snapshot_end = 2000000 WHERE node_id = 'card'", [])?;
             assert_eq!(states(conn)?, vec![(7, None), (6, None)], "item close");
             Ok(())
         }).await.expect("flag updates");
@@ -3108,7 +3209,7 @@ mod tests {
     /// backfills the just-added columns from `enrichment_json`, not merely
     /// `ALTER`s them into existence NULL. Without the backfill this row stays
     /// permanently invisible to the promoted-column filter (it never
-    /// re-upserts at the same `version_start`).
+    /// re-upserts at the same `snapshot_start`).
     #[tokio::test]
     async fn ensure_schema_backfills_promoted_columns_on_upgrade() {
         use hylla_model::{Enrichment, EnrichmentStatus};
@@ -3131,11 +3232,11 @@ mod tests {
                     name TEXT NOT NULL,
                     file_path TEXT,
                     locator_json TEXT,
-                    version_start INTEGER NOT NULL,
-                    version_end INTEGER,
+                    snapshot_start INTEGER NOT NULL,
+                    snapshot_end INTEGER,
                     enrichment_json TEXT,
                     content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
                 );
                 "#,
             )
@@ -3160,7 +3261,7 @@ mod tests {
             .execute(
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, enrichment_json)
+                     snapshot_start, enrichment_json)
                  VALUES ('CORPUS', 'a', 'main', 'n1', 'code.Function', 'f',
                      1, ?1)",
                 [blob],
@@ -3235,17 +3336,17 @@ mod tests {
                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                     node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
                     file_path TEXT, locator_json TEXT,
-                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    snapshot_start INTEGER NOT NULL, snapshot_end INTEGER,
                     enrichment_json TEXT, content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
                 );
                 CREATE TABLE edges (
                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                     from_id TEXT NOT NULL, to_id TEXT NOT NULL, edge_family TEXT NOT NULL,
                     relation_kind TEXT NOT NULL DEFAULT '', algo_provenance TEXT NOT NULL,
                     confidence REAL NOT NULL, confidence_tier TEXT NOT NULL,
-                    version_start INTEGER NOT NULL, version_end INTEGER,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+                    snapshot_start INTEGER NOT NULL, snapshot_end INTEGER,
+                    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, snapshot_start)
                 );
                 "#,
             )
@@ -3257,7 +3358,7 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start)
                  VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1)",
                 ("github.com/me/foo", node_id.as_str()),
             )
@@ -3266,7 +3367,7 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start)
                  VALUES ('corpus', '', '', ?1, 'concept.Concept', 'c', 1)",
                 [corpus_id.as_str()],
             )
@@ -3276,7 +3377,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                    relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                    relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
                  VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
                 ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
             )
@@ -3394,9 +3495,9 @@ mod tests {
                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                     node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
                     file_path TEXT, locator_json TEXT,
-                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    snapshot_start INTEGER NOT NULL, snapshot_end INTEGER,
                     enrichment_json TEXT, content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
                 );
                 "#,
             )
@@ -3407,7 +3508,7 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start)
                  VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1)",
                 ("github.com/me/foo", node_id.as_str()),
             )
@@ -3494,9 +3595,9 @@ mod tests {
                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                     node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
                     file_path TEXT, locator_json TEXT,
-                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    snapshot_start INTEGER NOT NULL, snapshot_end INTEGER,
                     enrichment_json TEXT, content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
                 );
                 INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
                     VALUES ('github.com/me/foo', 'main', 'foo', 1000000);
@@ -3507,7 +3608,7 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start)
                  VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1000000)",
                 ("github.com/me/foo", node_id.as_str()),
             )
@@ -3573,15 +3674,15 @@ mod tests {
             confidence REAL NOT NULL,
             confidence_tier TEXT NOT NULL,
             veracity REAL,
-            version_start INTEGER NOT NULL,
-            version_end INTEGER,
-            PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+            snapshot_start INTEGER NOT NULL,
+            snapshot_end INTEGER,
+            PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, snapshot_start)
         );
         CREATE INDEX idx_edges_identity
             ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
         CREATE INDEX idx_edges_open_by_to
             ON edges (scope_kind, artifact_id, branch, to_id)
-            WHERE version_end IS NULL;
+            WHERE snapshot_end IS NULL;
     "#;
 
     /// The span columns as the additive migration left them on such a table.
@@ -3619,7 +3720,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                    relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                    relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
                  VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
                 ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
             )
@@ -3708,7 +3809,7 @@ mod tests {
     }
 
     /// A partial span with the legacy edge's endpoints, differing only in
-    /// `version_start` so no key collides.
+    /// `snapshot_start` so no key collides.
     async fn insert_partial_span(
         storage: &SqliteStorage,
         edge: &LegacyEdge,
@@ -3717,7 +3818,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                    relation_kind, algo_provenance, confidence, confidence_tier, version_start,
+                    relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start,
                     span_ordinal, span_start, span_end)
                  VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9,
                     'EXTRACTED', 2, 0, 0, NULL)",
@@ -3821,7 +3922,7 @@ mod tests {
         };
         assert!(detail.contains(&edge.from_id), "names the row: {detail}");
         assert!(
-            detail.contains("version_start=2"),
+            detail.contains("snapshot_start=2"),
             "names the row: {detail}"
         );
 
@@ -3966,8 +4067,8 @@ mod tests {
             name TEXT NOT NULL,
             file_path TEXT,
             locator_json TEXT,
-            version_start INTEGER NOT NULL,
-            version_end INTEGER,
+            snapshot_start INTEGER NOT NULL,
+            snapshot_end INTEGER,
             enrichment_json TEXT,
             enrichment_status TEXT,
             review_due INTEGER,
@@ -3978,11 +4079,11 @@ mod tests {
             external_calls_json TEXT,
             split_label_json TEXT,
             structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
-            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
         );
         CREATE INDEX idx_nodes_open_by_file
             ON nodes (scope_kind, artifact_id, branch, file_path)
-            WHERE version_end IS NULL;
+            WHERE snapshot_end IS NULL;
     "#;
 
     /// One integer a statement answers.
@@ -4063,7 +4164,7 @@ mod tests {
         let insert = |id: &'static str, start: i64, end: Option<i64>, body: &'static str| {
             storage.conn.execute(
                 "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, version_end, content)
+                     snapshot_start, snapshot_end, content)
                  VALUES ('artifact', 'github.com/me/foo', 'main', ?1, 'code.Function', ?1,
                      ?2, ?3, ?4)",
                 (id, start, end, body),
@@ -4100,7 +4201,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                    relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                    relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
                  VALUES ('artifact', 'github.com/me/foo', 'main', 'github.com/me/foo@main/a',
                     'github.com/me/foo@main/b', 'depends_on', 'calls', 'lsp@0.1.0', 0.9,
                     'EXTRACTED', 2000000)",
@@ -4739,7 +4840,7 @@ mod tests {
     /// A version 2 file's bit-packed semver numbers become the decimal number
     /// without loss, the largest bit-packed minor and patch the decimal form
     /// holds included; a git ordinal is left alone; `ingest_checkpoints` gets
-    /// the CHECK that names `semver_decimal`; the file is stamped 3.
+    /// the CHECK that names `semver_decimal`; the file is stamped current.
     #[tokio::test]
     async fn a_version_2_file_converts_bitpacked_semver_to_the_decimal_number() {
         use hylla_model::Version;
@@ -4767,7 +4868,10 @@ mod tests {
 
         let storage = SqliteStorage::open_local(&path).await.expect("open");
         storage.ensure_schema().await.expect("upgrade");
-        assert_eq!(storage.schema_version().await.expect("version"), 3);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
         drop(storage);
 
         let conn = rusqlite::Connection::open(&path).expect("plain open");
@@ -4821,7 +4925,7 @@ mod tests {
     }
 
     /// A version 2 file with one bit-packed number the decimal form cannot
-    /// hold (major 202411) and two that fit opens and is stamped 3: the two
+    /// hold (major 202411) and two that fit opens and is stamped current: the two
     /// are converted, the one keeps its number and its token, reading it
     /// refuses with a message that names it, reading the others works, and a
     /// second open changes nothing.
@@ -4853,7 +4957,10 @@ mod tests {
             .ensure_schema()
             .await
             .expect("one row over the limit opens");
-        assert_eq!(storage.schema_version().await.expect("version"), 3);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
 
         let main = ArtifactRef::new("github.com/me/foo", "main").expect("main");
         let dev = ArtifactRef::new("github.com/me/foo", "dev").expect("dev");
@@ -4942,7 +5049,10 @@ mod tests {
             .ensure_schema()
             .await
             .expect("a left checkpoint opens");
-        assert_eq!(storage.schema_version().await.expect("version"), 3);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
         let main = ArtifactRef::new("github.com/me/foo", "main").expect("main");
         assert_eq!(
             storage
@@ -5142,5 +5252,310 @@ mod tests {
             tables >= 10 && rows >= 8,
             "read {tables} tables, {rows} rows"
         );
+    }
+
+    /// Every schema object as `(type, name, table, stored text)`, in name order.
+    fn schema_objects(
+        conn: &rusqlite::Connection,
+    ) -> Vec<(String, String, String, Option<String>)> {
+        conn.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+            .expect("prepare")
+            .query_map((), |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .expect("objects")
+            .collect::<Result<_, _>>()
+            .expect("object")
+    }
+
+    /// Every row of each table in [`SNAPSHOT_COLUMN_TABLES`] the file holds,
+    /// each as its values in column order, sorted within its table.
+    fn snapshot_table_rows(
+        conn: &rusqlite::Connection,
+    ) -> Vec<(&'static str, Vec<Vec<rusqlite::types::Value>>)> {
+        let mut tables = Vec::new();
+        for table in SNAPSHOT_COLUMN_TABLES {
+            let width = table_columns(conn, table).expect("columns").len();
+            if width == 0 {
+                continue;
+            }
+            let mut rows: Vec<Vec<rusqlite::types::Value>> = conn
+                .prepare(&format!("SELECT * FROM {table}"))
+                .expect("prepare")
+                .query_map((), |row| (0..width).map(|i| row.get(i)).collect())
+                .expect("rows")
+                .collect::<Result<_, _>>()
+                .expect("row");
+            rows.sort_by_key(|row| format!("{row:?}"));
+            tables.push((table, rows));
+        }
+        tables
+    }
+
+    /// A file written before version 4 names its snapshot columns
+    /// `version_start` and `version_end`. It opens with `snapshot_start` and
+    /// `snapshot_end` in every table, its rows unchanged, each key, index and
+    /// trigger stored as a fresh file stores it, and the file stamped current.
+    ///
+    /// The old file is this build's own schema with the two columns renamed
+    /// back, which is the shape an older build wrote: the rename changed only
+    /// the names.
+    #[tokio::test]
+    async fn a_file_with_the_old_snapshot_column_names_opens_with_the_new_ones() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let dim = std::num::NonZeroU32::new(8).expect("dim");
+        let open = || async {
+            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            storage.configure_embedding_dim(dim).expect("dim");
+            storage.ensure_schema().await.expect("schema");
+            storage
+                .ensure_work_receipt_schema()
+                .await
+                .expect("work schema");
+            storage.ensure_vector_schema().await.expect("vector schema");
+            storage
+        };
+        drop(open().await);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        conn.execute_batch(
+            "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                 snapshot_start, snapshot_end, content)
+             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
+                     1000000, 2000000, 'old body'),
+                    ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
+                     2000000, NULL, 'new body');
+             INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                 relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
+             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'b', 'calls', '',
+                     'fixture', 1, 'extracted', 1000000);
+             INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, facet,
+                 embedding, snapshot_start, snapshot_end)
+             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'content', zeroblob(32),
+                     1000000, 2000000);
+             INSERT INTO summary_replacements_due (scope_kind, artifact_id, branch, node_id,
+                 snapshot_start, generation_uuid, invalidated_at)
+             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 1000000, 'g', 2000000);",
+        )
+        .expect("rows");
+        let fresh_objects = schema_objects(&conn);
+        let fresh_rows = snapshot_table_rows(&conn);
+        assert!(
+            fresh_rows.len() == SNAPSHOT_COLUMN_TABLES.len(),
+            "every table is present: {fresh_rows:?}"
+        );
+
+        for table in SNAPSHOT_COLUMN_TABLES {
+            for (old, new) in SNAPSHOT_COLUMN_RENAMES {
+                if has_column(&conn, table, new).expect("column") {
+                    conn.execute(
+                        &format!("ALTER TABLE {table} RENAME COLUMN {new} TO {old}"),
+                        (),
+                    )
+                    .expect("rename back");
+                }
+            }
+        }
+        conn.execute_batch("PRAGMA user_version = 3")
+            .expect("stamp 3");
+        let old_text: Vec<String> = schema_objects(&conn)
+            .into_iter()
+            .filter_map(|(_, _, _, sql)| sql)
+            .collect();
+        assert!(
+            old_text.iter().any(|sql| sql.contains("version_start"))
+                && !old_text
+                    .iter()
+                    .any(|sql| sql.contains("snapshot_start") || sql.contains("snapshot_end")),
+            "the seeded file holds only the old names"
+        );
+        drop(conn);
+
+        let storage = open().await;
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
+        drop(storage);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        for table in SNAPSHOT_COLUMN_TABLES {
+            let columns = table_columns(&conn, table).expect("columns");
+            assert!(
+                !columns
+                    .iter()
+                    .any(|c| c == "version_start" || c == "version_end"),
+                "{table}: {columns:?}"
+            );
+        }
+        assert_eq!(schema_objects(&conn), fresh_objects);
+        assert_eq!(snapshot_table_rows(&conn), fresh_rows);
+        drop(conn);
+
+        drop(open().await);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        assert_eq!(
+            schema_objects(&conn),
+            fresh_objects,
+            "a second open changes nothing"
+        );
+    }
+
+    /// A file at version 3 whose open fails after the rename, here on a vector
+    /// width the file does not hold, is still stamped version 4, so a build
+    /// that knows only version 3 refuses it rather than failing at its first
+    /// query on a renamed column.
+    #[tokio::test]
+    async fn a_renamed_file_is_stamped_4_even_when_the_open_fails_after_the_rename() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let open_at = |dim: u32| {
+            let path = path.clone();
+            async move {
+                let storage = SqliteStorage::open_local(&path).await.expect("open");
+                storage
+                    .configure_embedding_dim(std::num::NonZeroU32::new(dim).expect("dim"))
+                    .expect("dim");
+                let opened = storage.ensure_schema().await;
+                (storage, opened)
+            }
+        };
+        let (storage, opened) = open_at(8).await;
+        opened.expect("schema");
+        storage.ensure_vector_schema().await.expect("vector schema");
+        drop(storage);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        for table in SNAPSHOT_COLUMN_TABLES {
+            for (old, new) in SNAPSHOT_COLUMN_RENAMES {
+                if has_column(&conn, table, new).expect("column") {
+                    conn.execute(
+                        &format!("ALTER TABLE {table} RENAME COLUMN {new} TO {old}"),
+                        (),
+                    )
+                    .expect("rename back");
+                }
+            }
+        }
+        conn.execute_batch("PRAGMA user_version = 3")
+            .expect("stamp 3");
+        drop(conn);
+
+        let (storage, opened) = open_at(16).await;
+        let err = opened.expect_err("a width the file does not hold fails the open");
+        assert!(
+            matches!(err, SqliteError::VectorDimMismatch { .. }),
+            "{err:?}"
+        );
+        drop(storage);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let stamp: i64 = conn
+            .query_row("PRAGMA user_version", (), |row| row.get(0))
+            .expect("stamp");
+        assert_eq!(stamp, CORPUS_SCHEMA_VERSION);
+        assert!(
+            !table_columns(&conn, "nodes")
+                .expect("columns")
+                .iter()
+                .any(|c| c == "version_start" || c == "version_end"),
+            "control: the rename ran before the failure"
+        );
+    }
+
+    /// The legacy store the stable-install test seeds, a `nodes` table with
+    /// `version_start` and `version_end` and its keyword index, opens: the
+    /// columns are renamed, the rows are kept and the keyword index still finds
+    /// them.
+    #[tokio::test]
+    async fn the_stable_install_legacy_seed_opens_with_the_new_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        rusqlite::Connection::open(&path)
+            .expect("plain open")
+            .execute_batch(
+                "CREATE TABLE nodes (
+                     scope_kind TEXT NOT NULL,
+                     artifact_id TEXT NOT NULL,
+                     branch TEXT NOT NULL,
+                     node_id TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     name TEXT NOT NULL,
+                     file_path TEXT,
+                     locator_json TEXT,
+                     version_start INTEGER NOT NULL,
+                     version_end INTEGER,
+                     enrichment_json TEXT,
+                     enrichment_status TEXT,
+                     review_due INTEGER,
+                     review_pass INTEGER,
+                     content TEXT,
+                     veracity REAL,
+                     embedding_rejected INTEGER NOT NULL DEFAULT 0,
+                     external_calls_json TEXT,
+                     split_label_json TEXT,
+                     structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
+                     uuid TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                 );
+                 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
+                     node_id UNINDEXED,
+                     name,
+                     content,
+                     content='nodes',
+                     content_rowid='rowid'
+                 );
+                 CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN
+                     INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
+                 END;
+                 CREATE TRIGGER IF NOT EXISTS nodes_fts_ad AFTER DELETE ON nodes BEGIN
+                     INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
+                 END;
+                 CREATE TRIGGER nodes_fts_au AFTER UPDATE OF node_id, name, content ON nodes BEGIN
+                     INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
+                     INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
+                 END;
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content)
+                 VALUES ('board', 'a', 'main', 'n1', 'card', 'first card', 1, 'alpha beta gamma'),
+                        ('board', 'a', 'main', 'n2', 'card', 'second card', 1, 'delta epsilon'),
+                        ('board', 'a', 'main', 'n3', 'card', 'third card', 1, 'zeta eta theta');",
+            )
+            .expect("legacy seed");
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        drop(storage);
+
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let columns = table_columns(&conn, "nodes").expect("columns");
+        assert!(
+            columns.iter().any(|c| c == "snapshot_start")
+                && columns.iter().any(|c| c == "snapshot_end")
+                && !columns
+                    .iter()
+                    .any(|c| c == "version_start" || c == "version_end"),
+            "{columns:?}"
+        );
+        let kept: Vec<(String, i64)> = conn
+            .prepare("SELECT node_id, snapshot_start FROM nodes WHERE snapshot_end IS NULL ORDER BY node_id")
+            .expect("prepare")
+            .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("row");
+        assert_eq!(
+            kept,
+            vec![
+                ("n1".to_owned(), 1),
+                ("n2".to_owned(), 1),
+                ("n3".to_owned(), 1)
+            ]
+        );
+        let found: String = conn
+            .query_row(
+                "SELECT n.node_id FROM nodes_fts JOIN nodes AS n ON n.rowid = nodes_fts.rowid
+                 WHERE nodes_fts MATCH 'epsilon'",
+                (),
+                |row| row.get(0),
+            )
+            .expect("keyword hit");
+        assert_eq!(found, "n2");
     }
 }
