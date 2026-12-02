@@ -279,6 +279,16 @@ passes a thread or job count, and the recipe sets none.
   `cargo xtask object-prune <build folder>` reports the units no build read or wrote for 24 hours
   (`XTASK_OBJECT_MAX_AGE_HOURS`, `0` off) and what 12, 24 and 48 hours would free; only
   `--delete` removes them, and it refuses while a cargo build holds the folder's lock.
+- **Whole build folders, by hand** (`xtask/src/build_empty.rs`). `cargo xtask build-empty
+  <folder>...` takes build folders directly on `/Volumes/HyllaBuild` or `/Volumes/HyllaGate`, or
+  their `debug`, `release`, `doc`, `package`, `tmp`, `nextest` or target-triple folder. It empties
+  a lane's build folder and keeps its owner marker and `CACHEDIR.TAG`; it removes a stray folder
+  whole when it looks like cargo build output. It refuses the tools' folders, the stable build's,
+  sccache's, a lock, open files (`lsof +D`) and a held cargo lock, and exits 77 when it refused one.
+  Only `--delete` removes, and each removal is logged in `/Volumes/HyllaBuild/build-empty.log`.
+  With `--skip-busy`, a folder a cargo build holds or with a file open is skipped, not refused: it
+  prints `skipped <path>: <why>`, does not make the exit 77, and the last line counts the skips. An
+  `lsof` that cannot run still refuses.
 - cargo: the worktrunk pre-start hook (`.config/wt.toml`) writes `[build] jobs` as half the cores
   into each new worktree's `.hylla/cargo-build.toml`. The gate's fixed checkout (folder `wt-batch3`)
   and the main checkout carry no cap. The hook matches the folder name: the marker cannot exist
