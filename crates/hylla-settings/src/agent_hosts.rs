@@ -17,15 +17,18 @@
 //! host, its terminal and its agent alike. A clock or a boot time proves nothing here: the
 //! clock can step.
 //!
-//! [`SettingsDb::agent_records_lost_pass`] first marks lost every starting or living record
-//! whose stored boot id is present and is not the boot id read now, with a terminal or
-//! without. A record with no stored boot id, or a pass whose boot read failed, falls back to
-//! the lock: the pass marks such a record lost only when it took the lock of the record's host
-//! without waiting, the file it locked has the device and inode the record stored, and the
-//! published path still names that file. Anything less proves nothing, and the record is left
-//! alone. Within one boot a record with a terminal is never marked: a terminal outlives the
-//! app on purpose, so the end of the host that saved it says nothing of the agent. Lost changes
-//! the state alone; the record keeps its name.
+//! [`SettingsDb::agent_records_lost_pass`] marks lost every starting or living record whose
+//! stored boot id is not the boot id read now, with a terminal or without, unless the lock of
+//! the record's host is held: a held lock wins, since a second kernel that shares the data
+//! root reads another boot id while its agents live. A stored boot id counts only in a boot
+//! id's shape and beside the host and lock identity the save stores it with. A record with no
+//! such boot id, or a pass whose boot read failed, falls back to the lock: the pass marks such
+//! a record lost only when it took the lock of the record's host without waiting, the file it
+//! locked has the device and inode the record stored, and the published path still names that
+//! file. Anything less proves nothing, and the record is left alone. Within one boot a record
+//! with a terminal is never marked: a terminal outlives the app on purpose, so the end of the
+//! host that saved it says nothing of the agent. Lost changes the state alone; the record
+//! keeps its name.
 //!
 //! The pass only marks records. It never removes a file or a folder: a gone host's folder
 //! stays until a cleanup can prove that what it removes is that host's and nothing else.
@@ -39,7 +42,7 @@
 //! Two machines on one shared data folder are out of scope, as they are for the records. Off
 //! Unix a host stores no lock identity and the pass proves nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 #[cfg(unix)]
 use std::fs::TryLockError;
@@ -408,19 +411,22 @@ impl AgentHostSlot {
 /// What one lost pass found and did. It names records by short id only.
 #[derive(Debug, Default)]
 pub struct AgentLostPass {
-    /// The records marked lost, by short id, however each was proven.
+    /// The records marked lost, by short id in order, however each was proven. A record the
+    /// pass read as starting or living that ended before the write is in no list.
     pub marked_lost: Vec<ShortId>,
     /// The records of [`Self::marked_lost`] proven lost by an earlier boot; the others were
     /// proven by their host's free lock.
     pub lost_by_boot: Vec<ShortId>,
-    /// Starting or living records the pass could not prove either way, by short id: of this
-    /// boot or of no stored boot, one with a terminal, with no stored host or lock identity,
-    /// whose host's folder or lock file is missing, whose lock file is not the one the record
-    /// stored, or whose probe failed. Each keeps its state.
+    /// Records the pass read as starting or living and could not prove either way, by short
+    /// id: one of an earlier boot whose host's lock is held; and, of this boot or of no
+    /// stored boot, one with a terminal, with no stored host or lock identity, whose host's
+    /// folder or lock file is missing, whose lock file is not the one the record stored, or
+    /// whose probe failed. Each keeps its state.
     pub unproven: Vec<ShortId>,
     /// Hosts of starting or living records whose lock is held, this process's own included.
     pub hosts_live: usize,
-    /// Hosts proven gone that named a starting or living record.
+    /// Hosts proven gone, by their free lock or by an earlier boot, that named a starting or
+    /// living record.
     pub hosts_gone: usize,
     /// The kind of each file system step that failed; each such host was left alone.
     pub host_errors: Vec<io::ErrorKind>,
@@ -477,10 +483,12 @@ struct OpenRow {
     has_terminal: bool,
 }
 
-/// A record saved in an earlier boot: its stored boot id, which the write guards on.
+/// A record saved in an earlier boot: its stored boot id, which the write guards on, and the
+/// host whose lock is tried first.
 struct EarlierBoot {
     short_id: ShortId,
     boot: String,
+    host: String,
 }
 
 /// A record whose host may be proven gone: its stored lock identity as text, which the write
@@ -573,9 +581,10 @@ impl SettingsDb {
     /// made one, whose lock is never opened.
     ///
     /// Read first: with no record of an earlier boot or of a gone host, it opens no write
-    /// transaction. A record is marked only on a proof the module states, and only its state changes. Every host
-    /// lock it takes is held until the write has ended. The pass never removes a file or a
-    /// folder: a gone host's folder stays until a cleanup can prove what it removes.
+    /// transaction. A record is marked only on a proof the module states, and only its state
+    /// changes. Every host lock it takes is held until the write has ended. The pass never
+    /// removes a file or a folder: a gone host's folder stays until a cleanup can prove what
+    /// it removes.
     ///
     /// # Errors
     /// Contention past the budget, a stored short id that does not parse, or driver failures.
@@ -608,6 +617,7 @@ impl SettingsDb {
         let own = own.map(|host| host.id().to_owned());
         let mut pass = AgentLostPass::default();
         let mut earlier: Vec<EarlierBoot> = Vec::new();
+        let mut by_boot_waiting: BTreeMap<String, Vec<EarlierBoot>> = BTreeMap::new();
         let mut waiting: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
         let mut own_named = false;
         for row in self.open_agent_rows().await? {
@@ -618,18 +628,36 @@ impl SettingsDb {
                 host_boot,
                 has_terminal,
             } = row;
-            // No process outlives its boot: a record of an earlier boot is lost whatever its
-            // terminal or its host's lock file says. A failed read today proves nothing.
-            if let (Some(stored), Some(now)) = (host_boot, now.as_deref())
-                && stored != now
+            let identity = host_lock.as_deref().and_then(HostLockIdentity::parse);
+            // No process outlives its boot: a record of an earlier boot is lost, with a
+            // terminal or without, unless its host's lock is held. A held lock wins: a second
+            // kernel that shares this data root reads another boot id while its agents live.
+            // A boot id counts only in its shape and beside a host the save would store; a
+            // failed read today proves nothing.
+            if let (Some(stored), Some(today), Some(host)) =
+                (host_boot, now.as_deref(), host.as_deref())
+                && is_boot_id(&stored)
+                && stored != today
+                && is_host_id(host)
+                && identity.is_some()
             {
-                earlier.push(EarlierBoot {
+                let row = EarlierBoot {
                     short_id,
                     boot: stored,
-                });
+                    host: host.to_owned(),
+                };
+                if own.as_deref() == Some(host) {
+                    // This process holds that lock.
+                    own_named = true;
+                    pass.unproven.push(row.short_id);
+                } else {
+                    by_boot_waiting
+                        .entry(row.host.clone())
+                        .or_default()
+                        .push(row);
+                }
                 continue;
             }
-            let identity = host_lock.as_deref().and_then(HostLockIdentity::parse);
             let (Some(host), Some(stored), Some(identity)) = (host, host_lock, identity) else {
                 pass.unproven.push(short_id);
                 continue;
@@ -651,7 +679,13 @@ impl SettingsDb {
         pass.hosts_live += usize::from(own_named);
 
         let root = hosts.to_path_buf();
-        let tried: Vec<String> = waiting.keys().cloned().collect();
+        let tried: Vec<String> = waiting
+            .keys()
+            .chain(by_boot_waiting.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let probed = blocking(move || {
             tried
                 .into_iter()
@@ -681,6 +715,13 @@ impl SettingsDb {
             Vec::new()
         }) {
             let rows = waiting.remove(&id).unwrap_or_default();
+            let boot_rows = by_boot_waiting.remove(&id).unwrap_or_default();
+            if matches!(found, Probe::Held) {
+                pass.unproven
+                    .extend(boot_rows.into_iter().map(|row| row.short_id));
+            } else {
+                earlier.extend(boot_rows);
+            }
             match found {
                 Probe::Held => pass.hosts_live += 1,
                 Probe::Absent => pass
@@ -714,6 +755,21 @@ impl SettingsDb {
         // Hosts the runtime dropped unprobed prove nothing.
         pass.unproven
             .extend(waiting.into_values().flatten().map(|row| row.short_id));
+        pass.unproven.extend(
+            by_boot_waiting
+                .into_values()
+                .flatten()
+                .map(|row| row.short_id),
+        );
+
+        // A host of an earlier boot is gone, once its lock was not found held.
+        let gone_by_lock: BTreeSet<&str> = gone.iter().map(|host| host.id.as_str()).collect();
+        pass.hosts_gone += earlier
+            .iter()
+            .map(|row| row.host.as_str())
+            .filter(|host| !gone_by_lock.contains(host))
+            .collect::<BTreeSet<_>>()
+            .len();
 
         if !gone.is_empty() || !earlier.is_empty() {
             let (by_boot, by_lock, proven, moved) = self
@@ -1119,18 +1175,22 @@ mod tests {
         }
     }
 
-    /// A record saved in an earlier boot is marked lost first, whatever its lock says: with a
-    /// terminal and without, its host's lock held, free, its folder gone, or its lock file
-    /// another than the one it stored. Only the state moves, the name stays held, no end time
-    /// is written, the report names it as proven by boot, and nothing on disk is removed.
-    /// Fails when the boot proof waits on the lock probe, or skips a record with a terminal.
+    /// A record saved in an earlier boot is marked lost, with a terminal and without, unless
+    /// its host's lock is held: free, its folder gone, its lock file gone, or its lock file
+    /// another than the one it stored, the earlier boot proves it lost. Only the state moves,
+    /// the name stays held, no end time is written, the report names it as proven by boot and
+    /// counts its host gone, and nothing on disk is removed. A held lock leaves it living and
+    /// unproven: a second kernel that shares the data root reads another boot id while its
+    /// agent lives. Fails when the boot proof skips a record with a terminal, or marks a
+    /// record whose host's lock is held.
     #[tokio::test]
-    async fn an_earlier_boot_marks_lost_whatever_the_lock_says() {
+    async fn an_earlier_boot_marks_lost_unless_the_lock_is_held() {
         #[derive(Clone, Copy, Debug)]
         enum Lock {
             Held,
             Free,
             FolderMissing,
+            FileMissing,
             OtherIdentity,
         }
         for terminal in [None, Some("term-1")] {
@@ -1138,6 +1198,7 @@ mod tests {
                 Lock::Held,
                 Lock::Free,
                 Lock::FolderMissing,
+                Lock::FileMissing,
                 Lock::OtherIdentity,
             ] {
                 let (db, type_id) = store_with_type().await;
@@ -1156,18 +1217,31 @@ mod tests {
                 let id = save(&db, &type_id, "aaaaaa", "builder-1", Some(saved), terminal).await;
                 db.agent_record_mark_living(&id).await.expect("living");
                 let kept = matches!(lock, Lock::Held).then_some(host);
-                if matches!(lock, Lock::FolderMissing) {
-                    std::fs::remove_dir_all(&folder).expect("remove");
+                match lock {
+                    Lock::FolderMissing => std::fs::remove_dir_all(&folder).expect("remove"),
+                    Lock::FileMissing => {
+                        std::fs::remove_file(folder.join(LOCK_FILE)).expect("remove");
+                    }
+                    Lock::Held | Lock::Free | Lock::OtherIdentity => {}
                 }
 
                 let pass = pass_in(&db, hosts.path(), &NOW).await;
                 let why = format!("{lock:?}, terminal {terminal:?}: {pass}");
-                assert_eq!(pass.marked_lost, vec![id.clone()], "{why}");
-                assert_eq!(pass.lost_by_boot, vec![id.clone()], "{why}");
-                assert!(pass.unproven.is_empty(), "{why}");
-                assert_eq!(stored(&db, &id).await, lost(), "{why}");
+                if matches!(lock, Lock::Held) {
+                    assert!(pass.marked_lost.is_empty(), "{why}");
+                    assert!(pass.lost_by_boot.is_empty(), "{why}");
+                    assert_eq!(pass.unproven, vec![id.clone()], "{why}");
+                    assert_eq!((pass.hosts_live, pass.hosts_gone), (1, 0), "{why}");
+                    assert_eq!(stored(&db, &id).await.0, "living", "{why}");
+                } else {
+                    assert_eq!(pass.marked_lost, vec![id.clone()], "{why}");
+                    assert_eq!(pass.lost_by_boot, vec![id.clone()], "{why}");
+                    assert!(pass.unproven.is_empty(), "{why}");
+                    assert_eq!((pass.hosts_live, pass.hosts_gone), (0, 1), "{why}");
+                    assert_eq!(stored(&db, &id).await, lost(), "{why}");
+                }
                 assert_name_held(&db, &type_id, "bbbbbb", "builder-1").await;
-                if !matches!(lock, Lock::FolderMissing) {
+                if matches!(lock, Lock::Held | Lock::Free | Lock::OtherIdentity) {
                     assert!(
                         folder.join(LOCK_FILE).is_file(),
                         "{why}: a file was removed"
@@ -1178,11 +1252,56 @@ mod tests {
         }
     }
 
+    /// A stored boot id proves an earlier boot only in a boot id's shape and beside a host the
+    /// save would store: a boot id of another shape leaves the record to its host's lock, and
+    /// a boot id beside no host, beside a lock identity that does not parse, or beside a host
+    /// id no claim gives leaves it unproven. Each row is written around the store, which
+    /// refuses all of them. Fails when any stored text other than a boot id is taken for an
+    /// earlier boot.
+    #[tokio::test]
+    async fn a_boot_id_proves_only_in_its_shape_beside_a_host() {
+        let too_long = format!("UPDATE agent_records SET host_boot = '{}'", "a".repeat(65));
+        for (corrupt, by_lock) in [
+            ("UPDATE agent_records SET host_boot = 'two words'", true),
+            (too_long.as_str(), true),
+            ("UPDATE agent_records SET host_boot = ''", true),
+            (
+                "UPDATE agent_records SET host = NULL, host_lock = NULL",
+                false,
+            ),
+            ("UPDATE agent_records SET host_lock = 'seven'", false),
+            ("UPDATE agent_records SET host = '../elsewhere'", false),
+        ] {
+            let (db, type_id) = store_with_type().await;
+            let hosts = tempfile::tempdir().expect("tempdir");
+            let host = AgentHost::claim_in_boot(hosts.path(), &EARLIER).expect("claim");
+            let id = save(&db, &type_id, "aaaaaa", "builder-1", mark(&host), None).await;
+            drop(host);
+            db.conn()
+                .execute(corrupt, ())
+                .await
+                .expect("written around the store");
+
+            let pass = pass_in(&db, hosts.path(), &NOW).await;
+            let why = format!("{corrupt}: {pass}");
+            assert!(pass.lost_by_boot.is_empty(), "{why}");
+            if by_lock {
+                assert_eq!(pass.marked_lost, vec![id.clone()], "{why}");
+                assert!(pass.unproven.is_empty(), "{why}");
+                assert_eq!(stored(&db, &id).await, lost(), "{why}");
+            } else {
+                assert!(pass.marked_lost.is_empty(), "{why}");
+                assert_eq!(pass.unproven, vec![id.clone()], "{why}");
+                assert_eq!(stored(&db, &id).await, starting(), "{why}");
+            }
+        }
+    }
+
     /// With the boot read today, a stored boot that matches, no stored boot, a failed read and
-    /// a read of no boot id's shape all fall back to the lock, as before boots were stored: a
-    /// live host's record stays, a gone host's record is marked by its lock, and a gone host's
-    /// record with a terminal stays unproven. Fails when a failed read, or a record with no
-    /// boot, is taken for an earlier boot.
+    /// a read of no boot id's shape all leave the lock as the only proof: two boot ids that
+    /// differ are needed to prove an earlier boot. A live host's record stays, a gone host's
+    /// record is marked by its lock, and a gone host's record with a terminal stays unproven.
+    /// Fails when a failed read, or a record with no boot, is taken for an earlier boot.
     #[tokio::test]
     async fn without_two_boot_ids_that_differ_the_lock_decides() {
         for (stored_boot, now) in [
@@ -1229,9 +1348,10 @@ mod tests {
     }
 
     /// One pass marks a record of an earlier boot and a record of a gone host of this boot,
-    /// and its report names how each was proven. A record of an earlier boot that ends after
-    /// the read and before the write is not marked. Fails when the report mixes the two
-    /// proofs, or when the boot write ignores the state the pass read.
+    /// its report names how each was proven, and it counts each host gone once. A record of an
+    /// earlier boot that ends after the read and before the write is not marked, and is in no
+    /// list. Fails when the report mixes the two proofs, when the boot write ignores the state
+    /// the pass read, or when a host gone by boot is not counted.
     #[tokio::test]
     async fn the_report_names_how_each_was_proven() {
         let (db, type_id) = store_with_type().await;
@@ -1240,6 +1360,7 @@ mod tests {
         let by_boot = save(&db, &type_id, "aaaaaa", "builder-1", mark(&earlier), None).await;
         let ends = save(&db, &type_id, "cccccc", "builder-3", mark(&earlier), None).await;
         db.agent_record_mark_living(&ends).await.expect("living");
+        drop(earlier);
         let gone = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("claim");
         let by_lock = save(&db, &type_id, "bbbbbb", "builder-2", mark(&gone), None).await;
         drop(gone);
@@ -1260,6 +1381,11 @@ mod tests {
             "{pass}"
         );
         assert_eq!(pass.lost_by_boot, vec![by_boot.clone()], "{pass}");
+        assert!(
+            pass.unproven.is_empty(),
+            "an ended record is not open: {pass}"
+        );
+        assert_eq!((pass.hosts_live, pass.hosts_gone), (0, 2), "{pass}");
         let report = pass.to_string();
         assert!(
             report.contains("by an earlier boot [aaaaaa], by a free lock [bbbbbb]"),
