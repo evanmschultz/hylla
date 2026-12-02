@@ -15,4 +15,5 @@ mod rebreak;
 mod responsibility;
 mod restore;
 mod serve_hook;
+mod stuck_client;
 mod watch;
