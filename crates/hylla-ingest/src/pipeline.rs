@@ -5880,7 +5880,7 @@ mod tests {
                 vec![EmbeddingWrite {
                     node_id: lock_id.clone(),
                     facet: EmbeddingFacet::Content,
-                    expected_version_start: lock.version.version_start,
+                    expected_snapshot_start: lock.version.snapshot_start,
                     expected_content_fingerprint: as_code.core.content_fingerprint(),
                     outcome: EmbeddingOutcome::Embedded(vector.clone()),
                 }],
