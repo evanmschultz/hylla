@@ -134,7 +134,7 @@ async fn seed_receipt_node(work: &WorkGraph, item: &NodeId, name: &str) -> (Node
                 },
                 CasExpectation {
                     node_id: id.clone(),
-                    expected_version_start: at,
+                    expected_snapshot_start: at,
                     intent: CasIntent::CreateGroup {
                         anchors: BTreeMap::new(),
                         moves: BTreeMap::new(),

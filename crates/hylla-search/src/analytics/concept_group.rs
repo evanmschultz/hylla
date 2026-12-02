@@ -91,9 +91,9 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// predicate of its own, so there is one definition of "working" rather than a
 /// Rust copy that can drift from it. A COMMITTED `At` pin routes through
 /// `push_exclude_working_band` (`hylla-storage-sqlite/src/window.rs`), which
-/// excludes the scaled in-flight overlay (`version_start >= SCALE` off a
+/// excludes the scaled in-flight overlay (`snapshot_start >= SCALE` off a
 /// boundary) while deliberately KEEPING legacy band-0 raw committed content
-/// (`version_start` below `SCALE`) — a Rust-side band test cannot express that,
+/// (`snapshot_start` below `SCALE`) — a Rust-side band test cannot express that,
 /// because `Snapshot`'s modulo reports such a raw row as in-flight. A WORKING
 /// `At` pin resolves that session's own overlay as a plain half-open window.
 /// Every inequality comparator excludes the working band via
@@ -770,7 +770,7 @@ mod tests {
     /// that differ. A WORKING `At` pin resolves the session's own overlay edge,
     /// so dropping it would hide membership storage returns. A COMMITTED pin is
     /// another caller's question and never sees that overlay. A legacy band-0
-    /// RAW edge (`version_start` below `SCALE`) reads as in-flight by the modulo
+    /// RAW edge (`snapshot_start` below `SCALE`) reads as in-flight by the modulo
     /// yet is committed content storage deliberately KEEPS at a committed pin —
     /// the arm a Rust-side band predicate gets wrong.
     #[tokio::test]

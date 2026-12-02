@@ -55,7 +55,7 @@ fn coverage_key(node: &Node) -> WorkEmbeddingCoverageKey {
     WorkEmbeddingCoverageKey {
         node_id: node.core.id.clone(),
         facet: EmbeddingFacet::Content,
-        version_start: node.version.version_start,
+        snapshot_start: node.version.snapshot_start,
         content_fingerprint: node.core.content_fingerprint(),
     }
 }
@@ -104,7 +104,7 @@ async fn accepted(store: &SqliteStorage) -> (WorkEmbeddingJobFence, WorkEmbeddin
         writes: vec![EmbeddingWrite {
             node_id: node.core.id.clone(),
             facet: EmbeddingFacet::Content,
-            expected_version_start: node.version.version_start,
+            expected_snapshot_start: node.version.snapshot_start,
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
         }],
@@ -166,7 +166,7 @@ async fn accepted_attempt_discovery_reopens_under_current_fence_and_excludes_oth
     assert_eq!(refused.state, WorkEmbeddingResultState::CasRefused);
 
     let mut batch = saved.batch.clone();
-    batch.writes[0].expected_version_start = replacement.version.version_start;
+    batch.writes[0].expected_snapshot_start = replacement.version.snapshot_start;
     batch.writes[0].expected_content_fingerprint = replacement.core.content_fingerprint();
     batch.attempt_uuid = "55555555-5555-4555-8555-555555555555".into();
     store
@@ -283,7 +283,7 @@ async fn coverage_requires_published_exact_declaration_node_facet_version_and_fi
     let mut wrong_facet = key.clone();
     wrong_facet.facet = EmbeddingFacet::Summary;
     let mut wrong_version = key.clone();
-    wrong_version.version_start = Snapshot::committed(2).unwrap();
+    wrong_version.snapshot_start = Snapshot::committed(2).unwrap();
     let mut changed_content = node();
     changed_content.core.content = Some("different content at the same version".into());
     let wrong_fingerprint = coverage_key(&changed_content);
@@ -357,8 +357,8 @@ async fn published_coverage_does_not_cover_a_replaced_current_node_or_its_histor
         .await
         .unwrap();
     assert_eq!(
-        current.version.version_start,
-        replacement.version.version_start
+        current.version.snapshot_start,
+        replacement.version.snapshot_start
     );
     assert_eq!(
         current.core.content_fingerprint(),
@@ -412,7 +412,10 @@ async fn published_coverage_rejects_changed_current_fingerprint_at_the_same_snap
     let current = Storage::get_node(&store, &Scope::Artifact(scope()), &changed.core.id)
         .await
         .unwrap();
-    assert_eq!(current.version.version_start, historical_key.version_start);
+    assert_eq!(
+        current.version.snapshot_start,
+        historical_key.snapshot_start
+    );
     assert_eq!(
         current.core.content_fingerprint(),
         changed.core.content_fingerprint()
@@ -470,10 +473,13 @@ async fn published_coverage_rejects_aba_content_at_a_later_current_snapshot() {
         .await
         .unwrap();
     assert_eq!(
-        current.version.version_start,
-        restored.version.version_start
+        current.version.snapshot_start,
+        restored.version.snapshot_start
     );
-    assert_ne!(current.version.version_start, historical_key.version_start);
+    assert_ne!(
+        current.version.snapshot_start,
+        historical_key.snapshot_start
+    );
     assert_eq!(
         current.core.content_fingerprint(),
         historical_key.content_fingerprint
@@ -526,7 +532,7 @@ async fn cas_refused_attempt_is_terminal_and_not_discovered_as_accepted_or_cover
 
     let mut next_batch = saved.batch;
     next_batch.attempt_uuid = NEXT_ATTEMPT.into();
-    next_batch.writes[0].expected_version_start = replacement.version.version_start;
+    next_batch.writes[0].expected_snapshot_start = replacement.version.snapshot_start;
     next_batch.writes[0].expected_content_fingerprint = replacement.core.content_fingerprint();
     let accepted = store
         .checkpoint_work_embedding_result(&fence, next_batch, 13)

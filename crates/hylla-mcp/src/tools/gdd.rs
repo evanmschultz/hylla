@@ -2931,7 +2931,7 @@ impl HyllaServer {
 
             // Graph leg: OPEN a fresh working-band row via `advance_working_set`,
             // NOT `apply`. `apply`'s V7 committed-only guard TYPED-REJECTS a
-            // working-band `version_start` once the artifact has committed
+            // working-band `snapshot_start` once the artifact has committed
             // history (head band >= 1) — the common post-ingest path — so a
             // create-after-ingest went through `apply` would fail structurally.
             // The `Open` op writes the working row directly.
@@ -2953,7 +2953,7 @@ impl HyllaServer {
     ///
     /// Routed through `advance_working_set` [`WorkingSetOp::Close`], NEVER `apply`
     /// (mirrors `move`'s source-close): `apply`'s V7 committed-only guard
-    /// TYPED-REJECTS a node whose open row carries a WORKING-band `version_start`
+    /// TYPED-REJECTS a node whose open row carries a WORKING-band `snapshot_start`
     /// — the created-or-edited-after-ingest class (`working(1, seq)`) — so a
     /// delete-after-ingest driven through `apply` would fail the graph write AFTER
     /// the disk unlink, unlinking the file then leaving the node open at HEAD
@@ -3018,7 +3018,7 @@ impl HyllaServer {
             ops.push(WorkingSetOp::Close(WorkingClose {
                 scope: scope.clone(),
                 id: n.core.id.clone(),
-                expected_snapshot: n.version.version_start,
+                expected_snapshot: n.version.snapshot_start,
                 expected_region_hash: region_hash,
             }));
         }
@@ -3231,7 +3231,7 @@ impl HyllaServer {
             // ONE atomic working-band fold: CLOSE each source open
             // row + OPEN the destination, all-or-nothing. Routed through
             // `advance_working_set`, NOT `apply` — a source CREATED-then-moved
-            // carries a working `version_start` `apply`'s V7 guard rejects, and
+            // carries a working `snapshot_start` `apply`'s V7 guard rejects, and
             // the destination is a working-band OPEN `apply` rejects once the
             // artifact has committed history. Each source Close CAS-anchors its
             // own open row's snapshot + `region_hash` (whole-file/contained
@@ -3249,7 +3249,7 @@ impl HyllaServer {
                 ops.push(WorkingSetOp::Close(WorkingClose {
                     scope: scope.clone(),
                     id: n.core.id.clone(),
-                    expected_snapshot: n.version.version_start,
+                    expected_snapshot: n.version.snapshot_start,
                     expected_region_hash: region_hash,
                 }));
             }
@@ -3638,7 +3638,7 @@ impl HyllaServer {
             to: to.clone(),
             edge_family,
             relation_kind: params.relation_kind.clone(),
-            expected_snapshot: edge.version.version_start,
+            expected_snapshot: edge.version.snapshot_start,
             expected_content_hash,
         };
         // S1: RESERVE the trusted-root bind immediately before the advance — a
@@ -3738,7 +3738,7 @@ impl HyllaServer {
 
         // Pre-read CAS anchor (dual-role): region_hash located, content
         // fingerprint locator-less.
-        let expected_snapshot = node.version.version_start;
+        let expected_snapshot = node.version.snapshot_start;
         let expected_region_hash = match node.core.locator.as_ref() {
             Some(loc) => loc.region_hash.clone(),
             None => node.core.content_fingerprint(),
@@ -3861,7 +3861,7 @@ impl HyllaServer {
     /// single OPEN row per identity (apply.rs `close_open_node_window`) — a
     /// whole-file leg must additionally consult CLOSED history to avoid V2b-F1:
     /// - `nodes`: the OPEN rows this leg closes/relocates. An open row's
-    ///   `version_start` IS its identity's max consumed seq (the open row is
+    ///   `snapshot_start` IS its identity's max consumed seq (the open row is
     ///   always the latest row for its identity), so no closed-history read is
     ///   needed for these.
     /// - `fresh_ids`: identities being (re)OPENED at a path (a create, or a
@@ -3870,7 +3870,7 @@ impl HyllaServer {
     ///   `max_working_seq_in_band` reports the max seq those closed rows
     ///   already occupy so the fresh open lands strictly ABOVE them — never
     ///   overlapping a closed delete window nor resurrecting it through the
-    ///   `ON CONFLICT(...,version_start)` upsert.
+    ///   `ON CONFLICT(...,snapshot_start)` upsert.
     ///
     /// F3: an OPEN `node` whose band is AHEAD of `band` is a
     /// [`GddToolError::BandAhead`] fail-loud reject, not the old silent
@@ -3891,7 +3891,7 @@ impl HyllaServer {
         let band = self.artifact_head_band(artifact).await?.max(1);
         let mut max_seq = 0;
         for n in nodes {
-            let s = n.version.version_start;
+            let s = n.version.snapshot_start;
             if s.band() > band {
                 return Err(GddToolError::BandAhead {
                     id: n.core.id.clone(),
@@ -5187,7 +5187,7 @@ impl HyllaServer {
         });
         while let Some(row) = nodes.next().await {
             let node = row?;
-            let start = node.version.version_start;
+            let start = node.version.snapshot_start;
             if node.core.locator.is_none() && start.band() == band && start.is_working() {
                 return Ok(true);
             }
@@ -5198,7 +5198,7 @@ impl HyllaServer {
             ..Default::default()
         });
         while let Some(row) = edges.next().await {
-            let start = row?.version.version_start;
+            let start = row?.version.snapshot_start;
             if start.band() == band && start.is_working() {
                 return Ok(true);
             }
@@ -5255,7 +5255,7 @@ impl HyllaServer {
         });
         while let Some(row) = nodes.next().await {
             let node = row?;
-            let start = node.version.version_start;
+            let start = node.version.snapshot_start;
             if start.band() != band || !start.is_working() {
                 continue;
             }
@@ -5274,7 +5274,7 @@ impl HyllaServer {
             ..Default::default()
         });
         while let Some(row) = edges.next().await {
-            let start = row?.version.version_start;
+            let start = row?.version.snapshot_start;
             if start.band() == band && start.is_working() {
                 return Ok(true);
             }
@@ -5293,7 +5293,7 @@ impl HyllaServer {
     /// kinds behind (a HEAD-open read alone would miss the second, the delete/
     /// move-source BLOCKER this fixes):
     ///
-    /// - **UPSERTS** — OPEN rows whose `version_start` is a WORKING snapshot in
+    /// - **UPSERTS** — OPEN rows whose `snapshot_start` is a WORKING snapshot in
     ///   `band` (create / edit / move-DESTINATION). Their live disk bytes go into
     ///   the tree. A legacy band-0 raw-committed row (`Snapshot::new(1)`,
     ///   `band()==0`) is NOT working-in-band, so it is excluded (an untouched
@@ -5301,7 +5301,7 @@ impl HyllaServer {
     ///   untouched).
     /// - **REMOVALS** — paths present at the COMMITTED HEAD but NO LONGER open at
     ///   HEAD (`delete_file`, and a `move_file` SOURCE). A delete/move CLOSES the
-    ///   node's window at a working `version_end`, so the row vanishes from the
+    ///   node's window at a working `snapshot_end`, so the row vanishes from the
     ///   HEAD-open read entirely; it is recovered as the set-difference
     ///   `{committed-head file paths} \ {currently-open file paths}`. The
     ///   committed-head state is read AS-OF the artifact's recorded
@@ -5341,7 +5341,7 @@ impl HyllaServer {
             };
             let rel = relativize_to_workdir(workdir.as_std_path(), &locator.file_path)?;
             open_paths.insert(rel.clone());
-            let start = node.version.version_start;
+            let start = node.version.snapshot_start;
             if start.band() == band && start.is_working() && upsert_seen.insert(rel.clone()) {
                 paths.push(SessionPath::Upsert {
                     rel,
@@ -6550,10 +6550,10 @@ mod tests {
         // working band and mints its working successor working(1, 1) — never an
         // in-place mutation of committed content, never a committed mint.
         assert_eq!(
-            updated.version.version_start,
+            updated.version.snapshot_start,
             Snapshot::working(1, 1).unwrap()
         );
-        assert!(updated.version.version_start.is_working());
+        assert!(updated.version.snapshot_start.is_working());
         assert!(wal.is_dir(), "the live server owns its WAL");
         drop(server);
         assert!(!wal.exists(), "leaked WAL: {}", wal.display());
@@ -7182,7 +7182,7 @@ mod tests {
             for id in [&plain, &named, &located, &dotted] {
                 let row = server.storage().get_node(&scope, id).await.expect("row");
                 assert!(
-                    row.version.version_start == Snapshot::new(1) && row.core.content.is_none(),
+                    row.version.snapshot_start == Snapshot::new(1) && row.core.content.is_none(),
                     "{id} was advanced"
                 );
             }
@@ -7343,7 +7343,7 @@ mod tests {
                 &format!("session path {name}"),
             );
             let row = server.storage().get_node(&scope, &env_id).await.unwrap();
-            assert!(row.version.version_start.is_working(), "nothing promoted");
+            assert!(row.version.snapshot_start.is_working(), "nothing promoted");
             assert!(
                 server
                     .storage()
@@ -7692,7 +7692,7 @@ mod tests {
             .await
             .expect("minted node");
         assert_eq!(
-            minted.version.version_start,
+            minted.version.snapshot_start,
             Snapshot::working(2, 1).unwrap(),
             "post-promote create mints the CURRENT band working(2, 1), never the retired band 1"
         );
@@ -7850,7 +7850,7 @@ mod tests {
             .expect("session-3 edit");
         let node3 = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
-            node3.version.version_start.band(),
+            node3.version.snapshot_start.band(),
             3,
             "post-2-commits edit mints in the current committed band 3"
         );
@@ -7952,7 +7952,7 @@ mod tests {
         assert!(out.nodes_removed >= 1, "working rows were removed");
         let n = server.storage().get_node(&scope, &id).await.unwrap();
         assert!(
-            !n.version.version_start.is_working(),
+            !n.version.snapshot_start.is_working(),
             "main.go node reopened at committed HEAD (band un-working)"
         );
 
@@ -8020,7 +8020,7 @@ mod tests {
         // Band untouched: the working row is still open (nothing was abandoned).
         let n = server.storage().get_node(&scope, &id).await.unwrap();
         assert!(
-            n.version.version_start.is_working(),
+            n.version.snapshot_start.is_working(),
             "drift refuse wiped nothing"
         );
 
@@ -8087,7 +8087,7 @@ mod tests {
         );
         let n = server.storage().get_node(&scope, &id).await.unwrap();
         assert!(
-            !n.version.version_start.is_working(),
+            !n.version.snapshot_start.is_working(),
             "band reopened at committed HEAD on the resumed abandon"
         );
     }
@@ -8435,7 +8435,7 @@ mod tests {
             .await
             .expect("promoted");
         assert!(
-            !head.version.version_start.is_working(),
+            !head.version.snapshot_start.is_working(),
             "the resumed node promoted to a committed snapshot"
         );
         assert!(
@@ -10111,7 +10111,7 @@ mod tests {
         // The located node is COMMITTED at band 3 carrying the new metadata.
         let node = server.storage().get_node(&scope, &id).await.unwrap();
         assert!(
-            !node.version.version_start.is_working(),
+            !node.version.snapshot_start.is_working(),
             "the byte-unchanged metadata delta promoted to committed"
         );
         assert_eq!(node.core.name.as_str(), "renamed a");
@@ -10516,7 +10516,7 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("meta/note").build();
         let node = server.storage().get_node(&scope, &id).await.unwrap();
         assert!(
-            !node.version.version_start.is_working(),
+            !node.version.snapshot_start.is_working(),
             "graph-only node promoted to committed"
         );
         let maps = server.storage().snapshot_versions(&artifact).await.unwrap();
@@ -10592,7 +10592,7 @@ mod tests {
         let note = NodeIdBuilder::new(&artifact).segment("meta/note").build();
         let node = server.storage().get_node(&scope, &note).await.unwrap();
         assert!(
-            !node.version.version_start.is_working(),
+            !node.version.snapshot_start.is_working(),
             "the graph row rode the file commit's promote"
         );
         // The mapping row carries the git hash (a file commit, NOT hashless).
@@ -10696,7 +10696,7 @@ mod tests {
 
     /// BLOCKER (delete staging): a session whose ONLY change is a `delete_file` of
     /// a COMMITTED file MUST commit the removal. A delete closes the node at a
-    /// WORKING `version_end`, invisible to a HEAD-open read — so the pre-fix path
+    /// WORKING `snapshot_end`, invisible to a HEAD-open read — so the pre-fix path
     /// saw an empty session and fail-loud `NothingToCommit` while the working
     /// close stranded forever (and, via `allow_dirty`, a graph<->git desync where
     /// the mapped commit still carried the "deleted" file). `session_working_paths`
@@ -10786,7 +10786,7 @@ mod tests {
     }
 
     /// BLOCKER (move-source staging): a `move_file` closes the SOURCE at a working
-    /// `version_end` (HEAD-open-invisible) and opens the DEST. The commit must BOTH
+    /// `snapshot_end` (HEAD-open-invisible) and opens the DEST. The commit must BOTH
     /// remove the source and add the destination — the source-close recovered via
     /// the same set-difference, the dest via the open working-band upsert.
     #[tokio::test]
@@ -11030,7 +11030,7 @@ mod tests {
         // close+minted the committed row's working successor working(1, 1).
         let updated = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
-            updated.version.version_start,
+            updated.version.snapshot_start,
             Snapshot::working(1, 1).unwrap()
         );
     }
@@ -11077,7 +11077,7 @@ mod tests {
         );
         let unchanged = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
-            unchanged.version.version_start,
+            unchanged.version.snapshot_start,
             Snapshot::new(1),
             "no reingest happened"
         );
@@ -11220,7 +11220,7 @@ mod tests {
             "graph locator untouched"
         );
         assert_eq!(
-            after.version.version_start,
+            after.version.snapshot_start,
             Snapshot::new(1),
             "band untouched"
         );
@@ -11475,12 +11475,12 @@ mod tests {
         // the create opens at the mid-session WORKING band `working(1, 1)`, NOT
         // a committed mint and NOT band-0 legacy-committed content.
         assert_eq!(
-            minted.version.version_start,
+            minted.version.snapshot_start,
             Snapshot::working(1, 1).unwrap(),
             "fresh-corpus create opens at working(1, 1)"
         );
         assert!(
-            minted.version.version_start.is_working(),
+            minted.version.snapshot_start.is_working(),
             "the create is a WORKING-band snapshot, never a committed mint"
         );
         assert!(minted.version.is_open(), "the created node is open at HEAD");
@@ -11582,12 +11582,12 @@ mod tests {
             .expect("minted node open at HEAD");
         // Opens at working(head_band=1, 1) — the working-band mint apply() rejects.
         assert_eq!(
-            minted.version.version_start,
+            minted.version.snapshot_start,
             Snapshot::working(1, 1).unwrap(),
             "create-after-ingest opens working(1, 1)"
         );
         assert!(
-            minted.version.version_start.is_working() && minted.version.is_open(),
+            minted.version.snapshot_start.is_working() && minted.version.is_open(),
             "an OPEN working-band node, never a committed mint"
         );
         assert_eq!(
@@ -11660,11 +11660,11 @@ mod tests {
             .await
             .expect("destination node open at HEAD");
         assert_eq!(
-            dest.version.version_start,
+            dest.version.snapshot_start,
             Snapshot::working(1, 1).unwrap(),
             "dest opens working(1, 1) in the committed head band"
         );
-        assert!(dest.version.version_start.is_working() && dest.version.is_open());
+        assert!(dest.version.snapshot_start.is_working() && dest.version.is_open());
         // Source window closed — invisible at HEAD.
         assert!(
             matches!(
@@ -11695,7 +11695,7 @@ mod tests {
         create(&server, &artifact, &path_str, SRC).await; // opens working(1, 1)
         let created = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
-            created.version.version_start,
+            created.version.snapshot_start,
             Snapshot::working(1, 1).unwrap(),
             "create opens working(1, 1) after ingest"
         );
@@ -11713,11 +11713,11 @@ mod tests {
 
         let edited = server.storage().get_node(&scope, &id).await.unwrap();
         assert!(
-            edited.version.version_start.is_working(),
+            edited.version.snapshot_start.is_working(),
             "the file stays in the working band after the edit"
         );
         assert_eq!(
-            edited.version.version_start,
+            edited.version.snapshot_start,
             Snapshot::working(1, 2).unwrap(),
             "edit advances the created node IN PLACE to working(1, 2)"
         );
@@ -11761,7 +11761,7 @@ mod tests {
         assert!(!path.exists(), "no file written before the graph reject");
         // The pre-existing node is byte-intact.
         let unchanged = server.storage().get_node(&scope, &id).await.unwrap();
-        assert_eq!(unchanged.version.version_start, Snapshot::new(1));
+        assert_eq!(unchanged.version.snapshot_start, Snapshot::new(1));
     }
 
     /// `delete_file` with a raw_hash the live bytes do NOT match is a hard
@@ -11831,7 +11831,7 @@ mod tests {
                 .await
                 .unwrap()
                 .version
-                .version_start,
+                .snapshot_start,
             Snapshot::working(1, 1).unwrap(),
             "created-after-ingest node opens working(1, 1)"
         );
@@ -11871,7 +11871,7 @@ mod tests {
             .find(|n| n.core.id == id)
             .expect("deleted created node still resolvable at its create as_of");
         assert_eq!(
-            closed.version.version_end,
+            closed.version.snapshot_end,
             Some(Snapshot::working(1, 2).unwrap()),
             "window closed at working(1, 2), no successor row"
         );
@@ -11911,7 +11911,7 @@ mod tests {
 
         let edited = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
-            edited.version.version_start,
+            edited.version.snapshot_start,
             Snapshot::working(1, 2).unwrap(),
             "edit advances the created node IN PLACE to working(1, 2)"
         );
@@ -11960,7 +11960,7 @@ mod tests {
             .find(|n| n.core.id == id)
             .expect("deleted node resolvable at its post-edit as_of");
         assert_eq!(
-            closed.version.version_end,
+            closed.version.snapshot_end,
             Some(Snapshot::working(1, 3).unwrap()),
             "edited-then-deleted node closes at working(1, 3)"
         );
@@ -12052,11 +12052,11 @@ mod tests {
         );
         let dest = server.storage().get_node(&scope, &f3_id).await.unwrap();
         assert_eq!(
-            dest.version.version_start,
+            dest.version.snapshot_start,
             Snapshot::working(1, 2).unwrap(),
             "move destination opens working(1, 2) in the committed head band"
         );
-        assert!(dest.version.version_start.is_working() && dest.version.is_open());
+        assert!(dest.version.snapshot_start.is_working() && dest.version.is_open());
     }
 
     /// Divergence invariant under a delete racing a same-file edit: whatever the
@@ -12304,11 +12304,11 @@ mod tests {
             .find(|n| n.core.id == id)
             .expect("deleted node still visible at prior committed as_of");
         assert_eq!(
-            historical.version.version_start,
+            historical.version.snapshot_start,
             Snapshot::committed(1).unwrap()
         );
         assert_eq!(
-            historical.version.version_end,
+            historical.version.snapshot_end,
             Some(Snapshot::working(1, 1).unwrap()),
             "window closed at the WORKING band with no successor row"
         );
@@ -12391,12 +12391,12 @@ mod tests {
         // snapshot working(1, 2) (source created at working(1, 1)), never a
         // committed mint.
         assert_eq!(
-            dest.version.version_start,
+            dest.version.snapshot_start,
             Snapshot::working(1, 2).unwrap(),
             "destination opens at the shared working snapshot"
         );
         assert!(
-            dest.version.version_start.is_working() && dest.version.is_open(),
+            dest.version.snapshot_start.is_working() && dest.version.is_open(),
             "destination is an OPEN working-band node"
         );
         // The source's closed window still resolves at its working as_of, ending
@@ -12416,7 +12416,7 @@ mod tests {
             .find(|n| n.core.id == from_id)
             .expect("source visible at its working as_of");
         assert_eq!(
-            closed_src.version.version_end,
+            closed_src.version.snapshot_end,
             Some(Snapshot::working(1, 2).unwrap()),
             "source closed at the shared working snapshot"
         );
@@ -12479,7 +12479,7 @@ mod tests {
 
         let updated = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
-            updated.version.version_start,
+            updated.version.snapshot_start,
             Snapshot::working(1, 1).unwrap(),
             "first-edit successor in the row's OWN band (0 -> clamp 1), committed HEAD ignored"
         );
@@ -12608,7 +12608,7 @@ mod tests {
         assert_eq!(impl_loc.file_raw_hash, reparsed.file_raw_hash);
         assert_eq!(m_loc.file_raw_hash, reparsed.file_raw_hash);
         assert_eq!(
-            impl_after.version.version_start, m_after.version.version_start,
+            impl_after.version.snapshot_start, m_after.version.snapshot_start,
             "one atomic intersection batch"
         );
     }
@@ -12661,7 +12661,7 @@ mod tests {
             // Edit 0 (i=0) first-edits committed -> working(1,1); edits 1,2 advance
             // that working row in place -> working(1,2), working(1,3).
             assert_eq!(
-                updated.version.version_start,
+                updated.version.snapshot_start,
                 Snapshot::working(1, i as i64 + 1).unwrap(),
                 "first edit close+mints working(1,1); later edits advance in place"
             );
@@ -12812,7 +12812,7 @@ mod tests {
         for (id, _) in &funcs {
             let n = server.storage().get_node(&scope, id).await.unwrap();
             assert_eq!(
-                n.version.version_start,
+                n.version.snapshot_start,
                 Snapshot::working(1, 3).unwrap(),
                 "sibling {id} first-edited then advanced in place to working(1, 3)"
             );
@@ -12901,7 +12901,7 @@ mod tests {
         // The enclosing impl first-edited its committed row (open, working(1, 1)).
         let impl_after = server.storage().get_node(&scope, &impl_id).await.unwrap();
         assert_eq!(
-            impl_after.version.version_start,
+            impl_after.version.snapshot_start,
             Snapshot::working(1, 1).unwrap(),
             "impl first-edited to the working band"
         );
@@ -12932,7 +12932,7 @@ mod tests {
             .find(|n| n.core.id == m_id)
             .expect("deleted child visible at prior working as_of");
         assert_eq!(
-            closed_m.version.version_end,
+            closed_m.version.snapshot_end,
             Some(Snapshot::working(1, 1).unwrap()),
             "child window closed at the working band, no successor row"
         );
@@ -13005,7 +13005,7 @@ mod tests {
         // the node's own locator, which the edit rewrote to the new file hash.
         let after_edit = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
-            after_edit.version.version_start,
+            after_edit.version.snapshot_start,
             Snapshot::working(1, 2).unwrap(),
             "edit advanced the working seq in place"
         );
@@ -13033,7 +13033,7 @@ mod tests {
 
         let reopened = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
-            reopened.version.version_start,
+            reopened.version.snapshot_start,
             Snapshot::working(1, 4).unwrap(),
             "recreate opens strictly above the closed delete row (working(1,3))"
         );
@@ -13044,9 +13044,9 @@ mod tests {
     /// NOT flip the closed delete row back open through the
     /// `ON CONFLICT(...,snapshot_start) DO UPDATE` upsert. Consulting the closed
     /// row's consumed seq, the recreate lands at a DISTINCT, higher
-    /// version_start (working(1,3)); the delete row stays closed at [w1,w2).
-    /// BEFORE the fix the recreate reused version_start working(1,1), the exact
-    /// key the closed row occupies, and the upsert cleared its `version_end`.
+    /// snapshot_start (working(1,3)); the delete row stays closed at [w1,w2).
+    /// BEFORE the fix the recreate reused snapshot_start working(1,1), the exact
+    /// key the closed row occupies, and the upsert cleared its `snapshot_end`.
     #[tokio::test]
     async fn tools_gdd_create_delete_recreate_does_not_resurrect_the_closed_row() {
         let dir = tempfile::tempdir().unwrap();
@@ -13074,7 +13074,7 @@ mod tests {
 
         let reopened = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
-            reopened.version.version_start,
+            reopened.version.snapshot_start,
             Snapshot::working(1, 3).unwrap(),
             "recreate lands at a fresh version_start, never reusing the closed key"
         );
@@ -13097,11 +13097,11 @@ mod tests {
             .find(|n| n.core.id == id)
             .expect("closed delete row still resolvable at working(1,1)");
         assert_eq!(
-            closed.version.version_start,
+            closed.version.snapshot_start,
             Snapshot::working(1, 1).unwrap()
         );
         assert_eq!(
-            closed.version.version_end,
+            closed.version.snapshot_end,
             Some(Snapshot::working(1, 2).unwrap()),
             "delete row stays closed — the ON CONFLICT upsert never reopened it"
         );
@@ -13155,7 +13155,7 @@ mod tests {
 
         let reopened = server.storage().get_node(&scope, &dst_id).await.unwrap();
         assert_eq!(
-            reopened.version.version_start,
+            reopened.version.snapshot_start,
             Snapshot::working(1, 3).unwrap(),
             "dest opens above its own closed delete row (working(1,2)), not at seq 1"
         );
@@ -14991,8 +14991,11 @@ mod tests {
             "graph-only mint is locator-less"
         );
         assert_eq!(node.core.content.as_deref(), Some("body"));
-        assert_eq!(node.version.version_start, Snapshot::working(1, 1).unwrap());
-        assert!(node.version.version_start.is_working());
+        assert_eq!(
+            node.version.snapshot_start,
+            Snapshot::working(1, 1).unwrap()
+        );
+        assert!(node.version.snapshot_start.is_working());
     }
 
     /// F(V2b-F1): a re-add after a mid-session close must NOT resurrect / overlap
@@ -15026,7 +15029,7 @@ mod tests {
             .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
                 scope: scope.clone(),
                 id: id.clone(),
-                expected_snapshot: node.version.version_start,
+                expected_snapshot: node.version.snapshot_start,
                 expected_region_hash: node.core.content_fingerprint(),
             })])
             .await
@@ -15039,7 +15042,7 @@ mod tests {
             out.snapshot
         );
         let reopened = server.storage().get_node(&scope, &id).await.unwrap();
-        assert!(reopened.version.version_start.is_working());
+        assert!(reopened.version.snapshot_start.is_working());
     }
 
     /// AC3: `add_edge` between two grounded endpoints mints an open working edge
@@ -15083,7 +15086,10 @@ mod tests {
         let edge = stream.next().await.expect("edge row").expect("ok");
         assert_eq!(edge.edge_family, EdgeFamily::DependsOn);
         assert_eq!(edge.relation_kind.as_deref(), Some("calls"));
-        assert_eq!(edge.version.version_start, Snapshot::working(1, 1).unwrap());
+        assert_eq!(
+            edge.version.snapshot_start,
+            Snapshot::working(1, 1).unwrap()
+        );
         assert_eq!(edge.confidence_tier, ConfidenceTier::Inferred);
     }
 
@@ -15469,7 +15475,7 @@ mod tests {
         let after1 = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(after1.core.name.as_str(), "new");
         assert_eq!(after1.core.content.as_deref(), Some("v2"));
-        let seq1 = after1.version.version_start;
+        let seq1 = after1.version.snapshot_start;
 
         server
             .run_update_metadata(upd("newer", "v3"))
@@ -15478,7 +15484,7 @@ mod tests {
         let after2 = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(after2.core.content.as_deref(), Some("v3"));
         assert!(
-            after2.version.version_start.value() > seq1.value(),
+            after2.version.snapshot_start.value() > seq1.value(),
             "in-place advance bumps the working seq"
         );
     }
@@ -15539,7 +15545,7 @@ mod tests {
 
         // Capture a STALE anchor from the pre-update state.
         let pre = server.storage().get_node(&scope, &id).await.unwrap();
-        let stale_snapshot = pre.version.version_start;
+        let stale_snapshot = pre.version.snapshot_start;
         let stale_hash = pre.core.content_fingerprint();
 
         // Tool update advances the row (fresh anchor).
@@ -16059,7 +16065,7 @@ mod tests {
         let id = NodeIdBuilder::new(&target).segment("meta/ok").build();
         let node = server.storage().get_node(&scope, &id).await.unwrap();
         assert!(
-            node.version.version_start.is_working(),
+            node.version.snapshot_start.is_working(),
             "bound own-target write lands in the working band"
         );
     }
@@ -16186,7 +16192,7 @@ mod tests {
                 .await
                 .unwrap()
                 .version
-                .version_start,
+                .snapshot_start,
             Snapshot::working(1, 1).unwrap(),
             "first edit opens the session working band"
         );
@@ -16269,7 +16275,7 @@ mod tests {
                 .await
                 .unwrap()
                 .version
-                .version_start,
+                .snapshot_start,
             Snapshot::working(1, 1).unwrap(),
             "refusals never perturbed the session row"
         );
@@ -16345,7 +16351,7 @@ mod tests {
                 .await
                 .unwrap()
                 .version
-                .version_start,
+                .snapshot_start,
             Snapshot::working(2, 1).unwrap(),
             "post-promote edit mints the CURRENT band, never the retired one"
         );
@@ -16453,9 +16459,9 @@ mod tests {
             ))
             .await
             .expect("bound pinned read at committed(2)");
-        assert_eq!(at2.version_start, Snapshot::committed(2).unwrap().value());
+        assert_eq!(at2.snapshot_start, Snapshot::committed(2).unwrap().value());
         assert_eq!(
-            at2.version_end,
+            at2.snapshot_end,
             Some(Snapshot::committed(3).unwrap().value()),
             "committed(2)'s window closed at committed(3)"
         );
@@ -16466,8 +16472,8 @@ mod tests {
             ))
             .await
             .expect("bound pinned read at committed(3)");
-        assert_eq!(at3.version_start, Snapshot::committed(3).unwrap().value());
-        assert_eq!(at3.version_end, None, "committed(3) is HEAD-open");
+        assert_eq!(at3.snapshot_start, Snapshot::committed(3).unwrap().value());
+        assert_eq!(at3.snapshot_end, None, "committed(3) is HEAD-open");
 
         // The BOUND-CREATED helper node promoted into committed(3) and is readable
         // through the same authority-pinned surface — the bound-create×promote
@@ -16480,7 +16486,7 @@ mod tests {
             .await
             .expect("bound read of the created node at committed(3)");
         assert_eq!(
-            helper_at3.version_start,
+            helper_at3.snapshot_start,
             Snapshot::committed(3).unwrap().value(),
             "the bound-created node promoted into committed(3)"
         );

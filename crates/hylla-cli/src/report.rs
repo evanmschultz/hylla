@@ -1042,7 +1042,7 @@ mod tests {
 
         // The producer's REAL shape: hylla-storage-sqlite `reject_working_clobber`
         // interpolates a compiled `kind` literal, the stored node id, the i64
-        // `version_start`, and `ClobberRemedy::Ingest`'s Display literal.
+        // `snapshot_start`, and `ClobberRemedy::Ingest`'s Display literal.
         let detail = "veracity write on an anchored root would close a LIVE GDD working open row \
                       (version_start 2000001) into the committed band — a committed apply must \
                       not clobber an in-flight edit (advance_working/promote_working own the \

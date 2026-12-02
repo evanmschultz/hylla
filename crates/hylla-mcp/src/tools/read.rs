@@ -73,10 +73,10 @@ pub struct NodeFullOutput {
     /// the source file at `locator`'s range instead.
     pub content: Option<String>,
     /// The version this row became current at.
-    pub version_start: i64,
+    pub snapshot_start: i64,
     /// The version this row stopped being current at, or `None` if it is
     /// still HEAD.
-    pub version_end: Option<i64>,
+    pub snapshot_end: Option<i64>,
     /// `enrichment_status` if this node has been enriched or marked
     /// ineligible, `None` if it hasn't reached the enrichment pipeline yet.
     pub enrichment_status: Option<String>,
@@ -153,8 +153,8 @@ impl HyllaServer {
                 end_line: l.end_line,
             }),
             content: node.core.content,
-            version_start: node.version.version_start.value(),
-            version_end: node.version.version_end.map(|v| v.value()),
+            snapshot_start: node.version.snapshot_start.value(),
+            snapshot_end: node.version.snapshot_end.map(|v| v.value()),
             structural_only: node.core.structural_only,
             summary: node
                 .enrichment
@@ -281,8 +281,8 @@ mod tests {
         assert_eq!(out.id, target_id.to_string());
         assert_eq!(out.kind, "code.Function");
         assert_eq!(out.name, "DoThing");
-        assert_eq!(out.version_start, Snapshot::committed(1).unwrap().value());
-        assert_eq!(out.version_end, None);
+        assert_eq!(out.snapshot_start, Snapshot::committed(1).unwrap().value());
+        assert_eq!(out.snapshot_end, None);
     }
 
     #[tokio::test]
@@ -413,14 +413,14 @@ mod tests {
         assert_eq!(params.version_pin, None);
         let latest = server.run_node_full(params).await.expect("unpinned read");
         assert_eq!(latest.name, "New");
-        assert_eq!(latest.version_end, None, "only an open window answers");
+        assert_eq!(latest.snapshot_end, None, "only an open window answers");
 
         let explicit = server
             .run_node_full(params_at(&id.to_string(), &artifact, "@LATEST"))
             .await
             .expect("explicit @LATEST");
         assert_eq!(explicit.name, latest.name);
-        assert_eq!(explicit.version_start, latest.version_start);
+        assert_eq!(explicit.snapshot_start, latest.snapshot_start);
 
         let pinned = server
             .run_node_full(params_at(&id.to_string(), &artifact, "snapshot:1000000"))

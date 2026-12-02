@@ -194,7 +194,7 @@ async fn open_membership_scopes(
     live_expresses(store, sense_id)
         .await
         .into_iter()
-        .filter(|edge| edge.version.version_end.is_none())
+        .filter(|edge| edge.version.snapshot_end.is_none())
         .map(|edge| match edge.scope {
             Scope::Artifact(artifact) => artifact.artifact_id.to_string(),
             Scope::Corpus => "corpus".to_owned(),
@@ -217,7 +217,7 @@ async fn open_corpus_row(store: &SqliteStorage, sense_id: &ConceptSenseId) -> Op
     .expect("read corpus nodes");
     nodes
         .into_iter()
-        .find(|node| node.core.id == *sense_id.as_node_id() && node.version.version_end.is_none())
+        .find(|node| node.core.id == *sense_id.as_node_id() && node.version.snapshot_end.is_none())
 }
 
 #[tokio::test]
@@ -621,8 +621,8 @@ async fn a_write_carrying_no_batches_at_all_is_refused() {
 fn break_batch(batch: &mut ChangeSet) {
     for edge in &mut batch.edges {
         edge.version = SnapshotWindow {
-            version_start: Snapshot(1),
-            version_end: edge.version.version_end.map(|_| Snapshot(2)),
+            snapshot_start: Snapshot(1),
+            snapshot_end: edge.version.snapshot_end.map(|_| Snapshot(2)),
         };
     }
 }
@@ -657,5 +657,5 @@ async fn assert_rolled_back(
         "concept.Concept",
         "the corpus replacement did not survive {error:?}"
     );
-    assert_eq!(row.version.version_start, LIVE);
+    assert_eq!(row.version.snapshot_start, LIVE);
 }

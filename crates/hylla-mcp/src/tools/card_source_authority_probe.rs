@@ -980,8 +980,8 @@ async fn history_reply_holds_nothing_of_a_withheld_version() {
         .map(|v| {
             (
                 v.node.uuid.to_string(),
-                write_number(v.window.version_start),
-                v.window.version_end.map(write_number),
+                write_number(v.window.snapshot_start),
+                v.window.snapshot_end.map(write_number),
             )
         })
         .collect();
@@ -2674,7 +2674,7 @@ async fn history_limit_created_seq_is_a_withheld_versions_write() {
     let stored = rig.witness.history(&id).await.expect("stored versions");
     let first = stored.first().expect("a first version");
     assert_eq!(first.node.column.as_deref(), Some("drafts"));
-    let born_at = write_number(first.window.version_start);
+    let born_at = write_number(first.window.snapshot_start);
     assert_eq!(card_read(&server, "born").await.created_seq, born_at);
     let reply = read_history(&server, "born").await;
     assert_eq!(reply.withheld, 2);
@@ -2949,7 +2949,7 @@ async fn answered_question_words_follow_the_text_write_through_real_private_move
             .node_version(&answer.id)
             .await
             .expect("stored answer");
-        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let before = Snapshot::new(answer_version.window.snapshot_start.value() - 1);
         let history = person
             .work
             .history(&card.id)
@@ -2962,12 +2962,12 @@ async fn answered_question_words_follow_the_text_write_through_real_private_move
         let answer_time = history
             .iter()
             .find(|version| {
-                version.window.version_start <= before
-                    && version.window.version_end.is_none_or(|end| before < end)
+                version.window.snapshot_start <= before
+                    && version.window.snapshot_end.is_none_or(|end| before < end)
             })
             .expect("card version at answer minus one");
         assert!(
-            answer_time.window.version_start > edited_version.window.version_start,
+            answer_time.window.snapshot_start > edited_version.window.snapshot_start,
             "the answer must read a later producer than the text edit"
         );
         assert_eq!(

@@ -447,7 +447,7 @@ mod tests {
         artifact: &ArtifactRef,
         from: &hylla_model::Node,
         to: &hylla_model::Node,
-        version_start: Snapshot,
+        snapshot_start: Snapshot,
     ) -> Edge {
         Edge {
             from: from.core.id.clone(),
@@ -460,7 +460,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
-            version: SnapshotWindow::open(version_start),
+            version: SnapshotWindow::open(snapshot_start),
         }
     }
 

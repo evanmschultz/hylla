@@ -193,7 +193,7 @@ async fn containers_at(
     });
     while let Some(node) = nodes.try_next().await? {
         // A pinned read never sees another session's in-flight edit.
-        if node.version.version_start.is_working() {
+        if node.version.snapshot_start.is_working() {
             continue;
         }
         if policy.classify(&node.core)? == Eligibility::Summarizable {

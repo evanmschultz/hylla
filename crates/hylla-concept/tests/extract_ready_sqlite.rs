@@ -208,8 +208,8 @@ async fn mark_done_is_idempotent_flips_ready_and_never_pollutes_the_frontier() {
         }))
         .await;
     assert_eq!(markers.len(), 1, "exactly one extract-done marker node");
-    // BC1: committed-band `version_start`, never working-looking residue.
-    let vstart = markers[0].as_ref().unwrap().version.version_start;
+    // BC1: committed-band `snapshot_start`, never working-looking residue.
+    let vstart = markers[0].as_ref().unwrap().version.snapshot_start;
     assert_eq!(vstart.seq(), 0);
     assert!(!vstart.is_working());
 }

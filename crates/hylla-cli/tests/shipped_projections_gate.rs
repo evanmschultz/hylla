@@ -125,7 +125,7 @@ impl Fixture {
             .await
             .expect("the ingested function");
         assert_eq!(
-            committed.version.version_start.0,
+            committed.version.snapshot_start.0,
             snapshot(),
             "the ingest committed elsewhere"
         );

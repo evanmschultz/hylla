@@ -984,7 +984,7 @@ async fn card_change(
                         "pinned": v.node.pinned,
                         "kind": v.node.card_kind,
                         "colour": v.node.colour,
-                        "written_seq": v.window.version_start.band(),
+                        "written_seq": v.window.snapshot_start.band(),
                     })
                 })
                 .collect();

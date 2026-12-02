@@ -3,7 +3,7 @@
 //!
 //! Triggers on `nodes` keep it in the same write as the text, so no write can
 //! leave a piece of text out and no closed version stays queued. A row is
-//! keyed on the node's scope, id and `version_start`, never on `rowid`, so a
+//! keyed on the node's scope, id and `snapshot_start`, never on `rowid`, so a
 //! full `VACUUM` leaves every key true. A file whose rows predate the queue
 //! is not filled here: the queue holds only what was written since.
 
@@ -191,7 +191,7 @@ pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), Sqli
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardEmbedWaiting {
     pub node_id: NodeId,
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     /// Failed tries so far, from which the worker sets its next wait.
     pub tries: u32,
 }
@@ -252,7 +252,7 @@ impl SqliteStorage {
                     let tries: i64 = row.get(2)?;
                     page.push(BoardEmbedWaiting {
                         node_id: crate::reads::parse_node_id(&row.get::<_, String>(0)?)?,
-                        version_start: Snapshot::new(row.get(1)?),
+                        snapshot_start: Snapshot::new(row.get(1)?),
                         tries: u32::try_from(tries).map_err(|_| {
                             SqliteError::CorruptRow(format!("board_embed_queue tries {tries}"))
                         })?,

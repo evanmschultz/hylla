@@ -47,7 +47,7 @@ const IMPORT_HIT_SCORE: f32 = 1.0;
 /// RANGE while an endpoint read answers about one instant. Under `At` the
 /// caller's own pin hydrates both endpoints. Under the four inequalities the edge
 /// stream yields one row PER HISTORICAL EDGE, and each is hydrated at its own
-/// `version_start` — so the answer is one hit per historical edge carrying the
+/// `snapshot_start` — so the answer is one hit per historical edge carrying the
 /// endpoints as they stood when that edge existed, rather than an unspecified
 /// pick among every version of the endpoint id (see [`endpoint_pin`] for why the
 /// caller's predicate cannot serve here).
@@ -152,7 +152,7 @@ pub async fn imports_find(
 /// `None` and `At` ask about a single instant, so the caller's pin already names
 /// the one row each endpoint had then — passed through untouched.
 ///
-/// The four inequalities do not: they select by `version_start`, so one identity
+/// The four inequalities do not: they select by `snapshot_start`, so one identity
 /// yields EVERY historical row ([`SnapshotPredicate`]) and the edge stream returns
 /// one row per historical edge. Threading such a predicate into an endpoint read
 /// would leave the hydrated row an unspecified pick among all of that id's
@@ -174,7 +174,7 @@ fn endpoint_pin(caller: Option<SnapshotPredicate>, edge: &Edge) -> Option<Snapsh
             | SnapshotPredicate::After(_)
             | SnapshotPredicate::AtOrAfter(_)
             | SnapshotPredicate::ClosedAfter(_),
-        ) => Some(SnapshotPredicate::at(edge.version.version_start)),
+        ) => Some(SnapshotPredicate::at(edge.version.snapshot_start)),
     }
 }
 
@@ -190,8 +190,8 @@ fn endpoint_pin(caller: Option<SnapshotPredicate>, edge: &Edge) -> Option<Snapsh
 /// there is one definition of "working" rather than a Rust copy that can drift
 /// from it. A COMMITTED `At` pin routes through `push_exclude_working_band`
 /// (`hylla-storage-sqlite/src/window.rs`), which excludes the scaled in-flight
-/// overlay (`version_start >= SCALE` off a boundary) while deliberately KEEPING
-/// legacy band-0 raw committed content (`version_start` below `SCALE`) — a
+/// overlay (`snapshot_start >= SCALE` off a boundary) while deliberately KEEPING
+/// legacy band-0 raw committed content (`snapshot_start` below `SCALE`) — a
 /// Rust-side band test cannot express that, because `Snapshot`'s modulo reports
 /// such a raw row as in-flight. A WORKING `At` pin resolves that session's own
 /// overlay as a plain half-open window. Every inequality comparator excludes the
@@ -889,7 +889,7 @@ mod tests {
     /// that differ. A WORKING `At` pin resolves the session's own overlay, so
     /// dropping it would call an importer absent that storage returns. A
     /// COMMITTED pin is another caller's question and never sees that overlay.
-    /// A legacy band-0 RAW row (`version_start` below `SCALE`) reads as
+    /// A legacy band-0 RAW row (`snapshot_start` below `SCALE`) reads as
     /// in-flight by the modulo yet is committed content storage deliberately
     /// KEEPS at a committed pin — the arm a Rust-side band predicate gets wrong.
     #[tokio::test]

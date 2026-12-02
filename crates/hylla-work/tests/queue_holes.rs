@@ -1515,10 +1515,10 @@ async fn page_by_whole_history(
     .unwrap();
     let mut latest = BTreeMap::<NodeId, Node>::new();
     for version in history {
-        if version.version.version_start <= at
+        if version.version.snapshot_start <= at
             && latest
                 .get(&version.core.id)
-                .is_none_or(|old| old.version.version_start < version.version.version_start)
+                .is_none_or(|old| old.version.snapshot_start < version.version.snapshot_start)
         {
             latest.insert(version.core.id.clone(), version);
         }
@@ -1546,7 +1546,7 @@ async fn page_by_whole_history(
             .unwrap()
             .parse::<uuid::Uuid>()
             .unwrap();
-        let closed = stored.version.version_end.is_some_and(|end| end <= at);
+        let closed = stored.version.snapshot_end.is_some_and(|end| end <= at);
         if closed && content["column"].as_str().is_none() {
             return Err(QueueHolesError::LastPlacementMismatch);
         }

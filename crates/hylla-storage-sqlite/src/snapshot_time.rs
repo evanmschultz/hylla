@@ -374,7 +374,7 @@ mod tests {
         storage
     }
 
-    /// `(uuid, version_start, version_end)` of every row of `table`.
+    /// `(uuid, snapshot_start, snapshot_end)` of every row of `table`.
     async fn version_rows(storage: &SqliteStorage, table: &str) -> Vec<(String, i64, Option<i64>)> {
         let mut rows = storage
             .conn

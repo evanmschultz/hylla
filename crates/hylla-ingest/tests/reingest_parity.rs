@@ -244,8 +244,8 @@ fn parity_comparator_ignores_only_the_window() {
     let first = contains("src/a.rs", "src/a.rs/f", 0);
     let mut later = first.clone();
     later.version = SnapshotWindow {
-        version_start: Snapshot::committed(2).expect("snapshot"),
-        version_end: Some(Snapshot::committed(3).expect("snapshot")),
+        snapshot_start: Snapshot::committed(2).expect("snapshot"),
+        snapshot_end: Some(Snapshot::committed(3).expect("snapshot")),
     };
     assert!(
         diff_edges(std::slice::from_ref(&first), &[later]).is_empty(),

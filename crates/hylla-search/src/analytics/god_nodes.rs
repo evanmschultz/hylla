@@ -671,7 +671,7 @@ mod tests {
             .expect("apply band 1");
 
         // Close `gone`'s node window at band 2 while leaving the edge open: a
-        // same-`version_start` restatement carrying a `version_end` transitions
+        // same-`snapshot_start` restatement carrying a `snapshot_end` transitions
         // the row open→closed, which eviction cannot model here because it
         // closes the incident edges too.
         let mut retired = gone.clone();

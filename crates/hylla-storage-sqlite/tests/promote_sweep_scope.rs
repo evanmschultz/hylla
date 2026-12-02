@@ -148,7 +148,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
     EmbeddingWrite {
         node_id: node.core.id.clone(),
         facet: EmbeddingFacet::Content,
-        expected_version_start: node.version.version_start,
+        expected_snapshot_start: node.version.snapshot_start,
         expected_content_fingerprint: node.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(probe_vec()),
     }
@@ -183,7 +183,7 @@ async fn embedding_rows(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId
         .expect("embedding rows")
 }
 
-/// The stored `version_end` of an identity's single node row — the endpoint the
+/// The stored `snapshot_end` of an identity's single node row — the endpoint the
 /// promotion re-stamps forward, and the value the sweep reads its retirement
 /// endpoint from.
 async fn node_close(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId) -> Option<i64> {

@@ -107,7 +107,7 @@ impl WorkHead {
             let list = read.node.order.unwrap_or_default();
             saved.insert(
                 read.node.body,
-                SavedOrder::new(list, read.window.version_start),
+                SavedOrder::new(list, read.window.snapshot_start),
             );
         }
         Ok(SavedOrders(saved))

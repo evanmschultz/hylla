@@ -373,24 +373,24 @@ pub struct Activation {
 ///   one. An unnamed node in the batch grafts forward like a
 ///   `Structural` node.
 /// - GATE ANCHOR. `Structural` anchors ONE node (`expect.node_id`) on BOTH
-///   `version_start` (`expect.expected_version_start`) AND its own
+///   `snapshot_start` (`expect.expected_snapshot_start`) AND its own
 ///   `expected_region_hash` (a byte-addressable code node always has a locator).
 ///   `VeracityWrite` targets paper roots (`locator = None`, docload.rs) with NO
 ///   `region_hash`, and gates a PER-NODE anchor MAP: every entry
-///   `{node_id → VeracityAnchor{expected_version_start, expected_content_hash}}`
+///   `{node_id → VeracityAnchor{expected_snapshot_start, expected_content_hash}}`
 ///   — the gated root AND every authoritative sibling — is checked IN THE SAME
-///   transaction. An anchored node that drifted its `version_start`, drifted its
+///   transaction. An anchored node that drifted its `snapshot_start`, drifted its
 ///   content, or has NO open row (evicted / never ingested) is a LOUD
 ///   [`crate::StorageError::CasDrift`]. This closes both the stale-sibling
 ///   clobber and the evicted-node resurrection a single-node gate let through.
 ///   The content hash is the paper root's
 ///   [`hylla_model::content_fingerprint`] (its region-hash analog): gating on
-///   `version_start` ALONE let a same-snapshot in-place re-apply mutate content
+///   `snapshot_start` ALONE let a same-snapshot in-place re-apply mutate content
 ///   and slip a stale CAS through.
 ///
 /// `VeracityWrite` MUST ADVANCE: each anchored node's batch row must
-/// carry a `version_start` strictly greater than that node's
-/// `expected_version_start` — a same-`version_start` in-place veracity CAS is a
+/// carry a `snapshot_start` strictly greater than that node's
+/// `expected_snapshot_start` — a same-`snapshot_start` in-place veracity CAS is a
 /// LOUD reject, so two competing same-version writers collide on the version
 /// anchor instead of one silently clobbering the other. Retry idempotency is a
 /// caller read-check-skip: a writer that finds its target already at the
@@ -425,12 +425,12 @@ pub struct Activation {
 /// [`InitializeContentExpected`] state: `Missing` passes only when NO physical
 /// row exists for the identity (closed history counts as present); `Blank`
 /// passes only exactly one committed open row with `None`/trim-blank content at
-/// `expect.expected_version_start` (closed history may coexist). State or
+/// `expect.expected_snapshot_start` (closed history may coexist). State or
 /// lineage mismatch, non-blank content, duplicate open rows, or a working-band
 /// open row drifts. Its batch is exactly one open, committed target node with
 /// trim-nonblank content, eviction-free. A `Missing` batch may add the new
 /// node's own outgoing edges — each open, sourced at the target, at the
-/// target's `version_start` — so creating a node with its links is ONE guarded
+/// target's `snapshot_start` — so creating a node with its links is ONE guarded
 /// write. When such edges are present the `Missing` gate checks, in the write's
 /// transaction, that the scope holds zero node rows for the target AND zero edge
 /// rows sourced at the target, open or closed, of ANY identity; a rival's edge
@@ -441,7 +441,7 @@ pub struct Activation {
 /// `CreateGroup` is `InitializeContent`'s `Missing` create for several new
 /// nodes that only make sense together, such as a comment and the files sent
 /// with it: every node of the batch is gated exactly as a `Missing` create is,
-/// and every edge must be sourced at a batch node at its `version_start`. An
+/// and every edge must be sourced at a batch node at its `snapshot_start`. An
 /// edge target outside the batch must have an open row under the write lock;
 /// one inside it is created by the same write. Any one gate failing writes
 /// nothing, so a reader sees all of the group or none of it. `expect.node_id`
@@ -505,13 +505,13 @@ pub enum CasIntent {
         /// The one relation kind of edge each named anchored node may move in
         /// this write, so an edit of a node and the edges its new content
         /// implies land together or not at all. Such an edge is opened at the
-        /// group's `version_start`, where no open row of its identity exists,
+        /// group's `snapshot_start`, where no open row of its identity exists,
         /// or is that open row closed there. Every other edge sourced at an
         /// anchored node is refused. Empty for a plain group create.
         moves: BTreeMap<NodeId, String>,
     },
     /// GDD structural re-ingest: graft the open row's `veracity` forward; gate
-    /// `expect.node_id` on `expect.expected_version_start` + this
+    /// `expect.node_id` on `expect.expected_snapshot_start` + this
     /// `expected_region_hash` (the pre-edit region anchor the file leg resolved
     /// against).
     Structural {
@@ -522,13 +522,13 @@ pub enum CasIntent {
         expected_region_hash: HashHex,
     },
     /// External-fact veracity write: KEEP the caller's `veracity` for
-    /// every id in `anchors`; gate each anchored node on `version_start` +
+    /// every id in `anchors`; gate each anchored node on `snapshot_start` +
     /// `content_hash` in one transaction (paper roots are locator-less, so no
     /// region anchor exists).
     VeracityWrite {
         /// Per-node CAS anchors: the gated root AND every authoritative
         /// sibling a multi-paper retraction batch writes, each mapped to the
-        /// `version_start` + `content_fingerprint` its currently-open row MUST
+        /// `snapshot_start` + `content_fingerprint` its currently-open row MUST
         /// still carry. `Storage::apply_cas` checks EVERY entry in-txn; any
         /// drifted/absent anchored node is a LOUD `CasDrift`. MUST contain
         /// `expect.node_id` (the gated root). Every key's caller `veracity` is
@@ -550,7 +550,7 @@ pub enum CasIntent {
     },
     /// Atomic bottom-up enrichment submit for ONE artifact-scoped target
     /// (E4C-1B1E unit A). Unlike every other intent this writes IN PLACE at the
-    /// target's UNCHANGED `version_start`, so lineage alone gates nothing: the
+    /// target's UNCHANGED `snapshot_start`, so lineage alone gates nothing: the
     /// anchors are the target's `content_fingerprint`, its EXACT prior
     /// enrichment, and the exact containment child frontier the grounding
     /// decision was made against. Two callers submitting from ONE stale read
@@ -561,8 +561,8 @@ pub enum CasIntent {
     EnrichmentSubmit {
         /// The [`hylla_model::content_fingerprint`] the target's open row (and
         /// the batch's own target payload) must still carry — an in-place
-        /// content re-apply at the same `version_start` is invisible to
-        /// [`CasExpectation::expected_version_start`], exactly the hole
+        /// content re-apply at the same `snapshot_start` is invisible to
+        /// [`CasExpectation::expected_snapshot_start`], exactly the hole
         /// the `VeracityWrite` content anchor closes for paper roots.
         expected_content_fingerprint: HashHex,
         /// The EXACT enrichment the target's open row must still carry — `None`
@@ -585,7 +585,7 @@ pub enum CasIntent {
     Retire {
         /// Every node the batch closes, each with the open row it must still
         /// be. MUST contain `expect.node_id`, and the batch's node rows must be
-        /// exactly these ids, each closed at its anchored `version_start`,
+        /// exactly these ids, each closed at its anchored `snapshot_start`,
         /// plus one row per create.
         anchors: BTreeMap<NodeId, RetireAnchor>,
         /// Identities the caller read as having no row, which must still
@@ -609,8 +609,8 @@ pub enum CasIntent {
 /// that type's advance rule applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetireAnchor {
-    /// The `version_start` the node's open row must still carry.
-    pub expected_version_start: Snapshot,
+    /// The `snapshot_start` the node's open row must still carry.
+    pub expected_snapshot_start: Snapshot,
     /// The [`hylla_model::content_fingerprint`] that open row must still hash to.
     pub expected_content_hash: HashHex,
 }
@@ -619,14 +619,14 @@ pub struct RetireAnchor {
 /// [`CasIntent::EnrichmentSubmit`] — the grounding evidence a bottom-up summary
 /// was derived from.
 ///
-/// All three anchors are needed: `expected_version_start` closes ABA/forward
+/// All three anchors are needed: `expected_snapshot_start` closes ABA/forward
 /// re-ingest, `expected_content_hash` catches a same-version in-place content
 /// rewrite, and `expected_prior_enrichment` catches a concurrent child
 /// re-summary — the child text the parent's summary actually quoted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnrichmentChildAnchor {
-    /// The `version_start` this child's single committed open row must carry.
-    pub expected_version_start: Snapshot,
+    /// The `snapshot_start` this child's single committed open row must carry.
+    pub expected_snapshot_start: Snapshot,
     /// The [`hylla_model::content_fingerprint`] that open row must still hash to.
     pub expected_content_hash: HashHex,
     /// The EXACT enrichment that open row must still carry (`None` = unenriched).
@@ -696,8 +696,8 @@ pub struct ConceptRefineWrite {
 /// live corpus `depends_on/alias-of` edges targeting this canonical concept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConceptMutationAnchor {
-    /// The live corpus concept row's exact open `version_start`.
-    pub expected_version_start: Snapshot,
+    /// The live corpus concept row's exact open `snapshot_start`.
+    pub expected_snapshot_start: Snapshot,
     /// Exact live alias-source ids observed targeting the concept.
     pub expected_aliases: BTreeSet<NodeId>,
 }
@@ -711,26 +711,26 @@ pub enum InitializeContentExpected {
     /// No physical row of any window state existed for this identity.
     Missing,
     /// Exactly one committed open row existed at
-    /// [`CasExpectation::expected_version_start`] with `None`/trim-blank content.
+    /// [`CasExpectation::expected_snapshot_start`] with `None`/trim-blank content.
     /// Closed historical rows may coexist.
     Blank,
 }
 
 /// One node's compare-and-set anchor pair for a [`CasIntent::VeracityWrite`]:
-/// the `version_start` + `content_fingerprint` an authoritative
+/// the `snapshot_start` + `content_fingerprint` an authoritative
 /// paper root's currently-open row MUST still match for the veracity batch to
-/// land. Both are needed — `version_start` closes ABA/forward-advance, the
-/// content hash catches a same-`version_start` in-place re-apply
+/// land. Both are needed — `snapshot_start` closes ABA/forward-advance, the
+/// content hash catches a same-`snapshot_start` in-place re-apply
 /// a locator-less root has no `region_hash` to guard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VeracityAnchor {
-    /// The `version_start` this node's open row must still carry (monotonic
+    /// The `snapshot_start` this node's open row must still carry (monotonic
     /// lineage). The batch's row for this node must ADVANCE strictly
     /// PAST it, so competing same-version writers collide here.
-    pub expected_version_start: Snapshot,
+    pub expected_snapshot_start: Snapshot,
     /// The [`hylla_model::content_fingerprint`] this node's open row must still
     /// carry — the second anchor that catches an in-place content
-    /// mutation at an unchanged `version_start`.
+    /// mutation at an unchanged `snapshot_start`.
     pub expected_content_hash: HashHex,
 }
 
@@ -745,11 +745,11 @@ pub struct VeracityAnchor {
 /// LOUD [`crate::StorageError::CasDrift`], never a silent no-op that orphans
 /// the already-landed file edit from its graph projection.
 ///
-/// - `expected_version_start` — the node's monotonic snapshot lineage
+/// - `expected_snapshot_start` — the node's monotonic snapshot lineage
 ///   (forward-only). `Structural` uses it with `region_hash` to
 ///   close ABA; `InitializeContent { expected: Blank }` uses it to ensure the
 ///   caller heals the exact blank lineage it observed. Enrichment submits write
-///   in place at the SAME `version_start`; their intent therefore additionally
+///   in place at the SAME `snapshot_start`; their intent therefore additionally
 ///   anchors exact target content/prior enrichment and the child frontier.
 ///   [`Storage::apply_cas`] keeps the caller's submitted enrichment for this
 ///   intent, while grafting every other target field from the open row inside
@@ -766,14 +766,14 @@ pub struct CasExpectation {
     /// Identity of the primary node the CAS gates. Under `VeracityWrite` and
     /// `ConceptMutation` this MUST appear in the intent's `anchors` map.
     pub node_id: NodeId,
-    /// The `version_start` the gated node's open row must still carry under
+    /// The `snapshot_start` the gated node's open row must still carry under
     /// `Structural`, `InitializeContent { expected: Blank }`, or
     /// `EnrichmentSubmit` — under the latter it stays the TARGET's lineage
     /// anchor (children carry their own in `children`), and the batch writes IN
     /// PLACE at exactly this value. Ignored under
     /// `InitializeContent { expected: Missing }`, `VeracityWrite`, and
     /// `ConceptMutation` (the latter two carry per-node versions in `anchors`).
-    pub expected_version_start: Snapshot,
+    pub expected_snapshot_start: Snapshot,
     /// What KIND of CAS write this is ([`CasIntent`]) — selects the gate anchor
     /// (first-content state, `region_hash`, per-node `content_hash`, or exact
     /// concept-lineage/alias maps) and whether the open row's `veracity` is
@@ -855,7 +855,7 @@ pub struct WorkingClose {
 /// there is no prior row to anchor against; the open-row-absence check IS the
 /// anti-clobber gate.
 ///
-/// The opened snapshot is TAKEN VERBATIM from `node.version.version_start`
+/// The opened snapshot is TAKEN VERBATIM from `node.version.snapshot_start`
 /// (never DERIVED as an advance's is): a create/move-dest has no prior row to
 /// bump from, so the caller derives it via `next_working` — which consults the
 /// identity's CLOSED history to land STRICTLY ABOVE a prior create→delete
@@ -865,10 +865,10 @@ pub struct WorkingClose {
 ///
 /// WORKING-BAND-ONLY + FORWARD + SESSION-BAND, ENFORCED (F-D3s-1a-2 rulings 1–3):
 /// the adapter does NOT trust the caller's derivation — it
-/// typed-rejects an open whose `version_start` is not a working band
+/// typed-rejects an open whose `snapshot_start` is not a working band
 /// (committed/negative ⇒
 /// [`crate::error::WorkingAdvanceConflict::NonWorkingOpenSnapshot`], killing the
-/// probe-P2 committed-mint bypass), a `version_end: Some(_)` (a closed window ⇒
+/// probe-P2 committed-mint bypass), a `snapshot_end: Some(_)` (a closed window ⇒
 /// `ClosedOpenWindow`, no silent open-coercion), a snapshot at/behind the
 /// identity's latest existing window boundary (`BackwardOpen`, killing the probe-S1
 /// overlap), OR a working-band value whose BAND is not the artifact's session band
@@ -881,8 +881,8 @@ pub struct WorkingClose {
 pub struct WorkingOpen {
     /// The NEW node to insert. Its identity (`core.id` + `core.scope`) selects
     /// the must-be-ABSENT open row; its `core` fields become the new row's
-    /// content; its `version.version_start` is the working snapshot it opens at
-    /// (honored verbatim, `version_end` MUST be `None` — enforced, an open row).
+    /// content; its `version.snapshot_start` is the working snapshot it opens at
+    /// (honored verbatim, `snapshot_end` MUST be `None` — enforced, an open row).
     pub node: Node,
 }
 
@@ -975,15 +975,15 @@ pub fn edge_content_fingerprint(
 /// second-open. It carries no snapshot/`content_hash` CAS — there is no prior row
 /// to anchor against; open-row ABSENCE IS the anti-clobber gate.
 ///
-/// The opened snapshot is TAKEN VERBATIM from `edge.version.version_start` (a
+/// The opened snapshot is TAKEN VERBATIM from `edge.version.snapshot_start` (a
 /// working-band snapshot by construction — a mid-session mint; a committed mint is
 /// `apply`'s job).
 ///
 /// WORKING-BAND-ONLY + FORWARD + SESSION-BAND, ENFORCED (F-D3s-1a-2 rulings 1–3):
-/// the adapter typed-rejects an edge open whose `version_start`
+/// the adapter typed-rejects an edge open whose `snapshot_start`
 /// is not a working band (committed/negative ⇒
 /// [`crate::error::WorkingEdgeConflict::NonWorkingOpenSnapshot`], killing the
-/// executed probe-P2 `committed(3)` edge-mint bypass), a `version_end: Some(_)`
+/// executed probe-P2 `committed(3)` edge-mint bypass), a `snapshot_end: Some(_)`
 /// (`ClosedOpenWindow`), a snapshot at/behind the edge identity's latest existing
 /// window boundary (`BackwardOpen`, killing probe S1), OR a working-band value
 /// whose BAND is not the artifact's session band `max(head_committed_band, 1)`
@@ -1001,8 +1001,8 @@ pub fn edge_content_fingerprint(
 pub struct WorkingEdgeOpen {
     /// The NEW edge to insert. Its identity (`from`/`to`/`edge_family`/
     /// `relation_kind` + `scope`) selects the must-be-ABSENT open row; its
-    /// content fields become the row; its `version.version_start` is the working
-    /// snapshot it opens at (honored verbatim, `version_end` MUST be `None`).
+    /// content fields become the row; its `version.snapshot_start` is the working
+    /// snapshot it opens at (honored verbatim, `snapshot_end` MUST be `None`).
     pub edge: Edge,
 }
 
@@ -1184,15 +1184,15 @@ impl WorkingSetOp {
 
     /// The snapshot the open row must still carry for this op's CAS to pass.
     /// For the two OPEN legs there is NO prior row to CAS — this returns the
-    /// snapshot the fresh row OPENS at (`version.version_start`); the open leg's
+    /// snapshot the fresh row OPENS at (`version.snapshot_start`); the open leg's
     /// gate is open-row ABSENCE, not this value.
     #[must_use]
     pub fn expected_snapshot(&self) -> Snapshot {
         match self {
             Self::Advance(a) => a.expected_snapshot,
             Self::Close(c) => c.expected_snapshot,
-            Self::Open(o) => o.node.version.version_start,
-            Self::EdgeOpen(o) => o.edge.version.version_start,
+            Self::Open(o) => o.node.version.snapshot_start,
+            Self::EdgeOpen(o) => o.edge.version.snapshot_start,
             Self::EdgeClose(c) => c.expected_snapshot,
         }
     }
@@ -1327,7 +1327,7 @@ pub struct PromoteReport {
     /// create-then-delete / edit-then-delete states that never commit:
     /// uncommitted GDD-only states do not persist). A closed COMMITTED-band
     /// row (a pre-session committed row closed by a first-edit) is NOT residue
-    /// and is never counted here — instead its working-band `version_end` is
+    /// and is never counted here — instead its working-band `snapshot_end` is
     /// RE-STAMPED forward to `committed(N+1)` (see [`Storage::promote_working`])
     /// so the durable history closes at the committed boundary, not mid-band.
     pub residue_deleted: u64,
@@ -1338,7 +1338,7 @@ pub struct PromoteReport {
     /// swept) so a multi-band situation is a LOUD signal the caller acts on;
     /// ascending, deduped. Empty in the steady single-session case.
     pub other_working_bands: Vec<i64>,
-    /// Count of pre-session CLOSED rows whose working-band `version_end` was
+    /// Count of pre-session CLOSED rows whose working-band `snapshot_end` was
     /// RE-STAMPED forward to `committed(N+1)` (nodes + edges) — the W11-1
     /// BLOCKER-fix mutation: a committed row a first-edit closed
     /// INTO the band closes at the committed boundary, not mid-band, so the
@@ -1353,7 +1353,7 @@ pub struct PromoteReport {
 
 /// Outcome of a [`Storage::reconcile_working_band`] sweep.
 ///
-/// Working-band rows (`version_start`/`version_end` OFF a committed `SCALE`
+/// Working-band rows (`snapshot_start`/`snapshot_end` OFF a committed `SCALE`
 /// boundary) are a GDD edit session's rows. The sweep RESTORES committed HEAD
 /// (re-opens any committed row a first-edit closed into the working band) and
 /// DELETES every working row — reporting the EXACT counts so nothing is
@@ -1366,7 +1366,7 @@ pub struct ReconcileReport {
     /// Working rows DELETED — open working edits AND closed mid-session residue
     /// (create-then-delete / edit-then-delete states that never committed).
     pub working_rows_removed: u64,
-    /// Committed rows whose working-band close was UNDONE (`version_end`
+    /// Committed rows whose working-band close was UNDONE (`snapshot_end`
     /// re-opened to `NULL`): the first-edit-closed originals restored to
     /// committed HEAD, so the abandoned session leaves no gap where its
     /// pre-edit row used to be. Folds NODE + EDGE reopens into one int-domain
@@ -1436,7 +1436,7 @@ pub struct AbandonReport {
     /// [`Self::nodes_removed`] so a caller sees exactly what each table shed.
     pub edges_removed: u64,
     /// Committed rows whose first-edit close INTO the working band was UNDONE
-    /// (`version_end` re-opened to `NULL`), restoring committed HEAD so the
+    /// (`snapshot_end` re-opened to `NULL`), restoring committed HEAD so the
     /// abandoned session leaves no gap. Folds NODE + EDGE reopens into one
     /// int-domain count (the committed-EDGE reopen leg landed,
     /// mirroring the reconcile sweep, so an abandon no longer erases a committed
@@ -1480,12 +1480,12 @@ impl AbandonReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkingBandState {
     /// The committed band index `N` the session's working rows scale within
-    /// (`version_start / SCALE` of the highest working row). A session edits ONE
+    /// (`snapshot_start / SCALE` of the highest working row). A session edits ONE
     /// band; a band-ahead crash residual reports the highest observed band.
     pub band: i64,
     /// The greatest working sub-sequence CONSUMED in the band across BOTH
-    /// endpoints of BOTH tables (`value % SCALE` of the max working `version_start`
-    /// OR `version_end`) — a mid-session delete closes a row at a working seq too,
+    /// endpoints of BOTH tables (`value % SCALE` of the max working `snapshot_start`
+    /// OR `snapshot_end`) — a mid-session delete closes a row at a working seq too,
     /// so it counts. A resume's next edit lands at `max_seq + 1`.
     pub max_seq: i64,
     /// Working rows (nodes + edges, open edits + closed mid-session residue) the
@@ -1511,7 +1511,7 @@ pub struct WorkingBandState {
 /// promotion bumps `max_snapshot`. What it CANNOT see is an enrichment-in-place
 /// update: `hylla_submit_summary` writes a summary via `apply`'s
 /// `ON CONFLICT ... DO UPDATE` at the SAME `snapshot_start`, mutating a node's
-/// CONTENT while its open-row identity, count, and `version_start` all stay put
+/// CONTENT while its open-row identity, count, and `snapshot_start` all stay put
 /// — so two polls can return an identical `GraphHead` while node bodies changed
 /// underneath. Identical `GraphHead` therefore ⇒ no GROWTH (no new nodes/edges,
 /// no forward snapshot), NEVER ⇒ "nothing changed". The FE MUST NOT poll this to
@@ -1523,7 +1523,7 @@ pub struct GraphHead {
     pub node_count: u64,
     /// Open (HEAD) edge count in scope.
     pub edge_count: u64,
-    /// Greatest open-window `version_start` across open nodes AND edges in
+    /// Greatest open-window `snapshot_start` across open nodes AND edges in
     /// scope (Snapshot domain — the Track V packed `i64`), or `0` for an
     /// empty scope. Advances on any forward ingest / GDD promotion.
     pub max_snapshot: i64,
@@ -1721,7 +1721,7 @@ pub struct IngestCheckpoint {
 pub struct RetainedSummaryInvalidation {
     pub node_id: NodeId,
     pub expected_uuid: String,
-    pub expected_version_start: Snapshot,
+    pub expected_snapshot_start: Snapshot,
     pub expected_content_fingerprint: hylla_model::HashHex,
 }
 
@@ -1814,7 +1814,7 @@ pub struct WorkReceiptRoute {
     /// Receipt node identity.
     pub node_id: NodeId,
     /// Exact stored version covered by validation.
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     /// Validated receipt owner.
     pub recipient: String,
 }
@@ -1954,7 +1954,7 @@ pub struct WorkAddressedRoute {
     /// Exact item identity.
     pub node_id: NodeId,
     /// Exact stored version covered by validation.
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     /// Compact encoded Work payload with its valid body string removed.
     pub validation_content: String,
     /// Recipients and recipient-add provenance names, deduplicated.
@@ -2431,9 +2431,9 @@ pub trait Storage: Send + Sync {
     /// endpoint). Closes are PER-ROW, forward-only-guarded, with a PER-IDENTITY
     /// close version: an identity the batch RE-OPENS (carries an
     /// OPEN window) is closed by its own upsert at the identity's new
-    /// `version_start`; an identity the batch RE-STATES with a PRE-CLOSED window
+    /// `snapshot_start`; an identity the batch RE-STATES with a PRE-CLOSED window
     /// `[c2,c3)` has its prior open window closed HERE at that restatement's OWN
-    /// `version_start` (c2) — ADJACENT (`[c1,c2)+[c2,c3)`), never the batch MAX
+    /// `snapshot_start` (c2) — ADJACENT (`[c1,c2)+[c2,c3)`), never the batch MAX
     /// (c5) that would overlap `[c1,c5)` with the upserted `[c2,c3)`; every other
     /// retired identity closes at the batch MAX. An eviction/restatement version
     /// not strictly forward of an open row is a LOUD reject, never a corrupt
@@ -2455,7 +2455,7 @@ pub trait Storage: Send + Sync {
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
     ///   target node's first non-blank content. The eviction-free one-node batch
     ///   must carry an open committed payload; under `Missing` it may also carry
-    ///   open edges FROM the target at the target's `version_start`, written in
+    ///   open edges FROM the target at the target's `snapshot_start`, written in
     ///   the same transaction so the node and its links land together or not at
     ///   all, and drifting if any edge row (open or closed, any identity) is
     ///   already sourced at the target, or if an edge's `to` has no open row in
@@ -2465,7 +2465,7 @@ pub trait Storage: Send + Sync {
     ///   only when
     ///   its explicit [`InitializeContentExpected`] matches zero physical rows or
     ///   exactly one committed `None`/trim-blank open row at
-    ///   `expect.expected_version_start` (closed history may coexist only for
+    ///   `expect.expected_snapshot_start` (closed history may coexist only for
     ///   `Blank`). Existing enrichment, veracity, and `embedding_rejected` are
     ///   grafted when healing a blank row. State/lineage mismatch, existing
     ///   non-blank content, duplicate open rows, and working open rows fail with
@@ -2473,19 +2473,19 @@ pub trait Storage: Send + Sync {
     ///   batch scope when the transaction runs (`TargetAbsent`, naming it).
     /// - [`CasIntent::Structural`] — the GDD graph-leg re-ingest. Applies `cs`
     ///   atomically ONLY if `expect.node_id`'s currently-open row still matches
-    ///   `expect.expected_version_start` AND the intent's `expected_region_hash`.
+    ///   `expect.expected_snapshot_start` AND the intent's `expected_region_hash`.
     ///   The open row's `veracity` is GRAFTED forward (a structural batch carries
     ///   no external-fact weight, so a stale-read batch never NULLs a durable
     ///   value). Working-band snapshots in `cs` are EXEMPT (the legitimate GDD
     ///   edit path).
     /// - [`CasIntent::VeracityWrite`] — the external-fact path. Gates a
-    ///   PER-NODE anchor map: EVERY entry `{id → {version_start,
+    ///   PER-NODE anchor map: EVERY entry `{id → {snapshot_start,
     ///   content_hash}}` — the gated root AND every authoritative sibling — must
     ///   match its open row IN THE SAME transaction; any drifted OR absent
     ///   (evicted/never-ingested) anchored node fails LOUD. The caller's
     ///   `veracity` is KEPT for every anchored id (a multi-paper batch preserves
     ///   all named roots, MAJOR-3); an unnamed batch node grafts forward. Each
-    ///   anchored node's batch row MUST ADVANCE its `version_start` strictly past
+    ///   anchored node's batch row MUST ADVANCE its `snapshot_start` strictly past
     ///   the anchor — a same-version in-place veracity CAS is a reject.
     ///   A working-band snapshot in `cs` is REJECTED (a committed paper-root
     ///   write, MAJOR-2). Retry idempotency is a caller read-check-skip, never a
@@ -2503,9 +2503,9 @@ pub trait Storage: Send + Sync {
     ///   any caller choosing plain `apply` instead remains outside this CAS substrate.
     /// - [`CasIntent::EnrichmentSubmit`] — the atomic bottom-up summary submit.
     ///   The batch is artifact-scoped, eviction-free, edge-free, and carries
-    ///   EXACTLY the one target node at `expect.expected_version_start` with an
+    ///   EXACTLY the one target node at `expect.expected_snapshot_start` with an
     ///   open committed window, so the write lands IN PLACE and advances no
-    ///   window. The target's open row must still match that `version_start`,
+    ///   window. The target's open row must still match that `snapshot_start`,
     ///   the intent's `expected_content_fingerprint`, and its
     ///   `expected_prior_enrichment` exactly; the live `contains` children of the
     ///   target in this scope must be SET-EQUAL to the `children` keys, each
@@ -2518,12 +2518,12 @@ pub trait Storage: Send + Sync {
     ///   change is never clobbered by the submitter's stale read.
     /// - [`CasIntent::Retire`] — closes exactly the anchored nodes, and edges
     ///   that touch them, in one write. Pre-transaction the batch must carry
-    ///   one committed CLOSED row per anchor at its anchored `version_start`,
+    ///   one committed CLOSED row per anchor at its anchored `snapshot_start`,
     ///   one open row per create at the gated node's close, no row for an
     ///   absent identity, and nothing else; only closed edges each touching
     ///   an anchored node, none touching an absent or created identity; no
     ///   eviction, and no working-band snapshot. In the transaction every
-    ///   anchor's open row must still match its `version_start` and content
+    ///   anchor's open row must still match its `snapshot_start` and content
     ///   fingerprint, and every absent and created identity must have no row
     ///   at all; then, after the batch lands and before commit, no open edge
     ///   in the batch scope may still start or end at an anchored or created
@@ -2531,8 +2531,8 @@ pub trait Storage: Send + Sync {
     ///
     /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit — NOT
     /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE
-    /// `expect.node_id` on `version_start` + `region_hash`, so it is blind to
-    /// (f) a SAME-`version_start` locator drift that keeps `region_hash` but
+    /// `expect.node_id` on `snapshot_start` + `region_hash`, so it is blind to
+    /// (f) a SAME-`snapshot_start` locator drift that keeps `region_hash` but
     /// changes `file_hash`/offset (the `content_fingerprint` second anchor is wired
     /// to `VeracityWrite` only), and (g) writes every OTHER node in `cs`
     /// UNGATED — a re-ingest intersection batch grafts veracity/enrichment forward
@@ -2552,14 +2552,14 @@ pub trait Storage: Send + Sync {
     ///
     /// Enrichment channel: `hylla_submit_summary` production wiring follows in
     /// Unit B. Its `EnrichmentSubmit` CAS writes enrichment IN PLACE at an
-    /// unchanged `version_start`; it therefore carries exact target/content/prior
+    /// unchanged `snapshot_start`; it therefore carries exact target/content/prior
     /// and child-frontier anchors. The submitted enrichment is authoritative;
     /// every other target field is re-read from the currently-open row inside the
     /// SAME transaction, so stale state cannot revert a concurrent write.
     ///
     /// # Errors
     /// - [`StorageError::CasDrift`] — an anchored node has no open row, drifted
-    ///   its `version_start`/`region_hash`/`content_hash`, has multiple open rows
+    ///   its `snapshot_start`/`region_hash`/`content_hash`, has multiple open rows
     ///   (corrupt lineage), a `VeracityWrite` batch row failed to ADVANCE past
     ///   its anchor, a concept target/alias inventory/membership
     ///   precondition drifted, an `EnrichmentSubmit` payload/frontier/target or
@@ -2583,17 +2583,17 @@ pub trait Storage: Send + Sync {
     ///   working-band EDGE (an edge reaches the working band only through the
     ///   GDD edge leg, so one in a committed batch is a mis-routed write), and
     ///   refuses, as [`StorageError::CasDrift`], a caller NODE closed INTO the
-    ///   band (`version_end` working — minted only by the adapter's own close
+    ///   band (`snapshot_end` working — minted only by the adapter's own close
     ///   legs or [`Storage::advance_working_set`]), a working-band node at
     ///   corpus scope (a band is artifact-keyed), and a band that is not the
     ///   artifact's session band. The NODE shape those four leave standing is the
     ///   legitimate in-session first-edit OPEN mint: a working-band node START,
-    ///   `version_end` `None`, artifact-scoped, at the session band. Its BATCH is
+    ///   `snapshot_end` `None`, artifact-scoped, at the session band. Its BATCH is
     ///   a separate question — the session-band rejector carries a further
     ///   self-advance arm that refuses a batch pairing such a mint with a
     ///   committed node or edge above the session band, since one atomic write
     ///   head-advancing past the mint would strand it un-promotable.
-    ///   The variant carries the offending snapshot in its `version_start`
+    ///   The variant carries the offending snapshot in its `snapshot_start`
     ///   field even when the END was the offender — the field names where the
     ///   value is reported, not which bound collided.
     /// - Every error [`Storage::apply`] can raise (validation, scope, forward-
@@ -2613,7 +2613,7 @@ pub trait Storage: Send + Sync {
     /// unsearchable by that summary, with no retry left — the ready frontier
     /// offers a summarized node no second time.
     ///
-    /// The vector is anchored on the same `version_start` and content
+    /// The vector is anchored on the same `snapshot_start` and content
     /// fingerprint as the submit, which this intent writes IN PLACE, so the
     /// summary-facet gate sees the accepted summary within this transaction.
     ///
@@ -2744,7 +2744,7 @@ pub trait Storage: Send + Sync {
     ///
     /// Session identity is INFERRED FROM ROW STATE, never a session
     /// handle:
-    /// - open row COMMITTED (`version_start` on a band boundary) ⇒ FIRST edit:
+    /// - open row COMMITTED (`snapshot_start` on a band boundary) ⇒ FIRST edit:
     ///   the committed row is closed at `working(N,1)` and ONE new working row
     ///   is inserted at `working(N,1)` — the only history row an edit session
     ///   ever creates. Enrichment carries forward from the committed row.
@@ -2765,7 +2765,7 @@ pub trait Storage: Send + Sync {
     /// LOUD [`StorageError::WorkingAdvance`] carrying a typed
     /// [`crate::error::WorkingAdvanceConflict`] discriminant and ZERO writes —
     /// never the silent 0-row no-op an in-place `UPDATE ... WHERE
-    /// version_start = ?` would otherwise become.
+    /// snapshot_start = ?` would otherwise become.
     ///
     /// The new working snapshot is DERIVED (`working(N,1)` on first edit,
     /// `working(N, seq+1)` in place), not taken from `req.node.version`: the
@@ -2848,7 +2848,7 @@ pub trait Storage: Send + Sync {
     }
 
     /// The highest WORKING sub-sequence any row of node `id` (OPEN **or**
-    /// CLOSED, counting BOTH `version_start` AND `version_end`) already occupies
+    /// CLOSED, counting BOTH `snapshot_start` AND `snapshot_end`) already occupies
     /// within committed `band`, or `None` when the identity has no row touching
     /// `band`. READ-ONLY — no write path (V2b-F1).
     ///
@@ -2859,11 +2859,11 @@ pub trait Storage: Send + Sync {
     /// session from either (a) opening a NEW window that OVERLAPS a closed
     /// delete row at a shared working `as_of` (two rows resolvable at one
     /// snapshot), or (b) RESURRECTING a closed delete row when the recreate
-    /// reuses a `version_start` a closed row already occupies via the
+    /// reuses a `snapshot_start` a closed row already occupies via the
     /// `ON CONFLICT(...,snapshot_start) DO UPDATE` upsert. Both are the V2b-F1
     /// overlapping-window bug.
     ///
-    /// Counts `version_end` too: a mid-session delete/move CLOSES its row at
+    /// Counts `snapshot_end` too: a mid-session delete/move CLOSES its row at
     /// `working(band, k)`, so seq `k` is consumed even though no row STARTS
     /// there — a recreate must land strictly above it.
     ///
@@ -2902,10 +2902,10 @@ pub trait Storage: Send + Sync {
     ///   does NOT persist.
     /// - RE-STAMP FORWARD every PRE-SESSION close
     ///   (band-0 extension): a committed row a first-edit closed INTO the band —
-    ///   `version_start` on a committed boundary (`committed(≤N)`) OR a legacy
+    ///   `snapshot_start` on a committed boundary (`committed(≤N)`) OR a legacy
     ///   BAND-0 RAW original (`< SCALE`, e.g. `Snapshot::new(7)`), i.e. the
-    ///   COMPLEMENT of a working band; `version_end` a working snapshot in the
-    ///   band — has its `version_end` re-stamped to `committed(N+1)`. It stays
+    ///   COMPLEMENT of a working band; `snapshot_end` a working snapshot in the
+    ///   band — has its `snapshot_end` re-stamped to `committed(N+1)`. It stays
     ///   durable history (an `as_of committed(N)` read still resolves the
     ///   pre-session node) but now closes at the committed boundary, NOT mid-band
     ///   — the "pre-session rows close at (N+1)*SCALE" mandate,
@@ -3187,7 +3187,7 @@ pub trait Storage: Send + Sync {
     }
 
     /// Streams every committed version of `ids` opened at or before `at`, closed or
-    /// open, in id then `version_start` order; absent identities are omitted. This is
+    /// open, in id then `snapshot_start` order; absent identities are omitted. This is
     /// the read for what became of a few named nodes, which never pays for the rest of
     /// the history.
     fn node_versions_by_ids_at(
@@ -3569,7 +3569,7 @@ pub trait Storage: Send + Sync {
     async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError>;
 
     /// Cheap O(1) [`GraphHead`] live-head marker for `scope` (or the whole
-    /// store when `None`): open node/edge counts + max open `version_start`,
+    /// store when `None`): open node/edge counts + max open `snapshot_start`,
     /// computed by a single aggregate query, NOT by draining `nodes`/`edges`.
     /// Backs the FE live-growth poll (F1) — refetch this cheaply, refetch
     /// `graph_view` only when it moves, catching writes from ANY process
@@ -3815,7 +3815,7 @@ pub enum EmbeddingOutcome {
 
 /// One exact node anchor plus its terminal embedding outcome.
 ///
-/// `expected_version_start` closes forward/ABA drift. The content fingerprint
+/// `expected_snapshot_start` closes forward/ABA drift. The content fingerprint
 /// additionally catches an in-place re-apply at the same snapshot, so a vector
 /// computed from stale bytes can never be filed under a changed open row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3826,7 +3826,10 @@ pub struct EmbeddingWrite {
     /// own window, so a summary write never supersedes the content vector.
     pub facet: EmbeddingFacet,
     /// Exact committed open-row lineage the embed input came from.
-    pub expected_version_start: Snapshot,
+    // The wire name changes to `expected_snapshot_start` in the next commit of
+    // this ticket; until then the serialized name stays as it was.
+    #[serde(rename = "expected_version_start")]
+    pub expected_snapshot_start: Snapshot,
     /// Exact structural/content anchor the embed input came from.
     pub expected_content_fingerprint: HashHex,
     /// Terminal result to persist for this target.
@@ -3912,7 +3915,7 @@ pub trait VectorIndex: Send + Sync {
     ///
     /// The adapter rejects duplicate ids, wrong vector dimensions, ineligible
     /// targets, non-committed/missing/duplicate open node rows, and any
-    /// `version_start`/content-fingerprint drift before writing a sibling.
+    /// `snapshot_start`/content-fingerprint drift before writing a sibling.
     /// Embedded outcomes close an older vector window (or replace the same
     /// snapshot) and clear `embedding_rejected`. Rejected outcomes close an
     /// older vector, delete a same-snapshot vector, and set the flag. One call
@@ -4151,7 +4154,7 @@ mod tests {
         let open = WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: e.clone() });
         assert!(open.is_open() && !open.is_close());
         assert_eq!(open.scope(), &e.scope);
-        assert_eq!(open.expected_snapshot(), e.version.version_start);
+        assert_eq!(open.expected_snapshot(), e.version.snapshot_start);
         match open.identity() {
             WorkingSetOpIdentity::Edge {
                 from,
@@ -4586,7 +4589,7 @@ mod tests {
                     anchors: BTreeMap::from([(
                         gated.clone(),
                         ConceptMutationAnchor {
-                            expected_version_start: Snapshot::committed(1).unwrap(),
+                            expected_snapshot_start: Snapshot::committed(1).unwrap(),
                             expected_aliases: BTreeSet::new(),
                         },
                     )]),
@@ -4602,7 +4605,7 @@ mod tests {
                     changes.clone(),
                     CasExpectation {
                         node_id: gated.clone(),
-                        expected_version_start: Snapshot::committed(1).unwrap(),
+                        expected_snapshot_start: Snapshot::committed(1).unwrap(),
                         intent: CasIntent::InitializeContent {
                             expected: InitializeContentExpected::Missing,
                             requires_open: BTreeSet::new(),
@@ -4626,7 +4629,7 @@ mod tests {
                     changes,
                     CasExpectation {
                         node_id: gated,
-                        expected_version_start: Snapshot::committed(1).unwrap(),
+                        expected_snapshot_start: Snapshot::committed(1).unwrap(),
                         intent: CasIntent::EnrichmentSubmit {
                             expected_content_fingerprint: HashHex::parse("0123456789abcdef")
                                 .unwrap(),
@@ -4808,8 +4811,8 @@ mod tests {
     /// A struct literal, so an end below its start can be built.
     fn window(start: i64, end: Option<i64>) -> hylla_model::SnapshotWindow {
         hylla_model::SnapshotWindow {
-            version_start: Snapshot::new(start),
-            version_end: end.map(Snapshot::new),
+            snapshot_start: Snapshot::new(start),
+            snapshot_end: end.map(Snapshot::new),
         }
     }
 

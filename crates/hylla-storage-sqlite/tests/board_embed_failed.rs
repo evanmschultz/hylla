@@ -99,7 +99,7 @@ async fn a_failed_row_lists_its_reason_tries_and_failed_at() {
 
         let row = |key: &str, write: i64, failed_at_ms: i64| BoardEmbedFailed {
             node_id: node_id(key),
-            version_start: at(write),
+            snapshot_start: at(write),
             tries: 1,
             last_error: Some("the provider refused".to_owned()),
             failed_at_ms,

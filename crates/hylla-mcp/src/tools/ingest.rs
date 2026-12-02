@@ -4310,7 +4310,7 @@ mod tests {
 
     /// The snapshot is auto-derived by ingest-count at the COMMITTED band
     /// (never the caller's raw `version`), so graph rows land at
-    /// `committed(1) = 1_000_000` (`version_start % SCALE == 0`) on a first
+    /// `committed(1) = 1_000_000` (`snapshot_start % SCALE == 0`) on a first
     /// ingest and advance to `committed(2)` on a repeat — matching the CLI. The
     /// old raw `Snapshot::new(version)` (a sub-`SCALE` band-0 value a later GDD
     /// edit / reconcile sweep would destroy) is gone.
@@ -4366,7 +4366,7 @@ mod tests {
         assert!(!seen.is_empty(), "ingest wrote nodes");
         for node in &seen {
             let node = node.as_ref().expect("node row");
-            let vs = node.version.version_start.value();
+            let vs = node.version.snapshot_start.value();
             assert!(
                 Snapshot::new(vs).is_committed(),
                 "node {vs} on a committed boundary"
@@ -4441,7 +4441,7 @@ mod tests {
             .find(|n| n.core.locator.is_some())
             .expect("a located ingested node");
         assert_eq!(
-            original.version.version_start,
+            original.version.snapshot_start,
             Snapshot::committed(1).unwrap(),
             "ingested at committed(1), not a sub-SCALE band-0 value"
         );

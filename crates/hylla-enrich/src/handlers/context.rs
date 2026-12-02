@@ -227,7 +227,7 @@ async fn frontier_deps_bounded<S: EnrichmentStore>(
 /// Snapshot-bounded point read of ONE node — the `hylla-enrich` analogue of the
 /// MCP `read_node_at` (`hylla_mcp::tools::search::read_node_at`): drains the
 /// port's snapshot-honoring `nodes` stream under `at` + bound `scope`, matches
-/// `id`, and SKIPS working-band rows (`version_start.is_working()`), so a
+/// `id`, and SKIPS working-band rows (`snapshot_start.is_working()`), so a
 /// bounded read never surfaces another session's in-flight keystrokes even
 /// where an open working window straddles the pin. Why a stream+filter, not an
 /// indexed point read: the port exposes NO id filter on the snapshot-honoring
@@ -247,7 +247,7 @@ pub async fn read_node_at<S: EnrichmentStore>(
     });
     while let Some(node) = stream.next().await {
         let node = node.map_err(HandlerError::Store)?;
-        if &node.core.id == id && !node.version.version_start.is_working() {
+        if &node.core.id == id && !node.version.snapshot_start.is_working() {
             return Ok(node);
         }
     }
@@ -265,9 +265,9 @@ pub struct ChildStatus {
     pub name: SmolStr,
     /// The child's structural kind.
     pub kind: SmolStr,
-    /// The exact pinned row's `version_start`, retained for a subsequent
+    /// The exact pinned row's `snapshot_start`, retained for a subsequent
     /// [`hylla_storage::traits::EnrichmentChildAnchor`] without rereading HEAD.
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     /// The exact pinned row's content anchor, retained for a subsequent
     /// [`hylla_storage::traits::EnrichmentChildAnchor`] without rereading HEAD.
     pub content_fingerprint: HashHex,
@@ -289,7 +289,7 @@ fn child_status(
         id: node.core.id.clone(),
         name: node.core.name.clone(),
         kind: node.core.kind.clone(),
-        version_start: node.version.version_start,
+        snapshot_start: node.version.snapshot_start,
         content_fingerprint: node.core.content_fingerprint(),
         eligibility: policy.classify(&node.core)?,
         enrichment: node.enrichment,
@@ -865,8 +865,8 @@ mod tests {
         assert!(by_id[&summarized_child.core.id].enrichment.is_some());
         assert!(by_id[&unsummarized_child.core.id].enrichment.is_none());
         assert_eq!(
-            by_id[&summarized_child.core.id].version_start,
-            summarized_child.version.version_start
+            by_id[&summarized_child.core.id].snapshot_start,
+            summarized_child.version.snapshot_start
         );
         assert_eq!(
             by_id[&summarized_child.core.id].content_fingerprint,

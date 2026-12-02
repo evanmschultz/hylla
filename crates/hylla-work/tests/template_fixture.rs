@@ -87,7 +87,7 @@ async fn full_size_fixture_write_order_preserves_history_and_recipient_projectio
     assert!(
         template_nodes
             .iter()
-            .any(|node| node.version.version_end.is_some())
+            .any(|node| node.version.snapshot_end.is_some())
     );
     let mut all_nodes = template_nodes.clone();
     all_nodes.extend(fixture.bulk.nodes.iter().cloned());
@@ -134,9 +134,9 @@ async fn full_size_fixture_write_order_preserves_history_and_recipient_projectio
     let mut altered_window = all_nodes.clone();
     let closed = altered_window
         .iter_mut()
-        .find(|node| node.version.version_end.is_some())
+        .find(|node| node.version.snapshot_end.is_some())
         .expect("closed template window");
-    closed.version.version_end = None;
+    closed.version.snapshot_end = None;
     assert_ne!(
         serialized(&altered_window, &all_edges),
         expected,
@@ -180,7 +180,7 @@ async fn full_size_fixture_write_order_preserves_history_and_recipient_projectio
         );
         let pin = work.high_water().await.expect("mark");
         assert_eq!(
-            pin, fixture.bulk.nodes[0].version.version_start,
+            pin, fixture.bulk.nodes[0].version.snapshot_start,
             "generated high water"
         );
         let names = vec![big_board::READER.to_owned()];
@@ -247,7 +247,7 @@ async fn small_fixture_write_order_preserves_history_and_recipient_projection() 
     assert!(
         template_nodes
             .iter()
-            .any(|node| node.version.version_end.is_some())
+            .any(|node| node.version.snapshot_end.is_some())
     );
     assert_eq!(fixture.bulk.nodes.len(), 7 - 3 + 2 * 4 + 12 + 17);
     assert_eq!(fixture.bulk.edges.len(), 2 * 4 + 12 + 17);
@@ -299,10 +299,10 @@ async fn small_fixture_write_order_preserves_history_and_recipient_projection() 
     let mut altered_window = all_nodes.clone();
     altered_window
         .iter_mut()
-        .find(|node| node.version.version_end.is_some())
+        .find(|node| node.version.snapshot_end.is_some())
         .expect("closed template window")
         .version
-        .version_end = None;
+        .snapshot_end = None;
     assert_ne!(serialized(&altered_window, &all_edges), expected);
 
     let path = |name: &str| Utf8PathBuf::from_path_buf(dir.path().join(name)).expect("utf8 path");
@@ -346,7 +346,7 @@ async fn small_fixture_write_order_preserves_history_and_recipient_projection() 
             "complete serialized history"
         );
         let pin = work.high_water().await.expect("mark");
-        assert_eq!(pin, fixture.bulk.nodes[0].version.version_start);
+        assert_eq!(pin, fixture.bulk.nodes[0].version.snapshot_start);
         let names = vec![big_board::READER.to_owned()];
         // A second read must use the settled projections without changing their content.
         let mut settled = None;

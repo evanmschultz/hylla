@@ -547,7 +547,7 @@ pub(super) async fn copy_template_history(source: &WorkGraph, target: &WorkGraph
     let mut batches = std::collections::BTreeMap::new();
     for node in nodes {
         let batch = batches
-            .entry(node.version.version_start)
+            .entry(node.version.snapshot_start)
             .or_insert_with(|| ChangeSet {
                 scope: scope.clone(),
                 nodes: Vec::new(),
@@ -558,7 +558,7 @@ pub(super) async fn copy_template_history(source: &WorkGraph, target: &WorkGraph
     }
     for edge in edges {
         let batch = batches
-            .entry(edge.version.version_start)
+            .entry(edge.version.snapshot_start)
             .or_insert_with(|| ChangeSet {
                 scope: scope.clone(),
                 nodes: Vec::new(),

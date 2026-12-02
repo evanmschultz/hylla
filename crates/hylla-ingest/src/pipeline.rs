@@ -4516,7 +4516,7 @@ mod tests {
             })
             .collect();
         assert!(
-            !closed.is_empty() && closed.iter().all(|n| n.version.version_end.is_some()),
+            !closed.is_empty() && closed.iter().all(|n| n.version.snapshot_end.is_some()),
             "its rows stay as history, every window closed: {closed:?}"
         );
     }
@@ -4525,7 +4525,7 @@ mod tests {
     /// id of its name, which is how the store's eviction reaches it.
     fn open_file_roots(artifact: &ArtifactRef, rows: &[Node]) -> BTreeSet<String> {
         rows.iter()
-            .filter(|n| n.version.version_end.is_none())
+            .filter(|n| n.version.snapshot_end.is_none())
             .filter(|n| n.core.id == crate::builder::code::file_node_id(artifact, &n.core.name))
             .map(|n| n.core.name.to_string())
             .collect()
@@ -4683,7 +4683,7 @@ mod tests {
         let open = node_rows(&storage, &scope, None).await;
         assert!(
             open.iter()
-                .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
+                .all(|n| n.version.snapshot_start == Snapshot::committed(1).unwrap()),
             "precondition: no row was rewritten, so the batch dated nothing: {report:?}"
         );
         assert!(
@@ -5547,7 +5547,7 @@ mod tests {
         node_rows(storage, scope, Some(hylla_model::SnapshotPredicate::at(at)))
             .await
             .iter()
-            .filter(|node| node.version.version_start.is_working())
+            .filter(|node| node.version.snapshot_start.is_working())
             .count()
     }
 
@@ -8213,7 +8213,7 @@ while True:
             open.len(),
             nodes_before
                 .iter()
-                .filter(|n| n.version.version_end.is_none())
+                .filter(|n| n.version.snapshot_end.is_none())
                 .count()
         );
 
@@ -8233,7 +8233,7 @@ while True:
         let open = node_rows(&storage, &scope, None).await;
         let rewritten: Vec<&Node> = open
             .iter()
-            .filter(|n| n.version.version_start == Snapshot::committed(3).unwrap())
+            .filter(|n| n.version.snapshot_start == Snapshot::committed(3).unwrap())
             .collect();
         let under = |n: &Node, file: &str| {
             n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
@@ -8265,7 +8265,7 @@ while True:
         assert!(
             extra_rows
                 .iter()
-                .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
+                .all(|n| n.version.snapshot_start == Snapshot::committed(1).unwrap()),
             "a file holding no dependant of the change was rewritten"
         );
         assert_eq!(third.unchanged.files, first.files_ingested - 2, "{third:?}");
@@ -8290,7 +8290,7 @@ while True:
             children.insert(
                 child.core.id.clone(),
                 hylla_storage::traits::EnrichmentChildAnchor {
-                    expected_version_start: child.version.version_start,
+                    expected_snapshot_start: child.version.snapshot_start,
                     expected_content_hash: child.core.content_fingerprint(),
                     expected_prior_enrichment: child.enrichment.clone(),
                 },
@@ -8317,7 +8317,7 @@ while True:
                 },
                 hylla_storage::CasExpectation {
                     node_id: id.clone(),
-                    expected_version_start: node.version.version_start,
+                    expected_snapshot_start: node.version.snapshot_start,
                     intent: hylla_storage::CasIntent::EnrichmentSubmit {
                         expected_content_fingerprint: node.core.content_fingerprint(),
                         expected_prior_enrichment: node.enrichment.clone(),
@@ -8509,7 +8509,7 @@ while True:
         for name in ["f", "k"] {
             let open = storage.get_node(&scope, &unit(name)).await.expect("open");
             assert_eq!(
-                open.version.version_start,
+                open.version.snapshot_start,
                 at(2),
                 "`{name}` depends on the changed `g`: it owes a new row"
             );
@@ -8519,13 +8519,13 @@ while True:
         let history = all_committed_rows(&storage, &scope).await;
         assert!(
             history.iter().any(|n| n.core.id == unit("f")
-                && n.version.version_end == Some(at(2))
+                && n.version.snapshot_end == Some(at(2))
                 && n.enrichment.is_some()),
             "the summarised row closed at the change, summary and all"
         );
         let lone = storage.get_node(&scope, &unit("lone")).await.expect("lone");
         assert_eq!(
-            lone.version.version_start,
+            lone.version.snapshot_start,
             at(1),
             "nothing lone needs changed"
         );

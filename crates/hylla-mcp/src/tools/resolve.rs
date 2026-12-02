@@ -82,11 +82,11 @@ impl ReleaseBound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotBounds {
     /// Inclusive lower boundary snapshot, or `None` when the range is open
-    /// below (no `min`). Reads as `version_start >= lower`
+    /// below (no `min`). Reads as `snapshot_start >= lower`
     /// ([`SnapshotPredicate::AtOrAfter`]).
     pub lower: Option<Snapshot>,
     /// Inclusive upper boundary snapshot, or `None` when the range is open
-    /// above (no `max`). Reads as `version_start <= upper`
+    /// above (no `max`). Reads as `snapshot_start <= upper`
     /// ([`SnapshotPredicate::AtOrBefore`]).
     pub upper: Option<Snapshot>,
 }

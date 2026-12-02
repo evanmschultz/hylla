@@ -751,7 +751,7 @@ impl<'a> QueueWrite<'a> {
             .ids_contains(id)
             .then(|| self.head.version(id).ok())
             .flatten()
-            .map(|version| version.window.version_start)
+            .map(|version| version.window.snapshot_start)
     }
 
     /// The snapshot `row`'s offer's line landed at, when it is on the board.

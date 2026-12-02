@@ -56,7 +56,7 @@ pub struct AuthorizationReadySnapshot {
 ///
 /// The whole frontier is computed over the SAME pinned view (`at` bounds both
 /// the node AND the edge stream), and working-band rows are skipped
-/// (`version_start.is_working()`) exactly like [`super::context::read_node_at`]:
+/// (`snapshot_start.is_working()`) exactly like [`super::context::read_node_at`]:
 /// a bound spawn's ready-queue reflects the committed snapshot it is pinned to,
 /// never a later ingest nor another session's in-flight working edit (SPEC
 /// §14.1 authority).
@@ -95,7 +95,7 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         let node = node.map_err(HandlerError::Store)?;
         // Skip in-flight working rows: a bounded frontier is over committed
         // state only (a working edit straddling the pin must never surface).
-        if node.version.version_start.is_working() {
+        if node.version.snapshot_start.is_working() {
             continue;
         }
         let ineligible = matches!(policy.classify(&node.core)?, Eligibility::Ineligible(_));

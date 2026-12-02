@@ -430,7 +430,7 @@ fn accepted_batch(job_uuid: &str) -> hylla_storage::WorkEmbeddingAcceptedBatch {
                 .segment("card")
                 .build(),
             facet: hylla_model::EmbeddingFacet::Content,
-            expected_version_start: hylla_model::Snapshot::committed(1).unwrap(),
+            expected_snapshot_start: hylla_model::Snapshot::committed(1).unwrap(),
             expected_content_fingerprint: hylla_model::HashHex::parse("aaaaaaaaaaaaaaaa").unwrap(),
             outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, -0.0, 0.75]),
         }],
@@ -635,7 +635,7 @@ async fn checkpoint_accepts_zero_snapshot_and_rejects_raw_negative_and_gdd_worki
     assert_eq!(working.value(), Snapshot::SCALE + 1);
     for snapshot in [raw_negative, wire_negative, working] {
         let mut invalid = accepted_batch(&job.uuid);
-        invalid.writes[0].expected_version_start = snapshot;
+        invalid.writes[0].expected_snapshot_start = snapshot;
         assert!(
             matches!(
                 Storage::checkpoint_work_embedding_result(&store, &fence, invalid, 11).await,
@@ -654,8 +654,8 @@ async fn checkpoint_accepts_zero_snapshot_and_rejects_raw_negative_and_gdd_worki
     }
 
     let mut control = accepted_batch(&job.uuid);
-    control.writes[0].expected_version_start = Snapshot::committed(0).unwrap();
-    assert_eq!(control.writes[0].expected_version_start.value(), 0);
+    control.writes[0].expected_snapshot_start = Snapshot::committed(0).unwrap();
+    assert_eq!(control.writes[0].expected_snapshot_start.value(), 0);
     let saved = Storage::checkpoint_work_embedding_result(&store, &fence, control.clone(), 11)
         .await
         .expect("zero is a valid committed snapshot");

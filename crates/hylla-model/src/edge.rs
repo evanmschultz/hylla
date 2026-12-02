@@ -175,7 +175,7 @@ pub enum EdgeError {
         end: bool,
     },
     /// Propagated from the edge's [`SnapshotWindow`] — a negative
-    /// `version_start` or a non-forward closed window, caught at the write
+    /// `snapshot_start` or a non-forward closed window, caught at the write
     /// boundary (rides [`crate::ChangeSet::validate`]). See
     /// [`SnapshotWindow::validate`].
     #[error("edge version window invalid: {0}")]
@@ -268,7 +268,7 @@ pub struct Edge {
     /// `[0.0, 1.0]` fail-loud; `#[serde(default)]` keeps pre-veracity JSON
     /// deserializing to `None`.
     pub veracity: Option<f32>,
-    /// The `(version_start, version_end)` lineage window this edge is valid
+    /// The `(snapshot_start, snapshot_end)` lineage window this edge is valid
     /// for.
     pub version: SnapshotWindow,
     /// Placement of `to` inside `from` when `to` is one of the pieces tiling
@@ -773,8 +773,8 @@ mod tests {
         e.to = e.from.clone();
         e.relation_kind = Some(SmolStr::from("imports"));
         e.version = SnapshotWindow {
-            version_start: Snapshot::new(5),
-            version_end: Some(Snapshot::new(3)),
+            snapshot_start: Snapshot::new(5),
+            snapshot_end: Some(Snapshot::new(3)),
         };
         assert_eq!(
             e.validate().unwrap_err(),
@@ -974,8 +974,8 @@ mod tests {
         // not — Edge::validate surfaces InvalidWindow. Previously validated Ok.
         let mut e = edge();
         e.version = SnapshotWindow {
-            version_start: Snapshot::new(5),
-            version_end: Some(Snapshot::new(3)),
+            snapshot_start: Snapshot::new(5),
+            snapshot_end: Some(Snapshot::new(3)),
         };
         assert_eq!(
             e.validate().unwrap_err(),
@@ -987,8 +987,8 @@ mod tests {
     fn edge_validate_rejects_negative_window_start() {
         let mut e = edge();
         e.version = SnapshotWindow {
-            version_start: Snapshot::new(-1),
-            version_end: None,
+            snapshot_start: Snapshot::new(-1),
+            snapshot_end: None,
         };
         assert_eq!(
             e.validate().unwrap_err(),

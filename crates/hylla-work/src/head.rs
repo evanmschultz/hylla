@@ -174,21 +174,21 @@ impl WorkHead {
         let staged = self.receipts.stage(work, receipt_rows)?;
         // Rows a write landing during the reads opened or closed past `at`
         // belong to the next move, not this one.
-        opened_nodes.retain(|row| row.version.version_start <= at);
-        opened_nodes.sort_by_key(|row| row.version.version_start);
+        opened_nodes.retain(|row| row.version.snapshot_start <= at);
+        opened_nodes.sort_by_key(|row| row.version.snapshot_start);
         let delta = Delta {
             opened_nodes,
             closed_nodes: closed_nodes
                 .into_iter()
-                .filter(|row| row.version.version_end.is_some_and(|end| end <= at))
+                .filter(|row| row.version.snapshot_end.is_some_and(|end| end <= at))
                 .collect(),
             opened_edges: opened_edges
                 .into_iter()
-                .filter(|edge| edge.version.version_start <= at)
+                .filter(|edge| edge.version.snapshot_start <= at)
                 .collect(),
             closed_edges: closed_edges
                 .into_iter()
-                .filter(|edge| edge.version.version_end.is_some_and(|end| end <= at))
+                .filter(|edge| edge.version.snapshot_end.is_some_and(|end| end <= at))
                 .collect(),
             receipt_items,
         };
@@ -207,7 +207,7 @@ impl WorkHead {
         for row in closed_nodes {
             if rows
                 .get(&row.core.id)
-                .is_some_and(|held| held.version.version_start == row.version.version_start)
+                .is_some_and(|held| held.version.snapshot_start == row.version.snapshot_start)
             {
                 rows.remove(&row.core.id);
                 decoded.remove(&row.core.id);
@@ -216,7 +216,7 @@ impl WorkHead {
         }
         for row in opened_nodes
             .into_iter()
-            .filter(|row| row.version.version_end.is_none_or(|end| end > at))
+            .filter(|row| row.version.snapshot_end.is_none_or(|end| end > at))
         {
             decoded.insert(row.core.id.clone(), Arc::new(std::sync::OnceLock::new()));
             rows.insert(row.core.id.clone(), Arc::new(row));
@@ -235,7 +235,7 @@ impl WorkHead {
                     && held.relation_kind == edge.relation_kind
                     && held.algo_provenance == edge.algo_provenance
                     && held.span == edge.span
-                    && held.version.version_start == edge.version.version_start
+                    && held.version.snapshot_start == edge.version.snapshot_start
             };
             if let Some(edges) = from.get_mut(&edge.from) {
                 edges.retain(|held| !same(held));
@@ -246,7 +246,7 @@ impl WorkHead {
         }
         for edge in opened_edges
             .into_iter()
-            .filter(|edge| edge.version.version_end.is_none_or(|end| end > at))
+            .filter(|edge| edge.version.snapshot_end.is_none_or(|end| end > at))
         {
             let edge = Arc::new(edge);
             into.entry(edge.to.clone())
@@ -512,7 +512,7 @@ impl WorkHead {
         };
         for row in rows {
             seen.insert(row.core.id.clone());
-            let start = row.version.version_start;
+            let start = row.version.snapshot_start;
             let line = decode(&row)?;
             let Some(super::BoardChange::Edited {
                 title: changed_title,
@@ -602,10 +602,10 @@ impl WorkHead {
         let current = self.version(card)?;
         let mut answered = None;
         for answer in self.sources_into(question, WorkEdgeKind::Answers) {
-            let at = self.version(&answer)?.window.version_start;
+            let at = self.version(&answer)?.window.snapshot_start;
             answered = Some(answered.map_or(at, |prior: Snapshot| prior.min(at)));
         }
-        if let Some(at) = answered.filter(|at| current.window.version_start >= *at) {
+        if let Some(at) = answered.filter(|at| current.window.snapshot_start >= *at) {
             // Integer half-open windows make S - 1 the exact state before all rows in write S.
             let before = at
                 .value()
@@ -794,11 +794,11 @@ impl WorkHead {
     /// # Errors
     /// A thread row missing or malformed.
     pub fn active_at(&self, id: &NodeId, created: Snapshot) -> Result<Snapshot, WorkError> {
-        let mut active = created.max(self.row(id)?.version.version_start);
+        let mut active = created.max(self.row(id)?.version.snapshot_start);
         for from in self.sources_into(id, WorkEdgeKind::On) {
-            active = active.max(self.row(&from)?.version.version_start);
+            active = active.max(self.row(&from)?.version.snapshot_start);
             for answer in self.sources_into(&from, WorkEdgeKind::Answers) {
-                active = active.max(self.row(&answer)?.version.version_start);
+                active = active.max(self.row(&answer)?.version.snapshot_start);
             }
         }
         Ok(active)
@@ -812,11 +812,11 @@ impl WorkHead {
     /// # Errors
     /// A missing or malformed row.
     pub fn thread_latest(&self, id: &NodeId) -> Result<Snapshot, WorkError> {
-        let mut latest = self.row(id)?.version.version_start;
+        let mut latest = self.row(id)?.version.snapshot_start;
         for from in self.sources_into(id, WorkEdgeKind::On) {
-            latest = latest.max(self.row(&from)?.version.version_start);
+            latest = latest.max(self.row(&from)?.version.snapshot_start);
             for answer in self.sources_into(&from, WorkEdgeKind::Answers) {
-                latest = latest.max(self.row(&answer)?.version.version_start);
+                latest = latest.max(self.row(&answer)?.version.snapshot_start);
             }
         }
         Ok(latest)
@@ -856,7 +856,7 @@ impl WorkHead {
     /// Compact file its receipts are the table rows held here, each counted
     /// no later than this head's pin.
     fn own_touched(&self, id: &NodeId) -> Result<Snapshot, WorkError> {
-        let mut latest = self.row(id)?.version.version_start;
+        let mut latest = self.row(id)?.version.snapshot_start;
         let kinds: &[WorkEdgeKind] = if self.receipts.is_compact() {
             &[WorkEdgeKind::AttachedTo]
         } else {
@@ -864,7 +864,7 @@ impl WorkHead {
         };
         for kind in kinds {
             for source in self.sources_into(id, *kind) {
-                latest = latest.max(self.row(&source)?.version.version_start);
+                latest = latest.max(self.row(&source)?.version.snapshot_start);
             }
         }
         if let Some(touched) = self.table_touched(id) {
@@ -909,7 +909,7 @@ impl WorkHead {
             return Ok(None);
         };
         let node = self.node_ref(id)?;
-        let start = self.row(id)?.version.version_start;
+        let start = self.row(id)?.version.snapshot_start;
         let first = if node.archived {
             start
         } else {
@@ -920,7 +920,7 @@ impl WorkHead {
                     reason: "card at HEAD has no first version".to_owned(),
                 })?
                 .window
-                .version_start
+                .snapshot_start
         };
         let active = if node.archived {
             first
@@ -1281,7 +1281,8 @@ impl BoardOrder {
 pub fn added_order<'a>(edges: impl Iterator<Item = &'a Edge>) -> Vec<NodeId> {
     let mut from: Vec<&Edge> = edges.collect();
     from.sort_by(|a, b| {
-        (a.version.version_start, a.from.as_str()).cmp(&(b.version.version_start, b.from.as_str()))
+        (a.version.snapshot_start, a.from.as_str())
+            .cmp(&(b.version.snapshot_start, b.from.as_str()))
     });
     from.into_iter().map(|e| e.from.clone()).collect()
 }
@@ -1361,7 +1362,7 @@ impl WorkGraph {
             .await?;
         let mut ids: Vec<NodeId> = rows
             .into_iter()
-            .filter(|row| row.version.version_end.is_some_and(|end| end <= upto))
+            .filter(|row| row.version.snapshot_end.is_some_and(|end| end <= upto))
             .map(|row| row.core.id)
             .collect();
         ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -1415,7 +1416,7 @@ impl WorkGraph {
             .first_versions(WorkNodeKind::Card)
             .await?
             .into_iter()
-            .filter(|(_, first)| first.window.version_start <= at)
+            .filter(|(_, first)| first.window.snapshot_start <= at)
             .collect();
         let board = BoardHead::build(head, created)?;
         *held = Some(board.clone());
@@ -1435,7 +1436,7 @@ impl WorkGraph {
     async fn same_store(&self, board: &BoardHead) -> Result<bool, WorkError> {
         let Some(first) = board.created.values().min_by_key(|first| {
             (
-                first.window.version_start,
+                first.window.snapshot_start,
                 first.node.id.as_str().to_owned(),
             )
         }) else {
@@ -1446,7 +1447,7 @@ impl WorkGraph {
             .nodes_by_ids_at(
                 &self.scope,
                 std::slice::from_ref(&first.node.id),
-                first.window.version_start,
+                first.window.snapshot_start,
             )
             .try_collect()
             .await?;
@@ -2360,13 +2361,13 @@ impl WorkGraph {
                 a.from.as_str(),
                 a.to.as_str(),
                 &a.relation_kind,
-                a.version.version_start,
+                a.version.snapshot_start,
             )
                 .cmp(&(
                     b.from.as_str(),
                     b.to.as_str(),
                     &b.relation_kind,
-                    b.version.version_start,
+                    b.version.snapshot_start,
                 ))
         });
         edges.dedup_by(|a, b| a == b);

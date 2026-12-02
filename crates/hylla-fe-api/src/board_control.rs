@@ -280,8 +280,8 @@ pub async fn kanban_card_history(
             pinned: v.node.pinned,
             kind: v.node.card_kind,
             colour: v.node.colour,
-            written_seq: write_number(v.window.version_start),
-            replaced_seq: v.window.version_end.map(write_number),
+            written_seq: write_number(v.window.snapshot_start),
+            replaced_seq: v.window.snapshot_end.map(write_number),
         })
         .collect())
 }
