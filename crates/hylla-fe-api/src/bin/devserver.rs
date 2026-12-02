@@ -412,6 +412,8 @@ async fn open_corpus_storage(
                 std::fs::create_dir_all(parent)?;
             }
             tracing::info!(%path, "opening persistent corpus");
+            // No switch to write-ahead-log mode: the dev server serves fixture
+            // files that tests pin by hash, and the switch rewrites the header.
             SqliteStorage::open_local(path.as_std_path()).await?
         }
         None => SqliteStorage::open_in_memory().await?,

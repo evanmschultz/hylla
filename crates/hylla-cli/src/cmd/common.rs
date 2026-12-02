@@ -670,10 +670,17 @@ pub async fn open_corpus_storage_at_dim(
     write_contention: hylla_storage_sqlite::WriteContention,
     vector_index: hylla_storage_sqlite::VectorIndexDeclaration,
 ) -> anyhow::Result<SqliteStorage> {
+    // The contention policy is declared before `ensure_schema`, whose DDL is
+    // itself a write a rival process can contend with.
     let storage = if corpus.provenance == PathProvenance::Memory {
-        SqliteStorage::open_in_memory()
+        let storage = SqliteStorage::open_in_memory()
             .await
-            .context("open in-memory SQLite storage")?
+            .context("open in-memory SQLite storage")?;
+        storage
+            .configure_write_contention(write_contention)
+            .await
+            .context("configure the declared storage.write contention policy")?;
+        storage
     } else {
         if let Some(parent) = corpus.path.parent()
             && !parent.as_str().is_empty()
@@ -681,16 +688,15 @@ pub async fn open_corpus_storage_at_dim(
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create parent directory for db path {}", corpus.path))?;
         }
-        SqliteStorage::open_local(corpus.path.as_str())
-            .await
-            .with_context(|| format!("open SQLite storage at {}", corpus.path))?
+        let (storage, kept) =
+            SqliteStorage::open_corpus_file(corpus.path.as_str(), write_contention)
+                .await
+                .with_context(|| format!("open SQLite storage at {}", corpus.path))?;
+        if let Some(why) = kept {
+            tracing::warn!("{why}");
+        }
+        storage
     };
-    // Before `ensure_schema`, whose DDL is itself a write a rival process can
-    // contend with.
-    storage
-        .configure_write_contention(write_contention)
-        .await
-        .context("configure the declared storage.write contention policy")?;
     storage
         .configure_vector_index(vector_index)
         .context("configure the declared search.vector index")?;
@@ -708,15 +714,10 @@ pub async fn open_corpus_storage_at_dim(
                 )
             })?;
     }
-    // Fully-qualified `Storage::ensure_schema` (not `storage.ensure_schema()`)
-    // so this always resolves to the `hylla_storage::Storage` trait method
-    // rather than risking a future inherent method of the same name on a
-    // different backend silently shadowing it — the exact ambiguity that
-    // once left this call site's `nodes_fts` table uncreated (see
-    // `hylla_storage_sqlite::schema`'s `ensure_schema` doc comment for the
-    // full history). `SqliteStorage`'s own inherent `ensure_schema` now runs
-    // the identical DDL, so this is defense-in-depth rather than the sole
-    // fix.
+    // Fully-qualified `Storage::ensure_schema` (not `storage.ensure_schema()`):
+    // an inherent method of the same name wins method resolution over the
+    // trait, so the qualified call is what reaches the trait's whole schema
+    // (base tables, `nodes_fts`, vectors) on any backend.
     //
     // The context carries the CONFIGURED width + its exact provenance: the
     // width-mismatch reject surfaces from inside `ensure_schema`, so without

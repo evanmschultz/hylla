@@ -19,6 +19,7 @@ mod board_format;
 mod board_text_index;
 mod compact_receipts;
 mod contract;
+mod corpus_file_open;
 mod create_group;
 mod embedding_window_overlap;
 mod entry_search;
