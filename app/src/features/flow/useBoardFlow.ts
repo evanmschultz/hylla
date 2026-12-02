@@ -1,8 +1,9 @@
 /**
  * A flow graph read and mapped for the flow view, with every state said in
  * words: nothing asked, reading, failed, no such card, nothing to show, or
- * the graph. One hook serves both reads: the graph around one card and the
- * whole board's graph.
+ * the graph. `useFlowRead` is the loop for any answer; `useBoardFlow` serves
+ * both board reads with it: the graph around one card and the whole board's
+ * graph.
  *
  * It reads once per read function, and again each time `version` moves: the
  * caller passes the live-update signal it follows, so the view never stays
@@ -21,7 +22,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  type BoardFlowInput,
+  type FlowInput,
   type FlowRead,
   fromBoard,
   leftOutWords,
@@ -34,9 +35,11 @@ import {
  * `HyllaClient.kanbanCardGraph` for one card, `kanbanBoardGraph` for the
  * board. A card read answers null for an id that holds no card.
  */
-export type ReadFlowGraph = () => Promise<FlowRead | null>;
+export type FlowReadOf<R> = () => Promise<R | null>;
 
-export type BoardFlowState =
+export type ReadFlowGraph = FlowReadOf<FlowRead>;
+
+export type FlowState =
   | { readonly state: "none"; readonly words: string }
   | { readonly state: "loading"; readonly words: string }
   | { readonly state: "error"; readonly words: string }
@@ -44,7 +47,7 @@ export type BoardFlowState =
   | { readonly state: "empty"; readonly words: string }
   | {
       readonly state: "ready";
-      readonly input: BoardFlowInput;
+      readonly input: FlowInput;
       /** What the read and the caller's narrowing left out, one sentence a part. */
       readonly leftOut: readonly string[];
       /** Why the latest read failed while this graph stays shown; null when it is current. */
@@ -101,7 +104,7 @@ export function keptWords(failed: string): string {
 export function boardFlowState(
   read: FlowRead | null,
   shape: FlowShape = WHOLE_READ,
-): BoardFlowState {
+): FlowState {
   if (read === null) return { state: "missing", words: MISSING_WORDS };
   const narrowed = shape.keep === null ? null : narrowRead(read, shape.keep);
   const shown = narrowed?.read ?? read;
@@ -120,18 +123,18 @@ export function boardFlowState(
 }
 
 /** The last answer for one read function: its graph, and why a read failed. */
-interface Answer {
-  readonly read: ReadFlowGraph;
+interface Answer<R> {
+  readonly read: FlowReadOf<R>;
   /** The last good answer; undefined while no read of it has succeeded. */
-  readonly graph: FlowRead | null | undefined;
+  readonly graph: R | null | undefined;
   /** `graph` as JSON, so a later read compares with it serializing only itself. */
   readonly text: string | undefined;
   readonly error: string | null;
 }
 
 /** What the caller wants read now. */
-interface Wanted {
-  readonly read: ReadFlowGraph | null;
+interface Wanted<R> {
+  readonly read: FlowReadOf<R> | null;
   readonly words: FlowReadWords;
   readonly version: unknown;
 }
@@ -162,40 +165,44 @@ function shapeText(graph: FlowRead | null, shape: FlowShape): string {
   return JSON.stringify([all ? "*" : held, [...labels]]);
 }
 
-const sameWanted = (a: Wanted, b: Wanted) =>
+const sameWanted = <R>(a: Wanted<R>, b: Wanted<R>) =>
   a.read === b.read && a.words === b.words && Object.is(a.version, b.version);
 
-/** What the shown graph is mapped from. */
-interface Shown {
-  readonly read: ReadFlowGraph | null;
-  readonly answer: Answer | null;
-  readonly keep: ReadonlySet<string> | null;
-  readonly columnLabel: (column: string) => string;
+/**
+ * How the caller shows one kind of answer. `key` is the text of what the
+ * caller's own choices change in the mapping of an answer: two mappings with
+ * the same key map the same answer to the same state, so `state` runs again
+ * only when the answer or its key moves.
+ */
+export interface FlowMapping<R> {
+  readonly key: (graph: R | null) => string;
+  readonly state: (graph: R | null) => FlowState;
 }
 
 /**
+ * The one-read-at-a-time loop for any answer `R`.
+ *
  * @param read the read to make; null reads nothing. A new function is a new
  *   graph: the view says it is reading until its answer comes.
  * @param words the words of this read's states; a constant.
+ * @param mapping how the caller shows an answer. While hidden, the mapping
+ *   of the last shown render is kept.
  * @param version the caller's live-update signal: each new value reads again.
- * @param shape what of the read to show; a new set or label function that
- *   leaves the shown cards and their column words the same maps nothing
- *   again.
  * @param hidden true while the view is not on screen: it starts no read and
  *   maps nothing, and keeps what it showed. Shown again, it reads once if
  *   the version moved meanwhile.
  */
-export function useBoardFlow(
-  read: ReadFlowGraph | null,
+export function useFlowRead<R>(
+  read: FlowReadOf<R> | null,
   words: FlowReadWords,
+  mapping: FlowMapping<R>,
   version: unknown = 0,
-  shape: FlowShape = WHOLE_READ,
   hidden = false,
-): BoardFlowState {
-  const [answer, setAnswer] = useState<Answer | null>(null);
-  const wanted = useRef<Wanted | null>(null);
+): FlowState {
+  const [answer, setAnswer] = useState<Answer<R> | null>(null);
+  const wanted = useRef<Wanted<R> | null>(null);
   /** The last read started. */
-  const asked = useRef<Wanted | null>(null);
+  const asked = useRef<Wanted<R> | null>(null);
   const running = useRef(false);
   const alive = useRef(true);
   const hiddenNow = useRef(hidden);
@@ -208,20 +215,17 @@ export function useBoardFlow(
 
   useEffect(() => {
     hiddenNow.current = hidden;
-    const now: Wanted = { read, words, version };
+    const now: Wanted<R> = { read, words, version };
     const was = wanted.current;
     if (was === null || !sameWanted(was, now)) wanted.current = now;
     if (hidden || running.current) return;
     const ask = wanted.current;
     if (ask === null || ask.read === null) return;
     if (asked.current !== null && sameWanted(asked.current, ask)) return;
-    const start = (ask: Wanted, run: ReadFlowGraph) => {
+    const start = (ask: Wanted<R>, run: FlowReadOf<R>) => {
       running.current = true;
       asked.current = ask;
-      const settle = (
-        graph: FlowRead | null | undefined,
-        error: string | null,
-      ) => {
+      const settle = (graph: R | null | undefined, error: string | null) => {
         running.current = false;
         if (!alive.current) return;
         const latest = wanted.current;
@@ -260,35 +264,23 @@ export function useBoardFlow(
   }, [read, words, version, hidden]);
 
   // While hidden, what is shown stays as it was when the view went away.
-  const shownRef = useRef<Shown>({
-    read,
-    answer,
-    keep: shape.keep,
-    columnLabel: shape.columnLabel,
-  });
-  if (!hidden)
-    shownRef.current = {
-      read,
-      answer,
-      keep: shape.keep,
-      columnLabel: shape.columnLabel,
-    };
-  const { keep, columnLabel } = shownRef.current;
+  const shownRef = useRef({ read, answer, mapping });
+  if (!hidden) shownRef.current = { read, answer, mapping };
   const showing = shownRef.current.read;
   const held = shownRef.current.answer;
+  const shownMapping = shownRef.current.mapping;
   const shown = held !== null && held.read === showing ? held : null;
   const graph = shown?.graph;
-  const shapeNow = useMemo(
-    () => (graph === undefined ? "" : shapeText(graph, { keep, columnLabel })),
-    [graph, keep, columnLabel],
+  const key = useMemo(
+    () => (graph === undefined ? "" : shownMapping.key(graph)),
+    [graph, shownMapping],
   );
-  // Mapped again only when the graph or what the shape changes in it moves:
-  // the layout starts for each new input.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `shapeNow` holds what `keep` and `columnLabel` change in the mapping.
+  // Mapped again only when the graph or what the caller's choices change in
+  // it moves: the layout starts for each new input.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` holds what the mapping changes in the result.
   const mapped = useMemo(
-    () =>
-      graph === undefined ? null : boardFlowState(graph, { keep, columnLabel }),
-    [graph, shapeNow],
+    () => (graph === undefined ? null : shownMapping.state(graph)),
+    [graph, key],
   );
 
   if (showing === null) return { state: "none", words: words.none };
@@ -297,4 +289,36 @@ export function useBoardFlow(
     return { state: "error", words: shown.error ?? words.failed };
   if (mapped.state !== "ready" || shown.error === null) return mapped;
   return { ...mapped, error: keptWords(shown.error) };
+}
+
+/**
+ * The board's reads, shown as the caller's shape says.
+ *
+ * @param read the read to make; null reads nothing.
+ * @param words the words of this read's states; a constant.
+ * @param version the caller's live-update signal: each new value reads again.
+ * @param shape what of the read to show; a new set or label function that
+ *   leaves the shown cards and their column words the same maps nothing
+ *   again.
+ * @param hidden true while the view is not on screen, as for `useFlowRead`.
+ */
+export function useBoardFlow(
+  read: ReadFlowGraph | null,
+  words: FlowReadWords,
+  version: unknown = 0,
+  shape: FlowShape = WHOLE_READ,
+  hidden = false,
+): FlowState {
+  const { keep, columnLabel } = shape;
+  // `useFlowRead` maps again only when its key moves, and the key is what
+  // the shape changes in the answer.
+  const mapping = useMemo<FlowMapping<FlowRead>>(
+    () => ({
+      key: (graph) =>
+        graph === null ? "" : shapeText(graph, { keep, columnLabel }),
+      state: (graph) => boardFlowState(graph, { keep, columnLabel }),
+    }),
+    [keep, columnLabel],
+  );
+  return useFlowRead(read, words, mapping, version, hidden);
 }

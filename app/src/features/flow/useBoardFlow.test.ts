@@ -6,10 +6,10 @@ import { describe, expect, it } from "vitest";
 import type { FlowRead } from "./fromBoard";
 import {
   BOARD_FLOW_WORDS,
-  type BoardFlowState,
   CARD_FLOW_WORDS,
   EMPTY_WORDS,
   type FlowReadWords,
+  type FlowState,
   MISSING_WORDS,
   type ReadFlowGraph,
   useBoardFlow,
@@ -92,7 +92,7 @@ function fakeReads() {
   return { of, asked, answer, refuse };
 }
 
-const ids = (s: BoardFlowState) =>
+const ids = (s: FlowState) =>
   s.state === "ready" ? s.input.nodes.map((n) => n.id) : s.state;
 
 describe("useBoardFlow", () => {
