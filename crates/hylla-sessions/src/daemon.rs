@@ -2239,6 +2239,8 @@ fn errno_words(errno: i32) -> String {
     format!("unreadable (errno {errno})")
 }
 
+// mode_t is 16 bits wide on macOS and 32 on Linux.
+#[allow(clippy::useless_conversion)]
 fn kind_words(kind: u32) -> String {
     let named = [
         (libc::S_IFSOCK, "socket"),
@@ -2259,6 +2261,8 @@ fn last_errno() -> i32 {
     io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
+// mode_t is 16 bits wide on macOS and 32 on Linux.
+#[allow(clippy::useless_conversion)]
 fn fd_identity(fd: RawFd) -> Result<FdIdentity, i32> {
     // SAFETY: an all-zero stat is a valid value of a plain C struct.
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
