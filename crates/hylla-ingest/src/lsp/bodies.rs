@@ -14,9 +14,8 @@
 //! a node the language classes a `container` that holds no containment child.
 //! A container with a body of its own holds its members and is never asked.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use bage::lsp::{Client, LspError, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -29,7 +28,7 @@ use crate::embedding::EmbeddingUnits;
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::{LspSessions, SessionScope};
+use crate::lsp::session::{SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, Ask, ByLanguage, ContainmentDepth, OnRefusal, Plan, SymbolError};
 use crate::report::{DeclaredBodyGap, DeclaredBodyGapReason};
 
@@ -119,40 +118,42 @@ impl DeclaredBodyEdges {
 const PASS: &str = "declared bodies";
 
 /// One definition the server named for a queried declaration.
-struct Answer {
+pub(crate) struct Answer {
     of: NodeId,
     of_path: Utf8PathBuf,
     at: SymbolLocation,
 }
 
-/// Asks each session where every body-less container declaration of its
-/// language is defined, and links each to the file or declaration named. Up
-/// to `in_flight` questions are outstanding on each server at once.
-///
-/// `edges` is the candidate's containment so far: a container that is the
-/// source of a `contains` edge has a body of its own and is not asked.
+/// What the pass asks each served language, and what its answers resolve
+/// against. Built without a server.
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct BodiesPlan {
+    by_language: ByLanguage,
+    queries: BTreeMap<String, Plan>,
+    unnamed: Vec<NodeId>,
+    /// Root-relative path of every file of the candidate: an answer elsewhere
+    /// is no body.
+    files: HashSet<String>,
+}
+
+/// Plans the pass: every body-less container of a `served` language, at its
+/// own name. Only the `contains` edges of `edges` are read, and no
+/// language-server pass emits one, so the edges before or after the other
+/// passes plan the same.
 ///
 /// # Errors
-/// [`DeclaredBodyError`] naming the node, file or server that failed.
-#[allow(clippy::too_many_arguments)]
-pub async fn build(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
+/// [`DeclaredBodyError::Symbols`] when the declarations cannot be gathered.
+pub(crate) fn plan(
+    served: &HashSet<String>,
     units: &EmbeddingUnits,
     documents: &Documents,
-    ready: &Arc<ReadyGates>,
     names: &HashMap<NodeId, u64>,
-    artifact: &ArtifactRef,
-    version: Snapshot,
     nodes: &[Node],
     edges: &[Edge],
     depth: &ContainmentDepth,
-) -> Result<DeclaredBodyEdges, DeclaredBodyError> {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
+) -> Result<BodiesPlan, DeclaredBodyError> {
     let mut by_language = symbols::collect(
-        &served,
+        served,
         units,
         documents,
         names,
@@ -163,35 +164,57 @@ pub async fn build(
     )?;
     ask_only_the_bodyless(&mut by_language, edges);
     let (queries, unnamed) = symbols::plan(&mut by_language);
-
-    let by_language = Arc::new(by_language);
-    let queries = Arc::new(queries);
-    let absolute = root.to_owned();
-    let answers = {
-        let queries = Arc::clone(&queries);
-        let ready = Arc::clone(ready);
-        sessions
-            .run_each(parallelism, move |scope, client| {
-                let Some(plan) = queries.get(scope.language()) else {
-                    return Ok(Vec::new());
-                };
-                definitions(
-                    client,
-                    &absolute,
-                    scope,
-                    &plan.within(scope),
-                    &ready,
-                    in_flight,
-                )
-            })
-            .await
-    };
-
-    let files: HashSet<&str> = nodes
+    let files = nodes
         .iter()
         .filter(|n| n.core.kind.as_str() == hylla_model::node::SOURCE_FILE_KIND)
-        .map(|n| n.core.name.as_str())
+        .map(|n| n.core.name.to_string())
         .collect();
+    Ok(BodiesPlan {
+        by_language,
+        queries,
+        unnamed,
+        files,
+    })
+}
+
+impl BodiesPlan {
+    /// One session's share of the pass, on the blocking pool: its gate, then
+    /// every planned declaration in the files it answers for.
+    pub(crate) fn ask_session(
+        &self,
+        scope: &SessionScope,
+        client: &mut Client,
+        root: &Utf8Path,
+        ready: &ReadyGates,
+        in_flight: NonZeroUsize,
+    ) -> Result<Vec<Answer>, PassFailure> {
+        let Some(plan) = self.queries.get(scope.language()) else {
+            return Ok(Vec::new());
+        };
+        definitions(client, root, scope, &plan.within(scope), ready, in_flight)
+    }
+}
+
+/// Turns the sessions' answers into the pass's edges and gaps. Asks nothing:
+/// the first failed session, in the order given, fails the pass.
+///
+/// # Errors
+/// [`DeclaredBodyError`] naming the server that failed, or a position outside
+/// its file.
+pub(crate) fn fold(
+    plan: &BodiesPlan,
+    answers: Vec<SessionOutput<Result<Vec<Answer>, PassFailure>>>,
+    root: &Utf8Path,
+    documents: &Documents,
+    artifact: &ArtifactRef,
+    version: Snapshot,
+) -> Result<DeclaredBodyEdges, DeclaredBodyError> {
+    let BodiesPlan {
+        by_language,
+        queries,
+        unnamed,
+        files,
+    } = plan;
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut resolved: HashSet<NodeId> = HashSet::new();
     let mut asked: BTreeSet<NodeId> = BTreeSet::new();
@@ -275,7 +298,7 @@ pub async fn build(
             .into_iter()
             .filter(|id| !resolved.contains(id))
             .collect(),
-        unnamed,
+        unnamed: unnamed.clone(),
     })
 }
 
@@ -349,7 +372,12 @@ fn names_the_whole_file(text: &str, start: u64, end: u64) -> bool {
     start == 0 && end >= text.trim_end().len() as u64
 }
 
-fn declared_body_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+pub(crate) fn declared_body_edge(
+    from: NodeId,
+    to: NodeId,
+    scope: &Scope,
+    version: Snapshot,
+) -> Edge {
     Edge {
         from,
         to,
@@ -369,6 +397,8 @@ fn declared_body_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
