@@ -233,7 +233,7 @@ where
     let write = |facet: EmbeddingFacet, embedding: Vec<f32>| EmbeddingWrite {
         node_id: id.clone(),
         facet,
-        expected_version_start: node.version.version_start,
+        expected_snapshot_start: node.version.snapshot_start,
         expected_content_fingerprint: node.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(embedding),
     };
@@ -304,7 +304,7 @@ fn initialize_expectation(
 ) -> CasExpectation {
     CasExpectation {
         node_id: id.clone(),
-        expected_version_start: Snapshot::committed(1).expect("c1"),
+        expected_snapshot_start: Snapshot::committed(1).expect("c1"),
         intent: CasIntent::InitializeContent {
             expected,
             requires_open: BTreeSet::new(),
@@ -577,10 +577,10 @@ async fn initialize_content_refuses_a_link_to_a_node_with_no_open_row_through_th
             scope.clone(),
             id.clone(),
             gone.core.id.clone(),
-            node.version.version_start,
+            node.version.snapshot_start,
         );
         let mut expect = initialize_expectation(&id, InitializeContentExpected::Missing);
-        expect.expected_version_start = node.version.version_start;
+        expect.expected_snapshot_start = node.version.snapshot_start;
         let err = store
             .apply_cas(initialize_changeset(node, vec![link]), expect)
             .await
@@ -633,7 +633,7 @@ fn group_link(from: &str, to: &str, band: i64) -> Edge {
 fn group_expectation(gated: &str, band: i64) -> CasExpectation {
     CasExpectation {
         node_id: group_id(gated),
-        expected_version_start: Snapshot::committed(band).expect("committed"),
+        expected_snapshot_start: Snapshot::committed(band).expect("committed"),
         intent: CasIntent::CreateGroup {
             anchors: BTreeMap::new(),
             moves: BTreeMap::new(),
@@ -897,7 +897,7 @@ where
 
 fn retire_anchor(node: &Node) -> hylla_storage::RetireAnchor {
     hylla_storage::RetireAnchor {
-        expected_version_start: node.version.version_start,
+        expected_snapshot_start: node.version.snapshot_start,
         expected_content_hash: node.core.content_fingerprint(),
     }
 }
@@ -914,7 +914,7 @@ fn retire_with(
 ) -> CasExpectation {
     CasExpectation {
         node_id: gated.core.id.clone(),
-        expected_version_start: gated.version.version_start,
+        expected_snapshot_start: gated.version.snapshot_start,
         intent: CasIntent::Retire {
             anchors: nodes
                 .iter()
@@ -970,7 +970,7 @@ async fn retire_absent_and_creates_land_with_the_closes_through_the_port<S, F, F
     // What a read at c1 knew: a window end recorded later is a later fact,
     // so it reads as still open there.
     let known_at_c1 = |window: SnapshotWindow| SnapshotWindow {
-        version_end: window.version_end.filter(|end| *end <= c1),
+        snapshot_end: window.snapshot_end.filter(|end| *end <= c1),
         ..window
     };
     let at_c1 = || async {
@@ -1051,7 +1051,7 @@ where
         node.core.content = Some("hangs on a by what it records".into());
         let expect = CasExpectation {
             node_id: node.core.id.clone(),
-            expected_version_start: at,
+            expected_snapshot_start: at,
             intent: CasIntent::InitializeContent {
                 expected: hylla_storage::traits::InitializeContentExpected::Missing,
                 requires_open: under.iter().map(|id| (*id).clone()).collect(),
@@ -1841,7 +1841,7 @@ impl EnrichmentFixture {
                 (
                     kid.core.id.clone(),
                     EnrichmentChildAnchor {
-                        expected_version_start: kid.version.version_start,
+                        expected_snapshot_start: kid.version.snapshot_start,
                         expected_content_hash: kid.core.content_fingerprint(),
                         expected_prior_enrichment: kid.enrichment.clone(),
                     },
@@ -1850,7 +1850,7 @@ impl EnrichmentFixture {
             .collect();
         CasExpectation {
             node_id: self.parent.core.id.clone(),
-            expected_version_start: self.parent.version.version_start,
+            expected_snapshot_start: self.parent.version.snapshot_start,
             intent: CasIntent::EnrichmentSubmit {
                 expected_content_fingerprint: self.parent.core.content_fingerprint(),
                 expected_prior_enrichment: prior,
@@ -1878,7 +1878,7 @@ fn assert_cas_drift(err: StorageError, want: CasDriftCause, what: &str) {
 }
 
 /// PORT invariant (E4C-1B1E unit A): a well-anchored enrichment submit lands IN
-/// PLACE — the target's `version_start` is unchanged, NO window is closed or
+/// PLACE — the target's `snapshot_start` is unchanged, NO window is closed or
 /// advanced, and only the enrichment changes.
 async fn enrichment_submit_lands_in_place_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -1907,11 +1907,11 @@ where
         .expect("HEAD after submit");
     assert_eq!(head.enrichment, Some(submitted.clone()));
     assert_eq!(
-        head.version.version_start, fixture.parent.version.version_start,
+        head.version.snapshot_start, fixture.parent.version.snapshot_start,
         "lineage is untouched by an in-place submit"
     );
     assert_eq!(
-        head.version.version_end, None,
+        head.version.snapshot_end, None,
         "the target row stays open at HEAD"
     );
     assert_eq!(
@@ -1920,7 +1920,7 @@ where
     );
 
     // A SECOND submit from the SAME stale (None) prior anchor is drift — the
-    // in-place write left `version_start` untouched, so exact prior enrichment
+    // in-place write left `snapshot_start` untouched, so exact prior enrichment
     // is the only thing that can serialize competing submitters.
     let err = store
         .apply_cas(
@@ -1998,7 +1998,7 @@ where
         .get_node(&fixture.scope, &fixture.parent.core.id)
         .await
         .expect("HEAD after stale target reject");
-    assert_eq!(head.version.version_start, Snapshot::new(2));
+    assert_eq!(head.version.snapshot_start, Snapshot::new(2));
     assert_eq!(
         head.enrichment, None,
         "the rejected stale submit wrote nothing"
@@ -2019,7 +2019,7 @@ where
         .expect_err("prior-enrichment drift must fail loud");
     assert_cas_drift(err, CasDriftCause::AnchorDrift, "prior-enrichment drift");
 
-    // Fingerprint drift: a same-`version_start` in-place content re-apply the
+    // Fingerprint drift: a same-`snapshot_start` in-place content re-apply the
     // lineage anchor cannot see.
     let mut rewritten = fixture.parent.clone();
     rewritten.core.content = Some("parent body, rewritten in place".to_string());
@@ -2283,7 +2283,7 @@ where
             make_changeset(scope.clone(), vec![submitted]),
             CasExpectation {
                 node_id: orphan.core.id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::EnrichmentSubmit {
                     expected_content_fingerprint: fingerprint,
                     expected_prior_enrichment: None,
@@ -2323,7 +2323,7 @@ where
         children.insert(
             phantom,
             EnrichmentChildAnchor {
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 expected_content_hash: HashHex::parse(REGION_HEX).expect("hex"),
                 expected_prior_enrichment: None,
             },
@@ -2621,12 +2621,12 @@ async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through
     let mut pinned = page
         .items
         .into_iter()
-        .find(|node| node.core.id == id && !node.version.version_start.is_working())
+        .find(|node| node.core.id == id && !node.version.snapshot_start.is_working())
         .expect("the pinned committed row still resolves");
     assert!(
-        pinned.version.version_end.is_none() || pinned.version.version_end == Some(working),
+        pinned.version.snapshot_end.is_none() || pinned.version.snapshot_end == Some(working),
         "a closed pinned row must close exactly at the session's working snapshot, got {:?}",
-        pinned.version.version_end
+        pinned.version.snapshot_end
     );
     pinned.version = SnapshotWindow::open(committed)
         .close(working)
@@ -2638,7 +2638,7 @@ async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through
             make_changeset(scope.clone(), vec![pinned]),
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: committed,
+                expected_snapshot_start: committed,
                 intent: CasIntent::EnrichmentSubmit {
                     expected_content_fingerprint,
                     expected_prior_enrichment: None,
@@ -2750,13 +2750,13 @@ fn concept_mutation_expectation(
     anchors.insert(
         id.clone(),
         ConceptMutationAnchor {
-            expected_version_start: version,
+            expected_snapshot_start: version,
             expected_aliases: aliases,
         },
     );
     CasExpectation {
         node_id: id.clone(),
-        expected_version_start: version,
+        expected_snapshot_start: version,
         intent: CasIntent::ConceptMutation {
             anchors,
             retirements: retire.then(|| id.clone()).into_iter().collect(),
@@ -2770,17 +2770,17 @@ fn concept_mutation_multi_expectation(
     entries: Vec<(NodeId, Snapshot, BTreeSet<NodeId>)>,
     retirements: BTreeSet<NodeId>,
 ) -> CasExpectation {
-    let expected_version_start = entries
+    let expected_snapshot_start = entries
         .iter()
         .find_map(|(id, version, _)| (id == gated_id).then_some(*version))
         .expect("gated concept must be anchored");
     let anchors = entries
         .into_iter()
-        .map(|(id, expected_version_start, expected_aliases)| {
+        .map(|(id, expected_snapshot_start, expected_aliases)| {
             (
                 id,
                 ConceptMutationAnchor {
-                    expected_version_start,
+                    expected_snapshot_start,
                     expected_aliases,
                 },
             )
@@ -2788,7 +2788,7 @@ fn concept_mutation_multi_expectation(
         .collect();
     CasExpectation {
         node_id: gated_id.clone(),
-        expected_version_start,
+        expected_snapshot_start,
         intent: CasIntent::ConceptMutation {
             anchors,
             retirements,
@@ -2807,8 +2807,8 @@ fn contract_alias_node(
     node.core.kind = "concept.ConceptAlias".into();
     node.core.content = Some(target.as_str().to_string());
     node.version = SnapshotWindow {
-        version_start: version,
-        version_end: end,
+        snapshot_start: version,
+        snapshot_end: end,
     };
     node
 }
@@ -2826,8 +2826,8 @@ fn contract_alias_edge(from: NodeId, to: NodeId, version: Snapshot, end: Option<
         veracity: None,
         span: None,
         version: SnapshotWindow {
-            version_start: version,
-            version_end: end,
+            snapshot_start: version,
+            snapshot_end: end,
         },
     }
 }
@@ -3088,7 +3088,7 @@ where
     assert_eq!(live[0].to, a.core.id);
 }
 
-/// Replacing canonical A with alias A→B at A's SAME `version_start` would
+/// Replacing canonical A with alias A→B at A's SAME `snapshot_start` would
 /// rewrite history in place. It must fail with A's concept row/history intact.
 async fn concept_mutation_same_start_canonical_replacement_rejects_through_the_port<S, F, Fut>(
     mk: &F,
@@ -3142,7 +3142,7 @@ async fn concept_mutation_same_start_canonical_replacement_rejects_through_the_p
         .await
         .expect("canonical history survives");
     assert_eq!(head.core.kind.as_str(), "concept.Concept");
-    assert_eq!(head.version.version_start, c1);
+    assert_eq!(head.version.snapshot_start, c1);
     assert!(
         store
             .edges(EdgeQuery {
@@ -3204,7 +3204,7 @@ where
         .await
         .expect("retargeted alias");
     assert_eq!(head.core.content.as_deref(), Some(b.core.id.as_str()));
-    assert_eq!(head.version.version_start, c2);
+    assert_eq!(head.version.snapshot_start, c2);
     let live = store
         .edges(EdgeQuery {
             scope: Some(Scope::Corpus),
@@ -3289,7 +3289,7 @@ where
             .await
             .expect("canonical survives");
         assert_eq!(head.core.kind.as_str(), "concept.Concept");
-        assert_eq!(head.version.version_start, c1);
+        assert_eq!(head.version.snapshot_start, c1);
     }
     assert!(
         store
@@ -3380,7 +3380,7 @@ where
         .await
         .expect("B survives");
     assert_eq!(b_head.core.kind.as_str(), "concept.Concept");
-    assert_eq!(b_head.version.version_start, c1);
+    assert_eq!(b_head.version.snapshot_start, c1);
     let live = store
         .edges(EdgeQuery {
             scope: Some(Scope::Corpus),
@@ -3596,7 +3596,7 @@ where
 /// retraction pipeline CAS-writes a paper root's `veracity` through
 /// [`Storage::apply_cas`] under [`CasIntent::VeracityWrite`] — a locator-less
 /// node no `Structural` CAS could anchor. Locked in the PORT suite so ANY adapter
-/// honors the per-node version_start + content_hash anchor + caller-veracity-kept
+/// honors the per-node snapshot_start + content_hash anchor + caller-veracity-kept
 /// semantics: a STALE expectation is a LOUD [`StorageError::CasDrift`] (never a
 /// stale overwrite), and a fresh-read retry lands, setting `veracity` through the
 /// trait object.
@@ -3629,25 +3629,25 @@ where
         .await
         .expect("concurrent forward write to v2");
 
-    // The gate is per-node `version_start` + `content_hash`; a
+    // The gate is per-node `snapshot_start` + `content_hash`; a
     // locator-less paper root has no region anchor. The fingerprint is
     // version-independent for this fixture (constant kind/name, no
     // content/locator), so a single value matches the open row at both v1 and v2.
     let content_hash = make_node(&artifact, "veracity-root", 1)
         .core
         .content_fingerprint();
-    let expectation = |version_start: i64| {
+    let expectation = |snapshot_start: i64| {
         let mut anchors = std::collections::BTreeMap::new();
         anchors.insert(
             id.clone(),
             VeracityAnchor {
-                expected_version_start: Snapshot::new(version_start),
+                expected_snapshot_start: Snapshot::new(snapshot_start),
                 expected_content_hash: content_hash.clone(),
             },
         );
         CasExpectation {
             node_id: id.clone(),
-            expected_version_start: Snapshot::new(version_start),
+            expected_snapshot_start: Snapshot::new(snapshot_start),
             intent: CasIntent::VeracityWrite { anchors },
         }
     };
@@ -3744,14 +3744,14 @@ where
     anchors.insert(
         a_id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: a_hash,
         },
     );
     anchors.insert(
         b_id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: b_hash,
         },
     );
@@ -3761,7 +3761,7 @@ where
             make_changeset(scope.clone(), vec![a2, b2, c2]),
             CasExpectation {
                 node_id: a_id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -3822,7 +3822,7 @@ where
     anchors.insert(
         id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: content_hash,
         },
     );
@@ -3831,7 +3831,7 @@ where
             make_changeset(scope.clone(), vec![write]),
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -3840,7 +3840,7 @@ where
     // G2: BOTH backends raise the typed WorkingBandApply variant — no Backend(_)
     // escape hatch, no CasDrift ambiguity. A caller branches on this exact variant.
     assert!(
-        matches!(err, StorageError::WorkingBandApply { version_start } if version_start == working),
+        matches!(err, StorageError::WorkingBandApply { snapshot_start } if snapshot_start == working),
         "working-band reject must be the typed WorkingBandApply carrying the offender, got {err:?}"
     );
     let head = store
@@ -3848,7 +3848,7 @@ where
         .await
         .expect("HEAD after reject");
     assert_eq!(
-        head.version.version_start,
+        head.version.snapshot_start,
         Snapshot::new(1),
         "root untouched"
     );
@@ -3894,13 +3894,13 @@ where
     write.core.scope = Scope::Artifact(foreign);
     write.core.veracity = Some(1.0);
 
-    // STALE anchor (wrong version_start + wrong content) — the gate WOULD reject
+    // STALE anchor (wrong snapshot_start + wrong content) — the gate WOULD reject
     // with CasDrift if it ran first, so this proves the scope guard precedes it.
     let mut anchors = std::collections::BTreeMap::new();
     anchors.insert(
         id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(99),
+            expected_snapshot_start: Snapshot::new(99),
             expected_content_hash: HashHex::parse("dead0000dead0000").expect("hex"),
         },
     );
@@ -3909,7 +3909,7 @@ where
             make_changeset(scope.clone(), vec![write]),
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: Snapshot::new(99),
+                expected_snapshot_start: Snapshot::new(99),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -3929,7 +3929,7 @@ where
         .await
         .expect("HEAD after reject");
     assert_eq!(
-        head.version.version_start,
+        head.version.snapshot_start,
         Snapshot::new(1),
         "root untouched"
     );
@@ -3989,7 +3989,7 @@ where
     anchors.insert(
         id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(99),
+            expected_snapshot_start: Snapshot::new(99),
             expected_content_hash: HashHex::parse("dead0000dead0000").expect("hex"),
         },
     );
@@ -3998,7 +3998,7 @@ where
             make_changeset(scope.clone(), vec![write]),
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: Snapshot::new(99),
+                expected_snapshot_start: Snapshot::new(99),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -4015,7 +4015,7 @@ where
         .await
         .expect("HEAD after reject");
     assert_eq!(
-        head.version.version_start,
+        head.version.snapshot_start,
         Snapshot::new(1),
         "foreign root untouched"
     );
@@ -4055,7 +4055,7 @@ where
     anchors.insert(
         gated_id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: content_hash,
         },
     );
@@ -4064,7 +4064,7 @@ where
             make_changeset(scope.clone(), vec![unrelated]),
             CasExpectation {
                 node_id: gated_id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -4141,7 +4141,7 @@ where
     anchors.insert(
         root_id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: content_hash,
         },
     );
@@ -4150,19 +4150,19 @@ where
             cs,
             CasExpectation {
                 node_id: root_id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
         .await
         .expect_err("a working-band EDGE in a VeracityWrite batch must be rejected");
     assert!(
-        matches!(err, StorageError::WorkingBandApply { version_start } if version_start == working),
+        matches!(err, StorageError::WorkingBandApply { snapshot_start } if snapshot_start == working),
         "working-band EDGE must reject with typed WorkingBandApply, got {err:?}"
     );
     let head = store.get_node(&scope, &root_id).await.expect("HEAD");
     assert_eq!(
-        head.version.version_start,
+        head.version.snapshot_start,
         Snapshot::new(1),
         "root untouched by the rejected batch"
     );
@@ -4198,7 +4198,7 @@ where
             make_changeset(scope.clone(), vec![write]),
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite {
                     anchors: std::collections::BTreeMap::new(),
                 },
@@ -4212,7 +4212,7 @@ where
     );
     let head = store.get_node(&scope, &id).await.expect("HEAD");
     assert_eq!(
-        head.version.version_start,
+        head.version.snapshot_start,
         Snapshot::new(1),
         "root untouched"
     );
@@ -4253,7 +4253,7 @@ where
     anchors.insert(
         other_id,
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: make_node(&artifact, "amg-other", 1)
                 .core
                 .content_fingerprint(),
@@ -4264,7 +4264,7 @@ where
             make_changeset(scope.clone(), vec![write]),
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -4276,7 +4276,7 @@ where
     );
     let head = store.get_node(&scope, &id).await.expect("HEAD");
     assert_eq!(
-        head.version.version_start,
+        head.version.snapshot_start,
         Snapshot::new(1),
         "root untouched"
     );
@@ -4287,7 +4287,7 @@ where
     );
 }
 
-/// Weighted-graph port invariant (G3d — content drift): a same-`version_start`
+/// Weighted-graph port invariant (G3d — content drift): a same-`snapshot_start`
 /// in-place content re-apply (now permitted on BOTH backends) mutates the paper
 /// root's content WITHOUT advancing its snapshot; a stale-content veracity CAS
 /// must then fail LOUD on the `content_hash` anchor. Locks the content axis
@@ -4323,7 +4323,7 @@ where
         .await
         .expect("in-place content re-apply at v1");
 
-    // Veracity CAS from the stale read: version_start still matches (open row is
+    // Veracity CAS from the stale read: snapshot_start still matches (open row is
     // v1) but content drifted → LOUD CasDrift on the content anchor. Batch row
     // advances to v2, so the reject is the content anchor.
     let mut write = make_node(&artifact, "drift-root", 2);
@@ -4332,7 +4332,7 @@ where
     anchors.insert(
         id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: stale_hash,
         },
     );
@@ -4341,7 +4341,7 @@ where
             make_changeset(scope.clone(), vec![write]),
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -4352,7 +4352,7 @@ where
         "content drift must be CasDrift, got {err:?}"
     );
     let head = store.get_node(&scope, &id).await.expect("HEAD");
-    assert_eq!(head.version.version_start, Snapshot::new(1));
+    assert_eq!(head.version.snapshot_start, Snapshot::new(1));
     assert_eq!(head.core.veracity, None, "the rejected CAS set no veracity");
     assert_eq!(head.core.content.as_deref(), Some("mutated body"));
 }
@@ -4777,7 +4777,7 @@ where
     anchors.insert(
         id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: content_hash,
         },
     );
@@ -4786,7 +4786,7 @@ where
             make_changeset(scope.clone(), vec![open_row, closed_row]),
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -4800,11 +4800,11 @@ where
     // Zero writes: the seeded open v1 row and its veracity are byte-intact.
     let head = store.get_node(&scope, &id).await.expect("HEAD");
     assert_eq!(
-        head.version.version_start,
+        head.version.snapshot_start,
         Snapshot::new(1),
         "open row intact at v1"
     );
-    assert_eq!(head.version.version_end, None, "still open at HEAD");
+    assert_eq!(head.version.snapshot_end, None, "still open at HEAD");
     assert_eq!(
         head.core.veracity,
         Some(0.5),
@@ -4873,7 +4873,7 @@ where
     anchors.insert(
         id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: content_hash,
         },
     );
@@ -4882,7 +4882,7 @@ where
             cs,
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -4908,7 +4908,7 @@ where
         edges.len()
     );
     let head = store.get_node(&scope, &id).await.expect("HEAD");
-    assert_eq!(head.version.version_start, Snapshot::new(1), "root at v1");
+    assert_eq!(head.version.snapshot_start, Snapshot::new(1), "root at v1");
     assert_eq!(
         head.core.veracity,
         Some(0.5),
@@ -4951,7 +4951,7 @@ where
     anchors.insert(
         id.clone(),
         VeracityAnchor {
-            expected_version_start: Snapshot::new(1),
+            expected_snapshot_start: Snapshot::new(1),
             expected_content_hash: content_hash,
         },
     );
@@ -4960,7 +4960,7 @@ where
             cs,
             CasExpectation {
                 node_id: id.clone(),
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::VeracityWrite { anchors },
             },
         )
@@ -4973,7 +4973,7 @@ where
         "evict-in-veracity reject must be CasDrift, got {err:?}"
     );
     let head = store.get_node(&scope, &id).await.expect("HEAD");
-    assert_eq!(head.version.version_start, Snapshot::new(1), "root at v1");
+    assert_eq!(head.version.snapshot_start, Snapshot::new(1), "root at v1");
     assert_eq!(
         head.core.veracity,
         Some(0.5),
@@ -5042,7 +5042,7 @@ where
         .await;
     assert_eq!(edges.len(), 1, "exactly one open edge survives");
     assert_eq!(
-        edges[0].version.version_start,
+        edges[0].version.snapshot_start,
         Snapshot::new(2),
         "the seeded v2 edge is untouched by the rejected backward write"
     );
@@ -5117,12 +5117,12 @@ where
         .collect()
         .await;
     assert_eq!(edges.len(), 1, "the seeded edge is untouched");
-    assert_eq!(edges[0].version.version_start, Snapshot::new(2));
+    assert_eq!(edges[0].version.snapshot_start, Snapshot::new(2));
 }
 
 /// Port invariant (J5c — closed-row re-open keeps ONE row): an identity whose only
-/// row at a `version_start` is CLOSED, re-upserted OPEN at that same
-/// `version_start`, must REPLACE the closed row IN PLACE (the adapter's
+/// row at a `snapshot_start` is CLOSED, re-upserted OPEN at that same
+/// `snapshot_start`, must REPLACE the closed row IN PLACE (the adapter's
 /// `ON CONFLICT (… snapshot_start) DO UPDATE` keeps ONE row) — never leave a
 /// closed row AND a new open row at the same PK. Proven via an `At` read that
 /// would return TWO rows against the pre-fix double (which matched in-place only
@@ -5167,7 +5167,7 @@ where
         "the identity has no open row after the eviction close"
     );
 
-    // Re-upsert OPEN at the SAME version_start=2: must RE-OPEN the closed row in
+    // Re-upsert OPEN at the SAME snapshot_start=2: must RE-OPEN the closed row in
     // place, not push a second row at the same PK.
     store
         .apply(make_changeset(
@@ -5179,7 +5179,7 @@ where
 
     // HEAD is the re-opened v2 row.
     let head = store.get_node(&scope, &id).await.expect("HEAD reopened");
-    assert_eq!(head.version.version_start, Snapshot::new(2));
+    assert_eq!(head.version.snapshot_start, Snapshot::new(2));
 
     // An `At(2)` read returns EXACTLY ONE row for this identity — two rows (a stale
     // closed@[2,3) plus the open@[2,∞)) would both contain snapshot 2, exposing the
@@ -5448,7 +5448,7 @@ where
 }
 
 /// Port invariant (H4 — working-band on plain apply): the GENERAL write unit must
-/// reject a GDD working-band `version_start` (`>= SCALE`, off a committed `SCALE`
+/// reject a GDD working-band `snapshot_start` (`>= SCALE`, off a committed `SCALE`
 /// boundary) with the typed [`StorageError::WorkingBandApply`] on BOTH backends —
 /// it is exactly the residue the next ingest's `reconcile_working_band` would
 /// sweep, so accepting it is silent data loss. Working-band writes go through
@@ -5473,7 +5473,7 @@ where
         .await
         .expect_err("a working-band plain apply must be rejected through the port");
     assert!(
-        matches!(err, StorageError::WorkingBandApply { version_start } if version_start == working),
+        matches!(err, StorageError::WorkingBandApply { snapshot_start } if snapshot_start == working),
         "plain-apply working-band reject must be the typed WorkingBandApply, got {err:?}"
     );
 
@@ -5496,13 +5496,13 @@ where
 
 /// Port invariant (K1 — working-band on a window END, probe5): the GENERAL write
 /// unit must reject a node whose window CLOSES into a GDD working band (committed
-/// `version_start`, working-band `version_end` — `>= SCALE`, off a committed
+/// `snapshot_start`, working-band `snapshot_end` — `>= SCALE`, off a committed
 /// boundary) on BOTH backends, typed [`StorageError::WorkingBandApply`] carrying
 /// the offending END snapshot, ZERO writes. This is the probe5 shape: such a row
 /// is NOT the residue `reconcile_working_band` deletes — it is the committed row
-/// reconcile RESURRECTS (`version_end → NULL`), phantom-reopening a closed window
+/// reconcile RESURRECTS (`snapshot_end → NULL`), phantom-reopening a closed window
 /// the next ingest. FAILS against a pre-fix backend whose guard scans only
-/// `version_start`.
+/// `snapshot_start`.
 async fn apply_rejects_working_band_version_end_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -5527,7 +5527,7 @@ where
         .await
         .expect_err("a closed-into-working-band apply must be rejected through the port");
     assert!(
-        matches!(err, StorageError::WorkingBandApply { version_start } if version_start == working),
+        matches!(err, StorageError::WorkingBandApply { snapshot_start } if snapshot_start == working),
         "closed-into-working-band reject must be the typed WorkingBandApply carrying the END, got {err:?}"
     );
 
@@ -5556,12 +5556,12 @@ where
 
 /// Port invariant (K1 — EDGE window CLOSES into a working band): the general write
 /// unit must reject a batch whose EDGE window closes into a GDD working band
-/// (committed `version_start`, working-band `version_end`) on BOTH backends — typed
+/// (committed `snapshot_start`, working-band `snapshot_end`) on BOTH backends — typed
 /// [`StorageError::WorkingBandApply`] carrying the offending END, ZERO writes. The
-/// adapter's `reject_working_band` chains `e.version.version_end`; dropping that
+/// adapter's `reject_working_band` chains `e.version.snapshot_end`; dropping that
 /// chain (the surviving mutant) lets a closed-into-working-band EDGE — the row the
-/// next ingest's `reconcile_working_band` RESURRECTS (`version_end → NULL`),
-/// phantom-reopening a closed edge window — slip past `version_start`-only scan.
+/// next ingest's `reconcile_working_band` RESURRECTS (`snapshot_end → NULL`),
+/// phantom-reopening a closed edge window — slip past `snapshot_start`-only scan.
 /// Node arm is covered by the sibling test; this locks the EDGE end explicitly.
 async fn apply_rejects_working_band_edge_version_end_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -5604,7 +5604,7 @@ where
         .await
         .expect_err("an edge closed into the working band must be rejected through the port");
     assert!(
-        matches!(err, StorageError::WorkingBandApply { version_start } if version_start == working),
+        matches!(err, StorageError::WorkingBandApply { snapshot_start } if snapshot_start == working),
         "closed-into-working-band EDGE reject must be typed WorkingBandApply carrying the END, got {err:?}"
     );
 
@@ -5773,8 +5773,8 @@ where
 
 /// Port invariant (D2 — `SnapshotWindow` write-path validation, NODE): the
 /// GENERAL write unit must reject a node whose version window is structurally
-/// invalid — a backward-CLOSED window (`version_end <= version_start`) OR a
-/// NEGATIVE `version_start` (`i64::MIN` included) — with the typed
+/// invalid — a backward-CLOSED window (`snapshot_end <= snapshot_start`) OR a
+/// NEGATIVE `snapshot_start` (`i64::MIN` included) — with the typed
 /// [`StorageError::Validation`] on BOTH backends, ZERO writes. Rides
 /// `ChangeSet::validate` → `Node::validate` → `SnapshotWindow::validate`. Serde /
 /// struct-literal construction bypasses `SnapshotWindow::open`/`close`, so this
@@ -5795,8 +5795,8 @@ where
     store.ensure_schema().await.expect("ensure_schema");
     let mut node = make_node(&artifact, "backward-window", 1);
     node.version = SnapshotWindow {
-        version_start: Snapshot::new(5),
-        version_end: Some(Snapshot::new(3)),
+        snapshot_start: Snapshot::new(5),
+        snapshot_end: Some(Snapshot::new(3)),
     };
     let err = store
         .apply(make_changeset(scope.clone(), vec![node]))
@@ -5825,13 +5825,13 @@ where
         nodes.len()
     );
 
-    // (b) NEGATIVE version_start at the i64::MIN extreme.
+    // (b) NEGATIVE snapshot_start at the i64::MIN extreme.
     let store = mk().await;
     store.ensure_schema().await.expect("ensure_schema");
     let mut node = make_node(&artifact, "min-window", 1);
     node.version = SnapshotWindow {
-        version_start: Snapshot::new(i64::MIN),
-        version_end: None,
+        snapshot_start: Snapshot::new(i64::MIN),
+        snapshot_end: None,
     };
     let err = store
         .apply(make_changeset(scope.clone(), vec![node]))
@@ -5893,8 +5893,8 @@ where
         span: None,
         // Otherwise well-formed — the ONLY fault is the backward window.
         version: SnapshotWindow {
-            version_start: Snapshot::new(5),
-            version_end: Some(Snapshot::new(3)),
+            snapshot_start: Snapshot::new(5),
+            snapshot_end: Some(Snapshot::new(3)),
         },
     });
     let err = store
@@ -6635,7 +6635,7 @@ where
     );
 }
 
-/// F2 port invariant (F-NEW-2): a WORKING-band row (`version_start % SCALE !=
+/// F2 port invariant (F-NEW-2): a WORKING-band row (`snapshot_start % SCALE !=
 /// 0`, an in-flight GDD edit) is INVISIBLE to every committed-range/history
 /// comparator (`Before`/`AtOrBefore`/`After`/`AtOrAfter`) yet still VISIBLE to
 /// the EXACT `At(working)` read. Locked HERE, in the port suite, so ANY adapter
@@ -6713,7 +6713,7 @@ where
         }
     };
 
-    // The working row's version_start (1·SCALE+5) falls inside each committed
+    // The working row's snapshot_start (1·SCALE+5) falls inside each committed
     // window, yet is excluded as working-band — only the committed row returns.
     for (pred, label) in [
         (
@@ -7063,7 +7063,7 @@ where
     let mut target = make_node(&artifact, "distinctive-search-target-xyz123", 1);
     target.core.content = Some("eligible initial embedding content".to_string());
     let target_id = target.core.id.clone();
-    let initial_snapshot = target.version.version_start;
+    let initial_snapshot = target.version.snapshot_start;
     let initial_fingerprint = target.core.content_fingerprint();
     store
         .apply(make_changeset(scope.clone(), vec![target]))
@@ -7111,7 +7111,7 @@ where
                     vec![EmbeddingWrite {
                         node_id: target_id.clone(),
                         facet: EmbeddingFacet::Content,
-                        expected_version_start: initial_snapshot,
+                        expected_snapshot_start: initial_snapshot,
                         expected_content_fingerprint: initial_fingerprint,
                         outcome: EmbeddingOutcome::Embedded(embedding.clone()),
                     }],
@@ -7133,7 +7133,7 @@ where
             // invent vector lineage beyond the graph node it derives from.
             let mut advanced = make_node(&artifact, "distinctive-search-target-xyz123", 2);
             advanced.core.content = Some("eligible advanced embedding content".to_string());
-            let advanced_snapshot = advanced.version.version_start;
+            let advanced_snapshot = advanced.version.snapshot_start;
             let advanced_fingerprint = advanced.core.content_fingerprint();
             store
                 .apply(make_changeset(scope.clone(), vec![advanced]))
@@ -7151,7 +7151,7 @@ where
                     vec![EmbeddingWrite {
                         node_id: target_id.clone(),
                         facet: EmbeddingFacet::Content,
-                        expected_version_start: advanced_snapshot,
+                        expected_snapshot_start: advanced_snapshot,
                         expected_content_fingerprint: advanced_fingerprint,
                         outcome: EmbeddingOutcome::Embedded(superseding.clone()),
                     }],
@@ -7340,7 +7340,7 @@ where
         .await
         .expect("the scope-B row must survive a scope-A eviction");
     assert_eq!(
-        b_head.version.version_start, committed,
+        b_head.version.snapshot_start, committed,
         "a scope-A eviction must not close a same-path row under scope B"
     );
     let b_edges: Vec<_> = store
@@ -7360,7 +7360,7 @@ where
 
 /// Port invariant (F-D1-2 item 2, sol-5 construction B — the re-add skip is
 /// OUTCOME-AWARE): a batch that BOTH evicts a `file_path` AND carries a
-/// PRE-CLOSED (`version_end` set) row for a node under that path must still let
+/// PRE-CLOSED (`snapshot_end` set) row for a node under that path must still let
 /// eviction retire the node AND close its incident edges. The pre-fix id-only
 /// re-add set counted the pre-closed row as "re-added", skipping the node in
 /// `evict_paths` so it never entered the evicted set — leaving an incident edge
@@ -7406,7 +7406,7 @@ where
 
     // Evict src/lib.rs in a batch whose ONLY content is a PRE-CLOSED [c2,c3) row
     // for `victim` — a historical restatement, NOT a re-open. batch_version = c2
-    // (the max version_start), forward of the open c1 row.
+    // (the max snapshot_start), forward of the open c1 row.
     let mut restate = make_located_node(&artifact, "pcr-victim", c2.value(), REGION_HEX);
     restate.version = SnapshotWindow::open(c2).close(c3).expect("close [c2,c3)");
     let mut evict = make_changeset(scope.clone(), vec![restate]);
@@ -8185,8 +8185,8 @@ async fn eviction_reingest_deps_package_drops_depends_on_edge_closes_it_through_
 
 /// Port invariant (fixB / sol-d1-8 — `windows_closed` honest count): a plain
 /// `apply` that RE-STATES a node's currently-OPEN window as PRE-CLOSED at the
-/// SAME `version_start` closes that window via the ON CONFLICT upsert (the open
-/// row's `version_end` NULL → set). `ApplyReport.windows_closed` must COUNT that
+/// SAME `snapshot_start` closes that window via the ON CONFLICT upsert (the open
+/// row's `snapshot_end` NULL → set). `ApplyReport.windows_closed` must COUNT that
 /// real open→closed transition — pre-fix `close_open_node_window` returned 0 on
 /// its same-start branch, silently UNDER-reporting the close. Both backends.
 async fn samestart_preclosed_restatement_counts_windows_closed_through_the_port<S, F, Fut>(mk: &F)
@@ -8338,7 +8338,7 @@ where
 /// Port invariant (restated NODE closes ADJACENT, never
 /// overlapping): a batch that EVICTS a path AND re-states the evicted identity
 /// with a PRE-CLOSED window `[c2,c3)` alongside a HIGHER sibling@c5 must close the
-/// victim's prior open `[c1, ...)` window at the RESTATEMENT's `version_start` (c2),
+/// victim's prior open `[c1, ...)` window at the RESTATEMENT's `snapshot_start` (c2),
 /// NOT the batch MAX (c5). The pre-fix blanket close left `[c1, c5)` open while the
 /// upsert landed `[c2, c3)` INSIDE it — TWO windows at as_of c2 (PROBE-A/B). Both
 /// backends now resolve EXACTLY ONE window at every as_of.
@@ -8414,7 +8414,7 @@ where
 /// edge analog of the node overlap guard. A batch that evicts an endpoint node AND
 /// re-states the incident edge with a PRE-CLOSED window `[c2,c3)` alongside a
 /// higher sibling@c5 must close the edge's prior open `[c1, ...)` window at the
-/// restatement's `version_start` (c2), NOT the batch MAX (c5). Pre-fix left
+/// restatement's `snapshot_start` (c2), NOT the batch MAX (c5). Pre-fix left
 /// `[c1,c5)` open while `apply_edge` upserted `[c2,c3)` inside it → 2 windows at
 /// as_of c2. Both backends now resolve EXACTLY ONE window at every as_of.
 async fn eviction_preclosed_restatement_edge_no_overlap_through_the_port<S, F, Fut>(mk: &F)
@@ -8490,7 +8490,7 @@ where
 /// false-loud asymmetry killer. A batch `{evict path, restate victim[c2,c3),
 /// restate incident edge[c2,c3)}` whose victim/edge open rows ALREADY START at c2
 /// must SUCCEED — the eviction's per-identity `close_at` equals the open row's own
-/// `version_start` (c2), so there is NO forward window to close; the restatement's
+/// `snapshot_start` (c2), so there is NO forward window to close; the restatement's
 /// in-place upsert owns the row. Pre-fix `evict_paths`/`close_incident_edges`
 /// unconditionally called `close(c2)` on `open(c2)` → false `NonForwardVersion`
 /// reject, while the IDENTICAL batch WITHOUT `evict_file_paths` succeeds via the
@@ -8539,7 +8539,7 @@ where
 
     // Batch: evict src/lib.rs + PRE-CLOSED same-start restatement of victim AND the
     // incident edge at [c2,c3). No higher sibling — batch MAX is c2, so the evict
-    // `close_at` for both is c2, EQUAL to the open rows' `version_start`.
+    // `close_at` for both is c2, EQUAL to the open rows' `snapshot_start`.
     let mut restated = make_located_node(&artifact, "victim", c2.value(), REGION_HEX);
     restated.version = SnapshotWindow::open(c2).close(c3).expect("close c2 at c3");
     let mut reingest = make_changeset(scope.clone(), vec![restated]);
@@ -8618,11 +8618,11 @@ where
         "incident edge resolves EXACTLY one window at committed(2)"
     );
     assert_eq!(
-        at_two[0].version.version_start, c2,
+        at_two[0].version.snapshot_start, c2,
         "edge window starts at c2"
     );
     assert_eq!(
-        at_two[0].version.version_end,
+        at_two[0].version.snapshot_end,
         Some(c3),
         "edge window is the restated [c2,c3) — nothing left open"
     );
@@ -8658,7 +8658,7 @@ where
             cs,
             CasExpectation {
                 node_id: gated,
-                expected_version_start: Snapshot::new(1),
+                expected_snapshot_start: Snapshot::new(1),
                 intent: CasIntent::Structural {
                     expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
                 },
@@ -8716,7 +8716,7 @@ where
         .get_node(&scope, &under.core.id)
         .await
         .expect("the v5 row must survive the rejected eviction");
-    assert_eq!(head.version.version_start, Snapshot::new(v5));
+    assert_eq!(head.version.snapshot_start, Snapshot::new(v5));
     assert!(
         matches!(
             store
@@ -8780,7 +8780,7 @@ where
     });
     let expect = CasExpectation {
         node_id: gated.core.id.clone(),
-        expected_version_start: Snapshot::new(committed),
+        expected_snapshot_start: Snapshot::new(committed),
         intent: CasIntent::Structural {
             expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
         },
@@ -8790,18 +8790,18 @@ where
         .await
         .expect_err("a Structural CAS with a working-band edge must be rejected");
     assert!(
-        matches!(err, StorageError::WorkingBandApply { version_start } if version_start == working),
+        matches!(err, StorageError::WorkingBandApply { snapshot_start } if snapshot_start == working),
         "working-band edge reject is typed WorkingBandApply carrying the offender, got {err:?}"
     );
 }
 
 /// Port invariant (AF7(c), F-D1-2 item 1 — a Structural CAS rejects an edge closed
 /// INTO a working band): the Structural arm's edge guard scans BOTH window ends,
-/// not just `version_start`. A committed-`version_start` edge whose `version_end`
+/// not just `snapshot_start`. A committed-`snapshot_start` edge whose `snapshot_end`
 /// lands in a GDD working band is the reconcile-RESURRECTION shape (the next
 /// ingest would re-open the closed window) — it must reject LOUD with ZERO writes
 /// on BOTH backends. The pre-existing START-offender test could not catch a
-/// regression that dropped the `version_end` leg of the Structural-CAS edge scan;
+/// regression that dropped the `snapshot_end` leg of the Structural-CAS edge scan;
 /// this END-offender test locks it.
 async fn structural_cas_rejects_working_band_edge_version_end_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -8854,7 +8854,7 @@ where
     });
     let expect = CasExpectation {
         node_id: gated.core.id.clone(),
-        expected_version_start: Snapshot::new(committed),
+        expected_snapshot_start: Snapshot::new(committed),
         intent: CasIntent::Structural {
             expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
         },
@@ -8864,7 +8864,7 @@ where
         .await
         .expect_err("a Structural CAS with an edge closed into the working band must be rejected");
     assert!(
-        matches!(err, StorageError::WorkingBandApply { version_start } if version_start == working_end),
+        matches!(err, StorageError::WorkingBandApply { snapshot_start } if snapshot_start == working_end),
         "closed-into-working-band edge reject is typed WorkingBandApply carrying the END, got {err:?}"
     );
 }
@@ -9128,13 +9128,13 @@ where
     anchors.insert(
         root_id.clone(),
         VeracityAnchor {
-            expected_version_start: committed,
+            expected_snapshot_start: committed,
             expected_content_hash: root_hash,
         },
     );
     let expect = CasExpectation {
         node_id: root_id.clone(),
-        expected_version_start: committed,
+        expected_snapshot_start: committed,
         intent: CasIntent::VeracityWrite { anchors },
     };
     let err = store
@@ -9153,7 +9153,7 @@ where
         .await
         .expect("sibling working row survives the rejected veracity write");
     assert!(
-        sib_head.version.version_start.is_working(),
+        sib_head.version.snapshot_start.is_working(),
         "the live working sibling row must not be closed into the committed band"
     );
     let root_head = store
@@ -9228,7 +9228,7 @@ where
         .await
         .expect("working row survives the rejected apply");
     assert!(
-        head.version.version_start.is_working(),
+        head.version.snapshot_start.is_working(),
         "the live working row must not be closed into the committed band"
     );
 }
@@ -9383,13 +9383,13 @@ where
         .await
         .expect("working row survives the rejected eviction");
     assert!(
-        head.version.version_start.is_working(),
+        head.version.snapshot_start.is_working(),
         "the live working row must not be evicted into the committed band"
     );
 }
 
 /// AF7(h) STRUCTURAL-CAS clobber: a structural `apply_cas` whose
-/// `expected_version_start` EQUALS a LIVE working open row's snapshot (the TOCTOU
+/// `expected_snapshot_start` EQUALS a LIVE working open row's snapshot (the TOCTOU
 /// where the caller already read the working value) must typed-REJECT
 /// (`CasDrift`) on the working-band guard BEFORE the version-equality check —
 /// otherwise the equal snapshots pass and the structural write closes the live
@@ -9428,7 +9428,7 @@ where
         Err(other) => panic!("unexpected advance_working error: {other}"),
     };
 
-    // A structural CAS whose expected_version_start EQUALS the live working
+    // A structural CAS whose expected_snapshot_start EQUALS the live working
     // snapshot: the version-equality check passes, so ONLY the working-band guard
     // stops the clobber. Post-fix: CasDrift.
     let node3 = make_located_node(
@@ -9439,7 +9439,7 @@ where
     );
     let expect = CasExpectation {
         node_id: id.clone(),
-        expected_version_start: working,
+        expected_snapshot_start: working,
         intent: CasIntent::Structural {
             expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
         },
@@ -9457,13 +9457,13 @@ where
         .await
         .expect("working row survives the rejected structural CAS");
     assert!(
-        head.version.version_start.is_working(),
+        head.version.snapshot_start.is_working(),
         "the live working row must not be closed into the committed band"
     );
 }
 
 /// Port invariant (W11-5e — the PRE-CLOSED WORKING-END door): a
-/// `Structural` `apply_cas` carrying a caller-supplied NODE whose `version_end`
+/// `Structural` `apply_cas` carrying a caller-supplied NODE whose `snapshot_end`
 /// lands in a GDD working band typed-REJECTS (`CasDrift`) with ZERO writes on
 /// BOTH backends. The Structural arm EXEMPTS working-band node OPENs (the legit
 /// first-edit mint), which left the caller-supplied working-band node CLOSE as
@@ -9473,7 +9473,7 @@ where
 /// generated close legs / `advance_working_set`, never a caller payload — this
 /// locks that class as illegal at the port (the SQLite adapter's
 /// `reject_structural_pre_closed_working_end`). Minimal
-/// `sol_b/sol_d` shape: committed `version_start`, working `version_end`.
+/// `sol_b/sol_d` shape: committed `snapshot_start`, working `snapshot_end`.
 async fn structural_cas_rejects_working_band_node_end_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -9514,7 +9514,7 @@ where
     );
     let expect = CasExpectation {
         node_id: gated.core.id.clone(),
-        expected_version_start: Snapshot::new(committed),
+        expected_snapshot_start: Snapshot::new(committed),
         intent: CasIntent::Structural {
             expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
         },
@@ -9548,7 +9548,7 @@ where
         .await
         .expect("gated HEAD survives the rejected CAS");
     assert!(
-        head.version.is_open() && head.version.version_start.value() == committed,
+        head.version.is_open() && head.version.snapshot_start.value() == committed,
         "the gated node's committed HEAD is untouched by the rejected batch"
     );
 }
@@ -9615,7 +9615,7 @@ async fn structural_cas_compound_working_end_node_and_edge_is_casdrift_through_t
     });
     let expect = CasExpectation {
         node_id: gated.core.id.clone(),
-        expected_version_start: Snapshot::new(committed),
+        expected_snapshot_start: Snapshot::new(committed),
         intent: CasIntent::Structural {
             expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
         },

@@ -126,8 +126,8 @@ fn receipt(item: &NodeId, who: &str, stage: &str, at: Snapshot) -> (Node, Edge) 
 fn closed(node: &Node, at: Snapshot) -> Node {
     let mut node = node.clone();
     node.version = SnapshotWindow {
-        version_start: node.version.version_start,
-        version_end: Some(at),
+        snapshot_start: node.version.snapshot_start,
+        snapshot_end: Some(at),
     };
     node
 }
@@ -388,8 +388,8 @@ async fn one_new_item_among_many_costs_the_same_at_100_and_5000() {
 fn closed_edge(edge: &Edge, at: Snapshot) -> Edge {
     let mut edge = edge.clone();
     edge.version = SnapshotWindow {
-        version_start: edge.version.version_start,
-        version_end: Some(at),
+        snapshot_start: edge.version.snapshot_start,
+        snapshot_end: Some(at),
     };
     edge
 }
@@ -635,7 +635,7 @@ async fn a_legacy_projection_answers_while_ready_and_the_json_still_filters_once
             addressed.generation,
             &[WorkAddressedRoute {
                 node_id: id("card/p"),
-                version_start: s1,
+                snapshot_start: s1,
                 validation_content: "{}".into(),
                 recipients: vec!["R".into()],
             }],
@@ -653,7 +653,7 @@ async fn a_legacy_projection_answers_while_ready_and_the_json_still_filters_once
             receipts.generation,
             &[WorkReceiptRoute {
                 node_id: receipt_id(&id("card/p"), "Q", "delivered"),
-                version_start: s2,
+                snapshot_start: s2,
                 recipient: "R".into(),
             }],
         )

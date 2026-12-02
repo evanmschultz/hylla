@@ -584,7 +584,7 @@ async fn placement_authors(prior: &str, mover: &str, case: PlacementCase) {
             assert!(
                 history_after
                     .iter()
-                    .any(|v| v.node == after && v.window.version_end.is_none())
+                    .any(|v| v.node == after && v.window.snapshot_end.is_none())
             );
             assert_eq!(order_of(&s, "backlog").await, std::slice::from_ref(&b.id));
             assert_eq!(

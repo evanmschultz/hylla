@@ -879,7 +879,7 @@ async fn publish(vectors: &BoardVectors, outcomes: Vec<(Node, EmbeddingOutcome)>
         .map(|(row, outcome)| EmbeddingWrite {
             node_id: row.core.id.clone(),
             facet: EmbeddingFacet::Content,
-            expected_version_start: row.version.version_start,
+            expected_snapshot_start: row.version.snapshot_start,
             expected_content_fingerprint: row.core.content_fingerprint(),
             outcome,
         })
@@ -1692,7 +1692,7 @@ async fn a_stored_change_line_vector_never_scores() {
         vec![EmbeddingWrite {
             node_id: line.clone(),
             facet: EmbeddingFacet::Content,
-            expected_version_start: row.version.version_start,
+            expected_snapshot_start: row.version.snapshot_start,
             expected_content_fingerprint: row.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(pull),
         }],
@@ -1832,7 +1832,7 @@ async fn a_stored_comment_vector_never_scores_while_comments_are_off() {
         vec![EmbeddingWrite {
             node_id: comment.id.clone(),
             facet: EmbeddingFacet::Content,
-            expected_version_start: row.version.version_start,
+            expected_snapshot_start: row.version.snapshot_start,
             expected_content_fingerprint: row.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(pull),
         }],
@@ -2326,7 +2326,7 @@ async fn a_search_never_returns_another_branchs_or_projects_cards_or_comments() 
             .map(|node| EmbeddingWrite {
                 node_id: node.core.id.clone(),
                 facet: EmbeddingFacet::Content,
-                expected_version_start: node.version.version_start,
+                expected_snapshot_start: node.version.snapshot_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: EmbeddingOutcome::Embedded(pull.clone()),
             })

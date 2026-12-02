@@ -123,7 +123,7 @@ async fn a_copy_of_a_file_on_the_card_lands_with_its_comment_in_one_write() {
     assert_eq!(work.copy_of(&original.id).await.expect("read"), None);
     let comment_at = work.node_version(&said.id).await.expect("v").window;
     let copy_at = work.node_version(&files[0].id).await.expect("v").window;
-    assert_eq!(comment_at.version_start, copy_at.version_start);
+    assert_eq!(comment_at.snapshot_start, copy_at.snapshot_start);
 
     let head = work.head().await.expect("head");
     assert_eq!(

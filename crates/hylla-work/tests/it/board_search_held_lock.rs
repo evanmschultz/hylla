@@ -147,7 +147,7 @@ async fn store_card_vectors(work: &WorkGraph, cascade: &Cascade) {
             EmbeddingWrite {
                 node_id: row.core.id.clone(),
                 facet: EmbeddingFacet::Content,
-                expected_version_start: row.version.version_start,
+                expected_snapshot_start: row.version.snapshot_start,
                 expected_content_fingerprint: row.core.content_fingerprint(),
                 outcome: EmbeddingOutcome::Embedded(bag_of_words_vector(
                     &format!("{TITLE}\n\n{body}"),

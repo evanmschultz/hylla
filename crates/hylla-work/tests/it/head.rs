@@ -794,7 +794,7 @@ async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projecti
                             state.generation,
                             &[hylla_storage::WorkAddressedRoute {
                                 node_id: item.id.clone(),
-                                version_start: card_row.version.version_start,
+                                snapshot_start: card_row.version.snapshot_start,
                                 validation_content: card_row.core.content.expect("content"),
                                 recipients: vec!["reader".into()]
                             }]
@@ -2718,7 +2718,7 @@ async fn addressed_route(
         .expect("row");
     hylla_storage::WorkAddressedRoute {
         node_id: id.clone(),
-        version_start: row.version.version_start,
+        snapshot_start: row.version.snapshot_start,
         validation_content: row.core.content.expect("content"),
         recipients: vec!["reader".into()],
     }
@@ -2736,7 +2736,7 @@ async fn receipt_route(
         .expect("row");
     hylla_storage::WorkReceiptRoute {
         node_id: id.clone(),
-        version_start: row.version.version_start,
+        snapshot_start: row.version.snapshot_start,
         recipient: recipient.into(),
     }
 }
@@ -3781,7 +3781,7 @@ async fn refresh_does_not_read_foreign_scope_windows() {
     edge.scope = Scope::Artifact(foreign.clone());
     edge.from = first.core.id.clone();
     edge.to = second.core.id.clone();
-    edge.version = hylla_model::SnapshotWindow::open(first.version.version_start)
+    edge.version = hylla_model::SnapshotWindow::open(first.version.snapshot_start)
         .close(Snapshot::new(old.value() + Snapshot::SCALE * 2))
         .expect("closed edge");
     first.version = edge.version;
@@ -3880,7 +3880,7 @@ async fn compact_card_facts_match_pinned_activity_without_mapping_thread_payload
         .version(&a.id)
         .expect("first version")
         .window
-        .version_start;
+        .snapshot_start;
     let question = work
         .create(
             NewWorkNode {
@@ -3983,7 +3983,7 @@ async fn compact_card_facts_match_pinned_activity_without_mapping_thread_payload
                 .version(&fact.id)
                 .expect("version")
                 .window
-                .version_start
+                .snapshot_start
         );
     }
     assert_eq!(

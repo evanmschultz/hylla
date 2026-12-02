@@ -2315,7 +2315,7 @@ mod tests {
             .map(|n| hylla_storage::EmbeddingWrite {
                 node_id: n.core.id.clone(),
                 facet: hylla_storage::EmbeddingFacet::Content,
-                expected_version_start: n.version.version_start,
+                expected_snapshot_start: n.version.snapshot_start,
                 expected_content_fingerprint: n.core.content_fingerprint(),
                 // The server's test embedder answers every query with this
                 // vector, so both nodes sit at the same distance from it.

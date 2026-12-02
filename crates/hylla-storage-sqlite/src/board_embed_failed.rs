@@ -20,7 +20,7 @@ use crate::{SqliteError, SqliteStorage};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardEmbedFailed {
     pub node_id: NodeId,
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     /// Failed tries counted.
     pub tries: u32,
     /// The class of the last failure, as the worker stored it.
@@ -85,7 +85,7 @@ impl SqliteStorage {
             Some(row) => (
                 row.failed_at_ms,
                 row.node_id.as_str().to_owned(),
-                row.version_start.value(),
+                row.snapshot_start.value(),
             ),
             None => (i64::MIN, String::new(), i64::MIN),
         };
@@ -107,7 +107,7 @@ impl SqliteStorage {
                     let tries: i64 = row.get(2)?;
                     page.push(BoardEmbedFailed {
                         node_id: crate::reads::parse_node_id(&row.get::<_, String>(0)?)?,
-                        version_start: Snapshot::new(row.get(1)?),
+                        snapshot_start: Snapshot::new(row.get(1)?),
                         tries: u32::try_from(tries).map_err(|_| {
                             SqliteError::CorruptRow(format!("board_embed_queue tries {tries}"))
                         })?,

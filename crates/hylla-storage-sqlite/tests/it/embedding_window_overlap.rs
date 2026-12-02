@@ -1,7 +1,7 @@
 //! ROUTE-RANGING oracle for the `node_embeddings` non-overlap property.
 //!
 //! Nothing in the schema forbids overlapping windows: the primary key includes
-//! `version_start`, so two rows for one identity at different starts are legal
+//! `snapshot_start`, so two rows for one identity at different starts are legal
 //! storage, and the table's only CHECKs are on the facet and the vector's
 //! width. The property is produced by writers — a close paired
 //! with an open inside one `IMMEDIATE` transaction, anchored to the node's open
@@ -101,7 +101,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
     EmbeddingWrite {
         node_id: node.core.id.clone(),
         facet: EmbeddingFacet::Content,
-        expected_version_start: node.version.version_start,
+        expected_snapshot_start: node.version.snapshot_start,
         expected_content_fingerprint: node.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(probe_vec()),
     }

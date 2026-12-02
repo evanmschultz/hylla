@@ -257,7 +257,7 @@ impl World {
         }
     }
 
-    /// `version_start` of every OPEN summary-facet row of `node`, enumerated.
+    /// `snapshot_start` of every OPEN summary-facet row of `node`, enumerated.
     fn open_summary_vectors(&self, node: &NodeId) -> Vec<i64> {
         rusqlite::Connection::open(self.db.as_std_path())
             .expect("setup: open corpus file")
@@ -313,7 +313,7 @@ fn summary(node: &Node) -> Option<&str> {
 fn assert_one_live_summary_vector(world: &World, node: &Node, text: &str, why: &str) {
     assert_eq!(
         world.open_summary_vectors(&node.core.id),
-        vec![node.version.version_start.value()],
+        vec![node.version.snapshot_start.value()],
         "{why}: exactly one open summary vector, on the live generation"
     );
     assert_eq!(
@@ -355,7 +355,7 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
 
     let kept = world.node_named("alpha").await;
     assert_eq!(
-        kept.version.version_start, alpha.version.version_start,
+        kept.version.snapshot_start, alpha.version.snapshot_start,
         "`alpha.rs` is unchanged under the same declaration, so its row is kept"
     );
     assert_eq!(
@@ -402,7 +402,7 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         "`alpha` depends on nothing that changed, so it keeps its summary"
     );
     assert_ne!(
-        carried.version.version_start, alpha.version.version_start,
+        carried.version.snapshot_start, alpha.version.snapshot_start,
         "precondition: another model keeps no row, so `alpha` opened a new generation"
     );
     assert_one_live_summary_vector(&world, &carried, &alpha_summary, "the carried `alpha`");
@@ -415,7 +415,7 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
     assert!(
         summarised
             .iter()
-            .all(|n| n.version.version_start == carried.version.version_start),
+            .all(|n| n.version.snapshot_start == carried.version.snapshot_start),
         "precondition: every summary at HEAD was carried onto this ingest: {summarised:?}"
     );
     assert_eq!(

@@ -451,7 +451,7 @@ mod tests {
     /// fixture takes the `advance_working_set` leg.
     ///
     /// WHY band 2 exists: at a `committed(1)` pin the overlay at `working(1,1)` is
-    /// already excluded by the window's `version_start <= pin` arm, so that pin
+    /// already excluded by the window's `snapshot_start <= pin` arm, so that pin
     /// cannot tell the band clause apart from ordinary window ordering. A pin
     /// ABOVE the overlay's start is what puts the band clause in reach; which
     /// exclusion actually fires is pinned down by the stored-start assertion
@@ -516,9 +516,9 @@ mod tests {
             .await
             .expect("stored overlay read");
         assert!(
-            stored.version.version_start.value() < Snapshot::committed(2).unwrap().value(),
+            stored.version.snapshot_start.value() < Snapshot::committed(2).unwrap().value(),
             "the stored overlay must start BELOW the committed(2) pin, or the band clause is not the sole exclusion: {:?}",
-            stored.version.version_start
+            stored.version.snapshot_start
         );
 
         // Band 2 lands AFTER the overlay opened: `advance_working_set` binds a

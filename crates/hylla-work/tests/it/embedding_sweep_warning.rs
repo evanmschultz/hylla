@@ -75,7 +75,7 @@ async fn work_db_opens_with_a_corrupt_embedding_row_and_carries_the_warning() {
         (
             row.artifact_id.as_str(),
             row.node_id.as_str(),
-            row.version_start
+            row.snapshot_start
         ),
         (ARTIFACT, NODE, start)
     );

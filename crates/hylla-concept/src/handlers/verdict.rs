@@ -974,7 +974,7 @@ pub async fn record_verdict(
             },
             CasExpectation {
                 node_id: record_id.clone(),
-                expected_version_start: ANALOGY_VERSION,
+                expected_snapshot_start: ANALOGY_VERSION,
                 intent: CasIntent::InitializeContent {
                     expected: InitializeContentExpected::Missing,
                     requires_open: std::collections::BTreeSet::new(),
