@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
- * THE TERMINAL SESSIONS ON THE REAL DESKTOP APP (DL-429, DL-462, DL-435): the
+ * THE TERMINAL SESSIONS ON THE REAL DESKTOP APP: the
  * Settings list of every terminal the app's terminal service runs, naming one
  * there with Enter, a name past the declared limit refused by name, an
  * invisible format character refused by its code point, Cancel taking the
@@ -20,7 +20,7 @@ import { OPEN_PALETTE, WebDriver } from "./webdriver";
  *
  * Opt-in, as every test that opens a window is: it needs a desktop built with
  * the `wdio` feature, running in the background. Without that it reports
- * SKIP. The gate runs this file through `src-tauri/tests/real_app_terminals.rs`,
+ * SKIP. The gate runs this file through `src-tauri/tests/it/real_app_terminals.rs`,
  * on an app of its own: it takes that app's focus and windows.
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
@@ -575,7 +575,7 @@ describe.skipIf(WEBDRIVER === undefined)(
 
       // The one showing, with its program still running, closed from
       // Settings after a confirm that says what happens to it: a close goes
-      // everywhere (DL-685 item 2).
+      // everywhere.
       const tabsBefore = await wd.run<number>(
         "return document.querySelectorAll('[data-tab-activation]').length;",
       );

@@ -87,29 +87,29 @@ deadline = { max-threads = 1 }
 # The board-size budgets: the 3500-card read budget and the write cost take 40 to 70 s under load,
 # close to the kill; the 500-card read and the seed check share their fixture.
 [[profile.default.overrides]]
-filter = 'package(=hylla-work) & binary(=board_size_budget)'
+filter = 'package(=hylla-work) & binary(=it) & test(/^board_size_budget::/)'
 test-group = 'timing'
 
 # Deadline: each search must answer within 2 s while work.db is held.
 [[profile.default.overrides]]
-filter = 'package(=hylla-work) & binary(=board_search_held_lock)'
+filter = 'package(=hylla-work) & binary(=it) & test(/^board_search_held_lock::/)'
 test-group = 'deadline'
 
 # Run delayed-provider and cold/warm search measurements in the timing group.
 [[profile.default.overrides]]
-filter = '''package(=hylla-work) & binary(=board_search) & (
-    test(=board_search_timing::a_delayed_provider_costs_a_mixed_search_one_query_call_cold_or_warm)
-    | test(=board_search_timing::immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards)
+filter = '''package(=hylla-work) & binary(=it) & (
+    test(=board_search::board_search_timing::a_delayed_provider_costs_a_mixed_search_one_query_call_cold_or_warm)
+    | test(=board_search::board_search_timing::immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards)
 )'''
 test-group = 'timing'
 
 # Search cost across board sizes: each builds several large boards and measures the rows or steps
 # a search reads; one reached the 90 s kill under load.
 [[profile.default.overrides]]
-filter = '''package(=hylla-work) & binary(=board_search_narrow) & (
-    test(=a_keyword_search_costs_what_its_hits_name_on_any_board_size)
-    | test(=a_compact_keyword_search_costs_what_its_hits_name_on_any_board_size)
-    | test(=a_keyword_search_reads_what_it_returns_not_the_board)
+filter = '''package(=hylla-work) & binary(=it) & (
+    test(=board_search_narrow::a_keyword_search_costs_what_its_hits_name_on_any_board_size)
+    | test(=board_search_narrow::a_compact_keyword_search_costs_what_its_hits_name_on_any_board_size)
+    | test(=board_search_narrow::a_keyword_search_reads_what_it_returns_not_the_board)
 )'''
 test-group = 'timing'
 
@@ -117,17 +117,13 @@ test-group = 'timing'
 # costs, what a read reads, or what the board file weighs. Their behaviour twins in the same files
 # stay in the round.
 [[profile.default.overrides]]
-filter = '''package(=hylla-work) & (
-    (binary(=board_embed_queue) & (
-        test(=the_queue_adds_this_much_to_a_write)
-        | test(=the_queue_adds_this_much_to_a_write_on_a_board_his_size)
-    ))
-    | (binary(=board_embed_size_after_drain) & test(=the_board_file_after_each_drain_of_the_embedding_queue))
-    | (binary(=board_search_narrow_meaning) & (
-        test(=a_search_by_meaning_reads_what_it_returns_on_any_legacy_board_size)
-        | test(=a_search_by_meaning_reads_what_it_returns_on_any_compact_board_size)
-    ))
-    | (binary(=finish_decided_reads) & test(=finishing_a_recorded_decision_reads_only_its_request))
+filter = '''package(=hylla-work) & binary(=it) & (
+    test(=board_embed_queue::the_queue_adds_this_much_to_a_write)
+    | test(=board_embed_queue::the_queue_adds_this_much_to_a_write_on_a_board_his_size)
+    | test(=board_embed_size_after_drain::the_board_file_after_each_drain_of_the_embedding_queue)
+    | test(=board_search_narrow_meaning::a_search_by_meaning_reads_what_it_returns_on_any_legacy_board_size)
+    | test(=board_search_narrow_meaning::a_search_by_meaning_reads_what_it_returns_on_any_compact_board_size)
+    | test(=finish_decided_reads::finishing_a_recorded_decision_reads_only_its_request)
 )'''
 test-group = 'timing'
 
@@ -183,7 +179,7 @@ filter = '''package(=hylla-storage-sqlite) & (
 test-group = 'timing'
 
 [[profile.default.overrides]]
-filter = 'package(=hylla-work) & binary(=notice_cost) & test(=the_bell_list_reads_live_rows_only)'
+filter = 'package(=hylla-work) & binary(=it) & test(=notice_cost::the_bell_list_reads_live_rows_only)'
 test-group = 'timing'
 
 # Cursor cost at growing history: it seeds several long histories and reached the 90 s kill beside
@@ -235,16 +231,14 @@ test-group = 'deadline'
 
 [[profile.default.overrides]]
 filter = '''package(=hylla-work) & (
-    binary(=history_cost) | binary(=index_write_cost) | binary(=notice_cost)
-    | binary(=queue_move_cost) | binary(=write_cost_growth)
-    | binary(=answer_settle_reads) | binary(=card_facts_reads) | binary(=card_places_reads)
-    | binary(=link_sight_reads) | binary(=selection_writes) | binary(=terminal_question_reads)
+    binary(=queue_move_cost) | binary(=selection_writes)
+    | (binary(=it) & test(/^(history_cost|index_write_cost|notice_cost|write_cost_growth|answer_settle_reads|card_facts_reads|card_places_reads|link_sight_reads|terminal_question_reads)::/))
 )'''
 test-group = 'timing'
 
 [[profile.default.overrides]]
-filter = '''package(=hylla-cli) & (
-    binary(=ingest_mcp_measure) | binary(=ingest_row_measure) | binary(=serve_start_measure)
+filter = '''package(=hylla-cli) & binary(=it) & (
+    test(/^ingest_mcp_measure::/) | test(/^ingest_row_measure::/) | test(/^serve_start_measure::/)
 )'''
 test-group = 'timing'
 
@@ -257,13 +251,11 @@ test-group = 'deadline'
 # of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
 # within 5 s. Every test of `break` gives the daemon 500 ms for each reply.
 [[profile.default.overrides]]
-filter = '''package(=hylla-sessions) & (
-    (binary(=hardening) & (
-        test(=a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout)
-        | test(=a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
-    ))
-    | (binary(=daemon) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang))
-    | binary(=break)
+filter = '''package(=hylla-sessions) & binary(=it) & (
+    test(=hardening::a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout)
+    | test(=hardening::a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
+    | test(=daemon::a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang)
+    | test(/^r#break::/)
 )'''
 test-group = 'deadline'
 
@@ -305,50 +297,45 @@ threads-required = 2
 
 # Integration tests that ingest a fixture with a real rust-analyzer session.
 [[profile.default.overrides]]
-filter = '''package(=hylla-ingest) & (
-    (binary(=declared_bodies_ask_in_batches)
-        & test(=declared_bodies_keep_several_requests_in_flight_per_session))
-    | binary(=implements_ask_in_batches)
-    | binary(=imports_ask_in_batches)
-    | binary(=re_exports_ask_in_batches)
-    | binary(=reingest_parity)
+filter = '''package(=hylla-ingest) & binary(=it) & (
+    test(=declared_bodies_ask_in_batches::declared_bodies_keep_several_requests_in_flight_per_session)
+    | test(/^implements_ask_in_batches::/)
+    | test(/^imports_ask_in_batches::/)
+    | test(/^re_exports_ask_in_batches::/)
+    | test(/^reingest_parity::/)
 )'''
 threads-required = 2
 
 [[profile.default.overrides]]
-filter = '''package(=hylla-ingest) & binary(=pipeline) & (
-    test(=retained_caller_reversioned_target_full_route)
-    | test(=retained_caller_reversioned_target_update_route)
+filter = '''package(=hylla-ingest) & binary(=it) & (
+    test(=pipeline::retained_caller_reversioned_target_full_route)
+    | test(=pipeline::retained_caller_reversioned_target_update_route)
 )'''
 threads-required = 2
 
 # A real `hylla ingest`, whose shipped declarations start the fixture's language servers.
 [[profile.default.overrides]]
-filter = '''package(=hylla-cli) & (
-    binary(=fresh_install_e2e)
-    | binary(=ingest_seeds_declarations)
-    | binary(=ingest_ts_readiness)
-    | binary(=serve_prompt_profile_pin)
+filter = '''package(=hylla-cli) & binary(=it) & (
+    test(/^fresh_install_e2e::/)
+    | test(/^ingest_seeds_declarations::/)
+    | test(/^ingest_ts_readiness::/)
+    | test(/^serve_prompt_profile_pin::/)
 )'''
 threads-required = 2
 
 # `hylla_test_support::build_scripted_*_agent` runs `cargo build` for its agent binary when it is
 # older than its source.
 [[profile.default.overrides]]
-filter = '''package(=hylla-cli) & (
-    binary(=one_node_agents)
-    | binary(=scripted_agent_drain)
-    | (binary(=workflow_run_command) & (
-        test(=a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path)
-        | test(=a_fresh_install_runs_enrich_through_the_seeded_route_with_its_model_in_argv)
-        | test(=a_fresh_install_runs_the_shipped_enrichment_definition_by_name)
-        | test(=live_seeded_enrichment_route_runs_real_claude_on_subscription)
-    ))
-    | (binary(=workflow_run_executes) & (
-        test(=a_run_completes_with_no_lagom_anywhere_on_path)
-        | test(=the_host_placeholder_serves_through_the_running_binary_with_nothing_on_path)
-        | test(=a_step_agent_without_the_embedding_key_uses_its_card_through_its_server)
-    ))
+filter = '''package(=hylla-cli) & binary(=it) & (
+    test(/^one_node_agents::/)
+    | test(/^scripted_agent_drain::/)
+    | test(=workflow_run_command::a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path)
+    | test(=workflow_run_command::a_fresh_install_runs_enrich_through_the_seeded_route_with_its_model_in_argv)
+    | test(=workflow_run_command::a_fresh_install_runs_the_shipped_enrichment_definition_by_name)
+    | test(=workflow_run_command::live_seeded_enrichment_route_runs_real_claude_on_subscription)
+    | test(=workflow_run_executes::a_run_completes_with_no_lagom_anywhere_on_path)
+    | test(=workflow_run_executes::the_host_placeholder_serves_through_the_running_binary_with_nothing_on_path)
+    | test(=workflow_run_executes::a_step_agent_without_the_embedding_key_uses_its_card_through_its_server)
 )'''
 threads-required = 2
 

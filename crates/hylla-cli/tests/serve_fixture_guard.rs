@@ -224,11 +224,13 @@ fn check_tree(path: &Path, failures: &mut Vec<String>) {
 fn serve_children_use_the_shared_hermetic_command() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut failures = Vec::new();
-    for entry in std::fs::read_dir(&root).expect("tests directory") {
-        let path = entry.expect("test entry").path();
-        let name = path.file_name().expect("file name").to_string_lossy();
-        if name.starts_with("serve") || name == "common" || name == "settings_rows" {
-            check_tree(&path, &mut failures);
+    for dir in [root.clone(), root.join("it")] {
+        for entry in std::fs::read_dir(&dir).expect("tests directory") {
+            let path = entry.expect("test entry").path();
+            let name = path.file_name().expect("file name").to_string_lossy();
+            if name.starts_with("serve") || name == "common" || name == "settings_rows" {
+                check_tree(&path, &mut failures);
+            }
         }
     }
     assert!(

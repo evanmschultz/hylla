@@ -8,8 +8,7 @@
 
 #![allow(dead_code)]
 
-#[path = "../background/mod.rs"]
-pub mod background;
+pub(crate) use crate::background;
 pub mod clipboard;
 
 use std::path::Path;

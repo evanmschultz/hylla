@@ -34,7 +34,7 @@ export function draftsStamp(get: unknown): (() => string) | undefined {
 
 /**
  * The desktop's draft store as a test's desktop answers it, keeping the rule
- * `hylla_work`'s own (`crates/hylla-work/tests/drafts.rs` proves it on a real
+ * `hylla_work`'s own (`crates/hylla-work/tests/it/drafts.rs` proves it on a real
  * `work.db`): a save or removal names the version it was read at, and one
  * another device overtook is answered `stale` with what is there now.
  */

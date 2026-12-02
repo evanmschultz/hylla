@@ -250,7 +250,7 @@ mod tests {
     /// The set these tests hand the adapter: the shipped `omp-default` floor itself, read
     /// rather than restated, so the generated `config.yml` snapshot stays the shipped shape and
     /// a widened vouch list cannot stay green. That the shipped set is what a real
-    /// route resolves is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
+    /// route resolves is locked in `hylla-runtime/tests/it/declared_deny_set_reaches_the_spawn.rs`.
     fn deny_set() -> BuiltinDenySet {
         crate::deny::shipped_floor("omp-default")
     }
@@ -668,7 +668,7 @@ mod tests {
     }
 
     /// The shipped floor vouches the fixture's launch shape. The shipped PROFILE against the
-    /// shipped floor is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`,
+    /// shipped floor is locked in `hylla-runtime/tests/it/declared_deny_set_reaches_the_spawn.rs`,
     /// which reads the profile from its seed.
     #[test]
     fn the_shipped_floor_vouches_the_fixture_shape() {
