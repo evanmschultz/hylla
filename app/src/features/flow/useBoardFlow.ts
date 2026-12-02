@@ -21,7 +21,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  type BoardFlowInput,
+  type FlowInput,
   type FlowRead,
   fromBoard,
   leftOutWords,
@@ -36,7 +36,7 @@ import {
  */
 export type ReadFlowGraph = () => Promise<FlowRead | null>;
 
-export type BoardFlowState =
+export type FlowState =
   | { readonly state: "none"; readonly words: string }
   | { readonly state: "loading"; readonly words: string }
   | { readonly state: "error"; readonly words: string }
@@ -44,7 +44,7 @@ export type BoardFlowState =
   | { readonly state: "empty"; readonly words: string }
   | {
       readonly state: "ready";
-      readonly input: BoardFlowInput;
+      readonly input: FlowInput;
       /** What the read and the caller's narrowing left out, one sentence a part. */
       readonly leftOut: readonly string[];
       /** Why the latest read failed while this graph stays shown; null when it is current. */
@@ -101,7 +101,7 @@ export function keptWords(failed: string): string {
 export function boardFlowState(
   read: FlowRead | null,
   shape: FlowShape = WHOLE_READ,
-): BoardFlowState {
+): FlowState {
   if (read === null) return { state: "missing", words: MISSING_WORDS };
   const narrowed = shape.keep === null ? null : narrowRead(read, shape.keep);
   const shown = narrowed?.read ?? read;
@@ -191,7 +191,7 @@ export function useBoardFlow(
   version: unknown = 0,
   shape: FlowShape = WHOLE_READ,
   hidden = false,
-): BoardFlowState {
+): FlowState {
   const [answer, setAnswer] = useState<Answer | null>(null);
   const wanted = useRef<Wanted | null>(null);
   /** The last read started. */
