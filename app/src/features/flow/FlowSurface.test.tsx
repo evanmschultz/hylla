@@ -119,6 +119,7 @@ function setup(
     onNodeClick: vi.fn(),
     onNodeDoubleClick: vi.fn(),
     onNodePin: vi.fn(),
+    onNodeStep: vi.fn(),
     onUnpin: vi.fn(),
     onClearSelection: vi.fn(),
     onBackgroundClick: vi.fn(),
@@ -378,20 +379,26 @@ describe("FlowSurface", () => {
     expect(flowCss).not.toMatch(named);
   });
 
-  it("pans by the arrow keys and zooms by plus and minus", () => {
-    const { view } = setup();
+  it("pans by Shift and an arrow key, zooms by plus and minus, and says both keys", () => {
+    const { view, calls } = setup();
     const surface = screen.getByRole("region", { name: "Board flow" });
     const world = () =>
       view.container.querySelector<HTMLElement>(".flow-world")?.style
         .transform ?? "";
     const before = world();
-    fireEvent.keyDown(surface, { key: "ArrowLeft" });
+    fireEvent.keyDown(surface, { key: "ArrowLeft", shiftKey: true });
     expect(world()).not.toBe(before);
     const panned = world();
     fireEvent.keyDown(surface, { key: "+" });
     expect(world()).not.toBe(panned);
     fireEvent.keyDown(surface, { key: "0" });
     expect(world()).toBe(before);
+    expect(calls.onNodeStep).not.toHaveBeenCalled();
+    const help =
+      document.getElementById(surface.getAttribute("aria-describedby") ?? "")
+        ?.textContent ?? "";
+    expect(help).toMatch(/Shift with an arrow key pans/);
+    expect(help).toMatch(/Left and right arrows step/);
   });
 
   it("leaves a key with Ctrl, Alt or Meta to the app", () => {
@@ -421,9 +428,9 @@ describe("FlowSurface", () => {
     const node = box.getAttribute("data-flow-node");
     // Far enough that the box is past the rendered window.
     for (let i = 0; i < 60; i += 1)
-      fireEvent.keyDown(surface, { key: "ArrowRight" });
+      fireEvent.keyDown(surface, { key: "ArrowRight", shiftKey: true });
     for (let i = 0; i < 60; i += 1)
-      fireEvent.keyDown(surface, { key: "ArrowDown" });
+      fireEvent.keyDown(surface, { key: "ArrowDown", shiftKey: true });
     const kept = view.container.querySelector(`[data-flow-node="${node}"]`);
     expect(kept).not.toBeNull();
     expect(surface.scrollLeft).toBe(0);
@@ -431,7 +438,7 @@ describe("FlowSurface", () => {
     // Once the keys leave the surface, to nothing, the box is no longer kept.
     await act(async () => box.blur());
     expect(document.activeElement).toBe(document.body);
-    fireEvent.keyDown(surface, { key: "ArrowRight" });
+    fireEvent.keyDown(surface, { key: "ArrowRight", shiftKey: true });
     expect(
       view.container.querySelector(`[data-flow-node="${node}"]`),
     ).toBeNull();
@@ -537,7 +544,7 @@ describe("FlowSurface", () => {
     const read = vi.spyOn(window, "getComputedStyle");
     try {
       for (let i = 0; i < 5; i += 1) {
-        fireEvent.keyDown(surface, { key: "ArrowLeft" });
+        fireEvent.keyDown(surface, { key: "ArrowLeft", shiftKey: true });
         runFrames();
       }
       expect(read).not.toHaveBeenCalled();
@@ -589,14 +596,14 @@ describe("FlowSurface", () => {
       await act(async () => {
         root.style.setProperty("--primary", "rgb(200, 30, 30)");
       });
-      fireEvent.keyDown(surface, { key: "ArrowLeft" });
+      fireEvent.keyDown(surface, { key: "ArrowLeft", shiftKey: true });
       runFrames();
       expect(outer().color).toBe("#c81e1e");
       expect(outer().width).toBeCloseTo(before.width, 9);
       await act(async () => {
         root.style.fontSize = "32px";
       });
-      fireEvent.keyDown(surface, { key: "ArrowLeft" });
+      fireEvent.keyDown(surface, { key: "ArrowLeft", shiftKey: true });
       runFrames();
       // A ring is an eighth of a rem: twice the rem, twice the ring.
       expect(outer().width).toBeCloseTo(2 * before.width, 9);
@@ -1028,7 +1035,7 @@ describe("FlowSurface", () => {
     expect(straight[0].getAttribute("d")).toBe(`M${pts.join("L")}`);
     // A pan changes nothing in it, so it is not read out again.
     const surface = screen.getByRole("region", { name: "Board flow" });
-    fireEvent.keyDown(surface, { key: "ArrowLeft" });
+    fireEvent.keyDown(surface, { key: "ArrowLeft", shiftKey: true });
     expect(screen.getByRole("status")).toBe(status);
     expect(status.textContent).toBe("3 edges drawn straight; 1 not drawn");
   });
@@ -1612,5 +1619,195 @@ describe("FlowSurface", () => {
       root.style.fontSize = "";
       vi.stubGlobal("ResizeObserver", FixedResizeObserver);
     }
+  });
+});
+
+/** a and b start the flow; a leads to c and d, b to e, and c to f. */
+function stepSetup(
+  direction: "RIGHT" | "DOWN",
+  overrides: Partial<FlowSurfaceProps> = {},
+) {
+  const ids = ["a", "b", "c", "d", "e", "f"];
+  const ends = [
+    ["a", "c"],
+    ["a", "d"],
+    ["b", "e"],
+    ["c", "f"],
+  ] as const;
+  const at = (id: string) => ids.indexOf(id);
+  const layout = levelLayout(
+    ids.map((id) => ({ id, width: 200, height: 50 })),
+    ends.map(([upper, lower], k) => ({
+      id: `e${k}`,
+      upper,
+      lower,
+      kind: "level" as const,
+    })),
+    { direction },
+  );
+  const calls = {
+    onNodeClick: vi.fn(),
+    onNodeDoubleClick: vi.fn(),
+    onNodePin: vi.fn(),
+    onNodeStep: vi.fn(),
+    onUnpin: vi.fn(),
+    onClearSelection: vi.fn(),
+    onBackgroundClick: vi.fn(),
+  };
+  const view = render(
+    <div style={{ width: 1200, height: 800 }}>
+      <FlowSurface
+        layout={layout}
+        boxWidth={new Float64Array(ids.length).fill(200)}
+        boxHeight={new Float64Array(ids.length).fill(50)}
+        nodes={ids.map((id) => ({ id, title: `Box ${id}` }))}
+        edges={ends.map((_, k) => ({ id: `e${k}`, kind: "level" as const }))}
+        edgeEnds={{
+          upper: Int32Array.from(ends.map(([upper]) => at(upper))),
+          lower: Int32Array.from(ends.map(([, lower]) => at(lower))),
+        }}
+        label="Board flow"
+        {...calls}
+        {...overrides}
+      />
+    </div>,
+  );
+  const box = (id: string) => {
+    const el = view.container.querySelector<HTMLElement>(
+      `[data-flow-node="${at(id)}"]`,
+    );
+    if (el === null) throw new Error(`no box ${id}`);
+    return el;
+  };
+  // The boxes of one level, in order across the flow.
+  const across = direction === "RIGHT" ? layout.y : layout.x;
+  const column = (level: number) =>
+    ids
+      .filter((id) => layout.level[at(id)] === level)
+      .sort((p, q) => across[at(p)] - across[at(q)]);
+  const surface = screen.getByRole("region", { name: "Board flow" });
+  const press = (key: string) =>
+    fireEvent.keyDown(document.activeElement ?? surface, { key });
+  return { calls, view, box, column, surface, press };
+}
+
+describe("FlowSurface arrow keys", () => {
+  it("steps along a left-to-right flow by left and right, and within a column by up and down", () => {
+    const { calls, box, column, surface, press } = stepSetup("RIGHT", {
+      selected: "b",
+    });
+    act(() => surface.focus());
+    press("ArrowRight");
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith("e");
+    expect(document.activeElement).toBe(box("e"));
+    press("ArrowLeft");
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith("b");
+    expect(document.activeElement).toBe(box("b"));
+    const [first, second] = column(1);
+    act(() => box(first).focus());
+    press("ArrowDown");
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith(second);
+    press("ArrowUp");
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith(first);
+    // Before the column's first box, and after f at the flow's end: nothing.
+    const count = calls.onNodeStep.mock.calls.length;
+    const taken = !fireEvent.keyDown(box(first), { key: "ArrowUp" });
+    act(() => box("f").focus());
+    press("ArrowRight");
+    expect(calls.onNodeStep).toHaveBeenCalledTimes(count);
+    expect(taken).toBe(true);
+    expect(calls.onNodeClick).not.toHaveBeenCalled();
+    expect(calls.onNodePin).not.toHaveBeenCalled();
+  });
+
+  it("turns the keys with a top-to-bottom flow: up and down along it, left and right within a row", () => {
+    const { calls, box, column, surface, press } = stepSetup("DOWN", {
+      selected: "b",
+    });
+    act(() => surface.focus());
+    press("ArrowDown");
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith("e");
+    press("ArrowUp");
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith("b");
+    const [first, second] = column(1);
+    act(() => box(first).focus());
+    press("ArrowRight");
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith(second);
+    press("ArrowLeft");
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith(first);
+    const help =
+      document.getElementById(surface.getAttribute("aria-describedby") ?? "")
+        ?.textContent ?? "";
+    expect(help).toMatch(/Up and down arrows step/);
+  });
+
+  it("selects the first box of the first column on an arrow when no box is selected", () => {
+    const { calls, column, surface, press, box } = stepSetup("RIGHT");
+    act(() => surface.focus());
+    press("ArrowDown");
+    const [first] = column(0);
+    expect(calls.onNodeStep).toHaveBeenCalledTimes(1);
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith(first);
+    expect(document.activeElement).toBe(box(first));
+  });
+
+  it("opens a list of names when a step reaches several boxes: Up, Down and Enter pick, Escape closes", () => {
+    const { calls, box, column, surface, press } = stepSetup("RIGHT", {
+      selected: "a",
+    });
+    const reached = column(1).filter((id) => id === "c" || id === "d");
+    act(() => surface.focus());
+    press("ArrowRight");
+    expect(calls.onNodeStep).not.toHaveBeenCalled();
+    const list = screen.getByRole("listbox", { name: /down the flow/i });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(
+      reached.map((id) => `Box ${id}`),
+    );
+    expect(list.contains(document.activeElement)).toBe(true);
+    const active = () =>
+      document.getElementById(list.getAttribute("aria-activedescendant") ?? "")
+        ?.textContent;
+    expect(active()).toBe(`Box ${reached[0]}`);
+    press("ArrowDown");
+    expect(active()).toBe(`Box ${reached[1]}`);
+    press("ArrowUp");
+    press("ArrowDown");
+    press("Enter");
+    expect(calls.onNodeStep).toHaveBeenCalledTimes(1);
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith(reached[1]);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(box(reached[1]));
+    expect(calls.onNodeDoubleClick).not.toHaveBeenCalled();
+
+    // Escape closes it and gives the keys back to the box it opened from.
+    act(() => box("a").focus());
+    press("ArrowRight");
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    press("Escape");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(box("a"));
+    expect(calls.onUnpin).not.toHaveBeenCalled();
+    expect(calls.onClearSelection).not.toHaveBeenCalled();
+    expect(calls.onNodeStep).toHaveBeenCalledTimes(1);
+
+    // A press on a name picks it, and is no click on the surface.
+    press("ArrowRight");
+    fireEvent.click(screen.getByRole("option", { name: `Box ${reached[0]}` }));
+    expect(calls.onNodeStep).toHaveBeenLastCalledWith(reached[0]);
+    expect(calls.onNodeClick).not.toHaveBeenCalled();
+    expect(calls.onBackgroundClick).not.toHaveBeenCalled();
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("gives each name in the list a 44 px target, theme colours and nothing on hover", () => {
+    const source = readFileSync(path.join(here, "FlowStepList.tsx"), "utf8");
+    const rule = /\.flow-step-option\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
+    expect(rule).toMatch(/min-height:\s*2\.75rem/);
+    expect(source).not.toMatch(
+      /on(Mouse|Pointer)(Enter|Leave|Over|Out)|title=/,
+    );
+    expect(source).not.toMatch(
+      /#[0-9a-fA-F]{3,8}\b|\b(rgba?|hsla?|oklch|oklab|lab|lch|hwb)\(/,
+    );
   });
 });

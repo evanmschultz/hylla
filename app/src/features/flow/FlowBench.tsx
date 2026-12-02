@@ -254,6 +254,7 @@ export default function FlowBench(): ReactElement {
             boxHeight={laid.bench.height}
             nodes={laid.bench.nodes}
             edges={laid.bench.edges}
+            edgeEnds={laid.bench}
             blockHeaders={headers}
             lit={chain?.nodes ?? null}
             litEdges={chain?.edges ?? null}
@@ -270,6 +271,10 @@ export default function FlowBench(): ReactElement {
               setSaid(`clicked ${id}`);
             }}
             onNodeDoubleClick={(id) => setSaid(`double click ${id}`)}
+            onNodeStep={(id) => {
+              setSelected(id);
+              setSaid(`step ${id}`);
+            }}
             onNodePin={(id) => {
               setSelected(id);
               setPinned((p) => (p === id ? null : id));
