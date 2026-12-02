@@ -29,6 +29,7 @@ use anyhow::{Context, Result, bail};
 use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
 
 mod carry;
+pub mod mac_scope;
 mod push_base;
 
 /// One tier of the local gate recipe. Each name is the word the recipe passes to `runs`.
@@ -2164,10 +2165,12 @@ fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
 
 /// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
 /// underscores, then `test_packages`, then `mac_crates`, `mac_packages` and `mac_in_nightly`
-/// for the `mac-crates` job. `mac_in_nightly` is true when `rule` leaves reached macOS packages
-/// to the nightly. `.github/workflows/hosted-gate.yml` selects its jobs by these lines, and
-/// nightly.yml takes `mac_packages` from them.
-pub fn github_output(pkgs: &Packages, p: &Plan, rule: &MacRule) -> Vec<String> {
+/// for the `mac-crates` job, then that job's hand-over scope in checkout `root`
+/// ([`mac_scope::github_output`]). `mac_in_nightly` is true when `rule` leaves reached macOS
+/// packages to the nightly.
+/// `.github/workflows/hosted-gate.yml` selects its jobs by these lines, and nightly.yml takes
+/// `mac_packages` from them.
+pub fn github_output(root: &Path, pkgs: &Packages, p: &Plan, rule: &MacRule) -> Vec<String> {
     let mut out: Vec<String> = job_selection(p)
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
@@ -2181,6 +2184,7 @@ pub fn github_output(pkgs: &Packages, p: &Plan, rule: &MacRule) -> Vec<String> {
     out.push(format!("mac_crates={}", reached && specific));
     out.push(format!("mac_packages={mac}"));
     out.push(format!("mac_in_nightly={}", reached && !specific));
+    out.extend(mac_scope::github_output(root, p, rule));
     out
 }
 
@@ -3353,7 +3357,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 ),
             }
         }
-        let mut lines = github_output(&pkgs, &p, &rule);
+        let mut lines = github_output(root, &pkgs, &p, &rule);
         if let Some(head) = carry_head {
             lines = carried(root, &pkgs, head, &lines);
         }
@@ -5948,7 +5952,7 @@ GATE_FLAKES=/owned/flakes
     }
 
     fn outputs_by(pkgs: &Packages, p: &Plan, rule: &MacRule) -> BTreeMap<String, String> {
-        github_output(pkgs, p, rule)
+        github_output(&root(), pkgs, p, rule)
             .into_iter()
             .map(|l| {
                 let (k, v) = l.split_once('=').unwrap();
