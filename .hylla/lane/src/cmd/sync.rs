@@ -3,7 +3,10 @@
 //! uncommitted, untracked or ignored files sit at a path main brings. A conflict is aborted, so the
 //! lane is as it was, unless the caller asked to keep it for one lane. A lane with uncommitted
 //! changes to tracked files is test-merged first and merged only when the test is clean, so no
-//! abort ever runs over its changes.
+//! abort ever runs over its changes. A lane whose index lock another git process holds is tried
+//! again a few times, and named as skipped when the lock stays held.
+
+use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -32,7 +35,15 @@ pub enum Outcome {
     Aborted(String),
     /// A conflict left in progress, with the paths git lists as unmerged.
     Kept(Vec<String>),
+    /// Another git process held the lane's index lock through every try, so git refused before
+    /// a merge began and the lane is as it was.
+    Locked,
 }
+
+/// Tries of one lane whose index lock another git process holds, and the pause before each new
+/// try: two runs of `lane land` sync the same lanes at the same time.
+const LOCK_TRIES: u32 = 5;
+const LOCK_PAUSE: Duration = Duration::from_secs(2);
 
 /// Merges `origin/main` into the target lanes. With `keep_conflict`, a conflict is left in
 /// progress for an orch to resolve; the caller passes it only with one named lane.
@@ -67,18 +78,57 @@ pub fn sync_lanes(
 ) -> Result<Vec<(Utf8PathBuf, Outcome)>> {
     repo.main_git().run(&["fetch", "--quiet", REMOTE])?;
     let base = format!("{REMOTE}/{DEFAULT_BRANCH}");
+    let pause = crate::free::test_step().unwrap_or(LOCK_PAUSE);
     let mut outcomes = Vec::new();
     for lane in lanes {
-        // One lane's error is named and the rest still run.
-        let outcome = sync_one(lane, &base, &hold_gate, keep_conflict)
-            .unwrap_or_else(|e| Outcome::Aborted(format!("error: {e}")));
-        println!("{} {}", lane.path, describe(&outcome));
+        let git = lane.git();
+        let outcome = retry_while_locked(
+            || sync_one(lane, &base, &hold_gate, keep_conflict),
+            || git.is_ancestor(&base, "HEAD"),
+            || std::thread::sleep(pause),
+        );
+        println!("{} {}", lane.path, describe(&lane.path, &outcome));
         outcomes.push((lane.path.clone(), outcome));
     }
     Ok(outcomes)
 }
 
-fn describe(outcome: &Outcome) -> String {
+/// Runs `once` again while another git process holds the lane's index lock, at most
+/// [`LOCK_TRIES`] times, with a `pause` before each new try. A lane that `current` finds holding
+/// main after a pause is current: the process that held the lock merged it. One lane's error is
+/// named as an abort, so the rest still run.
+fn retry_while_locked(
+    mut once: impl FnMut() -> Result<Outcome>,
+    mut current: impl FnMut() -> Result<bool>,
+    mut pause: impl FnMut(),
+) -> Outcome {
+    let mut tried = 1;
+    loop {
+        match once() {
+            Ok(Outcome::Locked) => {}
+            Err(e) if held_lock(&e.to_string()) => {}
+            Ok(outcome) => return outcome,
+            Err(e) => return Outcome::Aborted(format!("error: {e}")),
+        }
+        if tried == LOCK_TRIES {
+            return Outcome::Locked;
+        }
+        tried += 1;
+        pause();
+        // An error here is left to the next try, which names it.
+        if current().unwrap_or(false) {
+            return Outcome::Current;
+        }
+    }
+}
+
+/// True when git's words say it could not take the index lock because the lock file exists:
+/// "Unable to create '<path>/index.lock': File exists."
+fn held_lock(text: &str) -> bool {
+    text.contains("index.lock") && text.contains("File exists")
+}
+
+fn describe(lane: &Utf8Path, outcome: &Outcome) -> String {
     match outcome {
         Outcome::Merged => "merged".to_owned(),
         Outcome::Current => "already current".to_owned(),
@@ -87,6 +137,9 @@ fn describe(outcome: &Outcome) -> String {
         Outcome::Kept(paths) => format!(
             "conflict kept, merge in progress in: {}; resolve and stage each, then run lane commit --conclude-merge in the lane",
             paths.join(", ")
+        ),
+        Outcome::Locked => format!(
+            "skipped: another git process holds its lock; run lane sync --as orch --lane {lane} again"
         ),
     }
 }
@@ -146,10 +199,13 @@ fn sync_one(
             )));
         }
         let out = git.output(&["merge", "--quiet", "--ff-only", "--no-autostash", base])?;
+        let why = first_line(&out);
         return Ok(if out.status.success() {
             Outcome::Merged
+        } else if held_lock(&why) {
+            Outcome::Locked
         } else {
-            Outcome::Aborted(first_line(&out))
+            Outcome::Aborted(why)
         });
     }
     // Untracked files alone do not need this: git refuses to overwrite one, and an abort keeps
@@ -182,6 +238,11 @@ fn sync_one(
         return Ok(Outcome::Merged);
     }
     let why = first_line(&out);
+    // Git refused before the merge began, so there is nothing to abort; a merge in progress seen
+    // now is the lock holder's own.
+    if held_lock(&why) {
+        return Ok(Outcome::Locked);
+    }
     if keep_conflict && git.operation()? == Some("merge") {
         return Ok(Outcome::Kept(unmerged(&git)?));
     }
@@ -339,7 +400,9 @@ fn first_line(out: &std::process::Output) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lane, Outcome, overlapping, sync_one};
+    use super::{
+        LOCK_TRIES, Lane, Outcome, describe, held_lock, overlapping, retry_while_locked, sync_one,
+    };
     use crate::lanes::hold_gate_at;
     use camino::Utf8PathBuf;
 
@@ -421,6 +484,93 @@ mod tests {
             }
         });
         assert!(free, "the hold is released once the merge is done");
+    }
+
+    const GIT_LOCK_WORDS: &str =
+        "fatal: Unable to create '/r/.git/worktrees/l/index.lock': File exists.";
+
+    #[test]
+    fn a_held_lock_is_tried_again_and_every_other_outcome_is_not() {
+        use Outcome::{Aborted, Current, Locked, Merged};
+        let conflict = "conflict, merge aborted (CONFLICT (content): Merge conflict in a.txt)";
+        // Each try gives: L the lock held, E git's lock words as an error, M merged, C a real
+        // conflict, X another error. Each look after a pause finds: y current, n not, ! an error.
+        // (case, tries, looks, outcome, pauses)
+        let cases = [
+            ("free at once", "M", "", Merged, 0),
+            ("held once, then free", "LM", "n", Merged, 1),
+            ("held once as git's error, then free", "EM", "n", Merged, 1),
+            ("held, then found current", "L", "y", Current, 1),
+            ("held, a look that fails, then free", "LM", "!", Merged, 1),
+            ("held to the end", "LLLLL", "nnnn", Locked, 4),
+            ("held to the end as git's error", "EEEEE", "nnnn", Locked, 4),
+            ("a real conflict", "C", "", Aborted(conflict.into()), 0),
+            (
+                "another error",
+                "X",
+                "",
+                Aborted("error: no such lane".into()),
+                0,
+            ),
+        ];
+        for (case, tries, looks, want, pauses) in cases {
+            let mut tries_left = tries.chars();
+            let mut looks_left = looks.chars();
+            let paused = std::cell::Cell::new(0);
+            let got = retry_while_locked(
+                || match tries_left.next() {
+                    Some('L') => Ok(Locked),
+                    Some('E') => Err(crate::Error::Failed(GIT_LOCK_WORDS.into())),
+                    Some('M') => Ok(Merged),
+                    Some('C') => Ok(Aborted(conflict.into())),
+                    Some('X') => Err(crate::Error::Failed("no such lane".into())),
+                    other => panic!("{case}: one try too many ({other:?})"),
+                },
+                || match looks_left.next() {
+                    Some('y') => Ok(true),
+                    Some('n') => Ok(false),
+                    Some('!') => Err(crate::Error::Failed("git failed".into())),
+                    other => panic!("{case}: one look too many ({other:?})"),
+                },
+                || paused.set(paused.get() + 1),
+            );
+            assert_eq!(got, want, "{case}");
+            assert_eq!(paused.get(), pauses, "{case}");
+            assert_eq!(tries_left.next(), None, "{case}: every try was made");
+            assert_eq!(looks_left.next(), None, "{case}: every look was made");
+        }
+        assert_eq!(LOCK_TRIES, 5, "the table's ends hold five tries");
+    }
+
+    #[test]
+    fn only_gits_words_for_a_held_index_lock_count_as_held() {
+        let cases = [
+            ("git's words", GIT_LOCK_WORDS, true),
+            (
+                "git's words inside a command error",
+                "git -C /l merge failed (exit 128): fatal: Unable to create '/l/index.lock': File exists. | Another git process seems to be running",
+                true,
+            ),
+            ("another file exists", "fatal: '/l/x' File exists", false),
+            ("the lock file named alone", "index.lock removed", false),
+            (
+                "a conflict",
+                "CONFLICT (content): Merge conflict in a.txt",
+                false,
+            ),
+        ];
+        for (case, text, want) in cases {
+            assert_eq!(held_lock(text), want, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_lock_held_to_the_end_names_the_lane_and_how_to_try_again() {
+        let lane = camino::Utf8Path::new("/lanes/wt-a");
+        assert_eq!(
+            describe(lane, &Outcome::Locked),
+            "skipped: another git process holds its lock; run lane sync --as orch --lane /lanes/wt-a again"
+        );
     }
 
     #[test]
