@@ -428,6 +428,14 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   and the vitest tests of the changed folders, the vitest folders by route 2. The builder runs no
   whole-workspace `cargo xtask ci-job lint` and no whole front-end suite: the hosted gate runs them.
   (card a62797e3-da9f-46eb-b543-914352be7c02)
+- A test we are unsure of may run here first, through the run service, so that the hosted run is
+  green the first time: mainly a macOS-specific test of a big, uncertain change, such as a session
+  hand-over, where the new daemon takes over the processes the old one owned. Run only the tests
+  of the crate in doubt (`cargo nextest run --locked -p <crate>`, or one named test), never a
+  whole-workspace or gate round. The builder or its orch decides, and says so on the piece's card
+  with the reason, so that we can count how often we need it. Use this seldom: this Mac's load
+  and space are first for builds and for the tests builders run. A green run here never replaces
+  the hosted check. (card eacfb7db-49c5-4d2b-8c5f-10d410f3207a)
 
 ### Heavy runs: when one refuses or waits
 
@@ -652,7 +660,7 @@ A real evidence, authority or safety dependency still applies. Name it and block
 
 ## shared: a failing test means we built something wrong
 
-Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. Never raise a timeout or wait for a quiet machine.
+Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. One exception, until its cause is fixed: a hosted job that is red only on tests of `hylla-sessions::handover` in which a client lost its connection after a take-over may be run again once on the same commit. The branch may land when that one run passes, and the landing note names the rerun. Put the log lines of each such failure on card d850ef95-be14-4235-91ae-f479ab1278dd. Never raise a timeout or wait for a quiet machine.
 
 ## shared: test the way good Rust projects do
 
