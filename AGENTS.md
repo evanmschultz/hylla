@@ -289,8 +289,11 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   `lane sync --all` merges into every lane whose uncommitted and untracked files sit at no path
   main brings, and exits 3 when it skipped or aborted one. `lane land`, after its merge, runs the
   same sync on every other lane and, when the merge changed `.hylla/constitutions.json`, the rules install in the main
-  checkout and each lane it merged into; what is left undone it prints and exits 3. The
-  tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
+  checkout and each lane it merged into; what is left undone it prints and exits 3. It then frees
+  the landed lane's build output: it keeps the newest build of each artifact (one, not the three
+  a `ci-job` run keeps) and removes no folder; `--keep-build` leaves the output as it is.
+  `lane free --as <orch> <the lane's absolute path>` does the same by hand for a lane whose
+  branch has landed, and refuses a lane with uncommitted files. The tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
   and git for these itself. `lane land` pushes the branch, opens the pull request and merges it.
   With `--hosted` it lands a commit whose hosted check `gate` is green on the pull request's exact
   head commit; `--wait` waits for that check. `--docs-only`, `--tooling` and `--install-script`
@@ -407,7 +410,8 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
     in a build folder.
   - The run builds in your lane's own build folder, as a plain cargo would. Its whole output is in
     `/Volumes/HyllaBuild/heavy-queue/runs/<run id>/output.log`. Read it with the Read tool.
-    `heavy: <id> ok exit 0` or `failed exit N` is the end line.
+    `heavy: <id> ok exit 0` or `failed exit N` is the end line. The service removes a run's
+    folder 48 hours after the run ended, and its output sooner when the run folders pass 1 GiB.
 - Route 2, the old two locks, only for what the service does not take yet: `cargo xtask ci-job ...`,
   Playwright, vitest suites, knip, a Tauri build, and a cargo call the service refused for a flag.
   Use it for nothing the service takes. It runs two at a time, on the locks
