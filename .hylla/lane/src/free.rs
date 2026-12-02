@@ -673,9 +673,10 @@ fn unfinished(what: &str) -> String {
     )
 }
 
-/// The time between two looks at a trim under [`TEST_POLL_VAR`], when it names whole
-/// milliseconds, so a test's trim is seen to end at once. The limit counts real time either way.
-fn test_step() -> Option<Duration> {
+/// The time between two looks under [`TEST_POLL_VAR`], when it names whole milliseconds, so a
+/// test's trim is seen to end at once and a sync's pause for a held lock takes no time. A trim's
+/// limit counts real time either way.
+pub(crate) fn test_step() -> Option<Duration> {
     std::env::var(TEST_POLL_VAR)
         .ok()?
         .trim()
