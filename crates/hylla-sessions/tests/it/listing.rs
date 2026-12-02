@@ -16,8 +16,9 @@ use hylla_sessions::{
     rename, reset_modes, set_owner, watch,
 };
 
+use crate::common::{HANG, READ, hang_bounds, left};
+
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
-const TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a closed terminal's processes have after the hang-up.
 const CLOSE_GRACE: Duration = Duration::from_millis(300);
 /// The longest name these tests give.
@@ -33,18 +34,11 @@ impl Daemon {
         let child = Command::new(BIN)
             .args(["serve", "--socket"])
             .arg(socket)
-            .args([
-                "--client-write-timeout-ms",
-                "2000",
-                "--open-timeout-ms",
-                "2000",
-                "--input-timeout-ms",
-                "2000",
-            ])
+            .args(hang_bounds())
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn hylla-sessions");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         while UnixStream::connect(socket).is_err() {
             assert!(Instant::now() < deadline, "never listened on {socket:?}");
             thread::sleep(Duration::from_millis(10));
@@ -59,7 +53,7 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         // A handover leaves a new daemon on the socket; it is this test's to end.
-        if let Ok(identity) = identify(&self.socket, Duration::from_millis(500))
+        if let Ok(identity) = identify(&self.socket, HANG)
             && identity.pid != self.child.id()
         {
             // SAFETY: kill(2) on the daemon this test's handover started.
@@ -103,7 +97,7 @@ fn now_ms() -> u64 {
 
 /// Output until `needle` appears, with everything read on the way.
 fn read_until(client: &mut Client, needle: &str) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     let mut seen = Vec::new();
     while !String::from_utf8_lossy(&seen).contains(needle) {
         assert!(
@@ -121,7 +115,11 @@ fn read_until(client: &mut Client, needle: &str) -> Vec<u8> {
 }
 
 fn listed(socket: &Path, session: &str) -> Listed {
-    list(socket, TIMEOUT)
+    listed_within(socket, session, HANG)
+}
+
+fn listed_within(socket: &Path, session: &str, within: Duration) -> Listed {
+    list(socket, within)
         .expect("list")
         .into_iter()
         .find(|l| l.session == session)
@@ -129,9 +127,9 @@ fn listed(socket: &Path, session: &str) -> Listed {
 }
 
 fn listed_until(socket: &Path, session: &str, ready: impl Fn(&Listed) -> bool) -> Listed {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     loop {
-        let now = listed(socket, session);
+        let now = listed_within(socket, session, left(deadline));
         if ready(&now) {
             return now;
         }
@@ -145,15 +143,15 @@ fn listed_until(socket: &Path, session: &str, ready: impl Fn(&Listed) -> bool) -
 /// its own thread, so a listing asked for straight after the drop could still
 /// leave the session out.
 fn let_go(socket: &Path, opener: Client, session: &str) {
-    let mut watching = watch(socket, TIMEOUT).expect("watch");
+    let mut watching = watch(socket, HANG).expect("watch");
     drop(opener);
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + HANG;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let news = watching
             .next_opened(left)
             .expect("the watch")
-            .unwrap_or_else(|| panic!("no news of {session} within {TIMEOUT:?}"));
+            .unwrap_or_else(|| panic!("no news of {session} within {HANG:?}"));
         if news.session == session {
             return;
         }
@@ -180,7 +178,7 @@ fn a_session_is_listed_by_its_foreground_program_and_folder() {
     std::fs::create_dir(&sub).unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let before = now_ms();
-    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     client.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut client, "re4dy");
 
@@ -217,16 +215,16 @@ fn a_name_is_kept_until_taken_away_and_a_bad_one_is_refused() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let _client = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    let _client = Client::open(&daemon.socket, &shell("s", work.path()), HANG).expect("open");
 
-    assert!(rename(&daemon.socket, "s", Some("HYLLA - MAIN"), NAME_MAX, TIMEOUT).unwrap());
+    assert!(rename(&daemon.socket, "s", Some("HYLLA - MAIN"), NAME_MAX, HANG).unwrap());
     assert_eq!(
         listed(&daemon.socket, "s").name.as_deref(),
         Some("HYLLA - MAIN")
     );
 
     for bad in ["", "   ", "two\nlines", "\x1b]0;title\x07"] {
-        match rename(&daemon.socket, "s", Some(bad), NAME_MAX, TIMEOUT) {
+        match rename(&daemon.socket, "s", Some(bad), NAME_MAX, HANG) {
             Err(ClientError::Refused(why)) => assert!(why.contains("name"), "{why}"),
             other => panic!("{bad:?} was not refused: {other:?}"),
         }
@@ -237,9 +235,9 @@ fn a_name_is_kept_until_taken_away_and_a_bad_one_is_refused() {
         "a refused name replaced the one kept"
     );
 
-    assert!(rename(&daemon.socket, "s", None, NAME_MAX, TIMEOUT).unwrap());
+    assert!(rename(&daemon.socket, "s", None, NAME_MAX, HANG).unwrap());
     assert_eq!(listed(&daemon.socket, "s").name, None);
-    assert!(!rename(&daemon.socket, "gone", Some("x"), NAME_MAX, TIMEOUT).unwrap());
+    assert!(!rename(&daemon.socket, "gone", Some("x"), NAME_MAX, HANG).unwrap());
 }
 
 /// Who has control of a terminal is the terminal's own state: the
@@ -251,7 +249,7 @@ fn control_is_kept_by_the_daemon_across_new_connections() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     first.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut first, "re4dy");
     assert_eq!(
@@ -261,10 +259,10 @@ fn control_is_kept_by_the_daemon_across_new_connections() {
     );
 
     let phone = owner("phone-7f3a", "iPhone");
-    assert!(set_owner(&daemon.socket, "s", Some(&phone), TIMEOUT).unwrap());
+    assert!(set_owner(&daemon.socket, "s", Some(&phone), HANG).unwrap());
     // The desktop app quitting: its connection goes, the shell stays.
     drop(first);
-    let relaunched = Client::attach(&daemon.socket, "s", TIMEOUT).expect("attach again");
+    let relaunched = Client::attach(&daemon.socket, "s", HANG).expect("attach again");
     assert_eq!(
         listed(&daemon.socket, "s").owner.as_ref(),
         Some(&phone),
@@ -272,7 +270,7 @@ fn control_is_kept_by_the_daemon_across_new_connections() {
     );
     // And again, as the phone's dropped link comes back.
     drop(relaunched);
-    let _back = Client::attach(&daemon.socket, "s", TIMEOUT).expect("attach a third time");
+    let _back = Client::attach(&daemon.socket, "s", HANG).expect("attach a third time");
     assert_eq!(
         listed(&daemon.socket, "s").owner.as_ref(),
         Some(&phone),
@@ -281,7 +279,7 @@ fn control_is_kept_by_the_daemon_across_new_connections() {
 
     for bad in ["", "   ", "two\nlines", "\x1b]0;title\x07"] {
         for kept in [owner(bad, "iPhone"), owner("phone-7f3a", bad)] {
-            match set_owner(&daemon.socket, "s", Some(&kept), TIMEOUT) {
+            match set_owner(&daemon.socket, "s", Some(&kept), HANG) {
                 Err(ClientError::Refused(why)) => assert!(why.contains("control"), "{why}"),
                 other => panic!("{kept:?} was not refused: {other:?}"),
             }
@@ -290,11 +288,11 @@ fn control_is_kept_by_the_daemon_across_new_connections() {
     assert_eq!(listed(&daemon.socket, "s").owner.as_ref(), Some(&phone));
 
     let desktop = owner("desktop", "this Mac");
-    assert!(set_owner(&daemon.socket, "s", Some(&desktop), TIMEOUT).unwrap());
+    assert!(set_owner(&daemon.socket, "s", Some(&desktop), HANG).unwrap());
     assert_eq!(listed(&daemon.socket, "s").owner.as_ref(), Some(&desktop));
-    assert!(set_owner(&daemon.socket, "s", None, TIMEOUT).unwrap());
+    assert!(set_owner(&daemon.socket, "s", None, HANG).unwrap());
     assert_eq!(listed(&daemon.socket, "s").owner, None);
-    assert!(!set_owner(&daemon.socket, "gone", Some(&desktop), TIMEOUT).unwrap());
+    assert!(!set_owner(&daemon.socket, "gone", Some(&desktop), HANG).unwrap());
 }
 
 /// A terminal a person closed, from any device and by either way of closing,
@@ -310,33 +308,33 @@ fn a_closed_terminal_is_remembered_until_the_daemon_goes() {
     let mut clients = Vec::new();
     for name in ["dismissed", "hung-up", "kept"] {
         let mut client =
-            Client::open(&daemon.socket, &shell(name, work.path()), TIMEOUT).expect("open");
+            Client::open(&daemon.socket, &shell(name, work.path()), READ).expect("open");
         client.send(b"echo re$((2+2))dy\n").unwrap();
         read_until(&mut client, "re4dy");
         clients.push(client);
     }
-    assert_eq!(list_closed(&socket, TIMEOUT).unwrap(), Vec::<String>::new());
+    assert_eq!(list_closed(&socket, HANG).unwrap(), Vec::<String>::new());
 
     // Settings, the phone, an agent and a pane closed by number all dismiss.
-    assert!(dismiss(&socket, "dismissed", CLOSE_GRACE, TIMEOUT).unwrap());
+    assert!(dismiss(&socket, "dismissed", CLOSE_GRACE, HANG).unwrap());
     // A window still attached ends its own shell.
     clients[1].close().unwrap();
     listed_until(&socket, "kept", |_| {
-        list_closed(&socket, TIMEOUT).unwrap().len() == 2
+        list_closed(&socket, HANG).unwrap().len() == 2
     });
 
     // The app quitting and starting again: every connection is new.
     drop(clients);
     assert_eq!(
-        list_closed(&socket, TIMEOUT).unwrap(),
+        list_closed(&socket, HANG).unwrap(),
         vec!["dismissed".to_owned(), "hung-up".to_owned()],
         "a relaunch reads which terminals a person closed"
     );
 
     // A new terminal under a closed one's name, once the old one is gone, is
     // not closed.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while list(&socket, TIMEOUT)
+    let deadline = Instant::now() + HANG;
+    while list(&socket, left(deadline))
         .unwrap()
         .iter()
         .any(|l| l.session == "dismissed")
@@ -344,16 +342,16 @@ fn a_closed_terminal_is_remembered_until_the_daemon_goes() {
         assert!(Instant::now() < deadline, "the closed terminal never went");
         thread::sleep(Duration::from_millis(20));
     }
-    let _again = Client::open(&socket, &shell("dismissed", work.path()), TIMEOUT).expect("reopen");
+    let _again = Client::open(&socket, &shell("dismissed", work.path()), HANG).expect("reopen");
     assert_eq!(
-        list_closed(&socket, TIMEOUT).unwrap(),
+        list_closed(&socket, HANG).unwrap(),
         vec!["hung-up".to_owned()]
     );
 
     // The daemon going takes the record with it: the shells went too.
     drop(daemon);
     let _fresh = Daemon::start(&socket);
-    assert_eq!(list_closed(&socket, TIMEOUT).unwrap(), Vec::<String>::new());
+    assert_eq!(list_closed(&socket, HANG).unwrap(), Vec::<String>::new());
 }
 
 /// A move to a newer daemon keeps the record of what a person closed, as it
@@ -364,11 +362,11 @@ fn a_handover_keeps_which_terminals_were_closed() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     client.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut client, "re4dy");
     drop(client);
-    assert!(dismiss(&daemon.socket, "s", CLOSE_GRACE, TIMEOUT).unwrap());
+    assert!(dismiss(&daemon.socket, "s", CLOSE_GRACE, HANG).unwrap());
     let new = hylla_sessions::handover(
         &daemon.socket,
         &hylla_sessions::Handover {
@@ -383,7 +381,7 @@ fn a_handover_keeps_which_terminals_were_closed() {
     .expect("the handover");
     assert_ne!(new, daemon.child.id());
     assert_eq!(
-        list_closed(&daemon.socket, TIMEOUT).unwrap(),
+        list_closed(&daemon.socket, HANG).unwrap(),
         vec!["s".to_owned()]
     );
 }
@@ -404,11 +402,11 @@ fn a_name_with_an_invisible_format_character_is_refused_by_its_code_point() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let _client = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    let _client = Client::open(&daemon.socket, &shell("s", work.path()), HANG).expect("open");
 
     // Positive control: visible letters from any script are a name.
     let kept = "café ✓ 日本 עברית";
-    assert!(rename(&daemon.socket, "s", Some(kept), NAME_MAX, TIMEOUT).unwrap());
+    assert!(rename(&daemon.socket, "s", Some(kept), NAME_MAX, HANG).unwrap());
     assert_eq!(listed(&daemon.socket, "s").name.as_deref(), Some(kept));
 
     for (bad, point) in [
@@ -420,7 +418,7 @@ fn a_name_with_an_invisible_format_character_is_refused_by_its_code_point() {
         ("soft\u{00AD}hyphen", "U+00AD"),
         ("tag\u{E0041}", "U+E0041"),
     ] {
-        match rename(&daemon.socket, "s", Some(bad), NAME_MAX, TIMEOUT) {
+        match rename(&daemon.socket, "s", Some(bad), NAME_MAX, HANG) {
             Err(ClientError::Refused(why)) => {
                 assert!(why.contains(point), "{bad:?}: {why}");
             }
@@ -442,14 +440,14 @@ fn a_reset_reaches_the_viewer_now_and_every_later_replay() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     client
         .send(b"printf '\\033[?1049h\\033[?1002h\\033[?1006h\\033[?25lmo%sse\\n' u\n")
         .unwrap();
     let mut seen = client.replay().to_vec();
     seen.extend(read_until(&mut client, "mouse"));
     let replayed = |socket: &Path| {
-        let later = Client::attach(socket, "s", TIMEOUT).expect("attach");
+        let later = Client::attach(socket, "s", HANG).expect("attach");
         let mut modes = Modes::default();
         modes.feed(later.replay());
         String::from_utf8(modes.header()).unwrap()
@@ -461,10 +459,10 @@ fn a_reset_reaches_the_viewer_now_and_every_later_replay() {
     );
     // That attach took the session over; this client follows by attaching
     // again, as the app does.
-    let mut client = Client::attach(&daemon.socket, "s", TIMEOUT).expect("attach");
+    let mut client = Client::attach(&daemon.socket, "s", READ).expect("attach");
 
-    assert!(reset_modes(&daemon.socket, "s", TIMEOUT).unwrap());
-    let deadline = Instant::now() + Duration::from_secs(10);
+    assert!(reset_modes(&daemon.socket, "s", HANG).unwrap());
+    let deadline = Instant::now() + HANG;
     let mut live = Vec::new();
     while !live.windows(PROMPT_RESET.len()).any(|w| w == PROMPT_RESET) {
         assert!(
@@ -478,7 +476,7 @@ fn a_reset_reaches_the_viewer_now_and_every_later_replay() {
         }
     }
     assert_eq!(replayed(&daemon.socket), "");
-    assert!(!reset_modes(&daemon.socket, "gone", TIMEOUT).unwrap());
+    assert!(!reset_modes(&daemon.socket, "gone", HANG).unwrap());
 }
 
 fn alive(pid: u32) -> bool {
@@ -496,8 +494,7 @@ fn closing_a_terminal_by_number_ends_its_shell_and_everything_in_it() {
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let name = terminals::session_name(7);
-    let mut client =
-        Client::open(&daemon.socket, &shell(&name, work.path()), TIMEOUT).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell(&name, work.path()), READ).expect("open");
     let pid = client.attached().pid;
     client.send(b"sleep 300 & echo bg-$((1+1)) $!\n").unwrap();
     let seen = String::from_utf8_lossy(&read_until(&mut client, "bg-2 ")).into_owned();
@@ -507,18 +504,18 @@ fn closing_a_terminal_by_number_ends_its_shell_and_everything_in_it() {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|n| n.parse().ok())
         .expect("the background program's pid");
-    let (listed, others) = terminals::list(&daemon.socket, TIMEOUT).unwrap();
+    let (listed, others) = terminals::list(&daemon.socket, HANG).unwrap();
     assert_eq!(listed.iter().map(|t| t.id).collect::<Vec<_>>(), [7]);
     assert!(others.is_empty(), "{others:?}");
 
     assert_eq!(
-        terminals::close(&daemon.socket, 7, CLOSE_GRACE, TIMEOUT).unwrap(),
+        terminals::close(&daemon.socket, 7, CLOSE_GRACE, HANG).unwrap(),
         Closed::HungUp { pid }
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     while alive(pid)
         || alive(child)
-        || !terminals::list(&daemon.socket, TIMEOUT)
+        || !terminals::list(&daemon.socket, left(deadline))
             .unwrap()
             .0
             .is_empty()
@@ -532,26 +529,20 @@ fn closing_a_terminal_by_number_ends_its_shell_and_everything_in_it() {
         thread::sleep(Duration::from_millis(20));
     }
     assert!(matches!(
-        terminals::close(&daemon.socket, 7, CLOSE_GRACE, TIMEOUT),
+        terminals::close(&daemon.socket, 7, CLOSE_GRACE, HANG),
         Err(CloseError::NoSuchTerminal(7))
     ));
 
     let name = terminals::session_name(8);
-    let mut ended =
-        Client::open(&daemon.socket, &shell(&name, work.path()), TIMEOUT).expect("open");
+    let mut ended = Client::open(&daemon.socket, &shell(&name, work.path()), HANG).expect("open");
     ended.send(b"exit 3\n").unwrap();
     listed_until(&daemon.socket, &name, |l| l.exited.is_some());
     drop(ended);
     assert_eq!(
-        terminals::close(&daemon.socket, 8, CLOSE_GRACE, TIMEOUT).unwrap(),
+        terminals::close(&daemon.socket, 8, CLOSE_GRACE, HANG).unwrap(),
         Closed::Forgotten
     );
-    assert!(
-        terminals::list(&daemon.socket, TIMEOUT)
-            .unwrap()
-            .0
-            .is_empty()
-    );
+    assert!(terminals::list(&daemon.socket, HANG).unwrap().0.is_empty());
 }
 
 /// A job kept from hang-ups with `nohup` still ends when its terminal closes:
@@ -584,7 +575,7 @@ fn a_nohup_job_dies_with_its_terminal(id: u32, argv: Vec<String>) {
         argv: argv.clone(),
         ..shell(&name, work.path())
     };
-    let mut client = Client::open(&daemon.socket, &open, TIMEOUT).expect("open");
+    let mut client = Client::open(&daemon.socket, &open, READ).expect("open");
     let pid = client.attached().pid;
     client
         .send(b"nohup sleep 913 >/dev/null 2>&1 & echo bg-$((1+1)) $!\n")
@@ -604,8 +595,8 @@ fn a_nohup_job_dies_with_its_terminal(id: u32, argv: Vec<String>) {
         pid as libc::pid_t
     );
 
-    terminals::close(&daemon.socket, id, CLOSE_GRACE, TIMEOUT).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    terminals::close(&daemon.socket, id, CLOSE_GRACE, HANG).unwrap();
+    let deadline = Instant::now() + HANG;
     while alive(pid) || alive(job) {
         if Instant::now() >= deadline {
             let (shell, job_alive) = (alive(pid), alive(job));
@@ -625,12 +616,12 @@ fn a_name_past_the_declared_limit_is_refused_and_the_list_stays_quick() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let _client = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    let _client = Client::open(&daemon.socket, &shell("s", work.path()), HANG).expect("open");
 
     let at_limit = "é".repeat(12);
-    assert!(rename(&daemon.socket, "s", Some(&at_limit), 12, TIMEOUT).unwrap());
+    assert!(rename(&daemon.socket, "s", Some(&at_limit), 12, HANG).unwrap());
     for over in ["é".repeat(13), "x".repeat(20_000_000)] {
-        match rename(&daemon.socket, "s", Some(&over), 12, TIMEOUT) {
+        match rename(&daemon.socket, "s", Some(&over), 12, HANG) {
             Err(ClientError::Refused(why)) => {
                 assert!(why.contains("12 characters"), "{why}");
                 assert!(why.contains("name_max_chars"), "{why}");
@@ -660,12 +651,12 @@ fn a_handover_keeps_the_name_and_the_start() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     client.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut client, "re4dy");
-    assert!(rename(&daemon.socket, "s", Some("HYLLA - SIG"), NAME_MAX, TIMEOUT).unwrap());
+    assert!(rename(&daemon.socket, "s", Some("HYLLA - SIG"), NAME_MAX, HANG).unwrap());
     let phone = owner("phone-7f3a", "iPhone");
-    assert!(set_owner(&daemon.socket, "s", Some(&phone), TIMEOUT).unwrap());
+    assert!(set_owner(&daemon.socket, "s", Some(&phone), HANG).unwrap());
     let before = listed(&daemon.socket, "s");
     drop(client);
 
@@ -708,10 +699,10 @@ fn the_listing_shows_the_space_and_the_name_and_the_answer_echoes_the_space() {
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let spaced = in_space("s", work.path(), "space-7", "HYLLA - BUILD");
-    let client = Client::open(&daemon.socket, &spaced, TIMEOUT).expect("open in a space");
+    let client = Client::open(&daemon.socket, &spaced, HANG).expect("open in a space");
     assert!(client.attached().created);
     assert_eq!(client.attached().space.as_deref(), Some("space-7"));
-    let plain = Client::open(&daemon.socket, &shell("p", work.path()), TIMEOUT).expect("open");
+    let plain = Client::open(&daemon.socket, &shell("p", work.path()), HANG).expect("open");
     assert_eq!(plain.attached().space, None);
     // A session made for a space is listed once its opener lets go of it.
     let_go(&daemon.socket, client, "s");
@@ -731,14 +722,14 @@ fn an_open_that_finds_the_session_there_ignores_its_space_and_name() {
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let first = in_space("s", work.path(), "space-7", "first");
-    let first = Client::open(&daemon.socket, &first, TIMEOUT).expect("open");
+    let first = Client::open(&daemon.socket, &first, HANG).expect("open");
     // Until its opener lets go, a plain open of it is refused as not ready.
     let_go(&daemon.socket, first, "s");
     let again = Open {
         name: Some("\x1b]0;title\x07".into()),
         ..in_space("s", work.path(), "space-8", "x")
     };
-    let second = Client::open(&daemon.socket, &again, TIMEOUT).expect("open again");
+    let second = Client::open(&daemon.socket, &again, HANG).expect("open again");
     assert!(!second.attached().created);
     assert_eq!(second.attached().space.as_deref(), Some("space-7"));
     let now = listed(&daemon.socket, "s");
@@ -767,14 +758,14 @@ fn an_open_whose_name_breaks_the_rename_rule_is_refused_and_opens_nothing() {
         (unlimited, "name_max_chars"),
         (control, "one line"),
     ] {
-        match Client::open(&daemon.socket, &open, TIMEOUT) {
+        match Client::open(&daemon.socket, &open, HANG) {
             Err(ClientError::Refused(why)) => assert!(why.contains(said), "{why}"),
             Ok(_) => panic!("{} opened", open.session),
             Err(e) => panic!("{}: {e}", open.session),
         }
     }
     assert_eq!(
-        list(&daemon.socket, TIMEOUT).expect("list"),
+        list(&daemon.socket, HANG).expect("list"),
         Vec::<Listed>::new()
     );
 }
@@ -788,26 +779,26 @@ fn a_space_that_is_empty_or_breaks_a_line_is_refused_and_any_other_is_kept_as_gi
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     for (session, space) in [("empty", ""), ("broken", "sp-1\nsp-2"), ("bell", "sp\u{7}")] {
         let open = in_space(session, work.path(), space, "fine");
-        match Client::open(&daemon.socket, &open, TIMEOUT) {
+        match Client::open(&daemon.socket, &open, HANG) {
             Err(ClientError::Refused(why)) => assert!(why.contains("space"), "{why}"),
             Ok(_) => panic!("{session} opened"),
             Err(e) => panic!("{session}: {e}"),
         }
-        match Client::create(&daemon.socket, &open, TIMEOUT) {
+        match Client::create(&daemon.socket, &open, HANG) {
             Err(ClientError::Refused(why)) => assert!(why.contains("space"), "{why}"),
             Ok(_) => panic!("{session} was created"),
             Err(e) => panic!("{session}: {e}"),
         }
     }
     assert_eq!(
-        list(&daemon.socket, TIMEOUT).expect("list"),
+        list(&daemon.socket, HANG).expect("list"),
         Vec::<Listed>::new()
     );
     let odd = "Équipe 7 / sp-ü!";
     let client = Client::open(
         &daemon.socket,
         &in_space("odd", work.path(), odd, "fine"),
-        TIMEOUT,
+        HANG,
     )
     .expect("a space of any other shape opens");
     assert_eq!(client.attached().space.as_deref(), Some(odd));
@@ -820,12 +811,12 @@ fn a_create_of_a_session_already_there_attaches_nobody_and_takes_nothing_over() 
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
 
     let found = Client::create(
         &daemon.socket,
         &in_space("s", work.path(), "space-8", "x"),
-        TIMEOUT,
+        HANG,
     )
     .expect("create");
     assert!(matches!(found, Created::AlreadyThere));
@@ -837,7 +828,7 @@ fn a_create_of_a_session_already_there_attaches_nobody_and_takes_nothing_over() 
     let made = Client::create(
         &daemon.socket,
         &in_space("t", work.path(), "space-8", "T"),
-        TIMEOUT,
+        HANG,
     )
     .expect("create");
     let Created::New(made) = made else {
@@ -862,7 +853,7 @@ fn a_handover_keeps_the_space() {
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let spaced = in_space("s", work.path(), "space-7", "HYLLA - BUILD");
-    let mut client = Client::open(&daemon.socket, &spaced, TIMEOUT).expect("open");
+    let mut client = Client::open(&daemon.socket, &spaced, READ).expect("open");
     client.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut client, "re4dy");
     drop(client);
@@ -883,6 +874,6 @@ fn a_handover_keeps_the_space() {
     let after = listed(&daemon.socket, "s");
     assert_eq!(after.space.as_deref(), Some("space-7"));
     assert_eq!(after.name.as_deref(), Some("HYLLA - BUILD"));
-    let again = Client::attach(&daemon.socket, "s", TIMEOUT).expect("attach in the new daemon");
+    let again = Client::attach(&daemon.socket, "s", HANG).expect("attach in the new daemon");
     assert_eq!(again.attached().space.as_deref(), Some("space-7"));
 }
