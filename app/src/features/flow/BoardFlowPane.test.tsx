@@ -29,7 +29,7 @@ import {
   levelLayout,
   type PackedLevelGraph,
 } from "./layout/levelLayout";
-import { type BoardFlowState, boardFlowState } from "./useBoardFlow";
+import { boardFlowState, type FlowState } from "./useBoardFlow";
 
 /** Each layout asked of the worker; the test lays it out on the page. */
 const { laidOut, failing } = vi.hoisted(() => ({
@@ -111,13 +111,7 @@ const BOARD: KanbanBoardGraph = {
   },
 };
 
-function Held({
-  opened,
-  flow: given,
-}: {
-  opened: string[];
-  flow?: BoardFlowState;
-}) {
+function Held({ opened, flow: given }: { opened: string[]; flow?: FlowState }) {
   const [flow] = useState(() => given ?? boardFlowState(BOARD));
   const [direction, setDirection] = useState<FlowDirection>(
     DEFAULT_FLOW_DIRECTION,
@@ -135,7 +129,7 @@ function Held({
   );
 }
 
-async function setup(width = 1200, flow?: BoardFlowState) {
+async function setup(width = 1200, flow?: FlowState) {
   vi.stubGlobal("ResizeObserver", observerOf(width));
   const opened: string[] = [];
   render(<Held opened={opened} flow={flow} />);
@@ -182,7 +176,7 @@ describe("BoardFlowPane", () => {
 
   it("keeps the last drawing when a newer layout fails, and says the failure in the status line", async () => {
     vi.stubGlobal("ResizeObserver", observerOf(1200));
-    const pane = (flow: BoardFlowState) => (
+    const pane = (flow: FlowState) => (
       <div style={{ width: 1200, height: 800 }}>
         <BoardFlowPane
           flow={flow}
