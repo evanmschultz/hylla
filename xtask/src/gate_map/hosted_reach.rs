@@ -340,9 +340,8 @@ fn reach(root: &Path) -> Reach {
     }
 }
 
-/// The `cargo xtask` commands the hosted workflows run, read from their non-comment lines, with
-/// cargo's own flags (`cargo --locked xtask`) and any spacing. A form it cannot read fails: an
-/// xtask program started by its path or by `cargo run`, or a call split over lines.
+/// The `cargo xtask` commands the hosted workflows run, read line by line by
+/// [`xtask_commands_in`]. A line it cannot read fails the check.
 fn hosted_xtask_commands(root: &Path) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for entry in std::fs::read_dir(root.join(".github/workflows")).unwrap() {
@@ -352,41 +351,174 @@ fn hosted_xtask_commands(root: &Path) -> BTreeSet<String> {
         }
         let text = std::fs::read_to_string(&path).unwrap();
         for line in text.lines() {
-            let code = line.split(" #").next().unwrap_or_default();
-            if code.trim_start().starts_with('#') {
-                continue;
-            }
-            let words: Vec<&str> = code
-                .split_whitespace()
-                .map(|w| w.trim_matches(|c| matches!(c, '"' | '\'' | '`')))
-                .collect();
-            let unread = |why: &str| -> ! {
-                panic!(
+            match xtask_commands_in(line) {
+                Ok(commands) => out.extend(commands),
+                Err(why) => panic!(
                     "{}: {why}, which this check cannot trace: {line}",
                     path.display()
-                )
-            };
-            if code.contains("cargo run") || words.iter().any(|w| w.ends_with("/xtask")) {
-                unread("a workflow starts an xtask program other than through `cargo xtask`");
-            }
-            let flag = |w: &&str| w.starts_with('-') || w.starts_with('+');
-            for (at, _) in words.iter().enumerate().filter(|(_, w)| **w == "cargo") {
-                let mut rest = words[at + 1..].iter().copied().skip_while(flag);
-                match rest.next() {
-                    Some("xtask") => {}
-                    Some("\\") | None => unread("a `cargo` call goes on past its line"),
-                    Some(_) => continue,
-                }
-                match rest.skip_while(flag).next() {
-                    Some(command) if command != "\\" => {
-                        out.insert(command.to_owned());
-                    }
-                    _ => unread("a `cargo xtask` call names its command past its line"),
-                }
+                ),
             }
         }
     }
     out
+}
+
+/// Cargo's own flags that take their value as the next word.
+const CARGO_VALUE_FLAGS: [&str; 5] = ["--config", "--manifest-path", "-Z", "--color", "-C"];
+
+/// The `cargo xtask` commands one workflow line runs, outside its comment. Words split at spaces
+/// and at shell punctuation (`;`, `&`, `|`, `(`, `)`, `$`, a backtick, quotes), so
+/// `$(cargo xtask x)` and `a&&cargo xtask x` read; cargo's own flags before `xtask` are skipped,
+/// with the value of one in [`CARGO_VALUE_FLAGS`], or of an unknown flag that `xtask` follows.
+/// `Err` names a form it cannot read: an xtask program started by its path or by `cargo run`,
+/// or a call split over lines.
+fn xtask_commands_in(line: &str) -> Result<Vec<String>, &'static str> {
+    let code = line.split(" #").next().unwrap_or_default();
+    if code.trim_start().starts_with('#') {
+        return Ok(Vec::new());
+    }
+    let words: Vec<&str> = code
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '$' | '`' | '"' | '\'')
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.iter().any(|w| {
+        w.trim_end_matches(|c: char| !c.is_alphanumeric())
+            .ends_with("/xtask")
+    }) {
+        return Err("a workflow starts an xtask program by its path");
+    }
+    let flag = |w: &str| w.starts_with('-') || w.starts_with('+');
+    let mut out = Vec::new();
+    for (at, _) in words.iter().enumerate().filter(|(_, w)| **w == "cargo") {
+        let mut i = at + 1;
+        while let Some(&w) = words.get(i).filter(|w| flag(w)) {
+            i += if CARGO_VALUE_FLAGS.contains(&w) { 2 } else { 1 };
+        }
+        match words.get(i) {
+            Some(&"xtask") => {}
+            Some(&"run") => return Err("a workflow starts an xtask program through `cargo run`"),
+            Some(&"\\") | None => return Err("a `cargo` call goes on past its line"),
+            Some(_) if i > at + 1 && words.get(i + 1) == Some(&"xtask") => i += 1,
+            Some(_) => continue,
+        }
+        match words[i + 1..].iter().find(|w| !flag(w)) {
+            Some(&command) if command != "\\" => out.push(command.to_owned()),
+            _ => return Err("a `cargo xtask` call names its command past its line"),
+        }
+    }
+    Ok(out)
+}
+
+/// Each spelling of a workflow line [`xtask_commands_in`] reads, and each it refuses.
+#[test]
+fn a_workflow_line_names_its_xtask_commands_in_any_spelling() {
+    // (case, line, the commands, or None when the line cannot be read)
+    let cases: &[(&str, &str, Option<&[&str]>)] = &[
+        ("plain", "run: cargo xtask ci-job lint", Some(&["ci-job"])),
+        (
+            "a cargo flag",
+            "cargo --locked xtask gate-plan --x",
+            Some(&["gate-plan"]),
+        ),
+        (
+            "a command substitution",
+            "x=$(cargo xtask build-trim t)",
+            Some(&["build-trim"]),
+        ),
+        ("after &&", "make&&cargo xtask ci-job", Some(&["ci-job"])),
+        ("after ;", "true;cargo xtask ci-job", Some(&["ci-job"])),
+        ("after |", "yes |cargo xtask ci-job", Some(&["ci-job"])),
+        (
+            "in backticks",
+            "echo `cargo xtask ci-job`",
+            Some(&["ci-job"]),
+        ),
+        (
+            "in quotes",
+            "sh -c \"cargo xtask gate-plan\"",
+            Some(&["gate-plan"]),
+        ),
+        (
+            "in single quotes",
+            "sh -c 'cargo xtask gate-plan'",
+            Some(&["gate-plan"]),
+        ),
+        (
+            "--config and its value",
+            "cargo --config k=v xtask ci-job",
+            Some(&["ci-job"]),
+        ),
+        (
+            "--config=",
+            "cargo --config=k=v xtask ci-job",
+            Some(&["ci-job"]),
+        ),
+        (
+            "-Z and its value",
+            "cargo -Z flag xtask ci-job",
+            Some(&["ci-job"]),
+        ),
+        (
+            "-C and its value",
+            "cargo -C dir xtask ci-job",
+            Some(&["ci-job"]),
+        ),
+        (
+            "--manifest-path",
+            "cargo --manifest-path a/Cargo.toml xtask ci-job",
+            Some(&["ci-job"]),
+        ),
+        (
+            "--color",
+            "cargo --color always xtask ci-job",
+            Some(&["ci-job"]),
+        ),
+        (
+            "an unknown flag's value",
+            "cargo --odd v xtask ci-job",
+            Some(&["ci-job"]),
+        ),
+        (
+            "two calls",
+            "cargo xtask a && cargo xtask b",
+            Some(&["a", "b"]),
+        ),
+        ("another cargo command", "cargo build -p xtask", Some(&[])),
+        ("a comment line", "  # cargo xtask nope", Some(&[])),
+        (
+            "a trailing comment",
+            "cargo test # cargo xtask nope",
+            Some(&[]),
+        ),
+        ("a program by its path", "./target/debug/xtask ci-job", None),
+        ("a program path before ;", "./target/debug/xtask;", None),
+        (
+            "a program path in quotes",
+            "\"target/debug/xtask\" ci-job",
+            None,
+        ),
+        ("cargo run", "cargo run -p xtask -- ci-job", None),
+        (
+            "cargo run after a flag",
+            "cargo --locked run -p xtask",
+            None,
+        ),
+        ("cargo at the line's end", "cargo", None),
+        ("cargo then a continuation", "cargo \\", None),
+        ("the command past the line", "cargo xtask \\", None),
+        (
+            "the command past the line after a flag",
+            "cargo xtask --x",
+            None,
+        ),
+    ];
+    for (case, line, want) in cases {
+        let got = xtask_commands_in(line);
+        let want = want.map(|w| w.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>());
+        assert_eq!(got.ok(), want, "{case}: {line}");
+    }
 }
 
 /// The hosted workflows start xtask only through the commands [`HOSTED_COMMANDS`] traces, and

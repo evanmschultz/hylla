@@ -459,8 +459,9 @@ and runs only what it selects.
   hosted job's code reaches a narrowed file or a workflow starts xtask in a form it cannot trace.
   A new xtask file runs every tier until a rule narrows it; a new file under the run service's
   folder, `xtask/src/heavy_run/`, `xtask/src/bin/` or `xtask/tests/` reaches xtask alone. A file
-  in a module declared only for macOS (a `mod` line under a platform gate in a module file above
-  it, as most of the run service and the mutant watchdog are) brings the macOS test job
+  in a module declared only for macOS (a `mod` line under a platform gate, or in a file gated from
+  the inside, above it, as most of the run service, the mutant watchdog and the run service tests'
+  helper are) brings the macOS test job
   (`mac-crates`), as a file that holds such a gate itself does.
 - **It says why:** each changed path, what it selected, every tier as RUN or SKIP with a reason,
   and which jobs the distinct local checkpoint selects.
@@ -1052,7 +1053,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   push to main only when a changed file holds macOS-specific code
   (`gate_map::mac_specific_change`): a platform gate in the file now or at the base, so a
   removed gate counts; a file in a module that a module file above it declares under a platform
-  gate (`#[cfg(target_os = "macos")] mod x;`), or that no module file declares (an `include!`);
+  gate (`#[cfg(target_os = "macos")] mod x;`), or that a file gated from the inside declares (an
+  `#![cfg(target_os = "macos")]` at its top, as a test program that loads a helper by `#[path]`),
+  or that nothing declares (an `include!`, a helper no `#[path]` line names);
   `rust-toolchain.toml` or `.cargo/config.toml` at the root; a deleted file
   in one of those crates; the hosted gate's workflow; or a path the check cannot read.
   `Cargo.lock` and the `Cargo.toml` files do not count by themselves: every builder builds a
