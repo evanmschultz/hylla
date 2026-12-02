@@ -243,12 +243,6 @@ const STEP_KEYS: Record<
     ArrowRight: "after",
   },
 };
-/** The step list's width, its names' height and its label's, in rem, as flow.css sets them. */
-const STEP_LIST_REM = 20;
-const STEP_NAME_REM = 2.75;
-const STEP_LABEL_REM = 2;
-/** The most names the step list shows before it scrolls. */
-const STEP_NAMES_SHOWN = 6;
 
 /** What each key entry says. The words name the line's look, not only its colour. */
 const KEY_WORDS: Record<KeyStyle | "lit", string> = {
@@ -295,6 +289,19 @@ function nextWindow(old: Rect | null, cam: Camera, w: number, h: number): Rect {
     return old;
   }
   return visibleRect(cam, w, h, MARGIN);
+}
+
+/** Whether a scroller has room to scroll by a wheel's deltas: it overflows and is not at that end. */
+function canScroll(el: HTMLElement, dx: number, dy: number): boolean {
+  const down = el.scrollHeight - el.clientHeight - el.scrollTop;
+  const right = el.scrollWidth - el.clientWidth - el.scrollLeft;
+  // Under a px left is the end: a zoomed page scrolls by fractions.
+  return (
+    (dy > 0 && down >= 1) ||
+    (dy < 0 && el.scrollTop >= 1) ||
+    (dx > 0 && right >= 1) ||
+    (dx < 0 && el.scrollLeft >= 1)
+  );
 }
 
 const round = (v: number) => Math.round(v * 10) / 10;
@@ -763,6 +770,23 @@ export function FlowSurface({
     const host = hostRef.current;
     if (host === null) return;
     const onWheel = (e: WheelEvent) => {
+      // Over the open step list, the wheel scrolls its names while they can
+      // scroll that way, and else moves nothing; a pinch still zooms.
+      const step = stepRef.current;
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        step !== null &&
+        e.target instanceof Node &&
+        step.contains(e.target)
+      ) {
+        const list = step.querySelector<HTMLElement>('[role="listbox"]');
+        if (list?.contains(e.target) && canScroll(list, e.deltaX, e.deltaY)) {
+          return;
+        }
+        e.preventDefault();
+        return;
+      }
       e.preventDefault();
       // A wheel counts in px, in lines, or in pages: a page is the view's size.
       const unitX =
@@ -1286,12 +1310,52 @@ export function FlowSurface({
   // offers, for the layout it was opened on only.
   const [stepState, setStepState] = useState<{
     from: number;
+    /** The id of the box it opened from, to find that box in a new layout. */
+    fromId: string;
     step: FlowStep;
     boxes: readonly number[];
     index: FlowIndex;
   } | null>(null);
   const stepOpen =
     stepState !== null && stepState.index === index ? stepState : null;
+  // A new layout closes the list. Its keys go back to the box it opened
+  // from, when the new layout has that box on the page, else to the surface.
+  const stepGone =
+    stepState !== null && stepState.index !== index ? stepState : null;
+  useLayoutEffect(() => {
+    if (stepGone === null) return;
+    setStepState(null);
+    const host = hostRef.current;
+    const active = document.activeElement;
+    // Only keys the list held and lost with it come back.
+    if (host === null || (active !== null && active !== document.body)) return;
+    const box = nodeIndex.get(stepGone.fromId);
+    const el =
+      box === undefined || overview
+        ? null
+        : host.querySelector<HTMLElement>(`[data-flow-node="${box}"]`);
+    (el ?? host).focus({ preventScroll: true });
+  }, [stepGone, nodeIndex, overview]);
+
+  // The list's size as drawn: its names wrap, so it is measured, not guessed.
+  const [stepSize, setStepSize] = useState({ w: 0, h: 0 });
+  const measureStep = useCallback(() => {
+    const el = stepRef.current;
+    if (el === null) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    setStepSize((s) => (s.w === w && s.h === h ? s : { w, h }));
+  }, []);
+  const stepShown = stepOpen !== null;
+  useLayoutEffect(() => {
+    if (!stepShown) return;
+    measureStep();
+    const el = stepRef.current;
+    if (el === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureStep);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [stepShown, measureStep]);
 
   // The box a step gave the keys to, until it is on the page.
   const pendingFocus = useRef<{ box: number; index: FlowIndex } | null>(null);
@@ -1354,8 +1418,9 @@ export function FlowSurface({
     const boxes = flowStepTargets(stepGraph, from, step);
     const [only] = boxes;
     if (only === undefined) return;
-    if (boxes.length > 1 && from !== null) {
-      setStepState({ from, step, boxes, index });
+    const fromId = from === null ? undefined : nodes[from]?.id;
+    if (boxes.length > 1 && from !== null && fromId !== undefined) {
+      setStepState({ from, fromId, step, boxes, index });
       return;
     }
     const id = nodes[only]?.id;
@@ -1365,17 +1430,14 @@ export function FlowSurface({
   };
 
   // The step list beside the box it opened from, on the side the step goes,
-  // kept inside the view.
+  // kept inside the view by its measured size; flow.css caps that size at
+  // the view's less its margins.
   let stepPlace: CSSProperties | undefined;
   if (stepOpen !== null && view !== null && size !== null) {
-    const { from, step, boxes } = stepOpen;
+    const { from, step } = stepOpen;
     const { k, x, y } = view.cam;
     const gap = KEY_INSET;
-    const w = Math.min(STEP_LIST_REM * remPx, size.w - 2 * gap);
-    const h =
-      (Math.min(boxes.length, STEP_NAMES_SHOWN) * STEP_NAME_REM +
-        STEP_LABEL_REM) *
-      remPx;
+    const { w, h } = stepSize;
     const bx0 = layout.x[from] * k + x;
     const by0 = layout.y[from] * k + y;
     const bx1 = bx0 + boxWidth[from] * k;
