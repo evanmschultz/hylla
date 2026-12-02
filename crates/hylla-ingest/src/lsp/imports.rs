@@ -26,7 +26,7 @@ use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
+use crate::lsp::session::{SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, Ask, ContainmentDepth, OnRefusal, SymbolError};
 use crate::parser::FileFacts;
 
@@ -189,43 +189,9 @@ pub(crate) struct Definition {
     character: u32,
 }
 
-/// Asks every session where each definite use of an imported name is defined,
-/// and turns the answers into `imports` edges. Up to `in_flight` questions
-/// are outstanding on each server at once.
-///
-/// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `documents` reads. Each server first passes its readiness gate
-/// (`ready`): an empty answer from a server that has not loaded the project
-/// would otherwise read as "defined nowhere".
-///
-/// # Errors
-/// [`ImportEdgeError`] naming the file or server that failed.
-#[allow(clippy::too_many_arguments)]
-pub async fn build(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
-    units: &EmbeddingUnits,
-    documents: &Documents,
-    ready: &Arc<ReadyGates>,
-    names: &HashMap<NodeId, u64>,
-    facts: &[FileFacts],
-    artifact: &ArtifactRef,
-    version: Snapshot,
-    nodes: &[Node],
-    depth: &ContainmentDepth,
-) -> Result<ImportEdges, ImportEdgeError> {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
-    let plan = Arc::new(plan(
-        &served, units, documents, names, facts, artifact, nodes, depth,
-    )?);
-    let answers = ask(sessions, &plan, root, parallelism, in_flight, ready).await;
-    fold(&plan, answers, root, artifact, version)
-}
-
 /// What the pass asks each served language, and the files its answers
 /// resolve onto. Built without a server.
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct ImportsPlan {
     plans: BTreeMap<String, Plan>,
     index: BTreeMap<Utf8PathBuf, FileIndex>,
@@ -381,26 +347,6 @@ impl ImportsPlan {
 /// What one session answered: the definitions found, and the uses that found
 /// none outside their own file.
 pub(crate) type Asked = (Vec<Definition>, Vec<UnresolvedImport>);
-
-/// Asks every session its share of `plan`, at most `parallelism` sessions at
-/// once; one output per session, in language order.
-pub(crate) async fn ask(
-    sessions: &mut LspSessions,
-    plan: &Arc<ImportsPlan>,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
-    ready: &Arc<ReadyGates>,
-) -> Vec<SessionOutput<Result<Asked, PassFailure>>> {
-    let plan = Arc::clone(plan);
-    let ready = Arc::clone(ready);
-    let absolute = root.to_owned();
-    sessions
-        .run_each(parallelism, move |scope, client| {
-            plan.ask_session(scope, client, &absolute, &ready, in_flight)
-        })
-        .await
-}
 
 /// Turns the sessions' answers into the pass's edges. Asks nothing: the first
 /// failed session, in the order given, fails the pass.
@@ -682,7 +628,7 @@ fn innermost(units: &[Unit], byte: u64) -> Option<&Unit> {
         .min_by_key(|u| (std::cmp::Reverse(u.depth), u.end - u.start))
 }
 
-fn imports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+pub(crate) fn imports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from,
         to,

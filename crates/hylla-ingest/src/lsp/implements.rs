@@ -18,7 +18,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use bage::lsp::{Client, LspError, PositionQuery, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -31,7 +30,7 @@ use crate::embedding::EmbeddingUnits;
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
+use crate::lsp::session::{SessionOutput, SessionScope};
 use crate::lsp::symbols::{
     self, Ask, ByLanguage, LanguageSymbols, OnRefusal, Plan, Query, SymbolError,
 };
@@ -145,39 +144,9 @@ pub(crate) struct Answered {
     unsupported: bool,
 }
 
-/// Asks every session what implements each of its language's declarations,
-/// with up to `in_flight` questions outstanding on each server at once.
-///
-/// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `documents` reads. Readiness is gated exactly as the call pass
-/// gates it: an empty implementation list from a server that has not loaded
-/// the project would otherwise read as "nothing implements this".
-///
-/// # Errors
-/// [`ImplementsEdgeError`] naming the node, file, or server that failed.
-#[allow(clippy::too_many_arguments)]
-pub async fn build(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
-    units: &EmbeddingUnits,
-    documents: &Documents,
-    ready: &Arc<ReadyGates>,
-    names: &HashMap<NodeId, u64>,
-    artifact: &ArtifactRef,
-    version: Snapshot,
-    nodes: &[Node],
-    depth: &symbols::ContainmentDepth,
-) -> Result<ImplementsEdges, ImplementsEdgeError> {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
-    let plan = Arc::new(plan(&served, units, documents, names, nodes, depth)?);
-    let answers = ask(sessions, &plan, root, parallelism, in_flight, ready).await;
-    fold(&plan, answers, root, artifact, version)
-}
-
 /// What the pass asks each served language, and the declarations its answers
 /// resolve onto. Built without a server.
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct ImplementsPlan {
     by_language: ByLanguage,
     queries: BTreeMap<String, Plan>,
@@ -245,26 +214,6 @@ impl ImplementsPlan {
             in_flight,
         )
     }
-}
-
-/// Asks every session its share of `plan`, at most `parallelism` sessions at
-/// once; one output per session, in language order.
-pub(crate) async fn ask(
-    sessions: &mut LspSessions,
-    plan: &Arc<ImplementsPlan>,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
-    ready: &Arc<ReadyGates>,
-) -> Vec<SessionOutput<Result<Answered, PassFailure>>> {
-    let plan = Arc::clone(plan);
-    let ready = Arc::clone(ready);
-    let absolute = root.to_owned();
-    sessions
-        .run_each(parallelism, move |scope, client| {
-            plan.ask_session(scope, client, &absolute, &ready, in_flight)
-        })
-        .await
 }
 
 /// Turns the sessions' answers into the pass's edges and gaps. Asks nothing:
@@ -667,7 +616,7 @@ fn names_its_own_obligation(site_symbols: &[symbols::Symbol], at: u64, query: &N
     symbols::innermost(site_symbols, at).is_some_and(|s| &s.id == query)
 }
 
-fn implements_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+pub(crate) fn implements_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from,
         to,
@@ -687,6 +636,8 @@ fn implements_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::lsp::symbols::{Query, Symbol};
 

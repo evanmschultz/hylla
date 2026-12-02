@@ -392,55 +392,9 @@ fn root_relative(root: &Utf8Path, text: &str) -> String {
     text.replace(&inside, "")
 }
 
-/// Asks every session for the outgoing calls of its language's declared units
-/// and joins the answers onto `nodes`.
-///
-/// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `documents` reads. Each server first passes its readiness gate
-/// (`ready`): an empty call list from a server that has not loaded the
-/// project would otherwise read as "calls nothing". Every server waits on its
-/// own gate at once, and is asked as soon as it passes: this is the servers'
-/// warm-up, and later passes pass the same gates at once.
-///
-/// # Errors
-/// [`CallEdgeError`] naming the node, file, or server that failed.
-#[allow(clippy::too_many_arguments)]
-pub async fn build(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
-    units: &EmbeddingUnits,
-    documents: &Documents,
-    ready: &Arc<ReadyGates>,
-    names: &HashMap<NodeId, u64>,
-    artifact: &ArtifactRef,
-    version: Snapshot,
-    nodes: &[Node],
-    depth: &ContainmentDepth,
-) -> (Duration, Result<CallEdges, CallEdgeError>) {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
-    let plan = match plan(&served, units, documents, names, nodes, depth) {
-        Ok(plan) => Arc::new(plan),
-        Err(e) => return (Duration::ZERO, Err(e)),
-    };
-    let (warm_up, answers) = ask(sessions, &plan, root, parallelism, in_flight, ready).await;
-    let session_call_timeout = sessions.call_timeout();
-    (
-        warm_up,
-        fold(
-            &plan,
-            answers,
-            root,
-            session_call_timeout,
-            artifact,
-            version,
-        ),
-    )
-}
-
 /// What the pass asks each served language, and the units its answers
 /// resolve onto. Built without a server.
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct CallsPlan {
     by_language: ByLanguage,
     queries: BTreeMap<String, Plan>,
@@ -513,62 +467,76 @@ impl CallsPlan {
     }
 }
 
-/// Every session waits on its own gate at once, then asks its share of
-/// `plan` in one of `parallelism` slots. Returns the warm-up, the wall time
-/// until the last server was ready, and one output per session, in language
-/// order.
-pub(crate) async fn ask(
-    sessions: &mut LspSessions,
-    plan: &Arc<CallsPlan>,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
-    ready: &Arc<ReadyGates>,
-) -> (Duration, Vec<SessionOutput<Result<Asked, Failed>>>) {
-    let absolute = root.to_owned();
-    let started = std::time::Instant::now();
-    let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
-        sessions.scopes().map(|s| s.label().to_owned()).collect(),
-    ));
-    let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
-    let answers = {
-        let plan = Arc::clone(plan);
-        let waiting = Arc::clone(ready);
-        let ready = Arc::clone(ready);
-        let wait_root = absolute.clone();
-        let loading = Arc::clone(&loading);
-        sessions
-            .run_each_ready(
-                parallelism,
-                move |scope, client| {
-                    let outcome = waiting.wait(scope, client, &wait_root, None);
-                    tracing::info!(
-                        server = scope.label(),
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        ready = outcome.is_ok(),
-                        "language server warm-up ended"
-                    );
-                    loading
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(scope.label());
-                    outcome
-                },
-                move |scope, client| plan.ask_session(scope, client, &absolute, &ready, in_flight),
-            )
-            .await
-    };
-    reporter.abort();
-    let warm_up = answers
-        .iter()
-        .map(|answer| answer.output.0)
-        .max()
-        .unwrap_or_default();
-    let answers = answers
-        .into_iter()
-        .map(|answer| answer.map(|(_, asked)| asked))
-        .collect();
-    (warm_up, answers)
+/// The servers' warm-up: every session waits on its own readiness gate at
+/// once, before any pass asks it. An empty call list from a server that has
+/// not loaded its project would otherwise read as "calls nothing". Each wait
+/// is said as it ends, and while any server is still loading a reporter says
+/// which; later passes pass the same gates at once. Dropping it stops the
+/// reporter.
+pub(crate) struct WarmUp {
+    gate: Arc<Gate>,
+    reporter: tokio::task::JoinHandle<()>,
+}
+
+/// One session's wait on its gate, as [`WarmUp`] runs it.
+pub(crate) struct Gate {
+    ready: Arc<ReadyGates>,
+    root: Utf8PathBuf,
+    loading: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    started: std::time::Instant,
+}
+
+impl WarmUp {
+    /// Starts the warm-up of every session of `sessions`, opened at `root`.
+    pub(crate) fn start(sessions: &LspSessions, ready: &Arc<ReadyGates>, root: &Utf8Path) -> Self {
+        let started = std::time::Instant::now();
+        let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
+            sessions.scopes().map(|s| s.label().to_owned()).collect(),
+        ));
+        let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
+        Self {
+            gate: Arc::new(Gate {
+                ready: Arc::clone(ready),
+                root: root.to_owned(),
+                loading,
+                started,
+            }),
+            reporter,
+        }
+    }
+
+    /// The wait each session runs, on the blocking pool.
+    pub(crate) fn gate(&self) -> Arc<Gate> {
+        Arc::clone(&self.gate)
+    }
+}
+
+impl Drop for WarmUp {
+    fn drop(&mut self) {
+        self.reporter.abort();
+    }
+}
+
+impl Gate {
+    /// Blocks until the server of `scope` is ready, or its declared bound
+    /// runs out.
+    ///
+    /// # Errors
+    /// [`Failed`] when the gate never opened.
+    pub(crate) fn wait(&self, scope: &SessionScope, client: &mut Client) -> Result<(), Failed> {
+        let outcome = self.ready.wait(scope, client, &self.root, None);
+        tracing::info!(
+            server = scope.label(),
+            elapsed_ms = self.started.elapsed().as_millis() as u64,
+            ready = outcome.is_ok(),
+            "language server warm-up ended"
+        );
+        self.loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(scope.label());
+        outcome
+    }
 }
 
 /// Turns the sessions' answers into the pass's edges and the calls it
@@ -1014,7 +982,7 @@ fn calling_unit(callee: &Callee, units: &symbols::LanguageSymbols) -> NodeId {
         .map_or_else(|| callee.from.clone(), |unit| unit.id.clone())
 }
 
-fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+pub(crate) fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from,
         to,

@@ -16,7 +16,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use bage::lsp::{Client, LspError, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -29,7 +28,7 @@ use crate::embedding::EmbeddingUnits;
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
+use crate::lsp::session::{SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, Ask, ByLanguage, ContainmentDepth, OnRefusal, Plan, SymbolError};
 use crate::report::{DeclaredBodyGap, DeclaredBodyGapReason};
 
@@ -125,39 +124,9 @@ pub(crate) struct Answer {
     at: SymbolLocation,
 }
 
-/// Asks each session where every body-less container declaration of its
-/// language is defined, and links each to the file or declaration named. Up
-/// to `in_flight` questions are outstanding on each server at once.
-///
-/// `edges` is the candidate's containment so far: a container that is the
-/// source of a `contains` edge has a body of its own and is not asked.
-///
-/// # Errors
-/// [`DeclaredBodyError`] naming the node, file or server that failed.
-#[allow(clippy::too_many_arguments)]
-pub async fn build(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
-    units: &EmbeddingUnits,
-    documents: &Documents,
-    ready: &Arc<ReadyGates>,
-    names: &HashMap<NodeId, u64>,
-    artifact: &ArtifactRef,
-    version: Snapshot,
-    nodes: &[Node],
-    edges: &[Edge],
-    depth: &ContainmentDepth,
-) -> Result<DeclaredBodyEdges, DeclaredBodyError> {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
-    let plan = Arc::new(plan(&served, units, documents, names, nodes, edges, depth)?);
-    let answers = ask(sessions, &plan, root, parallelism, in_flight, ready).await;
-    fold(&plan, answers, root, documents, artifact, version)
-}
-
 /// What the pass asks each served language, and what its answers resolve
 /// against. Built without a server.
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct BodiesPlan {
     by_language: ByLanguage,
     queries: BTreeMap<String, Plan>,
@@ -224,26 +193,6 @@ impl BodiesPlan {
         };
         definitions(client, root, scope, &plan.within(scope), ready, in_flight)
     }
-}
-
-/// Asks every session its share of `plan`, at most `parallelism` sessions at
-/// once; one output per session, in language order.
-pub(crate) async fn ask(
-    sessions: &mut LspSessions,
-    plan: &Arc<BodiesPlan>,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
-    ready: &Arc<ReadyGates>,
-) -> Vec<SessionOutput<Result<Vec<Answer>, PassFailure>>> {
-    let plan = Arc::clone(plan);
-    let ready = Arc::clone(ready);
-    let absolute = root.to_owned();
-    sessions
-        .run_each(parallelism, move |scope, client| {
-            plan.ask_session(scope, client, &absolute, &ready, in_flight)
-        })
-        .await
 }
 
 /// Turns the sessions' answers into the pass's edges and gaps. Asks nothing:
@@ -423,7 +372,12 @@ fn names_the_whole_file(text: &str, start: u64, end: u64) -> bool {
     start == 0 && end >= text.trim_end().len() as u64
 }
 
-fn declared_body_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+pub(crate) fn declared_body_edge(
+    from: NodeId,
+    to: NodeId,
+    scope: &Scope,
+    version: Snapshot,
+) -> Edge {
     Edge {
         from,
         to,
@@ -443,6 +397,8 @@ fn declared_body_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
