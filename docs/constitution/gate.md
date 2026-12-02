@@ -957,9 +957,13 @@ Local properties that need care:
     (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
     whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace: `tauri-suites` runs their clippy and tests, and the nightly's `docs` job their rustdoc check.
     `ci-job lint` and `all` keep both builds.
+  - Lint's whole-workspace clippy and rustdoc check leave out `hylla-lane` and
+    `hylla-build-clean` (`--exclude`, from `gate_map::MAC_LEFT_OUT`), the developer's own machine
+    tools: GitHub runs nothing against them. `cargo xtask check-mine` runs their clippy by `-p`
+    when a change reaches them.
   - **A gate round leaves the docs build out of `lint`.** In `ci-job changed` in the gate's
     checkout, `lint` drops its whole-workspace rustdoc check (`cargo doc --locked --workspace
-    --all-features --no-deps` under `RUSTDOC_FLAGS`). It prints `lint: <step label> is not selected: not in a
+    --exclude hylla-lane --exclude hylla-build-clean --all-features --no-deps` under `RUSTDOC_FLAGS`). It prints `lint: <step label> is not selected: not in a
     gate round; a builder's lint and the nightly run build them`, and the summary names the step NOT SELECTED.
     The check took 12 min 38 s in a cold round. `changed_selection` and `steps_not_selected` in
     `xtask/src/ci_job.rs` decide it.

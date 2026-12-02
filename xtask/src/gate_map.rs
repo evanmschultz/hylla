@@ -1646,8 +1646,8 @@ pub const MAC_GATES: [&str; 3] = [
 ];
 
 /// The developer's own machine tools: no hosted job runs their tests, since they name programs at
-/// his Mac's paths.
-#[cfg(test)]
+/// his Mac's paths, and lint's workspace clippy and rustdoc check leave them out
+/// (`ci_job::workspace_clippy`). `cargo xtask check-mine` lints them by `-p` when they change.
 pub const MAC_LEFT_OUT: &[&str] = &["hylla-lane", "hylla-build-clean"];
 
 /// The packages of [`MAC_PACKAGES`] the plan's test packages reach, space-separated: all of them
