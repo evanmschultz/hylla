@@ -80,8 +80,8 @@
 #     marker says so and names the failed check. No install removes a held folder. Only
 #     --clean-only offers it, in a list of its own under its own typed yes, and its line says it
 #     is held and why.
-#   - The live check only reads. It opens each live database read-only through its write-ahead
-#     log, never immutable or nolock. It never checkpoints, vacuums or sets the journal mode, never
+#   - The live check only reads. It opens each live database read-only, never immutable or
+#     nolock. It never checkpoints, vacuums or sets the journal mode, never
 #     connects to the app's socket, and sends no signal but the alarm it arms in its own sqlite3
 #     child. In WAL mode a reader never holds back a writer. A database in another journal mode is
 #     read all the same: there each query holds a shared lock while it runs, and a writer's commit
