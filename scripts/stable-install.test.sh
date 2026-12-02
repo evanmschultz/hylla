@@ -2235,19 +2235,75 @@ t_k_live_file_that_is_a_link_keeps_the_backup() (
   test -L "$DATA/work.db" || fail 'the link was changed'
 )
 
-# A database in rollback mode would hold back every writer through a long read: it is not read.
-# The journal mode is a setting, not damage, so the backup is not held.
-t_k_live_rollback_journal_keeps_the_backup() (
+# rollback_db <database>: the database in rollback-journal (delete) mode, as the app's hylla.db is.
+rollback_db() { sqlite3 "$1" 'PRAGMA journal_mode = DELETE;' >/dev/null </dev/null || fail "rollback_db $1"; }
+
+# The journal mode is a setting, not damage: a sound database in delete mode is judged as a WAL one
+# is, one line in the log notes its mode, and the install removes the older pair and its own backup.
+t_k_live_rollback_journal_is_judged_and_passes() (
   setup
   install_fixture
   signed_release 12
-  rollback() { sqlite3 "$DATA/audit.db" 'PRAGMA journal_mode = DELETE;' >/dev/null </dev/null || fail fault; }
-  live_fault rollback
+  rollback_db "$DATA/hylla.db"
   live_install
-  want_live_kept audit.db journal
-  want_out "the journal mode is delete, not wal"
+  want_rc "$RC" 0
+  want_names ""
+  want_no_stage
+  grep -qF "LIVE CHECK NOTE: hylla.db: journal: the journal mode is delete, not wal; judged all the same" "$CASE/install.log" ||
+    fail "the log does not note the journal mode"
+  test "$(grep -c 'LIVE CHECK NOTE' "$CASE/install.log")" = 1 || fail 'the log does not hold exactly one note'
+  grep -qF "LIVE CHECK PASSED: hylla.db v0, settings.db v0, audit.db v0, work.db v0" "$CASE/install.log" ||
+    fail "the live check did not pass: $(grep -F 'LIVE CHECK' "$CASE/install.log")"
+  grep -qF "Removed: prev-$S0 stable-$S0" "$CASE/install.log" || fail 'the older pair was not removed'
+  grep -qF "Removed this install's backup: $BK/stable-$S1" "$CASE/install.log" || fail "this install's backup was not removed"
+  want_no_out "LIVE CHECK"
   want_no_held
-  want_out "BACKUP NOT HELD: the check could not judge the data, so the next passed install removes this backup: $BK/stable-$S1"
+)
+
+# A database in delete mode whose data is damaged fails as a WAL one does, and its backup is held.
+t_k_live_rollback_journal_with_damage_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  rollback_db "$DATA/hylla.db"
+  bad_index() {
+    local f="$DATA/hylla.db" a b
+    sqlite3 "$f" 'CREATE TABLE u(y); INSERT INTO u VALUES (5), (6); CREATE INDEX ti ON t(x); CREATE INDEX ui ON u(y);' </dev/null || fail fault
+    a=$(sqlite3 -readonly "$f" "SELECT rootpage FROM sqlite_master WHERE name = 'ti';" </dev/null)
+    b=$(sqlite3 -readonly "$f" "SELECT rootpage FROM sqlite_master WHERE name = 'ui';" </dev/null)
+    sqlite3 "$f" "PRAGMA writable_schema = ON; UPDATE sqlite_master SET rootpage = CASE name WHEN 'ti' THEN $b ELSE $a END WHERE name IN ('ti', 'ui');" </dev/null || fail fault
+  }
+  live_fault bad_index
+  live_install
+  want_live_kept hylla.db integrity
+  grep -qF "LIVE CHECK NOTE: hylla.db: journal: the journal mode is delete, not wal" "$CASE/install.log" ||
+    fail "the log does not note the journal mode"
+  want_here "$BK/stable-$S1/$HELD_NAME"
+  want_out "BACKUP HELD: $BK/stable-$S1 (hylla.db: integrity: "
+  want_no_out "BACKUP NOT HELD"
+)
+
+# sqlite3 answers the journal mode query with an error on a file that still opens: that proves
+# damage, as before any mode is read.
+t_k_live_journal_mode_query_error_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  local real
+  real=$(command -v sqlite3) || fail 'no sqlite3'
+  { mkdir "$CASE/err-bin" &&
+    printf '#!/bin/sh
+case "$*" in *"PRAGMA journal_mode;"*) echo "Error: disk I/O error" >&2; exit 1 ;; esac
+exec %s "$@"
+' "$real" > "$CASE/err-bin/sqlite3" &&
+    chmod 755 "$CASE/err-bin/sqlite3"; } || fail fixture
+  journal_error() { PATH="$CASE/err-bin:$PATH"; }
+  live_fault journal_error
+  live_install
+  want_live_kept hylla.db open
+  grep -qF "sqlite3 answered with an error (exit 1): Error: disk I/O error" "$OUT" || fail 'the line does not give the error'
+  want_here "$BK/stable-$S1/$HELD_NAME"
+  want_no_out "BACKUP NOT HELD"
 )
 
 # The new app never binds its control socket: the databases may still be migrating.
@@ -3390,9 +3446,13 @@ t_live_answer_that_no_database_gives_proves_damage_only_from_the_live_file() (
   test -z "$LF_DAMAGE" && ! live_damage_proven || fail "the copy's count that cannot be read proves damage"
   bad_case "$d/work.db" 'PRAGMA journal_mode;' '' journal "the journal mode cannot be read"
   test "$LF_DAMAGE" = 1 && live_damage_proven || fail 'a journal mode that cannot be read proves no damage'
-  bad_case "$d/work.db" 'PRAGMA journal_mode;' truncate journal \
-    "the journal mode is truncate, not wal, so a long read would hold back the programs that write it"
-  test -z "$LF_DAMAGE" && ! live_damage_proven || fail 'a journal mode that reads but is not wal proves damage'
+  # A journal mode that reads but is not wal is a setting: the data is judged and the log notes it.
+  BAD_FILE="$d/work.db" BAD_SQL='PRAGMA journal_mode;' BAD_LQ=truncate LF_DAMAGE='' LOG="$CASE/note.log"
+  live_check_db work.db "$d/work.db" "$c/work.db" ||
+    fail "a journal mode that reads but is not wal failed: $LF_CHECK: $LF_WHY"
+  test -z "$LF_DAMAGE" || fail 'a journal mode that reads but is not wal proves damage'
+  grep -qF "LIVE CHECK NOTE: work.db: journal: the journal mode is truncate, not wal; judged all the same" "$LOG" ||
+    fail 'the log does not note the journal mode'
 )
 
 # A query on the backup copy fails with an error: that says nothing about the live file, so the
