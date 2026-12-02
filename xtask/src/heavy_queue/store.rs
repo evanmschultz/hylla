@@ -63,6 +63,11 @@ const TEMP_SUFFIX: &str = ".tmp";
 const SERVE_LOCK_FILE: &str = "serve.lock";
 
 const HOUR: u64 = 3600;
+/// An ended run's folder (its output, its meta) and its key record stay this many hours after the
+/// run's end; the sweep removes them then. A queued or running run, or one whose slot lock is still
+/// open, keeps everything.
+pub const RUN_KEEP_HOURS: u64 = 48;
+const RUN_KEEP_SECS: u64 = RUN_KEEP_HOURS * HOUR;
 
 /// The rules a record's requester texts were written under. A run's meta and a notices file this
 /// service writes carry it; one an older service wrote carries none (0). Only a record that
@@ -712,9 +717,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            ok_keep_secs: 24 * HOUR,
-            finished_keep_secs: 72 * HOUR,
-            key_keep_secs: 72 * HOUR,
+            ok_keep_secs: RUN_KEEP_SECS,
+            finished_keep_secs: RUN_KEEP_SECS,
+            key_keep_secs: RUN_KEEP_SECS,
             total_bytes: 1 << 30,
         }
     }
@@ -731,6 +736,18 @@ pub struct Swept {
     pub orphans: Vec<RunId>,
     /// `(holder, key)` of each key record removed.
     pub keys: Vec<(String, String)>,
+}
+
+impl Swept {
+    /// The service's one line for the run folders this sweep removed by age, or `None` when it
+    /// removed none.
+    pub fn line(&self) -> Option<String> {
+        let n = self.runs.len();
+        (n > 0).then(|| {
+            let s = if n == 1 { "" } else { "s" };
+            format!("heavy: removed {n} run log{s} older than {RUN_KEEP_HOURS} hours")
+        })
+    }
 }
 
 /// How far above the counter a slot lock with this service's id may name a run and still move
@@ -2985,24 +3002,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unacked_ok_run_is_removed_after_24_hours() {
+    fn an_unacked_ok_runs_folder_is_removed_48_hours_after_its_end() {
         let (_dir, mut store) = fresh();
         let id = new_run(&mut store, "ada", "k1");
         finish(&mut store, id, "ada", State::Ok, Some(0), T0);
         write_output(&store, id, 10);
         let limits = Limits::default();
-        assert!(
-            store
-                .sweep(T0 + 24 * HOUR - 1, &limits)
-                .unwrap()
-                .outputs
-                .is_empty()
-        );
-        let swept = store.sweep(T0 + 24 * HOUR, &limits).unwrap();
-        assert_eq!(swept.outputs, [id]);
-        assert!(swept.runs.is_empty());
-        assert!(!store.output_path(id).exists());
-        assert!(store.meta(id).unwrap().is_some());
+        let swept = store.sweep(T0 + RUN_KEEP_SECS - 1, &limits).unwrap();
+        assert_eq!(swept, Swept::default());
+        assert!(store.output_path(id).exists());
+        let swept = store.sweep(T0 + RUN_KEEP_SECS, &limits).unwrap();
+        assert_eq!(swept.runs, [id]);
+        assert!(swept.outputs.is_empty());
+        assert!(!store.run_dir(id).exists());
     }
 
     #[test]
@@ -3012,16 +3024,16 @@ mod tests {
         finish(&mut store, id, "ada", State::Ok, Some(0), T0);
         assert!(store.ack(id, "ada", T0).unwrap());
         let limits = Limits::default();
-        let swept = store.sweep(T0 + 72 * HOUR - 1, &limits).unwrap();
+        let swept = store.sweep(T0 + RUN_KEEP_SECS - 1, &limits).unwrap();
         assert_eq!(swept, Swept::default());
         assert!(store.meta(id).unwrap().is_some());
-        let swept = store.sweep(T0 + 72 * HOUR, &limits).unwrap();
+        let swept = store.sweep(T0 + RUN_KEEP_SECS, &limits).unwrap();
         assert_eq!(swept.runs, [id]);
         assert!(!store.run_dir(id).exists());
     }
 
     #[test]
-    fn failed_lost_and_cancelled_runs_are_kept_72_hours() {
+    fn failed_lost_and_cancelled_runs_are_kept_48_hours() {
         let (_dir, mut store) = fresh();
         let mut ids = Vec::new();
         for (holder, state, code) in [
@@ -3036,12 +3048,12 @@ mod tests {
         let limits = Limits::default();
         assert!(
             store
-                .sweep(T0 + 72 * HOUR - 1, &limits)
+                .sweep(T0 + RUN_KEEP_SECS - 1, &limits)
                 .unwrap()
                 .runs
                 .is_empty()
         );
-        assert_eq!(store.sweep(T0 + 72 * HOUR, &limits).unwrap().runs, ids);
+        assert_eq!(store.sweep(T0 + RUN_KEEP_SECS, &limits).unwrap().runs, ids);
     }
 
     #[test]
@@ -3066,14 +3078,87 @@ mod tests {
     }
 
     #[test]
-    fn key_records_are_removed_72_hours_after_their_run_finished() {
+    fn the_sweep_removes_only_an_ended_runs_own_folder_past_its_48_hours() {
+        use std::os::unix::fs::symlink;
+        let (dir, mut store) = fresh();
+        let now = T0 + 60 * HOUR;
+        let (ended_47, ended_49) = (now - 47 * HOUR, now - 49 * HOUR);
+        let kept_47 = new_run(&mut store, "ada", "k47");
+        finish(&mut store, kept_47, "ada", State::Ok, Some(0), ended_47);
+        write_output(&store, kept_47, 10);
+        let gone_49 = new_run(&mut store, "ada", "k49");
+        finish(&mut store, gone_49, "ada", State::Failed, Some(1), ended_49);
+        write_output(&store, gone_49, 10);
+        let running = new_run(&mut store, "ada", "krun");
+        drive(&mut store, running, "ada", State::Running, T0);
+        write_output(&store, running, 10);
+        let queued = new_run(&mut store, "ada", "kq");
+        // A folder outside the runs folder, linked from inside a run that goes and from the runs
+        // folder itself.
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join(META_FILE), b"{}").unwrap();
+        symlink(&outside, store.run_dir(gone_49).join("link")).unwrap();
+        let linked = store.run_dir(RunId(900));
+        symlink(&outside, &linked).unwrap();
+        let stray_file = store.runs_dir().join("notes.txt");
+        fs::write(&stray_file, b"x").unwrap();
+        let stray_folder = store.runs_dir().join("scratch");
+        fs::create_dir(&stray_folder).unwrap();
+
+        let swept = store.sweep(now, &Limits::default()).unwrap();
+
+        assert_eq!(swept.runs, [gone_49]);
+        assert_eq!(
+            swept.line().as_deref(),
+            Some("heavy: removed 1 run log older than 48 hours")
+        );
+        let cases = [
+            ("ended 47 hours ago", store.output_path(kept_47), true),
+            ("ended 49 hours ago", store.run_dir(gone_49), false),
+            ("running for 60 hours", store.output_path(running), true),
+            ("queued", store.run_dir(queued).join(META_FILE), true),
+            ("a stray file", stray_file, true),
+            ("a stray folder", stray_folder, true),
+            ("a symlink in the runs folder", linked.clone(), true),
+            ("what the symlinks point at", outside.join(META_FILE), true),
+        ];
+        for (case, path, kept) in cases {
+            assert_eq!(path.exists(), kept, "{case}: {}", path.display());
+        }
+        assert!(fs::symlink_metadata(&linked).unwrap().is_symlink());
+    }
+
+    #[test]
+    fn the_sweep_line_counts_the_removed_run_folders() {
+        for (runs, line) in [
+            (vec![], None),
+            (
+                vec![RunId(1)],
+                Some("heavy: removed 1 run log older than 48 hours"),
+            ),
+            (
+                vec![RunId(1), RunId(2)],
+                Some("heavy: removed 2 run logs older than 48 hours"),
+            ),
+        ] {
+            let swept = Swept {
+                runs,
+                ..Swept::default()
+            };
+            assert_eq!(swept.line().as_deref(), line, "{swept:?}");
+        }
+    }
+
+    #[test]
+    fn key_records_are_removed_48_hours_after_their_run_finished() {
         let (_dir, mut store) = fresh();
         let id = new_run(&mut store, "ada", "k1");
         finish(&mut store, id, "ada", State::Failed, Some(1), T0 + 100);
         let limits = Limits::default();
-        let swept = store.sweep(T0 + 100 + 72 * HOUR - 1, &limits).unwrap();
+        let swept = store.sweep(T0 + 100 + RUN_KEEP_SECS - 1, &limits).unwrap();
         assert!(swept.keys.is_empty());
-        let swept = store.sweep(T0 + 100 + 72 * HOUR, &limits).unwrap();
+        let swept = store.sweep(T0 + 100 + RUN_KEEP_SECS, &limits).unwrap();
         assert_eq!(swept.keys, [("ada".to_string(), "k1".to_string())]);
         assert_eq!(store.key_record("ada", "k1").unwrap(), None);
         assert!(!store.keys_dir().join("ada").exists());
@@ -3417,7 +3502,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_record_older_than_72_hours_is_kept_while_its_runs_lock_is_open() {
+    fn a_key_record_past_its_time_is_kept_while_its_runs_lock_is_open() {
         let (_dir, mut store) = fresh();
         let id = new_run(&mut store, "ada", "k1");
         drive(&mut store, id, "ada", State::Running, T0);
