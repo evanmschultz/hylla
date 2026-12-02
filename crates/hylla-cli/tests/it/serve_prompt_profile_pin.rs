@@ -1,8 +1,9 @@
 //! END TO END: a template edited through the product's own editor surface is
 //! the body a real enrichment run is handed.
 //!
-//! Every leg is the real thing — `hylla ingest` over a real crate through a
-//! real language server, `hylla_admin_prompt_upsert` over a real `hylla serve`
+//! Every leg is the real thing — `hylla ingest` over a real crate (its
+//! language-server pass off: the prompts are the subject, not cross-file edges),
+//! `hylla_admin_prompt_upsert` over a real `hylla serve`
 //! (the write the FE prompt editor performs), and a second real `hylla serve`
 //! pinned with `--prompt-profile` draining the real enrichment frontier. The
 //! edit and the read never share a process, so nothing in-memory can carry the
