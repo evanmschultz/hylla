@@ -14,6 +14,7 @@ pub enum Cmd {
     Sync,
     Release,
     Land,
+    Free,
     /// `commit --conclude-merge`: finishing a merge is orch work, unlike a builder's commit.
     ConcludeMerge,
 }
@@ -28,6 +29,7 @@ impl Cmd {
             Self::Sync => "sync",
             Self::Release => "release",
             Self::Land => "land",
+            Self::Free => "free",
             Self::ConcludeMerge => "commit --conclude-merge",
         }
     }
@@ -50,9 +52,13 @@ pub fn decide(name: &SessionName, cmd: Cmd, owner: Option<&str>) -> Result<(), R
             }),
             None => Err(Refusal::NoOwner),
         },
-        Cmd::Cut | Cmd::Own | Cmd::Sync | Cmd::Release | Cmd::Land | Cmd::ConcludeMerge => {
-            Err(Refusal::OrchOnly { cmd: cmd.word() })
-        }
+        Cmd::Cut
+        | Cmd::Own
+        | Cmd::Sync
+        | Cmd::Release
+        | Cmd::Land
+        | Cmd::Free
+        | Cmd::ConcludeMerge => Err(Refusal::OrchOnly { cmd: cmd.word() }),
     }
 }
 
@@ -128,6 +134,14 @@ pub enum Refusal {
     #[error("{path} holds commits no branch reaches; give them a branch first.")]
     Unreachable { path: Utf8PathBuf },
     #[error(
+        "{path} holds commits origin/main lacks, so its build output stays; land them first, then run lane free again."
+    )]
+    NotLanded { path: Utf8PathBuf },
+    #[error(
+        "lane never frees the main checkout's or the gate checkout's build output; name another lane."
+    )]
+    FreeGateOrMain,
+    #[error(
         "{head} has no gate proof ({reason}); prove this exact commit, then run lane land again."
     )]
     NoGateProof { head: String, reason: String },
@@ -156,6 +170,18 @@ pub enum Refusal {
     )]
     PushedHeadClosed { head: String, number: u64 },
     #[error(
+        "the pushed head {head} is green but GitHub cannot merge it into main (conflicts); nothing was pushed: the lane's head {local} holds main merged in, and lane land --hosted --push-head pushes it, which starts a new hosted run."
+    )]
+    PushedHeadConflicts { head: String, local: String },
+    #[error(
+        "the pushed head {head} is green but GitHub cannot merge it into main (conflicts), and the lane's head {local} does not hold the newest main; nothing was pushed: merge main into the lane (lane sync --as <your name> --lane {lane}), then run lane land --hosted --push-head."
+    )]
+    PushedHeadConflictsBehindMain {
+        head: String,
+        local: String,
+        lane: String,
+    },
+    #[error(
         "the lane's head {local} holds commits newer than the pushed head {head}, whose hosted gate {state}; nothing was pushed: lane land --hosted --pushed-head lands the pushed head as it is and leaves the lane's newer commits unpushed, and lane land --hosted --push-head pushes the lane's head, which cancels the pushed head's run."
     )]
     AheadOfPushedHead {
@@ -172,11 +198,15 @@ pub enum Refusal {
     )]
     NoPushedHead { branch: String },
     #[error(
-        "origin's {branch} holds commits this lane does not; bring them in or pick a new branch, and never force a push."
+        "{found}; nothing was pushed: after git fetch origin, read origin's commits with git log --oneline {local}..origin/{branch}, then merge them into the lane if they belong or land the lane from a new branch, and never force a push."
     )]
-    RemoteDiverged { branch: String },
+    RemoteDiverged {
+        branch: String,
+        local: String,
+        found: String,
+    },
     #[error(
-        "Pull request #{number} targets {base}, not main; retarget or close it on GitHub, then run lane land again."
+        "Pull request #{number} from this lane's branch targets {base}, not main, and lane land lands only into main; retarget it to main or close it on GitHub, then run lane land again."
     )]
     PrNotMain { number: u64, base: String },
     #[error(
@@ -237,6 +267,8 @@ impl Refusal {
             Self::BranchElsewhere { .. } => "BranchElsewhere",
             Self::NotALane { .. } => "NotALane",
             Self::Unreachable { .. } => "Unreachable",
+            Self::NotLanded { .. } => "NotLanded",
+            Self::FreeGateOrMain => "FreeGateOrMain",
             Self::NoGateProof { .. } => "NoGateProof",
             Self::NotDocsOnly { .. } => "NotDocsOnly",
             Self::NotInstallScript { .. } => "NotInstallScript",
@@ -244,6 +276,8 @@ impl Refusal {
             Self::NotHosted { .. } => "NotHosted",
             Self::PushedHeadNotHosted { .. } => "PushedHeadNotHosted",
             Self::PushedHeadClosed { .. } => "PushedHeadClosed",
+            Self::PushedHeadConflicts { .. } => "PushedHeadConflicts",
+            Self::PushedHeadConflictsBehindMain { .. } => "PushedHeadConflictsBehindMain",
             Self::AheadOfPushedHead { .. } => "AheadOfPushedHead",
             Self::PushedLaneHeadNotHosted { .. } => "PushedLaneHeadNotHosted",
             Self::NoPushedHead { .. } => "NoPushedHead",
@@ -267,15 +301,16 @@ mod tests {
         SessionName::parse(s).expect("name")
     }
 
-    const ORCH_ONLY: [Cmd; 6] = [
+    const ORCH_ONLY: [Cmd; 7] = [
         Cmd::Cut,
         Cmd::Own,
         Cmd::Sync,
         Cmd::Release,
         Cmd::Land,
+        Cmd::Free,
         Cmd::ConcludeMerge,
     ];
-    const ALL: [Cmd; 8] = [
+    const ALL: [Cmd; 9] = [
         Cmd::Status,
         Cmd::Commit,
         Cmd::Cut,
@@ -283,6 +318,7 @@ mod tests {
         Cmd::Sync,
         Cmd::Release,
         Cmd::Land,
+        Cmd::Free,
         Cmd::ConcludeMerge,
     ];
 
@@ -374,6 +410,8 @@ mod tests {
             },
             Refusal::NotALane { path: "a".into() },
             Refusal::Unreachable { path: "/a".into() },
+            Refusal::NotLanded { path: "/a".into() },
+            Refusal::FreeGateOrMain,
             Refusal::NoGateProof {
                 head: "h".into(),
                 reason: "r".into(),
@@ -402,6 +440,15 @@ mod tests {
                 head: "h".into(),
                 number: 1,
             },
+            Refusal::PushedHeadConflicts {
+                head: "h".into(),
+                local: "l".into(),
+            },
+            Refusal::PushedHeadConflictsBehindMain {
+                head: "h".into(),
+                local: "l".into(),
+                lane: "/a".into(),
+            },
             Refusal::AheadOfPushedHead {
                 head: "h".into(),
                 local: "l".into(),
@@ -412,7 +459,11 @@ mod tests {
                 reason: "r".into(),
             },
             Refusal::NoPushedHead { branch: "a".into() },
-            Refusal::RemoteDiverged { branch: "a".into() },
+            Refusal::RemoteDiverged {
+                branch: "a".into(),
+                local: "l".into(),
+                found: "origin's a holds 1 commit the lane's head l lacks".into(),
+            },
             Refusal::PrNotMain {
                 number: 1,
                 base: "b".into(),
