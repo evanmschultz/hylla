@@ -2194,10 +2194,16 @@ fn another_session_with_a_credential_cannot_reach_a_lanes_run() {
                 id,
             };
             let reason = denied(call(&result), "a result of another session's run");
-            assert_eq!(reason, "no such run for this session");
+            assert_eq!(
+                reason,
+                "no such run for this session; an ended run is removed 48 hours after its end"
+            );
             let reply = h.client().wait(from, id, Some(1), |_| {}).unwrap();
             let reason = denied(reply, "a wait on another session's run");
-            assert_eq!(reason, "no such run for this session");
+            assert_eq!(
+                reason,
+                "no such run for this session; an ended run is removed 48 hours after its end"
+            );
         }
         for op in [
             Op::Notices { from: from.clone() },
