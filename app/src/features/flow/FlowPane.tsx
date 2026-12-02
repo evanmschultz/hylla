@@ -10,16 +10,20 @@
  * A caller that keeps a selection of its own is told each change by
  * `onSelect`, and passes it back as `selected`; the pin stays the pane's.
  *
- * The header holds the direction choice; a new direction lays the same graph
- * out again and keeps what is picked. A newer graph keeps the last drawing on
+ * The header holds the caller's own choices, then the direction choice; a new
+ * direction lays the same graph out again and keeps what is picked. A newer graph keeps the last drawing on
  * screen until its own layout is done, and keeps what is picked while the
- * graph still holds it. When a newer layout fails, the last drawing stays
+ * graph still holds it; a selected node the newer graph lacks is let go, and
+ * `onSelect` is told the node selected in its place, so a caller's selection
+ * names a node on screen. A caller's selection the newer graph holds is
+ * selected instead, and nothing is told. When a newer layout fails, the last drawing stays
  * and the count line says the failure. When a later read fails, the graph
  * read last stays drawn and a status line of its own says the failure.
  */
 
 import {
   type ReactElement,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -72,9 +76,11 @@ export function FlowPane({
   label,
   direction,
   onDirectionChange,
+  touch,
   onOpen,
   onSelect,
   selected,
+  choices,
 }: {
   readonly flow: FlowState;
   readonly words: FlowPaneWords;
@@ -82,6 +88,9 @@ export function FlowPane({
   readonly label: string;
   readonly direction: FlowDirection;
   readonly onDirectionChange: (next: FlowDirection) => void;
+  /** The direction choice's items are for a finger: 44 px at least. Left
+   * out, only the phone build sizes them so. */
+  readonly touch?: boolean;
   /** Goes in to a node, by its id: Enter on it, or a double click. */
   readonly onOpen: (id: string) => void;
   /** Told the node a click or a key selects, by its id, or null when the
@@ -90,6 +99,8 @@ export function FlowPane({
   /** The caller's selection: the pane selects it while its graph holds it,
    * and tells nothing back. Left out, the selection is the pane's alone. */
   readonly selected?: string | null;
+  /** The caller's own choices, shown in the header before the direction. */
+  readonly choices?: ReactNode;
 }): ReactElement {
   const [layouter] = useState(() => createLevelLayoutClient());
   useEffect(() => () => layouter.dispose(), [layouter]);
@@ -105,10 +116,28 @@ export function FlowPane({
   }, []);
 
   const input = flow.state === "ready" ? flow.input : null;
+  // Read when a new graph comes, so a new selection alone keeps nothing again.
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   useEffect(() => {
     if (input === null) return;
     const ids = new Set(input.nodes.map((node) => node.id));
-    setPick(keepFlowPick(pickRef.current, (id) => ids.has(id), input.focus));
+    const was = pickRef.current.selected;
+    const kept = keepFlowPick(
+      pickRef.current,
+      (id) => ids.has(id),
+      input.focus,
+    );
+    setPick(kept);
+    // A caller whose selection the new graph holds is told nothing: the
+    // effect below selects it, so a node picked outside the pane wins over
+    // the pane's pin.
+    const theirs = selectedRef.current;
+    if (theirs != null && ids.has(theirs)) return;
+    if (was !== null && !ids.has(was) && kept.selected !== theirs)
+      onSelectRef.current?.(kept.selected);
   }, [input, setPick]);
   // After the pick kept above, so a new graph takes the caller's selection.
   useEffect(() => {
@@ -190,8 +219,22 @@ export function FlowPane({
         >
           {status}
         </p>
-        <FlowDirectionChoice value={direction} onChange={onDirectionChange} />
+        {choices}
+        <FlowDirectionChoice
+          value={direction}
+          onChange={onDirectionChange}
+          touch={touch}
+        />
       </div>
+      {flow.state === "ready" && flow.note !== undefined && (
+        <p
+          className="px-4 pb-2 text-body text-muted-foreground"
+          role="status"
+          data-testid="flow-note"
+        >
+          {flow.note}
+        </p>
+      )}
       {flow.state === "ready" && flow.error !== null && (
         <p
           className="px-4 pb-2 text-body text-destructive"

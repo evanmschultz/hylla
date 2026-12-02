@@ -1,10 +1,15 @@
 /**
- * The graph pane's two kept choices: its layout, the map or the flow, and
- * the flow's direction. Remembered on this device, as the board's are, each
- * under a key of its own, so the graph's flow and the board's flow keep
- * their own directions.
+ * The graph pane's kept choices: its layout, the map or the flow, the flow's
+ * direction, and the edges the flow follows. Remembered on this device, as
+ * the board's are, each under a key of its own, so the graph's flow and the
+ * board's flow keep their own directions.
  */
 
+import {
+  CODE_FLOW_MODE_LABEL,
+  DEFAULT_CODE_FLOW_MODE,
+  isCodeFlowMode,
+} from "@/features/flow/CodeFlowModeChoice";
 import {
   DEFAULT_FLOW_DIRECTION,
   DIRECTION_LABEL,
@@ -19,8 +24,10 @@ import {
 import {
   type KeptChoice,
   useKeptChoice,
+  useKnownKeptChoice,
 } from "@/features/kanban/useKeptChoice";
 import type { AppStore } from "@/lib/appStore";
+import type { CodeFlowMode } from "@/lib/hylla";
 
 /** The key the layout is kept under. There is one graph pane. */
 export const GRAPH_LAYOUT_KEY = "graph.layout";
@@ -44,6 +51,17 @@ const DIRECTION: KeptChoice<FlowDirection> = {
   what: "flow direction",
 };
 
+/** The key the flow's mode is kept under. */
+export const GRAPH_FLOW_MODE_KEY = "graph.flow.mode";
+
+const MODE: KeptChoice<CodeFlowMode> = {
+  key: GRAPH_FLOW_MODE_KEY,
+  fallback: DEFAULT_CODE_FLOW_MODE,
+  isChoice: isCodeFlowMode,
+  label: CODE_FLOW_MODE_LABEL,
+  what: "flow mode",
+};
+
 /**
  * @param store where the choice is kept; `null` keeps it for the page only.
  *   Defaults to the app's `settings` store wherever the app runs.
@@ -59,4 +77,16 @@ export function useGraphFlowDirection(
   store?: AppStore | null,
 ): [FlowDirection, (next: FlowDirection) => void] {
   return useKeptChoice(DIRECTION, store);
+}
+
+/**
+ * The flow's mode, and whether it is known yet: the flow reads nothing for
+ * the fallback while the kept mode is read.
+ *
+ * @param store as for {@link useGraphPaneLayout}.
+ */
+export function useGraphFlowMode(
+  store?: AppStore | null,
+): [CodeFlowMode, (next: CodeFlowMode) => void, boolean] {
+  return useKnownKeptChoice(MODE, store);
 }

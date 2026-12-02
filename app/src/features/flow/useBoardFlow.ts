@@ -52,6 +52,8 @@ export type FlowState =
       readonly leftOut: readonly string[];
       /** Why the latest read failed while this graph stays shown; null when it is current. */
       readonly error: string | null;
+      /** One line the caller says under the status about this graph, if any. */
+      readonly note?: string;
     };
 
 /** What the caller shows of a read. */
@@ -255,7 +257,7 @@ export function useFlowRead<R>(
         }
         if (
           latest !== null &&
-          latest !== ask &&
+          !sameWanted(latest, ask) &&
           latest.read !== null &&
           !hiddenNow.current
         )

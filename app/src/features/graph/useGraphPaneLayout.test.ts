@@ -5,8 +5,10 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GRAPH_FLOW_DIRECTION_KEY,
+  GRAPH_FLOW_MODE_KEY,
   GRAPH_LAYOUT_KEY,
   useGraphFlowDirection,
+  useGraphFlowMode,
   useGraphPaneLayout,
 } from "./useGraphPaneLayout";
 
@@ -59,5 +61,26 @@ describe("the graph pane's kept choices", () => {
     await waitFor(() => expect(again.result.current[0]).toBe("DOWN"));
     expect(GRAPH_FLOW_DIRECTION_KEY).toBe("graph.flow.direction");
     expect(await store.get("kanban.flow.direction")).toBeUndefined();
+  });
+
+  it("keeps the flow's mode, and says it is known only once it is read", async () => {
+    const store = keepingStore();
+    const first = renderHook(() => useGraphFlowMode(store));
+    expect(first.result.current[0]).toBe("calls");
+    expect(first.result.current[2]).toBe(false);
+    await waitFor(() => expect(first.result.current[2]).toBe(true));
+    act(() => first.result.current[1]("deps"));
+    await waitFor(async () =>
+      expect(await store.get(GRAPH_FLOW_MODE_KEY)).toBe("deps"),
+    );
+    first.unmount();
+    const again = renderHook(() => useGraphFlowMode(store));
+    expect(again.result.current[2]).toBe(false);
+    await waitFor(() => expect(again.result.current[2]).toBe(true));
+    expect(again.result.current[0]).toBe("deps");
+    expect(GRAPH_FLOW_MODE_KEY).toBe("graph.flow.mode");
+    expect(renderHook(() => useGraphFlowMode(null)).result.current[2]).toBe(
+      true,
+    );
   });
 });
