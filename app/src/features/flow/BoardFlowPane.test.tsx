@@ -130,26 +130,35 @@ function Held({ opened, flow: given }: { opened: string[]; flow?: FlowState }) {
   );
 }
 
+/**
+ * A box by its card's id. A box's name says it is selected or pinned, and its
+ * index moves when a pin hides boxes, so it is found by its title.
+ */
+const boxOf = (id: string) =>
+  [...document.querySelectorAll<HTMLElement>("[data-flow-node]")].find(
+    (el) => el.querySelector(".flow-box-title")?.textContent === `Card ${id}`,
+  ) ?? null;
+
+/** Each card's marks; a card the drawing hides is "hidden". */
+const marksOf = (ids: readonly string[]) =>
+  ids
+    .map((id) => {
+      const el = boxOf(id);
+      if (el === null) return `${id}:hidden`;
+      const on = ["lit", "dim", "selected", "pinned"].filter((m) =>
+        el.hasAttribute(`data-${m}`),
+      );
+      return `${id}:${on.join(",")}`;
+    })
+    .join(" ");
+
 async function setup(width = 1200, flow?: FlowState) {
   vi.stubGlobal("ResizeObserver", observerOf(width));
   const opened: string[] = [];
   render(<Held opened={opened} flow={flow} />);
   await screen.findAllByRole("button", { name: "Card a" });
-  // A box's name says it is selected or pinned, so it is found by its index.
-  const box = (id: string) =>
-    document.querySelector(
-      `[data-flow-node="${"abcd".indexOf(id)}"]`,
-    ) as HTMLElement;
-  const marks = () =>
-    ["a", "b", "c", "d"]
-      .map((id) => {
-        const el = box(id);
-        const on = ["lit", "dim", "selected", "pinned"].filter((m) =>
-          el.hasAttribute(`data-${m}`),
-        );
-        return `${id}:${on.join(",")}`;
-      })
-      .join(" ");
+  const box = (id: string) => boxOf(id) as HTMLElement;
+  const marks = () => marksOf(["a", "b", "c", "d"]);
   return { opened, box, marks };
 }
 
@@ -272,13 +281,20 @@ describe("BoardFlowPane", () => {
     fireEvent.click(box("b"), { detail: 1 });
     expect(marks()).toBe("a:lit b:lit,selected c:lit d:dim");
     fireEvent.click(box("b"), { detail: 1 });
-    expect(marks()).toBe("a:lit b:lit,selected,pinned c:lit d:dim");
-    // Another card of the pinned chain takes the pin.
+    // The pin draws only its chain, and dims nothing.
+    await waitFor(() =>
+      expect(marks()).toBe("a:lit b:lit,selected,pinned c:lit d:hidden"),
+    );
+    // A click on another card of the chain selects it; a second pins it.
     fireEvent.click(box("c"), { detail: 1 });
-    expect(marks()).toBe("a:lit b:lit c:lit,selected,pinned d:dim");
+    expect(marks()).toBe("a:lit b:lit,pinned c:lit,selected d:hidden");
+    fireEvent.click(box("c"), { detail: 1 });
+    await waitFor(() =>
+      expect(marks()).toBe("a:lit b:lit c:lit,selected,pinned d:hidden"),
+    );
     // A background click clears the selection but not the pin.
     fireEvent.click(screen.getByRole("region", { name: "Board flow" }));
-    expect(marks()).toBe("a:lit b:lit c:lit,selected,pinned d:dim");
+    expect(marks()).toBe("a:lit b:lit c:lit,selected,pinned d:hidden");
   });
 
   it("goes in on a double click and takes back the pin its clicks made", async () => {
@@ -289,19 +305,25 @@ describe("BoardFlowPane", () => {
     fireEvent.click(box("b"), { detail: 2 });
     fireEvent.doubleClick(box("b"), { detail: 2 });
     expect(opened).toEqual(["b"]);
-    expect(marks()).toBe("a:lit b:lit,selected c:lit d:dim");
+    await waitFor(() =>
+      expect(marks()).toBe("a:lit b:lit,selected c:lit d:dim"),
+    );
   });
 
   it("goes in on Enter and keeps the pin; P toggles it", async () => {
     const { box, marks, opened } = await setup();
     fireEvent.click(box("a"), { detail: 1 });
     fireEvent.keyDown(box("a"), { key: "p" });
-    expect(marks()).toBe("a:lit,selected,pinned b:lit c:lit d:dim");
+    await waitFor(() =>
+      expect(marks()).toBe("a:lit,selected,pinned b:lit c:lit d:hidden"),
+    );
     fireEvent.keyDown(box("a"), { key: "Enter" });
     expect(opened).toEqual(["a"]);
-    expect(marks()).toBe("a:lit,selected,pinned b:lit c:lit d:dim");
+    expect(marks()).toBe("a:lit,selected,pinned b:lit c:lit d:hidden");
     fireEvent.keyDown(box("a"), { key: "p" });
-    expect(marks()).toBe("a:lit,selected b:lit c:lit d:dim");
+    await waitFor(() =>
+      expect(marks()).toBe("a:lit,selected b:lit c:lit d:dim"),
+    );
   });
 
   it("starts left to right at every width", async () => {
@@ -321,11 +343,14 @@ describe("BoardFlowPane", () => {
     const { box, marks } = await setup();
     fireEvent.click(box("b"), { detail: 1 });
     fireEvent.click(box("b"), { detail: 1 });
+    await waitFor(() => expect(laidOut).toHaveLength(2));
+    await waitFor(() => expect(boxOf("d")).toBeNull());
     const before = marks();
     fireEvent.click(screen.getByRole("radio", { name: "Top to bottom" }));
-    await waitFor(() => expect(laidOut).toHaveLength(2));
-    expect(laidOut[1].graph).toBe(laidOut[0].graph);
-    expect(laidOut[1].options).toEqual({ direction: "DOWN" });
+    await waitFor(() => expect(laidOut).toHaveLength(3));
+    // The pinned chain, laid out again.
+    expect(laidOut[2].graph).toBe(laidOut[1].graph);
+    expect(laidOut[2].options).toEqual({ direction: "DOWN" });
     await act(async () => {});
     expect(directions()).toEqual(["Left to right false", "Top to bottom true"]);
     expect(marks()).toBe(before);
@@ -383,10 +408,7 @@ describe("FlowPane's selection", () => {
       </div>
     );
   }
-  const box = (id: string) =>
-    document.querySelector(
-      `[data-flow-node="${"abcd".indexOf(id)}"]`,
-    ) as HTMLElement;
+  const box = (id: string) => boxOf(id) as HTMLElement;
 
   it("tells onSelect each node a click or a key selects, and null when it is cleared", async () => {
     vi.stubGlobal("ResizeObserver", observerOf(1200));
@@ -414,5 +436,365 @@ describe("FlowPane's selection", () => {
     rerender(<Selecting told={told} given="a" />);
     expect(box("a").hasAttribute("data-selected")).toBe(true);
     expect(told).toEqual([]);
+  });
+});
+
+describe("FlowPane's pin", () => {
+  /** a over b over c, and e under a; d stands alone. */
+  const BRANCH: KanbanBoardGraph = {
+    ...BOARD,
+    cards: ["a", "b", "c", "d", "e"].map(card),
+    edges: [...BOARD.edges, { from: "e", to: "a", kind: "parent" }],
+  };
+
+  function Pinning({
+    flow,
+    told,
+    given,
+    touch,
+  }: {
+    flow: FlowState;
+    told?: (string | null)[];
+    given?: string | null;
+    touch?: boolean;
+  }) {
+    return (
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowPane
+          flow={flow}
+          words={BOARD_WORDS}
+          label="Board flow"
+          direction={DEFAULT_FLOW_DIRECTION}
+          onDirectionChange={() => {}}
+          onOpen={() => {}}
+          touch={touch}
+          {...(told === undefined
+            ? {}
+            : {
+                onSelect: (id: string | null) => told.push(id),
+                selected: given,
+              })}
+        />
+      </div>
+    );
+  }
+
+  const status = () => screen.getByTestId("flow-status");
+  const strip = () => document.querySelector("[data-flow-pinned]");
+  const pinByClicks = async (id: string) => {
+    fireEvent.click(boxOf(id) as HTMLElement, { detail: 1 });
+    fireEvent.click(boxOf(id) as HTMLElement, { detail: 1 });
+    await waitFor(() =>
+      expect(boxOf(id)?.hasAttribute("data-pinned")).toBe(true),
+    );
+    await waitFor(() => expect(status().textContent).toMatch(/pinned chain/));
+  };
+  const start = async (flow: FlowState = boardFlowState(BOARD)) => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    const view = render(<Pinning flow={flow} />);
+    await screen.findAllByRole("button", { name: "Card a" });
+    return view;
+  };
+
+  it("lays out only the pinned chain, says what it hides, and draws every card again on unpin with no new layout", async () => {
+    await start();
+    expect(strip()).toBeNull();
+    await pinByClicks("b");
+    expect(laidOut).toHaveLength(2);
+    const chain = laidOut[1].graph as PackedLevelGraph;
+    expect(chain.width).toHaveLength(3);
+    expect([...chain.upper]).toEqual([0, 1]);
+    expect([...chain.lower]).toEqual([1, 2]);
+    expect(marksOf(["a", "b", "c", "d"])).toBe(
+      "a:lit b:lit,selected,pinned c:lit d:hidden",
+    );
+    expect(status().getAttribute("role")).toBe("status");
+    expect(status().textContent).toBe(
+      "3 cards · 2 ties 1 card is outside the pinned chain and hidden.",
+    );
+    expect(strip()?.textContent).toContain("Pinned: Card b");
+
+    const unpin = screen.getByRole("button", { name: "Unpin Card b" });
+    act(() => unpin.focus());
+    fireEvent.click(unpin);
+    await waitFor(() => expect(boxOf("d")).not.toBeNull());
+    expect(laidOut).toHaveLength(2);
+    expect(status().textContent).toBe("4 cards · 2 ties");
+    expect(strip()).toBeNull();
+    expect(marksOf(["a", "b", "c", "d"])).toBe(
+      "a:lit b:lit,selected c:lit d:dim",
+    );
+    // The button went with the strip; the keys went to the box, not the page.
+    await waitFor(() => expect(document.activeElement).toBe(boxOf("b")));
+  });
+
+  it("says in the status line how many cards the pin hides, in each form", async () => {
+    const lone = (ids: string[]) => ({
+      ...BOARD,
+      cards: [...BOARD.cards, ...ids.map(card)],
+    });
+    const narrowed = boardFlowState(BOARD, {
+      keep: new Set(["a", "b", "c"]),
+      columnLabel: (id) => id,
+    });
+    const cases: [string, FlowState, string][] = [
+      [
+        "none hidden",
+        narrowed,
+        "3 cards · 2 ties Every card is in the pinned chain. 1 card the board's search and filters leave out.",
+      ],
+      [
+        "one hidden",
+        boardFlowState(BOARD),
+        "3 cards · 2 ties 1 card is outside the pinned chain and hidden.",
+      ],
+      [
+        "several hidden",
+        boardFlowState(lone(["e", "f"])),
+        "3 cards · 2 ties 3 cards are outside the pinned chain and hidden.",
+      ],
+    ];
+    for (const [name, flow, said] of cases) {
+      await start(flow);
+      await pinByClicks("b");
+      expect(status().textContent, name).toBe(said);
+      cleanup();
+      laidOut.length = 0;
+    }
+  });
+
+  it("holds the strip above the drawing, outside the panned scene, with buttons a finger can press", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    render(<Pinning flow={boardFlowState(BOARD)} touch />);
+    await screen.findAllByRole("button", { name: "Card a" });
+    await pinByClicks("b");
+    const bar = strip() as HTMLElement;
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    expect(bar.closest(".flow-world")).toBeNull();
+    expect(surface.contains(bar)).toBe(false);
+    // Before the surface in the page, so Tab reaches it first.
+    expect(
+      bar.compareDocumentPosition(surface) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    const buttons = within(bar).getAllByRole("button");
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Show pinned box Card b",
+      "Unpin Card b",
+    ]);
+    for (const button of buttons) {
+      expect(button.getAttribute("data-size")).toBe("touch");
+    }
+    for (const el of [bar, ...bar.querySelectorAll("*")]) {
+      expect(el.hasAttribute("title")).toBe(false);
+    }
+  });
+
+  it("brings the pinned box into view and gives it the keys on Show pinned box", async () => {
+    const { container } = await start();
+    await pinByClicks("b");
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const world = () =>
+      container.querySelector<HTMLElement>(".flow-world")?.style.transform ??
+      "";
+    for (let i = 0; i < 40; i += 1)
+      fireEvent.keyDown(surface, { key: "ArrowLeft", shiftKey: true });
+    const panned = world();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show pinned box Card b" }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(boxOf("b")));
+    expect(world()).not.toBe(panned);
+  });
+
+  it("selects on a click while pinned, and pins that box's own chain of the whole graph on a second", async () => {
+    await start(boardFlowState(BRANCH));
+    await pinByClicks("c");
+    const ids = ["a", "b", "c", "d", "e"];
+    expect(marksOf(ids)).toBe(
+      "a:lit b:lit c:lit,selected,pinned d:hidden e:hidden",
+    );
+    fireEvent.click(boxOf("a") as HTMLElement, { detail: 1 });
+    expect(marksOf(ids)).toBe(
+      "a:lit,selected b:lit c:lit,pinned d:hidden e:hidden",
+    );
+    expect(laidOut).toHaveLength(2);
+    fireEvent.click(boxOf("a") as HTMLElement, { detail: 1 });
+    await waitFor(() => expect(boxOf("e")).not.toBeNull());
+    expect(marksOf(ids)).toBe(
+      "a:lit,selected,pinned b:lit c:lit d:hidden e:lit",
+    );
+    expect(
+      (laidOut[laidOut.length - 1].graph as PackedLevelGraph).width,
+    ).toHaveLength(4);
+  });
+
+  it("drops the pin for a pick from outside off the pinned chain, and never replaces the caller's pick", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    const told: (string | null)[] = [];
+    const flow = boardFlowState(BOARD);
+    const { rerender } = render(<Pinning flow={flow} told={told} />);
+    await screen.findAllByRole("button", { name: "Card a" });
+    await pinByClicks("b");
+    expect(told).toEqual(["b"]);
+    // On the chain: selected, and the pin stays.
+    rerender(<Pinning flow={flow} told={told} given="a" />);
+    await waitFor(() =>
+      expect(marksOf(["a", "b", "c", "d"])).toBe(
+        "a:lit,selected b:lit,pinned c:lit d:hidden",
+      ),
+    );
+    // Off it: the pin goes, so the pick is drawn.
+    rerender(<Pinning flow={flow} told={told} given="d" />);
+    await waitFor(() => expect(boxOf("d")).not.toBeNull());
+    expect(marksOf(["a", "b", "c", "d"])).toBe(
+      "a:dim b:dim c:dim d:lit,selected",
+    );
+    expect(strip()).toBeNull();
+    expect(told).toEqual(["b"]);
+  });
+
+  it("pins on P and unpins on Esc, and the keys stay on the box", async () => {
+    await start();
+    const a = boxOf("a") as HTMLElement;
+    act(() => a.focus());
+    fireEvent.keyDown(a, { key: "p" });
+    await waitFor(() => expect(boxOf("d")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(boxOf("a")));
+    fireEvent.keyDown(document.activeElement as HTMLElement, {
+      key: "Escape",
+    });
+    await waitFor(() => expect(boxOf("d")).not.toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(boxOf("a")));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("brings no old box into view when the drawing comes back after a gap, so typing elsewhere keeps its keys", async () => {
+    const flow = boardFlowState(BOARD);
+    const { rerender } = await start(flow);
+    const a = boxOf("a") as HTMLElement;
+    act(() => a.focus());
+    fireEvent.keyDown(a, { key: "p" });
+    await waitFor(() => expect(boxOf("d")).toBeNull());
+    fireEvent.keyDown(document.activeElement as HTMLElement, {
+      key: "Escape",
+    });
+    await waitFor(() => expect(boxOf("d")).not.toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(boxOf("a")));
+    const search = document.createElement("input");
+    document.body.append(search);
+    try {
+      // A search that matches nothing takes the drawing away, then one that
+      // matches brings it back while the person types.
+      rerender(<Pinning flow={{ state: "empty", words: "No cards match." }} />);
+      expect(boxOf("a")).toBeNull();
+      act(() => search.focus());
+      rerender(<Pinning flow={flow} />);
+      await waitFor(() => expect(boxOf("a")).not.toBeNull());
+      await act(async () => {});
+      expect(document.activeElement).toBe(search);
+    } finally {
+      search.remove();
+    }
+  });
+
+  it("gives a box the keys after a pin only when they are in the pane, at the pin and when its drawing comes", async () => {
+    const search = document.createElement("input");
+    document.body.append(search);
+    try {
+      const cases: [string, () => void][] = [
+        [
+          "pinned by P, then the keys went elsewhere before the drawing came",
+          () => {
+            const b = boxOf("b") as HTMLElement;
+            act(() => b.focus());
+            fireEvent.keyDown(b, { key: "p" });
+            search.focus();
+          },
+        ],
+        [
+          "pinned by clicks while the keys were on the page, not in the pane",
+          () => {
+            act(() => search.focus());
+            act(() => search.blur());
+            fireEvent.click(boxOf("b") as HTMLElement, { detail: 1 });
+            fireEvent.click(boxOf("b") as HTMLElement, { detail: 1 });
+          },
+        ],
+      ];
+      for (const [name, pin] of cases) {
+        await start();
+        pin();
+        await waitFor(() => expect(boxOf("d"), name).toBeNull());
+        await act(async () => {});
+        expect(document.activeElement, name).not.toBe(boxOf("b"));
+        cleanup();
+        laidOut.length = 0;
+      }
+    } finally {
+      search.remove();
+    }
+  });
+
+  it("gives no box the keys after a double click goes in", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    const opened = document.createElement("input");
+    document.body.append(opened);
+    try {
+      render(
+        <div style={{ width: 1200, height: 800 }}>
+          <FlowPane
+            flow={boardFlowState(BOARD)}
+            words={BOARD_WORDS}
+            label="Board flow"
+            direction={DEFAULT_FLOW_DIRECTION}
+            onDirectionChange={() => {}}
+            // The card's view takes the keys, as a page that opens it would.
+            onOpen={() => opened.focus()}
+          />
+        </div>,
+      );
+      await screen.findAllByRole("button", { name: "Card a" });
+      const b = boxOf("b") as HTMLElement;
+      act(() => b.focus());
+      fireEvent.click(b, { detail: 1 });
+      fireEvent.click(b, { detail: 1 });
+      fireEvent.click(b, { detail: 2 });
+      fireEvent.doubleClick(b, { detail: 2 });
+      await waitFor(() => expect(boxOf("d")).not.toBeNull());
+      await act(async () => {});
+      expect(document.activeElement).toBe(opened);
+    } finally {
+      opened.remove();
+    }
+  });
+
+  it("draws the whole graph as unpinned while the chain's layout failed, and a click off the chain drops the pin", async () => {
+    await start();
+    failing.why = "the worker stopped";
+    fireEvent.click(boxOf("b") as HTMLElement, { detail: 1 });
+    fireEvent.click(boxOf("b") as HTMLElement, { detail: 1 });
+    await waitFor(() =>
+      expect(status().textContent).toBe(
+        "Could not lay out the cards: Error: the worker stopped — the last drawing stays shown.",
+      ),
+    );
+    const ids = ["a", "b", "c", "d"];
+    expect(marksOf(ids)).toBe("a:lit b:lit,selected,pinned c:lit d:dim");
+    fireEvent.click(boxOf("d") as HTMLElement, { detail: 1 });
+    await act(async () => {});
+    expect(marksOf(ids)).toBe("a:dim b:dim c:dim d:lit,selected");
+    expect(strip()).toBeNull();
+    expect(status().textContent).toBe("4 cards · 2 ties");
+  });
+
+  it("says in the surface's help that a pin shows only its chain", async () => {
+    await start();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const help =
+      document.getElementById(surface.getAttribute("aria-describedby") ?? "")
+        ?.textContent ?? "";
+    expect(help).toContain(
+      "While pinned, only the pinned box's chain is shown.",
+    );
   });
 });

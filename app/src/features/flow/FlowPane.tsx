@@ -10,6 +10,20 @@
  * A caller that keeps a selection of its own is told each change by
  * `onSelect`, and passes it back as `selected`; the pin stays the pane's.
  *
+ * A pin draws only the pinned node's chain, found in the whole graph, and
+ * the status says how many nodes that hides. A strip above the drawing,
+ * outside its pan and zoom, names the pinned node and holds Unpin and a
+ * button that brings the pinned box into view. While pinned, every box drawn
+ * is on the chain, so a click selects and a second click pins that box, whose
+ * own chain is then drawn. Until the chain is drawn, the whole graph is shown
+ * as with no pin. A selection off the pinned chain, by a click or by the
+ * caller, drops the pin, so a selected node is always drawn. A new pin or an
+ * unpin brings the box that had the keys, else the selected one, into view
+ * once its drawing is on screen, and gives it the keys when they were in the
+ * pane at the pin and still are; going in brings nothing into view. Unpin
+ * draws the last whole layout again, when it is still current, without a
+ * new one.
+ *
  * The header holds the caller's own choices, then the direction choice; a new
  * direction lays the same graph out again and keeps what is picked. A newer graph keeps the last drawing on
  * screen until its own layout is done, and keeps what is picked while the
@@ -21,6 +35,8 @@
  * read last stays drawn and a status line of its own says the failure.
  */
 
+import { Button } from "@/components/ui/button";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   type ReactElement,
   type ReactNode,
@@ -31,8 +47,8 @@ import {
   useState,
 } from "react";
 import { type FlowDirection, FlowDirectionChoice } from "./FlowDirectionChoice";
-import { FlowSurface } from "./FlowSurface";
-import { chainOf, flowAdjacency } from "./flowChain";
+import { FlowSurface, PIN_PATH } from "./FlowSurface";
+import { chainOf } from "./flowChain";
 import type { FlowLayout } from "./flowIndex";
 import {
   type FlowPick,
@@ -41,7 +57,19 @@ import {
   keepFlowPick,
   NO_PICK,
 } from "./flowPick";
-import { type FlowInput, type FlowNouns, shownWords } from "./fromBoard";
+import {
+  chainNodes,
+  type FlowLinks,
+  flowLinks,
+  type SubFlow,
+  subFlowInput,
+} from "./flowPinned";
+import {
+  type FlowInput,
+  type FlowNouns,
+  pinnedWords,
+  shownWords,
+} from "./fromBoard";
 import { createLevelLayoutClient } from "./layout/levelLayoutClient";
 import type { FlowState } from "./useBoardFlow";
 
@@ -49,6 +77,8 @@ import type { FlowState } from "./useBoardFlow";
 interface Drawn {
   readonly input: FlowInput;
   readonly layout: FlowLayout;
+  /** The drawing is of the pinned chain, cut from the graph. */
+  readonly cut: boolean;
 }
 
 /** Why the layout of a graph failed. */
@@ -57,6 +87,27 @@ interface LayoutFailure {
   /** The error, as text; the pane's words go before it when it is shown. */
   readonly error: string;
 }
+
+/** A box to bring into view once its drawing is on screen. */
+interface Reveal {
+  readonly id: string;
+  readonly seq: number;
+  readonly focus: boolean;
+}
+
+/** The input drawn: the whole graph, or the pinned chain cut from it. */
+function shownOf(
+  input: FlowInput,
+  links: FlowLinks,
+  pinned: string | null,
+): SubFlow {
+  const keep = pinned === null ? null : chainNodes(links, pinned);
+  return keep === null ? { input, hidden: 0 } : subFlowInput(input, keep);
+}
+
+/** Whether two id sets hold the same ids. */
+const sameIds = (p: ReadonlySet<string>, q: ReadonlySet<string>) =>
+  p.size === q.size && [...p].every((id) => q.has(id));
 
 /** What names the graph a pane draws. */
 export interface FlowPaneWords extends FlowNouns {
@@ -88,8 +139,8 @@ export function FlowPane({
   readonly label: string;
   readonly direction: FlowDirection;
   readonly onDirectionChange: (next: FlowDirection) => void;
-  /** The direction choice's items are for a finger: 44 px at least. Left
-   * out, only the phone build sizes them so. */
+  /** The direction choice's items and the pin strip's buttons are for a
+   * finger: 44 px at least. Left out, only the phone build sizes them so. */
   readonly touch?: boolean;
   /** Goes in to a node, by its id: Enter on it, or a double click. */
   readonly onOpen: (id: string) => void;
@@ -105,57 +156,170 @@ export function FlowPane({
   const [layouter] = useState(() => createLevelLayoutClient());
   useEffect(() => () => layouter.dispose(), [layouter]);
   const [drawn, setDrawn] = useState<Drawn | null>(null);
+  const drawnRef = useRef(drawn);
+  drawnRef.current = drawn;
   const [failed, setFailed] = useState<LayoutFailure | null>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
+  // Whether the keys are in the pane. The page itself counts only when told:
+  // a box the keys were on may have gone with the drawing it was in.
+  const keysHere = useCallback((page: boolean) => {
+    const active = document.activeElement;
+    if (active === null || active === document.body) return page;
+    return paneRef.current?.contains(active) === true;
+  }, []);
+  const linksRef = useRef<FlowLinks | null>(null);
+  // The box to bring into view once the drawing a pin or an unpin asks for
+  // is on screen: the first of these ids that drawing holds.
+  const revealAfter = useRef<{
+    ids: readonly string[];
+    focus: boolean;
+  } | null>(null);
+  const [reveal, setReveal] = useState<Reveal | null>(null);
+  // Counts every reveal asked for, so each has a seq of its own even after
+  // the one before was let go.
+  const revealSeq = useRef(0);
+  const askReveal = useCallback((id: string, focus: boolean) => {
+    revealSeq.current += 1;
+    setReveal({ id, focus, seq: revealSeq.current });
+  }, []);
   // The ref is what each event steps from: a double click's two events come
   // before React draws again.
   const pickRef = useRef<FlowPick>(NO_PICK);
   const [pick, setPickState] = useState<FlowPick>(NO_PICK);
-  const setPick = useCallback((next: FlowPick) => {
-    pickRef.current = next;
-    setPickState(next);
-  }, []);
+  const setPick = useCallback(
+    (asked: FlowPick, reveal = true) => {
+      const was = pickRef.current;
+      // Only the pinned chain is drawn: a selection off it drops the pin, so
+      // what is selected is drawn.
+      const links = linksRef.current;
+      const next =
+        asked.pinned !== null &&
+        asked.selected !== null &&
+        links !== null &&
+        chainNodes(links, asked.pinned)?.has(asked.selected) === false
+          ? { ...asked, pinned: null, undo: null }
+          : asked;
+      if (next.pinned !== was.pinned && !reveal) revealAfter.current = null;
+      else if (next.pinned !== was.pinned) {
+        // The keys stay with the pane, and with their box when it is drawn.
+        const pane = paneRef.current;
+        const active = document.activeElement;
+        const at = active?.closest?.("[data-flow-node]");
+        const keyed =
+          at == null || pane === null || !pane.contains(at)
+            ? undefined
+            : drawnRef.current?.input.nodes[
+                Number(at.getAttribute("data-flow-node"))
+              ]?.id;
+        revealAfter.current = {
+          ids: [keyed, next.selected, next.pinned, was.pinned].filter(
+            (id): id is string => id != null,
+          ),
+          focus: keysHere(false),
+        };
+      }
+      pickRef.current = next;
+      setPickState(next);
+    },
+    [keysHere],
+  );
 
   const input = flow.state === "ready" ? flow.input : null;
+  const links = useMemo(
+    () => (input === null ? null : flowLinks(input)),
+    [input],
+  );
+  linksRef.current = links;
+  // The drawn input: a pin that keeps the same boxes keeps the same input,
+  // so it lays nothing out again.
+  const shownMemo = useRef<{
+    input: FlowInput;
+    keep: ReadonlySet<string> | null;
+    sub: SubFlow;
+  } | null>(null);
+  const shownSub = useMemo(() => {
+    if (input === null || links === null) return null;
+    const keep = pick.pinned === null ? null : chainNodes(links, pick.pinned);
+    const last = shownMemo.current;
+    if (
+      last !== null &&
+      last.input === input &&
+      (last.keep === keep ||
+        (last.keep !== null && keep !== null && sameIds(last.keep, keep)))
+    )
+      return last.sub;
+    const sub = shownOf(input, links, pick.pinned);
+    shownMemo.current = { input, keep, sub };
+    return sub;
+  }, [input, links, pick.pinned]);
+  const shown = shownSub?.input ?? null;
+  // What is on screen decides, so the whole graph drawn while the chain lays
+  // out, or after its layout failed, dims and pins as an unpinned one does.
+  const filtered = drawn?.cut === true;
   // Read when a new graph comes, so a new selection alone keeps nothing again.
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   useEffect(() => {
-    if (input === null) return;
-    const ids = new Set(input.nodes.map((node) => node.id));
+    if (input === null || links === null) return;
+    const ids = links.at;
     const was = pickRef.current.selected;
-    const kept = keepFlowPick(
-      pickRef.current,
-      (id) => ids.has(id),
-      input.focus,
-    );
+    let kept = keepFlowPick(pickRef.current, (id) => ids.has(id), input.focus);
+    // Only the pinned chain is drawn: a selection off it goes back to the pin.
+    const pinned = kept.pinned;
+    if (
+      pinned !== null &&
+      kept.selected !== null &&
+      chainNodes(links, pinned)?.has(kept.selected) !== true
+    )
+      kept = { selected: pinned, pinned, undo: null };
     setPick(kept);
     // A caller whose selection the new graph holds is told nothing: the
     // effect below selects it, so a node picked outside the pane wins over
     // the pane's pin.
     const theirs = selectedRef.current;
     if (theirs != null && ids.has(theirs)) return;
-    if (was !== null && !ids.has(was) && kept.selected !== theirs)
+    if (was !== null && kept.selected !== was && kept.selected !== theirs)
       onSelectRef.current?.(kept.selected);
-  }, [input, setPick]);
+  }, [input, links, setPick]);
   // After the pick kept above, so a new graph takes the caller's selection.
+  // One off the pinned chain drops the pin, so what is selected is drawn.
   useEffect(() => {
-    if (selected === undefined || input === null) return;
+    if (selected === undefined || links === null) return;
     const was = pickRef.current;
     if (was.selected === selected) return;
-    if (selected !== null && !input.nodes.some((node) => node.id === selected))
-      return;
-    setPick({ selected, pinned: was.pinned, undo: null });
-  }, [selected, input, setPick]);
+    if (selected !== null && !links.at.has(selected)) return;
+    const onChain =
+      was.pinned === null ||
+      selected === null ||
+      chainNodes(links, was.pinned)?.has(selected) === true;
+    setPick({ selected, pinned: onChain ? was.pinned : null, undo: null });
+  }, [selected, links, setPick]);
+  // The last layout of the whole graph, so an unpin draws it again at once.
+  const wholeDrawn = useRef<{
+    drawn: Drawn;
+    direction: FlowDirection;
+  } | null>(null);
   useEffect(() => {
-    if (input === null) return;
+    if (shown === null) return;
+    if (wholeDrawn.current?.drawn.input !== input) wholeDrawn.current = null;
+    const whole = wholeDrawn.current;
+    if (whole !== null && whole.drawn.input === shown) {
+      if (whole.direction === direction) {
+        setDrawn(whole.drawn);
+        setFailed(null);
+        return;
+      }
+    }
     let current = true;
     layouter
-      .layout(input.graph, { direction }, { keep: true })
+      .layout(shown.graph, { direction }, { keep: true })
       .then(({ result }) => {
         if (!current) return;
-        setDrawn({ input, layout: result });
+        const next = { input: shown, layout: result, cut: shown !== input };
+        if (shown === input) wholeDrawn.current = { drawn: next, direction };
+        setDrawn(next);
         setFailed(null);
       })
       .catch((error: unknown) => {
@@ -164,36 +328,50 @@ export function FlowPane({
           (error instanceof DOMException && error.name === "AbortError")
         )
           return;
-        setFailed({ input, error: String(error) });
+        // The box asked for waits on no later drawing: it may come while the
+        // person works elsewhere.
+        revealAfter.current = null;
+        setFailed({ input: shown, error: String(error) });
       });
     return () => {
       current = false;
     };
-  }, [input, layouter, direction]);
+  }, [shown, input, layouter, direction]);
+  // A pin's or an unpin's box comes into view once its drawing is on screen.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new pick may have left a box to bring into view.
+  useEffect(() => {
+    const want = revealAfter.current;
+    if (want === null || drawn === null || drawn.input !== shown) return;
+    revealAfter.current = null;
+    const id = want.ids.find((at) =>
+      drawn.input.nodes.some((node) => node.id === at),
+    );
+    // The keys may have gone elsewhere while the drawing was laid out.
+    if (id !== undefined) askReveal(id, want.focus && keysHere(true));
+  }, [drawn, shown, pick, askReveal, keysHere]);
 
   const drawnInput = drawn?.input ?? null;
-  const links = useMemo(() => {
-    if (drawnInput === null) return null;
-    const graph = {
-      nodes: drawnInput.nodes,
-      edges: drawnInput.edges,
-      upper: drawnInput.graph.upper,
-      lower: drawnInput.graph.lower,
-    };
-    const at = new Map(drawnInput.nodes.map((node, i) => [node.id, i]));
-    return { graph, at, ...flowAdjacency(graph) };
-  }, [drawnInput]);
+  const drawnLinks = useMemo(
+    () => (drawnInput === null ? null : flowLinks(drawnInput)),
+    [drawnInput],
+  );
   const focus = pick.pinned ?? pick.selected;
   const chain = useMemo(() => {
-    const start = focus === null ? undefined : links?.at.get(focus);
-    return links === null || start === undefined
+    const start = focus === null ? undefined : drawnLinks?.at.get(focus);
+    return drawnLinks === null || start === undefined
       ? null
-      : chainOf(links.graph, links.down, links.up, start);
-  }, [links, focus]);
+      : chainOf(drawnLinks.graph, drawnLinks.down, drawnLinks.up, start);
+  }, [drawnLinks, focus]);
+  const pinnedAt =
+    pick.pinned === null ? undefined : links?.at.get(pick.pinned);
+  const pinnedTitle =
+    pinnedAt === undefined ? null : (input?.nodes[pinnedAt]?.title ?? null);
+  const touchSize = touch ?? isPhoneBuild();
   const act = (event: FlowPickEvent) => {
     const was = pickRef.current.selected;
     const step = flowPickStep(pickRef.current, event);
-    setPick(step.pick);
+    // Going in hands the keys to what opens: no box is brought into view.
+    setPick(step.pick, step.open === null);
     if (step.pick.selected !== was) onSelect?.(step.pick.selected);
     if (step.open !== null) onOpen(step.open);
   };
@@ -201,16 +379,26 @@ export function FlowPane({
   const status =
     flow.state !== "ready"
       ? flow.words
-      : failed !== null && failed.input === flow.input
+      : failed !== null && failed.input === shown
         ? drawn === null
           ? `${words.layoutFailed}: ${failed.error}`
           : `${words.layoutFailed}: ${failed.error} — ${DRAWING_KEPT_WORDS}`
-        : drawn === null || drawn.input !== flow.input
+        : drawn === null || drawn.input !== shown
           ? words.layingOut
-          : [...shownWords(drawn.input, words), ...flow.leftOut].join(" ");
+          : [
+              ...shownWords(drawn.input, words),
+              ...(filtered && shownSub !== null
+                ? [pinnedWords(shownSub.hidden, words)]
+                : []),
+              ...flow.leftOut,
+            ].join(" ");
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-flow-pane="">
+    <div
+      ref={paneRef}
+      className="flex min-h-0 flex-1 flex-col"
+      data-flow-pane=""
+    >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2">
         <p
           className="min-w-0 flex-1 text-body text-muted-foreground"
@@ -246,6 +434,55 @@ export function FlowPane({
           {flow.error}
         </p>
       )}
+      {pick.pinned !== null && pinnedTitle !== null && (
+        // Outside the drawing's pan and zoom, so it stays put while they move.
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-border border-t px-4 py-2"
+          data-flow-pinned=""
+        >
+          <svg
+            className="size-4 shrink-0 fill-primary"
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+          >
+            <path d={PIN_PATH} />
+          </svg>
+          <p className="min-w-0 flex-1 text-body break-words">
+            Pinned: {pinnedTitle}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size={touchSize ? "touch" : "sm"}
+            className="motion-reduce:transition-none"
+            aria-label={`Show pinned box ${pinnedTitle}`}
+            onClick={() => {
+              const id = pickRef.current.pinned;
+              if (id !== null) askReveal(id, true);
+            }}
+          >
+            Show pinned box
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size={touchSize ? "touch" : "sm"}
+            className="motion-reduce:transition-none"
+            aria-label={`Unpin ${pinnedTitle}`}
+            onClick={(e) => {
+              // The button goes with the strip: the surface holds the keys
+              // until the box it brings into view takes them.
+              const surface =
+                paneRef.current?.querySelector<HTMLElement>(".flow-surface");
+              if (surface && e.currentTarget === document.activeElement)
+                surface.focus({ preventScroll: true });
+              act({ kind: "unpin" });
+            }}
+          >
+            Unpin
+          </Button>
+        </div>
+      )}
       {/* Sized by the pane, not by its drawing: the surface fills it whole. */}
       <div className="relative min-h-80 flex-1">
         {flow.state === "ready" && drawn !== null && (
@@ -259,12 +496,23 @@ export function FlowPane({
               edgeEnds={drawn.input.graph}
               lit={chain?.nodes ?? null}
               litEdges={chain?.edges ?? null}
-              dimmed={chain !== null}
+              // Every box drawn while pinned is on the chain: none is dimmed,
+              // and a click selects rather than taking the pin at once.
+              dimmed={chain !== null && !filtered}
               selected={pick.selected}
               pinned={pick.pinned}
               label={label}
+              reveal={reveal}
+              onRevealed={(seq) =>
+                setReveal((r) => (r?.seq === seq ? null : r))
+              }
+              pinShowsChain
               onNodeClick={(id) =>
-                act({ kind: "click", id, lit: chain?.nodes ?? null })
+                act({
+                  kind: "click",
+                  id,
+                  lit: filtered ? null : (chain?.nodes ?? null),
+                })
               }
               onNodeDoubleClick={(id) => act({ kind: "double", id })}
               onNodeEnter={(id) => act({ kind: "enter", id })}
