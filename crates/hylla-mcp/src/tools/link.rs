@@ -305,6 +305,7 @@ impl HyllaServer {
                 edge_kinds: params.edge_kinds,
                 max_hops,
                 max_nodes,
+                max_edges_per_node: hylla_search::analytics::WIDE_EDGE_CAP,
             },
         )
         .await?;
