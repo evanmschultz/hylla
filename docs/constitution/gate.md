@@ -467,7 +467,8 @@ and runs only what it selects.
   `xtask/` run every tier. The gate's own code is what a hosted job runs or plans with: the module of
   each `cargo xtask` command a hosted workflow starts (`ci-job`, `gate-plan`, `build-trim`), every
   module that code names, `main.rs`, `lib.rs` and `Cargo.toml`. Every other xtask file reaches
-  xtask alone, as a leaf package's file does: the run service (except `config.rs`,
+  xtask alone, as a leaf package's file does, but `check-mine` and `build-empty`, which the local
+  plan still judges by every tier: the run service (except `config.rs`,
   `operator_job.rs`, `service.rs` and `fixture_runner.rs`, which define what the gate checkout
   takes from it), `heavy-run`, the programs under `xtask/src/bin/`, the mutant watchdog,
   `gate-proof` and the other commands no hosted job starts, the coverage floor's judge, the
@@ -475,11 +476,30 @@ and runs only what it selects.
   `xtask/tests/`. Each is a rule in `RULES`. `xtask/src/gate_map/hosted_reach.rs` fails when a
   hosted job's code reaches a narrowed file or a workflow starts xtask in a form it cannot trace.
   A new xtask file runs every tier until a rule narrows it; a new file under the run service's
-  folder, `xtask/src/heavy_run/`, `xtask/src/bin/` or `xtask/tests/` reaches xtask alone. A file
+  folder, `xtask/src/heavy_run/` or `xtask/src/bin/` is a local tool (below), and one under
+  `xtask/tests/` reaches xtask alone. A file
   in a module declared only for macOS (a `mod` line under a platform gate, or in a file gated from
   the inside, above it, as most of the run service, the mutant watchdog and the run service tests'
   helper are) brings the macOS test job
   (`mac-crates`), as a file that holds such a gate itself does.
+- **Local tools keep only the hosted checks that still read them.** Some paths are tools only
+  this Mac runs, and nothing of Hylla uses them for users: the git-write tool (`.hylla/lane/`),
+  the build-folder cleaner (`.hylla/build-clean/`) with worktrunk's hooks (`.config/wt.toml`,
+  `.worktreeinclude`), the contributor configuration and hooks (`.claude/`, `.githooks/`), xtask's
+  commands no hosted job starts (the narrowed ones above, `check-mine` and `build-empty`), and
+  the run service's and the mutant watchdog's tests under `xtask/tests/`. Their rules carry
+  `LocalTool`. Hosted lint still compiles the whole workspace and runs the hook suites, the
+  guards below still read every tracked file, and xtask's tests still compile and read these
+  tools. So the hosted plan (`gate-plan --github-output`, its carry and its push base) gives a
+  local tool's path only those checks: `lint`, xtask's tests (`test`, with xtask the one test
+  package) and the phone suite's team-id search (`frontend-unit`); an xtask file also brings the
+  macOS test job for xtask when it holds macOS code. It reaches no other package and never every
+  job, and a local tool outside xtask never brings the macOS test job. The local plan
+  (`ci-job changed`, `check-mine`, this recipe) selects for them what it selected before. A
+  change that touches other paths too keeps their whole plan. The agent launcher
+  (`.hylla/launcher/`), `scripts/`, `AGENTS.md` and `.hylla/constitutions.json` are not local
+  tools. `LOCAL_TOOL_MODULES` in `xtask/src/gate_map/hosted_reach.rs` names each local xtask
+  module, and its tests fail when an xtask module has no class or two.
 - **It says why:** each changed path, what it selected, every tier as RUN or SKIP with a reason,
   and which jobs the distinct local checkpoint selects.
 - **Guards that read every tracked file** (`lint`, the phone suite's team-id search) run for any
@@ -1069,7 +1089,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 - **The hosted gate.** `.github/workflows/hosted-gate.yml` runs on each pull request to main, on each
   push to main and on demand, on free standard runners (`ubuntu-24.04`, and `macos-26` for the two
   Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
-  the changed files. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
+  the changed files; a change to local tools alone (above) runs only the checks that still read
+  them. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
   lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
   side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
   a Mac runner. The tests of the crates with macOS code (`mac-crates`) run on a pull request or a
@@ -1102,8 +1123,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   test or mac-crates run covered are not read back from its run: a package in today's scope that
   it did not cover was reached by a path changed since, and that change selects the job. `gate`
   names each carried job, or step, the commit it passed on and the run in the run's summary. Never carried: `quick` with its dependency scans, a push to main, a
-  run by hand, and every job after a change to the workflow, to xtask or to a path the map cannot
-  place. The plan is the pull request's own code, so the map is not the only guard: before the
+  run by hand, and every job after a change to the workflow, to the gate's own code in xtask or to
+  a path the map cannot place. The plan is the pull request's own code, so the map is not the only guard: before the
   plan is trusted, the changes job reads the changed paths with plain git, and a change under
   `.github/` or to a file the plan is built from (the workflow's Plan step names each), or a git
   error, runs every job as a run by hand does, carries nothing and checks that each selection is

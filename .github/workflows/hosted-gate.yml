@@ -10,7 +10,9 @@
 #               change, the same map the local gate uses: on a pull request the change from its
 #               base, less what THE CARRY below takes from an earlier run; on a push to main the
 #               change since the newest green push run of main (THE PUSH below). A run by hand
-#               runs every job (`--event` other than `pull_request` and `push`).
+#               runs every job (`--event` other than `pull_request` and `push`). A change to
+#               local tools alone (the map's `LocalTool` rules) selects only the checks that
+#               still read them: lint, xtask's tests and the phone suite's team-id search.
 #   quick       The format checks and the locked reads that `ci-job lint` runs first
 #               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
 #               point of its own), and `ci-job deps-security` when the map selects it.
@@ -53,7 +55,8 @@
 # ignore whose date has come. A carried job is skipped, and `gate` names it, or its half, in the
 # run's summary with E and the run. A job that runs runs its whole pull request scope. Never carried: `quick` (its scans judge advisories that
 # change with the world, and it takes a minute), anything on a push to main or a run by hand, and
-# anything after a change to this file, to xtask or to a path the map cannot place, since the map
+# anything after a change to this file, to the gate's own code in xtask or to a path the map
+# cannot place, since the map
 # selects every job for those. The plan is the pull request's own code, so the map's word is not
 # the only guard: before the plan is trusted, the changes job reads the changed paths with plain
 # git, and a change under .github/ or to a file the plan is built from (the Plan step names each),
@@ -222,11 +225,11 @@ jobs:
             #   .github/                          this workflow, this guard and the verdict;
             #   .cargo/config.toml                the `cargo xtask` alias that runs the plan;
             #   xtask/Cargo.toml                  the plan program's dependencies and features;
-            #   xtask/src/main.rs                 the `gate-plan` command;
-            #   xtask/src/gate_map.rs, gate_map/  the map, the carry and the push base;
-            #   xtask/src/ci_job.rs, ci_job/      the changed files and the jobs the map selects from;
-            #   xtask/src/cargo_delta.rs          the packages a lock or manifest change reaches;
-            #   xtask/src/ts_imports.rs           the front-end files that call native code.
+            #   xtask/src/main.rs, lib.rs         the crate's roots and the `gate-plan` command;
+            #   every other file below            each non-test file a hosted `cargo xtask` command
+            #                                     reaches, the map, the carry and the push base among
+            #                                     them. xtask's test `the_plan_guard_names_every_reached_file`
+            #                                     holds this list to that reach.
             - name: Plan
               id: plan
               env:
@@ -241,7 +244,30 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
-                  plan_code='^(\.github/|\.cargo/config\.toml$|xtask/Cargo\.toml$|xtask/src/(main\.rs|gate_map\.rs|gate_map/|ci_job\.rs|ci_job/|cargo_delta\.rs|ts_imports\.rs))'
+                  plan_code='^(\.github/|\.cargo/config\.toml$|xtask/Cargo\.toml$|xtask/src/main\.rs$'
+                  plan_code+='|xtask/src/lib\.rs$|xtask/src/advisory_ignores\.rs$'
+                  plan_code+='|xtask/src/build_trim\.rs$|xtask/src/cargo_delta\.rs$'
+                  plan_code+='|xtask/src/case_guard\.rs$|xtask/src/ci_job\.rs$'
+                  plan_code+='|xtask/src/ci_job/reruns\.rs$|xtask/src/constitution\.rs$'
+                  plan_code+='|xtask/src/constitution/agents_section\.rs$'
+                  plan_code+='|xtask/src/constitution/board_export\.rs$'
+                  plan_code+='|xtask/src/constitution/board_folder\.rs$'
+                  plan_code+='|xtask/src/constitution/board_pipeline\.rs$'
+                  plan_code+='|xtask/src/constitution/board_source\.rs$|xtask/src/dep_hygiene\.rs$'
+                  plan_code+='|xtask/src/env_guard\.rs$|xtask/src/exact_pins\.rs$'
+                  plan_code+='|xtask/src/fmt_gate\.rs$|xtask/src/foundation\.rs$'
+                  plan_code+='|xtask/src/gate_checkout\.rs$|xtask/src/gate_flakes\.rs$'
+                  plan_code+='|xtask/src/gate_map\.rs$|xtask/src/gate_map/carry\.rs$'
+                  plan_code+='|xtask/src/gate_map/push_base\.rs$|xtask/src/gate_run\.rs$'
+                  plan_code+='|xtask/src/gate_stamp\.rs$|xtask/src/incremental_cap\.rs$'
+                  plan_code+='|xtask/src/job_log\.rs$|xtask/src/job_times\.rs$'
+                  plan_code+='|xtask/src/licences\.rs$|xtask/src/nightly_timer\.rs$'
+                  plan_code+='|xtask/src/no_fonts\.rs$|xtask/src/object_prune\.rs$'
+                  plan_code+='|xtask/src/owned_pins\.rs$|xtask/src/pinned_python\.rs$'
+                  plan_code+='|xtask/src/tauri_crates\.rs$|xtask/src/test_doubles_guard\.rs$'
+                  plan_code+='|xtask/src/tree_leaks\.rs$|xtask/src/ts_imports\.rs$'
+                  plan_code+='|xtask/src/version_bump\.rs$'
+                  plan_code+=')'
                   own=
                   if [ "$EVENT" = pull_request ]; then
                       if mb="$(git merge-base "$BASE_SHA" HEAD)" && changed="$(git diff --name-only --no-renames "$mb" HEAD)"; then

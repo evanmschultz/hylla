@@ -225,6 +225,11 @@ pub enum Effect {
     /// now or at the base, or a real-app spec imports it (`ts_imports::real_app_reads`).
     RealAppIfNative,
     Everything,
+    /// A local-only tool: code and configuration only this Mac runs, which nothing of Hylla uses
+    /// for users. The hosted plan ([`Target::Hosted`]) keeps for the path only the checks a hosted
+    /// job still runs on it ([`hosted_local_effects`]); the local plan reads the rule's other
+    /// effects as if this one were absent.
+    LocalTool,
 }
 
 /// The app tests that start a wrapper, fixture or runner by its path ([`Effect::VitestTests`]).
@@ -239,8 +244,8 @@ pub struct Rule {
 }
 
 use Effect::{
-    E2eSpec, Everything, Owner, PackageAt, Prose, RealAppIfNative, RootLock, RootManifest,
-    Tier as T, VitestFull, VitestRealPrograms, VitestRelated, VitestTests,
+    E2eSpec, Everything, LocalTool, Owner, PackageAt, Prose, RealAppIfNative, RootLock,
+    RootManifest, Tier as T, VitestFull, VitestRealPrograms, VitestRelated, VitestTests,
 };
 
 /// The map. The FIRST matching rule decides; a path no rule matches selects every tier.
@@ -355,11 +360,13 @@ pub const RULES: &[Rule] = &[
         why: "the workspace manifest",
     },
     // xtask's code that no hosted job runs or plans with reaches xtask alone, as a leaf package's
-    // would: the commands only a person or the run service starts, and xtask's own tests. Every
-    // other xtask file is the gate's own code and runs every job. The gate's code takes a few items
-    // from the run service, so the files that define them stay with the gate.
+    // would, but check-mine and build-empty (below). The commands only a person or the run
+    // service starts are local tools as well (`LocalTool`): on GitHub they reach xtask alone too
+    // (`hosted_local_effects`). xtask's own tests reach xtask alone. Every other xtask file is the
+    // gate's own code and runs every job. The gate's code takes a few items from
+    // the run service, so the files that define them stay with the gate.
     // `hosted_reach` (a test module of this file) fails when a hosted job's code reaches a
-    // narrowed file, or a hosted workflow starts an xtask command it does not trace.
+    // narrowed or local file, or a hosted workflow starts an xtask command it does not trace.
     Rule {
         pat: Pat::File("xtask/src/heavy_queue/config.rs"),
         effects: &[Everything],
@@ -383,83 +390,130 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         pat: Pat::Under("xtask/src/heavy_queue/"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "the local run service, which no hosted job runs",
     },
     Rule {
         pat: Pat::File("xtask/src/heavy_run.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask heavy-run`, the builders' turn locks on this Mac",
     },
     Rule {
         pat: Pat::Under("xtask/src/heavy_run/"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask heavy-run`, the builders' turn locks on this Mac",
     },
     Rule {
         pat: Pat::Under("xtask/src/bin/"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "the run service's client and the mutant watchdog's programs, which no hosted job runs",
     },
     Rule {
         pat: Pat::File("xtask/src/mutant_watch.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "the mutant watchdog, which no hosted job runs",
     },
     Rule {
         pat: Pat::File("xtask/src/gate_proof.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask gate-proof`, the landing check orch runs",
     },
     Rule {
         pat: Pat::File("xtask/src/board_db_report.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask board-db-report`, a report a person runs",
     },
     Rule {
         pat: Pat::File("xtask/src/coverage.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "the coverage floor's judge, which only `cargo xtask ci` runs",
     },
     Rule {
         pat: Pat::File("xtask/src/doc_counts.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask doc-counts`, which only `cargo xtask ci` and a person run",
     },
     Rule {
         pat: Pat::File("xtask/src/doc_foundation.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask doc-foundation`, which only `cargo xtask ci` and a person run",
     },
     Rule {
         pat: Pat::File("xtask/src/doctor.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask doctor`, this machine's tool check",
     },
     Rule {
         pat: Pat::File("xtask/src/feature_checks.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask feature-checks`, which no hosted job runs",
     },
     Rule {
         pat: Pat::File("xtask/src/reclaim.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask reclaim`, a local disk report",
     },
     Rule {
         pat: Pat::File("xtask/src/scratch.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "the local scratch root's check, which no hosted job runs",
     },
     Rule {
         pat: Pat::File("xtask/src/size.rs"),
-        effects: &[PackageAt("xtask/")],
+        effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask size`, the release-time size report",
+    },
+    // These two plan or run only here, so the local plan still judges a change to them by
+    // everything; the hosted plan gives them xtask alone.
+    Rule {
+        pat: Pat::File("xtask/src/check_mine.rs"),
+        effects: &[Everything, LocalTool],
+        why: "`cargo xtask check-mine`, a builder's local checks before a pull request",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/build_empty.rs"),
+        effects: &[Everything, LocalTool],
+        why: "`cargo xtask build-empty`, which empties build folders on this Mac",
+    },
+    Rule {
+        pat: Pat::Under("xtask/src/build_empty/"),
+        effects: &[Everything, LocalTool],
+        why: "`cargo xtask build-empty`, which empties build folders on this Mac",
     },
     Rule {
         pat: Pat::File("xtask/src/test_programs.rs"),
         effects: &[PackageAt("xtask/")],
         why: "a check that only xtask's own tests run",
+    },
+    Rule {
+        pat: Pat::File("xtask/tests/heavy_queue_fixture.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the run service's live fixture test, a local tool",
+    },
+    Rule {
+        pat: Pat::File("xtask/tests/heavy_queue_restart.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the run service's restart test, a local tool",
+    },
+    Rule {
+        pat: Pat::File("xtask/tests/heavy_queue_service.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the run service's tests, a local tool",
+    },
+    Rule {
+        pat: Pat::File("xtask/tests/heavy_serve_fixture.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the run service's operator fixture test, a local tool",
+    },
+    Rule {
+        pat: Pat::File("xtask/tests/support/heavy_issuer.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the run service tests' helper, a local tool",
+    },
+    Rule {
+        pat: Pat::File("xtask/tests/it/mutant_watch.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the mutant watchdog's tests, a local tool",
     },
     Rule {
         pat: Pat::Under("xtask/tests/"),
@@ -480,25 +534,28 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         pat: Pat::Under(".claude/hooks/"),
-        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
         why: "contributor hooks reach the native gate's configuration checks",
     },
     Rule {
         pat: Pat::Under(".githooks/"),
-        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
         why: "git hooks reach the native gate's checks",
     },
     Rule {
         pat: Pat::Under("scripts/"),
         effects: &[T(Tier::GateTests)],
-        why: "the scripts, whose suites are xtask tests",
+        why: "the install, signing and update scripts; their `.test.sh` suites run by hand, and \
+              xtask's tests hold the map to the tree",
     },
     Rule {
         pat: Pat::Under(".claude/"),
-        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
         why: "contributor configuration reaches the native gate's checks",
     },
     // The contributor tools are workspace members: a change reaches the tool and its dependents.
+    // The build-folder cleaner and the git-write tool are local tools: on GitHub they reach no
+    // package and keep only the checks that still read them; the agent launcher is not marked.
     Rule {
         pat: Pat::Under(".hylla/launcher/"),
         effects: &[Owner],
@@ -506,22 +563,22 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         pat: Pat::Under(".hylla/build-clean/"),
-        effects: &[Owner],
+        effects: &[Owner, LocalTool],
         why: "the build-folder cleaner, a workspace package",
     },
     Rule {
         pat: Pat::Under(".hylla/lane/"),
-        effects: &[Owner],
+        effects: &[Owner, LocalTool],
         why: "the git-write tool, a workspace package",
     },
     Rule {
         pat: Pat::File(".config/wt.toml"),
-        effects: &[PackageAt(".hylla/build-clean/")],
+        effects: &[PackageAt(".hylla/build-clean/"), LocalTool],
         why: "worktrunk's hooks, which run the build-folder cleaner",
     },
     Rule {
         pat: Pat::File(".worktreeinclude"),
-        effects: &[PackageAt(".hylla/build-clean/")],
+        effects: &[PackageAt(".hylla/build-clean/"), LocalTool],
         why: "which ignored files a new worktree copies; the cleaner's hook tests read it",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
@@ -1137,6 +1194,51 @@ pub fn is_front_end(rule: &Rule) -> bool {
 /// The rule deciding `path`, or `None` when the map does not know it.
 pub fn rule_for(path: &str) -> Option<&'static Rule> {
     RULES.iter().find(|r| r.pat.matches(path))
+}
+
+/// Which plan a caller makes: the local gate's (`ci-job changed`, `check-mine`, the recipe), or
+/// the hosted gate's (`gate-plan --github-output`, its carry and its push base).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Local,
+    /// Gives a local tool's path ([`Effect::LocalTool`]) only [`hosted_local_effects`], and
+    /// leaves out every local tool's package.
+    Hosted,
+}
+
+/// What the hosted plan selects for a local tool's path. Hosted lint still compiles the whole
+/// workspace and runs the hook suites, the guards that read every tracked file still read the
+/// path, and xtask's tests (on Linux and, for its macOS modules, on the Mac runner) still compile
+/// and read the local tools. So the path keeps those checks: as a path that is neither prose nor
+/// front end it selects lint, xtask's tests and the phone suite's team-id search, and an xtask
+/// file reaches xtask. It reaches no other package and never every job.
+pub fn hosted_local_effects(path: &str) -> &'static [Effect] {
+    if path.starts_with("xtask/") {
+        &[PackageAt("xtask/")]
+    } else {
+        &[]
+    }
+}
+
+/// The changed paths whose macOS code a hosted job can build: `changed` less each local tool's
+/// path outside xtask, which no hosted macOS job compiles.
+pub fn hosted_mac_paths(changed: &[String]) -> Vec<String> {
+    changed
+        .iter()
+        .filter(|p| p.starts_with("xtask/") || !is_local_tool(p))
+        .cloned()
+        .collect()
+}
+
+/// Whether `path`'s rule marks it a local tool ([`Effect::LocalTool`]). A path no rule names is
+/// none.
+pub fn is_local_tool(path: &str) -> bool {
+    rule_for(path).is_some_and(|r| r.effects.iter().any(|e| matches!(e, LocalTool)))
+}
+
+/// Whether `p` is a local tool's package: its manifest's rule marks it one.
+pub fn is_local_package(p: &Package) -> bool {
+    p.graph == Graph::Workspace && is_local_tool(&format!("{}Cargo.toml", p.dir))
 }
 
 /// Whether the real-app and e2e tiers may run on the base's prebuilt binaries:
@@ -2144,7 +2246,13 @@ pub fn push_mac_rule(root: &Path, pkgs: &Packages, before: Option<&str>) -> Resu
         return Ok(MacRule::Every);
     };
     let (changed, change) = plan_between(root, pkgs, &before)?;
-    Ok(mac_rule(root, pkgs, Some(&before), &change, &changed))
+    Ok(mac_rule(
+        root,
+        pkgs,
+        Some(&before),
+        &change,
+        &hosted_mac_paths(&changed),
+    ))
 }
 
 /// The paths changed from the commit `from` to HEAD itself, not from a merge-base, and their plan,
@@ -2152,7 +2260,7 @@ pub fn push_mac_rule(root: &Path, pkgs: &Packages, before: Option<&str>) -> Resu
 fn plan_between(root: &Path, pkgs: &Packages, from: &str) -> Result<(Vec<String>, Plan)> {
     let changed = ci_job::changed_files(root, &[from, "HEAD"])?;
     let delta = delta_for(root, from, pkgs, &changed);
-    let plan = plan_with(pkgs, &changed, READS, &delta, None);
+    let plan = plan_with(pkgs, &changed, READS, &delta, None, Target::Hosted);
     Ok((changed, plan))
 }
 
@@ -2255,6 +2363,7 @@ pub fn plan(pkgs: &Packages, changed: &[String]) -> Plan {
         READS,
         &RootDelta::unknown("no base to compare it against"),
         None,
+        Target::Local,
     )
 }
 
@@ -2271,13 +2380,15 @@ fn workspace_package(pkgs: &Packages, name: &str) -> Option<usize> {
         .position(|p| p.name == name && p.graph == Graph::Workspace)
 }
 
-/// `forced` selects every tier whatever changed, naming why.
+/// `forced` selects every tier whatever changed, naming why. The hosted plan leaves out each local
+/// tool's path and package ([`Target::Hosted`]).
 pub fn plan_with(
     pkgs: &Packages,
     changed: &[String],
     reads: &Reads,
     delta: &RootDelta,
     forced: Option<String>,
+    target: Target,
 ) -> Plan {
     let mut everything: Option<String> = forced;
     let mut roots: BTreeSet<usize> = BTreeSet::new();
@@ -2314,9 +2425,16 @@ pub fn plan_with(
             continue;
         };
         let mut said: Vec<String> = Vec::new();
-        for e in rule.effects {
+        let effects = match target {
+            Target::Hosted if is_local_tool(path) => {
+                said.push("a local tool: only the hosted checks that still read it".to_owned());
+                hosted_local_effects(path)
+            }
+            _ => rule.effects,
+        };
+        for e in effects {
             match e {
-                Prose => {}
+                Prose | LocalTool => {}
                 Everything => {
                     force(format!("{path}: {}", rule.why), &mut everything);
                     said.push("every tier".to_owned());
@@ -2534,6 +2652,9 @@ pub fn plan_with(
     } else {
         let mut r = pkgs.dependents_closure(&roots);
         r.extend(direct);
+        if target == Target::Hosted {
+            r.retain(|i| !is_local_package(&pkgs.0[*i]));
+        }
         r
     };
     if everything.is_some() {
@@ -2943,6 +3064,7 @@ pub fn plan_since(
     root: &Path,
     pkgs: &Packages,
     base: Option<&str>,
+    target: Target,
 ) -> Result<(String, Vec<String>, Plan)> {
     let Some(rev) = base else {
         let p = plan_with(
@@ -2951,6 +3073,7 @@ pub fn plan_since(
             READS,
             &RootDelta::unknown("no base"),
             Some("no upstream and no origin/main to compare against".to_owned()),
+            target,
         );
         return Ok(("nothing: no base".to_owned(), Vec::new(), p));
     };
@@ -2958,7 +3081,7 @@ pub fn plan_since(
         .with_context(|| format!("gate-plan: no merge-base between HEAD and {rev}"))?;
     let changed = changed_paths(root, &mb)?;
     let delta = delta_for(root, &mb, pkgs, &changed);
-    let p = plan_with(pkgs, &changed, READS, &delta, None);
+    let p = plan_with(pkgs, &changed, READS, &delta, None, target);
     Ok((format!("{rev} (merge-base {})", short(&mb)), changed, p))
 }
 
@@ -3213,6 +3336,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         None => "push_base=".to_owned(),
     });
     let green_head = green.as_ref().map(|g| g.head.clone());
+    let target = if github {
+        Target::Hosted
+    } else {
+        Target::Local
+    };
     let day_bound = green.as_ref().and_then(|g| g.day_bound.clone());
     let (label, changed, p) = match (&event, base_arg.as_deref()) {
         (Some(e), _) if e != "pull_request" => {
@@ -3223,15 +3351,19 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 Some(rev) => delta_for(root, rev, &pkgs, &paths),
                 None => RootDelta::unknown("no --base to compare it against"),
             };
-            let p = plan_with(&pkgs, &paths, READS, &delta, None);
+            let p = plan_with(&pkgs, &paths, READS, &delta, None, target);
             ("the paths named by --path".to_owned(), paths.clone(), p)
         }
         (Some(_), None) => bail!("gate-plan: a pull_request event needs --base <base sha>"),
-        (_, Some(_)) => plan_since(root, &pkgs, Some(&resolved_base))?,
+        (_, Some(_)) => plan_since(root, &pkgs, Some(&resolved_base), target)?,
         (None, None) => {
             let base = (!resolved_base.is_empty()).then_some(("resolved base", &resolved_base));
-            let (label, changed, p) =
-                plan_since(root, &pkgs, base.as_ref().map(|(_, mb)| mb.as_str()))?;
+            let (label, changed, p) = plan_since(
+                root,
+                &pkgs,
+                base.as_ref().map(|(_, mb)| mb.as_str()),
+                target,
+            )?;
             let label = match &base {
                 Some((name, _)) => format!("{name}, {label}"),
                 None => label,
@@ -3331,10 +3463,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         let rule = match event.as_deref() {
             Some("pull_request") => {
                 let base = (!resolved_base.is_empty()).then_some(resolved_base.as_str());
-                mac_rule(root, &pkgs, base, &p, &changed)
+                mac_rule(root, &pkgs, base, &p, &hosted_mac_paths(&changed))
             }
             Some("push") => match &green_head {
-                Some(head) => mac_rule(root, &pkgs, Some(head), &p, &changed),
+                Some(head) => mac_rule(root, &pkgs, Some(head), &p, &hosted_mac_paths(&changed)),
                 None => push_mac_rule(root, &pkgs, base_arg.as_deref())?,
             },
             _ => MacRule::Every,
@@ -3350,6 +3482,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                      it runs in the nightly"
                 ),
             }
+        }
+        for path in changed.iter().filter(|p| is_local_tool(p)) {
+            eprintln!(
+                "gate-plan: {path}: a local tool; it keeps only the hosted checks that still read it"
+            );
         }
         let mut lines = github_output(&pkgs, &p, &rule);
         if let Some(head) = carry_head {
@@ -3455,6 +3592,7 @@ fn every_job_plan(pkgs: &Packages, event: &str) -> Plan {
         READS,
         &RootDelta::unknown("not compared"),
         Some(format!("event {event} runs every job")),
+        Target::Hosted,
     )
 }
 
@@ -5551,6 +5689,7 @@ GATE_FLAKES=/owned/flakes
                 &[],
                 &RootDelta::unknown("not compared"),
                 None,
+                Target::Local,
             );
             let routed = plan.everything.is_some()
                 || pkgs
@@ -5623,6 +5762,7 @@ GATE_FLAKES=/owned/flakes
                 table,
                 &RootDelta::unknown("not compared"),
                 None,
+                Target::Local,
             );
             if plan.everything.is_some() {
                 continue;
@@ -5914,11 +6054,22 @@ GATE_FLAKES=/owned/flakes
             .collect()
     }
 
-    /// `--github-output` names every job the map selects, keyed with underscores, and the test
-    /// packages.
+    /// `--github-output` names every job the hosted plan selects, keyed with underscores, and the
+    /// test packages.
     #[test]
     fn the_github_output_names_every_mapped_job_and_the_test_packages() {
         let pkgs = real();
+        let of = |pkgs: &Packages, files: &[&str]| {
+            let files: Vec<String> = files.iter().map(|s| (*s).to_owned()).collect();
+            plan_with(
+                pkgs,
+                &files,
+                READS,
+                &RootDelta::unknown("no base"),
+                None,
+                Target::Hosted,
+            )
+        };
         let docs = outputs(&pkgs, &of(&pkgs, &["docs/notes.md"]));
         for job in mapped_jobs() {
             let key = job.replace('-', "_");
@@ -5948,11 +6099,11 @@ GATE_FLAKES=/owned/flakes
         let leaf = outputs(&pkgs, &of(&pkgs, &[".hylla/build-clean/src/lib.rs"]));
         assert_eq!(leaf["test"], "true");
         assert_eq!(leaf["tauri_suites"], "false", "{leaf:?}");
-        assert_eq!(leaf["test_packages"], "hylla-build-clean xtask", "{leaf:?}");
+        assert_eq!(leaf["test_packages"], "xtask", "{leaf:?}");
         let lane = outputs(&pkgs, &of(&pkgs, &[".hylla/lane/src/lib.rs"]));
         assert_eq!(lane["test"], "true");
         assert_eq!(lane["tauri_suites"], "false", "{lane:?}");
-        assert_eq!(lane["test_packages"], "hylla-lane xtask", "{lane:?}");
+        assert_eq!(lane["test_packages"], "xtask", "{lane:?}");
         let mapeq = outputs(&pkgs, &of(&pkgs, &["crates/mapeq/src/lib.rs"]));
         let names: BTreeSet<&str> = mapeq["test_packages"].split(' ').collect();
         assert!(
@@ -6744,6 +6895,7 @@ GATE_FLAKES=/owned/flakes
             &[],
             &RootDelta::unknown("not compared"),
             None,
+            Target::Local,
         );
         assert!(plan.everything.is_none(), "{:?}", plan.everything);
         assert!(ws_names(&pkgs, &plan).contains("xtask"));
@@ -6869,6 +7021,7 @@ GATE_FLAKES=/owned/flakes
             READS,
             &RootDelta::unknown("not compared"),
             Some("event schedule runs every job".to_owned()),
+            Target::Local,
         );
         assert_eq!(outputs(&pkgs, &daily)["deps_security"], "true");
     }
@@ -7018,7 +7171,14 @@ GATE_FLAKES=/owned/flakes
     fn a_root_lock_or_manifest_change_selects_only_what_it_reaches() {
         let pkgs = real();
         let lock = ["Cargo.lock".to_owned()];
-        let p = plan_with(&pkgs, &lock, READS, &delta(&["mapeq"], Ok(&[])), None);
+        let p = plan_with(
+            &pkgs,
+            &lock,
+            READS,
+            &delta(&["mapeq"], Ok(&[])),
+            None,
+            Target::Local,
+        );
         assert!(p.everything.is_none(), "{:?}", p.everything);
         assert_eq!(ws_names(&pkgs, &p), BTreeSet::from(["mapeq".to_owned()]));
         let runs = run_set(&p);
@@ -7033,6 +7193,7 @@ GATE_FLAKES=/owned/flakes
             READS,
             &delta(&[], Ok(&["hylla-remote-link"])),
             None,
+            Target::Local,
         );
         assert!(p.everything.is_none());
         assert!(
@@ -7045,13 +7206,21 @@ GATE_FLAKES=/owned/flakes
             READS,
             &delta(&[], Err("[profile] changed")),
             None,
+            Target::Local,
         );
         assert!(
             p.everything
                 .as_deref()
                 .is_some_and(|w| w.contains("[profile] changed"))
         );
-        let p = plan_with(&pkgs, &lock, READS, &RootDelta::unknown("no base"), None);
+        let p = plan_with(
+            &pkgs,
+            &lock,
+            READS,
+            &RootDelta::unknown("no base"),
+            None,
+            Target::Local,
+        );
         assert!(p.everything.is_some());
         // A name the lock reaches that is no workspace package is never dropped.
         let p = plan_with(
@@ -7060,6 +7229,7 @@ GATE_FLAKES=/owned/flakes
             READS,
             &delta(&["no-such-member"], Ok(&[])),
             None,
+            Target::Local,
         );
         assert!(p.everything.is_some());
     }
@@ -7690,7 +7860,7 @@ GATE_FLAKES=/owned/flakes
                 BTreeMap::new(),
                 ts_imports::real_app_reads(repo).unwrap(),
             );
-            let (_, _, p) = plan_since(repo, &pkgs, Some("main")).unwrap();
+            let (_, _, p) = plan_since(repo, &pkgs, Some("main"), Target::Local).unwrap();
             p.decisions
                 .into_iter()
                 .find(|(t, _)| *t == Tier::RealApp)
@@ -7735,7 +7905,7 @@ GATE_FLAKES=/owned/flakes
         git(&["commit", "-q", "-am", "docs"]);
         std::fs::write(repo.join(PASTED), "pasted\n").unwrap();
         let pkgs = real();
-        let (_, changed, p) = plan_since(repo, &pkgs, Some("main")).unwrap();
+        let (_, changed, p) = plan_since(repo, &pkgs, Some("main"), Target::Local).unwrap();
         assert_eq!(changed, vec!["docs/notes.md".to_owned()]);
         assert_eq!(p.everything, None, "{:?}", p.routes);
         assert_eq!(p.everything, of(&pkgs, &["docs/notes.md"]).everything);
@@ -7767,7 +7937,7 @@ GATE_FLAKES=/owned/flakes
         std::fs::write(repo.join(PASTED), "pasted\n").unwrap();
         git(&["add", PASTED]);
         git(&["commit", "-q", "-m", "guide"]);
-        let (_, changed, p) = plan_since(repo, &real(), Some("main")).unwrap();
+        let (_, changed, p) = plan_since(repo, &real(), Some("main"), Target::Local).unwrap();
         assert_eq!(changed, vec![PASTED.to_owned()]);
         assert!(
             p.everything.as_deref().is_some_and(|w| w.contains(PASTED)),

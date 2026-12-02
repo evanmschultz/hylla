@@ -46,8 +46,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use super::{
-    HOSTED_GATE_WORKFLOW, Packages, READS, changed_paths, delta_for, github_output, mac_rule,
-    plan_with, short,
+    HOSTED_GATE_WORKFLOW, Packages, READS, Target, changed_paths, delta_for, github_output,
+    hosted_mac_paths, mac_rule, plan_with, short,
 };
 use crate::{ci_job, gate_stamp};
 
@@ -652,8 +652,14 @@ impl Edges for GitHub<'_> {
     fn since(&self, commit: &str) -> Result<Vec<String>> {
         let changed = changed_since(self.root, commit, &self.head)?;
         let delta = delta_for(self.root, commit, self.pkgs, &changed);
-        let p = plan_with(self.pkgs, &changed, READS, &delta, None);
-        let rule = mac_rule(self.root, self.pkgs, Some(commit), &p, &changed);
+        let p = plan_with(self.pkgs, &changed, READS, &delta, None, Target::Hosted);
+        let rule = mac_rule(
+            self.root,
+            self.pkgs,
+            Some(commit),
+            &p,
+            &hosted_mac_paths(&changed),
+        );
         Ok(github_output(self.pkgs, &p, &rule))
     }
 
