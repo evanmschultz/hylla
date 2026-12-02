@@ -557,11 +557,43 @@ fn open_lock_code(error: &SettingsError) -> Option<i32> {
     }
 }
 
+/// The clock an open's budget is paced by: the one edge of
+/// [`open_with_lock_budget`] that is time. A test hands the open a clock it
+/// moves by hand, so where each try falls is given, not raced.
+pub(crate) trait OpenClock {
+    /// Time on this clock since it was made.
+    fn now(&self) -> Duration;
+
+    /// Waits `wait` on this clock.
+    fn sleep(&self, wait: Duration) -> impl Future<Output = ()> + Send;
+}
+
+/// The production clock: wall time since the open began, and the runtime's
+/// timer.
+pub(crate) struct WallClock(std::time::Instant);
+
+impl WallClock {
+    pub(crate) fn start() -> Self {
+        Self(std::time::Instant::now())
+    }
+}
+
+impl OpenClock for WallClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn sleep(&self, wait: Duration) -> impl Future<Output = ()> + Send {
+        tokio::time::sleep(wait)
+    }
+}
+
 /// Runs `open` fresh until it succeeds, fails on anything but contention, or
 /// spends `budget`.
 ///
 /// Each attempt is handed the pause that follows it, to spend as SQLite's own
-/// lock wait. SQLite retries a refused lock every few milliseconds; one refusal
+/// lock wait. SQLite retries a refused lock at short intervals (a few
+/// milliseconds at first, never more than 100); one refusal
 /// per pause does not, and a writer that commits back to back — each commit
 /// holding the file while it syncs to disk — refuses every one of eight widely
 /// spaced tries (measured on Linux, where that sync is slow). What an attempt
@@ -578,6 +610,19 @@ fn open_lock_code(error: &SettingsError) -> Option<i32> {
 /// boundary the next attempt resumes from.
 pub(crate) async fn open_with_lock_budget<T, Open, OpenFuture>(
     budget: &OpenLockBudget,
+    open: Open,
+) -> Result<T, SettingsError>
+where
+    Open: FnMut(Duration) -> OpenFuture,
+    OpenFuture: Future<Output = Result<T, SettingsError>>,
+{
+    open_with_lock_budget_on(&WallClock::start(), budget, open).await
+}
+
+/// [`open_with_lock_budget`] paced by `clock`.
+pub(crate) async fn open_with_lock_budget_on<T, Open, OpenFuture>(
+    clock: &impl OpenClock,
+    budget: &OpenLockBudget,
     mut open: Open,
 ) -> Result<T, SettingsError>
 where
@@ -592,7 +637,7 @@ where
         } else {
             budget.backoff_after(attempt)
         };
-        let started = std::time::Instant::now();
+        let started = clock.now();
         let error = match open(pause).await {
             Ok(opened) => return Ok(opened),
             Err(error) => error,
@@ -607,7 +652,9 @@ where
                 primary_code,
             });
         }
-        tokio::time::sleep(pause.saturating_sub(started.elapsed())).await;
+        clock
+            .sleep(pause.saturating_sub(clock.now().saturating_sub(started)))
+            .await;
         // A sleep already due may not suspend at all.
         tokio::task::yield_now().await;
         waited = waited.saturating_add(pause);
@@ -775,11 +822,11 @@ mod tests {
     use camino::Utf8PathBuf;
     use serde_json::json;
 
-    use super::LOCK_RETRY_MAX_ATTEMPTS;
     use super::contention::{
         hold_write_lock_forever, open_contending_pair, open_rollback_journal_pair,
         open_unsplit_contending_pair, release_write_lock,
     };
+    use super::{LOCK_RETRY_MAX_ATTEMPTS, OpenClock};
     use crate::{SettingsDb, SettingsError};
 
     #[tokio::test]
@@ -1217,33 +1264,86 @@ mod tests {
         )
     }
 
+    /// A plain driver connection in exclusive locking mode holding a write on
+    /// a current WAL file: the rival [`current_file_with_exclusive_holder`]
+    /// makes, but dropping this one closes the file at once, on the dropping
+    /// thread, so the lock is gone before the drop returns.
+    fn take_exclusive_hold(path: &Utf8PathBuf) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(path.as_std_path()).expect("holder open");
+        conn.busy_timeout(Duration::ZERO).expect("no holder wait");
+        conn.query_row("PRAGMA locking_mode=EXCLUSIVE", (), |row| {
+            row.get::<_, String>(0)
+        })
+        .expect("exclusive locking mode");
+        conn.execute_batch("BEGIN EXCLUSIVE")
+            .expect("take the exclusive lock");
+        conn
+    }
+
+    /// The wall clock, with every sleep the budget asks of it written down.
+    struct RecordingClock {
+        wall: super::WallClock,
+        sleeps: std::sync::Mutex<Vec<Duration>>,
+        /// A rival freed by the first sleep, so the lock is gone between the
+        /// first try and the second.
+        rival: std::sync::Mutex<Option<rusqlite::Connection>>,
+    }
+
+    impl RecordingClock {
+        fn new(rival: Option<rusqlite::Connection>) -> Self {
+            Self {
+                wall: super::WallClock::start(),
+                sleeps: std::sync::Mutex::new(Vec::new()),
+                rival: std::sync::Mutex::new(rival),
+            }
+        }
+
+        fn sleeps(&self) -> Vec<Duration> {
+            self.sleeps.lock().expect("sleeps").clone()
+        }
+    }
+
+    impl OpenClock for RecordingClock {
+        fn now(&self) -> Duration {
+            self.wall.now()
+        }
+
+        fn sleep(&self, wait: Duration) -> impl Future<Output = ()> + Send {
+            self.sleeps.lock().expect("sleeps").push(wait);
+            drop(self.rival.lock().expect("rival").take());
+            tokio::time::sleep(wait)
+        }
+    }
+
     /// A second process opening a `settings.db` another holds mid-write must
     /// WAIT for the lock inside its declared budget, not die at open — the CLI,
     /// the desktop app and the MCP server all share the file. The handle is
-    /// USED afterwards, and the elapsed time proves the lock was really met.
+    /// USED afterwards.
+    ///
+    /// The rival is freed by the budget's first sleep, so the gap falls
+    /// between the first try and the second on every schedule. One sleep
+    /// proves the lock was met: a try is refused before every sleep.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn open_waits_out_a_held_lock_released_inside_the_declared_budget() {
-        let (_dir, path, holder) = current_file_with_exclusive_holder().await;
-        let hold = Duration::from_millis(200);
-        let started = std::time::Instant::now();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        drop(
+            SettingsDb::open(&path)
+                .await
+                .expect("migrate the file current"),
+        );
+        let rival = take_exclusive_hold(&path);
+        a_plain_read_is_refused(&path);
+        let clock = RecordingClock::new(Some(rival));
 
-        let (opened, ()) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(
-                SettingsDb::open_with_lock_budget(&path, budget(40, 5, 25)),
-                async move {
-                    tokio::time::sleep(hold).await;
-                    // Closing is what lets the exclusive locking mode's lock go.
-                    drop(holder);
-                }
-            )
-        })
-        .await
-        .expect("the contended open must not hang");
-        let db = opened.expect("a lock released inside the budget must open");
+        let db = SettingsDb::open_with_lock_budget_on(&path, budget(8, 5, 25), &clock)
+            .await
+            .expect("a lock released inside the budget must open");
 
-        assert!(
-            started.elapsed() >= hold,
-            "the open finished before the lock was released, so it never met it"
+        assert_eq!(
+            clock.sleeps().len(),
+            1,
+            "refused once, then opened in the gap the first sleep made"
         );
         db.setting_set("k", &json!(1))
             .await
@@ -1322,74 +1422,148 @@ mod tests {
         );
     }
 
+    /// The real edge under a gap that falls between two tries: SQLite waits,
+    /// inside one attempt, the whole pause the budget hands it, so the attempt
+    /// leaves nothing of that pause for the budget to sleep.
+    ///
+    /// Holds on any schedule: load only lengthens the attempt. An open that
+    /// did not hand its pause to SQLite would be refused at once and sleep the
+    /// whole pause afterwards.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_attempt_spends_its_pause_waiting_inside_sqlite() {
+        let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
+        let clock = RecordingClock::new(None);
+
+        let outcome =
+            SettingsDb::open_with_lock_budget_on(&path, budget(2, 200, 200), &clock).await;
+
+        assert!(
+            matches!(
+                outcome,
+                Err(SettingsError::OpenLockContended {
+                    attempts: 2,
+                    waited_ms: 200,
+                    ..
+                })
+            ),
+            "expected OpenLockContended, got {:?}",
+            outcome.err()
+        );
+        assert_eq!(
+            clock.sleeps(),
+            vec![Duration::ZERO],
+            "the first attempt must spend its 200 ms pause waiting inside SQLite"
+        );
+    }
+
+    /// A clock moved only by hand: what an attempt waits and what the budget
+    /// sleeps both move it, so where each try falls is exact.
+    #[derive(Default)]
+    struct HandClock(std::cell::Cell<Duration>);
+
+    impl HandClock {
+        fn advance(&self, by: Duration) {
+            self.0.set(self.0.get() + by);
+        }
+    }
+
+    impl OpenClock for HandClock {
+        fn now(&self) -> Duration {
+            self.0.get()
+        }
+
+        fn sleep(&self, wait: Duration) -> impl Future<Output = ()> + Send {
+            self.advance(wait);
+            std::future::ready(())
+        }
+    }
+
+    /// A rival writer on a [`HandClock`] that holds the file at all times but
+    /// one gap. An attempt waits for the lock as SQLite's busy wait does, for
+    /// at most the wait it is given: it takes the gap when the gap opens
+    /// inside that wait; otherwise the whole wait passes and it is refused
+    /// busy.
+    struct GapRival<'a> {
+        clock: &'a HandClock,
+        gap: std::ops::Range<Duration>,
+        tries: std::cell::RefCell<Vec<u64>>,
+    }
+
+    impl<'a> GapRival<'a> {
+        fn new(clock: &'a HandClock, gap: std::ops::Range<Duration>) -> Self {
+            Self {
+                clock,
+                gap,
+                tries: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        /// Answers the time the lock was taken at.
+        fn attempt(&self, wait: Duration) -> Result<Duration, SettingsError> {
+            let at = self.clock.now();
+            self.tries.borrow_mut().push(millis(at));
+            if self.gap.contains(&at) {
+                return Ok(at);
+            }
+            if self.gap.start > at && self.gap.start - at <= wait {
+                self.clock.advance(self.gap.start - at);
+                return Ok(self.gap.start);
+            }
+            self.clock.advance(wait);
+            Err(SettingsError::from_fault(locked()))
+        }
+
+        fn tries(&self) -> Vec<u64> {
+            self.tries.borrow().clone()
+        }
+    }
+
+    fn millis(at: Duration) -> u64 {
+        u64::try_from(at.as_millis()).expect("a short test time")
+    }
+
     /// A writer that holds the file almost all the time, as a serve making many
     /// edits does when each commit waits on a slow disk sync, still leaves
     /// gaps. An open must take one that falls inside its budget, not only one
     /// that happens to line up with a try.
     ///
-    /// Budget pauses of 10, 20, 40, 80, 160, 320 and 500 ms put its tries near
-    /// 0, 10, 30, 70, 150, 310, 630 and 1130 ms. The only gap here is 380 to
-    /// 460 ms, between two tries and wide of both.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// Budget pauses of 10, 20, 40, 80, 160, 320 and 500 ms put its tries at
+    /// 0, 10, 30, 70, 150, 310, 630 and 1130 ms. The only gap is 380 to 460
+    /// ms, between two tries and wide of both. The control tries without
+    /// waiting and misses it; the open, which hands each attempt its pause,
+    /// takes it inside the sixth attempt's wait.
+    #[tokio::test]
     async fn an_open_takes_a_gap_that_falls_between_its_tries() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        let gap = Duration::from_millis(380)..Duration::from_millis(460);
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        drop(
-            SettingsDb::open(&path)
-                .await
-                .expect("migrate the file current"),
+        let clock = HandClock::default();
+        let rival = GapRival::new(&clock, gap.clone());
+        let control = super::open_with_lock_budget_on(&clock, &budget(8, 10, 500), |_| {
+            std::future::ready(rival.attempt(Duration::ZERO))
+        })
+        .await;
+        assert_eq!(rival.tries(), [0, 10, 30, 70, 150, 310, 630, 1130]);
+        assert!(
+            matches!(
+                control,
+                Err(SettingsError::OpenLockContended {
+                    attempts: 8,
+                    waited_ms: 1130,
+                    primary_code: 5,
+                })
+            ),
+            "the control must miss the gap, got {control:?}"
         );
-        let stop = std::sync::Arc::new(AtomicBool::new(false));
-        let (held, holding) = std::sync::mpsc::channel();
-        let writer = {
-            let (path, stop) = (path.clone(), stop.clone());
-            std::thread::spawn(move || {
-                // A connection in exclusive locking mode, set before its first
-                // access to the file: in WAL the one writer an open's reads
-                // still meet. Only closing it lets the lock go, so each hold
-                // is its own connection.
-                let take = || {
-                    let conn = rusqlite::Connection::open(path.as_std_path())?;
-                    conn.busy_timeout(Duration::ZERO)?;
-                    conn.query_row("PRAGMA locking_mode=EXCLUSIVE", (), |row| {
-                        row.get::<_, String>(0)
-                    })?;
-                    conn.execute_batch("BEGIN EXCLUSIVE")?;
-                    Ok::<_, rusqlite::Error>(conn)
-                };
-                let first = take().expect("take the lock");
-                let from = std::time::Instant::now();
-                held.send(()).expect("report the hold");
-                std::thread::sleep(
-                    (from + Duration::from_millis(380))
-                        .saturating_duration_since(std::time::Instant::now()),
-                );
-                drop(first);
-                std::thread::sleep(Duration::from_millis(80));
-                // Refused once the open has read the file, which ends it.
-                let mut again = None;
-                while !stop.load(Ordering::SeqCst) && again.is_none() {
-                    again = take().ok();
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                while !stop.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                // Nothing is held when the open ended inside the gap.
-                drop(again);
-            })
-        };
-        holding
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the writer took the lock");
-        a_plain_read_is_refused(&path);
 
-        let opened = SettingsDb::open_with_lock_budget(&path, budget(8, 10, 500)).await;
-        stop.store(true, Ordering::SeqCst);
-        writer.join().expect("writer thread");
-        opened.expect("an open whose only gap falls between two of its tries");
+        let clock = HandClock::default();
+        let rival = GapRival::new(&clock, gap);
+        let opened = super::open_with_lock_budget_on(&clock, &budget(8, 10, 500), |pause| {
+            std::future::ready(rival.attempt(pause))
+        })
+        .await
+        .expect("an open whose only gap falls between two of its tries");
+        assert_eq!(millis(opened), 380, "taken as the gap opened");
+        assert_eq!(rival.tries(), [0, 10, 30, 70, 150, 310]);
     }
 
     /// Contention alone is retried: a failure a fresh open cannot clear —
