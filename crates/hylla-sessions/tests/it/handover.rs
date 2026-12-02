@@ -1183,24 +1183,37 @@ fn every_failed_handover_leaves_the_old_daemon_serving_with_nothing_lost() {
 }
 
 /// A downgrade: the new daemon reads only version 1, as the build before places
-/// does, and this daemon writes only version 2. No record is sent: the handover
-/// rolls back, says why, and every session stays here in its place. It fails
-/// when such a daemon takes the sessions, when the asker is not told the
-/// versions, or when a session or a place is lost.
+/// does, or only versions 2 and 1, as the build before the inherited listener
+/// does, and this daemon writes only version 3. No record is sent: the
+/// handover rolls back, says why, and every session stays here in its place.
+/// It fails when such a daemon takes the sessions, when the asker is not told
+/// the versions, or when a session or a place is lost.
 #[test]
-fn a_handover_to_a_version_1_reader_rolls_back_and_every_session_keeps_its_place() {
+fn a_handover_to_an_older_reader_rolls_back_and_every_session_keeps_its_place() {
+    for (fault, reads) in [
+        ("reads-only-version-1", "[1]"),
+        ("reads-up-to-version-2", "[2, 1]"),
+    ] {
+        a_handover_to_a_reader_rolls_back(fault, reads);
+    }
+}
+
+fn a_handover_to_a_reader_rolls_back(fault: &str, reads: &str) {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let old = Daemon::start(&socket, Some("reads-only-version-1"));
+    let old = Daemon::start(&socket, Some(fault));
     for name in ["b", "a"] {
         drop(Client::open(&socket, &shell(name), TIMEOUT).expect("open"));
     }
     let before = list(&socket, TIMEOUT).expect("list");
     match hand_over(&socket, 10_000) {
         Err(ClientError::HandoverFailed(why)) => {
-            assert!(why.contains("[1]") && why.contains("only 2"), "{why}");
+            assert!(
+                why.contains(&format!("versions {reads};")) && why.contains("only 3"),
+                "{fault}: {why}"
+            );
         }
-        other => panic!("a daemon that reads only version 1 took the sessions: {other:?}"),
+        other => panic!("{fault}: a daemon that reads {reads} took the sessions: {other:?}"),
     }
     assert_eq!(identify(&socket, TIMEOUT).expect("identify").pid, old.pid());
     assert!(
@@ -1503,6 +1516,107 @@ fn the_new_daemon_serves_everything_whichever_step_the_old_one_dies_after() {
     }
 }
 
+/// The pid of the daemon serving `socket`, asked on a connection that waits
+/// `PAUSE` before it writes, so the daemon reads it before any byte has
+/// come: a connection the kernel made unable to receive reads the end of the
+/// file then, though one that had written at once would still be served.
+fn identify_after_a_pause(socket: &Path) -> Result<u32, String> {
+    const PAUSE: Duration = Duration::from_millis(300);
+    let mut conn = UnixStream::connect(socket).map_err(|e| format!("connect: {e}"))?;
+    // Before the pause: macOS refuses a timeout on a socket whose peer closed.
+    conn.set_read_timeout(Some(TIMEOUT))
+        .map_err(|e| format!("read timeout: {e}"))?;
+    thread::sleep(PAUSE);
+    proto::write_frame(&mut conn, Tag::Identify, &[]).map_err(|e| format!("write: {e}"))?;
+    match proto::read_frame(&mut conn) {
+        Ok(Some((Tag::Identity, body))) => {
+            proto::parse::<hylla_sessions::proto::Identity>(Tag::Identity, &body)
+                .map(|identity| identity.pid)
+                .map_err(|e| e.to_string())
+        }
+        Ok(Some((tag, _))) => Err(format!("a {tag:?} frame where the identity was due")),
+        Ok(None) => Err("the daemon closed the connection before a frame".into()),
+        Err(e) => Err(format!("read: {e}")),
+    }
+}
+
+/// A new daemon that receives its descriptors only once the old daemon has
+/// died and the kernel's collector of descriptors in flight has run still
+/// serves: a client that connects after the take-over is served. Each case
+/// runs five times on fresh daemons. It fails when the listener reaches the
+/// new daemon unable to receive, as one sent in a message whose sender died
+/// does: a new connection the daemon reads before its client has written
+/// reads the end of the file.
+#[test]
+fn a_client_that_connects_after_the_old_daemon_died_mid_handover_is_served() {
+    // Version 3 places the listener in the new daemon, so the attached client
+    // follows too, and nothing is bound anew. Version 1 sends it in a message:
+    // the new daemon finds it marked and binds the socket anew, and a client
+    // that connected before that, the moving one here, was made unable to
+    // receive and is lost, while its session is kept. Only macOS gives the
+    // mark to read, so only there must the log say the socket was bound anew;
+    // elsewhere the version 1 case proves only that a new client is served.
+    let cases = [
+        ("old-dies-after-fds,gc-before-fds-recv", true),
+        (
+            "old-writes-version-1,old-dies-after-fds,gc-before-fds-recv",
+            false,
+        ),
+    ];
+    for (fault, follows, round) in cases
+        .iter()
+        .flat_map(|&(f, follows)| (1..=5).map(move |r| (f, follows, r)))
+    {
+        let case = format!("{fault}, round {round}");
+        let dir = socket_dir();
+        let socket = dir.path().join("s.sock");
+        let log = dir.path().join("daemons.log");
+        let mut old = Daemon::start_logged(&socket, Some(fault), &log);
+        let (mut closing, pid) = prompt(&socket, "closing");
+        let asked = hand_over(&socket, 10_000);
+        assert!(
+            asked.is_err(),
+            "{case}: the old daemon died before answering: {asked:?}"
+        );
+        let status = old
+            .gone_within(TIMEOUT)
+            .unwrap_or_else(|| panic!("{case}: the old daemon never died"));
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{case}: {status}");
+        let new_pid = served_by_other_than(&socket, old.pid());
+        let _new = Adopted::new(new_pid);
+        assert_eq!(
+            identify_after_a_pause(&socket),
+            Ok(new_pid),
+            "{case}: a new client that waits before it writes"
+        );
+        // The new daemon logs this before it serves any client.
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let bound_anew = text.contains("binding ") && text.contains(" anew");
+        let want_bound_anew = !follows && cfg!(target_os = "macos");
+        assert_eq!(bound_anew, want_bound_anew, "{case}: the log: {text}");
+        let listed = list(&socket, TIMEOUT).expect("list");
+        assert!(
+            listed
+                .iter()
+                .any(|l| l.session == "closing" && l.pid == pid)
+                && alive(pid),
+            "{case}: the session was not kept: {listed:?}"
+        );
+        if follows {
+            closing
+                .writer
+                .send(b"echo fol$((1+1))owed\n")
+                .expect("send");
+            closing.wait_for("the attached client following", |t| t.contains("fol2owed"));
+            close_ends_with_hang_up(&mut closing, pid);
+        } else {
+            let mut fresh = Client::open(&socket, &shell("fresh"), TIMEOUT).expect("open");
+            fresh.send(b"echo fr$((1+1))esh\n").expect("send");
+            read_until(&mut fresh, "fr2esh");
+        }
+    }
+}
+
 /// Before any terminal has reached the new daemon, the old one's death is a
 /// crash like any other: its shells hang up with it, and the new daemon,
 /// holding nothing, exits rather than lingering. The socket is free for the
@@ -1555,9 +1669,10 @@ fn an_old_daemon_that_dies_between_descriptor_batches_leaves_every_arrived_sessi
         .expect("the old daemon died");
     let new_pid = served_by_other_than(&socket, old.pid());
     let _new = Adopted::new(new_pid);
-    // The first message carries the socket, its lock and the first 62
-    // terminals, in the order of the sessions' names.
-    let (arrived, lost) = before.split_at(62);
+    // The first message carries the socket's lock and the first 63
+    // terminals, in the order of the sessions' names; the listener was placed
+    // in the new daemon when it started.
+    let (arrived, lost) = before.split_at(63);
     assert_eq!(
         carried(list(&socket, TIMEOUT).expect("list")),
         carried(arrived.to_vec())
@@ -1573,7 +1688,7 @@ fn an_old_daemon_that_dies_between_descriptor_batches_leaves_every_arrived_sessi
         );
         thread::sleep(Duration::from_millis(10));
     }
-    let mut last = Client::attach(&socket, "s61", TIMEOUT).expect("attach");
+    let mut last = Client::attach(&socket, "s62", TIMEOUT).expect("attach");
     last.send(b"echo al$((1+1))ive\n").expect("send");
     read_until(&mut last, "al2ive");
 }
@@ -2798,6 +2913,25 @@ fn a_shell_of_a_tied_daemon_does_not_inherit_the_lifetime_channel() {
         "if (: >&4) 2>/dev/null; then echo held >&9; else echo free >&9; fi; exec cat",
     );
     assert_eq!(line, "free", "the shell found descriptor 4 open");
+}
+
+/// It fails when a shell that a daemon which took over starts inherits the
+/// listener the old daemon placed in it: such a shell would hold the socket
+/// open after its daemon ended.
+#[test]
+fn a_shell_of_a_daemon_that_took_over_does_not_inherit_the_listener() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, None);
+    let _new = Adopted::new(hand_over(&socket, 10_000).expect("the handover"));
+    old.handed_over();
+    let (_fifo, line) = fifo_script(
+        &socket,
+        dir.path(),
+        "probe",
+        "if (: >&5) 2>/dev/null; then echo held >&9; else echo free >&9; fi; exec cat",
+    );
+    assert_eq!(line, "free", "the shell found descriptor 5 open");
 }
 
 /// It fails when a daemon that took over answers a launch ask with anything but the refusal of
