@@ -1550,10 +1550,12 @@ fn identify_after_a_pause(socket: &Path) -> Result<u32, String> {
 #[test]
 fn a_client_that_connects_after_the_old_daemon_died_mid_handover_is_served() {
     // Version 3 places the listener in the new daemon, so the attached client
-    // follows too. Version 1 sends it in a message: the new daemon finds it
-    // marked and binds the socket anew, and a client that connected before
-    // that, the moving one here, was made unable to receive and is lost, while
-    // its session is kept.
+    // follows too, and nothing is bound anew. Version 1 sends it in a message:
+    // the new daemon finds it marked and binds the socket anew, and a client
+    // that connected before that, the moving one here, was made unable to
+    // receive and is lost, while its session is kept. Only macOS gives the
+    // mark to read, so only there must the log say the socket was bound anew;
+    // elsewhere the version 1 case proves only that a new client is served.
     let cases = [
         ("old-dies-after-fds,gc-before-fds-recv", true),
         (
@@ -1568,7 +1570,8 @@ fn a_client_that_connects_after_the_old_daemon_died_mid_handover_is_served() {
         let case = format!("{fault}, round {round}");
         let dir = socket_dir();
         let socket = dir.path().join("s.sock");
-        let mut old = Daemon::start(&socket, Some(fault));
+        let log = dir.path().join("daemons.log");
+        let mut old = Daemon::start_logged(&socket, Some(fault), &log);
         let (mut closing, pid) = prompt(&socket, "closing");
         let asked = hand_over(&socket, 10_000);
         assert!(
@@ -1586,6 +1589,11 @@ fn a_client_that_connects_after_the_old_daemon_died_mid_handover_is_served() {
             Ok(new_pid),
             "{case}: a new client that waits before it writes"
         );
+        // The new daemon logs this before it serves any client.
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let bound_anew = text.contains("binding ") && text.contains(" anew");
+        let want_bound_anew = !follows && cfg!(target_os = "macos");
+        assert_eq!(bound_anew, want_bound_anew, "{case}: the log: {text}");
         let listed = list(&socket, TIMEOUT).expect("list");
         assert!(
             listed

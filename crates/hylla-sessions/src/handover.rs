@@ -1231,9 +1231,10 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     // old daemon is dead and can serve nothing again. From the first batch,
     // this daemon holds the socket's lock and terminals; exiting then
     // would hang up every shell whose master arrived, with nobody left to
-    // hold them. Before it, it holds no terminal and no socket: the old
-    // daemon's death ends its shells exactly as it would with no handover
-    // under way, and this daemon exits. A death between batches leaves the
+    // hold them. Before it, it holds no terminal and only its copy of the
+    // listener, which the old daemon held too: the old daemon's death ends
+    // its shells exactly as it would with no handover under way, and this
+    // daemon exits. A death between batches leaves the
     // shells whose masters had not arrived already hung up, so only the
     // arrived ones are kept.
     if fault(GC_BEFORE_FDS_RECV) {
@@ -1274,18 +1275,19 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         return Err(fail("the socket and its lock did not arrive"));
     };
     let mut listener = UnixListener::from(listener);
-    // SAFETY: getppid takes no arguments and cannot fail.
-    let old_alive = old_gone.is_none() && unsafe { libc::getppid() } == parent;
-    match judge_listener(listener.as_raw_fd(), old_alive, &socket_state::read) {
+    // WHY a marked listener is always bound anew, never refused: the kernel
+    // marks one only when no process outside a message holds it, so the old
+    // daemon is dead or dying, and its listener is this same socket. Exiting
+    // here would hang up every terminal that arrived, with nobody to serve.
+    match judge_listener(listener.as_raw_fd(), &socket_state::read) {
         Listening::Serve => {}
-        Listening::Refuse(why) => return Err(fail(why)),
         Listening::BindAnew(why) => {
             log!("hylla-sessions: {why}; binding {} anew", socket.display());
             match bind_anew(&socket) {
                 Ok(fresh) => listener = fresh,
                 Err(e) => log!(
-                    "hylla-sessions: binding {} anew failed ({e}); no new client can be \
-                     served, while every session handed over is kept",
+                    "hylla-sessions: binding {} anew failed ({e}); this daemon has no \
+                     socket a client can reach, and keeps every session handed over",
                     socket.display()
                 ),
             }
@@ -1463,11 +1465,9 @@ fn inherited_listener() -> io::Result<OwnedFd> {
 #[derive(Debug, PartialEq, Eq)]
 enum Listening {
     Serve,
-    /// Unable to receive, while the old daemon lives: it rolls back and
-    /// serves on with its own listener.
-    Refuse(String),
-    /// Unable to receive, with the old daemon gone: nothing can roll back,
-    /// and this daemon, holding the socket's lock, binds the socket again.
+    /// Unable to receive: no process outside a message held it, so the old
+    /// daemon is gone or going, and this daemon, holding the socket's lock,
+    /// binds the socket again.
     BindAnew(String),
 }
 
@@ -1477,34 +1477,33 @@ enum Listening {
 /// state the system does not give, or cannot read, is served as before.
 fn judge_listener(
     fd: RawFd,
-    old_alive: bool,
     read: &dyn Fn(RawFd) -> Option<Result<SocketState, i32>>,
 ) -> Listening {
-    const CANT_RECEIVE: u16 = 0x0020;
     let Some(Ok(state)) = read(fd) else {
         return Listening::Serve;
     };
-    if state.state & CANT_RECEIVE == 0 {
+    if state.state & socket_state::CANT_RECEIVE == 0 {
         return Listening::Serve;
     }
-    let why = format!(
+    Listening::BindAnew(format!(
         "the listening socket arrived unable to receive (state {})",
         state.words()
-    );
-    if old_alive {
-        Listening::Refuse(why)
-    } else {
-        Listening::BindAnew(why)
-    }
+    ))
 }
 
-/// A fresh listener on `socket` in place of the file there, readable and
-/// writable by this user alone, as [`Daemon::bind`] makes one. Only the
-/// holder of the socket's lock may call it.
+/// A fresh listener on `socket` in place of the socket there, readable and
+/// writable by this user alone, as [`Daemon::bind`] makes one. Refused, and
+/// the file left alone, when `socket` names something other than a socket.
+/// Only the holder of the socket's lock may call it.
 fn bind_anew(socket: &Path) -> io::Result<UnixListener> {
-    use std::os::unix::fs::PermissionsExt;
-    match std::fs::remove_file(socket) {
-        Ok(()) => {}
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    match std::fs::symlink_metadata(socket) {
+        Ok(meta) if !meta.file_type().is_socket() => {
+            return Err(io::Error::other(
+                DaemonError::NotASocket(socket.to_path_buf()).to_string(),
+            ));
+        }
+        Ok(_) => std::fs::remove_file(socket)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
@@ -1514,16 +1513,58 @@ fn bind_anew(socket: &Path) -> io::Result<UnixListener> {
 }
 
 /// For [`GC_BEFORE_FDS_RECV`]: waits until `parent`, the old daemon, has
-/// died, then makes the kernel queue its collector of descriptors in flight
-/// and gives it time to run, before any descriptor is received.
+/// died, then until the kernel's collector of descriptors in flight has run,
+/// before any descriptor is received. A probe listener whose only reference
+/// is in flight reads marked once a pass has run, and that pass marked the
+/// listener in flight to this daemon too. Where the system gives no state,
+/// the collector is given a fixed time instead.
 fn collect_once_parent_died(parent: libc::pid_t, deadline: Instant) {
+    // A hang guard, far above the few milliseconds a pass takes.
+    const HANG_GUARD: Duration = Duration::from_secs(30);
     // SAFETY: getppid takes no arguments and cannot fail.
     while unsafe { libc::getppid() } == parent && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(2));
     }
-    // Closing a unix socket queues the collector.
-    drop(UnixStream::pair());
-    thread::sleep(Duration::from_millis(200));
+    let marked = |fd: &OwnedFd| match socket_state::read(fd.as_raw_fd()) {
+        Some(Ok(state)) => Some(state.state & socket_state::CANT_RECEIVE != 0),
+        _ => None,
+    };
+    let probe = || -> io::Result<(OwnedFd, UnixStream, UnixStream)> {
+        let path = std::env::temp_dir().join(format!("hylla-gc-probe-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path)?;
+        std::fs::remove_file(&path)?;
+        let (sender, receiver) = UnixStream::pair()?;
+        Ok((OwnedFd::from(listener), sender, receiver))
+    };
+    let probed = probe().ok().filter(|(held, ..)| marked(held).is_some());
+    let Some((mut held, sender, receiver)) = probed else {
+        // Closing a unix socket queues the collector.
+        drop(UnixStream::pair());
+        thread::sleep(Duration::from_millis(200));
+        return;
+    };
+    let guard = Instant::now() + HANG_GUARD;
+    loop {
+        if marked(&held) != Some(false) {
+            return;
+        }
+        if Instant::now() > guard {
+            log!("hylla-sessions: the collector never marked the probe listener");
+            return;
+        }
+        if send_fds(&sender, &[held.as_raw_fd()], guard).is_err() {
+            return;
+        }
+        drop(held);
+        // Closing a unix socket queues the collector.
+        drop(UnixStream::pair());
+        thread::sleep(Duration::from_millis(5));
+        held = match recv_fds(&receiver, 1, guard) {
+            Ok(mut got) if got.len() == 1 => got.remove(0),
+            _ => return,
+        };
+    }
 }
 
 /// Returns once the old daemon can no longer roll back: it said `Released`,
@@ -1622,12 +1663,12 @@ mod tests {
         );
     }
 
-    /// A listener the kernel marked unable to receive is never served as it is: the take-over
-    /// is refused while the old daemon lives, and the socket is bound anew once it is gone. Any
-    /// other state, or none the system gives, is served. Catches: a take-over that serves a
-    /// listener whose every new connection reads the end of the file at once.
+    /// A listener the kernel marked unable to receive is never served as it is, and never
+    /// ends the take-over: the socket is bound anew. Any other state, or none the system
+    /// gives, is served. Catches: a take-over that serves a listener whose every new
+    /// connection reads the end of the file at once, or that exits holding every terminal.
     #[test]
-    fn a_listener_unable_to_receive_is_refused_or_bound_anew() {
+    fn a_listener_unable_to_receive_is_bound_anew() {
         let state = |state| {
             Some(Ok(SocketState {
                 state,
@@ -1635,22 +1676,20 @@ mod tests {
             }))
         };
         type Read = Option<Result<SocketState, i32>>;
-        let cases: [(&str, Read, bool, &str); 7] = [
-            ("fresh, old alive", state(0x0100), true, "serve"),
-            ("fresh, old gone", state(0x0100), false, "serve"),
-            ("marked, old alive", state(0x0120), true, "refuse"),
-            ("marked, old gone", state(0x0120), false, "bind anew"),
-            ("only cannot send", state(0x0110), false, "serve"),
-            ("no state on this system", None, false, "serve"),
-            ("unreadable", Some(Err(libc::EBADF)), false, "serve"),
+        let cases: [(&str, Read, &str); 5] = [
+            ("fresh", state(0x0100), "serve"),
+            ("marked", state(0x0120), "bind anew"),
+            ("only cannot send", state(0x0110), "serve"),
+            ("no state on this system", None, "serve"),
+            ("unreadable", Some(Err(libc::EBADF)), "serve"),
         ];
-        for (case, read, old_alive, want) in cases {
+        for (case, read, want) in cases {
             let asked = std::cell::Cell::new(None);
             let fake = |fd: RawFd| {
                 asked.set(Some(fd));
                 read
             };
-            let got = judge_listener(7, old_alive, &fake);
+            let got = judge_listener(7, &fake);
             assert_eq!(
                 asked.get(),
                 Some(7),
@@ -1658,7 +1697,6 @@ mod tests {
             );
             let (name, why) = match &got {
                 Listening::Serve => ("serve", None),
-                Listening::Refuse(why) => ("refuse", Some(why)),
                 Listening::BindAnew(why) => ("bind anew", Some(why)),
             };
             assert_eq!(name, want, "{case}: {got:?}");

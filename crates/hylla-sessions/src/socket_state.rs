@@ -12,6 +12,9 @@ pub(crate) struct SocketState {
     pub(crate) options: u16,
 }
 
+/// `SOI_S_CANTRCVMORE`: the socket can receive nothing more, for good.
+pub(crate) const CANT_RECEIVE: u16 = 0x0020;
+
 /// The `soi_state` bits the lines name: the `SOI_S_*` values of the macOS
 /// SDK's `<sys/proc_info.h>`.
 const STATE_NAMES: [(u16, &str); 9] = [
@@ -20,7 +23,7 @@ const STATE_NAMES: [(u16, &str); 9] = [
     (0x0004, "connecting"),
     (0x0008, "disconnecting"),
     (0x0010, "cannot send more"),
-    (0x0020, "cannot receive more"),
+    (CANT_RECEIVE, "cannot receive more"),
     (0x0100, "non-blocking"),
     (0x2000, "disconnected"),
     (0x4000, "draining"),
@@ -193,7 +196,6 @@ mod tests {
         use std::os::unix::net::{UnixListener, UnixStream};
 
         const CONNECTED: u16 = 0x0002;
-        const CANT_RECEIVE: u16 = 0x0020;
         const ACCEPTING: u16 = 0x0002;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s");
@@ -225,39 +227,56 @@ mod tests {
 
     /// The kernel's collector of descriptors in flight marks a listener whose
     /// only reference is a message not yet received "cannot receive more", for
-    /// good; a listener this process still holds a copy of stays unmarked.
-    /// Catches: a macOS that no longer does this, when the hand-over's choice
-    /// to never send its listener in a message could be looked at again.
+    /// good; a listener this process still holds a copy of stays unmarked. The
+    /// collector runs on its own time, so the first is sent in flight again
+    /// until it reads marked. Catches: a macOS that no longer does this, when
+    /// the hand-over's choice to never send its listener in a message could be
+    /// looked at again.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_collector_marks_a_listener_whose_only_reference_is_in_flight() {
-        use std::os::fd::AsRawFd;
+        use std::os::fd::{AsRawFd, OwnedFd};
         use std::os::unix::net::{UnixListener, UnixStream};
         use std::time::{Duration, Instant};
 
-        const CANT_RECEIVE: u16 = 0x0020;
+        // A hang guard, far above the few milliseconds a pass takes.
+        const HANG_GUARD: Duration = Duration::from_secs(30);
         let dir = tempfile::tempdir().unwrap();
-        for (case, keep_a_copy, marked) in [("in-flight-only", false, true), ("held", true, false)]
-        {
-            let listener = UnixListener::bind(dir.path().join(case)).unwrap();
-            let (sender, receiver) = UnixStream::pair().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            crate::handover::send_fds(&sender, &[listener.as_raw_fd()], deadline).unwrap();
-            let held = keep_a_copy.then(|| listener.try_clone().unwrap());
-            drop(listener);
-            drop(sender);
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        let guard = Instant::now() + HANG_GUARD;
+        let mut only_in_flight =
+            OwnedFd::from(UnixListener::bind(dir.path().join("in-flight-only")).unwrap());
+        loop {
+            crate::handover::send_fds(&sender, &[only_in_flight.as_raw_fd()], guard).unwrap();
+            drop(only_in_flight);
             // Closing a unix socket queues the collector.
             drop(UnixStream::pair().unwrap());
-            std::thread::sleep(Duration::from_millis(200));
-            let got = crate::handover::recv_fds(&receiver, 1, deadline).unwrap();
-            let state = read(got[0].as_raw_fd()).unwrap().unwrap();
-            assert_eq!(
-                state.state & CANT_RECEIVE != 0,
-                marked,
-                "{case}: {}",
+            std::thread::sleep(Duration::from_millis(5));
+            only_in_flight = crate::handover::recv_fds(&receiver, 1, guard)
+                .unwrap()
+                .remove(0);
+            let state = read(only_in_flight.as_raw_fd()).unwrap().unwrap();
+            if state.state & CANT_RECEIVE != 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < guard,
+                "in-flight-only: never marked within the hang guard: {}",
                 state.words()
             );
-            drop(held);
         }
+
+        let listener = UnixListener::bind(dir.path().join("held")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        crate::handover::send_fds(&sender, &[listener.as_raw_fd()], deadline).unwrap();
+        let held = listener.try_clone().unwrap();
+        drop(listener);
+        // Closing a unix socket queues the collector.
+        drop(UnixStream::pair().unwrap());
+        std::thread::sleep(Duration::from_millis(200));
+        let got = crate::handover::recv_fds(&receiver, 1, deadline).unwrap();
+        let state = read(got[0].as_raw_fd()).unwrap().unwrap();
+        assert_eq!(state.state & CANT_RECEIVE, 0, "held: {}", state.words());
+        drop(held);
     }
 }
