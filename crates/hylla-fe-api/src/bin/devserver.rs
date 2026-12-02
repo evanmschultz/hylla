@@ -412,11 +412,19 @@ async fn open_corpus_storage(
                 std::fs::create_dir_all(parent)?;
             }
             tracing::info!(%path, "opening persistent corpus");
-            SqliteStorage::open_local(path.as_std_path()).await?
+            let (storage, kept) =
+                SqliteStorage::open_corpus_file(path.as_std_path(), write_contention).await?;
+            if let Some(why) = kept {
+                tracing::warn!(%path, "the corpus stays in its old journal mode until a later open: {why}");
+            }
+            storage
         }
-        None => SqliteStorage::open_in_memory().await?,
+        None => {
+            let storage = SqliteStorage::open_in_memory().await?;
+            storage.configure_write_contention(write_contention).await?;
+            storage
+        }
     };
-    storage.configure_write_contention(write_contention).await?;
     if let Some(dim) = &embedding_dim {
         storage.configure_embedding_dim(dim.value)?;
     }

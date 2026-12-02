@@ -1584,6 +1584,40 @@ impl SqliteStorage {
         Ok(Self::over(Conn::open_local(path).await?, role))
     }
 
+    /// Opens the corpus file at `path` (creating it if absent) for a program
+    /// that writes it: the [`StoreRole::Corpus`] role, write-ahead-log mode,
+    /// and `policy` as its declared write contention. The caller's schema
+    /// work comes after.
+    ///
+    /// The desktop app, every agent's server and an ingest hold this file
+    /// read-write at once, and under the rollback journal one long read stalls
+    /// every write. The switch needs the file to itself for a moment, so it is
+    /// tried before `policy` is declared: a rival holding a lock refuses it at
+    /// once instead of stalling the open for the whole declared wait. The file
+    /// then stays in its old mode, which is safe, and the next open tries
+    /// again; the second value says why. A rival that only has the file open
+    /// does not stop the switch: its next transaction follows the file into the
+    /// new mode.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, before
+    /// anything writes it; [`SqliteError::WriteAheadLogRefused`] when SQLite
+    /// keeps another mode; as [`open_local`](Self::open_local) and
+    /// [`configure_write_contention`](Self::configure_write_contention).
+    pub async fn open_corpus_file(
+        path: impl AsRef<Path>,
+        policy: WriteContention,
+    ) -> Result<(Self, Option<SqliteError>), SqliteError> {
+        let storage = Self::open_local_as(path, StoreRole::Corpus).await?;
+        let kept = match storage.use_write_ahead_log().await {
+            Ok(()) => None,
+            Err(held @ SqliteError::WriteContentionUndeclared { .. }) => Some(held),
+            Err(other) => return Err(other),
+        };
+        storage.configure_write_contention(policy).await?;
+        Ok((storage, kept))
+    }
+
     /// Opens an existing database without write or create authority.
     /// Schema validation and migration remain the owning writer's responsibility.
     ///
@@ -2713,6 +2747,23 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// Only a file has a journal to switch; an in-memory store keeps SQLite's
+    /// memory journal.
+    #[tokio::test]
+    async fn an_in_memory_store_keeps_its_memory_journal() {
+        let store = SqliteStorage::open_in_memory().await.unwrap();
+        let mode: String = store
+            .conn
+            .with_conn(|conn| {
+                Ok::<String, SqliteError>(
+                    conn.query_row("PRAGMA journal_mode", (), |row| row.get(0))?,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(mode, "memory");
     }
 
     #[tokio::test]

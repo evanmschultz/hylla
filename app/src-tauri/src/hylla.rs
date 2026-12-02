@@ -782,10 +782,16 @@ async fn open_corpus(
     embedding_dim: Option<&hylla_config::Resolved<std::num::NonZeroU32>>,
     write_contention: hylla_storage_sqlite::WriteContention,
 ) -> Result<SqliteStorage, Box<dyn std::error::Error>> {
-    let storage = SqliteStorage::open_local(&dirs.corpus_db.path).await?;
     // The CLI and devserver may hold the same file; `ensure_schema` below is
     // already a write that can meet their lock.
-    storage.configure_write_contention(write_contention).await?;
+    let (storage, kept) =
+        SqliteStorage::open_corpus_file(&dirs.corpus_db.path, write_contention).await?;
+    if let Some(why) = kept {
+        log::warn!(
+            "hylla: {} stays in its old journal mode until a later open: {why}",
+            dirs.corpus_db.path
+        );
+    }
     // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`)
     // renders the vector column from the configured width, so configuring after
     // it would leave the store in the typed configure-after-ensure state.

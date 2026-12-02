@@ -19,10 +19,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The adapter's file-opening constructors.
-const OPEN_TOKENS: [&str; 3] = [
+const OPEN_TOKENS: [&str; 4] = [
     "SqliteStorage::open_local(",
     "SqliteStorage::open_local_as(",
     "SqliteStorage::open_read_only(",
+    "SqliteStorage::open_corpus_file(",
 ];
 
 /// The board role. Only `hylla-work` opens in it.

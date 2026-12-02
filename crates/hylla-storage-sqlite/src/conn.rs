@@ -1049,18 +1049,23 @@ mod tests {
         assert_eq!(store.with_read(tuning).await.unwrap(), want);
     }
 
-    /// The board's file and a corpus file open through the same path, and each of
-    /// their connections limits its log.
+    /// Every file connection limits its log, whatever the file's journal mode:
+    /// one still in the rollback journal (an open whose switch a rival's lock
+    /// put off) and one in write-ahead-log mode.
     #[tokio::test]
     async fn every_file_connection_limits_its_log() {
         fn limit(conn: &mut Connection) -> Result<i64, SqliteError> {
             Ok(conn.pragma_query_value(None, "journal_size_limit", |row| row.get(0))?)
         }
         let dir = tempfile::tempdir().unwrap();
-        let corpus = Conn::open_local(dir.path().join("hylla.db")).await.unwrap();
-        let work = Conn::open_local(dir.path().join("work.db")).await.unwrap();
-        work.use_write_ahead_log().await.unwrap();
-        for store in [&corpus, &work] {
+        let rollback = Conn::open_local(dir.path().join("rollback.db"))
+            .await
+            .unwrap();
+        let logged = Conn::open_local(dir.path().join("logged.db"))
+            .await
+            .unwrap();
+        logged.use_write_ahead_log().await.unwrap();
+        for store in [&rollback, &logged] {
             store
                 .declare_contention(WriteContention::from_millis(0, 3, 0, 0).unwrap())
                 .await

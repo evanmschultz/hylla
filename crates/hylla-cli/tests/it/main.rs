@@ -32,6 +32,7 @@ mod board_name_remove;
 mod bootstrap_root_admission;
 mod card_answer;
 mod composite_unreferenced_row;
+mod corpus_journal_mode;
 mod fixture_command;
 mod fresh_install_e2e;
 mod fresh_install_ingest;

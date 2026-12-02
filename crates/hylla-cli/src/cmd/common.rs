@@ -670,10 +670,17 @@ pub async fn open_corpus_storage_at_dim(
     write_contention: hylla_storage_sqlite::WriteContention,
     vector_index: hylla_storage_sqlite::VectorIndexDeclaration,
 ) -> anyhow::Result<SqliteStorage> {
+    // The contention policy is declared before `ensure_schema`, whose DDL is
+    // itself a write a rival process can contend with.
     let storage = if corpus.provenance == PathProvenance::Memory {
-        SqliteStorage::open_in_memory()
+        let storage = SqliteStorage::open_in_memory()
             .await
-            .context("open in-memory SQLite storage")?
+            .context("open in-memory SQLite storage")?;
+        storage
+            .configure_write_contention(write_contention)
+            .await
+            .context("configure the declared storage.write contention policy")?;
+        storage
     } else {
         if let Some(parent) = corpus.path.parent()
             && !parent.as_str().is_empty()
@@ -681,16 +688,18 @@ pub async fn open_corpus_storage_at_dim(
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create parent directory for db path {}", corpus.path))?;
         }
-        SqliteStorage::open_local(corpus.path.as_str())
-            .await
-            .with_context(|| format!("open SQLite storage at {}", corpus.path))?
+        let (storage, kept) =
+            SqliteStorage::open_corpus_file(corpus.path.as_str(), write_contention)
+                .await
+                .with_context(|| format!("open SQLite storage at {}", corpus.path))?;
+        if let Some(why) = kept {
+            tracing::warn!(
+                "{} stays in its old journal mode until a later open: {why}",
+                corpus.path
+            );
+        }
+        storage
     };
-    // Before `ensure_schema`, whose DDL is itself a write a rival process can
-    // contend with.
-    storage
-        .configure_write_contention(write_contention)
-        .await
-        .context("configure the declared storage.write contention policy")?;
     storage
         .configure_vector_index(vector_index)
         .context("configure the declared search.vector index")?;
