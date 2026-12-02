@@ -1181,6 +1181,24 @@ impl QueueDeclared {
         }
     }
 
+    /// Why a write that leaves a row in `state` moves no card its release frees: `state`
+    /// finishes the row, a release hands out work, and the queue's declared column takes no
+    /// card ([`hylla_work::QueueRules::moves_into_fault`]). `None` otherwise.
+    fn finish_warning(&self, state: &str) -> Option<String> {
+        let finishes = self
+            .queue
+            .state(state)
+            .is_some_and(|declared| declared.means == hylla_settings::QueueStateMeans::Finished);
+        let releases = self
+            .queue
+            .triggers
+            .contains(&hylla_settings::QueueTrigger::Released);
+        if !finishes || !releases {
+            return None;
+        }
+        self.rules().moves_into_fault()
+    }
+
     /// An answer built for this caller's sight of the board in `head`. A tool
     /// that writes reads `head` before its write, so no read failure can report
     /// a write that landed as one that did not. `hylla_board_available` alone reads
@@ -2244,6 +2262,11 @@ pub struct AssignmentOutput {
     /// this build cannot tell a row it cannot read from one a newer build can.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repair_warning: Option<String>,
+    /// For a write that finishes the row: why the queue moves no card that finish frees,
+    /// since its declared column takes no card. The write stands, and what it freed is
+    /// handed over where its card stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_warning: Option<String>,
     /// Why its assignee stopped it, as they said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -2305,6 +2328,7 @@ impl AssignmentOutput {
             gone_blockers_cleared: None,
             queue_push_failed: None,
             repair_warning: None,
+            queue_warning: None,
             note: read.record.note,
             held_by: read.record.held_by,
             handed_over: read.record.offer.map(|offer| QueueOfferDto {
@@ -2346,6 +2370,7 @@ impl AssignmentOutput {
             gone_blockers_cleared: None,
             queue_push_failed: None,
             repair_warning: None,
+            queue_warning: None,
             note: None,
             held_by: None,
             handed_over: None,
@@ -2989,6 +3014,11 @@ pub struct CardMoveOutput {
     /// there in its own write, by id, in the order they moved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entered: Option<Vec<String>>,
+    /// What the queue left undone beside this move, which stands: its declared column
+    /// takes no card, so no card moved into it, or the free cards under this card could not
+    /// be moved with it, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_warning: Option<String>,
 }
 
 /// One declared column as an agent reads it.
@@ -6916,6 +6946,7 @@ impl HyllaServer {
             changed: moved.changed,
             finished,
             entered,
+            queue_warning: moved.queue_warning,
             state: CardStateOutput {
                 queue_push_failed: moved.queue_push_failed,
                 ..card_state(step.card_key, moved.card, needs_you)
@@ -7277,10 +7308,12 @@ impl HyllaServer {
             .iter()
             .filter(|was| !head.ids_contains(was) && !written.record.blocked_by.contains(was))
             .count();
+        let queue_warning = declared.finish_warning(&written.record.state);
         let mut output = declared.answer(&head, TOOL, |reader| {
             AssignmentOutput::of(key, written, reader)
         })?;
         output.gone_blockers_cleared = (cleared > 0).then_some(cleared);
+        output.queue_warning = queue_warning;
         Ok(output)
     }
 
@@ -7838,9 +7871,11 @@ impl HyllaServer {
             )
             .await
             .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
-        declared.answer(&head, TOOL, |reader| {
+        let mut output = declared.answer(&head, TOOL, |reader| {
             AssignmentOutput::of_node(reported, reader)
-        })
+        })?;
+        output.queue_warning = declared.finish_warning(&params.state);
+        Ok(output)
     }
 
     /// The node id a named blocker means: a card's key or id, or the id of an

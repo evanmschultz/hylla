@@ -7642,29 +7642,59 @@ async fn a_freed_card_in_backlog_moves_and_is_handed_over_in_the_same_write() {
     );
 }
 
-/// A freed card in a column that waits on the person moves too: every blocked card is
-/// covered, wherever it waits.
-/// Red: in `frees_its_card`, also return `false` for a card whose column the board
-/// declares `needs_human`.
+/// A freed card in a column that waits on the person stays there: it is his to move once
+/// he has answered. Its row is freed and its assignee handed over exactly as with no column
+/// declared. Under a ticket moved into Running, such a card stays too.
+/// Red: in `frees_its_card`, delete the `rules.columns.needs_human(&column)` condition.
 #[tokio::test]
-async fn a_freed_card_waiting_on_the_person_moves_too() {
+async fn a_freed_card_waiting_on_the_person_stays_and_its_row_is_freed() {
+    let mut seen = Vec::new();
+    for moves_into in [Some("running"), None] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (work, settings) = seeded(&dir).await;
+        let mut queue = shipped_board_queue().expect("the seed");
+        queue.moves_into = moves_into.map(str::to_owned);
+        settings
+            .setting_set(
+                hylla_settings::BOARD_QUEUE_KEY,
+                &serde_json::to_value(&queue).expect("json"),
+            )
+            .await
+            .expect("declared");
+        let a = card(&work, "a").await;
+        let b = waiting_in(&work, &a, "waiting_on_human").await;
+
+        let moved = Board::new(&work, &settings)
+            .place_outcome(&a, &orch(), "done", None)
+            .await
+            .expect("moved");
+        assert_eq!(moved.queue_push_failed, None);
+        assert_eq!(moved.queue_warning, None);
+        stays(&work, &b).await;
+        let next = next_of(&work, "b-an1").await;
+        let NextWork::Waiting(rows) = &next else {
+            panic!("{moves_into:?}: {next:?}");
+        };
+        assert!(
+            !matches!(&rows[0].1, QueueWait::Blocked { .. }),
+            "{moves_into:?}: freed, {next:?}"
+        );
+        seen.push((
+            lines(&work, &b).await.len(),
+            told_on(&work, &b, "b-an1").await.len(),
+            format!("{:?}", rows[0].1),
+        ));
+    }
+    assert_eq!(seen[0], seen[1], "handed over as with no column declared");
+
     let dir = tempfile::tempdir().expect("tempdir");
     let (work, settings) = seeded(&dir).await;
-    let a = card(&work, "a").await;
-    let b = card_in(&work, "b", "waiting_on_human").await;
-    assign(&work, &b, Some("b-an1"), Some(1), vec![a.id.clone()]).await;
-
-    let moved = Board::new(&work, &settings)
-        .place_outcome(&a, &orch(), "done", None)
-        .await
-        .expect("moved");
-    assert_eq!(moved.queue_push_failed, None);
-    let now = work.node(&b.id).await.expect("the card");
-    assert_eq!(now.column.as_deref(), Some("running"));
-    assert_eq!(
-        moves_of(&work, &b).await[0].change,
-        moved_from("waiting_on_human")
-    );
+    let t = card_in(&work, "t", "backlog").await;
+    let asks = card_under(&work, "asks", "waiting_on_human", &t).await;
+    assign(&work, &asks, Some("b-an1"), Some(1), Vec::new()).await;
+    let moved = into_running(&work, &settings, &t).await;
+    assert!(moved.entered.is_empty(), "{:?}", moved.entered);
+    stays(&work, &asks).await;
 }
 
 /// The assignee's own move of its card to Done finishes its row in that write, and the
@@ -8061,10 +8091,12 @@ async fn a_freed_card_moves_and_its_assignee_is_told_of_its_better_row() {
 }
 
 /// A declared column the board does not declare, or one whose cards are the person's alone,
-/// refuses the release out loud, and the freed card stays where it is, untold.
-/// Red: in `QueueWrite::enter`, change each `return refuse(...)` to `return Ok(())`.
+/// stops no work: a board move to Done and an agent's reported finish both land, the freed
+/// card stays where it is, its assignee is handed its row as with no column declared, and
+/// the move's outcome warns, naming the setting and the column.
+/// Red: in `QueueWrite::target`, delete `&& self.rules.moves_into_fault().is_none()`.
 #[tokio::test]
-async fn a_column_no_card_may_enter_refuses_the_release_out_loud() {
+async fn a_column_no_card_may_enter_moves_no_card_and_warns() {
     for (into, why) in [
         ("nowhere", "not a column the board declares"),
         ("drafts", "the person's alone"),
@@ -8088,10 +8120,88 @@ async fn a_column_no_card_may_enter_refuses_the_release_out_loud() {
             .place_outcome(&a, &orch(), "done", None)
             .await
             .expect("moved");
-        let failed = moved.queue_push_failed.expect(into);
-        assert!(failed.contains(why), "{into}: {failed}");
+        assert_eq!(moved.queue_push_failed, None, "{into}");
+        let warned = moved.queue_warning.expect(into);
+        for named in ["moves_into", into, why] {
+            assert!(warned.contains(named), "{into}: {named}: {warned}");
+        }
         stays(&work, &b).await;
-        assert!(lines(&work, &b).await.is_empty(), "{into}");
+        assert_eq!(
+            told_on(&work, &b, "b-an1").await.len(),
+            1,
+            "{into}: handed over"
+        );
+
+        // An agent's finish that frees a card, under the same rules.
+        let columns = hylla_work::board_columns(&settings).await.expect("columns");
+        let rules = Given {
+            queue,
+            sight: Sight::new(Reader::Agent, columns.private()),
+            columns,
+            ..given()
+        };
+        let (c, r1) = started_on(&work, "c", "r1").await;
+        let d = card(&work, "d").await;
+        assign(&work, &d, Some("b-an2"), Some(1), vec![r1.id.clone()]).await;
+        work.assignment_report(
+            "r1",
+            &r1.id,
+            r1.version,
+            &finished(),
+            None,
+            rules.rules(),
+            &limits(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{into}: the finish lands: {e}"));
+        assert_eq!(
+            means_of(&row_now(&work, &r1.id).await),
+            QueueStateMeans::Finished
+        );
+        stays(&work, &d).await;
+        assert_eq!(
+            told_on(&work, &d, "b-an2").await.len(),
+            1,
+            "{into}: handed over"
+        );
+        assert_eq!(
+            work.node(&c.id).await.expect("c").column.as_deref(),
+            Some("ready")
+        );
+    }
+}
+
+/// A free card under a closed sub-ticket (archived, or in a column that settles or releases
+/// work) stays when the top ticket enters Running, with everything under it; under an open
+/// grouping card it still moves.
+/// Red: in `QueueWrite::descend`, delete `&& !closed(&view, &child)?`.
+#[tokio::test]
+async fn a_free_card_under_a_closed_sub_ticket_stays() {
+    for (column, archived, moves) in [
+        ("deferred", false, false),
+        ("done", false, false),
+        ("backlog", true, false),
+        ("backlog", false, true),
+    ] {
+        let case = format!("{column}, archived {archived}");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (work, settings) = seeded(&dir).await;
+        let t = card_in(&work, "t", "backlog").await;
+        let mut sub = card_under(&work, "sub", column, &t).await;
+        let free = card_under(&work, "free", "backlog", &sub).await;
+        assign(&work, &free, Some("b-an1"), Some(1), Vec::new()).await;
+        if archived {
+            sub = work.archive_card(&sub, orch()).await.expect("archived");
+        }
+
+        let moved = into_running(&work, &settings, &t).await;
+        if moves {
+            assert_eq!(moved.entered, vec![free.id.clone()], "{case}");
+        } else {
+            assert!(moved.entered.is_empty(), "{case}: {:?}", moved.entered);
+            stays(&work, &free).await;
+        }
+        stays(&work, &sub).await;
     }
 }
 
@@ -8162,6 +8272,10 @@ async fn a_ticket_moved_to_running_takes_its_free_card_in_the_same_write() {
     let recorded = moves_of(&work, &a).await;
     assert_eq!(recorded.len(), 1, "{recorded:?}");
     assert_eq!(recorded[0].change, moved_from("backlog"));
+    assert_eq!(
+        recorded[0].body,
+        "Moved from Backlog to Running: its ticket moved to Running."
+    );
     assert!(recorded[0].to.is_empty(), "sent to no one");
     assert_eq!(
         landed(&work, &a.id).await,

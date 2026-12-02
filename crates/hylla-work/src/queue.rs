@@ -85,6 +85,33 @@ impl QueueRules<'_> {
     fn state_of(&self, record: &AssignmentRecord) -> Option<&QueueState> {
         self.queue.state(&record.state)
     }
+
+    /// Why the queue's declared column (`moves_into` of `board.queue`) takes no card: it is
+    /// not a column the board declares, or its cards are the person's alone. `None` when it
+    /// takes cards or none is declared. The queue then moves no card, and the work a release
+    /// frees is handed over where its card stands, so a badly set column never stops work
+    /// from finishing; whoever reported or moved hears this warning in its outcome.
+    #[must_use]
+    pub fn moves_into_fault(&self) -> Option<String> {
+        moves_into_fault(self.queue, self.columns)
+    }
+}
+
+/// [`QueueRules::moves_into_fault`] for `queue` over `columns`.
+pub(crate) fn moves_into_fault(queue: &BoardQueue, columns: &BoardColumns) -> Option<String> {
+    let into = queue.moves_into.as_deref()?;
+    let why = if columns.get(into).is_err() {
+        "which is not a column the board declares"
+    } else if columns.is_private(into) {
+        "whose cards are the person's alone"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "board.queue moves_into names {into}, {why}, so the queue moves no card into it: the \
+         work a release frees is handed over where its card stands. Change moves_into in \
+         board.queue"
+    ))
 }
 
 /// The refusal of a line to `to`, the name the queue writes as.
@@ -272,11 +299,14 @@ impl View<'_> {
 /// A card one write moves into the queue's declared column: the card as that write read
 /// it, the column it leaves and the column it enters. `outside` marks a card the write
 /// this one lands inside moves itself: this write reads it there and writes nothing for it.
+/// `with_ticket` marks a card that moves only because the card it is under entered the
+/// column.
 struct Entered {
     read: WorkNode,
     from: String,
     into: String,
     outside: bool,
+    with_ticket: bool,
 }
 
 /// Whether `record` stands in a state its assignee has begun.
@@ -431,11 +461,28 @@ fn place_wait(view: &View<'_>, record: &AssignmentRecord) -> Result<Option<Queue
     open_blockers(view, record)
 }
 
+/// Whether `card` is archived or in a column that releases or settles work, as this view
+/// leaves it. A card the view does not hold is judged open: the queue's own view holds only
+/// the edges above the cards with work, not those cards above.
+fn closed(view: &View<'_>, card: &NodeId) -> Result<bool, WorkError> {
+    if !view.head.ids_contains(card) {
+        return Ok(false);
+    }
+    if view.head.node(card)?.archived {
+        return Ok(true);
+    }
+    Ok(view.column_of(card)?.is_some_and(|column| {
+        view.rules.queue.released_columns.contains(&column)
+            || view.rules.settled.settled_columns.contains(&column)
+    }))
+}
+
 /// Whether a release that freed `record` moves its card into the queue's declared column:
 /// the row waits to start, a line can reach its assignee, it has a place in the queue and
 /// nothing it waits on is open, and its card is on the board, not archived, in the reader's
-/// sight, and in a column that neither releases nor settles work. A card already in the
-/// declared column is left where it is by [`QueueWrite::enter`].
+/// sight, and in a column that neither releases nor settles work nor waits on the person
+/// (declared `needs_human`): a card there is the person's to move once he has answered. A
+/// card already in the declared column is left where it is by [`QueueWrite::enter`].
 fn frees_its_card(view: &View<'_>, record: &AssignmentRecord) -> Result<bool, WorkError> {
     let rules = view.rules;
     if rules.state_of(record).map(|state| state.means) != Some(QueueStateMeans::Waiting)
@@ -455,6 +502,7 @@ fn frees_its_card(view: &View<'_>, record: &AssignmentRecord) -> Result<bool, Wo
     };
     if rules.queue.released_columns.contains(&column)
         || rules.settled.settled_columns.contains(&column)
+        || rules.columns.needs_human(&column)
     {
         return Ok(false);
     }
@@ -827,9 +875,10 @@ impl<'a> QueueWrite<'a> {
     }
 
     /// The column this write moves a freed card into: `None` when the write may move no
-    /// card, or when the queue declares no column, so a release only hands over the work.
+    /// card, when the queue declares no column, or when that column takes no card
+    /// ([`QueueRules::moves_into_fault`]), so a release only hands over the work.
     fn target(&self) -> Option<&'a str> {
-        if self.may_move {
+        if self.may_move && self.rules.moves_into_fault().is_none() {
             self.rules.queue.moves_into.as_deref()
         } else {
             None
@@ -1283,7 +1332,7 @@ impl<'a> QueueWrite<'a> {
     /// it gets no stop line for that row. It still hears of its next work.
     ///
     /// # Errors
-    /// As [`Self::enter`] for a card to move; a malformed row.
+    /// A malformed row.
     pub(crate) fn release(&mut self, node: &NodeId, cause: &mut Cause) -> Result<(), WorkError> {
         let rules = self.rules;
         self.halted
@@ -1336,7 +1385,7 @@ impl<'a> QueueWrite<'a> {
             }
         }
         for card in &entering {
-            self.enter(card)?;
+            self.enter(card, false)?;
         }
         self.holders_of_moved(&rows, &mut held);
         for who in held {
@@ -1364,16 +1413,16 @@ impl<'a> QueueWrite<'a> {
     }
 
     /// Moves `card` into the queue's declared column in this write, written as the queue's
-    /// own name, unless this write may move no card, the queue declares no column, or the
-    /// card is in that column already.
-    /// From then on, every view this write builds reads the card there. The card is not
+    /// own name, unless this write may move no card, the queue declares no column or one that
+    /// takes no card, or the card is in that column already. `with_ticket` says the card
+    /// moves only because the card it is under entered the column, which its thread line
+    /// says. From then on, every view this write builds reads the card there. The card is not
     /// given a place in its new column, so it arrives on top. A card it moves takes the free
     /// cards under it along, as [`Self::enter_children`] says.
     ///
     /// # Errors
-    /// [`WorkError::BadAssignment`] when the declared column is not one the board declares,
-    /// or is the person's alone, since no agent's work may go there; a malformed row.
-    pub(crate) fn enter(&mut self, card: &NodeId) -> Result<(), WorkError> {
+    /// A malformed row.
+    fn enter(&mut self, card: &NodeId, with_ticket: bool) -> Result<(), WorkError> {
         let Some(into) = self.target() else {
             return Ok(());
         };
@@ -1387,20 +1436,6 @@ impl<'a> QueueWrite<'a> {
         if from == into {
             return Ok(());
         }
-        let refuse = |why: &str| {
-            Err(WorkError::BadAssignment {
-                reason: format!(
-                    "the board's queue moves a card whose work is free into {into}, {why}; no \
-                     card was moved. Change moves_into in board.queue"
-                ),
-            })
-        };
-        if self.rules.columns.get(into).is_err() {
-            return refuse("which is not a column the board declares");
-        }
-        if self.rules.columns.is_private(into) {
-            return refuse("whose cards are the person's alone");
-        }
         let into = into.to_owned();
         self.moves.insert(
             card.clone(),
@@ -1409,6 +1444,7 @@ impl<'a> QueueWrite<'a> {
                 from,
                 into,
                 outside: false,
+                with_ticket,
             },
         );
         self.order.push(card.clone());
@@ -1420,11 +1456,14 @@ impl<'a> QueueWrite<'a> {
     /// depth, and answers them in the order they moved. A card under it with work on it
     /// moves when one of its rows is free, as [`frees_its_card`] says, and takes the free
     /// cards under it along. A card with no work on it only groups others: it stays where
-    /// it is, and the cards under it are judged the same way. Any other card stays, with
-    /// everything under it. Only the cards this write's view holds are judged.
+    /// it is, and the cards under it are judged the same way, unless it is archived or in a
+    /// column that releases or settles work, since work under a closed card is not started
+    /// by the card above it; only a card this write's view holds is judged so ([`closed`]).
+    /// Any other card stays, with everything under it. Only the cards
+    /// this write's view holds are judged.
     ///
     /// # Errors
-    /// As [`Self::enter`]; a malformed row.
+    /// A malformed row.
     pub(crate) fn enter_children(&mut self, parent: &NodeId) -> Result<Vec<NodeId>, WorkError> {
         let start = self.order.len();
         self.descend(parent)?;
@@ -1452,13 +1491,13 @@ impl<'a> QueueWrite<'a> {
                 }
                 if frees {
                     free.push(child);
-                } else if !has_work {
+                } else if !has_work && !closed(&view, &child)? {
                     grouping.push(child);
                 }
             }
         }
         for child in &free {
-            self.enter(child)?;
+            self.enter(child, true)?;
         }
         for card in &grouping {
             self.descend(card)?;
@@ -1481,6 +1520,7 @@ impl<'a> QueueWrite<'a> {
                 from,
                 into: into.to_owned(),
                 outside: true,
+                with_ticket: false,
             },
         );
         Ok(())
@@ -1569,13 +1609,14 @@ impl<'a> QueueWrite<'a> {
             next.author = writer.clone();
             next.uuid = Uuid::new_v4();
             revisions.push((entered.read, next));
+            let (from, into) = (columns.shown(&entered.from), columns.shown(&entered.into));
             let line = ChangeLine {
                 author: writer,
-                body: format!(
-                    "Moved from {} to {}: nothing it waits on is open.",
-                    columns.shown(&entered.from),
-                    columns.shown(&entered.into)
-                ),
+                body: if entered.with_ticket {
+                    format!("Moved from {from} to {into}: its ticket moved to {into}.")
+                } else {
+                    format!("Moved from {from} to {into}: nothing it waits on is open.")
+                },
                 change: BoardChange::Moved {
                     from: entered.from,
                     to: entered.into,
@@ -2484,8 +2525,9 @@ impl WorkGraph {
     /// `at`, the move's own pin, as [`Self::cards_under_at`] reads them; the cards below
     /// those are read at `at` too, one read of edges per level. The rows, and the edges they
     /// are judged by, are read fresh. `None` when no card under it moves, and with no read
-    /// when `under` is empty or the queue moves no card, moves cards into the person's own
-    /// column, or hands out nothing on a release.
+    /// when `under` is empty or the queue moves no card, declares a column that takes no
+    /// card ([`QueueRules::moves_into_fault`], which the move's outcome warns of), or hands
+    /// out nothing on a release.
     /// Nothing is written: the move lands the parts in its own write. A row that cannot be
     /// read is passed over, and the release after the move names it.
     ///
@@ -2504,7 +2546,7 @@ impl WorkGraph {
             return Ok(None);
         };
         if under.is_empty()
-            || rules.columns.is_private(into)
+            || rules.moves_into_fault().is_some()
             || !rules.queue.triggers.contains(&QueueTrigger::Released)
         {
             return Ok(None);

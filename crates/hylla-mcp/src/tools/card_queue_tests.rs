@@ -1755,3 +1755,64 @@ async fn a_move_into_running_lists_the_cards_it_moved_under_it() {
     let text = serde_json::to_string(&out).expect("json");
     assert!(!text.contains("\"entered\""), "{text}");
 }
+
+/// A finish reported under a queue whose declared column takes no card lands, moves no
+/// card, and its reply warns, naming the setting and the column. A start warns of nothing.
+/// Red: in `run_assignment_report`, delete the line that sets `queue_warning`.
+#[tokio::test]
+async fn a_finish_under_a_column_no_card_may_enter_lands_and_warns() {
+    let board = Board::new().await;
+    let mut queue = shipped_board_queue().expect("the seed");
+    queue.eligible_columns.push("nowhere".to_owned());
+    queue.moves_into = Some("nowhere".to_owned());
+    board
+        .settings()
+        .await
+        .setting_set(
+            hylla_settings::BOARD_QUEUE_KEY,
+            &serde_json::to_value(&queue).expect("json"),
+        )
+        .await
+        .expect("declared");
+    let state = |means| {
+        queue
+            .states
+            .iter()
+            .find(|state| state.means == means)
+            .expect("declared")
+            .name
+            .clone()
+    };
+    let a = board.card("a", "ready").await;
+    let row = board.assign(&a, None, "b-an1", Vec::new(), None).await;
+    let b = board.card("b", "backlog").await;
+    board
+        .assign(&b, None, "b-an2", vec![row.id.clone()], None)
+        .await;
+    let serve = board.serve_as("b-an1", None).await;
+    let report = |version: String, means| AssignmentReportParams {
+        assignment_id: row.id.to_string(),
+        version,
+        state: state(means),
+        note: None,
+    };
+
+    let started = serve
+        .run_assignment_report(report(row.version.to_string(), QueueStateMeans::Active))
+        .await
+        .expect("started");
+    assert_eq!(
+        started.queue_warning, None,
+        "control: a start warns of nothing"
+    );
+    let out = serve
+        .run_assignment_report(report(started.version.clone(), QueueStateMeans::Finished))
+        .await
+        .expect("the finish lands");
+    let warned = out.queue_warning.expect("a warning");
+    for named in ["moves_into", "nowhere"] {
+        assert!(warned.contains(named), "{named}: {warned}");
+    }
+    let now = board.work().await.node(&b.id).await.expect("b");
+    assert_eq!(now.column.as_deref(), Some("backlog"), "no card moved");
+}
