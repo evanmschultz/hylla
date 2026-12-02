@@ -15,17 +15,35 @@ use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::handshake::{Initiator, KEY_LEN, LinkError, MAX_NOISE_MESSAGE, Session, StaticKeypair};
 use crate::link::PairingLink;
 use crate::pacing::{InputPacer, OsTail, Pace, PacingError};
 use crate::record::{Inbound, LinkBounds, PAIRING_APPROVED, RecordCodec, RecordError};
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Socket = WebSocketStream<Stream>;
+
+/// The byte stream the link reads and writes: the TCP stream itself. A build with the
+/// `test-responder` feature, which only dev-dependencies turn on, puts the same stream behind a
+/// valve a test can hold, so a write that cannot finish is given to the test, not timed.
+#[cfg(not(feature = "test-responder"))]
+type Stream = tokio_tungstenite::MaybeTlsStream<TcpStream>;
+#[cfg(feature = "test-responder")]
+type Stream = crate::test_responder::PhoneStream;
+
+#[cfg(not(feature = "test-responder"))]
+fn stream(tcp: TcpStream) -> Stream {
+    tokio_tungstenite::MaybeTlsStream::Plain(tcp)
+}
+
+#[cfg(feature = "test-responder")]
+fn stream(tcp: TcpStream) -> Stream {
+    crate::test_responder::PhoneStream::new(tcp)
+}
 
 /// Everything the phone keeps to RESUME: where the desktop is, the key it authenticated, and
 /// the handshake bound it last declared.
@@ -423,7 +441,7 @@ async fn handshake(
         .max_frame_size(Some(MAX_NOISE_MESSAGE));
     let (mut ws, _) = tokio_tungstenite::client_async_with_config(
         format!("ws://{reached}{path}"),
-        MaybeTlsStream::Plain(tcp),
+        stream(tcp),
         Some(ws_config),
     )
     .await
