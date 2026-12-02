@@ -3933,6 +3933,10 @@ mod tests {
         answers: Vec<DesktopFrame>,
         events: Vec<DesktopFrame>,
         stray: Vec<Answer>,
+        /// The `onData` channel ended. Its end and a call's answer are both
+        /// normal frames in no set order, so the watch reads on past it; a
+        /// wait for more output after it fails at `next`'s 15 s bound.
+        ended: bool,
     }
 
     impl Viewer {
@@ -3986,9 +3990,35 @@ mod tests {
         }
     }
 
-    async fn watch_until(ws: &mut Ws, got: &mut Viewer, done: impl Fn(&Viewer) -> bool) {
+    /// Where `watch_until` reads its frames: the phone's socket, or a script
+    /// for a test of the watch itself.
+    trait Frames {
+        async fn frame(&mut self) -> Answer;
+    }
+
+    impl Frames for Ws {
+        async fn frame(&mut self) -> Answer {
+            next(self).await
+        }
+    }
+
+    /// Read out, a script answers as a socket that sent nothing more.
+    impl Frames for std::collections::VecDeque<Answer> {
+        async fn frame(&mut self) -> Answer {
+            self.pop_front()
+                .unwrap_or_else(|| Answer::Other("nothing more scripted".to_owned()))
+        }
+    }
+
+    /// Reads frames into `got` until `done`. Any frame it has no place for
+    /// is a stray and ends the watch at once.
+    async fn watch_until(
+        frames: &mut impl Frames,
+        got: &mut Viewer,
+        done: impl Fn(&Viewer) -> bool,
+    ) {
         while !done(got) {
-            match next(ws).await {
+            match frames.frame().await {
                 Answer::Frame(DesktopFrame::ChRaw {
                     channel: ON_DATA,
                     bytes,
@@ -4003,6 +4033,9 @@ mod tests {
                     answer @ (DesktopFrame::OkJson { .. } | DesktopFrame::Error { .. }),
                 ) => got.answers.push(answer),
                 Answer::Frame(event @ DesktopFrame::Event { .. }) => got.events.push(event),
+                Answer::Frame(DesktopFrame::ChEnd {
+                    channel: ON_DATA, ..
+                }) => got.ended = true,
                 stray => {
                     got.stray.push(stray);
                     return;
@@ -4038,10 +4071,71 @@ mod tests {
             PhoneFrame::Call { id, .. } | PhoneFrame::CallRaw { id, .. } => *id,
         };
         send(ws, frame).await;
-        watch_until(ws, got, |g| g.answered(id).is_some()).await;
+        watch_for_answer(ws, got, id).await
+    }
+
+    /// Watches until call `id`'s answer arrives.
+    async fn watch_for_answer(frames: &mut impl Frames, got: &mut Viewer, id: u32) -> DesktopFrame {
+        watch_until(frames, got, |g| g.answered(id).is_some()).await;
         got.answered(id)
             .cloned()
             .unwrap_or_else(|| panic!("call {id} unanswered; stray {:?}", got.stray))
+    }
+
+    fn scripted(frames: Vec<DesktopFrame>) -> std::collections::VecDeque<Answer> {
+        frames.into_iter().map(Answer::Frame).collect()
+    }
+
+    fn answer_3() -> DesktopFrame {
+        DesktopFrame::OkJson {
+            id: 3,
+            value: serde_json::Value::Null,
+        }
+    }
+
+    /// A closed terminal ends its `onData` channel and answers the close; the
+    /// end may come first, and the answer after it still counts.
+    #[tokio::test]
+    async fn an_answer_after_the_end_of_the_on_data_channel_is_read() {
+        let end = DesktopFrame::ChEnd {
+            channel: ON_DATA,
+            index: 5,
+        };
+        let mut frames = scripted(vec![end, answer_3()]);
+        let mut got = Viewer::default();
+        let answer = watch_for_answer(&mut frames, &mut got, 3).await;
+        assert_eq!(
+            (answer, got.ended, got.stray),
+            (answer_3(), true, Vec::new())
+        );
+    }
+
+    /// Only the `onData` channel is watched: the end of any other is a stray.
+    #[tokio::test]
+    async fn the_end_of_another_channel_is_a_stray() {
+        let end = DesktopFrame::ChEnd {
+            channel: ON_DATA + 1,
+            index: 5,
+        };
+        let mut frames = scripted(vec![end.clone(), answer_3()]);
+        let mut got = Viewer::default();
+        watch_until(&mut frames, &mut got, |g| g.answered(3).is_some()).await;
+        assert_eq!(
+            (got.stray, got.answers.len(), got.ended, frames.len()),
+            (vec![Answer::Frame(end)], 0, false, 1)
+        );
+    }
+
+    /// An answer that never comes after the end still fails the call.
+    #[tokio::test]
+    #[should_panic(expected = "call 3 unanswered")]
+    async fn no_answer_after_the_end_of_the_on_data_channel_fails() {
+        let end = DesktopFrame::ChEnd {
+            channel: ON_DATA,
+            index: 5,
+        };
+        let mut frames = scripted(vec![end]);
+        watch_for_answer(&mut frames, &mut Viewer::default(), 3).await;
     }
 
     type Screen = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
