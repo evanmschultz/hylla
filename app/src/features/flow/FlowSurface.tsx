@@ -18,7 +18,13 @@
  *
  * The view state (what is lit, dimmed, selected and pinned) comes in as
  * props, and clicks and keys go out as callbacks: the surface keeps no
- * selection. Nothing happens when a pointer passes over anything. A change of
+ * selection.
+ *
+ * The arrow keys step between boxes and follow the flow's direction: along
+ * it, to the boxes one level edge up or down (left and right in a
+ * left-to-right flow, up and down in a top-to-bottom one); across it, to the
+ * next box of the same column. A step that reaches several boxes opens a
+ * list of their names (FlowStepList.tsx). Shift with an arrow key pans. Nothing happens when a pointer passes over anything. A change of
  * view is a jump, never an animation.
  *
  * A key, always in view, names each line style the graph draws and what lit
@@ -41,6 +47,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { FlowStepList } from "./FlowStepList";
+import { flowAdjacency } from "./flowChain";
 import {
   canvasResolver,
   type FlowTone,
@@ -77,6 +85,7 @@ import {
   queryVisible,
   type Visible,
 } from "./flowIndex";
+import { type FlowStep, type FlowStepGraph, flowStepTargets } from "./flowPick";
 import {
   type Camera,
   contains,
@@ -126,6 +135,14 @@ export interface FlowSurfaceProps {
   readonly boxHeight: ArrayLike<number>;
   readonly nodes: readonly FlowNodeContent[];
   readonly edges: readonly FlowEdgeContent[];
+  /**
+   * Each edge's upper and lower box, by edge and node index: what an arrow
+   * key steps along. With none, the arrows step only across the flow.
+   */
+  readonly edgeEnds?: {
+    readonly upper: Int32Array;
+    readonly lower: Int32Array;
+  };
   /** Each block's header text, by block index; none when left out. */
   readonly blockHeaders?: readonly string[];
   /** The boxes lit, by id; null when nothing is. */
@@ -157,6 +174,8 @@ export interface FlowSurfaceProps {
    * to pin that never depends on how fast two clicks come.
    */
   readonly onNodePin: (id: string) => void;
+  /** An arrow key reached a box, or a box was picked from a step's list. */
+  readonly onNodeStep: (id: string) => void;
   /** Esc with a box pinned: the pin goes, the selection stays. */
   readonly onUnpin: () => void;
   /** Esc with a box selected and none pinned. */
@@ -177,7 +196,7 @@ const DOM_NODE_LIMIT = 1500;
 const DOM_RUN_LIMIT = 4000;
 /** How far a pointer moves before a press becomes a pan, in screen px. */
 const DRAG_SLOP_PX = 4;
-/** One arrow key's pan, in screen px. */
+/** One Shift and arrow key's pan, in screen px. */
 const KEY_PAN_PX = 80;
 const KEY_ZOOM = 1.25;
 /** A wheel's line, in px, for a wheel that counts in lines. */
@@ -205,6 +224,31 @@ const KEY_SAMPLE =
   Math.max(
     ...Object.values(EDGE_DASH).map((d) => d.reduce((s, v) => s + v, 0)),
   );
+
+/** What each arrow key steps to, by the flow's direction: the keys turn with it. */
+const STEP_KEYS: Record<
+  FlowLayout["direction"],
+  Readonly<Partial<Record<string, FlowStep>>>
+> = {
+  RIGHT: {
+    ArrowLeft: "up",
+    ArrowRight: "down",
+    ArrowUp: "before",
+    ArrowDown: "after",
+  },
+  DOWN: {
+    ArrowUp: "up",
+    ArrowDown: "down",
+    ArrowLeft: "before",
+    ArrowRight: "after",
+  },
+};
+/** The step list's width, its names' height and its label's, in rem, as flow.css sets them. */
+const STEP_LIST_REM = 20;
+const STEP_NAME_REM = 2.75;
+const STEP_LABEL_REM = 2;
+/** The most names the step list shows before it scrolls. */
+const STEP_NAMES_SHOWN = 6;
 
 /** What each key entry says. The words name the line's look, not only its colour. */
 const KEY_WORDS: Record<KeyStyle | "lit", string> = {
@@ -387,6 +431,7 @@ export function FlowSurface({
   boxHeight,
   nodes,
   edges,
+  edgeEnds,
   blockHeaders,
   lit = null,
   litEdges = null,
@@ -397,6 +442,7 @@ export function FlowSurface({
   onNodeDoubleClick,
   onNodeEnter = onNodeDoubleClick,
   onNodePin,
+  onNodeStep,
   onUnpin,
   onClearSelection,
   onBackgroundClick,
@@ -406,6 +452,7 @@ export function FlowSurface({
   const keyRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLParagraphElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
+  const stepRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const markerId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const helpId = `flow-help-${markerId}`;
@@ -436,6 +483,46 @@ export function FlowSurface({
     });
     return map;
   }, [edges]);
+  const nodeIndex = useMemo(
+    () => new Map(nodes.map((node, i) => [node.id, i])),
+    [nodes],
+  );
+  // What an arrow key steps along: the level edges each way, and the columns.
+  const stepGraph = useMemo<FlowStepGraph>(() => {
+    const { levelStart, levelNodes } = index;
+    const columns = levelStart.length - 1;
+    const near =
+      edgeEnds === undefined || edgeEnds.upper.length > edges.length
+        ? null
+        : flowAdjacency({
+            nodes,
+            edges,
+            upper: edgeEnds.upper,
+            lower: edgeEnds.lower,
+          });
+    const walk =
+      (side: "up" | "down") =>
+      (box: number): number[] => {
+        if (near === null || edgeEnds === undefined) return [];
+        const out = near[side];
+        const to = side === "up" ? edgeEnds.upper : edgeEnds.lower;
+        const found: number[] = [];
+        for (let j = out.start[box]; j < out.start[box + 1]; j += 1) {
+          found.push(to[out.edges[j]]);
+        }
+        return found;
+      };
+    return {
+      columns,
+      column: (level) =>
+        level < 0 || level >= columns
+          ? []
+          : levelNodes.subarray(levelStart[level], levelStart[level + 1]),
+      level: (box) => layout.level[box] ?? -1,
+      up: walk("up"),
+      down: walk("down"),
+    };
+  }, [index, layout, nodes, edges, edgeEnds]);
   const loops = useMemo(() => selfLoops(index), [index]);
   const straight = useMemo(() => straightEnds(index), [index]);
   const note = useMemo(() => edgeNotesText(edgeNotes(layout)), [layout]);
@@ -1159,12 +1246,14 @@ export function FlowSurface({
     return i < 0 ? null : (nodes[i]?.id ?? null);
   };
 
-  // The key's button and the title strip take their own presses and keys: a
-  // press on either never reaches the surface or a box under it.
+  // The key's button, the title strip and the step list take their own
+  // presses and keys: a press on one never reaches the surface or a box
+  // under it.
   const inKey = (target: EventTarget | null) =>
     target instanceof Node &&
     ((keyRef.current?.contains(target) ?? false) ||
-      (stripRef.current?.contains(target) ?? false));
+      (stripRef.current?.contains(target) ?? false) ||
+      (stepRef.current?.contains(target) ?? false));
 
   // The box that has the keys, which Enter opens and P pins: the one in
   // focus; else the one parked while the canvas shows, if it is of this
@@ -1178,6 +1267,130 @@ export function FlowSurface({
     const box = held !== null && held.index === index ? held.box : null;
     return (box === null ? undefined : nodes[box]?.id) ?? selected ?? undefined;
   };
+
+  // The box that has the keys, as keyedBox finds it, by index; null with none.
+  const keyedIndex = (target: EventTarget | null): number | null => {
+    const el =
+      target instanceof Element ? target.closest("[data-flow-node]") : null;
+    if (el !== null) {
+      const box = Number(el.getAttribute("data-flow-node"));
+      return box < nodes.length ? box : null;
+    }
+    const held = parked.current;
+    if (held !== null && held.index === index && held.box < nodes.length)
+      return held.box;
+    return selected === null ? null : (nodeIndex.get(selected) ?? null);
+  };
+
+  // A step's list while it is open: the box it opened from and the boxes it
+  // offers, for the layout it was opened on only.
+  const [stepState, setStepState] = useState<{
+    from: number;
+    step: FlowStep;
+    boxes: readonly number[];
+    index: FlowIndex;
+  } | null>(null);
+  const stepOpen =
+    stepState !== null && stepState.index === index ? stepState : null;
+
+  // The box a step gave the keys to, until it is on the page.
+  const pendingFocus = useRef<{ box: number; index: FlowIndex } | null>(null);
+  useLayoutEffect(() => {
+    const want = pendingFocus.current;
+    if (want === null) return;
+    if (want.index !== index || overview) {
+      pendingFocus.current = null;
+      return;
+    }
+    const el = hostRef.current?.querySelector<HTMLElement>(
+      `[data-flow-node="${want.box}"]`,
+    );
+    if (el) {
+      pendingFocus.current = null;
+      el.focus({ preventScroll: true });
+    }
+  });
+
+  // Gives a box the keys, and centres it when any of it is out of view.
+  const goTo = (box: number) => {
+    const s = sizeRef.current;
+    const cam = camRef.current ?? viewRef.current?.cam;
+    if (s !== null && cam !== undefined) {
+      const x0 = layout.x[box] * cam.k + cam.x;
+      const y0 = layout.y[box] * cam.k + cam.y;
+      const x1 = x0 + boxWidth[box] * cam.k;
+      const y1 = y0 + boxHeight[box] * cam.k;
+      if (x0 < 0 || y0 < 0 || x1 > s.w || y1 > s.h) {
+        move(
+          (c) => ({
+            ...c,
+            x: s.w / 2 - (layout.x[box] + boxWidth[box] / 2) * c.k,
+            y: s.h / 2 - (layout.y[box] + boxHeight[box] / 2) * c.k,
+          }),
+          true,
+        );
+      }
+    }
+    const host = hostRef.current;
+    if (host === null) return;
+    if (overview) {
+      parked.current = { box, index };
+      host.focus({ preventScroll: true });
+      return;
+    }
+    const el = host.querySelector<HTMLElement>(`[data-flow-node="${box}"]`);
+    if (el !== null) {
+      el.focus({ preventScroll: true });
+      return;
+    }
+    pendingFocus.current = { box, index };
+    setFocusedAt({ box, index });
+  };
+
+  // An arrow key's step: one box reached is selected and takes the keys;
+  // several open the list.
+  const stepFrom = (step: FlowStep, target: EventTarget | null) => {
+    const from = keyedIndex(target);
+    const boxes = flowStepTargets(stepGraph, from, step);
+    const [only] = boxes;
+    if (only === undefined) return;
+    if (boxes.length > 1 && from !== null) {
+      setStepState({ from, step, boxes, index });
+      return;
+    }
+    const id = nodes[only]?.id;
+    if (id === undefined) return;
+    onNodeStep(id);
+    goTo(only);
+  };
+
+  // The step list beside the box it opened from, on the side the step goes,
+  // kept inside the view.
+  let stepPlace: CSSProperties | undefined;
+  if (stepOpen !== null && view !== null && size !== null) {
+    const { from, step, boxes } = stepOpen;
+    const { k, x, y } = view.cam;
+    const gap = KEY_INSET;
+    const w = Math.min(STEP_LIST_REM * remPx, size.w - 2 * gap);
+    const h =
+      (Math.min(boxes.length, STEP_NAMES_SHOWN) * STEP_NAME_REM +
+        STEP_LABEL_REM) *
+      remPx;
+    const bx0 = layout.x[from] * k + x;
+    const by0 = layout.y[from] * k + y;
+    const bx1 = bx0 + boxWidth[from] * k;
+    const by1 = by0 + boxHeight[from] * k;
+    const down = step === "down";
+    const right = layout.direction === "RIGHT";
+    const left = right ? (down ? bx1 + gap : bx0 - gap - w) : bx0;
+    const top = right ? by0 : down ? by1 + gap : by0 - gap - h;
+    const clamp = (v: number, room: number) =>
+      Math.max(gap, Math.min(v, room - gap));
+    stepPlace = {
+      left: clamp(left, size.w - w),
+      top: clamp(top, size.h - h),
+    };
+  }
 
   const endPointer = (e: React.PointerEvent) => {
     pointers.current.delete(e.pointerId);
@@ -1238,6 +1451,15 @@ export function FlowSurface({
         // A chord belongs to the app or the system, never to the pan.
         if (e.ctrlKey || e.altKey || e.metaKey) return;
         if (e.key !== "Escape" && inKey(e.target)) return;
+        // An arrow steps between boxes; with Shift it pans.
+        const stepTo = e.shiftKey
+          ? undefined
+          : STEP_KEYS[layout.direction][e.key];
+        if (stepTo !== undefined) {
+          e.preventDefault();
+          stepFrom(stepTo, e.target);
+          return;
+        }
         const step = KEY_PAN_PX;
         const pan = (dx: number, dy: number) =>
           move((cam) => ({ ...cam, x: cam.x + dx, y: cam.y + dy }), true);
@@ -1373,8 +1595,12 @@ export function FlowSurface({
       }}
     >
       <p id={helpId} className="sr-only">
-        Arrow keys pan, plus and minus zoom, 0 fits the whole flow, and Home
-        goes back to its start.
+        {layout.direction === "RIGHT"
+          ? "Left and right arrows step to the boxes up and down the flow, and up and down arrows step within a column."
+          : "Up and down arrows step to the boxes up and down the flow, and left and right arrows step within a row."}
+        {
+          " With no box selected, an arrow selects the first one. Where a step reaches several boxes, a list of them opens. Shift with an arrow key pans, plus and minus zoom, 0 fits the whole flow, and Home goes back to its start."
+        }
         {overview ? " Zoomed far out: zoom in to reach the boxes." : ""}
         {
           " Enter opens the box that has the keys, or the selected box; P pins it. Escape unpins, then clears the selection."
@@ -1451,6 +1677,26 @@ export function FlowSurface({
             {note}
           </p>
         </div>
+        {stepOpen !== null && (
+          <FlowStepList
+            rootRef={stepRef}
+            label={`${stepOpen.boxes.length} boxes ${stepOpen.step === "up" ? "up" : "down"} the flow`}
+            names={stepOpen.boxes.map((box) => nodes[box]?.title ?? "")}
+            style={stepPlace}
+            onPick={(place) => {
+              const box = stepOpen.boxes[place];
+              const id = box === undefined ? undefined : nodes[box]?.id;
+              setStepState(null);
+              if (box === undefined || id === undefined) return;
+              onNodeStep(id);
+              goTo(box);
+            }}
+            onClose={(back) => {
+              setStepState(null);
+              if (back) goTo(stepOpen.from);
+            }}
+          />
+        )}
         {overview ? (
           <canvas ref={canvasRef} className="flow-overview" />
         ) : (

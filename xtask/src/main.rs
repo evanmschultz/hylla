@@ -115,6 +115,7 @@ mod board_db_report;
 mod build_trim;
 mod cargo_delta;
 mod case_guard;
+mod check_mine;
 mod ci_job;
 mod constitution;
 mod coverage;
@@ -137,6 +138,8 @@ mod incremental_cap;
 mod job_log;
 mod job_times;
 mod licences;
+#[cfg(test)]
+mod module_lines;
 mod nightly_timer;
 mod no_fonts;
 mod object_prune;
@@ -242,6 +245,11 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
             workspace_root,
         ),
+        // The verdict is the exit code, so it leaves through `exit`, not `Result`.
+        Some("check-mine") => std::process::exit(check_mine::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )?),
         Some("gate-plan") => gate_map::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -285,6 +293,7 @@ fn main() -> Result<()> {
                  [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
                  |gate-proof [--docs-only|--install-script|--tooling] <commit> | gate-proof --hosted <host/owner/name> <commit>\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\
+                 |check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]\
                  |nightly-timer <install [--holder <operator>]|remove|status>>",
                 other.unwrap_or("<none>")
             );
