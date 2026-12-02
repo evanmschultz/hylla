@@ -1,8 +1,8 @@
 //! Showing one card reads the card and what hangs on it, never the whole
 //! board. What it reads from `work.db` grows with the card's own column, one
-//! small order row per card there, and with the column a pending decision
-//! sends a card to; it does not grow with the rest of the board. What it
-//! answers is what the board read shows.
+//! small order row per card there, and, when a pending decision moves this
+//! card, with the column the decision sends it to; it does not grow with the
+//! rest of the board. What it answers is what the board read shows.
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use hylla_storage::Storage;
 use hylla_storage_sqlite::SqliteStorage;
 use hylla_work::{DeclaredColumns, NewCard, WorkGraph, WorkNodeKind};
 
-use super::{CallCount, author, counted_work, node, seed_board, seeded_settings};
+use super::{CallCount, author, counted_work, node, seed_board, seeded_boards, seeded_settings};
 use crate::work_board::{
     BoardView, card_in, kanban_board, kanban_card, kanban_card_now, name_tagged_free,
     name_tagged_run, settings_requests_now,
@@ -200,12 +200,12 @@ async fn open_on_a_board_of(cards: usize, others: &str) -> Opened {
 }
 
 /// One card's read never scans the board, and its calls and payload rows do
-/// not grow with it. Cards in other columns cost it nothing while no decision
-/// is pending. Its own column costs one small order row per card, and a
-/// pending decision anywhere adds the order rows of the column it sends its
-/// card to: the numbers below pin both, so a change to either is seen.
+/// not grow with it. Cards in other columns cost it nothing, with or without a
+/// decision pending on another card: that decision cannot move this card. Its
+/// own column costs one small order row per card: the numbers below pin it, so
+/// a change is seen.
 #[tokio::test]
-async fn one_card_read_grows_with_its_column_and_a_decided_column() {
+async fn one_card_read_grows_with_its_column_alone() {
     let cases = [
         ("ten cards", 10, "done"),
         ("a thousand cards in other columns", 1_000, "done"),
@@ -230,10 +230,9 @@ async fn one_card_read_grows_with_its_column_and_a_decided_column() {
     let (_, elsewhere) = seen[1];
     let (_, own) = seen[2];
     assert_eq!(
-        (elsewhere.card, elsewhere.now),
-        (ten.card, ten.now),
-        "a thousand cards in other columns against {small}: with no decision \
-         pending the read grows with the board"
+        elsewhere, ten,
+        "a thousand cards in other columns against {small}: the read grows \
+         with the board"
     );
     // What the read costs, by case: a change here changes what opening a
     // card costs.
@@ -256,20 +255,19 @@ const fn cost(calls: usize, rows: u64, order_rows: usize) -> Taken {
 }
 
 /// What opening one card costs on each board of
-/// [`one_card_read_grows_with_its_column_and_a_decided_column`]. Calls and
-/// payload rows are the same on every board: a decision pending adds its
-/// request's reads (4 calls) and its question and card (2 rows). The order rows
-/// are each card of the opened card's column (3, or 1,000), plus, with a
-/// decision pending, each card of `done`, where the decision sends its card:
-/// 7 on the ten-card board, 997 when the other thousand cards sit there, and
-/// none when they sit in the opened card's column.
+/// [`one_card_read_grows_with_its_column_alone`]. Calls and payload rows are
+/// the same on every board: a decision pending adds its request's reads (4
+/// calls) and its question and card (2 rows). The order rows are each card of
+/// the opened card's column (3, or 1,000). The decision on another card sends
+/// it to `done`, which never holds the opened card, so no row of `done` is
+/// read, however many cards sit there.
 const EXPECTED_COST: [(&str, Opened); 3] = [
     (
         "ten cards",
         Opened {
             card: cost(21, 4, 3),
             now: cost(25, 4, 3),
-            decided: cost(29, 6, 10),
+            decided: cost(29, 6, 3),
         },
     ),
     (
@@ -277,7 +275,7 @@ const EXPECTED_COST: [(&str, Opened); 3] = [
         Opened {
             card: cost(21, 4, 3),
             now: cost(25, 4, 3),
-            decided: cost(29, 6, 1_000),
+            decided: cost(29, 6, 3),
         },
     ),
     (
@@ -347,8 +345,8 @@ async fn seed_cases(work: &WorkGraph, settings: &SettingsDb) -> Cases {
         )
         .await
         .unwrap();
-    // Card 8 is under card 5 in the seed; card 12, which holds no comment,
-    // goes under card 8, so card 8 has a parent and a child.
+    // Card 8 is under card 5 in the seed; card 12 goes under card 8, so card 8
+    // has a parent and a child.
     let card_id = |n: usize| {
         work.id_for(WorkNodeKind::Card, &format!("card-{n}"))
             .unwrap()
@@ -505,4 +503,237 @@ async fn one_card_read_by_id_answers_as_the_board_view() {
         }
         assert_eq!(read, shown, "now: {id} {name}");
     }
+}
+
+/// Every card of `work`'s board, read alone by a graph that holds no board,
+/// answers exactly as the whole board's view of it does with the decisions of
+/// `settings` laid over both: the whole answer, card by card.
+async fn assert_every_card_now_as_the_board(
+    work: &WorkGraph,
+    spy: &Arc<CallCount>,
+    settings: &SettingsDb,
+    case: &str,
+) {
+    let board = kanban_board(work, settings, None, None).await.unwrap();
+    let mut ids: Vec<String> = board.free_cards.iter().map(|c| c.id.clone()).collect();
+    ids.extend(board.cards.iter().map(|c| c.id.clone()));
+    ids.extend(board.archived_cards.iter().map(|c| c.id.clone()));
+    let archived = work.id_for(WorkNodeKind::Card, "card-49").unwrap();
+    if !ids.iter().any(|id| id == archived.as_str()) {
+        ids.push(archived.as_str().to_owned());
+    }
+    let whole_now = BoardView::read_now(work, settings).await.unwrap();
+    let names = settings.board_names().await.unwrap();
+    for id in &ids {
+        let alone = WorkGraph::from_storage(spy.clone()).await.unwrap();
+        let mut read = kanban_card_now(&alone, settings, id).await.unwrap();
+        read.duties = None;
+        read.duties_unreadable = None;
+        let mut shown = card_in(&whole_now, id).await.unwrap();
+        if let Some(card) = shown.card.as_mut() {
+            settings_requests_now(work, settings, &mut card.questions)
+                .await
+                .unwrap();
+            name_tagged_run(card, &names);
+        }
+        if let Some(card) = shown.free_card.as_mut() {
+            settings_requests_now(work, settings, &mut card.questions)
+                .await
+                .unwrap();
+            name_tagged_free(card, &names);
+        }
+        assert_eq!(read, shown, "{case}: {id}");
+    }
+}
+
+/// Every card of a seeded board, read alone, answers as the whole board's view
+/// of it under each shape of pending decision: a pinned and an unpinned card in
+/// each column; a decision that moves a card into another column, so each card
+/// is beside one leaving its column, entering its column or neither; one on a
+/// pinned card; two at once; one on a card already in the decided column; one
+/// into an empty column; and one on an archived card. A run's card takes no
+/// settings request, so no decision is ever on one.
+#[tokio::test]
+async fn every_card_reads_as_the_board_under_each_decision() {
+    let cases: [(&str, &[&str], bool); 6] = [
+        ("a decision moves a card from doing", &["c-doing"], false),
+        ("a decision moves a pinned card", &["p-todo"], false),
+        ("two decisions at once", &["c-todo", "p-doing"], false),
+        (
+            "a decision on a card already in the decided column",
+            &["c-done"],
+            false,
+        ),
+        ("a decision into an empty column", &["c-doing"], true),
+        ("a decision on an archived card", &["card-49"], false),
+    ];
+    let boards = seeded_boards(60, cases.len()).await;
+    let columns = DeclaredColumns::new(["todo", "doing", "done"]).unwrap();
+    for ((name, decide, into_empty), (_dir, work, spy)) in cases.iter().zip(&boards) {
+        let settings = seeded_settings().await;
+        let board = hylla_work::Board::new(work, &settings);
+        for column in ["todo", "doing", "done"] {
+            for (key, pinned) in [
+                (format!("p-{column}"), true),
+                (format!("c-{column}"), false),
+            ] {
+                let card = work
+                    .create_card(
+                        NewCard {
+                            key: key.clone(),
+                            author: author("orchestrator"),
+                            title: format!("Case {key}"),
+                            column: column.to_owned(),
+                            body: format!("The case {key}."),
+                            to: Vec::new(),
+                        },
+                        &columns,
+                    )
+                    .await
+                    .unwrap();
+                if pinned {
+                    board.pin(&card, &author("developer"), true).await.unwrap();
+                }
+            }
+        }
+        let target = if *into_empty {
+            settings
+                .vocab_column_declare("shipped", 1030)
+                .await
+                .unwrap();
+            settings
+                .vocab_event_declare(
+                    hylla_work::settings_request::DECIDED_EVENT,
+                    "step",
+                    Some("shipped"),
+                )
+                .await
+                .unwrap();
+            "shipped"
+        } else {
+            "done"
+        };
+        if *into_empty {
+            let held = kanban_board(work, &settings, None, None).await.unwrap();
+            assert!(
+                held.free_cards.iter().all(|card| card.column != target),
+                "{name}: {target} is empty before the decision"
+            );
+        }
+        for (i, key) in decide.iter().enumerate() {
+            let id = work.id_for(WorkNodeKind::Card, key).unwrap();
+            decide_ahead(work, &settings, &id, &format!("case{i}"), i % 2 == 0).await;
+        }
+        // Each case is what its name says on the whole board's view.
+        let whole_now = BoardView::read_now(work, &settings).await.unwrap();
+        for key in decide.iter().filter(|key| key.starts_with(['c', 'p'])) {
+            let id = work.id_for(WorkNodeKind::Card, key).unwrap();
+            let shown = card_in(&whole_now, id.as_str())
+                .await
+                .unwrap()
+                .free_card
+                .expect("a free card");
+            assert_eq!(shown.column, target, "{name}: {key} shows in {target}");
+        }
+        assert_every_card_now_as_the_board(work, spy, &settings, name).await;
+    }
+}
+
+/// A card's thread reads in the order it was written whether the card is read
+/// alone or from the whole board: three comments, then a reparent line, a
+/// move, an edit, a question with its answer and one more comment, compared
+/// entry by entry.
+#[tokio::test]
+async fn a_thread_reads_in_write_order_alone_and_on_the_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let (work, spy) = counted_work(dir.path()).await;
+    let settings = seeded_settings().await;
+    let columns = DeclaredColumns::new(["todo", "doing", "done"]).unwrap();
+    let make = |key: &str| NewCard {
+        key: key.to_owned(),
+        author: author("orchestrator"),
+        title: format!("Card {key}"),
+        column: "todo".to_owned(),
+        body: format!("What {key} is about."),
+        to: Vec::new(),
+    };
+    let parent = work.create_card(make("parent"), &columns).await.unwrap();
+    let card = work.create_card(make("threaded"), &columns).await.unwrap();
+    let on = || vec![(hylla_work::WorkEdgeKind::On, card.id.clone())];
+    for c in 0..3 {
+        work.create(
+            node(WorkNodeKind::Comment, &format!("t-{c}"), "A comment."),
+            &on(),
+        )
+        .await
+        .unwrap();
+    }
+    work.reparent_card(
+        &work.node(&card.id).await.unwrap(),
+        Some(&parent.id),
+        hylla_work::ChangeLine {
+            author: author("developer"),
+            body: "Put under another card.".into(),
+            change: hylla_work::BoardChange::Pinned,
+            to: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    work.move_card(
+        &work.node(&card.id).await.unwrap(),
+        author("orchestrator"),
+        "doing",
+        &columns,
+    )
+    .await
+    .unwrap();
+    hylla_work::Board::new(&work, &settings)
+        .edit(
+            &work.node(&card.id).await.unwrap(),
+            &author("orchestrator"),
+            Some("A new title".into()),
+            None,
+            &limits(),
+        )
+        .await
+        .unwrap();
+    let question = work
+        .create(node(WorkNodeKind::Question, "t-q", "Which way?"), &on())
+        .await
+        .unwrap();
+    work.answer(&question, author("developer"), "This way.")
+        .await
+        .unwrap();
+    work.create(node(WorkNodeKind::Comment, "t-last", "After."), &on())
+        .await
+        .unwrap();
+    let alone = WorkGraph::from_storage(spy.clone()).await.unwrap();
+    let read = kanban_card(&alone, card.id.as_str())
+        .await
+        .unwrap()
+        .free_card
+        .expect("read alone");
+    let whole = BoardView::read(&work).await.unwrap();
+    let shown = card_in(&whole, card.id.as_str())
+        .await
+        .unwrap()
+        .free_card
+        .expect("on the board");
+    let ids = |entries: &[crate::dto::KanbanEntry]| {
+        entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(read.comments.len(), 4, "every comment is in the thread");
+    assert!(
+        !read.history.is_empty(),
+        "the reparent line is in the thread"
+    );
+    assert_eq!(ids(&read.comments), ids(&shown.comments), "comments");
+    assert_eq!(ids(&read.history), ids(&shown.history), "history");
+    assert_eq!(
+        read.questions.iter().map(|q| &q.id).collect::<Vec<_>>(),
+        shown.questions.iter().map(|q| &q.id).collect::<Vec<_>>(),
+        "questions"
+    );
+    assert_eq!(read, shown, "the whole card");
 }
