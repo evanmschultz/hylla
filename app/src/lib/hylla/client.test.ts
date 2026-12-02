@@ -249,7 +249,7 @@ describe("harness profile check", () => {
  */
 describe("graph token checks", () => {
   const artifactScope = { Artifact: { artifact_id: "hylla", branch: "main" } };
-  const window = { version_start: 1, version_end: null };
+  const window = { snapshot_start: 1, snapshot_end: null };
   const edge = (over: Record<string, unknown> = {}) =>
     ({
       from: "a",
