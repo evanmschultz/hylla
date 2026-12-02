@@ -7,8 +7,9 @@
 # THE JOBS, and what each runs. Each calls the repository's own entry point where one exists, so a
 # hosted run and a local run do the same thing.
 #   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
-#               change, the same map the local gate uses. A push to main and a run by hand run
-#               every job (`--event` other than `pull_request`).
+#               change, the same map the local gate uses. A run by hand runs every job, and a
+#               push to main every job but mac-crates, which follows its rule below (`--event`
+#               other than `pull_request`).
 #   quick       The format checks and the locked reads that `ci-job lint` runs first
 #               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
 #               point of its own), and `ci-job deps-security` when the map selects it.
@@ -18,8 +19,22 @@
 #               (`gate_map::TEST_PARTITIONS`), each with nextest's whole 20-minute run ceiling.
 #   lsp-tools   gopls, built once beside the test build for every partition.
 #   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
-#   mac-crates  The tests of the workspace crates whose code or tests are gated on macOS (see the
-#               job), on the one runner that has it.
+#   mac-crates  The tests of the workspace crates whose code, tests or manifest hold a gate that
+#               sets macOS apart from Linux (`gate_map::MAC_PACKAGES`, which an xtask test keeps
+#               whole), on the one runner that has it. On a pull request and on a push to main
+#               it runs only when the change reaches one of them and a changed file holds
+#               macOS-specific code (`gate_map::mac_specific_change`): a platform gate in the
+#               file now or at the base, so a removed gate counts; rust-toolchain.toml or
+#               .cargo/config.toml; a deleted file in one of those crates; this file; or a path
+#               the check cannot read. Cargo.lock and the Cargo.toml files do not count by
+#               themselves: every builder builds a dependency change on macOS, on the developer's
+#               Mac, before the pull request, and the nightly runs the job whole. A push is
+#               judged on `before..HEAD` itself; a `before` that names no commit runs every
+#               package. Otherwise nightly.yml's mac-crates job runs it, for every package (the
+#               developer's ruling on card 8ea1e833). What no file check can see goes to the
+#               nightly too: a change outside a gated file that breaks code inside a gate
+#               elsewhere, and the platform's run-time checks. A run by hand runs it for every
+#               package.
 #   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here.
 #   gate        The fan-in.
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
@@ -28,8 +43,9 @@
 # THE BUILD CACHE. Each Rust job restores a cache of ~/.cargo's downloads and its build folders
 # (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
-# then of any. Only a push to main saves one (`SAVE_CACHE`), so a pull request always starts from
-# main's newest build and never writes. "Source times": a checkout gives every file a new modified
+# then of any. Only a push to main saves one (`SAVE_CACHE`), and nightly.yml's mac-crates job saves
+# mac-crates' under the same key, so a pull request always starts from main's newest build and
+# never writes. "Source times": a checkout gives every file a new modified
 # time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
 # one old time, and only the files that differ from the commit the cache was built on (kept in
 # target/.ci-cache-marker) get the current one. With no marker every file counts as changed: a wrong
@@ -92,6 +108,9 @@ jobs:
             lint: ${{ steps.plan.outputs.lint }}
             test: ${{ steps.plan.outputs.test }}
             test_packages: ${{ steps.plan.outputs.test_packages }}
+            mac_crates: ${{ steps.plan.outputs.mac_crates }}
+            mac_packages: ${{ steps.plan.outputs.mac_packages }}
+            mac_in_nightly: ${{ steps.plan.outputs.mac_in_nightly }}
             tauri_suites: ${{ steps.plan.outputs.tauri_suites }}
             frontend_static: ${{ steps.plan.outputs.frontend_static }}
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
@@ -145,10 +164,14 @@ jobs:
               env:
                   EVENT: ${{ github.event_name }}
                   BASE_SHA: ${{ github.event.pull_request.base.sha }}
+                  # Main's commit before the push: mac-crates judges the pushed change against it.
+                  BEFORE_SHA: ${{ github.event.before }}
               run: |
                   set -euo pipefail
                   if [ "$EVENT" = pull_request ]; then
                       cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" > "$RUNNER_TEMP/plan"
+                  elif [ "$EVENT" = push ]; then
+                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" > "$RUNNER_TEMP/plan"
                   else
                       cargo xtask gate-plan --github-output --event "$EVENT" > "$RUNNER_TEMP/plan"
                   fi
@@ -626,7 +649,7 @@ jobs:
                   set -euo pipefail
                   dir="$RUNNER_TEMP/pdfium"
                   mkdir -p "$dir"
-                  curl --fail --location --silent --show-error --output "$dir/pdfium.tgz" \
+                  curl --fail --location --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors --output "$dir/pdfium.tgz" \
                       https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7934/pdfium-linux-x64.tgz
                   echo "60975aea26c0c6e2f0e0ca3e3c55d184085362f78ac689e4cba2d7d7997920bb  $dir/pdfium.tgz" | shasum -a 256 --check -
                   tar -xzf "$dir/pdfium.tgz" -C "$dir"
@@ -758,7 +781,7 @@ jobs:
         name: mac crates
         needs: changes
         # Off while the repository is private: then every runner minute is billed.
-        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.test == 'true' }}
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.mac_crates == 'true' }}
         runs-on: macos-26
         timeout-minutes: 150
         permissions:
@@ -768,13 +791,6 @@ jobs:
             # ignores permission bits fails its tests instead of skipping them.
             PDFIUM_TEST_REQUIRED: "1"
             FILE_MODES_TEST_REQUIRED: "1"
-            # The crates whose code or tests are gated on target_os = "macos": the session daemon and its
-            # terminals (hylla-sessions), the data and login-shell paths (hylla-config), the process
-            # probe (hylla-harness), the daemon's take-over (hylla-core), the agent start (hylla-runtime),
-            # the board's living-agent checks (hylla-work, hylla-fe-api, hylla-mcp, hylla-cli), and the
-            # run service and the gate's own tools (xtask). The Linux partitions cannot see that code.
-            # hylla-lane and hylla-build-clean stay out: they are the developer's own machine tools.
-            MAC_PACKAGES: hylla-sessions hylla-config hylla-harness hylla-core hylla-runtime hylla-work hylla-fe-api hylla-mcp hylla-cli xtask
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -853,7 +869,7 @@ jobs:
                   set -euo pipefail
                   dir="$RUNNER_TEMP/pdfium"
                   mkdir -p "$dir"
-                  curl --fail --location --silent --show-error --output "$dir/pdfium.tgz" \
+                  curl --fail --location --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors --output "$dir/pdfium.tgz" \
                       https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7934/pdfium-mac-arm64.tgz
                   echo "24815e8986a85e1ce5553027fc2e038c21d61310665ffdf849625994cc43819c  $dir/pdfium.tgz" | shasum -a 256 --check -
                   tar -xzf "$dir/pdfium.tgz" -C "$dir"
@@ -895,24 +911,20 @@ jobs:
             - name: Start Python once
               run: /usr/bin/python3 --version
 
-            # The packages of MAC_PACKAGES the map reached; all of them when it reached the workspace.
+            # The packages of `gate_map::MAC_PACKAGES` the change reached; all of them on a run by
+            # hand. The job runs only when there is one.
             - name: Tests
               env:
-                  PACKAGES: ${{ needs.changes.outputs.test_packages }}
+                  PACKAGES: ${{ needs.changes.outputs.mac_packages }}
               run: |
                   set -euo pipefail
-                  selected=""
-                  for p in $MAC_PACKAGES; do
-                      case " $PACKAGES " in
-                          *" --workspace "*|*" $p "*) selected="$selected -p $p" ;;
-                      esac
-                  done
-                  if [ -z "$selected" ]; then
-                      echo "the map reached none of: $MAC_PACKAGES"
-                      exit 0
+                  if [ -z "$PACKAGES" ]; then
+                      echo "::error::mac_crates is true but mac_packages is empty"
+                      exit 1
                   fi
-                  # shellcheck disable=SC2086
-                  cargo nextest run --locked --all-features $selected --profile gate \
+                  echo "packages: $PACKAGES"
+                  # shellcheck disable=SC2046,SC2086
+                  cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
                       -E 'not group(=timing)' --no-tests=warn --no-fail-fast
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
@@ -1079,6 +1091,8 @@ jobs:
                   LINT: ${{ needs.changes.outputs.lint }}
                   TEST: ${{ needs.changes.outputs.test }}
                   TAURI: ${{ needs.changes.outputs.tauri_suites }}
+                  MAC: ${{ needs.changes.outputs.mac_crates }}
+                  MAC_IN_NIGHTLY: ${{ needs.changes.outputs.mac_in_nightly }}
                   FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
                   FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
               run: |
@@ -1108,6 +1122,9 @@ jobs:
                   check lsp-tools "$(selected "$TEST")"
                   check rust-tests "$(selected "$TEST")"
                   check frontend "$frontend"
-                  check mac-crates "$(selected "$TEST")"
+                  check mac-crates "$(selected "$MAC")"
+                  if [ "$MAC_IN_NIGHTLY" = true ]; then
+                      echo "::notice::mac crates did not run: this change touches no file with macOS-specific code. It runs in the nightly. Developer's ruling on card 8ea1e833."
+                  fi
                   check mac-tauri "$(selected "$TAURI")"
                   exit "$failed"
