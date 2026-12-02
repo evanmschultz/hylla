@@ -172,7 +172,10 @@ const sameWanted = <R>(a: Wanted<R>, b: Wanted<R>) =>
  * How the caller shows one kind of answer. `key` is the text of what the
  * caller's own choices change in the mapping of an answer: two mappings with
  * the same key map the same answer to the same state, so `state` runs again
- * only when the answer or its key moves.
+ * only when the answer or its key moves. A mapping whose key never changes
+ * is never applied again to an answer already mapped, even when the mapping
+ * itself is new. `key` runs again each time the mapping is a new object, so
+ * a caller memoizes the mapping it builds in a render.
  */
 export interface FlowMapping<R> {
   readonly key: (graph: R | null) => string;
@@ -180,7 +183,10 @@ export interface FlowMapping<R> {
 }
 
 /**
- * The one-read-at-a-time loop for any answer `R`.
+ * The one-read-at-a-time loop for any answer `R`. An answer must be plain
+ * JSON: a read that answers the same JSON text as the last keeps the shown
+ * answer, so whatever JSON does not carry (a Map, a typed array, undefined)
+ * is not compared.
  *
  * @param read the read to make; null reads nothing. A new function is a new
  *   graph: the view says it is reading until its answer comes.
