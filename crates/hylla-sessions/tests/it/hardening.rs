@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use hylla_sessions::proto::Tag;
 use hylla_sessions::{Client, ClientError, Event, Open};
 
-use crate::common::HANG;
+use crate::common::{HANG, READ, left};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const OPEN_TIMEOUT: Duration = Duration::from_millis(500);
@@ -199,7 +199,8 @@ fn idle_connections_that_stay_open_do_not_keep_new_clients_out() {
         thread::sleep(Duration::from_millis(5));
     }
     thread::sleep(OPEN_TIMEOUT * 3);
-    let fresh = Client::open(&daemon.socket, &shell("fresh"), HANG);
+    // This bound is the test's subject: the idle connections are freed at once, not one by one.
+    let fresh = Client::open(&daemon.socket, &shell("fresh"), OPEN_TIMEOUT * 6);
     assert!(
         fresh.as_ref().is_ok_and(|c| c.attached().created),
         "no new client while {} idle connections stay open: {:?}",
@@ -213,7 +214,7 @@ fn idle_connections_that_stay_open_do_not_keep_new_clients_out() {
 fn a_shell_that_stops_reading_input_is_said_with_a_typed_event_and_keeps_the_session() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"), None);
-    let mut first = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let mut first = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     let pid = first.attached().pid;
     // Raw mode bounds the PTY's input queue; the sleep never reads it.
     first
@@ -259,7 +260,7 @@ fn a_shell_that_stops_reading_input_is_said_with_a_typed_event_and_keeps_the_ses
 fn a_stalled_input_drops_only_that_input_and_the_connection_keeps_its_shell() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"), None);
-    let mut client = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     let pid = client.attached().pid;
     // Busy past the input timeout, then reading every byte typed: the marker
     // is found only if input typed after the stall reaches the program.
@@ -287,7 +288,7 @@ fn a_stalled_input_drops_only_that_input_and_the_connection_keeps_its_shell() {
             break;
         }
         assert!(
-            stalled_from.elapsed() < busy + HANG,
+            stalled_from.elapsed() < HANG,
             "input typed after the stall never reached the program: {text:?}"
         );
         // Past the stall and the program's busy spell, it reads again. Each
@@ -415,9 +416,10 @@ fn second_paste_blocked(timeout: Duration) {
     let wait = (busy + INPUT_TIMEOUT).saturating_sub(stalled_from.elapsed());
     thread::sleep(wait);
     writer.send(b"zq9x\n").expect("typing after the stall");
+    let deadline = Instant::now() + HANG;
     loop {
         match rx
-            .recv_timeout(HANG)
+            .recv_timeout(left(deadline))
             .expect("the program never answered the typing after the stall")
         {
             Ok(_) => {}
@@ -521,7 +523,7 @@ fn a_write_blocked_by_a_hung_daemon_ends_the_connection_after_the_stall_wait() {
 fn a_stall_heard_after_the_connection_was_let_go_never_attaches_it_again() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"), None);
-    let mut client = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     client
         .send(b"stty raw -echo; echo ra$((1+1))w; sleep 30\n")
         .expect("send");
@@ -555,7 +557,7 @@ fn a_stall_heard_after_the_connection_was_let_go_never_attaches_it_again() {
 fn a_stall_on_a_taken_over_writer_never_ends_the_client_that_took_over() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"), None);
-    let mut first = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let mut first = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     first
         .send(b"stty raw -echo; echo ra$((1+1))w; sleep 30\n")
         .expect("send");
@@ -610,7 +612,7 @@ fn a_stall_on_a_taken_over_writer_never_ends_the_client_that_took_over() {
 fn a_resize_sets_the_pty_size_and_signals_the_foreground_job() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"), None);
-    let mut client = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     client
         .send(
             b"sh -c 'trap \"echo winch-\\$((1+1))\" WINCH; echo arm-$((3+4)); \

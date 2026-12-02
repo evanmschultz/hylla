@@ -16,7 +16,7 @@ use hylla_sessions::{
     rename, reset_modes, set_owner, watch,
 };
 
-use crate::common::{HANG, hang_bounds};
+use crate::common::{HANG, READ, hang_bounds, left};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 /// How long a closed terminal's processes have after the hang-up.
@@ -115,7 +115,11 @@ fn read_until(client: &mut Client, needle: &str) -> Vec<u8> {
 }
 
 fn listed(socket: &Path, session: &str) -> Listed {
-    list(socket, HANG)
+    listed_within(socket, session, HANG)
+}
+
+fn listed_within(socket: &Path, session: &str, within: Duration) -> Listed {
+    list(socket, within)
         .expect("list")
         .into_iter()
         .find(|l| l.session == session)
@@ -125,7 +129,7 @@ fn listed(socket: &Path, session: &str) -> Listed {
 fn listed_until(socket: &Path, session: &str, ready: impl Fn(&Listed) -> bool) -> Listed {
     let deadline = Instant::now() + HANG;
     loop {
-        let now = listed(socket, session);
+        let now = listed_within(socket, session, left(deadline));
         if ready(&now) {
             return now;
         }
@@ -174,7 +178,7 @@ fn a_session_is_listed_by_its_foreground_program_and_folder() {
     std::fs::create_dir(&sub).unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let before = now_ms();
-    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     client.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut client, "re4dy");
 
@@ -245,7 +249,7 @@ fn control_is_kept_by_the_daemon_across_new_connections() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), HANG).expect("open");
+    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     first.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut first, "re4dy");
     assert_eq!(
@@ -304,7 +308,7 @@ fn a_closed_terminal_is_remembered_until_the_daemon_goes() {
     let mut clients = Vec::new();
     for name in ["dismissed", "hung-up", "kept"] {
         let mut client =
-            Client::open(&daemon.socket, &shell(name, work.path()), HANG).expect("open");
+            Client::open(&daemon.socket, &shell(name, work.path()), READ).expect("open");
         client.send(b"echo re$((2+2))dy\n").unwrap();
         read_until(&mut client, "re4dy");
         clients.push(client);
@@ -330,7 +334,7 @@ fn a_closed_terminal_is_remembered_until_the_daemon_goes() {
     // A new terminal under a closed one's name, once the old one is gone, is
     // not closed.
     let deadline = Instant::now() + HANG;
-    while list(&socket, HANG)
+    while list(&socket, left(deadline))
         .unwrap()
         .iter()
         .any(|l| l.session == "dismissed")
@@ -358,7 +362,7 @@ fn a_handover_keeps_which_terminals_were_closed() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     client.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut client, "re4dy");
     drop(client);
@@ -436,7 +440,7 @@ fn a_reset_reaches_the_viewer_now_and_every_later_replay() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     client
         .send(b"printf '\\033[?1049h\\033[?1002h\\033[?1006h\\033[?25lmo%sse\\n' u\n")
         .unwrap();
@@ -455,7 +459,7 @@ fn a_reset_reaches_the_viewer_now_and_every_later_replay() {
     );
     // That attach took the session over; this client follows by attaching
     // again, as the app does.
-    let mut client = Client::attach(&daemon.socket, "s", HANG).expect("attach");
+    let mut client = Client::attach(&daemon.socket, "s", READ).expect("attach");
 
     assert!(reset_modes(&daemon.socket, "s", HANG).unwrap());
     let deadline = Instant::now() + HANG;
@@ -490,7 +494,7 @@ fn closing_a_terminal_by_number_ends_its_shell_and_everything_in_it() {
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let name = terminals::session_name(7);
-    let mut client = Client::open(&daemon.socket, &shell(&name, work.path()), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell(&name, work.path()), READ).expect("open");
     let pid = client.attached().pid;
     client.send(b"sleep 300 & echo bg-$((1+1)) $!\n").unwrap();
     let seen = String::from_utf8_lossy(&read_until(&mut client, "bg-2 ")).into_owned();
@@ -509,7 +513,12 @@ fn closing_a_terminal_by_number_ends_its_shell_and_everything_in_it() {
         Closed::HungUp { pid }
     );
     let deadline = Instant::now() + HANG;
-    while alive(pid) || alive(child) || !terminals::list(&daemon.socket, HANG).unwrap().0.is_empty()
+    while alive(pid)
+        || alive(child)
+        || !terminals::list(&daemon.socket, left(deadline))
+            .unwrap()
+            .0
+            .is_empty()
     {
         assert!(
             Instant::now() < deadline,
@@ -566,7 +575,7 @@ fn a_nohup_job_dies_with_its_terminal(id: u32, argv: Vec<String>) {
         argv: argv.clone(),
         ..shell(&name, work.path())
     };
-    let mut client = Client::open(&daemon.socket, &open, HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &open, READ).expect("open");
     let pid = client.attached().pid;
     client
         .send(b"nohup sleep 913 >/dev/null 2>&1 & echo bg-$((1+1)) $!\n")
@@ -642,7 +651,7 @@ fn a_handover_keeps_the_name_and_the_start() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
     client.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut client, "re4dy");
     assert!(rename(&daemon.socket, "s", Some("HYLLA - SIG"), NAME_MAX, HANG).unwrap());
@@ -802,7 +811,7 @@ fn a_create_of_a_session_already_there_attaches_nobody_and_takes_nothing_over() 
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), HANG).expect("open");
+    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), READ).expect("open");
 
     let found = Client::create(
         &daemon.socket,
@@ -844,7 +853,7 @@ fn a_handover_keeps_the_space() {
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let spaced = in_space("s", work.path(), "space-7", "HYLLA - BUILD");
-    let mut client = Client::open(&daemon.socket, &spaced, HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &spaced, READ).expect("open");
     client.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut client, "re4dy");
     drop(client);

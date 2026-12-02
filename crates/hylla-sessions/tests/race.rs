@@ -12,7 +12,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use common::{HANG, hang_bounds};
+use common::{HANG, hang_bounds, left};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 
@@ -54,7 +54,7 @@ fn two_daemons_racing_for_a_stale_socket_leave_exactly_one_serving() {
         let deadline = Instant::now() + HANG;
         let served: Vec<_> = settled
             .iter()
-            .map(|rx| rx.recv_timeout(deadline.saturating_duration_since(Instant::now())))
+            .map(|rx| rx.recv_timeout(left(deadline)))
             .collect();
         // Before any assertion, so a failed round leaves no daemon running.
         for mut c in racers {

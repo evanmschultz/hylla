@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use hylla_sessions::proto::{self, Tag};
 use hylla_sessions::{Client, ClientError, Event, Open};
 
-use crate::common::{HANG, hang_bounds};
+use crate::common::{HANG, READ, hang_bounds};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const CHILD_SOCKET: &str = "HYLLA_SESSIONS_TEST_CHILD_SOCKET";
@@ -257,7 +257,7 @@ fn a_shell_outlives_a_client_killed_mid_frame() {
     thread::sleep(Duration::from_millis(300));
     assert!(alive(pid), "shell {pid} died with its SIGKILLed client");
 
-    let mut next = Client::open(&daemon.socket, &shell("main"), HANG).expect("reopen");
+    let mut next = Client::open(&daemon.socket, &shell("main"), READ).expect("reopen");
     let replay = String::from_utf8_lossy(next.replay()).into_owned();
     assert_eq!(
         (next.attached().pid, next.attached().created),
@@ -275,11 +275,11 @@ fn a_second_client_takes_the_session_over_and_the_first_is_told() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
 
-    let mut first = Client::open(&daemon.socket, &shell("main"), HANG).expect("first");
+    let mut first = Client::open(&daemon.socket, &shell("main"), READ).expect("first");
     first.send(b"echo one-$((0+1))\n").expect("send");
     read_until(&mut first, "one-1");
 
-    let mut second = Client::open(&daemon.socket, &shell("main"), HANG).expect("second");
+    let mut second = Client::open(&daemon.socket, &shell("main"), READ).expect("second");
     assert_eq!(
         (second.attached().pid, second.attached().created),
         (first.attached().pid, false)
@@ -314,7 +314,7 @@ fn reopening_a_name_after_its_shell_exits_starts_a_new_shell() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
 
-    let mut client = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     let old = client.attached().pid;
     client.send(b"exit 0\n").expect("send");
     assert_eq!(wait_exit(&mut client).map(|e| e.code), Some(Some(0)));
@@ -334,7 +334,7 @@ fn reopening_a_name_after_its_shell_exits_starts_a_new_shell() {
             .expect("dismiss")
     );
 
-    let mut again = Client::open(&daemon.socket, &shell("main"), HANG).expect("reopen");
+    let mut again = Client::open(&daemon.socket, &shell("main"), READ).expect("reopen");
     assert!(
         again.attached().created && again.attached().pid != old,
         "reopen attached the dead shell: {:?}",
@@ -369,7 +369,7 @@ fn replay_then_live_output_has_no_gap_and_no_overlap() {
         ..shell("main")
     };
 
-    let mut writer = Client::open(&daemon.socket, &open, HANG).expect("open");
+    let mut writer = Client::open(&daemon.socket, &open, READ).expect("open");
     // The terminal echoes input the moment it arrives, so a loop sent before
     // the first prompt puts that prompt on the first counter's line (`$ n1`),
     // and the check below would read that as a lost start.
@@ -385,7 +385,7 @@ fn replay_then_live_output_has_no_gap_and_no_overlap() {
     drop(writer);
 
     for attempt in 0..40 {
-        let mut client = Client::open(&daemon.socket, &open, HANG).expect("attach");
+        let mut client = Client::open(&daemon.socket, &open, READ).expect("attach");
         assert!(!client.attached().truncated, "ring too small for the check");
         let mut stream = client.replay().to_vec();
         let mut live = 0;
@@ -424,7 +424,7 @@ fn a_session_stays_attachable_after_more_output_than_one_frame_holds() {
         ..shell("big")
     };
 
-    let mut client = match Client::open(&daemon.socket, &open, HANG) {
+    let mut client = match Client::open(&daemon.socket, &open, READ) {
         // Refusing the declaration up front is a correct answer.
         Err(ClientError::Refused(_)) => return,
         other => other.expect("open"),
@@ -485,7 +485,7 @@ fn running_out_of_descriptors_does_not_kill_the_daemon_or_its_shells() {
         });
     }
     let mut daemon = Daemon::start_with(&dir.path().join("s.sock"), cmd);
-    let mut keep = Client::open(&daemon.socket, &shell("keep"), HANG).expect("open");
+    let mut keep = Client::open(&daemon.socket, &shell("keep"), READ).expect("open");
     let pid = keep.attached().pid;
 
     let mut idle = Vec::new();
@@ -513,7 +513,7 @@ fn running_out_of_descriptors_does_not_kill_the_daemon_or_its_shells() {
 fn the_exit_reaches_the_client_while_a_background_job_holds_the_pty() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut client = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     let shell_pid = client.attached().pid;
     // The job outlives the hang guard many times over, so an exit heard within
     // the guard came while the job still held the PTY.
@@ -538,7 +538,7 @@ fn the_shells_last_output_arrives_before_its_exit_while_a_background_job_holds_t
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     for attempt in 0..20 {
         let mut client =
-            Client::open(&daemon.socket, &shell(&format!("s{attempt}")), HANG).expect("open");
+            Client::open(&daemon.socket, &shell(&format!("s{attempt}")), READ).expect("open");
         let shell_pid = client.attached().pid;
         wait_prompt(&mut client);
         // More output than a PTY queues, so the last of it is still in the

@@ -2,7 +2,7 @@
 
 #![cfg(unix)]
 
-use crate::common::{self, HANG, hang_bounds};
+use crate::common::{self, HANG, READ, hang_bounds};
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -135,7 +135,7 @@ fn a_shell_outlives_its_client_and_the_next_client_gets_the_replay() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
 
-    let mut first = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let mut first = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     let pid = first.attached().pid;
     assert!(first.attached().created);
     first.send(b"echo mark-$((40+2))\n").expect("send");
@@ -146,7 +146,7 @@ fn a_shell_outlives_its_client_and_the_next_client_gets_the_replay() {
     thread::sleep(Duration::from_millis(200));
     assert!(alive(pid), "shell {pid} died with its client");
 
-    let mut second = Client::open(&daemon.socket, &shell("main"), HANG).expect("reopen");
+    let mut second = Client::open(&daemon.socket, &shell("main"), READ).expect("reopen");
     let replay = String::from_utf8_lossy(second.replay()).into_owned();
     assert_eq!(
         (
@@ -263,7 +263,7 @@ fn a_signal_to_the_launchers_process_group_reaches_neither_the_daemon_nor_its_sh
         assert!(Instant::now() < deadline, "daemon never listened");
         thread::sleep(Duration::from_millis(10));
     }
-    let mut client = Client::open(&socket, &shell("main"), HANG).expect("open");
+    let mut client = Client::open(&socket, &shell("main"), READ).expect("open");
     let shell_pid = client.attached().pid;
 
     // SAFETY: killpg(2) on the group this test just created.
@@ -300,7 +300,7 @@ fn a_cut_replay_opens_in_the_modes_the_session_is_in() {
         ..shell("fullscreen")
     };
 
-    let mut first = Client::open(&daemon.socket, &open, HANG).expect("open");
+    let mut first = Client::open(&daemon.socket, &open, READ).expect("open");
     read_until(&mut first, "drawn-42");
     drop(first);
     let second = Client::open(&daemon.socket, &open, HANG).expect("reopen");
@@ -341,7 +341,7 @@ fn a_replay_says_the_size_each_part_was_drawn_at() {
     };
     let typed = "i=0; while [ $i -lt 2 ]; do i=$((i+1)); echo tick-$i; done";
 
-    let mut first = Client::open(&daemon.socket, &open, HANG).expect("open");
+    let mut first = Client::open(&daemon.socket, &open, READ).expect("open");
     read_until(&mut first, "P> ");
     first.send(format!("{typed}\r").as_bytes()).expect("send");
     read_until(&mut first, "tick-2");
@@ -395,7 +395,7 @@ fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
         "{status} {stderr}"
     );
 
-    let mut client = Client::open(&socket, &shell("doomed"), HANG).expect("open");
+    let mut client = Client::open(&socket, &shell("doomed"), READ).expect("open");
     client.send(b"echo up-$((1+1))\n").expect("send");
     read_until(&mut client, "up-2");
 
@@ -499,7 +499,7 @@ fn a_daemon_launched_with_sigchld_ignored_still_reports_the_exit_code() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    let mut client = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     client.send(b"echo up-$((1+1))\n").expect("send");
     read_until(&mut client, "up-2");
     client.send(b"exit 7\n").expect("send");

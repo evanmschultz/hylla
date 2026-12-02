@@ -20,7 +20,7 @@ use hylla_sessions::launch::responsible_for;
 use hylla_sessions::serve::{APP_ARG, PROGRAM};
 use hylla_sessions::{Client, ClientError, Handover, Open, identify, list};
 
-use crate::common::{HANG, hang_bounds};
+use crate::common::{HANG, hang_bounds, left};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 
@@ -194,7 +194,7 @@ impl Drop for Moved {
 fn moved_from(socket: &Path, old: u32) -> Moved {
     let deadline = Instant::now() + HANG;
     loop {
-        if let Ok(identity) = identify(socket, HANG)
+        if let Ok(identity) = identify(socket, left(deadline))
             && identity.pid != old
         {
             return Moved(identity.pid);

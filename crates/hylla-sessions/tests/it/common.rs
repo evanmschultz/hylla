@@ -4,13 +4,30 @@ use std::io::{BufRead, BufReader};
 use std::process::Child;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A hang guard, not a performance claim: every wait it bounds ends on its own
 /// event (a reply, the bytes looked for, an exit), and only a hang lasts this
 /// long. It stays under nextest's slow-timeout, so a hang fails with the
 /// test's own words.
 pub const HANG: Duration = Duration::from_secs(60);
+
+/// The bound on one read of a client that a loop reads until its own [`HANG`]
+/// deadline. A read that starts just before that deadline still ends at
+/// HANG + READ = 80 s, inside nextest's 90 s kill, so the loop's own panic
+/// prints and the test's daemon is dropped. It is a hang guard too: every read
+/// it bounds ends on its own event.
+#[allow(dead_code, reason = "the race binary opens no client")]
+pub const READ: Duration = Duration::from_secs(20);
+
+/// What is left of `deadline`, as the bound of one call inside a loop that
+/// checks it, so no single call outlasts the loop. Never zero: a socket
+/// refuses a zero timeout.
+pub fn left(deadline: Instant) -> Duration {
+    deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(1))
+}
 
 /// The daemon's three client bounds, each at [`HANG`], for a test that is
 /// about none of them: the daemon never drops a client because the machine ran

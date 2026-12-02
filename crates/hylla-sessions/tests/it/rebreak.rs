@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use hylla_sessions::proto::REPLAY_CHUNK;
 use hylla_sessions::{Client, ClientError, Event, Open};
 
-use crate::common::{HANG, hang_bounds};
+use crate::common::{HANG, READ, hang_bounds, left};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 
@@ -196,7 +196,7 @@ fn a_replay_of_several_frames_reaches_the_client_whole() {
     let flood = REPLAY_CHUNK * 5 / 2;
     let open = shell("multi", REPLAY_CHUNK * 3);
 
-    let mut first = Client::open(&daemon.socket, &open, HANG).expect("open");
+    let mut first = Client::open(&daemon.socket, &open, READ).expect("open");
     first
         .send(
             format!("head -c {flood} /dev/zero | tr '\\0' x; echo; echo end-$((3*3))\n").as_bytes(),
@@ -208,7 +208,7 @@ fn a_replay_of_several_frames_reaches_the_client_whole() {
     );
     drop(first);
 
-    let mut again = Client::open(&daemon.socket, &open, HANG).expect("reattach");
+    let mut again = Client::open(&daemon.socket, &open, READ).expect("reattach");
     let replay = again.replay();
     let attached = again.attached();
     assert_eq!(
@@ -289,7 +289,7 @@ fn a_daemon_whose_stderr_reader_is_gone_before_it_starts_still_serves() {
     };
     let deadline = Instant::now() + HANG;
     let served = loop {
-        if let Ok(client) = Client::open(&socket, &shell("s", 1024), HANG) {
+        if let Ok(client) = Client::open(&socket, &shell("s", 1024), left(deadline)) {
             break Some(client);
         }
         if !daemon.running() || Instant::now() > deadline {
@@ -323,7 +323,7 @@ fn stuck_client_then_reattach(stderr: Stderr) -> Result<(), String> {
     if !daemon.running() {
         return Err("the daemon exited when it dropped the stuck client".into());
     }
-    let mut next = Client::open(&daemon.socket, &open, HANG).map_err(|e| format!("{e}"))?;
+    let mut next = Client::open(&daemon.socket, &open, READ).map_err(|e| format!("{e}"))?;
     if (next.attached().pid, next.attached().created) != (pid, false) {
         return Err(format!("attached {:?}, not shell {pid}", next.attached()));
     }
