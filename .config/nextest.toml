@@ -84,10 +84,19 @@ threads-required = 4
 timing = { max-threads = 1 }
 deadline = { max-threads = 1 }
 
-# The board-size budgets: the 3500-card read budget and the write cost take 40 to 70 s under load,
-# close to the kill; the 500-card read and the seed check share their fixture.
+# The board-size read budgets: the rows and steps each hot read and keyword search reads, on boards
+# of up to 3,500 cards. The same module's ratchets on the bytes and rows a write stores, and its
+# seed check, run in every round.
 [[profile.default.overrides]]
-filter = 'package(=hylla-work) & binary(=it) & test(/^board_size_budget::/)'
+filter = '''package(=hylla-work) & binary(=it) & (
+    test(=board_size_budget::each_hot_read_stays_within_its_row_budget_at_500_cards)
+    | test(=board_size_budget::each_hot_read_stays_within_its_row_budget_at_3500_cards)
+    | test(=board_size_budget::a_compact_keyword_search_reads_its_one_card_at_any_board_size)
+    | test(=board_size_budget::a_compact_keyword_page_reads_its_own_cards_alone_at_any_board_size)
+    | test(=board_size_budget::a_legacy_prefix_search_also_reads_a_row_whose_stored_uuid_begins_with_the_typed_characters)
+    | test(=board_size_budget::a_search_that_finds_nothing_costs_the_same_whatever_the_threads_hold)
+    | test(=board_size_budget::short_prefix_search_cost_on_each_format)
+)'''
 test-group = 'timing'
 
 # Deadline: each search must answer within 2 s while work.db is held.

@@ -5,7 +5,9 @@
 # signing requirement, the commit order, the install script's match, and that main hands the unpacked parts to
 # stable-install.sh only when all of them pass, and removes its temporary folder on every way out.
 # Also the push paths of .github/workflows/app-update.yml: every crate the `hylla` program or the
-# Mac app is built from starts a build, and docs, rules, tooling and the phone do not.
+# Mac app is built from starts a build, and docs, rules, tooling and the phone do not. And the
+# re-pack of its step "Import the signing certificate", run with this Mac's /usr/bin/openssl on a
+# throwaway .p12 made by the test, and that the step passes no password as an argument.
 # Plain bash on macOS; it needs what the script needs (shasum, ditto, xattr, plutil, codesign, csreq,
 # git, perl). Stand-ins replace the download (`fetch_release`), the installed app's version, the
 # signature check (`codesign`) and the install itself (`run_install`); main's history is two
@@ -501,6 +503,87 @@ t_the_push_paths_skip_docs_rules_tooling_and_the_phone() (
     app/tests/e2e/x.spec.ts app/docs/x.md app/src-tauri/tests/it/main.rs; do
     built_from "$f" && fail "$f starts a build"
   done
+  true
+)
+
+# The run block of the workflow's step "Import the signing certificate", unindented.
+import_step() {
+  # shellcheck disable=SC2016
+  perl -ne '
+    if (/^            - name: Import the signing certificate\s*$/) { $in = 1; next }
+    if ($in && /^            - name:/) { $in = 0 }
+    next unless $in;
+    if (/^              run: \|\s*$/) { $run = 1; next }
+    if ($run) { s/^ {18}//; print }' "$WORKFLOW"
+}
+
+# shellcheck disable=SC2016
+# The step's lines from the decode of the secret to the removal of the re-packed key, run as the
+# runner runs them, against a throwaway .p12 made here with the same /usr/bin/openssl.
+run_repack() (
+  local block
+  block="$(import_step | sed -n '/^printf .*APPLE_CERTIFICATE.*base64 -D/,/^rm -f "\$dir\/keys.pem"$/p')"
+  test -n "$block" || { echo "the step holds no decode-to-re-pack lines"; exit 98; }
+  export dir="$CASE/signing" KC_PASSWORD=kc-throwaway APPLE_CERTIFICATE_PASSWORD="$2"
+  APPLE_CERTIFICATE="$(base64 < "$1")"
+  export APPLE_CERTIFICATE
+  mkdir -p "$dir"
+  bash -euo pipefail -c "$block"
+)
+
+make_p12() { # make_p12 <out> [nocert]
+  /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -keyout "$CASE/key.pem" -out "$CASE/cert.pem" \
+    -days 1 -subj "/CN=Throwaway Test" 2>/dev/null || exit 99
+  if test "${2:-}" = nocert; then
+    P12PASS=given-throwaway /usr/bin/openssl pkcs12 -export -nocerts -inkey "$CASE/key.pem" \
+      -passout env:P12PASS -out "$1" || exit 99
+  else
+    P12PASS=given-throwaway /usr/bin/openssl pkcs12 -export -inkey "$CASE/key.pem" -in "$CASE/cert.pem" \
+      -passout env:P12PASS -out "$1" || exit 99
+  fi
+}
+
+t_the_signing_import_repacks_a_p12_under_the_keychain_password() (
+  setup
+  make_p12 "$CASE/given.p12"
+  run_repack "$CASE/given.p12" given-throwaway > "$CASE/out" 2>&1 || fail "the re-pack failed: $(cat "$CASE/out")"
+  test -f "$CASE/signing/signing.p12" || fail "no signing.p12"
+  test ! -e "$CASE/signing/given.p12" || fail "the given .p12 stays"
+  test ! -e "$CASE/signing/keys.pem" || fail "the opened key stays"
+  KC=kc-throwaway /usr/bin/openssl pkcs12 -in "$CASE/signing/signing.p12" -passin env:KC -nodes \
+    > "$CASE/pem" 2>/dev/null || fail "signing.p12 does not open with the keychain password"
+  grep -q 'BEGIN CERTIFICATE' "$CASE/pem" || fail "signing.p12 holds no certificate"
+  grep -q 'PRIVATE KEY' "$CASE/pem" || fail "signing.p12 holds no key"
+)
+
+t_the_signing_import_names_the_cause_when_it_fails() (
+  setup
+  make_p12 "$CASE/given.p12"
+  run_repack "$CASE/given.p12" wrong > "$CASE/out" 2>&1 && fail "a wrong password passed"
+  grep -q '^::error::the secret APPLE_CERTIFICATE could not be opened' "$CASE/out" || fail "wrong password: $(cat "$CASE/out")"
+  make_p12 "$CASE/keyonly.p12" nocert
+  rm -rf "$CASE/signing"
+  run_repack "$CASE/keyonly.p12" given-throwaway > "$CASE/out" 2>&1 && fail "a .p12 with no certificate passed"
+  grep -q '^::error::the .p12 opened but could not be packed again' "$CASE/out" || fail "no certificate: $(cat "$CASE/out")"
+)
+
+# The stored password is never an argument: it reaches openssl only by name (env:), and the
+# keychain's own password only by name or on the input of `security -i`. No openssl reads a pipe:
+# `pkcs12 -export` reads its input twice.
+# shellcheck disable=SC2016
+t_the_signing_import_keeps_passwords_out_of_arguments() (
+  local step line
+  step="$(import_step)"
+  test -n "$step" || fail "the workflow has no step Import the signing certificate"
+  grep -q 'APPLE_CERTIFICATE_PASSWORD}\|\$APPLE_CERTIFICATE_PASSWORD' <<< "$step" && fail "the stored password is expanded in the step"
+  while IFS= read -r line; do
+    case "$line" in
+      'KC_PASSWORD="$(/usr/bin/openssl rand -hex 32)"' | with_password\ \"*) ;;
+      *) fail "the keychain password is expanded outside with_password: $line" ;;
+    esac
+  done < <(grep -F '$KC_PASSWORD' <<< "$step")
+  grep -qE '\|[[:space:]]*(/usr/bin/)?openssl' <<< "$step" && fail "an openssl reads a pipe"
+  grep -q 'pkcs12 -export -in ' <<< "$step" || fail "the re-pack names no input file"
   true
 )
 
