@@ -1,6 +1,6 @@
 /**
- * The graph pane's flow: what calls one node and what it calls, one hop each
- * way, read by `flowView` and drawn by {@link FlowPane}.
+ * The graph pane's flow: the nodes one node links to by the chosen edges,
+ * one hop each way, read by `flowView` and drawn by {@link FlowPane}.
  *
  * The focus and the selection are two things. The focus is the node the flow
  * is centred on; the selection is the store's, which the info box shows. On
@@ -12,10 +12,17 @@
  * The pane keeps its own pin. A box selected here is a new selection, so the
  * map's pin goes with the old one, as after any pick off the map.
  *
+ * The mode says which edges the flow follows: calls, every dependency verb,
+ * or containment. It is kept on this device, and a new mode is one new read
+ * around the same focus while the last drawing stays. Each answer carries
+ * the mode it was read in, so its words name its own edges while a read in
+ * another mode runs.
+ *
  * The flow reads again when the graph's head moves. With no scope yet, or
  * no node picked, one line says so and nothing is read.
  */
 
+import { CodeFlowModeChoice } from "@/features/flow/CodeFlowModeChoice";
 import { FlowPane, type FlowPaneWords } from "@/features/flow/FlowPane";
 import {
   CODE_NOUNS,
@@ -30,6 +37,7 @@ import {
 import type { AppStore } from "@/lib/appStore";
 import {
   type CodeFlow,
+  type CodeFlowMode,
   createHyllaClient,
   type HyllaClient,
   type Scope,
@@ -43,19 +51,44 @@ import {
   useState,
 } from "react";
 import { useGraphStore } from "./store";
-import { useGraphFlowDirection } from "./useGraphPaneLayout";
+import { useGraphFlowDirection, useGraphFlowMode } from "./useGraphPaneLayout";
 
 export const PICK_A_NODE =
-  "Pick a node to trace its calls: search for it, or pick it in the Graph layout.";
+  "Pick a node to trace its flow: search for it, or pick it in the Graph layout.";
 export const NO_SCOPE =
   "The graph's scope is not known yet, so there is no flow to read.";
 export const MISSING_NODE = "The picked node is not in the graph at this time.";
 export const NO_NODES = "There are no nodes here to show.";
-
-export const CODE_FLOW_READ_WORDS: FlowReadWords = {
+/** Said under the status when a Calls answer holds the focus, no call, and
+ * no cut. The core leaves out a call to a node absent at the pinned time, so
+ * the line speaks of the graph, not of what is stored. */
+export const NO_CALLS = "No calls to or from this node are in the graph.";
+/** Said while the kept mode is read: no mode is known yet. */
+export const READING_MODE: FlowReadWords = {
   none: PICK_A_NODE,
-  loading: "Reading the node's calls…",
-  failed: "Could not read the node's calls",
+  loading: "Reading the node's flow…",
+  failed: "Could not read the node's flow",
+};
+
+/** Each mode's read words; one object a mode, so a read's words stay put. */
+export const CODE_FLOW_READ_WORDS: Readonly<
+  Record<CodeFlowMode, FlowReadWords>
+> = {
+  calls: {
+    none: PICK_A_NODE,
+    loading: "Reading the node's calls…",
+    failed: "Could not read the node's calls",
+  },
+  deps: {
+    none: PICK_A_NODE,
+    loading: "Reading the node's dependencies…",
+    failed: "Could not read the node's dependencies",
+  },
+  contains: {
+    none: PICK_A_NODE,
+    loading: "Reading what contains the node and what it contains…",
+    failed: "Could not read what contains the node and what it contains",
+  },
 };
 
 export const CODE_FLOW_WORDS: FlowPaneWords = {
@@ -64,18 +97,34 @@ export const CODE_FLOW_WORDS: FlowPaneWords = {
   layoutFailed: "Could not lay out the nodes",
 };
 
-/** No choice of the caller's changes the mapping, so its key never moves. */
-export const CODE_FLOW_MAPPING: FlowMapping<CodeFlow> = {
+/** One answer, with the mode it was read in. */
+export interface CodeFlowAnswer {
+  readonly mode: CodeFlowMode;
+  readonly flow: CodeFlow;
+}
+
+/** No choice of the caller's changes the mapping, so its key never moves:
+ * the mode an answer is said in travels with the answer. */
+export const CODE_FLOW_MAPPING: FlowMapping<CodeFlowAnswer> = {
   key: () => "code",
-  state: (flow) => {
-    if (flow === null || flow.missing_focus)
+  state: (answer) => {
+    if (answer === null || answer.flow.missing_focus)
       return { state: "missing", words: MISSING_NODE };
+    const { mode, flow } = answer;
     if (flow.nodes.length === 0) return { state: "empty", words: NO_NODES };
+    const leftOut = codeFlowLeftOut(flow, mode);
+    // In Calls every edge of the answer is a call; a cut may hide some.
+    const noCalls =
+      mode === "calls" &&
+      flow.edges.length === 0 &&
+      leftOut.length === 0 &&
+      flow.truncation.capped_hubs.length === 0;
     return {
       state: "ready",
       input: fromCodeFlow(flow),
-      leftOut: codeFlowLeftOut(flow),
+      leftOut,
       error: null,
+      ...(noCalls ? { note: NO_CALLS } : {}),
     };
   },
 };
@@ -86,17 +135,22 @@ const HOPS = 1;
 export function CodeFlowPane({
   client,
   store,
+  touch = false,
 }: {
   /** Injected client (tests); defaults to auto-detect. */
   readonly client?: HyllaClient;
-  /** Where the direction is kept, as for {@link useGraphFlowDirection}. */
+  /** Where the direction and the mode are kept, as for
+   * {@link useGraphFlowDirection}. */
   readonly store?: AppStore | null;
+  /** Choices a finger presses: 44 px at least. */
+  readonly touch?: boolean;
 }): ReactElement {
   const scope = useGraphStore((s) => s.scope);
   const selection = useGraphStore((s) => s.selection);
   const select = useGraphStore((s) => s.select);
   const head = useGraphStore((s) => s.head);
   const [direction, setDirection] = useGraphFlowDirection(store);
+  const [mode, setMode, modeKnown] = useGraphFlowMode(store);
   const [focus, setFocus] = useState<string | null>(selection);
   const scopeKey = scope === null ? null : JSON.stringify(scope);
   // Dropped in the render that sees the new scope, so no read asks the new
@@ -116,27 +170,31 @@ export function CodeFlowPane({
   }, [selection]);
 
   const api = useMemo(() => client ?? createHyllaClient(), [client]);
-  // The read is one function per scope, and the focus is read when it runs:
-  // a new focus is a new version of the same read, so the last drawing stays
-  // until its answer comes.
+  // The read is one function per scope, and the focus and the mode are read
+  // when it runs: a new focus or mode is a new version of the same read, so
+  // the last drawing stays until its answer comes.
   const focusRef = useRef(focus);
   focusRef.current = focus;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const picked = focus !== null;
   const read = useMemo(() => {
     if (scopeKey === null || !picked) return null;
     const at = JSON.parse(scopeKey) as Scope;
-    return async () => {
+    return async (): Promise<CodeFlowAnswer | null> => {
       const centre = focusRef.current;
       if (centre === null) return null;
-      return api.flowView({
+      const asked = modeRef.current;
+      const flow = await api.flowView({
         scope: at,
         request: {
           focus: centre,
-          mode: "calls",
+          mode: asked,
           hops_up: HOPS,
           hops_down: HOPS,
         },
       });
+      return { mode: asked, flow };
     };
   }, [api, scopeKey, picked]);
   // A head stored again with the same values moves nothing.
@@ -146,9 +204,11 @@ export function CodeFlowPane({
       : `${head.node_count}/${head.edge_count}/${head.max_snapshot}`;
   const flow = useFlowRead(
     read,
-    CODE_FLOW_READ_WORDS,
+    modeKnown ? CODE_FLOW_READ_WORDS[mode] : READING_MODE,
     CODE_FLOW_MAPPING,
-    JSON.stringify([headKey, focus]),
+    JSON.stringify([headKey, focus, mode]),
+    // Held while the kept mode is read, so no read runs in the fallback mode.
+    !modeKnown,
   );
 
   const onSelect = useCallback(
@@ -181,9 +241,13 @@ export function CodeFlowPane({
           label="Code flow"
           direction={direction}
           onDirectionChange={setDirection}
+          touch={touch}
           onOpen={onOpen}
           onSelect={onSelect}
           selected={selection}
+          choices={
+            <CodeFlowModeChoice value={mode} onChange={setMode} touch={touch} />
+          }
         />
       )}
     </div>
