@@ -237,8 +237,8 @@ filter = '''package(=hylla-work) & (
 test-group = 'timing'
 
 [[profile.default.overrides]]
-filter = '''package(=hylla-cli) & (
-    binary(=ingest_mcp_measure) | binary(=ingest_row_measure) | binary(=serve_start_measure)
+filter = '''package(=hylla-cli) & binary(=it) & (
+    test(/^ingest_mcp_measure::/) | test(/^ingest_row_measure::/) | test(/^serve_start_measure::/)
 )'''
 test-group = 'timing'
 
@@ -316,31 +316,27 @@ threads-required = 2
 
 # A real `hylla ingest`, whose shipped declarations start the fixture's language servers.
 [[profile.default.overrides]]
-filter = '''package(=hylla-cli) & (
-    binary(=fresh_install_e2e)
-    | binary(=ingest_seeds_declarations)
-    | binary(=ingest_ts_readiness)
-    | binary(=serve_prompt_profile_pin)
+filter = '''package(=hylla-cli) & binary(=it) & (
+    test(/^fresh_install_e2e::/)
+    | test(/^ingest_seeds_declarations::/)
+    | test(/^ingest_ts_readiness::/)
+    | test(/^serve_prompt_profile_pin::/)
 )'''
 threads-required = 2
 
 # `hylla_test_support::build_scripted_*_agent` runs `cargo build` for its agent binary when it is
 # older than its source.
 [[profile.default.overrides]]
-filter = '''package(=hylla-cli) & (
-    binary(=one_node_agents)
-    | binary(=scripted_agent_drain)
-    | (binary(=workflow_run_command) & (
-        test(=a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path)
-        | test(=a_fresh_install_runs_enrich_through_the_seeded_route_with_its_model_in_argv)
-        | test(=a_fresh_install_runs_the_shipped_enrichment_definition_by_name)
-        | test(=live_seeded_enrichment_route_runs_real_claude_on_subscription)
-    ))
-    | (binary(=workflow_run_executes) & (
-        test(=a_run_completes_with_no_lagom_anywhere_on_path)
-        | test(=the_host_placeholder_serves_through_the_running_binary_with_nothing_on_path)
-        | test(=a_step_agent_without_the_embedding_key_uses_its_card_through_its_server)
-    ))
+filter = '''package(=hylla-cli) & binary(=it) & (
+    test(/^one_node_agents::/)
+    | test(/^scripted_agent_drain::/)
+    | test(=workflow_run_command::a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path)
+    | test(=workflow_run_command::a_fresh_install_runs_enrich_through_the_seeded_route_with_its_model_in_argv)
+    | test(=workflow_run_command::a_fresh_install_runs_the_shipped_enrichment_definition_by_name)
+    | test(=workflow_run_command::live_seeded_enrichment_route_runs_real_claude_on_subscription)
+    | test(=workflow_run_executes::a_run_completes_with_no_lagom_anywhere_on_path)
+    | test(=workflow_run_executes::the_host_placeholder_serves_through_the_running_binary_with_nothing_on_path)
+    | test(=workflow_run_executes::a_step_agent_without_the_embedding_key_uses_its_card_through_its_server)
 )'''
 threads-required = 2
 
