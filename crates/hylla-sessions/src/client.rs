@@ -2405,12 +2405,13 @@ mod tests {
     }
 
     /// Cuts a write on the client's first connection, with `margin` as its
-    /// stall wait, and follows the move that comes after: returns both halves.
+    /// stall wait, and follows the move that comes after: returns both halves
+    /// and a time by which the stall wait was armed.
     fn cut_then_followed(
         socket: &std::path::Path,
         cut: &std::sync::mpsc::Sender<()>,
         margin: Duration,
-    ) -> (Reader, Writer) {
+    ) -> (Reader, Writer, Instant) {
         let client = Client::open(socket, &shell(), Duration::from_millis(300)).unwrap();
         let Parts {
             mut reader,
@@ -2423,9 +2424,11 @@ mod tests {
             writer.send(&vec![b'x'; 8 << 20]),
             Err(ClientError::NoReply { .. })
         ));
+        // The send arms the stall wait before it returns.
+        let armed = Instant::now();
         cut.send(()).unwrap();
         assert_eq!(reader.next_event().unwrap(), Event::Output(b"hi".to_vec()));
-        (reader, writer)
+        (reader, writer, armed)
     }
 
     /// A write cut on the old connection marks only that connection: once a
@@ -2436,7 +2439,7 @@ mod tests {
             let (tag, typed) = proto::read_frame(&mut new).unwrap().unwrap();
             assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"after"[..]));
         });
-        let (_reader, mut writer) = cut_then_followed(&socket, &cut, Duration::from_secs(5));
+        let (_reader, mut writer, _) = cut_then_followed(&socket, &cut, Duration::from_secs(5));
         let after = writer.send(b"after");
         assert!(after.is_ok(), "input after the move: {after:?}");
         daemon.join().unwrap();
@@ -2446,14 +2449,21 @@ mod tests {
     /// move landed, never ends the connection the move put in place.
     #[test]
     fn a_stall_wait_armed_before_a_move_never_ends_the_new_connection() {
-        let wait = Duration::from_millis(400);
+        // Long enough that only a hung runner has the wait end before the
+        // move lands; the move landing is awaited, never slept for.
+        let wait = Duration::from_secs(3);
+        let (late, send_late) = std::sync::mpsc::channel::<()>();
         let (_dir, socket, cut, daemon) = moves_after_a_cut(move |mut new| {
-            thread::sleep(wait * 3);
+            send_late.recv().unwrap();
             // A connection ended meanwhile fails this write; the reading
             // half then says what it heard.
             let _ = proto::write_frame(&mut new, Tag::Output, b"late");
         });
-        let (mut reader, _writer) = cut_then_followed(&socket, &cut, wait);
+        let (mut reader, _writer, armed) = cut_then_followed(&socket, &cut, wait);
+        // The move has landed; the stall wait has ended once this passes.
+        let ended = armed + wait + Duration::from_millis(500);
+        thread::sleep(ended.saturating_duration_since(Instant::now()));
+        late.send(()).unwrap();
         let heard = reader.next_event();
         daemon.join().unwrap();
         assert_eq!(heard.unwrap(), Event::Output(b"late".to_vec()));
