@@ -92,7 +92,9 @@ impl Entry {
                 }),
                 None,
             ),
-            Err(e @ Error::Pending { .. }) => ("pending", None, Some(first_line(&e.to_string()))),
+            Err(e @ (Error::Pending { .. } | Error::WaitedOut { .. })) => {
+                ("pending", None, Some(first_line(&e.to_string())))
+            }
             Err(e) => ("failed", None, Some(first_line(&e.to_string()))),
         };
         let here = cwd.and_then(|c| Here::find(c).ok());
@@ -243,6 +245,32 @@ pub fn rfc3339(secs: u64) -> String {
     )
 }
 
+/// The Unix seconds of `text` in the one form [`rfc3339`] writes, `YYYY-MM-DDTHH:MM:SSZ`;
+/// `None` for any other text, a date or time that does not exist, and a time before 1970.
+pub fn secs_of_rfc3339(text: &str) -> Option<u64> {
+    let shaped = text.len() == 20
+        && text.bytes().enumerate().all(|(i, c)| match i {
+            4 | 7 => c == b'-',
+            10 => c == b'T',
+            13 | 16 => c == b':',
+            19 => c == b'Z',
+            _ => c.is_ascii_digit(),
+        });
+    if !shaped {
+        return None;
+    }
+    let num = |at: std::ops::Range<usize>| text[at].parse::<u32>().ok();
+    let day = days_from_civil(i64::from(num(0..4)?), num(5..7)?, num(8..10)?);
+    let time = num(11..13)? * 3600 + num(14..16)? * 60 + num(17..19)?;
+    let secs = u64::try_from(day)
+        .ok()?
+        .checked_mul(86_400)?
+        .checked_add(u64::from(time))?;
+    // A month 13 or an hour 24 still adds up to some time: only the text that time writes back
+    // as is a real one.
+    (rfc3339(secs) == text).then_some(secs)
+}
+
 /// Days since 1970-01-01 of the proleptic Gregorian date `y`-`m`-`d`; the inverse of [`civil`].
 /// xtask holds the same rule (`nightly_timer::days_from_civil`); a change updates both.
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
@@ -288,6 +316,30 @@ mod tests {
         assert_eq!(day_file(1_709_251_199), "2024-02-29.jsonl");
         assert_eq!(day_file(1_709_251_200), "2024-03-01.jsonl");
         assert_eq!(rfc3339(1_709_251_199), "2024-02-29T23:59:59Z");
+    }
+
+    #[test]
+    fn a_utc_time_in_the_written_form_reads_back_as_its_seconds() {
+        // Each case: the text, and the seconds it reads as.
+        for (text, want) in [
+            ("1970-01-01T00:00:00Z", Some(0)),
+            ("2024-02-29T23:59:59Z", Some(1_709_251_199)),
+            ("2026-12-02T20:31:05Z", Some(1_796_243_465)),
+            ("2023-02-29T00:00:00Z", None),
+            ("2026-13-01T00:00:00Z", None),
+            ("2026-12-02T24:00:00Z", None),
+            ("2026-12-02T20:60:00Z", None),
+            ("0001-01-01T00:00:00Z", None),
+            ("2026-12-02T20:31:05.5Z", None),
+            ("2026-12-02T20:31:05+00:00", None),
+            ("2026-12-02 20:31:05Z", None),
+            ("", None),
+        ] {
+            assert_eq!(secs_of_rfc3339(text), want, "{text}");
+            if let Some(secs) = want {
+                assert_eq!(rfc3339(secs), text, "{text}");
+            }
+        }
     }
 
     #[test]

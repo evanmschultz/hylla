@@ -305,23 +305,23 @@ pub fn github_slug(title: &str) -> String {
 }
 
 /// The anchors of a file's headings, `titles` in document order: each
-/// [`github_slug`], and a repeat of an earlier one with `-1`, `-2`, … added.
+/// [`github_slug`], and a repeat of a name already taken with `-1`, `-2`, …
+/// added, counted per original slug and skipping every name taken so far,
+/// generated ones too (github-slugger's rule).
 pub fn github_slugs<'t>(titles: impl IntoIterator<Item = &'t str>) -> Vec<String> {
     let mut seen: HashMap<String, u32> = HashMap::new();
     titles
         .into_iter()
         .map(|title| {
-            let slug = github_slug(title);
-            match seen.get_mut(&slug) {
-                None => {
-                    seen.insert(slug.clone(), 0);
-                    slug
-                }
-                Some(repeats) => {
-                    *repeats += 1;
-                    format!("{slug}-{repeats}")
-                }
+            let base = github_slug(title);
+            let mut slug = base.clone();
+            while seen.contains_key(&slug) {
+                let repeats = seen.entry(base.clone()).or_insert(0);
+                *repeats += 1;
+                slug = format!("{base}-{repeats}");
             }
+            seen.insert(slug.clone(), 0);
+            slug
         })
         .collect()
 }
@@ -363,6 +363,21 @@ mod tests {
                 "a repeated heading counts up",
                 &["Step", "Other", "Step", "step"],
                 &["step", "other", "step-1", "step-2"],
+            ),
+            (
+                "a generated name is taken: a later heading skips it",
+                &["Step", "Step", "Step 1"],
+                &["step", "step-1", "step-1-1"],
+            ),
+            (
+                "a repeat steps past a name an earlier heading already holds",
+                &["Step 1", "Step", "Step"],
+                &["step-1", "step", "step-2"],
+            ),
+            (
+                "a repeat of a generated name is counted on its own base",
+                &["a", "a", "a-1", "a"],
+                &["a", "a-1", "a-1-1", "a-2"],
             ),
         ];
         for (name, titles, want) in cases {

@@ -38,7 +38,8 @@ use crate::cmd::refuse_busy;
 use crate::cmd::sync::{Outcome, done_of, sync_lanes};
 use crate::git::{Git, drop_redirects, failure};
 use crate::lanes::{Here, Repo, gate_round_runs, main_checkout};
-use crate::machine::{CARGO, GH, test_step};
+use crate::log::secs_of_rfc3339;
+use crate::machine::{CARGO, GH, test_now, test_step};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
@@ -118,6 +119,10 @@ const HEAD_LOOKS: u32 = 4;
 /// request run of the hosted gate for H before it reads the pull request's `mergeable` once and
 /// prints the likely cause and the way out.
 const NO_RUN_LOOKS: u32 = 20;
+
+/// How often, at most, a wait lists the hosted gate run's unfinished jobs, so a person watching
+/// sees what it waits for (GitHub's Mac runners may leave a job queued for hours).
+const LIST_EVERY: Duration = Duration::from_secs(600);
 
 /// The end of gate-proof's pending state when GitHub has made no pull request run of the hosted
 /// gate for H. It must agree with xtask's `gate_proof::read_hosted`.
@@ -598,6 +603,12 @@ fn judge_open(pr: &Pr, head: &str, mode: Mode, wait: Wait, at: &Judge<'_>) -> Re
                 ..*at.gh
             };
             let mergeable = || once.mergeable(pr.number);
+            // The run's jobs are read once each time, never again on an error: a failed read
+            // lists nothing and the wait goes on.
+            let unfinished = |state: &str| {
+                let jobs = once.jobs(run_of(state)?).ok()?;
+                unfinished_jobs(&jobs, at.clock.unix_now())
+            };
             let mut watch = NoRun::default();
             await_hosted(
                 head,
@@ -612,6 +623,7 @@ fn judge_open(pr: &Pr, head: &str, mode: Mode, wait: Wait, at: &Judge<'_>) -> Re
                     }
                     got
                 },
+                unfinished,
                 |step| at.clock.sleep(step),
                 || at.clock.waited(),
             )
@@ -707,6 +719,8 @@ impl Hint<'_> {
 /// so the budget counts steps, never real time: a short step cannot make a wait look more often.
 struct WaitClock {
     test: Option<Duration>,
+    /// The wall clock's Unix seconds at the start under [`crate::machine::TEST_NOW_VAR`].
+    test_now: Option<u64>,
     start: OnceCell<Instant>,
     stepped: Cell<Duration>,
     /// Real time paused after the budget's clock started, which the budget does not count.
@@ -715,12 +729,16 @@ struct WaitClock {
 
 impl WaitClock {
     fn from_env() -> Self {
-        Self::new(test_step())
+        Self {
+            test_now: test_now(),
+            ..Self::new(test_step())
+        }
     }
 
     fn new(test: Option<Duration>) -> Self {
         Self {
             test,
+            test_now: None,
             start: OnceCell::new(),
             stepped: Cell::new(Duration::ZERO),
             paused: Cell::new(Duration::ZERO),
@@ -755,6 +773,61 @@ impl WaitClock {
             None => waited(&self.start, Instant::now()).saturating_sub(self.paused.get()),
         }
     }
+
+    /// The wall clock's Unix seconds, which a job's age is read against. Under
+    /// [`crate::machine::TEST_NOW_VAR`] it is that start plus what the waits have spent.
+    fn unix_now(&self) -> u64 {
+        match self.test_now {
+            Some(start) => start + self.waited().as_secs(),
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        }
+    }
+}
+
+/// One job of a hosted gate run, as `gh run view --json=jobs` reads it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Job {
+    name: String,
+    status: String,
+    /// When GitHub started the job; for a job still queued, when GitHub queued it.
+    #[serde(default)]
+    started_at: Option<String>,
+}
+
+/// The run id in the URL a pending state ends with (`run https://<host>/<owner>/<repo>/actions/runs/<id>`);
+/// `None` when the state names no run.
+fn run_of(state: &str) -> Option<&str> {
+    let (_, rest) = state.rsplit_once("/actions/runs/")?;
+    let id = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    (!id.is_empty()).then_some(id)
+}
+
+/// The jobs of a run that have not finished, each with its state and how long it has been in it
+/// by `now`, as `mac tauri queued 113 min with no runner; mac crates in progress 12 min`;
+/// `None` when every job has finished. A job with no readable time is named without an age.
+fn unfinished_jobs(jobs: &[Job], now: u64) -> Option<String> {
+    let words: Vec<String> = jobs
+        .iter()
+        .filter(|j| j.status != "completed")
+        .map(|j| {
+            let age = j
+                .started_at
+                .as_deref()
+                .and_then(secs_of_rfc3339)
+                .map_or_else(String::new, |at| {
+                    format!(" {} min", now.saturating_sub(at) / 60)
+                });
+            let name = &j.name;
+            match j.status.as_str() {
+                "queued" => format!("{name} queued{age} with no runner"),
+                other => format!("{name} {}{age}", other.replace('_', " ")),
+            }
+        })
+        .collect();
+    (!words.is_empty()).then(|| words.join("; "))
 }
 
 /// `remote`, origin's tip of the branch, when it is a commit this repository holds and
@@ -1273,16 +1346,18 @@ fn wait_line(head: &str, left: Duration) -> String {
     }
 }
 
-/// The state of a wait that ran out: what this run waited in all, and what `--wait` allows.
-fn out_of_wait(waited: Duration, limit: Duration, state: &str) -> String {
+/// The state of a wait that ran out: what this run waited in all, what `--wait` allows, and the
+/// run's `jobs` that have not finished, when one read of them named any.
+fn out_of_wait(waited: Duration, limit: Duration, state: &str, jobs: Option<&str>) -> String {
     let secs = waited.as_secs();
     let spent = if secs < 60 {
         format!("{secs} s")
     } else {
         format!("{} min", secs / 60)
     };
+    let jobs = jobs.map_or_else(String::new, |j| format!("; still waiting at GitHub: {j}"));
     format!(
-        "still after {spent} of waiting in this run, of the {} min --wait allows: {state}",
+        "still after {spent} of waiting in this run, of the {} min --wait allows: {state}{jobs}",
         limit.as_secs() / 60
     )
 }
@@ -1291,10 +1366,14 @@ fn out_of_wait(waited: Duration, limit: Duration, state: &str) -> String {
 /// ends the landing at once; with one, it asks every `POLL` until the wait is spent, printing
 /// each new state. A look with no verdict at all is looked at again in the same budget, one line
 /// each time, and the [`DEAD_LOOKS`]-th in a row ends the wait with a sentence that names its error.
+/// While pending, at most every [`LIST_EVERY`] of the wait, the state's line also names what
+/// `unfinished` gives for it, the run's jobs that have not finished; a wait that runs out names
+/// them too and ends as [`Error::WaitedOut`]. `unfinished` is asked only under a wait.
 fn await_hosted(
     head: &str,
     wait: Wait,
     mut prove: impl FnMut() -> Result<()>,
+    mut unfinished: impl FnMut(&str) -> Option<String>,
     mut sleep: impl FnMut(Duration),
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<()> {
@@ -1302,6 +1381,7 @@ fn await_hosted(
         return prove();
     };
     println!("{}", wait_line(head, limit.saturating_sub(elapsed())));
+    let mut list_at = elapsed() + LIST_EVERY;
     let mut last = String::new();
     let mut dead = 0;
     loop {
@@ -1328,13 +1408,23 @@ fn await_hosted(
                 dead = 0;
                 let spent = elapsed();
                 if spent + POLL > limit {
-                    return Err(Error::Pending {
+                    let jobs = unfinished(&state);
+                    return Err(Error::WaitedOut {
                         head: head.to_owned(),
-                        state: out_of_wait(spent, limit, &state),
+                        state: out_of_wait(spent, limit, &state, jobs.as_deref()),
                     });
                 }
-                if state != last {
-                    println!("hosted gate: {state}");
+                let jobs = if spent >= list_at {
+                    list_at = spent + LIST_EVERY;
+                    unfinished(&state)
+                } else {
+                    None
+                };
+                if state != last || jobs.is_some() {
+                    match &jobs {
+                        Some(j) => println!("hosted gate: {state}; still waiting at GitHub: {j}"),
+                        None => println!("hosted gate: {state}"),
+                    }
                     last = state;
                 }
                 sleep(POLL);
@@ -1906,6 +1996,21 @@ impl Gh<'_> {
             })
     }
 
+    /// The jobs of the hosted gate's run `run`, read once: a failed read is never read again.
+    fn jobs(&self, run: &str) -> Result<Vec<Job>> {
+        #[derive(Deserialize)]
+        struct Jobs {
+            jobs: Vec<Job>,
+        }
+        let text = self.run(&["run", "view", run, "--json=jobs"])?;
+        serde_json::from_str::<Jobs>(&text)
+            .map(|j| j.jobs)
+            .map_err(|e| Error::Parse {
+                what: format!("gh run view {run} --json=jobs"),
+                detail: e.to_string(),
+            })
+    }
+
     fn view(&self, number: u64) -> Result<Pr> {
         let n = number.to_string();
         let text = self.read(&["pr", "view", &n, &format!("--json={PR_FIELDS}")])?;
@@ -2172,6 +2277,7 @@ mod tests {
                 asked += 1;
                 pending("queued")
             },
+            |_| None,
             |_| panic!("no sleep without --wait"),
             || Duration::ZERO,
         );
@@ -2190,6 +2296,7 @@ mod tests {
             H,
             Some(Duration::from_secs(600)),
             || answers.pop().expect("asked too often"),
+            |_| None,
             |d| slept.set(slept.get() + d),
             || slept.get(),
         );
@@ -2209,6 +2316,7 @@ mod tests {
             H,
             Some(Duration::from_secs(600)),
             || refusals.pop().expect("asked too often"),
+            |_| None,
             |d| slept.set(slept.get() + d),
             || slept.get(),
         );
@@ -2233,6 +2341,7 @@ mod tests {
             H,
             limit,
             || first.pop().expect("asked too often"),
+            |_| None,
             |d| slept.set(slept.get() + d),
             || slept.get(),
         );
@@ -2246,10 +2355,11 @@ mod tests {
                 asked += 1;
                 pending("queued")
             },
+            |_| None,
             |d| slept.set(slept.get() + d),
             || slept.get(),
         );
-        assert!(matches!(got, Err(Error::Pending { .. })), "{got:?}");
+        assert!(matches!(got, Err(Error::WaitedOut { .. })), "{got:?}");
         assert_eq!(asked, 11);
         assert!(slept.get() <= Duration::from_secs(600), "{:?}", slept.get());
     }
@@ -2268,11 +2378,12 @@ mod tests {
                     asked += 1;
                     pending("in_progress")
                 },
+                |_| None,
                 |step| clock.sleep(step),
                 || clock.waited(),
             );
             assert!(
-                matches!(got, Err(Error::Pending { .. })),
+                matches!(got, Err(Error::WaitedOut { .. })),
                 "{steps}: {got:?}"
             );
             assert_eq!(asked, steps + 1, "{steps}");
@@ -2321,7 +2432,12 @@ mod tests {
                 "still after 5 min of waiting in this run, of the 10 min --wait allows: q",
             ),
         ] {
-            let got = out_of_wait(Duration::from_secs(waited), Duration::from_secs(limit), "q");
+            let got = out_of_wait(
+                Duration::from_secs(waited),
+                Duration::from_secs(limit),
+                "q",
+                None,
+            );
             assert_eq!(got, want, "{waited} {limit}");
         }
     }
@@ -2380,6 +2496,7 @@ mod tests {
                 H,
                 Some(Duration::from_secs(600)),
                 || next.next().expect("asked too often")(),
+                |_| None,
                 |d| slept.set(slept.get() + d),
                 || slept.get(),
             );
@@ -2404,6 +2521,7 @@ mod tests {
                 asked += 1;
                 dead()
             },
+            |_| None,
             |_| panic!("no sleep without --wait"),
             || Duration::ZERO,
         );
@@ -2413,6 +2531,7 @@ mod tests {
             H,
             Some(Duration::from_secs(60)),
             dead,
+            |_| None,
             |_| panic!("no sleep past the budget"),
             || Duration::from_secs(45),
         );
@@ -2721,6 +2840,7 @@ mod tests {
                 H,
                 Some(Duration::from_secs(600)),
                 || next.next().expect("asked too often")(),
+                |_| None,
                 |d| slept.set(slept.get() + d),
                 || slept.get(),
             );
@@ -2916,14 +3036,136 @@ mod tests {
                 asked += 1;
                 pending("in_progress")
             },
+            |_| None,
             |d| slept.set(slept.get() + d),
             || slept.get(),
         );
-        let Err(Error::Pending { state, .. }) = got else {
+        let Err(Error::WaitedOut { state, .. }) = got else {
             panic!("{got:?}")
         };
         assert!(state.contains("120 min"), "{state}");
         assert_eq!(asked, 241);
         assert!(slept.get() <= Duration::from_secs(120 * 60));
+    }
+
+    #[test]
+    fn a_wait_names_the_unfinished_jobs_every_10_minutes_and_when_it_runs_out() {
+        // Each case: what each read of the jobs gives (None: the read failed), when the gate
+        // turns green (None: never), the budget spent at each read, and how the wait ends.
+        for (name, jobs, green_at, reads, end) in [
+            (
+                "runs out",
+                Some("mac tauri queued 113 min with no runner"),
+                None,
+                vec![600, 1200, 1800],
+                "still after 30 min of waiting in this run, of the 30 min --wait allows: in_progress; still waiting at GitHub: mac tauri queued 113 min with no runner",
+            ),
+            (
+                "every read fails",
+                None,
+                None,
+                vec![600, 1200, 1800],
+                "still after 30 min of waiting in this run, of the 30 min --wait allows: in_progress",
+            ),
+            (
+                "finishes in 5 min",
+                Some("x queued 1 min with no runner"),
+                Some(300),
+                vec![],
+                "landed",
+            ),
+            (
+                "finishes in 15 min",
+                Some("x queued 1 min with no runner"),
+                Some(900),
+                vec![600],
+                "landed",
+            ),
+        ] {
+            let slept = std::cell::Cell::new(Duration::ZERO);
+            let mut read_at = Vec::new();
+            let got = await_hosted(
+                H,
+                Some(Duration::from_secs(30 * 60)),
+                || match green_at {
+                    Some(at) if slept.get().as_secs() >= at => Ok(()),
+                    _ => pending("in_progress"),
+                },
+                |state| {
+                    assert_eq!(state, "in_progress", "{name}");
+                    read_at.push(slept.get().as_secs());
+                    jobs.map(str::to_owned)
+                },
+                |d| slept.set(slept.get() + d),
+                || slept.get(),
+            );
+            assert_eq!(read_at, reads, "{name}");
+            let got = match got {
+                Ok(()) => "landed".to_owned(),
+                Err(Error::WaitedOut { state, .. }) => state,
+                Err(e) => panic!("{name}: {e:?}"),
+            };
+            assert_eq!(got, end, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_job_words_name_each_unfinished_job_with_its_state_and_minutes() {
+        // 2026-12-02T20:31:05Z.
+        let now = 1_796_243_465;
+        let job = |name: &str, status: &str, started_at: Option<&str>| Job {
+            name: name.into(),
+            status: status.into(),
+            started_at: started_at.map(str::to_owned),
+        };
+        // Each case: the jobs, and the words.
+        for (jobs, want) in [
+            (
+                vec![
+                    job("lint", "completed", Some("2026-12-02T18:00:00Z")),
+                    job("mac tauri", "queued", Some("2026-12-02T18:38:00Z")),
+                    job("mac crates", "in_progress", Some("2026-12-02T20:19:00Z")),
+                ],
+                Some("mac tauri queued 113 min with no runner; mac crates in progress 12 min"),
+            ),
+            (
+                vec![job("deploy", "waiting", Some("2026-12-02T20:30:59Z"))],
+                Some("deploy waiting 0 min"),
+            ),
+            (
+                vec![
+                    job("a", "queued", None),
+                    job("b", "in_progress", Some("0001-01-01T00:00:00Z")),
+                    job("c", "queued", Some("2026-12-02T21:00:00Z")),
+                ],
+                Some("a queued with no runner; b in progress; c queued 0 min with no runner"),
+            ),
+            (vec![job("lint", "completed", None)], None),
+            (vec![], None),
+        ] {
+            assert_eq!(unfinished_jobs(&jobs, now).as_deref(), want, "{want:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_run_url_in_the_state_names_a_run_to_read() {
+        for (state, want) in [
+            (
+                "the gate check is queued; run https://github.com/o/r/actions/runs/123",
+                Some("123"),
+            ),
+            (
+                "the hosted gate's run is queued and its gate check has not started; run https://github.com/o/r/actions/runs/9/attempts/2",
+                Some("9"),
+            ),
+            (
+                "no .github/workflows/hosted-gate.yml pull request run for this commit yet",
+                None,
+            ),
+            ("the gate check is queued; run (no url)", None),
+            ("run https://github.com/o/r/actions/runs/", None),
+        ] {
+            assert_eq!(run_of(state), want, "{state}");
+        }
     }
 }
