@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use hylla_sessions::proto::REPLAY_CHUNK;
 use hylla_sessions::{Client, ClientError, Event, Open};
 
+use crate::common::{HANG, READ, hang_bounds, left};
+
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 
 struct Daemon {
@@ -36,16 +38,15 @@ enum Stderr {
 impl Daemon {
     fn start(socket: &Path, stderr: Stderr, max_files: Option<libc::rlim_t>) -> Self {
         let mut cmd = Command::new(BIN);
+        // The client write bound is what the stuck-client checks are about;
+        // the other two are at the hang guard.
         cmd.args(["serve", "--socket"])
             .arg(socket)
-            .args([
-                "--client-write-timeout-ms",
-                "2000",
-                "--open-timeout-ms",
-                "2000",
-                "--input-timeout-ms",
-                "2000",
-            ])
+            .args(["--client-write-timeout-ms", "2000"])
+            .arg("--open-timeout-ms")
+            .arg(HANG.as_millis().to_string())
+            .arg("--input-timeout-ms")
+            .arg(HANG.as_millis().to_string())
             .stdin(Stdio::null());
         if let Some(n) = max_files {
             // SAFETY: setrlimit is async-signal-safe and touches only the child.
@@ -75,7 +76,7 @@ impl Daemon {
             assert!(line.contains("serving"), "daemon said {line:?}");
             drop(reader);
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         while UnixStream::connect(socket).is_err() {
             assert!(
                 Instant::now() < deadline,
@@ -163,8 +164,7 @@ fn live_until(client: &mut Client, needle: &str, limit: Duration) -> bool {
 fn the_daemon_accepts_a_new_client_once_descriptors_free_up() {
     let dir = socket_dir();
     let mut daemon = Daemon::start(&dir.path().join("s.sock"), Stderr::Open, Some(32));
-    let timeout = Duration::from_millis(500);
-    let keep = Client::open(&daemon.socket, &shell("keep", 64 * 1024), timeout).expect("open");
+    let keep = Client::open(&daemon.socket, &shell("keep", 64 * 1024), HANG).expect("open");
 
     let mut idle = Vec::new();
     for _ in 0..64 {
@@ -178,11 +178,7 @@ fn the_daemon_accepts_a_new_client_once_descriptors_free_up() {
     thread::sleep(Duration::from_millis(500));
     assert!(daemon.running(), "daemon exited");
 
-    let fresh = Client::open(
-        &daemon.socket,
-        &shell("fresh", 64 * 1024),
-        Duration::from_secs(3),
-    );
+    let fresh = Client::open(&daemon.socket, &shell("fresh", 64 * 1024), HANG);
     assert!(
         fresh.as_ref().is_ok_and(|c| c.attached().created),
         "no new client after descriptors freed up: {:?}",
@@ -197,23 +193,22 @@ fn the_daemon_accepts_a_new_client_once_descriptors_free_up() {
 fn a_replay_of_several_frames_reaches_the_client_whole() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"), Stderr::Open, None);
-    let timeout = Duration::from_secs(2);
     let flood = REPLAY_CHUNK * 5 / 2;
     let open = shell("multi", REPLAY_CHUNK * 3);
 
-    let mut first = Client::open(&daemon.socket, &open, timeout).expect("open");
+    let mut first = Client::open(&daemon.socket, &open, READ).expect("open");
     first
         .send(
             format!("head -c {flood} /dev/zero | tr '\\0' x; echo; echo end-$((3*3))\n").as_bytes(),
         )
         .expect("send");
     assert!(
-        live_until(&mut first, "end-9", Duration::from_secs(60)),
+        live_until(&mut first, "end-9", HANG),
         "the flood never finished"
     );
     drop(first);
 
-    let mut again = Client::open(&daemon.socket, &open, timeout).expect("reattach");
+    let mut again = Client::open(&daemon.socket, &open, READ).expect("reattach");
     let replay = again.replay();
     let attached = again.attached();
     assert_eq!(
@@ -231,7 +226,7 @@ fn a_replay_of_several_frames_reaches_the_client_whole() {
     // The next frame after the replay is live output, not a leftover chunk.
     again.send(b"echo live-$((2+5))\n").expect("send");
     assert!(
-        live_until(&mut again, "live-7", Duration::from_secs(10)),
+        live_until(&mut again, "live-7", HANG),
         "no live output after the replay"
     );
 }
@@ -244,8 +239,7 @@ fn a_replay_of_several_frames_reaches_the_client_whole() {
 fn a_daemon_whose_stderr_reader_is_gone_survives_a_failed_accept() {
     let dir = socket_dir();
     let mut daemon = Daemon::start(&dir.path().join("s.sock"), Stderr::ReaderGone, Some(32));
-    let timeout = Duration::from_millis(500);
-    let keep = Client::open(&daemon.socket, &shell("keep", 64 * 1024), timeout).expect("open");
+    let keep = Client::open(&daemon.socket, &shell("keep", 64 * 1024), HANG).expect("open");
     let pid = keep.attached().pid;
 
     let mut idle = Vec::new();
@@ -284,14 +278,7 @@ fn a_daemon_whose_stderr_reader_is_gone_before_it_starts_still_serves() {
     let child = Command::new(BIN)
         .args(["serve", "--socket"])
         .arg(&socket)
-        .args([
-            "--client-write-timeout-ms",
-            "2000",
-            "--open-timeout-ms",
-            "2000",
-            "--input-timeout-ms",
-            "2000",
-        ])
+        .args(hang_bounds())
         .stdin(Stdio::null())
         .stderr(Stdio::from(write_end))
         .spawn()
@@ -300,9 +287,9 @@ fn a_daemon_whose_stderr_reader_is_gone_before_it_starts_still_serves() {
         child,
         socket: socket.clone(),
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     let served = loop {
-        if let Ok(client) = Client::open(&socket, &shell("s", 1024), Duration::from_secs(2)) {
+        if let Ok(client) = Client::open(&socket, &shell("s", 1024), left(deadline)) {
             break Some(client);
         }
         if !daemon.running() || Instant::now() > deadline {
@@ -322,12 +309,11 @@ fn a_daemon_whose_stderr_reader_is_gone_before_it_starts_still_serves() {
 fn stuck_client_then_reattach(stderr: Stderr) -> Result<(), String> {
     let dir = socket_dir();
     let mut daemon = Daemon::start(&dir.path().join("s.sock"), stderr, None);
-    let timeout = Duration::from_millis(500);
     let open = shell("main", 1024 * 1024);
 
     // Never reads: the daemon's 2s write timeout drops it mid-flood, and the
     // drop is logged from the thread that reads the shell's output.
-    let mut stuck = Client::open(&daemon.socket, &open, timeout).expect("open");
+    let mut stuck = Client::open(&daemon.socket, &open, HANG).expect("open");
     let pid = stuck.attached().pid;
     stuck
         .send(b"head -c 2000000 /dev/zero | tr '\\0' x; echo; echo done-$((2*8))\n")
@@ -337,13 +323,12 @@ fn stuck_client_then_reattach(stderr: Stderr) -> Result<(), String> {
     if !daemon.running() {
         return Err("the daemon exited when it dropped the stuck client".into());
     }
-    let mut next = Client::open(&daemon.socket, &open, timeout).map_err(|e| format!("{e}"))?;
+    let mut next = Client::open(&daemon.socket, &open, READ).map_err(|e| format!("{e}"))?;
     if (next.attached().pid, next.attached().created) != (pid, false) {
         return Err(format!("attached {:?}, not shell {pid}", next.attached()));
     }
     let mut tail = Vec::new();
-    if tail_contains(&mut tail, next.replay(), "done-16")
-        || live_until(&mut next, "done-16", Duration::from_secs(10))
+    if tail_contains(&mut tail, next.replay(), "done-16") || live_until(&mut next, "done-16", HANG)
     {
         drop(stuck);
         return Ok(());

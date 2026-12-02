@@ -10,17 +10,11 @@ mod common;
 
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Instant;
+
+use common::{HANG, hang_bounds, left};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
-const TIMEOUTS: [&str; 6] = [
-    "--client-write-timeout-ms",
-    "2000",
-    "--open-timeout-ms",
-    "2000",
-    "--input-timeout-ms",
-    "2000",
-];
 
 fn socket_dir() -> tempfile::TempDir {
     tempfile::Builder::new()
@@ -48,7 +42,7 @@ fn two_daemons_racing_for_a_stale_socket_leave_exactly_one_serving() {
             Command::new(BIN)
                 .args(["serve", "--socket"])
                 .arg(&socket)
-                .args(TIMEOUTS)
+                .args(hang_bounds())
                 .stdin(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -57,10 +51,10 @@ fn two_daemons_racing_for_a_stale_socket_leave_exactly_one_serving() {
         let mut racers = [spawn(), spawn()];
         let settled = racers.each_mut().map(common::settle);
         // Only a real hang reaches this deadline: every daemon serves or exits.
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + HANG;
         let served: Vec<_> = settled
             .iter()
-            .map(|rx| rx.recv_timeout(deadline.saturating_duration_since(Instant::now())))
+            .map(|rx| rx.recv_timeout(left(deadline)))
             .collect();
         // Before any assertion, so a failed round leaves no daemon running.
         for mut c in racers {
