@@ -283,8 +283,12 @@ passes a thread or job count, and the recipe sets none.
   their `debug`, `release`, `doc`, `package`, `tmp`, `nextest` or target-triple folder. It empties
   a lane's build folder and keeps its owner marker and `CACHEDIR.TAG`; it removes a stray folder
   whole when it looks like cargo build output. It refuses the tools' folders, the stable build's,
-  sccache's, a lock, open files (`lsof +D`) and a held cargo lock, and exits 77 when it refused one.
-  Only `--delete` removes, and each removal is logged in `/Volumes/HyllaBuild/build-empty.log`.
+  sccache's, a lock, open files (`lsof +D`) and a held cargo lock, in any letter case, and exits 77
+  when it refused one. It refuses the main checkout's warm build (`hylla-build-main` and its
+  `-tauri` and `-mobile` siblings) unless `--main-build` is given; the next tool install then
+  rebuilds it. A folder swapped or replaced after the checks is refused: removal goes through a
+  handle opened on the build folder. Only `--delete` removes, and each folder's line is appended to
+  `/Volumes/HyllaBuild/build-empty.log` as it is done.
   With `--skip-busy`, a folder a cargo build holds or with a file open is skipped, not refused: it
   prints `skipped <path>: <why>`, does not make the exit 77, and the last line counts the skips. An
   `lsof` that cannot run still refuses.

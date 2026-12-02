@@ -26,6 +26,8 @@ struct FakeDisk {
     busy: HashSet<PathBuf>,
     /// Paths whose removal fails.
     fail_remove: HashSet<PathBuf>,
+    /// Targets whose folder is another entry by the time they are opened.
+    changed: HashSet<PathBuf>,
     log_fails: bool,
     log: RefCell<String>,
     removed: RefCell<Vec<PathBuf>>,
@@ -123,13 +125,19 @@ impl Disk for FakeDisk {
             })
             .sum())
     }
-    fn remove(&self, path: &Path) -> io::Result<()> {
-        if self.fail_remove.contains(path) {
-            return Err(io::ErrorKind::PermissionDenied.into());
+    fn id(&self, path: &Path) -> io::Result<Id> {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut h = DefaultHasher::new();
+        self.resolve(path, false, 0)?.hash(&mut h);
+        Ok((1, h.finish()))
+    }
+    fn open_target(&self, target: &Target) -> std::result::Result<Box<dyn Opened + '_>, Reopen> {
+        if self.changed.contains(&target.path) {
+            return Err(Reopen::Changed(
+                "the folder named is another entry now".into(),
+            ));
         }
-        self.nodes.borrow_mut().retain(|k, _| !k.starts_with(path));
-        self.removed.borrow_mut().push(path.to_path_buf());
-        Ok(())
+        Ok(Box::new(FakeOpened(self)))
     }
     fn hold_locks(
         &self,
@@ -148,12 +156,34 @@ impl Disk for FakeDisk {
             None => Ok(Vec::new()),
         }
     }
-    fn append_log(&self, _path: &Path, text: &str) -> io::Result<()> {
+    fn start_log(&self, _path: &Path) -> io::Result<Option<String>> {
         if self.log_fails {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let all = format!("{}{text}", self.log.borrow());
-        *self.log.borrow_mut() = cut_log(&all, LOG_LIMIT).to_owned();
+        let cut = cut_log(&self.log.borrow(), LOG_LIMIT).to_owned();
+        *self.log.borrow_mut() = cut;
+        Ok(None)
+    }
+    fn append_log(&self, _path: &Path, line: &str) -> io::Result<()> {
+        if self.log_fails {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.log.borrow_mut().push_str(&format!("{line}\n"));
+        Ok(())
+    }
+}
+
+/// A target the fake opened: it removes by path.
+struct FakeOpened<'a>(&'a FakeDisk);
+
+impl Opened for FakeOpened<'_> {
+    fn remove(&self, path: &Path) -> std::result::Result<(), Reopen> {
+        let d = self.0;
+        if d.fail_remove.contains(path) {
+            return Err(Reopen::Failed(io::ErrorKind::PermissionDenied.into()));
+        }
+        d.nodes.borrow_mut().retain(|k, _| !k.starts_with(path));
+        d.removed.borrow_mut().push(path.to_path_buf());
         Ok(())
     }
 }
@@ -169,6 +199,21 @@ impl OpenCheck for FakeOpen {
 }
 
 const LANE: &str = "/vol/build/hylla-build-wt-a";
+
+/// An upper-case spelling of each name refused by name, each a stray build folder on the fake
+/// volume, so only the name refuses it.
+const UPPER_NAMES: [&str; 10] = [
+    "HEAVY-BIN",
+    "Heavy-Queue",
+    "LANE-BIN",
+    "SERVE.SH",
+    "HYLLA-STABLE-Y",
+    "SCCACHE",
+    "OLD.LOCK",
+    "HYLLA-BUILD-MAIN",
+    "Hylla-Build-Main-Tauri",
+    "HYLLA-BUILD-MAIN-MOBILE",
+];
 const STRAY: &str = "/vol/gate/other-build";
 
 /// Two roots, with a lane, its sibling, the main checkout's folder, two strays, and every entry
@@ -198,7 +243,12 @@ fn volume() -> (FakeDisk, FakeOpen, Place) {
     d.file(&format!("{LANE}/nextest/n"), 1);
     d.file(&format!("{LANE}/flycheck0/f"), 1);
     d.file("/vol/build/hylla-build-wt-a-tauri/debug/deps/s.rlib", 30);
-    d.file("/vol/build/hylla-build-main/debug/deps/m.rlib", 7);
+    for main in MAIN_BUILDS {
+        d.file(&format!("/vol/build/{main}/debug/deps/m.rlib"), 7);
+    }
+    for upper in UPPER_NAMES {
+        d.file(&format!("/vol/build/{upper}/CACHEDIR.TAG"), 1);
+    }
     d.file(&format!("{STRAY}/CACHEDIR.TAG"), 1);
     d.file(&format!("{STRAY}/debug/deps/o.rlib"), 62 * GIB / 10);
     d.file(
@@ -255,6 +305,7 @@ fn del(delete: bool) -> Flags {
     Flags {
         delete,
         skip_busy: false,
+        ..Flags::default()
     }
 }
 
@@ -314,11 +365,6 @@ fn each_allowed_shape_is_judged_and_sized_in_a_dry_run() {
             "a sibling of a marked lane",
             "/vol/build/hylla-build-wt-a-tauri",
             "would empty /vol/build/hylla-build-wt-a-tauri: ",
-        ),
-        (
-            "the main checkout's folder",
-            "/vol/build/hylla-build-main",
-            "would empty /vol/build/hylla-build-main: ",
         ),
         (
             "a stray with a tag",
@@ -541,12 +587,6 @@ fn a_claimed_folder_is_emptied_and_a_stray_removed_whole() {
             "emptied",
             true,
         ),
-        (
-            "the main checkout's",
-            "/vol/build/hylla-build-main",
-            "emptied",
-            true,
-        ),
         ("a stray with a tag", STRAY, "removed", false),
         (
             "a stray with a fingerprint",
@@ -722,6 +762,7 @@ fn skip_busy_skips_only_a_busy_folder() {
             let flags = Flags {
                 delete,
                 skip_busy: true,
+                ..Flags::default()
             };
             let r = run_with(&d, &open, &place, &[PathBuf::from(arg)], flags, 0);
             assert!(
@@ -783,6 +824,7 @@ fn skip_busy_mixed_runs_end_by_what_was_refused() {
         let flags = Flags {
             delete: true,
             skip_busy: true,
+            ..Flags::default()
         };
         let r = run_with(&d, &open, &place, &args, flags, 0);
         assert_eq!(r.exit_code(), want, "{case}: {:?}", r.lines);
@@ -804,6 +846,7 @@ fn skip_busy_mixed_runs_end_by_what_was_refused() {
     let flags = Flags {
         delete: true,
         skip_busy: true,
+        ..Flags::default()
     };
     let r = run_with(&d, &open, &place, &args, flags, 0);
     assert_eq!(r.lines[0], "removed /vol/gate/other-build: 6.2 GiB");
@@ -864,6 +907,18 @@ fn the_log_loses_its_oldest_half_past_its_limit() {
             "cccc\n",
         ),
         ("over with no line end after half", "aaaaaaaaaaaa", 10, ""),
+        (
+            "half falls inside a two-byte character",
+            "aéééé\nxy\n",
+            10,
+            "xy\n",
+        ),
+        (
+            "half falls inside a four-byte character",
+            "𐍈𐍈𐍈\nz\n",
+            10,
+            "z\n",
+        ),
     ];
     for (case, text, limit, want) in cases {
         assert_eq!(cut_log(text, limit), want, "{case}");
@@ -913,10 +968,33 @@ fn lsof_output_is_read_from_stdout_and_fails_closed() {
             &b""[..],
             Some(Open::Some("pids 18645".into())),
         ),
+        (
+            "a pid, exit 0",
+            exit(0),
+            b"18645\n",
+            b"",
+            Some(Open::Some("pids 18645".into())),
+        ),
         ("nothing, exit 1", exit(1), b"", b"", Some(Open::Clear)),
-        ("nothing, exit 0", exit(0), b"", b"", Some(Open::Clear)),
+        ("nothing, exit 0", exit(0), b"", b"", None),
         ("usage on stderr", exit(1), b"", b"lsof: usage", None),
+        (
+            "a warning on stderr, nothing found",
+            exit(1),
+            b"",
+            b"lsof: WARNING: can't stat() nfs file system /x",
+            None,
+        ),
+        (
+            "a warning on stderr beside a pid",
+            exit(1),
+            b"18645\n",
+            b"lsof: WARNING: can't stat() nfs file system /x",
+            None,
+        ),
+        ("stdout not UTF-8", exit(1), b"\xff", b"", None),
         ("exit 2", exit(2), b"", b"", None),
+        ("a pid, exit 2", exit(2), b"18645\n", b"", None),
         ("killed", ExitStatus::from_raw(9), b"", b"", None),
     ];
     for (case, status, out, err, want) in cases {
@@ -1058,6 +1136,7 @@ fn really_refuses_a_folder_whose_cargo_lock_a_build_holds() {
     let flags = Flags {
         delete: true,
         skip_busy: true,
+        ..Flags::default()
     };
     let r = run_with(
         &RealDisk,
@@ -1078,4 +1157,450 @@ fn really_refuses_a_folder_whose_cargo_lock_a_build_holds() {
     );
     assert!(lane.join("debug/deps/x").is_file());
     drop(build);
+}
+
+#[test]
+fn the_main_build_is_refused_unless_main_build_is_given() {
+    for main in MAIN_BUILDS {
+        let arg = format!("/vol/build/{main}");
+        let kept = format!("{arg}/debug/deps/m.rlib");
+        for delete in [false, true] {
+            let (d, open, place) = volume();
+            let r = one(&d, &open, &place, &arg, delete);
+            assert!(
+                r.lines[0].starts_with(&format!(
+                    "refused {arg}: it is the main checkout's warm build"
+                )),
+                "{main}: {:?}",
+                r.lines
+            );
+            assert!(
+                r.lines[0].contains("the next tool install rebuilds it")
+                    && r.lines[0].contains("pass --main-build"),
+                "{main}: {:?}",
+                r.lines
+            );
+            assert_eq!(r.exit_code(), EXIT_REFUSED, "{main}");
+            assert!(d.has(&kept), "{main}");
+
+            let flags = Flags {
+                delete,
+                main_build: true,
+                ..Flags::default()
+            };
+            let r = run_with(&d, &open, &place, &[PathBuf::from(&arg)], flags, 0);
+            let verb = if delete { "emptied" } else { "would empty" };
+            assert!(
+                r.lines[0].starts_with(&format!("{verb} {arg}: ")),
+                "{main}: {:?}",
+                r.lines
+            );
+            assert_eq!(r.exit_code(), 0, "{main}");
+            assert_eq!(d.has(&kept), !delete, "{main}");
+        }
+    }
+}
+
+#[test]
+fn names_are_refused_in_any_ascii_case() {
+    let tools = "the run service's or the tools' own";
+    let main = "pass --main-build";
+    let cases = [
+        ("HEAVY-BIN", tools),
+        ("Heavy-Queue", tools),
+        ("LANE-BIN", tools),
+        ("SERVE.SH", tools),
+        ("HYLLA-STABLE-Y", "the stable build's folder"),
+        ("SCCACHE", "sccache's shared compile cache"),
+        ("OLD.LOCK", "named like a lock"),
+        ("HYLLA-BUILD-MAIN", main),
+        ("Hylla-Build-Main-Tauri", main),
+        ("HYLLA-BUILD-MAIN-MOBILE", main),
+    ];
+    assert_eq!(cases.len(), UPPER_NAMES.len());
+    for (name, why) in cases {
+        let arg = format!("/vol/build/{name}");
+        for delete in [false, true] {
+            let (d, open, place) = volume();
+            let r = one(&d, &open, &place, &arg, delete);
+            assert!(
+                r.lines[0].starts_with(&format!("refused {arg}: ")) && r.lines[0].contains(why),
+                "{name}: {:?}",
+                r.lines
+            );
+            assert_eq!(r.exit_code(), EXIT_REFUSED, "{name}");
+            assert!(d.removed.borrow().is_empty(), "{name}");
+            assert!(d.has(&format!("{arg}/CACHEDIR.TAG")), "{name}");
+        }
+    }
+}
+
+#[test]
+fn an_argument_with_a_control_character_refuses_the_whole_run() {
+    let cases = [
+        (
+            "a newline",
+            "/vol/gate/other-build\n1970-01-01 00:00 UTC\t/x\t0\tremoved",
+        ),
+        ("a tab", "/vol/gate/other\tbuild"),
+        ("an escape", "/vol/gate/other-build\u{1b}[2K"),
+        ("a carriage return", "/vol/gate/other-build\r"),
+    ];
+    for (case, bad) in cases {
+        for delete in [false, true] {
+            let (d, open, place) = volume();
+            let args = [PathBuf::from(STRAY), PathBuf::from(bad)];
+            let r = run_with(&d, &open, &place, &args, del(delete), 0);
+            assert_eq!(r.exit_code(), EXIT_REFUSED, "{case}: {:?}", r.lines);
+            assert_eq!(r.lines.len(), 2, "{case}: {:?}", r.lines);
+            assert!(
+                r.lines[0].starts_with("refused \"/vol/gate/other")
+                    && r.lines[0].contains("control character"),
+                "{case}: {:?}",
+                r.lines
+            );
+            assert!(
+                r.lines
+                    .iter()
+                    .all(|l| !l.bytes().any(|b| b.is_ascii_control())),
+                "{case}: a printed line holds the raw character: {:?}",
+                r.lines
+            );
+            assert!(d.removed.borrow().is_empty(), "{case}");
+            assert!(d.has(STRAY), "{case}");
+            assert!(d.log.borrow().is_empty(), "{case}");
+            assert!(r.log.is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn the_build_folder_this_command_runs_from_is_refused_in_each_layout() {
+    let cases = [
+        ("<build>/<profile>", "/vol/build/hylla-build-wt-a/debug"),
+        (
+            "<build>/<triple>/<profile>",
+            "/vol/build/hylla-build-wt-a/aarch64-apple-darwin/debug",
+        ),
+    ];
+    for (case, own) in cases {
+        for arg in [LANE, "/vol/build/hylla-build-wt-a/release"] {
+            let (d, open, mut place) = volume();
+            place.own_build = Some(PathBuf::from(own));
+            let r = one(&d, &open, &place, arg, true);
+            assert!(
+                r.lines[0].contains("the build folder this command runs from"),
+                "{case} {arg}: {:?}",
+                r.lines
+            );
+            assert!(d.removed.borrow().is_empty(), "{case} {arg}");
+        }
+        let (d, open, mut place) = volume();
+        place.own_build = Some(PathBuf::from(own));
+        let r = one(&d, &open, &place, STRAY, true);
+        assert_eq!(r.exit_code(), 0, "{case}: another build folder stays free");
+    }
+}
+
+#[test]
+fn a_folder_that_changed_before_it_is_opened_is_refused() {
+    for arg in [LANE, STRAY, "/vol/build/hylla-build-wt-a/debug"] {
+        let (mut d, open, place) = volume();
+        d.changed = HashSet::from([PathBuf::from(arg)]);
+        let r = one(&d, &open, &place, arg, true);
+        assert!(
+            r.lines[0].starts_with(&format!(
+                "refused {arg}: it changed while the command ran (the folder named is another entry now)"
+            )),
+            "{arg}: {:?}",
+            r.lines
+        );
+        assert_eq!(r.exit_code(), EXIT_REFUSED, "{arg}");
+        assert!(d.removed.borrow().is_empty(), "{arg}");
+        assert!(
+            d.log
+                .borrow()
+                .contains("\trefused: it changed while the command ran"),
+            "{arg}"
+        );
+    }
+}
+
+#[test]
+fn the_old_log_is_kept_cut_or_moved_aside_before_the_first_line() {
+    let long = "a line\n".repeat(4);
+    let cases = [
+        ("short", b"a\n".as_slice(), 10, Tidy::Keep),
+        ("past the limit", long.as_bytes(), 10, Tidy::Cut("a line\n")),
+        ("not UTF-8", b"\xff\xfe\n".as_slice(), 10, Tidy::Bad),
+        ("not UTF-8 and long", &[0xff; 64][..], 10, Tidy::Bad),
+    ];
+    for (case, old, limit, want) in cases {
+        assert_eq!(tidy_log(old, limit), want, "{case}");
+    }
+}
+
+/// The real filesystem, with hooks that run when a target is opened and before each removal: the
+/// seam between the judgement and the removals.
+struct HookDisk<'a> {
+    on_open: &'a dyn Fn(&Target),
+    before_remove: &'a dyn Fn(&Path),
+}
+
+static REAL: RealDisk = RealDisk;
+
+impl Disk for HookDisk<'_> {
+    fn kind(&self, path: &Path) -> io::Result<Kind> {
+        REAL.kind(path)
+    }
+    fn canonical(&self, path: &Path) -> io::Result<PathBuf> {
+        REAL.canonical(path)
+    }
+    fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        REAL.list(dir)
+    }
+    fn size(&self, paths: &[PathBuf]) -> io::Result<u64> {
+        REAL.size(paths)
+    }
+    fn id(&self, path: &Path) -> io::Result<Id> {
+        REAL.id(path)
+    }
+    fn open_target(&self, target: &Target) -> std::result::Result<Box<dyn Opened + '_>, Reopen> {
+        (self.on_open)(target);
+        Ok(Box::new(HookOpened {
+            inner: REAL.open_target(target)?,
+            hook: self.before_remove,
+        }))
+    }
+    fn hold_locks(&self, folder: &Path, create: bool) -> std::result::Result<Vec<fs::File>, Locks> {
+        REAL.hold_locks(folder, create)
+    }
+    fn start_log(&self, path: &Path) -> io::Result<Option<String>> {
+        REAL.start_log(path)
+    }
+    fn append_log(&self, path: &Path, line: &str) -> io::Result<()> {
+        REAL.append_log(path, line)
+    }
+}
+
+struct HookOpened<'a> {
+    inner: Box<dyn Opened + 'a>,
+    hook: &'a dyn Fn(&Path),
+}
+
+impl Opened for HookOpened<'_> {
+    fn remove(&self, path: &Path) -> std::result::Result<(), Reopen> {
+        (self.hook)(path);
+        self.inner.remove(path)
+    }
+}
+
+#[test]
+fn really_refuses_a_folder_swapped_between_judge_and_remove() {
+    // A case name, whether the folder is a marked lane (else a stray), when the swap happens, and
+    // whether it puts a symlink to the outside folder (else another real folder) in its place.
+    let cases = [
+        ("a lane linked out when it is opened", true, "open", true),
+        ("a stray linked out when it is opened", false, "open", true),
+        (
+            "a lane linked out before its first removal",
+            true,
+            "remove",
+            true,
+        ),
+        (
+            "a stray linked out before its first removal",
+            false,
+            "remove",
+            true,
+        ),
+        (
+            "a lane replaced by another folder when it is opened",
+            true,
+            "open",
+            false,
+        ),
+        (
+            "a stray replaced by another folder before its first removal",
+            false,
+            "remove",
+            false,
+        ),
+    ];
+    for (case, lane, stage, link) in cases {
+        let (_tmp, base, place) = real_volume();
+        let outside = base.join("outside");
+        put(&outside.join(CACHEDIR_TAG), "tag");
+        put(&outside.join("debug/deps/precious"), "keep me");
+        let folder = base.join(if lane {
+            "vol/hylla-build-wt-r"
+        } else {
+            "vol/stray-r"
+        });
+        put(
+            &folder.join(if lane { OWNER_MARKER } else { CACHEDIR_TAG }),
+            "{}",
+        );
+        put(&folder.join("debug/deps/x"), "x");
+        let moved = base.join("moved");
+        let done = std::cell::Cell::new(false);
+        let swap = || {
+            if done.replace(true) {
+                return;
+            }
+            fs::rename(&folder, &moved).unwrap();
+            if link {
+                std::os::unix::fs::symlink(&outside, &folder).unwrap();
+            } else {
+                put(&folder.join("debug/deps/other"), "another folder's");
+            }
+        };
+        let on_open = |_: &Target| {
+            if stage == "open" {
+                swap();
+            }
+        };
+        let before_remove = |_: &Path| {
+            if stage == "remove" {
+                swap();
+            }
+        };
+        let disk = HookDisk {
+            on_open: &on_open,
+            before_remove: &before_remove,
+        };
+        let r = run_with(
+            &disk,
+            &FakeOpen::default(),
+            &place,
+            std::slice::from_ref(&folder),
+            del(true),
+            0,
+        );
+        assert!(done.get(), "{case}: the hook ran");
+        assert_eq!(r.exit_code(), EXIT_REFUSED, "{case}: {:?}", r.lines);
+        assert!(
+            r.lines[0].starts_with(&format!(
+                "refused {}: it changed while the command ran",
+                folder.display()
+            )),
+            "{case}: {:?}",
+            r.lines
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("debug/deps/precious")).unwrap(),
+            "keep me",
+            "{case}"
+        );
+        assert!(outside.join(CACHEDIR_TAG).is_file(), "{case}");
+        assert!(!outside.join("debug/.cargo-lock").exists(), "{case}");
+        assert!(moved.join("debug/deps/x").is_file(), "{case}");
+        if !link {
+            assert!(folder.join("debug/deps/other").is_file(), "{case}");
+        }
+        let log = fs::read_to_string(&place.log).unwrap();
+        assert!(
+            log.contains("\trefused: it changed while the command ran"),
+            "{case}: {log}"
+        );
+    }
+}
+
+#[test]
+fn really_appends_each_folder_line_as_it_is_done_and_keeps_other_runs_lines() {
+    let (_tmp, base, place) = real_volume();
+    let strays: Vec<PathBuf> = ["vol/stray-a", "vol/stray-b"]
+        .iter()
+        .map(|s| base.join(s))
+        .collect();
+    for s in &strays {
+        put(&s.join(CACHEDIR_TAG), "tag");
+        put(&s.join("debug/deps/x"), "x");
+    }
+    put(&place.log, "an older run's line\n");
+    let seen = RefCell::new(Vec::new());
+    let on_open = |_: &Target| {
+        seen.borrow_mut()
+            .push(fs::read_to_string(&place.log).unwrap());
+    };
+    let disk = HookDisk {
+        on_open: &on_open,
+        before_remove: &|_| {},
+    };
+    let r = run_with(&disk, &FakeOpen::default(), &place, &strays, del(true), 0);
+    assert_eq!(r.exit_code(), 0, "{:?}", r.lines);
+    let seen = seen.borrow();
+    assert_eq!(seen[0], "an older run's line\n");
+    assert!(
+        seen[1].starts_with("an older run's line\n")
+            && seen[1].contains(&format!("\t{}\t", strays[0].display()))
+            && seen[1].ends_with("\tremoved\n"),
+        "the first folder's line is in the log before the second is opened: {seen:?}"
+    );
+    let r = run_with(
+        &RealDisk,
+        &FakeOpen::default(),
+        &place,
+        &[base.join("vol/missing")],
+        del(true),
+        0,
+    );
+    assert_eq!(r.exit_code(), EXIT_REFUSED);
+    let log = fs::read_to_string(&place.log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 4, "{log}");
+    assert_eq!(lines[0], "an older run's line");
+    assert!(
+        lines[1].ends_with("\tremoved") && lines[2].ends_with("\tremoved"),
+        "{log}"
+    );
+    assert!(lines[3].contains("\trefused: it does not exist"), "{log}");
+}
+
+#[test]
+fn really_moves_a_log_that_is_not_utf8_aside_and_cuts_a_long_one_first() {
+    // A case name, the old log's bytes, and what the bad log must hold after the run, if any.
+    let long: Vec<u8> = "an old line\n".repeat(LOG_LIMIT / 12 + 10).into_bytes();
+    let cases = [
+        (
+            "not UTF-8",
+            b"old \xff\xfe line\n".to_vec(),
+            Some(b"old \xff\xfe line\n".to_vec()),
+        ),
+        ("past the limit", long, None),
+    ];
+    for (case, old, bad) in cases {
+        let (_tmp, base, place) = real_volume();
+        let stray = base.join("vol/stray-a");
+        put(&stray.join(CACHEDIR_TAG), "tag");
+        fs::write(&place.log, &old).unwrap();
+        let r = run_with(
+            &RealDisk,
+            &FakeOpen::default(),
+            &place,
+            std::slice::from_ref(&stray),
+            del(true),
+            0,
+        );
+        assert_eq!(r.exit_code(), 0, "{case}: {:?}", r.lines);
+        let log = fs::read_to_string(&place.log).unwrap();
+        assert!(log.ends_with("\tremoved\n"), "{case}");
+        let bad_path = base.join("vol").join(BAD_LOG_NAME);
+        match bad {
+            Some(bytes) => {
+                assert_eq!(fs::read(&bad_path).unwrap(), bytes, "{case}");
+                assert_eq!(log.lines().count(), 1, "{case}");
+                assert!(
+                    r.lines.iter().any(|l| l.contains("was not UTF-8")),
+                    "{case}: {:?}",
+                    r.lines
+                );
+            }
+            None => {
+                assert!(!bad_path.exists(), "{case}");
+                assert!(log.len() <= LOG_LIMIT, "{case}: {}", log.len());
+                assert!(log.starts_with("an old line\n"), "{case}");
+            }
+        }
+    }
 }

@@ -482,13 +482,6 @@ fn parse_args(args: &[String]) -> Result<Args> {
     })
 }
 
-/// Takes every cargo lock file in `profile`. With `create`, the ones that do not exist yet are
-/// made, so no build starts while units go, even one that would make its lock file first; a dry
-/// run, which removes nothing, passes `false` and holds only the lock files that exist, so it
-/// leaves no file behind. A lock another process holds means a build is running: that refuses
-/// the whole run. A lock path that is a symlink refuses the run too: opening it would follow the
-/// link, and with `create` make a file wherever it points. The locks last as long as the
-/// returned files.
 /// The error of [`hold_cargo_locks`] when a cargo build holds a lock, so a caller can tell "busy"
 /// from "could not take the locks".
 #[derive(Debug)]
@@ -506,6 +499,13 @@ impl std::fmt::Display for LockHeld {
 
 impl std::error::Error for LockHeld {}
 
+/// Takes every cargo lock file in `profile`. With `create`, the ones that do not exist yet are
+/// made, so no build starts while units go, even one that would make its lock file first; a dry
+/// run, which removes nothing, passes `false` and holds only the lock files that exist, so it
+/// leaves no file behind. A lock another process holds means a build is running: that refuses
+/// the whole run. A lock path that is a symlink refuses the run too: opening it would follow the
+/// link, and with `create` make a file wherever it points. The locks last as long as the
+/// returned files.
 pub(crate) fn hold_cargo_locks(profile: &Path, create: bool) -> Result<Vec<fs::File>> {
     let mut held = Vec::new();
     for name in LOCK_FILES {
