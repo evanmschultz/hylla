@@ -2538,7 +2538,8 @@ where
                 tracing::info!(
                     artifact = %artifact,
                     unnamed_units = ?calls.unnamed_units,
-                    "call hierarchy: units whose name is absent from their span were not queried"
+                    "call hierarchy: units with no name inside their span, and no binding name \
+                     their server places a call item at, were not queried"
                 );
             }
             // Warn, not info: each is a unit with no `calls` edge that may well

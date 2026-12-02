@@ -1364,3 +1364,37 @@ async fn builder_code_file_with_no_tier2_sites_mints_no_substrate_nodes() {
         "a file with no resource/control-flow sites mints no tier-2 nodes"
     );
 }
+
+/// A function expression bound to a name (`const f = () => …`) is named by
+/// its binding, which stands before its own bytes: its name start is that
+/// binding's, where a language server places the function.
+#[tokio::test]
+async fn builder_code_a_function_bound_to_a_name_starts_at_that_name() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let src = "export function main() {\n  const panel = (id: string) => id;\n  return panel(\"x\");\n}\n";
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("main.ts")).expect("utf8 path");
+    std::fs::write(&path, src).expect("write fixture");
+    let parsed = FileParser::new().parse_file(&path).unwrap();
+    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .expect("build");
+    let arrow = out
+        .nodes
+        .iter()
+        .find(|n| n.core.kind.as_str() == "code.arrow_function")
+        .expect("the arrow function is a node");
+    let locator = arrow.core.locator.as_ref().expect("located");
+    assert_eq!(
+        &src[locator.start_byte as usize..locator.end_byte as usize],
+        "(id: string) => id"
+    );
+    let at = out
+        .name_starts
+        .iter()
+        .find(|(id, _)| *id == arrow.core.id)
+        .map(|(_, at)| *at);
+    assert_eq!(at, src.find("panel").map(|at| at as u64));
+}
