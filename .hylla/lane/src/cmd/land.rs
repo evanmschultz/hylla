@@ -38,7 +38,7 @@ use crate::cmd::refuse_busy;
 use crate::cmd::sync::{Outcome, done_of, sync_lanes};
 use crate::git::{Git, drop_redirects, failure};
 use crate::lanes::{Here, Repo, gate_round_runs, main_checkout};
-use crate::machine::{CARGO, GH, TEST_POLL_VAR};
+use crate::machine::{CARGO, GH, test_step};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
@@ -113,6 +113,15 @@ const DEAD_LOOKS: u32 = 3;
 /// pull request that still shows another head: GitHub shows a new head some seconds after the
 /// push, and four more looks wait about two minutes for it.
 const HEAD_LOOKS: u32 = 4;
+
+/// How many pending looks in a row, one [`POLL`] apart (about 10 minutes), a wait finds no pull
+/// request run of the hosted gate for H before it reads the pull request's `mergeable` once and
+/// prints the likely cause and the way out.
+const NO_RUN_LOOKS: u32 = 20;
+
+/// The end of gate-proof's pending state when GitHub has made no pull request run of the hosted
+/// gate for H. It must agree with xtask's `gate_proof::read_hosted`.
+const NO_RUN: &str = "pull request run for this commit yet";
 
 /// What a landing made or found, for the log.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -200,6 +209,7 @@ pub fn run(
     let gh = Gh {
         dir: &here.top,
         repo: &repo,
+        again: wait.is_some().then_some(&clock),
     };
 
     main_git.run(&["fetch", "--quiet", REMOTE])?;
@@ -290,7 +300,15 @@ pub fn run(
         prove(&main, mode, &head, &repo)?;
     }
     let open = |head: &str| open_pr(git, &gh, &branch, head, mode, &clock);
-    let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo, &clock);
+    let at = Judge {
+        main: &main,
+        repo: &repo,
+        clock: &clock,
+        gh: &gh,
+        name: name.as_str(),
+        lane: &here.top,
+    };
+    let judge = |pr: &Pr, head: &str| judge_open(pr, head, mode, wait, &at);
     // A head pushed by --push-head that the proof refuses says so in its refusal.
     let judge_pushed = |pr: &Pr, head: &str| {
         judge(pr, head).map_err(|e| match e {
@@ -549,34 +567,143 @@ fn await_head<T>(
     }
 }
 
+/// What judging an open pull request needs beside the pull request and its head.
+struct Judge<'a> {
+    main: &'a Utf8Path,
+    repo: &'a str,
+    clock: &'a WaitClock,
+    gh: &'a Gh<'a>,
+    /// The caller's name and the lane, which a hint's `lane sync` names.
+    name: &'a str,
+    lane: &'a Utf8Path,
+}
+
 /// While the pull request is open, checks that it targets main and shows H, and in the hosted
-/// mode waits for H's hosted proof as `wait` says.
-fn judge_open(
-    main: &Utf8Path,
-    pr: &Pr,
-    head: &str,
-    mode: Mode,
-    wait: Wait,
-    repo: &str,
-    clock: &WaitClock,
-) -> Result<()> {
+/// mode waits for H's hosted proof as `wait` says. A wait that finds no pull request run for H
+/// [`NO_RUN_LOOKS`] looks in a row prints one hint and goes on; without a wait, a pending proof
+/// with no run gains the hint when the pull request conflicts with main.
+fn judge_open(pr: &Pr, head: &str, mode: Mode, wait: Wait, at: &Judge<'_>) -> Result<()> {
     if pr.state != "MERGED" && pr.state != "CLOSED" {
         check_open(pr, head)?;
         if mode == Mode::Hosted {
+            let hint = Hint {
+                number: pr.number,
+                name: at.name,
+                lane: at.lane,
+            };
+            // The hint's read is taken once, never again on an error: a failed read prints
+            // nothing and the wait goes on.
+            let once = Gh {
+                again: None,
+                ..*at.gh
+            };
+            let mergeable = || once.mergeable(pr.number);
+            let mut watch = NoRun::default();
             await_hosted(
                 head,
                 wait,
-                || prove(main, mode, head, repo),
-                |step| clock.sleep(step),
-                || clock.waited(),
-            )?;
+                || {
+                    let got = prove(at.main, mode, head, at.repo);
+                    if let Err(Error::Pending { state, .. }) = &got
+                        && wait.is_some()
+                        && let Some(m) = watch.look(state, mergeable)
+                    {
+                        println!("{}", hint.line(head, &m));
+                    }
+                    got
+                },
+                |step| at.clock.sleep(step),
+                || at.clock.waited(),
+            )
+            .map_err(|e| match wait {
+                Some(_) => e,
+                None => hint.on_pending(e, mergeable),
+            })?;
         }
     }
     Ok(())
 }
 
+/// The looks of one wait that found no pull request run for H.
+#[derive(Debug, Default)]
+struct NoRun {
+    /// Pending looks in a row whose state says no run exists.
+    looks: u32,
+    /// Whether this wait read the pull request's `mergeable` already.
+    read: bool,
+}
+
+impl NoRun {
+    /// Counts one pending look with `state`. On the [`NO_RUN_LOOKS`]-th look in a row with no run,
+    /// once in a wait, gives what `read` says of the pull request's `mergeable`; nothing on every
+    /// other look, and nothing when that read fails.
+    fn look(&mut self, state: &str, read: impl FnOnce() -> Result<String>) -> Option<String> {
+        if !state.contains(NO_RUN) {
+            self.looks = 0;
+            return None;
+        }
+        self.looks += 1;
+        if self.read || self.looks < NO_RUN_LOOKS {
+            return None;
+        }
+        self.read = true;
+        read().ok()
+    }
+}
+
+/// The words of the hint about a pull request with no run of the hosted gate.
+struct Hint<'a> {
+    number: u64,
+    name: &'a str,
+    lane: &'a Utf8Path,
+}
+
+impl Hint<'_> {
+    /// Why GitHub makes no run for a pull request that conflicts with main, and the way out.
+    fn conflicts(&self) -> String {
+        format!(
+            "pull request #{} conflicts with main, and GitHub makes no run for a pull request that conflicts with its base: merge main into the lane with lane sync --as {} --lane {}, then run lane land --hosted --push-head",
+            self.number, self.name, self.lane
+        )
+    }
+
+    /// The one line a wait prints after [`NO_RUN_LOOKS`] looks with no run, by what GitHub says
+    /// of the pull request's `mergeable`.
+    fn line(&self, head: &str, mergeable: &str) -> String {
+        let minutes = (POLL * NO_RUN_LOOKS).as_secs() / 60;
+        let n = self.number;
+        if mergeable == CONFLICTING {
+            format!(
+                "hosted gate: no pull request run for {head} after {minutes} min; {}; this wait goes on",
+                self.conflicts()
+            )
+        } else {
+            format!(
+                "hosted gate: GitHub has made no pull request run for {head} after {minutes} min, and pull request #{n} reads {mergeable}, not conflicting; GitHub may have lost the event: close and reopen pull request #{n}, or push a new head, so that it makes one; this wait goes on"
+            )
+        }
+    }
+
+    /// A pending proof with no run, without a wait, gains [`Hint::conflicts`] when one read of
+    /// `mergeable` says the pull request conflicts; every other error, and a failed read, stand
+    /// as they are.
+    fn on_pending(&self, e: Error, read: impl FnOnce() -> Result<String>) -> Error {
+        match e {
+            Error::Pending { head, state }
+                if state.contains(NO_RUN) && read().is_ok_and(|m| m == CONFLICTING) =>
+            {
+                Error::Pending {
+                    head,
+                    state: format!("{state}; {}", self.conflicts()),
+                }
+            }
+            other => other,
+        }
+    }
+}
+
 /// The clock and the sleep of every wait of one run. On the real clock by default. Under
-/// [`TEST_POLL_VAR`] a step sleeps what the key names and spends the whole step of the budget,
+/// [`crate::machine::TEST_POLL_VAR`] a step sleeps what the key names and spends the whole step of the budget,
 /// so the budget counts steps, never real time: a short step cannot make a wait look more often.
 struct WaitClock {
     test: Option<Duration>,
@@ -588,7 +715,7 @@ struct WaitClock {
 
 impl WaitClock {
     fn from_env() -> Self {
-        Self::new(test_step(std::env::var(TEST_POLL_VAR).ok().as_deref()))
+        Self::new(test_step())
     }
 
     fn new(test: Option<Duration>) -> Self {
@@ -628,11 +755,6 @@ impl WaitClock {
             None => waited(&self.start, Instant::now()).saturating_sub(self.paused.get()),
         }
     }
-}
-
-/// The step [`TEST_POLL_VAR`]'s value names, when it is a whole number of milliseconds.
-fn test_step(value: Option<&str>) -> Option<Duration> {
-    value?.trim().parse().ok().map(Duration::from_millis)
 }
 
 /// `remote`, origin's tip of the branch, when it is a commit this repository holds and
@@ -1287,11 +1409,46 @@ fn github_unreachable(text: &str) -> bool {
         "unexpected eof",
     ];
     let text = text.to_lowercase();
+    // gh words a server error `HTTP 502` on a REST read and `non-200 OK status code: 502 Bad
+    // Gateway` on a GraphQL read, which `gh pr list` and `gh pr view` make.
     let server = ["500", "502", "503", "504"].iter().any(|code| {
-        text.match_indices(&format!("http {code}"))
-            .any(|(at, m)| !text[at + m.len()..].starts_with(|c: char| c.is_ascii_digit()))
+        [format!("http {code}"), format!("status code: {code}")]
+            .iter()
+            .any(|word| {
+                text.match_indices(word.as_str())
+                    .any(|(at, m)| !text[at + m.len()..].starts_with(|c: char| c.is_ascii_digit()))
+            })
     });
     server || NETWORK.iter().any(|n| text.contains(n))
+}
+
+/// Runs `read`, one gh read of pull requests under `--wait`, again [`POLL`] later when gh
+/// failed on a GitHub server or network error ([`github_unreachable`]), as a look of the wait does,
+/// printing one line each time; the [`DEAD_LOOKS`]-th such failure in a row stands. Any other
+/// failure (401, 403, 404, a parse error) stands at once.
+fn read_again(
+    mut read: impl FnMut() -> Result<String>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<String> {
+    let mut failed = 0;
+    loop {
+        match read() {
+            Err(Error::Command {
+                program,
+                args,
+                detail,
+                ..
+            }) if github_unreachable(&detail) && failed + 1 < DEAD_LOOKS => {
+                failed += 1;
+                println!(
+                    "{program} {args}: no answer from read {failed} of {DEAD_LOOKS} in a row ({detail}); reading again in {} s",
+                    POLL.as_secs()
+                );
+                sleep(POLL);
+            }
+            other => return other,
+        }
+    }
 }
 
 /// AGENTS.md: the install script alone waits for a running gate round to end. `round_runs` is
@@ -1639,6 +1796,9 @@ enum BranchPrs {
 struct Gh<'a> {
     dir: &'a Utf8Path,
     repo: &'a str,
+    /// Under `--wait`, the clock whose pauses space the reads of pull requests that
+    /// [`read_again`] takes again; `None` reads once.
+    again: Option<&'a WaitClock>,
 }
 
 impl Gh<'_> {
@@ -1665,6 +1825,14 @@ impl Gh<'_> {
             return Err(failure(GH, self.dir, args, &out));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// A read of pull requests: under `--wait` taken again as [`read_again`] says.
+    fn read(&self, args: &[&str]) -> Result<String> {
+        match self.again {
+            Some(clock) => read_again(|| self.run(args), |step| clock.pause(step)),
+            None => self.run(args),
+        }
     }
 
     /// What pull requests from `branch` in this repository say about the pushed head `head`:
@@ -1714,7 +1882,7 @@ impl Gh<'_> {
             "--limit=200",
             &format!("--json={PR_FIELDS}"),
         ];
-        let text = self.run(&args)?;
+        let text = self.read(&args)?;
         serde_json::from_str(&text).map_err(|e| Error::Parse {
             what: "gh pr list".into(),
             detail: e.to_string(),
@@ -1729,7 +1897,7 @@ impl Gh<'_> {
             mergeable: String,
         }
         let n = number.to_string();
-        let text = self.run(&["pr", "view", &n, "--json=mergeable"])?;
+        let text = self.read(&["pr", "view", &n, "--json=mergeable"])?;
         serde_json::from_str::<Mergeable>(&text)
             .map(|m| m.mergeable)
             .map_err(|e| Error::Parse {
@@ -1740,7 +1908,7 @@ impl Gh<'_> {
 
     fn view(&self, number: u64) -> Result<Pr> {
         let n = number.to_string();
-        let text = self.run(&["pr", "view", &n, &format!("--json={PR_FIELDS}")])?;
+        let text = self.read(&["pr", "view", &n, &format!("--json={PR_FIELDS}")])?;
         serde_json::from_str(&text).map_err(|e| Error::Parse {
             what: format!("gh pr view {n}"),
             detail: e.to_string(),
@@ -2158,21 +2326,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_a_whole_number_of_milliseconds_shortens_a_wait_step() {
-        for (value, want) in [
-            (None, None),
-            (Some("0"), Some(Duration::ZERO)),
-            (Some("5"), Some(Duration::from_millis(5))),
-            (Some(""), None),
-            (Some("-1"), None),
-            (Some("1.5"), None),
-            (Some("30s"), None),
-        ] {
-            assert_eq!(test_step(value), want, "{value:?}");
-        }
-    }
-
     fn dead() -> Result<()> {
         Err(Error::NoVerdict(format!(
             "gate-proof gave exit signal and 0 line(s), not one verdict for {H}"
@@ -2273,6 +2426,197 @@ mod tests {
         )))
     }
 
+    const NO_RUN_STATE: &str =
+        "no .github/workflows/hosted-gate.yml pull request run for this commit yet";
+
+    fn lane_hint() -> Hint<'static> {
+        Hint {
+            number: 458,
+            name: "orch5",
+            lane: Utf8Path::new("/l/wt-x"),
+        }
+    }
+
+    #[test]
+    fn a_wait_prints_one_hint_after_ten_minutes_of_looks_with_no_run() {
+        let conflict = "pull request #458 conflicts with main, and GitHub makes no run for a pull request that conflicts with its base: merge main into the lane with lane sync --as orch5 --lane /l/wt-x, then run lane land --hosted --push-head";
+        let lost = "GitHub may have lost the event: close and reopen pull request #458, or push a new head, so that it makes one";
+        // Each case: the pending states of the looks in order ("none" has no run, "queued" names
+        // a run), what the one read of mergeable gives, and the words of the one line printed,
+        // if any.
+        let none = |n: usize| vec!["none"; n];
+        type Case<'a> = (&'a str, Vec<&'a str>, Result<&'a str>, Option<&'a str>);
+        let cases: [Case; 7] = [
+            ("19 looks", none(19), Ok(CONFLICTING), None),
+            (
+                "20 looks, conflicting",
+                none(20),
+                Ok(CONFLICTING),
+                Some(conflict),
+            ),
+            ("40 looks, mergeable", none(40), Ok("MERGEABLE"), Some(lost)),
+            ("20 looks, unknown", none(20), Ok("UNKNOWN"), Some(lost)),
+            (
+                "the read fails",
+                none(25),
+                Err(Error::Failed("gh: Server Error (HTTP 502)".into())),
+                None,
+            ),
+            (
+                "a run between resets the count",
+                [none(10), vec!["queued"], none(19)].concat(),
+                Ok(CONFLICTING),
+                None,
+            ),
+            (
+                "a run that goes away counts anew",
+                [none(10), vec!["queued"], none(20)].concat(),
+                Ok(CONFLICTING),
+                Some(conflict),
+            ),
+        ];
+        for (name, looks, answer, want) in cases {
+            let hint = lane_hint();
+            let mut watch = NoRun::default();
+            let reads = Cell::new(0);
+            let mut lines = Vec::new();
+            for state in looks {
+                let state = if state == "none" { NO_RUN_STATE } else { state };
+                let read = || {
+                    reads.set(reads.get() + 1);
+                    match &answer {
+                        Ok(m) => Ok((*m).to_owned()),
+                        Err(e) => Err(Error::Failed(e.to_string())),
+                    }
+                };
+                if let Some(m) = watch.look(state, read) {
+                    lines.push(hint.line(H, &m));
+                }
+            }
+            let reached = want.is_some() || answer.is_err();
+            assert_eq!(reads.get(), u32::from(reached), "{name}: one read at most");
+            match want {
+                None => assert!(lines.is_empty(), "{name}: {lines:?}"),
+                Some(words) => {
+                    assert_eq!(lines.len(), 1, "{name}: {lines:?}");
+                    assert!(lines[0].contains(words), "{name}: {}", lines[0]);
+                    assert!(
+                        lines[0].starts_with("hosted gate: ")
+                            && lines[0].contains(&format!("{H} after 10 min"))
+                            && lines[0].ends_with("; this wait goes on"),
+                        "{name}: {}",
+                        lines[0]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_wait_a_pending_proof_with_no_run_names_a_conflict_only() {
+        // Each case: the pending state, what the read of mergeable gives, and whether the state
+        // gains the conflict's way out.
+        let cases: [(&str, &str, Result<&str>, bool); 5] = [
+            ("conflicting", NO_RUN_STATE, Ok(CONFLICTING), true),
+            ("mergeable", NO_RUN_STATE, Ok("MERGEABLE"), false),
+            ("unknown", NO_RUN_STATE, Ok("UNKNOWN"), false),
+            (
+                "the read fails",
+                NO_RUN_STATE,
+                Err(Error::Failed("x".into())),
+                false,
+            ),
+            (
+                "a run exists",
+                "the gate check is queued",
+                Ok(CONFLICTING),
+                false,
+            ),
+        ];
+        for (name, state, answer, gains) in cases {
+            let reads = Cell::new(0);
+            let got = lane_hint().on_pending(
+                Error::Pending {
+                    head: H.into(),
+                    state: state.into(),
+                },
+                || {
+                    reads.set(reads.get() + 1);
+                    match &answer {
+                        Ok(m) => Ok((*m).to_owned()),
+                        Err(e) => Err(Error::Failed(e.to_string())),
+                    }
+                },
+            );
+            let Error::Pending { state: got, .. } = got else {
+                panic!("{name}: {got:?}");
+            };
+            let want = if gains {
+                format!("{state}; {}", lane_hint().conflicts())
+            } else {
+                state.to_owned()
+            };
+            assert_eq!(got, want, "{name}");
+            assert_eq!(reads.get(), u32::from(state == NO_RUN_STATE), "{name}");
+        }
+        let other = lane_hint().on_pending(Error::Failed("x".into()), || panic!("no read"));
+        assert!(matches!(other, Error::Failed(_)), "{other:?}");
+    }
+
+    fn gh_failed(detail: &str) -> Error {
+        Error::Command {
+            program: "gh".into(),
+            args: "-C /l pr list --head=b".into(),
+            code: "1".into(),
+            detail: detail.into(),
+        }
+    }
+
+    #[test]
+    fn under_a_wait_a_pull_request_read_is_taken_again_after_a_server_or_network_error() {
+        let bad = "non-200 OK status code: 502 Bad Gateway body: \"\"";
+        let reset = "read: connection reset by peer";
+        let missing = "HTTP 404: Not Found (https://api.github.com/graphql)";
+        // Each case: gh's failures in order before a good read, what the read ends with, and how
+        // many 30 s sleeps it took.
+        let cases: [(&str, Vec<&str>, &str, u32); 6] = [
+            ("at once", vec![], "ok", 0),
+            ("one 502", vec![bad], "ok", 1),
+            ("two in a row", vec![bad, reset], "ok", 2),
+            ("three in a row", vec![bad, bad, bad], "failed", 2),
+            ("a 404 stands", vec![missing], "failed", 0),
+            ("a 404 after a 502", vec![bad, missing], "failed", 1),
+        ];
+        for (name, failures, want, sleeps) in cases {
+            let slept = Cell::new(Duration::ZERO);
+            let mut next = failures.into_iter();
+            let got = read_again(
+                || match next.next() {
+                    Some(detail) => Err(gh_failed(detail)),
+                    None => Ok("[]".to_owned()),
+                },
+                |d| slept.set(slept.get() + d),
+            );
+            let end = match &got {
+                Ok(_) => "ok",
+                Err(Error::Command { .. }) => "failed",
+                Err(_) => "other",
+            };
+            assert_eq!(end, want, "{name}: {got:?}");
+            assert_eq!(slept.get(), POLL * sleeps, "{name}");
+        }
+        let parse = read_again(
+            || {
+                Err(Error::Parse {
+                    what: "gh pr list".into(),
+                    detail: "eof".into(),
+                })
+            },
+            |_| panic!("no sleep"),
+        );
+        assert!(matches!(parse, Err(Error::Parse { .. })), "{parse:?}");
+    }
+
     #[test]
     fn a_github_server_or_network_error_is_no_verdict_and_any_other_failure_stands() {
         let line_502 = bad_gateway().unwrap_err().to_string();
@@ -2309,6 +2653,16 @@ mod tests {
                 "eof",
                 gh("Get \"https://api.github.com/x\": unexpected EOF"),
                 true,
+            ),
+            (
+                "a GraphQL 502",
+                "non-200 OK status code: 502 Bad Gateway body: \"\"".into(),
+                true,
+            ),
+            (
+                "a GraphQL 401",
+                "non-200 OK status code: 401 Unauthorized body: \"\"".into(),
+                false,
             ),
             ("404", gh("gh: Not Found (HTTP 404)"), false),
             ("401", gh("gh: Bad credentials (HTTP 401)"), false),
