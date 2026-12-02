@@ -325,7 +325,7 @@ pub enum CallEdgeError {
     /// was given.
     #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
     Position {
-        /// Parser language name.
+        /// Parser language name of the file named.
         language: String,
         /// Root-relative path.
         path: Utf8PathBuf,
@@ -346,8 +346,9 @@ pub struct CallEdges {
     /// Per calling unit, the distinct callees that lie outside every unit of
     /// the graph, sorted.
     pub external: BTreeMap<NodeId, Vec<ExternalCall>>,
-    /// Units whose name does not occur in their own span, so no position
-    /// names them to a server.
+    /// Units no position names to a server: no name occurs in their own
+    /// span, and their server places no call item at their binding name
+    /// (`let f = () => …`, an object key, an assignment).
     pub unnamed_units: Vec<NodeId>,
     /// Units the server, while ready, placed no call-hierarchy item at,
     /// sorted: never asked for their calls.
@@ -423,31 +424,8 @@ pub async fn build(
     let mut warm_up = Duration::ZERO;
     let outcome = async {
         let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
-        // Every unit resolves an answer; only a declared callable is asked. A type
-        // is a unit too, and gopls refuses it outright ("X is not a function")
-        // rather than answering it empty.
-        let mut by_language = symbols::collect(
-            &served,
-            units,
-            documents,
-            names,
-            nodes,
-            depth,
-            EmbeddingUnits::is_unit as symbols::Select,
-            EmbeddingUnits::asks_call_hierarchy as symbols::Select,
-        )?;
-        // A function expression bound to a name (`const f = () => …`) is asked
-        // about, and found as a callee, at that name.
-        symbols::admit_bound_names(&mut by_language, names);
-        if let Some(language) = by_language
-            .keys()
-            .find(|language| !units.declares_call_hierarchy(language))
-        {
-            return Err(CallEdgeError::NoCallHierarchyKinds {
-                language: language.clone(),
-            });
-        }
-        let (queries, unnamed_units) = symbols::plan(&mut by_language);
+        let (by_language, queries, unnamed_units) =
+            plan_calls(&served, units, documents, names, nodes, depth)?;
 
         let queries = Arc::new(queries);
         let absolute = root.to_owned();
@@ -553,6 +531,53 @@ pub async fn build(
     }
     .await;
     (warm_up, outcome)
+}
+
+/// What [`plan_calls`] gives the pass: every unit by language and file, one
+/// plan per language, and the callables no position names.
+type PlannedCalls = (symbols::ByLanguage, BTreeMap<String, Plan>, Vec<NodeId>);
+
+/// Every unit of the `served` languages, by language and file, and one query
+/// per declared callable at its name, with the callables no name places.
+///
+/// Every unit resolves an answer; only a declared callable is asked. A type is
+/// a unit too, and gopls refuses it outright ("X is not a function") rather
+/// than answering it empty.
+///
+/// # Errors
+/// [`CallEdgeError`] when a unit cannot be read or classified, or a served
+/// language declares no call-hierarchy kinds.
+fn plan_calls(
+    served: &HashSet<String>,
+    units: &EmbeddingUnits,
+    documents: &Documents,
+    names: &HashMap<NodeId, u64>,
+    nodes: &[Node],
+    depth: &ContainmentDepth,
+) -> Result<PlannedCalls, CallEdgeError> {
+    let mut by_language = symbols::collect(
+        served,
+        units,
+        documents,
+        names,
+        nodes,
+        depth,
+        EmbeddingUnits::is_unit as symbols::Select,
+        EmbeddingUnits::asks_call_hierarchy as symbols::Select,
+    )?;
+    // A function expression bound to a name (`const f = () => …`) is found as
+    // a callee at that name, and asked about there where its server places it.
+    symbols::admit_bound_names(&mut by_language, names, symbols::named_inside(nodes, names));
+    if let Some(language) = by_language
+        .keys()
+        .find(|language| !units.declares_call_hierarchy(language))
+    {
+        return Err(CallEdgeError::NoCallHierarchyKinds {
+            language: language.clone(),
+        });
+    }
+    let (queries, unnamed_units) = symbols::plan(&mut by_language);
+    Ok((by_language, queries, unnamed_units))
 }
 
 /// Why one server's share of the pass failed: a server failure and the
@@ -861,8 +886,10 @@ fn outgoing(
 /// leaving the call attributed to the piece that asked. A prepared item's
 /// `location` is the server's own statement of where the symbol it resolved is
 /// declared, so an item outside the queried span answers a question this pass
-/// did not ask. Dropped rather than kept: a wrong edge mis-levels a node and
-/// re-summarises the wrong thing.
+/// did not ask, unless it stands at the very position asked: a function
+/// expression bound to a name is declared at that name, before its own bytes.
+/// Any other item is dropped rather than kept: a wrong edge mis-levels a node
+/// and re-summarises the wrong thing.
 ///
 /// # Errors
 /// The server named a position the file it was given does not have. Raised,
@@ -878,8 +905,6 @@ fn declares(
         return Ok(false);
     }
     let byte = caller.byte_offset(at.start_line, at.start_char)? as u64;
-    // A function expression bound to a name is declared at that name, before
-    // its own bytes: the very position the query asked about.
     Ok((query.start..query.end).contains(&byte)
         || (at.start_line, at.start_char) == (query.line, query.character))
 }
@@ -931,7 +956,7 @@ fn bind(
         return Ok(Bound::External(callee.from.clone()));
     };
     let from = calling_unit(callee, units);
-    let Some(target) = callee_unit(by_language, language, root, callee)? else {
+    let Some(target) = callee_unit(by_language, root, callee)? else {
         return Ok(Bound::External(from));
     };
     // Only a TRUE self-loop is recursion, so this is judged against the unit
@@ -954,27 +979,29 @@ fn bind(
 /// belongs to one language, so a callee in the caller's own language is found
 /// exactly as before.
 ///
-/// In that file the callee is the unit whose name was read at the callee's
-/// position before its own bytes, a function expression bound to a name
-/// (`const f = () => …`), which a server places at that name; else the
+/// In that file the callee is the unit whose binding was read at the callee's
+/// position, before its own bytes: a function expression bound to a name
+/// (`const f = () => …`), which a server places at that name. Else it is the
 /// innermost unit holding the position.
 ///
 /// # Errors
 /// [`CallEdgeError::Position`] when the server named a position its file does
-/// not have.
+/// not have, under the language of that file.
 fn callee_unit<'s>(
     by_language: &'s symbols::ByLanguage,
-    language: &str,
     root: &Utf8Path,
     callee: &Callee,
 ) -> Result<Option<&'s symbols::Symbol>, CallEdgeError> {
-    let Some((path, (document, file_units))) = Utf8Path::new(&callee.path)
+    let Some((language, path, (document, file_units))) = Utf8Path::new(&callee.path)
         .strip_prefix(root)
         .ok()
         .and_then(|rel| {
-            by_language
-                .values()
-                .find_map(|units| units.files.get_key_value(rel))
+            by_language.iter().find_map(|(language, units)| {
+                units
+                    .files
+                    .get_key_value(rel)
+                    .map(|(path, file)| (language, path, file))
+            })
         })
     else {
         return Ok(None);
@@ -982,7 +1009,7 @@ fn callee_unit<'s>(
     let byte = document
         .byte_offset(callee.line, callee.character)
         .map_err(|e| CallEdgeError::Position {
-            language: language.to_owned(),
+            language: language.clone(),
             path: path.clone(),
             line: callee.line,
             character: callee.character,
@@ -1041,6 +1068,7 @@ mod tests {
                         start: 0,
                         end: 100,
                         name_at: Some(7),
+                        binding: None,
                         depth: 1,
                         queryable: true,
                     },
@@ -1049,6 +1077,7 @@ mod tests {
                         start: 100,
                         end: 200,
                         name_at: None,
+                        binding: None,
                         depth: 1,
                         queryable: true,
                     },
@@ -1083,6 +1112,7 @@ mod tests {
             start: start as u64,
             end: (start + span.len()) as u64,
             name_at: name.map(|name| (start + text[start..].find(name).expect("name")) as u64),
+            binding: None,
             depth,
             queryable: true,
         }
@@ -1278,12 +1308,32 @@ mod tests {
             ),
         );
         let mut by_language = symbols::ByLanguage::from([("tsx".to_owned(), tsx)]);
+        let at = |name: &str| MAIN_TSX.find(name).expect("name") as u64;
         let names = HashMap::from([
-            (unit("Main"), MAIN_TSX.find("Main").expect("Main") as u64),
-            (unit("panel"), MAIN_TSX.find("panel").expect("panel") as u64),
-            (unit("walk"), MAIN_TSX.find("walk").expect("walk") as u64),
+            (unit("Main"), at("Main")),
+            (unit("panel"), at("panel")),
+            (unit("walk"), at("walk")),
         ]);
-        symbols::admit_bound_names(&mut by_language, &names);
+        let declaration = |text: &str, name: &str| {
+            let start = MAIN_TSX.find(text).expect("declaration");
+            symbols::NamedSpan {
+                path: Utf8Path::new("src/Main.tsx"),
+                at: at(name),
+                start: start as u64,
+                end: (start + text.len()) as u64,
+            }
+        };
+        symbols::admit_bound_names(
+            &mut by_language,
+            &names,
+            [
+                declaration("const panel = (id: string) => id;", "panel"),
+                declaration(
+                    "const walk = (n: number): number => (n > 0 ? walk(n - 1) : 0);",
+                    "walk",
+                ),
+            ],
+        );
         by_language
     }
 
@@ -1376,6 +1426,75 @@ mod tests {
             .expect("in file"),
             "an item at another name outside the bytes is another declaration"
         );
+    }
+
+    /// One TypeScript file as the parser and builder make it, planned by the
+    /// calls pass. A function bound to a name is asked about at that name only
+    /// where the server places a call item there; elsewhere it is left
+    /// unnamed, never asked to come back as a gap.
+    #[tokio::test]
+    async fn a_function_bound_to_a_name_is_asked_only_where_its_server_places_it() {
+        let src = "export const c1 = () => 1;
+let l1 = () => 2;
+const o = { p1: () => 3 };
+let a1: () => number;
+a1 = () => 4;
+class K {
+  f1 = () => 5;
+}
+";
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
+        std::fs::write(root.join("bound.ts"), src).expect("write");
+        let parsed = crate::parser::FileParser::new()
+            .parse_bytes(Utf8Path::new("bound.ts"), src.as_bytes())
+            .expect("parse");
+        let store =
+            crate::pipeline::StorageNodeLookup::holding(&Scope::Artifact(artifact()), Vec::new())
+                .await;
+        let built = crate::builder::CodeBuilder::new(&store)
+            .build_file(
+                &artifact(),
+                Snapshot::committed(1).expect("snapshot"),
+                &parsed,
+            )
+            .await
+            .expect("build");
+        let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+        let (_, plans, unnamed) = plan_calls(
+            &HashSet::from(["typescript".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &Documents::new(Arc::new(crate::source::SourceTree::dir(root))),
+            &names,
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+        )
+        .expect("plan");
+        let asked: HashSet<&NodeId> = plans["typescript"]
+            .queries
+            .iter()
+            .map(|query| &query.node)
+            .collect();
+        let rows = [
+            ("const", "c1", true),
+            ("let", "l1", false),
+            ("object key", "p1", false),
+            ("assignment", "a1", false),
+            ("class field", "f1", true),
+        ];
+        for (case, name, expected) in rows {
+            let arrow = built
+                .nodes
+                .iter()
+                .find(|n| n.core.kind.ends_with("arrow_function") && n.core.name == name)
+                .unwrap_or_else(|| panic!("{case}: the arrow {name}"));
+            assert_eq!(asked.contains(&arrow.core.id), expected, "{case}: asked");
+            assert_eq!(
+                unnamed.contains(&arrow.core.id),
+                !expected,
+                "{case}: left unnamed"
+            );
+        }
     }
 
     #[test]

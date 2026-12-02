@@ -754,10 +754,22 @@ mod tests {
     /// the kinds in `containers` declared `container` instead, from nodes the
     /// real builder makes.
     async fn plan_rust(src: &str, containers: &[&str]) -> (ReadyGates, Probe) {
+        plan_one("lib.rs", "rust", src, containers).await
+    }
+
+    /// Plans every gate of the one file `path` of `language` under the shipped
+    /// unit rules, with the kinds in `containers` declared `container`
+    /// instead, from nodes the real builder makes.
+    async fn plan_one(
+        path: &str,
+        language: &str,
+        src: &str,
+        containers: &[&str],
+    ) -> (ReadyGates, Probe) {
         use hylla_model::{ArtifactRef, Scope, Snapshot, UnitClass, UnitRules};
-        let (_dir, documents, facts) = world(&[("lib.rs", src)]);
+        let (_dir, documents, facts) = world(&[(path, src)]);
         let parsed = FileParser::new()
-            .parse_bytes(Utf8Path::new("lib.rs"), src.as_bytes())
+            .parse_bytes(Utf8Path::new(path), src.as_bytes())
             .expect("parse");
         let artifact = ArtifactRef::new("github.com/me/ready", "main").expect("artifact");
         let store = crate::pipeline::StorageNodeLookup::holding(
@@ -777,7 +789,7 @@ mod tests {
             .expect("shipped seed parses")
             .into_iter()
             .map(|rule| {
-                if rule.language() != "rust" {
+                if rule.language() != language {
                     return rule;
                 }
                 let classes: Vec<(String, UnitClass)> = rule
@@ -791,13 +803,13 @@ mod tests {
                         (kind.to_owned(), class)
                     })
                     .collect();
-                UnitRules::new("rust", classes).expect("one class per kind")
+                UnitRules::new(language, classes).expect("one class per kind")
             })
             .collect();
         let units = EmbeddingUnits::new(rules).expect("units");
         let name_starts: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
         let gates = ReadyGates::plan(
-            &[SessionScope::language_wide("rust")],
+            &[SessionScope::language_wide(language)],
             &facts,
             &built.nodes,
             &name_starts,
@@ -805,11 +817,26 @@ mod tests {
             &units,
         )
         .expect("plan");
-        let probe = match gates.by_language.get("rust") {
+        let probe = match gates.by_language.get(language) {
             Some(Gate::OwnName(probe)) => probe.clone(),
             other => panic!("expected an own-name gate, got {other:?}"),
         };
         (gates, probe)
+    }
+
+    /// A function bound to a name before its own bytes is never the gate: the
+    /// server may place no item at that name (an object key), so a unit that
+    /// spells its own name is asked instead.
+    #[tokio::test]
+    async fn a_name_before_a_units_own_bytes_is_not_its_gate() {
+        let src = "const o = { k: () => 1 };
+
+export function g(): number {
+  return 1;
+}
+";
+        let (_gates, probe) = plan_one("a.ts", "typescript", src, &[]).await;
+        assert!(at(&probe, src).starts_with("g()"), "{}", at(&probe, src));
     }
 
     /// A scope whose declarations are all declared `container`, beside a

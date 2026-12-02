@@ -218,17 +218,11 @@ pub async fn build(
 ) -> Result<ImportEdges, ImportEdgeError> {
     let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
     let mut declared: HashMap<Utf8PathBuf, HashSet<u64>> = HashMap::new();
-    for node in nodes {
-        // A name the node spells inside its own bytes: a binding's name before
-        // them (`const f = () => …`) is asked by the calls pass.
-        if let (Some(locator), Some(&at)) = (&node.core.locator, names.get(&node.core.id))
-            && (locator.start_byte..locator.end_byte).contains(&at)
-        {
-            declared
-                .entry(locator.file_path.clone())
-                .or_default()
-                .insert(at);
-        }
+    for named in symbols::named_inside(nodes, names) {
+        declared
+            .entry(named.path.to_owned())
+            .or_default()
+            .insert(named.at);
     }
 
     // Which files each served language owns, and the unit tiling of every one.

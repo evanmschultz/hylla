@@ -622,6 +622,7 @@ mod tests {
             start,
             end,
             name_at: None,
+            binding: None,
             depth,
             queryable: true,
         }
