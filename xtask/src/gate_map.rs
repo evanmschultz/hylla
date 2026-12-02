@@ -1671,8 +1671,22 @@ pub fn holds_mac_gate(text: &str) -> bool {
 /// the pull request, and the nightly runs the macOS job whole.
 pub const MAC_BUILD_INPUTS: [&str; 2] = ["rust-toolchain.toml", ".cargo/config.toml"];
 
+/// Whether `path` names a file whose text can hold compiled platform code, so a platform gate in it
+/// decides what each platform builds: a Rust source (`.rs`, build scripts too), a Cargo manifest
+/// (`Cargo.toml`, for its `[target.'cfg(...)'.*]` tables) and a Cargo config (`.cargo/config.toml`
+/// or `.cargo/config`, at any depth, for its `[target.'cfg(...)']` tables). Prose and data
+/// (markdown, JSON, YAML, text, and every other file) never do, even when they quote a gate.
+fn can_hold_platform_code(path: &str) -> bool {
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let in_cargo_dir = dir == ".cargo" || dir.ends_with("/.cargo");
+    file.ends_with(".rs")
+        || file == "Cargo.toml"
+        || (in_cargo_dir && matches!(file, "config.toml" | "config"))
+}
+
 /// The first of `changed` that holds macOS-specific code: the hosted gate's workflow; one of
-/// [`MAC_BUILD_INPUTS`]; a file whose text in `root`'s working tree, or at `base`, holds a
+/// [`MAC_BUILD_INPUTS`]; and, of the files that can hold platform code ([`can_hold_platform_code`]),
+/// a file whose text in `root`'s working tree, or at `base`, holds a
 /// platform gate ([`holds_mac_gate`]), so an edit that removes a gate counts too; a file whose
 /// module a module file above it declares behind such a gate ([`under_mac_gated_module`]); a file
 /// gone from the tree inside a [`MAC_PACKAGES`] package. In doubt a path counts: a name git quoted (it
@@ -1693,6 +1707,9 @@ pub fn mac_specific_change(
                 || path.starts_with('"')
             {
                 return true;
+            }
+            if !can_hold_platform_code(path) {
+                return false;
             }
             let now = match std::fs::read(root.join(path)) {
                 Ok(bytes) => {
@@ -5846,6 +5863,22 @@ GATE_FLAKES=/owned/flakes
                 "Gate it with `#[cfg(target_os = \"macos\")]`.\n",
             ),
             (HOSTED_GATE_WORKFLOW, "name: hosted gate\n"),
+            (
+                "CONTRIBUTING.md",
+                "Gate macOS code with `#[cfg(target_os = \"macos\")]`.\n",
+            ),
+            (
+                "docs/constitution/gate.md",
+                "The gate reads `cfg(target_os = \"macos\")` and `target_vendor = \"apple\"`.\n",
+            ),
+            (
+                "crates/hylla-cli/tests/fixtures/gate.json",
+                "{\"gate\": \"#[cfg(target_os = \\\"macos\\\")]\"}\n",
+            ),
+            (
+                "crates/hylla-cli/Cargo.toml",
+                "[package]\nname = \"hylla-cli\"\n\n[target.'cfg(target_os = \"macos\")'.dependencies]\nlibc = \"0.2\"\n",
+            ),
         ];
         for (path, text) in files {
             let at = tree.path().join(path);
@@ -5900,6 +5933,30 @@ GATE_FLAKES=/owned/flakes
                 "gate words in a file that reaches no macOS package",
                 &["docs/notes.md"],
                 false,
+                false,
+            ),
+            (
+                "CONTRIBUTING.md quoting a gate, beside a plain change to a macOS package",
+                &["crates/hylla-cli/src/plain.rs", "CONTRIBUTING.md"],
+                false,
+                true,
+            ),
+            (
+                "a constitution doc quoting a gate, beside a plain change to a macOS package",
+                &["crates/hylla-cli/src/plain.rs", "docs/constitution/gate.md"],
+                false,
+                true,
+            ),
+            (
+                "a JSON fixture holding the gate words, inside a macOS package",
+                &["crates/hylla-cli/tests/fixtures/gate.json"],
+                false,
+                true,
+            ),
+            (
+                "a Cargo.toml with a macOS target table",
+                &["crates/hylla-cli/Cargo.toml"],
+                true,
                 false,
             ),
         ];
