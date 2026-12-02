@@ -2510,7 +2510,7 @@ where
             trace.check()?;
             lease.sessions().set_trace(trace.sink("lsp.calls"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.passes");
-            let plans = Arc::new(lsp_passes::plan(
+            let plans = match lsp_passes::plan(
                 lease.sessions(),
                 &self.embedding_units,
                 &documents,
@@ -2520,7 +2520,14 @@ where
                 &cs.nodes,
                 &cs.edges,
                 &depth,
-            )?);
+            ) {
+                Ok(plans) => Arc::new(plans),
+                Err(error) => {
+                    // Planning asks no server, so none was waited for.
+                    phase.end_after("lsp.warmup", std::time::Duration::ZERO);
+                    return Err(error.into());
+                }
+            };
             let asked = lsp_passes::ask(
                 lease.sessions(),
                 &plans,
@@ -2528,14 +2535,11 @@ where
                 parallelism,
                 in_flight,
                 &ready,
-                lsp_passes::PASSES.map(|pass| trace.sink(pass)),
+                trace,
             )
             .await;
-            for (pass, span) in lsp_passes::PASSES.into_iter().zip(asked.spans) {
-                record_overlapping(timings, &artifact, pass, span);
-            }
-            let warm_up = asked.warm_up;
-            let folded = match lsp_passes::fold(
+            let (warm_up, spans) = (asked.warm_up, asked.spans.clone());
+            let folded = lsp_passes::fold(
                 &plans,
                 asked,
                 &root,
@@ -2543,16 +2547,14 @@ where
                 &documents,
                 &artifact,
                 version,
-            ) {
-                Ok(folded) => {
-                    phase.finish_after("lsp.warmup", warm_up, folded.edges().count());
-                    folded
-                }
-                Err(error) => {
-                    phase.end_after("lsp.warmup", warm_up);
-                    return Err(error.into());
-                }
-            };
+            );
+            record_passes(
+                phase,
+                warm_up,
+                &spans,
+                folded.as_ref().ok().map(lsp_passes::Folded::counts),
+            );
+            let folded = folded?;
             trace.check()?;
             let lsp_passes::Folded {
                 calls,
@@ -3227,18 +3229,13 @@ impl<'t> PhaseClock<'t> {
         );
     }
 
-    /// Finishes a phase whose first `head` of wall time belongs to the phase
-    /// `before`: recorded as `before` for that span and as this phase for the
-    /// rest, so the two sum to the wall time and neither is counted twice.
-    fn finish_after(mut self, before: &'static str, head: std::time::Duration, items: usize) {
-        self.end_head(before, head);
-        self.finish(items);
-    }
-
     fn end_after(mut self, before: &'static str, head: std::time::Duration) {
         self.end_head(before, head);
     }
 
+    /// Ends the phase `before`, which held this phase's first `head` of wall
+    /// time: recorded as `before` for that span, and this phase keeps the
+    /// rest, so the two sum to the wall time and neither is counted twice.
     fn end_head(&mut self, before: &'static str, head: std::time::Duration) {
         let elapsed = self.started.elapsed();
         let head = head.min(elapsed);
@@ -3254,22 +3251,43 @@ impl<'t> PhaseClock<'t> {
     }
 }
 
-/// Records a phase that ran beside others: its time overlaps theirs, so it is
-/// listed with every phase but summed into no total.
-fn record_overlapping(
-    timings: &Timings,
-    artifact: &ArtifactRef,
-    phase: &'static str,
-    elapsed: std::time::Duration,
+/// Records the language-server passes' time, in the order each part ended:
+/// the warm-up, the head of `passes`; then each pass, as
+/// the passes' `Asked::spans` lists them, with its edge count when the fold
+/// gave one; then `passes` itself, finished only when the fold succeeded.
+fn record_passes(
+    mut passes: PhaseClock<'_>,
+    warm_up: std::time::Duration,
+    spans: &[(usize, std::time::Duration)],
+    counts: Option<[usize; 5]>,
 ) {
-    let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-    timings.record(phase, elapsed_ms);
-    tracing::info!(
-        artifact = %artifact,
-        phase,
-        elapsed_ms,
-        "ingest phase finished beside others: its time overlaps theirs and is in no total"
-    );
+    passes.end_head("lsp.warmup", warm_up);
+    for &(at, span) in spans {
+        let phase = lsp_passes::PASSES[at];
+        let elapsed_ms = u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+        // Each pass ran beside the others: its time overlaps theirs, so it is
+        // listed with every phase but summed into no total.
+        passes.timings.record(phase, elapsed_ms);
+        match counts {
+            Some(counts) => tracing::info!(
+                artifact = %passes.artifact,
+                phase,
+                items = counts[at],
+                elapsed_ms,
+                "ingest phase finished beside others: its time overlaps theirs and is in no total"
+            ),
+            None => tracing::info!(
+                artifact = %passes.artifact,
+                phase,
+                elapsed_ms,
+                "ingest phase ended beside others, in a run whose passes failed: its time \
+                 overlaps theirs and is in no total"
+            ),
+        }
+    }
+    if let Some(counts) = counts {
+        passes.finish(counts.iter().sum());
+    }
 }
 
 impl Drop for PhaseClock<'_> {
@@ -3357,7 +3375,8 @@ struct TimingSummary {
     lsp_queries_ms: u64,
     /// Embedding provider calls.
     embedding_ms: u64,
-    /// Every phase, in the order it ended.
+    /// Every phase, in the order it ended. A language-server pass no session
+    /// asked is listed at zero, after the passes that ran.
     phases: Vec<(&'static str, u64)>,
 }
 
@@ -3777,6 +3796,7 @@ where
             PassError::Implements(e) => Self::ImplementsEdges(e),
             PassError::ReExports(e) => Self::ReExportEdges(e),
             PassError::Bodies(e) => Self::DeclaredBodyEdges(e),
+            PassError::Trace(e) => Self::RequestTrace(e),
         }
     }
 }
@@ -10505,32 +10525,34 @@ while True:
         }
     }
 
+    /// Every tracing event's fields, as `name=value;` lines.
+    #[derive(Default)]
+    struct Events(std::sync::Mutex<Vec<String>>);
+    impl tracing::Subscriber for Events {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = String::new();
+            event.record(
+                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    use std::fmt::Write;
+                    write!(&mut fields, "{}={value:?};", field.name()).unwrap();
+                },
+            );
+            self.0.lock().unwrap().push(fields);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
     #[test]
     fn a_failed_split_phase_logs_an_incomplete_end() {
-        #[derive(Default)]
-        struct Events(std::sync::Mutex<Vec<String>>);
-        impl tracing::Subscriber for Events {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn event(&self, event: &tracing::Event<'_>) {
-                let mut fields = String::new();
-                event.record(
-                    &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                        use std::fmt::Write;
-                        write!(&mut fields, "{}={value:?};", field.name()).unwrap();
-                    },
-                );
-                self.0.lock().unwrap().push(fields);
-            }
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-        }
         let events = std::sync::Arc::new(Events::default());
         let timings = Timings::default();
         let artifact = ArtifactRef::new("github.com/me/incomplete-phase", "main").unwrap();
@@ -10573,6 +10595,69 @@ while True:
         assert_eq!(summary.phases.len(), 3);
         assert_eq!(summary.lsp_warmup_ms, 200);
         assert!(summary.lsp_queries_ms >= 100, "{summary:?}");
+    }
+
+    /// The passes are timed after the warm-up, in the order they ended, each
+    /// with its edge count when the fold gave one; `lsp.passes` ends last,
+    /// finished only when the fold succeeded.
+    #[test]
+    fn the_passes_are_timed_after_the_warm_up_in_the_order_they_ended() {
+        let ms = std::time::Duration::from_millis;
+        // Re-exports ended first; no session asked declared bodies.
+        let spans = [
+            (3, ms(10)),
+            (0, ms(40)),
+            (1, ms(30)),
+            (2, ms(20)),
+            (4, ms(0)),
+        ];
+        let order = [
+            "lsp.warmup",
+            "lsp.re_exports",
+            "lsp.calls",
+            "lsp.imports",
+            "lsp.implements",
+            "lsp.declared_bodies",
+            "lsp.passes",
+        ];
+        for (case, counts, passes_end) in [
+            ("folded", Some([1, 2, 3, 4, 5]), "ingest phase finished"),
+            ("failed", None, "ingest phase ended before completion"),
+        ] {
+            let events = std::sync::Arc::new(Events::default());
+            let timings = Timings::default();
+            let artifact = ArtifactRef::new("github.com/me/pass-timing", "main").unwrap();
+            tracing::subscriber::with_default(events.clone(), || {
+                let mut passes = PhaseClock::start(&timings, &artifact, "lsp.passes");
+                passes.started -= ms(300);
+                record_passes(passes, ms(200), &spans, counts);
+            });
+            let summary = timings.summary();
+            let names: Vec<_> = summary.phases.iter().map(|(phase, _)| *phase).collect();
+            assert_eq!(names, order, "{case}");
+            assert_eq!(summary.lsp_warmup_ms, 200, "{case}");
+            let events = events.0.lock().unwrap();
+            let line = |phase: &str| {
+                events
+                    .iter()
+                    .find(|line| line.contains(&format!("phase=\"{phase}\";")))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            for (at, phase) in lsp_passes::PASSES.iter().enumerate() {
+                let items = counts.map(|counts| format!("items={};", counts[at]));
+                assert_eq!(
+                    items.is_some_and(|items| line(phase).contains(&items)),
+                    counts.is_some(),
+                    "{case} {phase}: {events:?}"
+                );
+            }
+            assert!(
+                events.iter().any(|line| line.contains("phase=\"lsp.passes\";")
+                    && line.contains(passes_end)),
+                "{case}: {events:?}"
+            );
+        }
     }
 
     #[test]
