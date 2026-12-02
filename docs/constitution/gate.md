@@ -1044,7 +1044,10 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   runs every package. Otherwise the nightly runs them, and `gate` prints a notice that says so
   (the developer's ruling on card 8ea1e833). What no file check can see goes to the nightly too:
   a change outside a gated file that breaks code inside a gate elsewhere, and the platform's
-  run-time checks. On demand they run for every package. Its job `gate` is the one check to
+  run-time checks. On demand they run for every package. The job leaves out the session
+  hand-over's tests unless a changed file is one of the hand-over's own or the plan runs every job
+  (`gate_map::mac_scope`), and its summary then says "hand-over tests left out"; the nightly runs
+  them every night. Its job `gate` is the one check to
   require. A newer run of a pull request cancels the older one. Build caches are restored in every
   run and saved only by a push to main, and by the nightly's `mac-crates` for that job. It leaves
   out the tests of `hylla-lane` and `hylla-build-clean`, the developer's own machine tools, which

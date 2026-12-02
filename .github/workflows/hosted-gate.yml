@@ -111,6 +111,8 @@ jobs:
             mac_crates: ${{ steps.plan.outputs.mac_crates }}
             mac_packages: ${{ steps.plan.outputs.mac_packages }}
             mac_in_nightly: ${{ steps.plan.outputs.mac_in_nightly }}
+            mac_handover: ${{ steps.plan.outputs.mac_handover }}
+            mac_handover_filter: ${{ steps.plan.outputs.mac_handover_filter }}
             tauri_suites: ${{ steps.plan.outputs.tauri_suites }}
             frontend_static: ${{ steps.plan.outputs.frontend_static }}
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
@@ -912,10 +914,14 @@ jobs:
               run: /usr/bin/python3 --version
 
             # The packages of `gate_map::MAC_PACKAGES` the change reached; all of them on a run by
-            # hand. The job runs only when there is one.
+            # hand. The job runs only when there is one. The session hand-over's tests run only when
+            # the plan says the change touches the hand-over (`gate_map::mac_scope`); the nightly
+            # runs them every night.
             - name: Tests
               env:
                   PACKAGES: ${{ needs.changes.outputs.mac_packages }}
+                  HANDOVER: ${{ needs.changes.outputs.mac_handover }}
+                  HANDOVER_FILTER: ${{ needs.changes.outputs.mac_handover_filter }}
               run: |
                   set -euo pipefail
                   if [ -z "$PACKAGES" ]; then
@@ -923,9 +929,15 @@ jobs:
                       exit 1
                   fi
                   echo "packages: $PACKAGES"
+                  filter='not group(=timing)'
+                  if [ "$HANDOVER" = false ]; then
+                      filter="$filter & $HANDOVER_FILTER"
+                      echo "hand-over tests left out: this change does not touch the hand-over" | tee -a "$GITHUB_STEP_SUMMARY"
+                  fi
+                  echo "filter: $filter"
                   # shellcheck disable=SC2046,SC2086
                   cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
-                      -E 'not group(=timing)' --no-tests=warn --no-fail-fast
+                      -E "$filter" --no-tests=warn --no-fail-fast
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
