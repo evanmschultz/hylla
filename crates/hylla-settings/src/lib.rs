@@ -488,6 +488,15 @@ impl SettingsDb {
         path: impl AsRef<Utf8Path>,
         budget: OpenLockBudget,
     ) -> Result<Self, SettingsError> {
+        Self::open_with_lock_budget_on(path, budget, &retry::WallClock::start()).await
+    }
+
+    /// [`SettingsDb::open_with_lock_budget`] paced by `clock`.
+    pub(crate) async fn open_with_lock_budget_on(
+        path: impl AsRef<Utf8Path>,
+        budget: OpenLockBudget,
+        clock: &impl retry::OpenClock,
+    ) -> Result<Self, SettingsError> {
         // A fresh connection per attempt, so no attempt inherits the state a
         // refused one left on its connection.
         // SQLite's own wait during the open is the budget's pause after this
@@ -496,7 +505,7 @@ impl SettingsDb {
         // blocking thread for more than one pause; the declared wait would
         // stretch that further, `max_attempts` times over.
         let path = path.as_ref().as_std_path();
-        let mut conn = retry::open_with_lock_budget(&budget, |pause| async move {
+        let mut conn = retry::open_with_lock_budget_on(clock, &budget, |pause| async move {
             let conn = Connection::open(path).await.seal()?;
             conn.busy_timeout(pause).await.seal()?;
             // The switch to WAL is inside the attempt: it needs the file
