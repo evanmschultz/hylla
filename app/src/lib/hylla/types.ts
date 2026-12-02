@@ -1588,6 +1588,8 @@ export interface CardMoveOutcome extends CardChangeOutcome {
   actor: string;
   /** Whether the move wrote a column change or an order. */
   changed: boolean;
+  /** What the queue left undone beside the move, which stands, and why. */
+  queue_warning?: string;
 }
 
 /** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */

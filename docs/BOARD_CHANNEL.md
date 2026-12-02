@@ -287,7 +287,10 @@ freed row over. A row stored without it stays without it.
   rows are handed over where their cards stand, as if no column were declared. A move's
   outcome (`queue_warning` of `hylla_card_move`) and a finishing write's outcome
   (`queue_warning` of `hylla_assignment_set` and `hylla_assignment_report`) warn of it,
-  naming the setting and the column. The settings check cannot refuse such a column: it
+  naming the setting and the column, when a row waiting to start was freed by it: one that
+  waits on the moved card or on a duty on it, or on the row the write finished, not finished
+  before. A ticket's move into `moves_into` warns when a row waiting to start stands under
+  it. The desktop app's move and `hylla board card move` carry the same `queue_warning`. The settings check cannot refuse such a column: it
   does not read the board's columns.
 - A move that finishes its mover's own duties moves no other card in its own write. The
   queue's write after it moves what those finishes freed.
@@ -306,10 +309,11 @@ card there, the same holds in the queue's write.
 - A card under it with work on it moves when one of its rows passes the rule for a freed
   card above. It takes the free cards under it along.
 - A card under it with no work on it only groups others. It stays where it is, and the
-  cards under it are judged the same way. On a person's or an agent's move of the ticket,
-  a grouping card that is archived, or in a releasing or settled column such as Done or
-  Deferred, is not looked through: everything under it stays. The queue's own move of a
-  freed card does not read the grouping cards under it, so it looks through each of them.
+  cards under it are judged the same way. A grouping card that is archived, or in a
+  releasing or settled column such as Done or Deferred, is not looked through: everything
+  under it stays. This holds on a person's or an agent's move of the ticket and on the
+  queue's own move of a freed card alike. A grouping card that cannot be read is passed
+  over the same way: everything under it stays, and the rest of the ticket goes on.
 - Any other card stays, with everything under it: a card whose rows are held, started,
   blocked or unranked, a card in a `needs_human` column, and a card already in
   `moves_into`.
@@ -330,7 +334,10 @@ card there, the same holds in the queue's write.
   queue's rows when a card is under it.
 - The queue's view of the rows holds the edge above each card it holds, at any depth, so
   the queue's own move looks through a card with no work on it too. That costs one read of
-  edges per level, and none for a card whose parent the view already holds.
+  edges per level, and none for a card whose parent the view already holds. When a card it
+  moves has cards under it, it also reads the grouping cards under it that its view does
+  not hold: one read of their rows per level, one more of edges when a run's card is among
+  them, and none for a level without one.
 
 ## Owed work
 

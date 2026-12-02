@@ -817,7 +817,7 @@ impl WorkGraph {
         }
         let mut freed = Cause::new(QueueTrigger::Released, &by, Some(source));
         if means == QueueStateMeans::Finished && !was_finished {
-            write.release(&own, &mut freed)?;
+            write.release(&own, &mut freed).await?;
         }
         write.hand_over_stopped(&mut freed)?;
         let written = write.row(&own)?;

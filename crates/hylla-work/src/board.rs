@@ -1011,19 +1011,26 @@ impl<'a> Board<'a> {
             Err(error) if speaks_for.is_some() => return Err(error.into()),
             Err(_) => None,
         };
-        // A move whose release may move a card it frees, or that starts the cards under it,
-        // says so when the queue's declared column takes no card.
-        let fault = queue.as_ref().and_then(|queue| {
+        // A move whose release would move a card it frees, or that would start a card under
+        // it, says so when the queue's declared column takes no card.
+        let mut fault = None;
+        if let Some(queue) = &queue {
             let releases = |column: &str| queue.released_columns.iter().any(|c| c == column);
             let frees = releases(&into) && !card.column.as_deref().is_some_and(releases);
             let starts = !card.archived && queue.moves_into.as_deref() == Some(into.as_str());
-            ((frees || starts)
+            if (frees || starts)
                 && queue
                     .triggers
-                    .contains(&hylla_settings::QueueTrigger::Released))
-            .then(|| crate::queue::moves_into_fault(queue, columns))
-            .flatten()
-        });
+                    .contains(&hylla_settings::QueueTrigger::Released)
+                && let Some(why) = crate::queue::moves_into_fault(queue, columns)
+                && self
+                    .work
+                    .move_would_start_work(&card.id, queue, (frees, starts), at)
+                    .await
+            {
+                fault = Some(why);
+            }
+        }
         let joined = queue.as_ref().and_then(|queue| {
             if speaks_for.is_some() && queue.released_columns.contains(&into) {
                 Some(Joined::Finish)

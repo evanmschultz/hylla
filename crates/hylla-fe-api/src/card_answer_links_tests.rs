@@ -910,6 +910,37 @@ async fn a_failed_push_on_the_persons_route_says_so() {
     s.runner.caught_up().await;
 }
 
+/// The person's move says what the queue left undone beside it: a card it freed stays,
+/// since the queue's declared column takes no card.
+/// Red: in `kanban_card_move`, set `queue_warning: None`.
+#[tokio::test]
+async fn the_persons_move_says_what_the_queue_left_undone() {
+    let s = scene().await;
+    let mut queue = hylla_settings::shipped_board_queue().expect("the seed");
+    queue.eligible_columns.push("nowhere".to_owned());
+    queue.moves_into = Some("nowhere".to_owned());
+    s.settings
+        .setting_set(
+            "board.queue",
+            &serde_json::to_value(&queue).expect("the queue"),
+        )
+        .await
+        .expect("write the row");
+    let gate = s
+        .work_on("gate", "backlog", "b-one", None)
+        .await
+        .record
+        .card;
+    s.work_on("waits", "ready", "b-two", Some(&gate)).await;
+
+    let moved = s.moved(gate.as_str(), "done").await;
+    assert!(moved.changed, "the move stands");
+    let warned = moved.queue_warning.clone().expect("a warning");
+    assert!(warned.contains("moves_into"), "{warned}");
+    let text = serde_json::to_string(&moved).expect("json");
+    assert!(text.contains("\"queue_warning\""), "{text}");
+}
+
 /// A settings decision is pushed by the catch-up after its reply has gone, so a
 /// failed push is not lost: the next decision's reply carries it, once, as an
 /// earlier decision's.

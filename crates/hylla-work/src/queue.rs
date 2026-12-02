@@ -95,6 +95,37 @@ impl QueueRules<'_> {
     pub fn moves_into_fault(&self) -> Option<String> {
         moves_into_fault(self.queue, self.columns)
     }
+
+    /// [`Self::moves_into_fault`], for a write that leaves row `row` in `state`, when that
+    /// write would have moved a card had the column been sound: `state` finishes the row, it
+    /// was not finished in `before`, the board as read before the write, a release hands out
+    /// work, and a row waiting to start waits on it there. A row in `before` that cannot be
+    /// read is passed over. `None` otherwise.
+    #[must_use]
+    pub fn finish_fault(&self, before: &WorkHead, row: &NodeId, state: &str) -> Option<String> {
+        let means = |state: &str| self.queue.state(state).map(|declared| declared.means);
+        if means(state) != Some(QueueStateMeans::Finished)
+            || !self.queue.triggers.contains(&QueueTrigger::Released)
+        {
+            return None;
+        }
+        let fault = self.moves_into_fault()?;
+        let rows: Vec<AssignmentRecord> = before
+            .ids_of(WorkNodeKind::Assignment)
+            .into_iter()
+            .filter_map(|id| Some(assignment_of(before.node(&id).ok()?).ok()?.record))
+            .collect();
+        let was_finished = before
+            .node(row)
+            .ok()
+            .and_then(|node| node.assignment)
+            .is_some_and(|record| means(&record.state) == Some(QueueStateMeans::Finished));
+        let frees = rows.iter().any(|record| {
+            means(&record.state) == Some(QueueStateMeans::Waiting)
+                && record.blocked_by.contains(row)
+        });
+        (!was_finished && frees).then_some(fault)
+    }
 }
 
 /// [`QueueRules::moves_into_fault`] for `queue` over `columns`.
@@ -462,11 +493,11 @@ fn place_wait(view: &View<'_>, record: &AssignmentRecord) -> Result<Option<Queue
 }
 
 /// Whether `card` is archived or in a column that releases or settles work, as this view
-/// leaves it. A card the view does not hold is judged open: the queue's own view holds only
-/// the edges above the cards with work, not those cards above.
+/// leaves it. A card the view does not hold is judged closed: what cannot be read cannot say
+/// it is open, so nothing under it is started.
 fn closed(view: &View<'_>, card: &NodeId) -> Result<bool, WorkError> {
     if !view.head.ids_contains(card) {
-        return Ok(false);
+        return Ok(true);
     }
     if view.head.node(card)?.archived {
         return Ok(true);
@@ -795,6 +826,10 @@ pub(crate) struct QueueWrite<'a> {
     order: Vec<NodeId>,
     /// The cards whose children this write has judged, so a stored loop ends.
     looked: BTreeSet<NodeId>,
+    /// Whether each card that only groups others, read by [`Self::read_grouping`] because
+    /// this write's view does not hold it, is closed ([`closed`]). One that cannot be read
+    /// is closed.
+    grouping: BTreeMap<NodeId, bool>,
     /// Whether this write may move a card. A write that lands inside another card's own
     /// move leaves every other card where it is: the queue's write after that move moves
     /// what it freed.
@@ -844,6 +879,7 @@ impl<'a> QueueWrite<'a> {
             moves: BTreeMap::new(),
             order: Vec::new(),
             looked: BTreeSet::new(),
+            grouping: BTreeMap::new(),
             may_move: true,
         };
         (write, unreadable)
@@ -1326,14 +1362,20 @@ impl<'a> QueueWrite<'a> {
     ///
     /// A row this release leaves waiting on nothing open moves its card into the queue's
     /// declared column, when `cause`'s event is declared and [`frees_its_card`] says so,
-    /// and every agent with work on a card so moved is handed what it does next.
+    /// and every agent with work on a card so moved is handed what it does next. Before such
+    /// a card moves, the cards under it that only group others are read, one read per level,
+    /// as [`Self::read_grouping`] says.
     ///
     /// A session whose own write released its own row's card made that stop itself, so
     /// it gets no stop line for that row. It still hears of its next work.
     ///
     /// # Errors
-    /// A malformed row.
-    pub(crate) fn release(&mut self, node: &NodeId, cause: &mut Cause) -> Result<(), WorkError> {
+    /// A malformed row; storage failure.
+    pub(crate) async fn release(
+        &mut self,
+        node: &NodeId,
+        cause: &mut Cause,
+    ) -> Result<(), WorkError> {
         let rules = self.rules;
         self.halted
             .retain(|halted| halted.card != *node || !rules.same(&halted.session, &cause.by));
@@ -1384,6 +1426,7 @@ impl<'a> QueueWrite<'a> {
                 }
             }
         }
+        self.read_grouping(&entering).await?;
         for card in &entering {
             self.enter(card, false)?;
         }
@@ -1458,9 +1501,9 @@ impl<'a> QueueWrite<'a> {
     /// cards under it along. A card with no work on it only groups others: it stays where
     /// it is, and the cards under it are judged the same way, unless it is archived or in a
     /// column that releases or settles work, since work under a closed card is not started
-    /// by the card above it; only a card this write's view holds is judged so ([`closed`]).
-    /// Any other card stays, with everything under it. Only the cards
-    /// this write's view holds are judged.
+    /// by the card above it ([`Self::grouping_closed`]). Any other card stays, with
+    /// everything under it. Only the cards this write's view holds, and the grouping cards
+    /// [`Self::read_grouping`] read, are judged.
     ///
     /// # Errors
     /// A malformed row.
@@ -1491,7 +1534,7 @@ impl<'a> QueueWrite<'a> {
                 }
                 if frees {
                     free.push(child);
-                } else if !has_work && !closed(&view, &child)? {
+                } else if !has_work && !self.grouping_closed(&view, &child)? {
                     grouping.push(child);
                 }
             }
@@ -1501,6 +1544,80 @@ impl<'a> QueueWrite<'a> {
         }
         for card in &grouping {
             self.descend(card)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the walk under a ticket stops at `card`, which only groups others: as
+    /// [`closed`] judges it on this write's view, or on the read [`Self::read_grouping`] made
+    /// of it. A card that cannot be read is passed over as closed: nothing under it moves,
+    /// and the rest of the walk goes on.
+    ///
+    /// # Errors
+    /// Any failure other than a card that cannot be read.
+    fn grouping_closed(&self, view: &View<'_>, card: &NodeId) -> Result<bool, WorkError> {
+        if let Some(closed) = self.grouping.get(card) {
+            return Ok(*closed);
+        }
+        Ok(BadCard::PassedOver
+            .judge(closed(view, card))?
+            .unwrap_or(true))
+    }
+
+    /// Reads, at this write's pin, each card that only groups others under `roots`, at any
+    /// depth, that this write's view does not hold, so [`Self::descend`] judges it as a
+    /// person's move of the ticket does. The queue's view holds the edges above every card
+    /// with work, but not the grouping cards' own rows. One read per level that has such a
+    /// card, none when no root has a card under it; a closed one is not looked under.
+    ///
+    /// # Errors
+    /// Storage failure.
+    async fn read_grouping(&mut self, roots: &[NodeId]) -> Result<(), WorkError> {
+        let mut seen: BTreeSet<NodeId> = roots.iter().cloned().collect();
+        let mut level = roots.to_vec();
+        while !level.is_empty() {
+            let mut next = Vec::new();
+            let mut unread = Vec::new();
+            for parent in &level {
+                for child in self.head.sources_into(parent, WorkEdgeKind::ChildOf) {
+                    if !seen.insert(child.clone()) {
+                        continue;
+                    }
+                    let has_work = self.rows.values().any(|row| {
+                        row.assignment
+                            .as_ref()
+                            .is_some_and(|record| record.card == child)
+                    });
+                    if has_work || self.head.ids_contains(&child) {
+                        next.push(child);
+                    } else {
+                        unread.push(child);
+                    }
+                }
+            }
+            if !unread.is_empty() {
+                let read = self
+                    .graph
+                    .grouping_cards_at(&unread, self.head.at())
+                    .await?;
+                let rows = BTreeMap::new();
+                let view = View {
+                    head: &read,
+                    rules: self.rules,
+                    rows: &rows,
+                    entered: None,
+                };
+                for child in unread {
+                    let shut = BadCard::PassedOver
+                        .judge(closed(&view, &child))?
+                        .unwrap_or(true);
+                    if !shut {
+                        next.push(child.clone());
+                    }
+                    self.grouping.insert(child, shut);
+                }
+            }
+            level = next;
         }
         Ok(())
     }
@@ -1563,7 +1680,7 @@ impl<'a> QueueWrite<'a> {
     /// finished `id`. `source` is the report's own version, which each line names.
     /// Answers the cause of the release, for [`Self::hand_over_stopped`] to run
     /// once every report of this write is placed and followed.
-    pub(crate) fn follow_report(
+    pub(crate) async fn follow_report(
         &mut self,
         id: &NodeId,
         who: &str,
@@ -1577,7 +1694,7 @@ impl<'a> QueueWrite<'a> {
         }
         let mut freed = Cause::new(QueueTrigger::Released, who, Some(source));
         if means == QueueStateMeans::Finished {
-            self.release(id, &mut freed)?;
+            self.release(id, &mut freed).await?;
         }
         Ok(freed)
     }
@@ -2111,7 +2228,7 @@ impl WorkGraph {
             None
         };
         let mut cause = Cause::new(QueueTrigger::Released, rules.names.current(by), source);
-        write.release(blocker, &mut cause)?;
+        write.release(blocker, &mut cause).await?;
         write.hand_over_stopped(&mut cause)?;
         let offered = write.land().await?;
         unreadable.into_iter().next().map_or(Ok(offered), Err)
@@ -2214,7 +2331,7 @@ impl WorkGraph {
         write.settle()?;
         let mut cause = Cause::new(QueueTrigger::Released, rules.names.current(by), None);
         for node in closed.iter().chain(&done.ended) {
-            write.release(node, &mut cause)?;
+            write.release(node, &mut cause).await?;
         }
         write.hand_over_stopped(&mut cause)?;
         write.land().await?;
@@ -2378,7 +2495,7 @@ impl WorkGraph {
 
         let mut write = QueueWrite::new(self, &head, rules)?;
         write.place(next);
-        let mut freed = write.follow_report(id, &current, to.means, source)?;
+        let mut freed = write.follow_report(id, &current, to.means, source).await?;
         write.hand_over_stopped(&mut freed)?;
         if let Some(after_read) = after_read {
             after_read().await;
@@ -2505,7 +2622,11 @@ impl WorkGraph {
         let mut freed = None;
         for source in sources {
             let id = source.node.clone();
-            freed = Some(write.follow_report(&id, &held, QueueStateMeans::Finished, source)?);
+            freed = Some(
+                write
+                    .follow_report(&id, &held, QueueStateMeans::Finished, source)
+                    .await?,
+            );
         }
         if let Some(freed) = &mut freed {
             write.hand_over_stopped(freed)?;
@@ -2515,6 +2636,69 @@ impl WorkGraph {
             parts: write.into_parts()?,
             finished,
         }))
+    }
+
+    /// Whether a move of `card` would have moved a card had the queue's declared column been
+    /// sound, for its warning: with `frees`, a row waiting to start waits on the card or on a
+    /// duty on it; with `starts`, a row waiting to start stands on a card under it, at any
+    /// depth, read at `at`, one read of edges per level. A row that cannot be read is passed
+    /// over. A read that fails answers `true`: the warning is said when in doubt.
+    pub(crate) async fn move_would_start_work(
+        &self,
+        card: &NodeId,
+        queue: &BoardQueue,
+        (frees, starts): (bool, bool),
+        at: hylla_model::Snapshot,
+    ) -> bool {
+        let read = async {
+            let rows: Vec<Assignment> = self
+                .assignment_rows()
+                .await?
+                .into_iter()
+                .filter_map(Result::ok)
+                .collect();
+            let waiting: Vec<&Assignment> = rows
+                .iter()
+                .filter(|row| {
+                    queue
+                        .state(&row.record.state)
+                        .is_some_and(|state| state.means == QueueStateMeans::Waiting)
+                })
+                .collect();
+            if frees {
+                let duties: Vec<&NodeId> = rows
+                    .iter()
+                    .filter(|row| row.record.card == *card)
+                    .map(|row| &row.id)
+                    .collect();
+                let freed = waiting.iter().any(|row| {
+                    row.record
+                        .blocked_by
+                        .iter()
+                        .any(|blocker| blocker == card || duties.contains(&blocker))
+                });
+                if freed {
+                    return Ok(true);
+                }
+            }
+            if starts && !waiting.is_empty() {
+                let mut seen = BTreeSet::from([card.clone()]);
+                let mut level = vec![card.clone()];
+                while !level.is_empty() {
+                    level = self
+                        .cards_under_at(&level, at)
+                        .await?
+                        .into_iter()
+                        .map(|(child, _)| child)
+                        .filter(|child| seen.insert(child.clone()))
+                        .collect();
+                }
+                seen.remove(card);
+                return Ok(waiting.iter().any(|row| seen.contains(&row.record.card)));
+            }
+            Ok::<_, WorkError>(false)
+        };
+        read.await.unwrap_or(true)
     }
 
     /// What `by`'s move of `card` into the queue's declared column starts under it: every

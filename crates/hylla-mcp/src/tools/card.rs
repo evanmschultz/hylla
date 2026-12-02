@@ -1181,22 +1181,10 @@ impl QueueDeclared {
         }
     }
 
-    /// Why a write that leaves a row in `state` moves no card its release frees: `state`
-    /// finishes the row, a release hands out work, and the queue's declared column takes no
-    /// card ([`hylla_work::QueueRules::moves_into_fault`]). `None` otherwise.
-    fn finish_warning(&self, state: &str) -> Option<String> {
-        let finishes = self
-            .queue
-            .state(state)
-            .is_some_and(|declared| declared.means == hylla_settings::QueueStateMeans::Finished);
-        let releases = self
-            .queue
-            .triggers
-            .contains(&hylla_settings::QueueTrigger::Released);
-        if !finishes || !releases {
-            return None;
-        }
-        self.rules().moves_into_fault()
+    /// Why a write that leaves row `row` in `state` moves no card its release frees, as
+    /// [`hylla_work::QueueRules::finish_fault`] says over `before`, read before the write.
+    fn finish_warning(&self, before: &WorkHead, row: &NodeId, state: &str) -> Option<String> {
+        self.rules().finish_fault(before, row, state)
     }
 
     /// An answer built for this caller's sight of the board in `head`. A tool
@@ -7308,7 +7296,7 @@ impl HyllaServer {
             .iter()
             .filter(|was| !head.ids_contains(was) && !written.record.blocked_by.contains(was))
             .count();
-        let queue_warning = declared.finish_warning(&written.record.state);
+        let queue_warning = declared.finish_warning(&head, &written.id, &written.record.state);
         let mut output = declared.answer(&head, TOOL, |reader| {
             AssignmentOutput::of(key, written, reader)
         })?;
@@ -7874,7 +7862,7 @@ impl HyllaServer {
         let mut output = declared.answer(&head, TOOL, |reader| {
             AssignmentOutput::of_node(reported, reader)
         })?;
-        output.queue_warning = declared.finish_warning(&params.state);
+        output.queue_warning = declared.finish_warning(&head, &id, &params.state);
         Ok(output)
     }
 

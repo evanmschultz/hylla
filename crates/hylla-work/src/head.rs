@@ -1812,6 +1812,44 @@ impl WorkGraph {
         Ok(pairs.collect())
     }
 
+    /// A view at one pin holding only the rows of `cards`, and the edge that places a run's
+    /// card among them: what judges the place of a card that only groups others. One read of
+    /// the rows, and one of edges only when one of them stands on no column of its own.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn grouping_cards_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, cards, at)
+            .try_collect()
+            .await?;
+        let unplaced: Vec<NodeId> = rows
+            .iter()
+            .filter(|row| decode(row).is_ok_and(|node| node.column.is_none()))
+            .map(|row| row.core.id.clone())
+            .collect();
+        let edges: Vec<Edge> = if unplaced.is_empty() {
+            Vec::new()
+        } else {
+            self.storage
+                .edges_by_ids_at(
+                    &self.scope,
+                    &unplaced,
+                    false,
+                    &[WorkEdgeKind::StepOf.as_str().to_owned()],
+                    at,
+                )
+                .try_collect()
+                .await?
+        };
+        Ok(self.view_of(rows.into_iter(), edges.into_iter(), at))
+    }
+
     /// The one card row `id` names at a pin, and nothing that hangs off it: what
     /// an access check needs, read before any other row can fail the read.
     /// `None` when no card holds that id at the pin: the row is missing, or it

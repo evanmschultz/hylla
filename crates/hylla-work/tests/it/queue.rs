@@ -8171,6 +8171,39 @@ async fn a_column_no_card_may_enter_moves_no_card_and_warns() {
     }
 }
 
+/// A move into Done that frees no row warns of nothing, though the queue's declared column
+/// takes no card: no card would have moved.
+/// Red: in `Board::land_move`, delete the `move_would_start_work` condition.
+#[tokio::test]
+async fn a_move_that_frees_nothing_warns_of_no_column() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let mut queue = shipped_board_queue().expect("the seed");
+    queue.eligible_columns.push("nowhere".to_owned());
+    queue.moves_into = Some("nowhere".to_owned());
+    settings
+        .setting_set(
+            hylla_settings::BOARD_QUEUE_KEY,
+            &serde_json::to_value(&queue).expect("json"),
+        )
+        .await
+        .expect("declared");
+    let lone = card(&work, "lone").await;
+    let a = card(&work, "a").await;
+    waiting_in(&work, &a, "ready").await;
+
+    let quiet = Board::new(&work, &settings)
+        .place_outcome(&lone, &orch(), "done", None)
+        .await
+        .expect("moved");
+    assert_eq!(quiet.queue_warning, None, "nothing waits on it");
+    let moved = Board::new(&work, &settings)
+        .place_outcome(&a, &orch(), "done", None)
+        .await
+        .expect("moved");
+    assert!(moved.queue_warning.is_some(), "control: a row waits on it");
+}
+
 /// A free card under a closed sub-ticket (archived, or in a column that settles or releases
 /// work) stays when the top ticket enters Running, with everything under it; under an open
 /// grouping card it still moves.
@@ -8203,6 +8236,31 @@ async fn a_free_card_under_a_closed_sub_ticket_stays() {
         }
         stays(&work, &sub).await;
     }
+}
+
+/// A grouping card under the ticket that cannot be read is passed over: nothing under it
+/// moves, and the free card beside it still moves with the ticket.
+/// Red: in `QueueWrite::grouping_closed`, return `closed(view, card)` unjudged.
+#[tokio::test]
+async fn an_unreadable_grouping_card_under_a_ticket_stops_only_what_is_under_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let t = card_in(&work, "t", "backlog").await;
+    let beside = card_under(&work, "beside", "backlog", &t).await;
+    assign(&work, &beside, Some("b-an1"), Some(1), Vec::new()).await;
+    let group = card_under(&work, "group", "ready", &t).await;
+    let under = card_under(&work, "under", "backlog", &group).await;
+    assign(&work, &under, Some("b-an2"), Some(1), Vec::new()).await;
+    store_content(
+        &dir,
+        group.id.as_str(),
+        "json_set(content, '$.archived', 'not a flag')",
+    );
+
+    let moved = into_running(&work, &settings, &t).await;
+    assert_eq!(moved.queue_warning, None, "{moved:?}");
+    assert_eq!(moved.entered, vec![beside.id.clone()]);
+    stays(&work, &under).await;
 }
 
 /// A card in `column` under `parent`.
@@ -8436,6 +8494,53 @@ async fn a_parent_the_queue_moves_looks_through_a_grouping_card_under_it() {
         "one queue write"
     );
     stays(&work, &middle).await;
+}
+
+/// The queue's own move of a freed parent judges a grouping card under it as a person's move
+/// of the ticket does: a free card under a grouping card that is Deferred, Done or archived
+/// stays, with the grouping card; under an open grouping card it moves with the parent.
+/// Red: in `QueueWrite::release`, delete `self.read_grouping(&entering).await?;`.
+#[tokio::test]
+async fn a_parent_the_queue_moves_leaves_a_free_card_under_a_closed_grouping_card() {
+    for (column, archived, moves) in [
+        ("deferred", false, false),
+        ("done", false, false),
+        ("backlog", true, false),
+        ("backlog", false, true),
+    ] {
+        let case = format!("{column}, archived {archived}");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (work, settings) = seeded(&dir).await;
+        let x = card(&work, "x").await;
+        let p = card_in(&work, "p", "backlog").await;
+        assign(&work, &p, Some("b-an1"), Some(1), vec![x.id.clone()]).await;
+        let mut group = card_under(&work, "group", column, &p).await;
+        let free = card_under(&work, "free", "backlog", &group).await;
+        assign(&work, &free, Some("b-an2"), Some(1), Vec::new()).await;
+        if archived {
+            group = work.archive_card(&group, orch()).await.expect("archived");
+        }
+
+        let moved = Board::new(&work, &settings)
+            .place_outcome(&x, &orch(), "done", None)
+            .await
+            .expect("moved");
+        assert_eq!(moved.queue_push_failed, None, "{case}");
+        let parent = work.node(&p.id).await.expect("the parent");
+        assert_eq!(parent.column.as_deref(), Some("running"), "{case}: control");
+        if moves {
+            let now = work.node(&free.id).await.expect("the card");
+            assert_eq!(now.column.as_deref(), Some("running"), "{case}");
+            assert_eq!(
+                landed(&work, &p.id).await,
+                landed(&work, &free.id).await,
+                "{case}: one queue write"
+            );
+        } else {
+            stays(&work, &free).await;
+        }
+        stays(&work, &group).await;
+    }
 }
 
 /// A parent freed by a finish set through the assignment write takes its free card in that

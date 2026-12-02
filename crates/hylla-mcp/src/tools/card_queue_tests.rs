@@ -1756,6 +1756,78 @@ async fn a_move_into_running_lists_the_cards_it_moved_under_it() {
     assert!(!text.contains("\"entered\""), "{text}");
 }
 
+/// A write that finishes a row under a queue whose declared column takes no card warns only
+/// when a row waits on the one it finished: a finish nothing waits on, and an edit of a row
+/// already finished, warn of nothing.
+/// Red: in `QueueRules::finish_fault`, delete `!was_finished && `.
+#[tokio::test]
+async fn an_assignment_set_warns_only_when_its_finish_frees_a_row() {
+    let board = Board::new().await;
+    let mut queue = shipped_board_queue().expect("the seed");
+    queue.eligible_columns.push("nowhere".to_owned());
+    queue.moves_into = Some("nowhere".to_owned());
+    board
+        .settings()
+        .await
+        .setting_set(
+            hylla_settings::BOARD_QUEUE_KEY,
+            &serde_json::to_value(&queue).expect("json"),
+        )
+        .await
+        .expect("declared");
+    let finished = queue
+        .states
+        .iter()
+        .find(|state| state.means == QueueStateMeans::Finished)
+        .expect("declared")
+        .name
+        .clone();
+    let a = board.card("a", "ready").await;
+    let row = board.assign(&a, None, "b-an1", Vec::new(), None).await;
+    let b = board.card("b", "backlog").await;
+    board
+        .assign(&b, None, "b-an2", vec![row.id.clone()], None)
+        .await;
+    let lone = board.card("lone", "ready").await;
+    let lone_row = board.assign(&lone, None, "b-an3", Vec::new(), None).await;
+    let serve = board.serve().await;
+    let finish = |key: &str, who: &str, version: String, scope: &str| {
+        set_params(json!({
+            "card_key": key,
+            "author": "planner",
+            "assignee": who,
+            "rank": 1,
+            "state": finished,
+            "scope": scope,
+            "version": version,
+        }))
+    };
+
+    let quiet = serve
+        .run_assignment_set(finish(
+            "lone",
+            "b-an3",
+            lone_row.version.to_string(),
+            "the scope",
+        ))
+        .await
+        .expect("the finish lands");
+    assert_eq!(quiet.queue_warning, None, "nothing waits on it");
+    let out = serve
+        .run_assignment_set(finish("a", "b-an1", row.version.to_string(), "the scope"))
+        .await
+        .expect("the finish lands");
+    let warned = out.queue_warning.expect("b waits on it");
+    for named in ["moves_into", "nowhere"] {
+        assert!(warned.contains(named), "{named}: {warned}");
+    }
+    let edited = serve
+        .run_assignment_set(finish("a", "b-an1", out.version.clone(), "a new scope"))
+        .await
+        .expect("the edit lands");
+    assert_eq!(edited.queue_warning, None, "it was finished already");
+}
+
 /// A finish reported under a queue whose declared column takes no card lands, moves no
 /// card, and its reply warns, naming the setting and the column. A start warns of nothing.
 /// Red: in `run_assignment_report`, delete the line that sets `queue_warning`.
