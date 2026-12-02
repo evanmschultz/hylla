@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "0a11e5c396d65dc163c6fbd548becb58de581557d4b245000fc9309d92b2844a",
+  "digest": "68d7adf4019c9f830e71fea2f572c20303dbeced274dc96cd10f3a8f25c289e2",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -177,8 +177,8 @@
         {
           "id": "shared-everything-works-under-load",
           "title": "shared: a failing test means we built something wrong",
-          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. Never raise a timeout or wait for a quiet machine.",
-          "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; the rerun count: developer's answer A, 2026-11-23, on card answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes)"
+          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. One exception, until its cause is fixed: a hosted job that is red only on tests of `hylla-sessions::handover` in which a client lost its connection after a take-over may be run again once on the same commit. The branch may land when that one run passes, and the landing note names the rerun. Put the log lines of each such failure on card d850ef95-be14-4235-91ae-f479ab1278dd. Never raise a timeout or wait for a quiet machine.",
+          "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; the rerun count: developer's answer A, 2026-11-23, on card answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); the hand-over exception: developer's answer A, 2026-12-01, on card eacfb7db-49c5-4d2b-8c5f-10d410f3207a"
         },
         {
           "id": "shared-test-the-way-good-rust-projects-do",
