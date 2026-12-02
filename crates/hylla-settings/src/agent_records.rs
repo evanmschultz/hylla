@@ -33,7 +33,7 @@ use std::collections::BTreeSet;
 use camino::Utf8PathBuf;
 use time::{OffsetDateTime, UtcOffset};
 
-use crate::agent_hosts::{AgentHostMark, HostLockIdentity, is_host_id};
+use crate::agent_hosts::{AgentHostMark, HostLockIdentity, is_boot_id, is_host_id};
 use crate::board_names::alias_names_in;
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
@@ -130,18 +130,19 @@ pub struct AgentRecord {
 /// [`crate::agent_records::row_to_agent_record`] reads.
 const COLUMNS: &str = "short_id, name, type_id, terminal, start_folder, \
      hylla_made_start_folder, working_folder, started_at, state, ended_at, holds_name, host, \
-     host_lock";
+     host_lock, host_boot";
 
 /// Binds the short id as `?1`.
 const GIVE_ID_SQL: &str = "INSERT INTO agent_short_ids_given (short_id) VALUES (?1)";
 
 /// Binds [`crate::NewAgentRecord`] as `?1..?8`, the starting state as `?9`, and the
-/// host's id and lock identity as `?10` and `?11`. The caller appends `RETURNING`
+/// host's id, lock identity and boot id as `?10`, `?11` and `?12`. The caller appends
+/// `RETURNING`
 /// [`crate::agent_records::COLUMNS`].
 const INSERT_SQL: &str = "INSERT INTO agent_records (
         short_id, name, type_id, terminal, start_folder, hylla_made_start_folder,
-        working_folder, started_at, state, ended_at, holds_name, host, host_lock
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 1, ?10, ?11)";
+        working_folder, started_at, state, ended_at, holds_name, host, host_lock, host_boot
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 1, ?10, ?11, ?12)";
 
 impl SettingsDb {
     /// Records a new agent in the state [`crate::AgentState::Starting`], holding its
@@ -563,6 +564,14 @@ fn check_new(agent: &NewAgentRecord) -> Result<(), SettingsError> {
     {
         return invalid("host", "not a host id");
     }
+    if agent
+        .host
+        .as_ref()
+        .and_then(|host| host.boot.as_deref())
+        .is_some_and(|boot| !is_boot_id(boot))
+    {
+        return invalid("host", "not a boot id");
+    }
     Ok(())
 }
 
@@ -670,6 +679,11 @@ fn insert_new(
             .host
             .as_ref()
             .map_or(Value::Null, |host| Value::Text(host.lock.to_string())),
+        agent
+            .host
+            .as_ref()
+            .and_then(|host| host.boot.clone())
+            .map_or(Value::Null, Value::Text),
     ];
     let rows = tx
         .query(&format!("{INSERT_SQL} RETURNING {COLUMNS}"), params)
@@ -747,8 +761,9 @@ fn row_to_agent_record(row: &Row) -> Result<AgentRecord, SettingsError> {
     let holds_name: i64 = row.get(10).seal()?;
     let host: Option<String> = row.get(11).seal()?;
     let host_lock: Option<String> = row.get(12).seal()?;
+    let host_boot: Option<String> = row.get(13).seal()?;
     let id = short_id.as_str().to_owned();
-    let host = host_of(host, host_lock.as_deref(), &id)?;
+    let host = host_of(host, host_lock.as_deref(), host_boot, &id)?;
     Ok(AgentRecord {
         state: AgentState::parse(&state, &id)?,
         ended_at: ended_at.as_deref().map(util::parse_rfc3339).transpose()?,
@@ -767,22 +782,28 @@ fn row_to_agent_record(row: &Row) -> Result<AgentRecord, SettingsError> {
     })
 }
 
-/// Reads a stored host back: both columns or neither, the identity as `<dev>:<ino>`. The
-/// text is left out of the error.
+/// Reads a stored host back: the host and its lock identity both or neither, the identity as
+/// `<dev>:<ino>`, and a boot id only beside a host. The text is left out of the error.
 fn host_of(
     host: Option<String>,
     host_lock: Option<&str>,
+    host_boot: Option<String>,
     short_id: &str,
 ) -> Result<Option<AgentHostMark>, SettingsError> {
     let corrupt = |what: &str| {
         SettingsError::CorruptRow(format!("agent_records.host {what} for agent {short_id:?}"))
     };
     match (host, host_lock) {
+        (None, None) if host_boot.is_some() => Err(corrupt("is empty beside a boot id")),
         (None, None) => Ok(None),
         (Some(id), Some(lock)) => {
             let lock = HostLockIdentity::parse(lock)
                 .ok_or_else(|| corrupt("has a lock identity that does not parse"))?;
-            Ok(Some(AgentHostMark { id, lock }))
+            Ok(Some(AgentHostMark {
+                id,
+                lock,
+                boot: host_boot,
+            }))
         }
         _ => Err(corrupt("and host_lock are not both set or both empty")),
     }
@@ -1598,9 +1619,10 @@ mod tests {
         assert_eq!(both_tables(&db).await, before, "a refused write wrote");
     }
 
-    /// A record saved with a host reads that host back, its id and its lock identity, from
-    /// both columns; one host column without the other, or an identity that does not parse,
-    /// fails the read. Fails when the save leaves either column out.
+    /// A record saved with a host reads that host back, its id, its lock identity and its boot
+    /// id, from the three columns; one host column without the other, an identity that does not
+    /// parse, or a boot id with no host, fails the read; a boot id of another shape is refused
+    /// at the save. Fails when the save leaves any column out.
     #[tokio::test]
     async fn agent_record_the_saving_host_reads_back() {
         let (db, type_id) = db_with_type().await;
@@ -1608,18 +1630,20 @@ mod tests {
         agent.host = Some(AgentHostMark {
             id: "123-456-0".to_owned(),
             lock: HostLockIdentity { dev: 7, ino: 42 },
+            boot: Some("boot-1".to_owned()),
         });
         let saved = db.agent_record_save(&agent).await.expect("save");
         assert_eq!(saved.agent, agent);
         assert_eq!(
             rows_of(
                 &db,
-                "SELECT host, host_lock FROM agent_records WHERE short_id = 'aaaaaa'"
+                "SELECT host, host_lock, host_boot FROM agent_records WHERE short_id = 'aaaaaa'"
             )
             .await,
             vec![vec![
                 Value::Text("123-456-0".to_owned()),
-                Value::Text("7:42".to_owned())
+                Value::Text("7:42".to_owned()),
+                Value::Text("boot-1".to_owned())
             ]]
         );
         assert_eq!(
@@ -1630,6 +1654,7 @@ mod tests {
         for corrupt in [
             "UPDATE agent_records SET host_lock = NULL WHERE short_id = 'aaaaaa'",
             "UPDATE agent_records SET host_lock = 'seven' WHERE short_id = 'aaaaaa'",
+            "UPDATE agent_records SET host = NULL, host_lock = NULL WHERE short_id = 'aaaaaa'",
         ] {
             db.conn()
                 .execute(corrupt, ())
@@ -1642,19 +1667,22 @@ mod tests {
             assert!(matches!(err, SettingsError::CorruptRow(_)), "{err:?}");
         }
 
-        let mut bad = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
-        bad.host = Some(AgentHostMark {
-            id: "../elsewhere".to_owned(),
-            lock: HostLockIdentity { dev: 7, ino: 42 },
-        });
-        let err = db
-            .agent_record_save(&bad)
-            .await
-            .expect_err("a host id no claim gives");
-        assert!(
-            matches!(err, SettingsError::InvalidAgentRecord { field: "host", .. }),
-            "{err:?}"
-        );
+        for (id, boot) in [("../elsewhere", None), ("123-456-1", Some("two words"))] {
+            let mut bad = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
+            bad.host = Some(AgentHostMark {
+                id: id.to_owned(),
+                lock: HostLockIdentity { dev: 7, ino: 42 },
+                boot: boot.map(str::to_owned),
+            });
+            let err = db
+                .agent_record_save(&bad)
+                .await
+                .expect_err("a host id no claim gives, or a boot id no read gives");
+            assert!(
+                matches!(err, SettingsError::InvalidAgentRecord { field: "host", .. }),
+                "{id} {boot:?}: {err:?}"
+            );
+        }
     }
 
     /// Runs `setup` as plain SQL, then [`crate::agent_records::insert_or_refuse`]

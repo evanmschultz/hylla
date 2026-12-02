@@ -124,8 +124,9 @@
 //! `agent_types.model`, the model a type's start line names, then [`LAUNCH_CALL_STEP`]
 //! `start_profiles.model`, a profile's default model, and `agent_records.launch_call`, the
 //! call one launch asked for, then [`PROJECT_START_ROWS_STEP`] `project_start_components`,
-//! `project_start_profiles` and `project_type_profiles`, the start rows one project keeps.
-//! Each future change
+//! `project_start_profiles` and `project_type_profiles`, the start rows one project keeps,
+//! then [`AGENT_RECORD_HOST_BOOT_STEP`] `agent_records.host_boot`, the boot the saving host
+//! ran in. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -143,7 +144,17 @@ use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = PROJECT_START_ROWS_STEP;
+pub const SCHEMA_VERSION: i64 = AGENT_RECORD_HOST_BOOT_STEP;
+
+/// Each agent record names the machine's boot its host ran in, so a later boot proves that
+/// host gone with no lock to read.
+pub(crate) const AGENT_RECORD_HOST_BOOT_STEP: i64 = PROJECT_START_ROWS_STEP + 1;
+
+/// The [`AGENT_RECORD_HOST_BOOT_STEP`] column: the boot id the host read at its claim.
+/// Nullable: a record saved before it, or by a host that could not read its boot, holds none.
+/// `ALTER TABLE ADD COLUMN` is not idempotent, so its step checks for the column first.
+/// FROZEN once shipped.
+const DDL_AGENT_RECORD_HOST_BOOT: &str = "ALTER TABLE agent_records ADD COLUMN host_boot TEXT";
 
 /// One project keeps start components and start profiles of its own, and its own choice of
 /// the profile each agent type starts with, read before the user's own rows.
@@ -3563,6 +3574,13 @@ fn apply_step_on(
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&project_start_rows_ddl()).seal()?;
         }
+        from if from == AGENT_RECORD_HOST_BOOT_STEP - 1 => {
+            if table_exists(tx, "agent_records")?
+                && !column_exists(tx, "agent_records", "host_boot")?
+            {
+                tx.execute_batch(DDL_AGENT_RECORD_HOST_BOOT).seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -4784,6 +4802,67 @@ mod tests {
             .expect("the stored profile stays");
         assert_eq!(profile.model, "claude-made-up-1");
         assert_eq!(profile.before, "A=1");
+    }
+
+    /// A file the previous build left has agent records with no boot column; the step adds it,
+    /// a stored record with a host reads its boot as none and keeps its host, the file is
+    /// stamped at the new version, and a replay adds no column twice. Fails when the step is
+    /// missing, or when its `ALTER` runs without its guard.
+    #[tokio::test]
+    async fn agent_record_host_boot_step_adds_the_column_and_keeps_rows() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..AGENT_RECORD_HOST_BOOT_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            PROJECT_START_ROWS_STEP
+        );
+        assert!(
+            !column_exists(&conn, "agent_records", "host_boot")
+                .await
+                .expect("table_info"),
+            "the previous build's file must lack host_boot, or this test proves nothing"
+        );
+        conn.execute(
+            "INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                 hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                 holds_name, host, host_lock)
+             VALUES ('abcdef', 'builder-1', 'type-id', NULL, '/start', 1, NULL,
+                 '2026-01-01T00:00:00Z', 'living', NULL, 1, '12-34-0', '7:42')",
+            (),
+        )
+        .await
+        .expect("a stored record");
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        assert!(
+            column_exists(&conn, "agent_records", "host_boot")
+                .await
+                .expect("table_info"),
+            "host_boot missing"
+        );
+        run_step(&conn, AGENT_RECORD_HOST_BOOT_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let settings = crate::SettingsDb::over(conn);
+        let short_id = crate::ShortId::parse("abcdef").expect("a short id");
+        let record = settings
+            .agent_record_get(&short_id)
+            .await
+            .expect("the stored record reads")
+            .expect("the stored record stays");
+        assert_eq!(record.state, crate::AgentState::Living);
+        assert!(record.holds_name);
+        assert_eq!(
+            record.agent.host,
+            Some(crate::AgentHostMark {
+                id: "12-34-0".to_owned(),
+                lock: crate::HostLockIdentity { dev: 7, ino: 42 },
+                boot: None,
+            })
+        );
     }
 
     /// A replay of the agent-record step changes nothing: a stored record and
@@ -8556,11 +8635,12 @@ mod tests {
                 AGENT_TYPE_MODEL_STEP,
                 LAUNCH_CALL_STEP,
                 PROJECT_START_ROWS_STEP,
+                AGENT_RECORD_HOST_BOOT_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
                 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
-                77
+                77, 78
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -8804,7 +8884,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, PROJECT_START_ROWS_STEP);
+        assert_eq!(SCHEMA_VERSION, AGENT_RECORD_HOST_BOOT_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
