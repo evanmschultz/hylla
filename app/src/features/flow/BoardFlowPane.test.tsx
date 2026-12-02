@@ -19,11 +19,12 @@ import {
   it,
   vi,
 } from "vitest";
-import { BoardFlowPane } from "./BoardFlowPane";
+import { BOARD_WORDS, BoardFlowPane } from "./BoardFlowPane";
 import {
   DEFAULT_FLOW_DIRECTION,
   type FlowDirection,
 } from "./FlowDirectionChoice";
+import { FlowPane } from "./FlowPane";
 import {
   type LevelLayoutOptions,
   levelLayout,
@@ -209,6 +210,36 @@ describe("BoardFlowPane", () => {
       0,
     );
     expect(screen.queryByRole("button", { name: "Card e" })).toBeNull();
+  });
+
+  it("says a layout failure in the words given now, and lays nothing out again when only those words change", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    failing.why = "the worker stopped";
+    const flow = boardFlowState(BOARD);
+    const pane = (layoutFailed: string) => (
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowPane
+          flow={flow}
+          words={{ ...BOARD_WORDS, layoutFailed }}
+          label="Board flow"
+          direction={DEFAULT_FLOW_DIRECTION}
+          onDirectionChange={() => {}}
+          onOpen={() => {}}
+        />
+      </div>
+    );
+    const { rerender } = render(pane("Could not lay out the cards"));
+    await waitFor(() =>
+      expect(screen.getByTestId("flow-status").textContent).toBe(
+        "Could not lay out the cards: Error: the worker stopped",
+      ),
+    );
+    rerender(pane("The cards could not be laid out"));
+    expect(screen.getByTestId("flow-status").textContent).toBe(
+      "The cards could not be laid out: Error: the worker stopped",
+    );
+    await act(async () => {});
+    expect(laidOut).toHaveLength(1);
   });
 
   it("says no failure line while the graph is current", async () => {
