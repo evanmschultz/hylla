@@ -299,6 +299,22 @@ Nobody commits on `main` or in the main checkout.
   a row fails with `hosted gate: no verdict from 3 looks in a row, so the wait ends; the last error: ...`, and one when the budget is spent with its error (exit 1), nothing merged; the proof
   asked again just before the merge (step 5) is never retried, so a dead look there fails at once. A look
   that printed a verdict is never looked at again. Without `--wait` such a look fails at once.
+  Under `--wait` a read of pull requests (`gh pr list`, `gh pr view`) that gh fails with the same
+  kind of error (`HTTP 500`, 502, 503 or 504, gh's GraphQL `non-200 OK status code: 502 ...`, or
+  a network error) is read again 30 s later, outside the `--wait-minutes` budget, printing
+  `gh ... : no answer from read <k> of 3 in a row (...); reading again in 30 s`; the third such
+  failure in a row stands (exit 1). Any other failure (401, 403, 404, an answer that cannot be
+  read) ends the landing at once, and without `--wait` every failed read does.
+  When GitHub has made no pull request run of the hosted gate for H (`no
+  .github/workflows/hosted-gate.yml pull request run for this commit yet`) for 20 looks in a row
+  (about 10 minutes), the wait reads the pull request's `mergeable` once and prints one line,
+  then goes on waiting; it never closes, reopens or pushes by itself. GitHub makes no run for a
+  pull request that conflicts with its base, so on `CONFLICTING` the line says so and names the
+  way out: `lane sync --as <name> --lane <lane>`, then `lane land --hosted --push-head`. On any
+  other answer it says GitHub has made no run after 10 min and may have lost the event, and names
+  the manual way out: close and reopen the pull request, or push a new head. A failed read prints
+  nothing. Without `--wait`, a pending proof with no run reads `mergeable` once, and on
+  `CONFLICTING` its exit-75 sentence gains the same conflict words.
   Step 5 then asks the hosted proof again, as for
   every proof; a main that moved meanwhile refuses nothing here either.
 
@@ -470,7 +486,8 @@ keeps pull requests as files and merges through a seed clone into the bare `orig
 invalid host. `LANE_GATE_VOLUME` names an empty folder of the test's own, so the tool sees no
 gate round unless the test holds the gate lock there. `LANE_BUILD_VOLUME` names another empty folder of
 the test's own, so no test frees a real build folder. `LANE_TEST_POLL_MS` is 0, so each 30 s step
-of a hosted wait, each 30 s look again for a head this run just pushed, and each look of the wait
+of a hosted wait, each 30 s look again for a head this run just pushed, each 30 s read again of
+a pull request, and each look of the wait
 on a trim, sleeps no time. A look again for a pushed head spends none of the budget. Under the key a hosted wait's budget counts steps, not real time: each step
 spends 30 s of it whatever it slept, so a wait looks no more often than with real 30 s steps.
 Only the tests set it; unset, a step sleeps 30 s and the budget runs on the real clock. The test repositories set

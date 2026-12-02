@@ -1,5 +1,7 @@
 //! Facts about this Mac's set-up. The tool ships as a template, so each lives here once.
 
+use std::time::Duration;
+
 /// Marker file, in a worktree, that makes it the gate's checkout.
 pub const GATE_MARKER: &str = ".hylla/gate-checkout";
 
@@ -20,6 +22,18 @@ pub const GATE_VOLUME_VAR: &str = "LANE_GATE_VOLUME";
 /// counts steps, not real time: each step spends 30 s of it, so a short step never makes a wait
 /// look more often. Unset, or not a whole number, the step sleeps 30 s on the real clock.
 pub const TEST_POLL_VAR: &str = "LANE_TEST_POLL_MS";
+
+/// The step [`TEST_POLL_VAR`] names, when its value is a whole number of milliseconds: a hosted
+/// wait's step, the looks of a trim and a sync's pause for a held lock, so a test of each takes no
+/// time.
+pub fn test_step() -> Option<Duration> {
+    step_of(std::env::var(TEST_POLL_VAR).ok().as_deref())
+}
+
+/// The step `value`, a value of [`TEST_POLL_VAR`], names: whole milliseconds, else `None`.
+pub fn step_of(value: Option<&str>) -> Option<Duration> {
+    value?.trim().parse().ok().map(Duration::from_millis)
+}
 
 /// File, in the gate's volume, the gate writes while its round's end-to-end job runs, and only
 /// then.
@@ -88,3 +102,24 @@ pub const GH: &str = "gh";
 
 /// Cargo, which runs the main checkout's xtask for `lane land`'s proof; found on PATH.
 pub const CARGO: &str = "cargo";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_whole_number_of_milliseconds_shortens_a_wait_step() {
+        for (value, want) in [
+            (None, None),
+            (Some("0"), Some(Duration::ZERO)),
+            (Some("5"), Some(Duration::from_millis(5))),
+            (Some(" 7 "), Some(Duration::from_millis(7))),
+            (Some(""), None),
+            (Some("-1"), None),
+            (Some("1.5"), None),
+            (Some("30s"), None),
+        ] {
+            assert_eq!(step_of(value), want, "{value:?}");
+        }
+    }
+}
