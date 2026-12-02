@@ -24,7 +24,7 @@
 //! window and a later window sharing snapshots, which a "one open row per
 //! identity" check cannot see. A stored endpoint below zero, or below its own
 //! row's start, terminates nothing: the production reads that decide which
-//! `node_embeddings` row is LIVE spell open as `version_end IS NULL`, so such a
+//! `node_embeddings` row is LIVE spell open as `snapshot_end IS NULL`, so such a
 //! row is invisible at HEAD rather than retired at a real snapshot. The oracle
 //! therefore refuses to terminate a window on one and flags it directly —
 //! terminating on it would let corruption present as disjointness.
@@ -283,9 +283,9 @@ async fn stored_windows(path: &std::path::Path) -> Vec<StoredWindow> {
     let conn = second_conn(path).await;
     let mut stmt = conn
         .prepare(
-            "SELECT scope_kind, artifact_id, branch, node_id, version_start, version_end, facet \
+            "SELECT scope_kind, artifact_id, branch, node_id, snapshot_start, snapshot_end, facet \
              FROM node_embeddings \
-             ORDER BY scope_kind, artifact_id, branch, node_id, facet, version_start",
+             ORDER BY scope_kind, artifact_id, branch, node_id, facet, snapshot_start",
         )
         .expect("enumerate embedding windows");
     stmt.query_map([], |row| {
@@ -395,8 +395,8 @@ async fn a_malformed_endpoint_fires_the_guard_and_is_named_by_it() {
         ] {
             conn.execute(
                 "INSERT INTO node_embeddings \
-                 (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start, \
-                  version_end) \
+                 (scope_kind, artifact_id, branch, node_id, facet, embedding, snapshot_start, \
+                  snapshot_end) \
                  VALUES ('artifact', 'github.com/hylla-io/overlap-malformed', 'main', ?1, \
                          'content', ?4, ?2, ?3)",
                 rusqlite::params![node_id, start, end, stored_unit_vector()],

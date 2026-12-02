@@ -326,7 +326,7 @@ async fn compact_history_predicates_are_refused_and_head_answers() {
     rusqlite::Connection::open(&path)
         .expect("raw")
         .execute(
-            "UPDATE nodes SET version_end = ?1 WHERE name = 'one'",
+            "UPDATE nodes SET snapshot_end = ?1 WHERE name = 'one'",
             [Snapshot::SCALE * 3],
         )
         .expect("close");

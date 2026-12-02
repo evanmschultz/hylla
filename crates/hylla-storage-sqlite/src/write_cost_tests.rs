@@ -477,7 +477,7 @@ async fn open_vectors(storage: &SqliteStorage, board: &Board, ids: Vec<String>, 
         .with_conn(move |conn| {
             let mut insert = conn.prepare(
                 "INSERT INTO node_embeddings
-                     (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start)
+                     (scope_kind, artifact_id, branch, node_id, facet, embedding, snapshot_start)
                  VALUES (?1, ?2, ?3, ?4, 'content', zeroblob(?5), ?6)",
             )?;
             for id in &ids {
@@ -500,9 +500,9 @@ async fn open_vectors(storage: &SqliteStorage, board: &Board, ids: Vec<String>, 
 fn column_vectors(conn: &Connection, board: &Board) -> Vec<(i64, Option<i64>)> {
     let mut statement = conn
         .prepare(
-            "SELECT version_start, version_end FROM node_embeddings
+            "SELECT snapshot_start, snapshot_end FROM node_embeddings
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-             ORDER BY version_start",
+             ORDER BY snapshot_start",
         )
         .expect("the column's vectors");
     statement

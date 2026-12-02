@@ -53,16 +53,16 @@ use crate::{
 /// `NonZeroU32` (`> 0` by type) rendered directly into the DDL, so no
 /// SQL-injection surface exists (an integer literal, not caller text).
 ///
-/// WG6 version window: `version_start` (NOT NULL, in the PK) + nullable
-/// `version_end` mirror the `nodes`-table half-open window semantics
-/// (`crate::schema`, `version_end IS NULL` = open at HEAD). `version_start` is
+/// WG6 snapshot window: `snapshot_start` (NOT NULL, in the PK) + nullable
+/// `snapshot_end` mirror the `nodes`-table half-open window semantics
+/// (`crate::schema`, `snapshot_end IS NULL` = open at HEAD). `snapshot_start` is
 /// in the PK so re-embedding at a LATER snapshot can CLOSE the prior row and
 /// OPEN a new one WITHOUT clobbering history (a second embedding for the same
 /// identity leaves BOTH rows physically present) — exactly the `nodes`
-/// composite-PK time-travel idiom. `top_k` then filters `version_end IS NULL`
-/// so a stale-window vector never surfaces at HEAD. Embeddings stamp SNAPSHOT
-/// windows (ingest-count bands); the `version_*` column NAMES keep the Phase A
-/// legacy naming shared with `nodes`/`edges`.
+/// composite-PK time-travel idiom. `top_k` then filters `snapshot_end IS NULL`
+/// so a stale-window vector never surfaces at HEAD. Embeddings stamp snapshot
+/// windows (ingest-count bands), under the same column names as `nodes` and
+/// `edges`.
 ///
 /// `facet` is in the key so one node holds a content AND a summary window,
 /// each advancing on its own. It carries no DEFAULT: a writer that forgets to
@@ -123,10 +123,10 @@ fn faceted_columns_sql(dim: NonZeroU32) -> String {
     node_id TEXT NOT NULL,
     facet TEXT NOT NULL CHECK (facet IN ('{content}', '{summary}')),
     {embedding},
-    version_start INTEGER NOT NULL,
-    version_end INTEGER,
+    snapshot_start INTEGER NOT NULL,
+    snapshot_end INTEGER,
     uuid TEXT NOT NULL UNIQUE {uuid},
-    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, facet, version_start)",
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, facet, snapshot_start)",
         content = EmbeddingFacet::Content.as_str(),
         summary = EmbeddingFacet::Summary.as_str(),
         embedding = embedding_column_sql(dim),
@@ -251,11 +251,11 @@ fn classify_wg6(columns: &[(String, i64)]) -> Wg6Shape {
     let mut has_end = false;
     for (name, pk) in columns {
         match name.as_str() {
-            "version_start" => {
+            "snapshot_start" => {
                 has_start = true;
                 start_in_pk = *pk > 0;
             }
-            "version_end" => has_end = true,
+            "snapshot_end" => has_end = true,
             _ => {}
         }
     }
@@ -267,12 +267,12 @@ fn classify_wg6(columns: &[(String, i64)]) -> Wg6Shape {
     }
     let mut missing = Vec::new();
     if !has_start {
-        missing.push("version_start column");
+        missing.push("snapshot_start column");
     } else if !start_in_pk {
-        missing.push("version_start in PRIMARY KEY");
+        missing.push("snapshot_start in PRIMARY KEY");
     }
     if !has_end {
-        missing.push("version_end column");
+        missing.push("snapshot_end column");
     }
     Wg6Shape::Partial {
         missing: missing.join(", "),
@@ -343,6 +343,9 @@ impl SqliteStorage {
         &self,
         conn: &mut Connection,
     ) -> Result<(), SqliteError> {
+        // The shape checks below read the snapshot columns by their current
+        // names, and this body also runs without `ensure_schema`.
+        crate::schema::ensure_snapshot_column_names(conn)?;
         // PRE-CHECK: reject a pre-existing wrong-width (or unparseable) table
         // BEFORE a rebuild below could copy its rows into a table of the
         // configured width.
@@ -445,7 +448,7 @@ impl SqliteStorage {
             (Wg6Shape::PreWg6, _) => {
                 tx.rollback()?;
                 return Err(SqliteError::VectorSchemaPartialWg6 {
-                    missing: "version_start column, version_end column".to_string(),
+                    missing: "snapshot_start column, snapshot_end column".to_string(),
                 });
             }
             (Wg6Shape::Versioned, FacetShape::Missing) => {
@@ -528,7 +531,7 @@ impl SqliteStorage {
     /// embedding to committed band 1 open at HEAD.
     ///
     /// WHY A REBUILD, not `ALTER TABLE`: SQLite cannot add a column to an
-    /// existing PRIMARY KEY, and WG6 needs `version_start` IN the PK (so a
+    /// existing PRIMARY KEY, and WG6 needs `snapshot_start` IN the PK (so a
     /// re-embed can open a second row for one identity without a clobber). The
     /// only path is the classic create-new / copy / drop / rename dance, wrapped
     /// in ONE `execute_transactional_batch` — a REAL `BEGIN`/`COMMIT` txn — so it
@@ -540,7 +543,7 @@ impl SqliteStorage {
     ///
     /// BACKFILL SNAPSHOT = `committed(1)` (band 1, open at HEAD): a truthful
     /// committed band for embeddings that predate snapshot stamping, chosen so
-    /// EVERY pre-existing embedding stays `version_end IS NULL` and thus visible
+    /// EVERY pre-existing embedding stays `snapshot_end IS NULL` and thus visible
     /// to `top_k` — zero loss, never a silent drop.
     ///
     /// IDEMPOTENT: a no-op when the table is absent (fresh store) or already
@@ -643,9 +646,9 @@ impl SqliteStorage {
     branch TEXT NOT NULL,
     node_id TEXT NOT NULL,
     {embedding},
-    version_start INTEGER NOT NULL,
-    version_end INTEGER,
-    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+    snapshot_start INTEGER NOT NULL,
+    snapshot_end INTEGER,
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
 )"#,
                 embedding = embedding_column_sql(dim),
             ),
@@ -654,7 +657,7 @@ impl SqliteStorage {
         tx.execute(
             &format!(
                 "INSERT INTO node_embeddings_wg6
-                    (scope_kind, artifact_id, branch, node_id, embedding, version_start, version_end)
+                    (scope_kind, artifact_id, branch, node_id, embedding, snapshot_start, snapshot_end)
                  SELECT scope_kind, artifact_id, branch, node_id, embedding, {backfill}, NULL
                  FROM node_embeddings"
             ),
@@ -715,7 +718,7 @@ impl SqliteStorage {
             (Wg6Shape::PreWg6, FacetShape::Missing) => {
                 tx.rollback()?;
                 return Err(SqliteError::VectorSchemaPartialWg6 {
-                    missing: "version_start column, version_end column".to_string(),
+                    missing: "snapshot_start column, snapshot_end column".to_string(),
                 });
             }
             (Wg6Shape::Partial { missing }, FacetShape::Missing) => {
@@ -734,9 +737,9 @@ impl SqliteStorage {
         tx.execute(
             "INSERT INTO node_embeddings_faceted
                 (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                 version_start, version_end)
+                 snapshot_start, snapshot_end)
              SELECT scope_kind, artifact_id, branch, node_id, ?1, embedding,
-                    version_start, version_end
+                    snapshot_start, snapshot_end
              FROM node_embeddings",
             [EmbeddingFacet::Content.as_str()],
         )?;
@@ -836,7 +839,7 @@ pub(crate) fn close_retired_embedding_windows(
         let mut open: BTreeMap<EmbeddingFacet, i64> = BTreeMap::new();
         {
             let mut stmt = tx.prepare(concat!(
-                "SELECT facet, version_start FROM node_embeddings
+                "SELECT facet, snapshot_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND ",
                 window_open!()
@@ -1058,27 +1061,27 @@ impl SweepOutcome {
 macro_rules! open_embedding_windows_sql {
     ($identity:literal) => {
         concat!(
-            "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL,
-                    n.version_start, n.version_end, e.facet
+            "SELECT e.node_id, e.snapshot_start, n.node_id IS NOT NULL,
+                    n.snapshot_start, n.snapshot_end, e.facet
              FROM node_embeddings AS e
              LEFT JOIN nodes AS n
                ON n.scope_kind = e.scope_kind
               AND n.artifact_id = e.artifact_id
               AND n.branch = e.branch
               AND n.node_id = e.node_id
-              AND n.version_start <= e.version_start
+              AND n.snapshot_start <= e.snapshot_start
               AND (",
             window_open!("n."),
             "
-                   OR n.version_end < 0
-                   OR e.version_start < n.version_end)
+                   OR n.snapshot_end < 0
+                   OR e.snapshot_start < n.snapshot_end)
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",
             $identity,
             "
                AND ",
             window_open!("e."),
             "
-             ORDER BY e.node_id, e.facet, e.version_start, n.version_start"
+             ORDER BY e.node_id, e.facet, e.snapshot_start, n.snapshot_start"
         )
     };
 }
@@ -1200,7 +1203,7 @@ fn describe_node_window(window: &BoundedEmbeddingWindow) -> String {
 macro_rules! open_embeddings_without_live_node_sql {
     ($identity:literal) => {
         concat!(
-            "SELECT e.node_id, e.version_start, e.facet
+            "SELECT e.node_id, e.snapshot_start, e.facet
              FROM node_embeddings AS e
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",
             $identity,
@@ -1217,7 +1220,7 @@ macro_rules! open_embeddings_without_live_node_sql {
                    AND ",
             window_open!("n."),
             "
-                   AND n.version_start <= e.version_start
+                   AND n.snapshot_start <= e.snapshot_start
                )"
         )
     };
@@ -2098,7 +2101,7 @@ impl SqliteStorage {
                 // raw source, either of which may legally contain U+0000
                 // (`crate::text`).
                 concat!(
-                    "SELECT version_start, locator_json,
+                    "SELECT snapshot_start, locator_json,
                             CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             CAST(content AS BLOB) AS content,
@@ -2207,7 +2210,7 @@ impl SqliteStorage {
             }
 
             let mut vector_stmt = tx.prepare(concat!(
-                "SELECT version_start FROM node_embeddings
+                "SELECT snapshot_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND ",
                 window_open!()
@@ -2335,7 +2338,7 @@ impl SqliteStorage {
                             concat!(
                                 "UPDATE nodes SET embedding_rejected = 0
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND version_start = ?5
+                                   AND node_id = ?4 AND snapshot_start = ?5
                                    AND ",
                                 window_open!(),
                                 "
@@ -2394,7 +2397,7 @@ impl SqliteStorage {
                         concat!(
                             "UPDATE nodes SET embedding_rejected = 1
                              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                               AND node_id = ?4 AND version_start = ?5 AND ",
+                               AND node_id = ?4 AND snapshot_start = ?5 AND ",
                             window_open!(),
                             "
                              RETURNING 1"
@@ -2542,9 +2545,9 @@ impl SqliteStorage {
                 // The identity's currently-open (HEAD) row's `version_start`, if any.
                 let open_start: Option<i64> = {
                     let mut stmt = tx.prepare(
-                        "SELECT version_start FROM node_embeddings
+                        "SELECT snapshot_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND facet = ?5 AND version_end IS NULL",
+                       AND facet = ?5 AND snapshot_end IS NULL",
                     )?;
                     let mut rows =
                         stmt.query((scope_kind, artifact_id, branch, node_id.as_str(), facet))?;
@@ -2559,9 +2562,9 @@ impl SqliteStorage {
                     // open a fresh row — the prior embedding survives as history.
                     Some(prior) if prior < snapshot.value() => {
                         tx.execute(
-                            "UPDATE node_embeddings SET version_end = ?6
+                            "UPDATE node_embeddings SET snapshot_end = ?6
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND facet = ?5 AND version_end IS NULL",
+                       AND facet = ?5 AND snapshot_end IS NULL",
                             (
                                 scope_kind,
                                 artifact_id,
@@ -2587,7 +2590,7 @@ impl SqliteStorage {
                         tx.execute(
                             "UPDATE node_embeddings SET embedding = ?6
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND facet = ?5 AND version_end IS NULL",
+                       AND facet = ?5 AND snapshot_end IS NULL",
                             (
                                 scope_kind,
                                 artifact_id,
@@ -2727,7 +2730,7 @@ mod tests {
     /// The snapshot the generic vector tests stamp their embeddings at — a
     /// committed band (open at HEAD). WG6 stamps embeddings at snapshot bands;
     /// these HEAD-recall tests use ONE band, so the exact value is immaterial as
-    /// long as the row stays `version_end IS NULL`.
+    /// long as the row stays `snapshot_end IS NULL`.
     fn s1() -> Snapshot {
         Snapshot::committed(1).expect("committed(1)")
     }
@@ -2764,7 +2767,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT OR IGNORE INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                    (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start, snapshot_end)
                  VALUES (?1, ?2, ?3, ?4, 'fn', 'thing', ?5, NULL)",
                 (
                     sk,
@@ -2825,7 +2828,7 @@ mod tests {
                         &format!(
                             "INSERT INTO node_embeddings
                                 (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                                 version_start)
+                                 snapshot_start)
                              VALUES ('artifact', 'a', 'main', 'a@main/n', 'content',
                                      {embedding}, 1)"
                         ),
@@ -2991,9 +2994,9 @@ mod tests {
         let closed = storage
             .conn
             .execute_returning(
-                "UPDATE nodes SET version_end = ?5
+                "UPDATE nodes SET snapshot_end = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL
+                   AND node_id = ?4 AND snapshot_end IS NULL
                  RETURNING 1",
                 (sk, aid, br, left.core.id.as_str(), c2.value()),
             )
@@ -3047,7 +3050,7 @@ mod tests {
             .conn
             .execute_batch(
                 "PRAGMA user_version = 0;
-             CREATE TRIGGER observe_sweep_stamp BEFORE UPDATE OF version_end ON node_embeddings
+             CREATE TRIGGER observe_sweep_stamp BEFORE UPDATE OF snapshot_end ON node_embeddings
              WHEN (SELECT user_version FROM pragma_user_version) = 0
              BEGIN SELECT RAISE(ABORT, 'embedding repair preceded schema stamp'); END;",
             )
@@ -3442,7 +3445,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT count(node_id) FROM node_embeddings WHERE version_end IS NULL",
+                "SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NULL",
                 (),
             )
             .await
@@ -4347,9 +4350,9 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM node_embeddings
+                "SELECT snapshot_start, snapshot_end FROM node_embeddings
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                 ORDER BY version_start",
+                 ORDER BY snapshot_start",
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -4663,23 +4666,23 @@ mod tests {
         assert_eq!(
             classify_wg6(&[
                 ("node_id".into(), 4),
-                ("version_start".into(), 5),
-                ("version_end".into(), 0),
+                ("snapshot_start".into(), 5),
+                ("snapshot_end".into(), 0),
             ]),
             Wg6Shape::Versioned
         );
         // Partial: version_start present but version_end missing.
         assert_eq!(
-            classify_wg6(&[("version_start".into(), 5)]),
+            classify_wg6(&[("snapshot_start".into(), 5)]),
             Wg6Shape::Partial {
-                missing: "version_end column".into()
+                missing: "snapshot_end column".into()
             }
         );
         // Partial: both columns present but version_start NOT in the PK.
         assert_eq!(
-            classify_wg6(&[("version_start".into(), 0), ("version_end".into(), 0),]),
+            classify_wg6(&[("snapshot_start".into(), 0), ("snapshot_end".into(), 0),]),
             Wg6Shape::Partial {
-                missing: "version_start in PRIMARY KEY".into()
+                missing: "snapshot_start in PRIMARY KEY".into()
             }
         );
     }
@@ -4701,11 +4704,11 @@ mod tests {
                 "CREATE TABLE node_embeddings (
                      scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                      node_id TEXT NOT NULL, {EMBEDDING_COLUMN_8},
-                     version_start INTEGER NOT NULL,
-                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start));"
+                     snapshot_start INTEGER NOT NULL,
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start));"
             ))
             .await
-            .expect("seed a partial WG6 table (no version_end)");
+            .expect("seed a partial WG6 table (no snapshot_end)");
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");
@@ -4713,9 +4716,9 @@ mod tests {
         assert!(
             matches!(
                 &err,
-                SqliteError::VectorSchemaPartialWg6 { missing } if missing.contains("version_end")
+                SqliteError::VectorSchemaPartialWg6 { missing } if missing.contains("snapshot_end")
             ),
-            "partial WG6 (missing version_end) must fail loud naming it, got {err:?}"
+            "partial WG6 (missing snapshot_end) must fail loud naming it, got {err:?}"
         );
     }
 
@@ -4731,11 +4734,11 @@ mod tests {
                 "CREATE TABLE node_embeddings (
                      scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                      node_id TEXT NOT NULL, {EMBEDDING_COLUMN_8},
-                     version_start INTEGER NOT NULL, version_end INTEGER,
+                     snapshot_start INTEGER NOT NULL, snapshot_end INTEGER,
                      PRIMARY KEY (scope_kind, artifact_id, branch, node_id));"
             ))
             .await
-            .expect("seed version_start-outside-PK table");
+            .expect("seed snapshot_start-outside-PK table");
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");
@@ -4745,7 +4748,7 @@ mod tests {
                 &err,
                 SqliteError::VectorSchemaPartialWg6 { missing } if missing.contains("PRIMARY KEY")
             ),
-            "version_start outside the PK must fail loud, got {err:?}"
+            "snapshot_start outside the PK must fail loud, got {err:?}"
         );
     }
 
@@ -4983,9 +4986,9 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM nodes
+                "SELECT snapshot_start, snapshot_end FROM nodes
                  WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND node_id=?4
-                 ORDER BY version_start",
+                 ORDER BY snapshot_start",
                 (scope_kind, artifact_id, branch, b.core.id.as_str()),
             )
             .await
@@ -5067,9 +5070,9 @@ mod tests {
         let changed = storage
             .conn
             .execute_returning(
-                "UPDATE nodes SET version_start = ?5
+                "UPDATE nodes SET snapshot_start = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL
+                   AND node_id = ?4 AND snapshot_end IS NULL
                  RETURNING 1",
                 (scope_kind, artifact_id, branch, id.as_str(), version_start),
             )
@@ -5118,7 +5121,7 @@ mod tests {
             .execute_returning(
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-                     locator_json, version_start, version_end, enrichment_json,
+                     locator_json, snapshot_start, snapshot_end, enrichment_json,
                      enrichment_status, review_due, review_pass, content, veracity,
                      embedding_rejected)
                  SELECT scope_kind, artifact_id, branch, node_id, kind, name, file_path,
@@ -5127,7 +5130,7 @@ mod tests {
                         embedding_rejected
                  FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL
+                   AND snapshot_end IS NULL
                  RETURNING 1",
                 (scope_kind, artifact_id, branch, id.as_str(), version_start),
             )
@@ -5141,10 +5144,10 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start FROM nodes
+                "SELECT snapshot_start FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL
-                 ORDER BY version_start",
+                   AND snapshot_end IS NULL
+                 ORDER BY snapshot_start",
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -5163,7 +5166,7 @@ mod tests {
             .query(
                 "SELECT embedding_rejected FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL",
+                   AND node_id = ?4 AND snapshot_end IS NULL",
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -5331,7 +5334,7 @@ mod tests {
                  BEFORE UPDATE OF embedding_rejected ON nodes
                  WHEN NEW.node_id = '{}' AND (
                      SELECT embedding_rejected FROM nodes
-                     WHERE node_id = '{}' AND version_end IS NULL
+                     WHERE node_id = '{}' AND snapshot_end IS NULL
                  ) = 1
                  BEGIN
                      SELECT RAISE(ABORT, 'second embedding rejection after first sibling mutation');
@@ -5392,7 +5395,7 @@ mod tests {
                  BEFORE INSERT ON node_embeddings
                  WHEN NEW.node_id = '{}' AND EXISTS (
                      SELECT 1 FROM node_embeddings
-                     WHERE node_id = '{}' AND version_end IS NULL
+                     WHERE node_id = '{}' AND snapshot_end IS NULL
                  )
                  BEGIN
                      SELECT RAISE(ABORT, 'second vector insert after first sibling write');
@@ -5833,9 +5836,9 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end, embedding FROM node_embeddings
+                "SELECT snapshot_start, snapshot_end, embedding FROM node_embeddings
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                 ORDER BY version_start",
+                 ORDER BY snapshot_start",
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -6429,9 +6432,9 @@ mod tests {
         let (sk, aid, br) = scope_columns(scope);
         let mut stmt = tx
             .prepare(
-                "SELECT version_start, version_end FROM node_embeddings
+                "SELECT snapshot_start, snapshot_end FROM node_embeddings
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                 ORDER BY version_start",
+                 ORDER BY snapshot_start",
             )
             .expect("embedding window query");
         stmt.query_map((sk, aid, br, id.as_str()), |row| {
@@ -6453,9 +6456,9 @@ mod tests {
         let (sk, aid, br) = scope_columns(scope);
         let changed = returned_rows(
             tx,
-            "UPDATE nodes SET version_end = ?5
+            "UPDATE nodes SET snapshot_end = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL
+                   AND node_id = ?4 AND snapshot_end IS NULL
                  RETURNING 1",
             (sk, aid, br, id.as_str(), version_end),
         )
@@ -6482,9 +6485,9 @@ mod tests {
         let (sk, aid, br) = scope_columns(scope);
         let changed = returned_rows(
             tx,
-            "UPDATE node_embeddings SET version_start = ?5
+            "UPDATE node_embeddings SET snapshot_start = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL
+                   AND node_id = ?4 AND snapshot_end IS NULL
                  RETURNING 1",
             (sk, aid, br, id.as_str(), start),
         )
@@ -6812,9 +6815,9 @@ mod tests {
         let closed = first_open
             .conn
             .execute_returning(
-                "UPDATE nodes SET version_end = ?5
+                "UPDATE nodes SET snapshot_end = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL
+                   AND node_id = ?4 AND snapshot_end IS NULL
                  RETURNING 1",
                 (sk, aid, br, left.core.id.as_str(), c2.value()),
             )
@@ -6902,7 +6905,7 @@ mod tests {
         );
     }
 
-    /// The open-vector-head preflight selects `version_end IS NULL`, so a CLOSED
+    /// The open-vector-head preflight selects `snapshot_end IS NULL`, so a CLOSED
     /// embedding window leaves the head `None` and the write inserts a fresh
     /// window unconditionally. What bounds that insert is NOT a vector-side
     /// guard: its snapshot is pinned to the node identity's OPEN window start,
@@ -7252,7 +7255,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_end FROM node_embeddings
+                "SELECT snapshot_end FROM node_embeddings
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND node_id = 'legacy/one'",
                 (sk, aid, br),
@@ -7304,7 +7307,7 @@ mod tests {
             .execute(
                 "INSERT INTO node_embeddings
                     (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                     version_start, version_end)
+                     snapshot_start, snapshot_end)
                  VALUES (?1, ?2, ?3, 'bad@one', 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', 'not-a-number', NULL)",
                 (sk, aid, br),
             )
@@ -7569,9 +7572,9 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT facet, version_start, version_end FROM node_embeddings
+                "SELECT facet, snapshot_start, snapshot_end FROM node_embeddings
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                 ORDER BY facet, version_start",
+                 ORDER BY facet, snapshot_start",
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -7912,7 +7915,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO node_embeddings
-                    (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start)
+                    (scope_kind, artifact_id, branch, node_id, facet, embedding, snapshot_start)
                  VALUES (?1, ?2, ?3, ?4, 'content', zeroblob(28), ?5)",
                 (sk, aid, br, id.as_str(), s1().value()),
             )
@@ -8009,9 +8012,9 @@ mod tests {
                      branch TEXT NOT NULL,
                      node_id TEXT NOT NULL,
                      {EMBEDDING_COLUMN_8},
-                     version_start INTEGER NOT NULL,
-                     version_end INTEGER,
-                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                     snapshot_start INTEGER NOT NULL,
+                     snapshot_end INTEGER,
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
                  );
                  INSERT INTO node_embeddings VALUES
                      ('artifact', 'github.com/hylla-io/pre-facet', 'main',
@@ -8044,7 +8047,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO node_embeddings
-                    (scope_kind, artifact_id, branch, node_id, embedding, version_start)
+                    (scope_kind, artifact_id, branch, node_id, embedding, snapshot_start)
                  VALUES ('artifact', 'x', 'main', 'x@main/y', X'0000803F00000000000000000000000000000000000000000000000000000000', 1)",
                 (),
             )
@@ -8076,7 +8079,7 @@ mod tests {
             .conn
             .query(
                 &format!(
-                    "SELECT rowid, version_start, version_end, {uuid} FROM node_embeddings
+                    "SELECT rowid, snapshot_start, snapshot_end, {uuid} FROM node_embeddings
                      ORDER BY rowid"
                 ),
                 (),
@@ -8108,13 +8111,13 @@ mod tests {
                      node_id TEXT NOT NULL,
                      facet TEXT NOT NULL CHECK (facet IN ('content', 'summary')),
                      {EMBEDDING_COLUMN_8},
-                     version_start INTEGER NOT NULL,
-                     version_end INTEGER,
-                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, facet, version_start)
+                     snapshot_start INTEGER NOT NULL,
+                     snapshot_end INTEGER,
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, facet, snapshot_start)
                  );
                  INSERT INTO node_embeddings
                      (rowid, scope_kind, artifact_id, branch, node_id, facet, embedding,
-                      version_start, version_end)
+                      snapshot_start, snapshot_end)
                  VALUES
                      (1, 'artifact', 'github.com/hylla-io/pre-uuid', 'main',
                       'github.com/hylla-io/pre-uuid@main/a', 'content', {AXIS_0_BLOB},

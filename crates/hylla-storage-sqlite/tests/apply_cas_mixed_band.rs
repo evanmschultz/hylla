@@ -106,8 +106,8 @@ async fn embedding_windows(path: &std::path::Path, id: &NodeId) -> Vec<(i64, Opt
     let conn = second_conn(path);
     let mut stmt = conn
         .prepare(
-            "SELECT version_start, version_end FROM node_embeddings
-             WHERE node_id = ?1 ORDER BY version_start",
+            "SELECT snapshot_start, snapshot_end FROM node_embeddings
+             WHERE node_id = ?1 ORDER BY snapshot_start",
         )
         .expect("embedding window query");
     stmt.query_map([id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -127,7 +127,7 @@ async fn total_embedding_rows(path: &std::path::Path) -> i64 {
 async fn open_node_rows(path: &std::path::Path, id: &NodeId) -> i64 {
     second_conn(path)
         .query_row(
-            "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
             [id.as_str()],
             |row| row.get(0),
         )
