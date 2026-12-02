@@ -533,6 +533,7 @@ mod tests {
             start: 0,
             end: text.trim_end().len() as u64,
             name_at: Some(4),
+            binding: None,
             depth: 1,
             queryable: true,
         };
