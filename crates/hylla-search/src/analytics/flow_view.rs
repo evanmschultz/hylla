@@ -4,18 +4,19 @@
 //! the focus at zero: a node's column is its hop count from the focus, negative
 //! on the up side. A client draws the columns as they come and decides none.
 //!
-//! Two bounded walks answer it, never one walk both ways: a walk that follows
-//! both directions from a callee would reach its other callers, which are
-//! neither callers nor callees of the focus. The down walk follows edges out of
-//! each node, the up walk edges into it, each through [`neighbourhood`], so the
-//! hop limit, the node limit and the per-node edge cap bound both, and every cut
-//! is reported.
+//! Two sides answer it, never one walk both ways: a walk that follows both
+//! directions from a callee would reach its other callers, which are neither
+//! callers nor callees of the focus. The down side follows edges out of each
+//! node, the up side edges into it, one hop at a time together, so a hop limit
+//! per side, one shared node limit and the per-node edge cap bound both, and
+//! every cut is reported.
 //!
 //! Each mode follows its own edge labels ([`FlowMode::edge_kinds`]). In every
 //! mode an edge's `from` end is the upper end: a caller above its callee, an
 //! importer above what it imports, a parent above the child it contains. No mode
 //! follows `defines_value_of`.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 
@@ -24,8 +25,7 @@ use hylla_storage::Storage;
 use serde::{Deserialize, Serialize};
 
 use crate::SearchError;
-use crate::analytics::endpoint::open_node_labels_by_ids;
-use crate::analytics::neighbourhood::{Direction, SubgraphNode, TraversalBounds, neighbourhood};
+use crate::analytics::neighbourhood::{Presence, read_side};
 
 /// Hops a side walks when the request names none.
 pub const DEFAULT_FLOW_HOPS: u32 = 1;
@@ -139,8 +139,8 @@ pub struct FlowNode {
     pub name: String,
     /// Hops from the focus: below zero up, above zero down, zero for the focus.
     pub column: i32,
-    /// The node one hop nearer the focus that this one was first reached from, on
-    /// the side its column is on; `None` for the focus.
+    /// The node one column nearer the focus, on the same side, that this one was
+    /// first reached from; `None` for the focus.
     pub via: Option<NodeId>,
     /// The walk stopped reading this node's incoming edges at the edge cap.
     pub more_up: bool,
@@ -185,15 +185,19 @@ pub struct FlowCappedHub {
 /// What the bounds cut. All zero, `false` and empty means the flow is whole.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FlowTruncation {
-    /// A node at a side's hop limit still had an edge to follow.
+    /// A node at a side's hop limit still had an edge to a node not shown, or
+    /// more edges than the edge cap; one flag for both sides.
     pub depth_limited: bool,
-    /// Distinct nodes the node limit kept out of the flow. A lower bound: a cut
-    /// node is never expanded.
+    /// Distinct nodes the node limit kept out of the flow; none of them is shown.
+    /// A lower bound: a cut node is never expanded.
     pub nodes_cut: usize,
-    /// Edges from a walked node to a node the node limit cut, summed over the two
-    /// walks. A lower bound, for the same reason.
+    /// Edges from a shown node to a node the node limit kept out. A lower bound,
+    /// for the same reason.
     pub edges_cut: usize,
-    /// Each node and side the edge cap stopped, the down walk's first.
+    /// Each node and side whose edges the edge cap stopped reading while the walk
+    /// went on past the node, in the order met, the down side first within a hop.
+    /// A node at its side's hop limit is never one: `depth_limited` says more
+    /// lies beyond it.
     pub capped_hubs: Vec<FlowCappedHub>,
 }
 
@@ -204,7 +208,8 @@ pub struct FlowView {
     pub focus: NodeId,
     /// The nodes, by column, then by name, then by id.
     pub nodes: Vec<FlowNode>,
-    /// The edges between them, one per ordered pair of nodes, by `from` then `to`.
+    /// Every stored edge of the mode between two of the nodes, except one past a
+    /// node's edge cap, one per ordered pair of nodes, by `from` then `to`.
     pub edges: Vec<FlowEdge>,
     /// What the bounds cut.
     pub truncation: FlowTruncation,
@@ -214,10 +219,24 @@ pub struct FlowView {
 
 /// The flow around `request.focus` within `scope` AS OF `at`.
 ///
-/// A node both walks reach sits in the column nearer the focus, and on a tie in
-/// the down column, so a direct recursion shows the other node once, as a callee.
-/// The down walk takes the node budget first; the up walk takes what it left, so
-/// the answer never holds more than `max_nodes`.
+/// The two sides walk one hop at a time together, the down side first within
+/// each hop, and a node is shown once, in the first column that reaches it. So a
+/// node both sides reach sits in the column nearer the focus, and on a tie in the
+/// down column, and a direct recursion shows the other node once, as a callee.
+/// A side never walks on through a node the other side shows, so a node's `via`
+/// is always one column nearer the focus on its own side; what lies past such a
+/// node on the first side is not shown.
+///
+/// The node limit is shared. Each side first has half of the nodes after the
+/// focus, the odd one going down; a side the half cut then takes what the other
+/// side left unused, in a second pass, and the answer never holds more than
+/// `max_nodes`. The second pass reads no edge or node row twice: every read is
+/// kept for the whole call.
+///
+/// Every stored edge of the mode between two shown nodes is in the answer,
+/// except one past a node's edge cap. The walk reads the edges of each node on
+/// its side; one more read per node on the smaller side finds the edges from a
+/// caller straight to a callee, which neither side's own reads meet.
 ///
 /// # Errors
 /// Propagates any [`hylla_storage::StorageError`] from a node or edge read.
@@ -234,141 +253,332 @@ pub async fn flow_view(
         .iter()
         .map(|kind| (*kind).to_owned())
         .collect();
-    let focus = std::slice::from_ref(&request.focus);
-    let walk_bounds = |direction, hops, max_nodes| TraversalBounds {
-        direction,
-        edge_kinds: kinds.clone(),
-        max_hops: hops,
-        max_nodes,
-        max_edges_per_node: bounds.max_edges_per_node,
+    let mut reads = Reads {
+        storage,
+        scope,
+        at,
+        kinds: &kinds,
+        cap: bounds.max_edges_per_node.get() as usize,
+        done: HashMap::new(),
+        presence: Presence::default(),
     };
-
-    let down = match NonZeroU32::new(bounds.hops_down) {
-        Some(hops) => Some(
-            neighbourhood(
-                storage,
-                scope,
-                at,
-                focus,
-                &walk_bounds(Direction::Out, hops, bounds.max_nodes),
-            )
-            .await?,
-        ),
-        None => None,
-    };
-    if down.as_ref().is_some_and(|w| !w.missing_starts.is_empty()) {
-        return Ok(FlowView::missing(request.focus.clone()));
-    }
-    let up = match NonZeroU32::new(bounds.hops_up) {
-        Some(hops) => {
-            // The focus counts in both walks, so the up walk gets it back.
-            let used = down.as_ref().map_or(1, |w| w.nodes.len());
-            let left = (bounds.max_nodes.get() as usize).saturating_sub(used) + 1;
-            let budget =
-                NonZeroU32::new(u32::try_from(left).unwrap_or(u32::MAX)).unwrap_or(NonZeroU32::MIN);
-            Some(
-                neighbourhood(
-                    storage,
-                    scope,
-                    at,
-                    focus,
-                    &walk_bounds(Direction::In, hops, budget),
-                )
-                .await?,
-            )
-        }
-        None => None,
-    };
-    if up.as_ref().is_some_and(|w| !w.missing_starts.is_empty()) {
-        return Ok(FlowView::missing(request.focus.clone()));
+    let focus = &request.focus;
+    reads.learn(std::slice::from_ref(focus)).await?;
+    if !reads.presence.present.contains_key(focus) {
+        return Ok(FlowView::missing(focus.clone()));
     }
 
-    // With no hops either way no walk reads the focus, so its own row is read.
-    let alone = if down.is_none() && up.is_none() {
-        let labels = open_node_labels_by_ids(storage, scope, focus, Some(at)).await?;
-        let Some(label) = labels.get(&request.focus) else {
-            return Ok(FlowView::missing(request.focus.clone()));
-        };
-        Some(SubgraphNode {
-            id: request.focus.clone(),
-            kind: label.kind.clone(),
-            name: label.name.clone(),
-            veracity: label.veracity,
-            depth: 0,
-            via: None,
-        })
+    let sides = [
+        Side {
+            outgoing: true,
+            sign: 1,
+            hops: bounds.hops_down,
+            name: FlowSide::Down,
+        },
+        Side {
+            outgoing: false,
+            sign: -1,
+            hops: bounds.hops_up,
+            name: FlowSide::Up,
+        },
+    ];
+    let others = bounds.max_nodes.get() as usize - 1;
+    let caps = match (bounds.hops_down > 0, bounds.hops_up > 0) {
+        (true, true) => [others - others / 2, others / 2],
+        (true, false) => [others, 0],
+        (false, _) => [0, others],
+    };
+    let mut pass = walk(&mut reads, focus, &sides, caps).await?;
+    let second = if pass.starved(DOWN) && pass.used[UP] < caps[UP] {
+        Some([others - pass.used[UP], pass.used[UP]])
+    } else if pass.starved(UP) && pass.used[DOWN] < caps[DOWN] {
+        Some([pass.used[DOWN], others - pass.used[DOWN]])
     } else {
         None
     };
-    let mut placed: HashMap<&NodeId, (i32, &SubgraphNode)> = HashMap::new();
-    if let Some(focus) = &alone {
-        placed.insert(&focus.id, (0, focus));
-    }
-    // The down walk is placed first, so a tie keeps the down column.
-    for (walk, sign) in [(&down, 1), (&up, -1)] {
-        for node in walk.iter().flat_map(|w| &w.nodes) {
-            let column = sign * i32::try_from(node.depth).unwrap_or(i32::MAX);
-            placed
-                .entry(&node.id)
-                .and_modify(|held| {
-                    if column.abs() < held.0.abs() {
-                        *held = (column, node);
-                    }
-                })
-                .or_insert((column, node));
-        }
+    if let Some(caps) = second {
+        pass = walk(&mut reads, focus, &sides, caps).await?;
     }
 
-    let mut more_up = HashSet::new();
-    let mut more_down = HashSet::new();
-    let mut truncation = FlowTruncation::default();
-    let mut cut = HashSet::new();
-    for walk in [&down, &up].into_iter().flatten() {
-        let t = &walk.truncation;
-        truncation.depth_limited |= t.depth_limited;
-        truncation.edges_cut += t.edges_cut;
-        for hub in &t.capped_hubs {
-            let side = match hub.side {
-                Direction::In => {
-                    more_up.insert(&hub.id);
-                    FlowSide::Up
-                }
-                Direction::Out | Direction::Both => {
-                    more_down.insert(&hub.id);
-                    FlowSide::Down
-                }
-            };
-            truncation.capped_hubs.push(FlowCappedHub {
-                id: hub.id.clone(),
-                side,
-                shown: hub.shown,
-            });
+    // An edge from a caller to a callee is an outgoing edge of an up node and an
+    // incoming edge of a down node, so neither side's own reads meet it.
+    let (mut ups, mut downs) = (Vec::new(), Vec::new());
+    for (id, placed) in &pass.shown {
+        match placed.column.cmp(&0) {
+            Ordering::Less => ups.push(id.clone()),
+            Ordering::Greater => downs.push(id.clone()),
+            Ordering::Equal => {}
         }
-        cut.extend(walk.cut.iter().filter(|id| !placed.contains_key(id)));
     }
+    if ups.len() <= downs.len() {
+        reads.read(&ups, true).await?;
+    } else {
+        reads.read(&downs, false).await?;
+    }
+
+    let mut truncation = FlowTruncation {
+        depth_limited: pass.depth_limited.iter().any(|limited| *limited),
+        ..FlowTruncation::default()
+    };
+    let cut: HashSet<&NodeId> = pass
+        .refused
+        .iter()
+        .flatten()
+        .filter(|id| !pass.shown.contains_key(*id))
+        .collect();
     truncation.nodes_cut = cut.len();
+    truncation.edges_cut = pass
+        .refused_edges
+        .iter()
+        .filter(|id| cut.contains(id))
+        .count();
+    let (more_up, more_down) = (
+        capped_ids(&pass.capped, FlowSide::Up),
+        capped_ids(&pass.capped, FlowSide::Down),
+    );
 
-    let mut nodes: Vec<FlowNode> = placed
-        .values()
-        .map(|&(column, node)| FlowNode {
-            id: node.id.clone(),
-            kind: node.kind.clone(),
-            name: node.name.clone(),
-            column,
-            via: node.via.clone(),
-            more_up: more_up.contains(&node.id),
-            more_down: more_down.contains(&node.id),
+    let mut nodes: Vec<FlowNode> = pass
+        .shown
+        .iter()
+        .filter_map(|(id, placed)| {
+            let label = reads.presence.present.get(id)?;
+            Some(FlowNode {
+                id: id.clone(),
+                kind: label.kind.clone(),
+                name: label.name.clone(),
+                column: placed.column,
+                via: placed.via.clone(),
+                more_up: more_up.contains(id),
+                more_down: more_down.contains(id),
+            })
         })
         .collect();
     nodes.sort_by(|a, b| (a.column, &a.name, &a.id).cmp(&(b.column, &b.name, &b.id)));
+    let edges = pair_edges(
+        reads
+            .done
+            .values()
+            .flat_map(|read| &read.edges)
+            .filter(|edge| {
+                pass.shown.contains_key(&edge.from) && pass.shown.contains_key(&edge.to)
+            }),
+    );
+    truncation.capped_hubs = pass.capped;
 
     Ok(FlowView {
-        focus: request.focus.clone(),
+        focus: focus.clone(),
         nodes,
-        edges: pair_edges([&down, &up].into_iter().flatten().flat_map(|w| &w.edges)),
+        edges,
         truncation,
         missing_focus: false,
     })
+}
+
+const DOWN: usize = 0;
+const UP: usize = 1;
+
+/// One side of the flow: the edges it reads from each node and how far it goes.
+#[derive(Clone, Copy)]
+struct Side {
+    /// It reads each node's outgoing edges; else the incoming ones.
+    outgoing: bool,
+    /// The sign of its columns.
+    sign: i32,
+    hops: u32,
+    name: FlowSide,
+}
+
+/// One node's edges in one direction, at most the edge cap of them.
+struct SideRead {
+    edges: Vec<Edge>,
+    /// The read stopped at the cap with at least one row left.
+    more: bool,
+}
+
+/// Every edge and node read of one flow, each node and direction read once,
+/// whichever pass asks for it.
+struct Reads<'a> {
+    storage: &'a dyn Storage,
+    scope: &'a Scope,
+    at: SnapshotPredicate,
+    kinds: &'a [String],
+    cap: usize,
+    done: HashMap<(NodeId, bool), SideRead>,
+    presence: Presence,
+}
+
+impl Reads<'_> {
+    /// Reads the edges of each of `nodes` in one direction, unless already read.
+    async fn read(&mut self, nodes: &[NodeId], outgoing: bool) -> Result<(), SearchError> {
+        for node in nodes {
+            let key = (node.clone(), outgoing);
+            if self.done.contains_key(&key) {
+                continue;
+            }
+            let (edges, more) = read_side(
+                self.storage,
+                self.scope,
+                self.at,
+                node,
+                self.kinds,
+                outgoing,
+                self.cap,
+            )
+            .await?;
+            self.done.insert(key, SideRead { edges, more });
+        }
+        Ok(())
+    }
+
+    /// Learns which of `ids` are present at the pin, each id read once.
+    async fn learn(&mut self, ids: &[NodeId]) -> Result<(), SearchError> {
+        self.presence
+            .learn(self.storage, self.scope, self.at, ids)
+            .await
+    }
+
+    fn get(&self, node: &NodeId, outgoing: bool) -> Option<&SideRead> {
+        self.done.get(&(node.clone(), outgoing))
+    }
+}
+
+/// The nodes whose edges on `side` the edge cap stopped reading.
+fn capped_ids(capped: &[FlowCappedHub], side: FlowSide) -> HashSet<&NodeId> {
+    capped
+        .iter()
+        .filter(|hub| hub.side == side)
+        .map(|hub| &hub.id)
+        .collect()
+}
+
+/// The end of `edge` a read in that direction reaches.
+fn far_end(edge: &Edge, outgoing: bool) -> &NodeId {
+    if outgoing { &edge.to } else { &edge.from }
+}
+
+/// Where a shown node sits.
+struct Placed {
+    column: i32,
+    via: Option<NodeId>,
+}
+
+/// One walk of both sides under one pair of node caps.
+#[derive(Default)]
+struct Pass {
+    shown: HashMap<NodeId, Placed>,
+    /// Nodes each side showed, the focus not counted.
+    used: [usize; 2],
+    /// Nodes each side's cap kept out.
+    refused: [HashSet<NodeId>; 2],
+    /// The far end of each edge a cap refused, once per edge.
+    refused_edges: Vec<NodeId>,
+    depth_limited: [bool; 2],
+    capped: Vec<FlowCappedHub>,
+}
+
+impl Pass {
+    /// The side's cap kept out a node no side shows.
+    fn starved(&self, side: usize) -> bool {
+        self.refused[side]
+            .iter()
+            .any(|id| !self.shown.contains_key(id))
+    }
+}
+
+/// Walks both sides from `focus`, one hop at a time, the down side first.
+///
+/// A node at a side's last hop is read too, for its edges to shown nodes and to
+/// learn whether more lies past the hop limit; that is `depth_limited`, never a
+/// capped hub.
+async fn walk(
+    reads: &mut Reads<'_>,
+    focus: &NodeId,
+    sides: &[Side; 2],
+    caps: [usize; 2],
+) -> Result<Pass, SearchError> {
+    let mut pass = Pass::default();
+    pass.shown.insert(
+        focus.clone(),
+        Placed {
+            column: 0,
+            via: None,
+        },
+    );
+    let mut frontiers: [Vec<NodeId>; 2] = sides.map(|side| {
+        if side.hops > 0 {
+            vec![focus.clone()]
+        } else {
+            Vec::new()
+        }
+    });
+    let mut depth = 0u32;
+    while frontiers.iter().any(|frontier| !frontier.is_empty()) {
+        for s in [DOWN, UP] {
+            let frontier = std::mem::take(&mut frontiers[s]);
+            if frontier.is_empty() {
+                continue;
+            }
+            let side = sides[s];
+            let expanding = depth < side.hops;
+            reads.read(&frontier, side.outgoing).await?;
+            let reached: Vec<NodeId> = frontier
+                .iter()
+                .filter_map(|node| reads.get(node, side.outgoing))
+                .flat_map(|read| &read.edges)
+                .map(|edge| far_end(edge, side.outgoing).clone())
+                .collect();
+            reads.learn(&reached).await?;
+            let column = side.sign * i32::try_from(depth + 1).unwrap_or(i32::MAX);
+            let mut next = Vec::new();
+            for node in &frontier {
+                let Some(read) = reads.get(node, side.outgoing) else {
+                    continue;
+                };
+                if read.more {
+                    if expanding {
+                        pass.capped.push(FlowCappedHub {
+                            id: node.clone(),
+                            side: side.name,
+                            shown: read.edges.len(),
+                        });
+                    } else {
+                        pass.depth_limited[s] = true;
+                    }
+                }
+                for edge in &read.edges {
+                    let neighbour = far_end(edge, side.outgoing);
+                    if !reads.presence.present.contains_key(neighbour)
+                        || pass.shown.contains_key(neighbour)
+                    {
+                        continue;
+                    }
+                    if !expanding {
+                        pass.depth_limited[s] = true;
+                        continue;
+                    }
+                    if pass.used[s] >= caps[s] {
+                        pass.refused[s].insert(neighbour.clone());
+                        pass.refused_edges.push(neighbour.clone());
+                        continue;
+                    }
+                    pass.used[s] += 1;
+                    pass.shown.insert(
+                        neighbour.clone(),
+                        Placed {
+                            column,
+                            via: Some(node.clone()),
+                        },
+                    );
+                    next.push(neighbour.clone());
+                }
+            }
+            if expanding {
+                frontiers[s] = next;
+            }
+        }
+        depth += 1;
+    }
+    Ok(pass)
 }
 
 impl FlowView {
@@ -937,33 +1147,290 @@ mod tests {
         }
     }
 
-    /// The node limit bounds the whole flow, not each walk: the down walk takes
-    /// its share first and the up walk what is left, and each node kept out is
-    /// counted once.
-    #[tokio::test]
-    async fn the_node_limit_bounds_the_whole_flow() {
+    /// A focus with `near` callees, each calling `far` more, and `near` callers,
+    /// each called by `far` more, as (down near, down far, up near, up far).
+    fn fan(down: (usize, usize), up: (usize, usize)) -> (Node, Vec<Node>, Vec<Edge>) {
         let focus = node("focus");
-        let callees: Vec<Node> = (0..3).map(|i| node(&format!("callee-{i}"))).collect();
-        let callers: Vec<Node> = (0..3).map(|i| node(&format!("caller-{i}"))).collect();
-        let mut edges: Vec<Edge> = callees.iter().map(|c| calls(&focus, c)).collect();
-        edges.extend(callers.iter().map(|c| calls(c, &focus)));
         let mut nodes = vec![focus.clone()];
-        nodes.extend(callees);
-        nodes.extend(callers);
-        let storage = store(nodes, edges).await;
+        let mut edges = Vec::new();
+        for (prefix, (near, far), outgoing) in [("d", down, true), ("u", up, false)] {
+            for i in 0..near {
+                let first = node(&format!("{prefix}{i:02}"));
+                edges.push(if outgoing {
+                    calls(&focus, &first)
+                } else {
+                    calls(&first, &focus)
+                });
+                for j in 0..far {
+                    let second = node(&format!("{prefix}{i:02}-{j:02}"));
+                    edges.push(if outgoing {
+                        calls(&first, &second)
+                    } else {
+                        calls(&second, &first)
+                    });
+                    nodes.push(second);
+                }
+                nodes.push(first);
+            }
+        }
+        (focus, nodes, edges)
+    }
+
+    /// The node limit is shared: each side first has half of the nodes after the
+    /// focus, the odd one going down, and a side its half cut takes what the other
+    /// side left. Each node kept out is counted once.
+    #[tokio::test]
+    async fn the_node_limit_is_shared_and_a_side_takes_what_the_other_leaves() {
+        let cases = [
+            (
+                "a tight limit shows a caller and a callee",
+                (3, 0),
+                (3, 0),
+                (1, 1),
+                Some(3),
+                (1, 1, 4, 4),
+            ),
+            (
+                "an odd node goes down",
+                (3, 0),
+                (3, 0),
+                (1, 1),
+                Some(4),
+                (1, 2, 3, 3),
+            ),
+            (
+                "ten callees calling twenty each still leave room for the callers",
+                (10, 20),
+                (3, 0),
+                (1, 2),
+                None,
+                (3, 196, 14, 14),
+            ),
+            (
+                "ten callers called by twenty each still leave room for the callees",
+                (3, 0),
+                (10, 20),
+                (2, 1),
+                None,
+                (196, 3, 14, 14),
+            ),
+        ];
+        for (case, down, up, (hops_up, hops_down), max_nodes, want) in cases {
+            let (focus, nodes, edges) = fan(down, up);
+            let storage = store(nodes, edges).await;
+            let mut request = ask(&focus);
+            request.hops_up = Some(hops_up);
+            request.hops_down = Some(hops_down);
+            request.max_nodes = max_nodes;
+
+            let view = flow(&storage, &request).await;
+
+            let ups = view.nodes.iter().filter(|n| n.column < 0).count();
+            let downs = view.nodes.iter().filter(|n| n.column > 0).count();
+            let got = (
+                ups,
+                downs,
+                view.truncation.nodes_cut,
+                view.truncation.edges_cut,
+            );
+            assert_eq!(got, want, "{case}");
+            assert!(
+                view.nodes.len() <= request.bounds().max_nodes.get() as usize,
+                "{case}"
+            );
+        }
+    }
+
+    /// Every stored edge of the mode between two shown nodes is in the answer,
+    /// the one a tight limit's other side read too, and the one from a caller
+    /// straight to a callee that neither side's own reads meet; `edges_cut`
+    /// counts only edges to nodes not shown.
+    #[tokio::test]
+    async fn every_edge_between_two_shown_nodes_is_in_the_answer() {
+        let [a, b, caller, callee] = ["a", "b", "caller", "callee"].map(node);
+        let cases = [
+            (
+                "a calls b, b calls a, two nodes",
+                vec![calls(&a, &b), calls(&b, &a)],
+                Some(2),
+                owned(&[("a", "b"), ("b", "a")]),
+            ),
+            (
+                "a caller of a also calls a's callee",
+                vec![
+                    calls(&caller, &a),
+                    calls(&a, &callee),
+                    calls(&caller, &callee),
+                ],
+                None,
+                owned(&[("a", "callee"), ("caller", "a"), ("caller", "callee")]),
+            ),
+        ];
+        for (case, edges, max_nodes, want) in cases {
+            let storage = store(
+                vec![a.clone(), b.clone(), caller.clone(), callee.clone()],
+                edges,
+            )
+            .await;
+            let mut request = ask(&a);
+            request.max_nodes = max_nodes;
+
+            let view = flow(&storage, &request).await;
+
+            assert_eq!(pairs(&view), want, "{case}");
+            assert_eq!(view.truncation, FlowTruncation::default(), "{case}");
+        }
+    }
+
+    /// A node the up side reaches nearer than the down side sits up, and the down
+    /// side does not walk on through it: x sits at -1, and y, a callee of x only,
+    /// is not shown, so no column is skipped and every `via` is one column nearer
+    /// the focus on its own side.
+    #[tokio::test]
+    async fn a_node_shown_up_is_not_walked_through_on_the_down_side() {
+        let [focus, a, x, y] = ["focus", "a", "x", "y"].map(node);
+        let edges = vec![
+            calls(&focus, &a),
+            calls(&a, &x),
+            calls(&x, &focus),
+            calls(&x, &y),
+        ];
+        let storage = store(vec![focus.clone(), a, x, y], edges).await;
+        let mut request = ask(&focus);
+        request.hops_down = Some(3);
+        request.hops_up = Some(1);
+
+        let view = flow(&storage, &request).await;
+
+        let placed: Vec<(String, i32, Option<String>)> = view
+            .nodes
+            .iter()
+            .map(|n| (n.name.clone(), n.column, n.via.as_ref().map(short)))
+            .collect();
+        assert_eq!(
+            placed,
+            vec![
+                ("x".into(), -1, Some("focus".into())),
+                ("focus".into(), 0, None),
+                ("a".into(), 1, Some("focus".into())),
+            ]
+        );
+        assert_eq!(
+            pairs(&view),
+            owned(&[("a", "x"), ("focus", "a"), ("x", "focus")])
+        );
+    }
+
+    /// A node at its side's last hop with more edges than the cap is no capped
+    /// hub: the hop limit says more lies beyond it. Its read takes at most the cap
+    /// and one more row.
+    #[tokio::test]
+    async fn a_node_at_the_last_hop_is_never_a_capped_hub() {
+        let [focus, mid] = ["focus", "mid"].map(node);
+        let leaves: Vec<Node> = (0..5).map(|i| node(&format!("leaf-{i}"))).collect();
+        let cases = [("down", true), ("up", false)];
+        for (case, down) in cases {
+            let ordered = |upper: &Node, lower: &Node| {
+                if down {
+                    calls(upper, lower)
+                } else {
+                    calls(lower, upper)
+                }
+            };
+            let mut edges = vec![ordered(&focus, &mid)];
+            edges.extend(leaves.iter().map(|leaf| ordered(&mid, leaf)));
+            let mut nodes = vec![focus.clone(), mid.clone()];
+            nodes.extend(leaves.iter().cloned());
+            let storage = CountingNodeRows::new(store(nodes, edges).await);
+            let mut request = ask(&focus);
+            request.max_edges_per_node = Some(2);
+
+            let view = flow(&storage, &request).await;
+
+            assert_eq!(view.nodes.len(), 2, "{case}");
+            assert!(
+                view.nodes.iter().all(|n| !n.more_up && !n.more_down),
+                "{case}"
+            );
+            assert_eq!(
+                view.truncation,
+                FlowTruncation {
+                    depth_limited: true,
+                    ..FlowTruncation::default()
+                },
+                "{case}"
+            );
+            assert_eq!(
+                storage.edge_rows.load(Ordering::SeqCst),
+                4,
+                "{case}: one row from the focus, then three from mid"
+            );
+        }
+    }
+
+    /// A node one side's half kept out and the other side shows is not counted
+    /// cut: `loop` is a callee the down half had no room for, and a caller the
+    /// up half shows.
+    #[tokio::test]
+    async fn a_node_one_side_kept_out_and_the_other_shows_is_not_counted_cut() {
+        let [focus, callee_1, callee_2, looped] =
+            ["focus", "callee-1", "callee-2", "loop"].map(node);
+        let edges = vec![
+            calls(&focus, &callee_1),
+            calls(&focus, &callee_2),
+            calls(&focus, &looped),
+            calls(&looped, &focus),
+        ];
+        let storage = store(vec![focus.clone(), callee_1, callee_2, looped], edges).await;
         let mut request = ask(&focus);
         request.max_nodes = Some(3);
 
         let view = flow(&storage, &request).await;
 
-        assert_eq!(view.nodes.len(), 3, "the focus and two callees");
-        assert_eq!(view.truncation.nodes_cut, 4, "one callee and three callers");
-        assert_eq!(view.truncation.edges_cut, 4);
+        assert_eq!(
+            columns(&view),
+            vec![
+                ("loop".into(), -1),
+                ("focus".into(), 0),
+                ("callee-1".into(), 1)
+            ]
+        );
+        assert_eq!(view.truncation.nodes_cut, 1, "callee-2 only");
+        assert_eq!(view.truncation.edges_cut, 1, "focus to callee-2 only");
+    }
+
+    /// A second pass that gives the down side the room the up side left reads no
+    /// edge or node row a second time, and never the scope: six node rows (the
+    /// focus, four callees, the caller) and six edge rows (four out of the focus,
+    /// one into it, and the caller's one outgoing edge).
+    #[tokio::test]
+    async fn the_second_pass_reads_no_row_twice_and_never_the_scope() {
+        let (focus, mut nodes, edges) = fan((4, 0), (1, 0));
+        nodes.extend((0..200).map(|i| node(&format!("unrelated-{i}"))));
+        let storage = CountingNodeRows::new(store(nodes, edges).await);
+        let mut request = ask(&focus);
+        request.max_nodes = Some(5);
+
+        let view = flow(&storage, &request).await;
+
+        assert_eq!(
+            columns(&view),
+            vec![
+                ("u00".into(), -1),
+                ("focus".into(), 0),
+                ("d00".into(), 1),
+                ("d01".into(), 1),
+                ("d02".into(), 1),
+            ]
+        );
+        assert_eq!(view.truncation.nodes_cut, 1);
+        assert_eq!(storage.node_rows.load(Ordering::SeqCst), 6);
+        assert_eq!(storage.edge_rows.load(Ordering::SeqCst), 6);
     }
 
     /// A one-hop flow on a scope of two hundred unrelated nodes reads the focus and
-    /// the two nodes it reaches, once per walk: four node rows and two edge rows,
-    /// never the scope.
+    /// the two nodes it reaches, each once: three node rows. It reads two edge rows
+    /// from the focus and the caller's one outgoing edge, never the scope.
     #[tokio::test]
     async fn a_flow_on_a_large_scope_reads_only_the_nodes_it_walks() {
         let [caller, focus, callee] = ["caller", "focus", "callee"].map(node);
@@ -984,9 +1451,9 @@ mod tests {
         );
         assert_eq!(
             storage.node_rows.load(Ordering::SeqCst),
-            4,
-            "the focus and the callee, then the focus and the caller"
+            3,
+            "the focus, the callee, the caller"
         );
-        assert_eq!(storage.edge_rows.load(Ordering::SeqCst), 2);
+        assert_eq!(storage.edge_rows.load(Ordering::SeqCst), 3);
     }
 }

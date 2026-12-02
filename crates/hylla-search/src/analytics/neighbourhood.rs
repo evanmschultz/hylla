@@ -63,9 +63,11 @@ pub struct TraversalBounds {
     pub max_hops: NonZeroU32,
     /// Distinct nodes returned, starts included.
     pub max_nodes: NonZeroU32,
-    /// Edge rows a hop takes from one node, per side it follows. A hub's edge read
-    /// stops one row past this, so one hub never costs more than `max_edges_per_node + 1`
-    /// rows a side; each capped side is reported in [`Truncation::capped_hubs`].
+    /// Edge rows a hop takes from one node, per side it follows. The walk takes at
+    /// most `max_edges_per_node + 1` rows a side from a hub's edge stream, the last
+    /// only to learn that more exist; the store behind the stream fetches its rows
+    /// a chunk at a time, so it may fetch more than the walk takes. Each capped side
+    /// is reported in [`Truncation::capped_hubs`].
     pub max_edges_per_node: NonZeroU32,
 }
 
@@ -139,10 +141,6 @@ pub struct Subgraph {
     /// Starts absent at the pin. Reported rather than refused so a multi-start walk
     /// still answers for the starts that exist.
     pub missing_starts: Vec<NodeId>,
-    /// The nodes `max_nodes` kept out, sorted, each once: the ids
-    /// [`Truncation::nodes_cut`] counts, so a caller that merges two walks can tell
-    /// a node one walk cut from one the other walk admitted.
-    pub cut: Vec<NodeId>,
     /// What the bounds cut.
     pub truncation: Truncation,
 }
@@ -242,13 +240,10 @@ pub async fn neighbourhood(
     }
 
     walk.truncation.nodes_cut = walk.cut.len();
-    let mut cut: Vec<NodeId> = walk.cut.into_iter().collect();
-    cut.sort();
     Ok(Subgraph {
         nodes: walk.nodes,
         edges: walk.edges,
         missing_starts: walk.missing,
-        cut,
         truncation: walk.truncation,
     })
 }
@@ -256,14 +251,14 @@ pub async fn neighbourhood(
 /// What the walk knows of node presence at its pin: the label of each id found
 /// present, and each id found absent, so no id is read twice.
 #[derive(Default)]
-struct Presence {
-    present: HashMap<NodeId, NodeLabel>,
+pub(super) struct Presence {
+    pub(super) present: HashMap<NodeId, NodeLabel>,
     absent: HashSet<NodeId>,
 }
 
 impl Presence {
     /// Reads the rows of every id in `ids` not judged yet, in one label read.
-    async fn learn(
+    pub(super) async fn learn(
         &mut self,
         storage: &dyn Storage,
         scope: &Scope,
@@ -306,67 +301,66 @@ async fn followable(
     capped: &mut Vec<CappedHub>,
 ) -> Result<Vec<(Edge, NodeId)>, SearchError> {
     let cap = bounds.max_edges_per_node.get() as usize;
-    let kinds: Vec<_> = bounds
-        .edge_kinds
-        .iter()
-        .map(|k| k.as_str().into())
-        .collect();
     let mut out = Vec::new();
-    if bounds.direction.follows_out() {
-        let mut edges = storage.edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            kinds: kinds.clone(),
-            from: Some(node.clone()),
-            to: None,
-            snapshot: Some(at),
-            version: None,
-            git: None,
-        });
-        let mut shown = 0;
-        while let Some(edge) = edges.next().await {
-            let edge = edge?;
-            if shown == cap {
-                capped.push(CappedHub {
-                    id: node.clone(),
-                    side: Direction::Out,
-                    shown,
-                    more: Some(1),
-                });
-                break;
-            }
-            shown += 1;
-            let to = edge.to.clone();
-            out.push((edge, to));
+    for (follows, side, outgoing) in [
+        (bounds.direction.follows_out(), Direction::Out, true),
+        (bounds.direction.follows_in(), Direction::In, false),
+    ] {
+        if !follows {
+            continue;
         }
-    }
-    if bounds.direction.follows_in() {
-        let mut edges = storage.edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            kinds,
-            from: None,
-            to: Some(node.clone()),
-            snapshot: Some(at),
-            version: None,
-            git: None,
-        });
-        let mut shown = 0;
-        while let Some(edge) = edges.next().await {
-            let edge = edge?;
-            if shown == cap {
-                capped.push(CappedHub {
-                    id: node.clone(),
-                    side: Direction::In,
-                    shown,
-                    more: Some(1),
-                });
-                break;
-            }
-            shown += 1;
-            let from = edge.from.clone();
-            out.push((edge, from));
+        let (edges, more) =
+            read_side(storage, scope, at, node, &bounds.edge_kinds, outgoing, cap).await?;
+        if more {
+            capped.push(CappedHub {
+                id: node.clone(),
+                side,
+                shown: edges.len(),
+                more: Some(1),
+            });
         }
+        out.extend(edges.into_iter().map(|edge| {
+            let far = if outgoing {
+                edge.to.clone()
+            } else {
+                edge.from.clone()
+            };
+            (edge, far)
+        }));
     }
     Ok(out)
+}
+
+/// The edges of `node` in one direction whose label is one of `edge_kinds`
+/// (every edge when empty), at most `cap` of them, and whether at least one more
+/// exists. It takes at most `cap + 1` rows from the edge stream.
+pub(super) async fn read_side(
+    storage: &dyn Storage,
+    scope: &Scope,
+    at: SnapshotPredicate,
+    node: &NodeId,
+    edge_kinds: &[String],
+    outgoing: bool,
+    cap: usize,
+) -> Result<(Vec<Edge>, bool), SearchError> {
+    let mut edges = storage.edges(EdgeQuery {
+        scope: Some(scope.clone()),
+        kinds: edge_kinds.iter().map(|k| k.as_str().into()).collect(),
+        from: outgoing.then(|| node.clone()),
+        to: (!outgoing).then(|| node.clone()),
+        snapshot: Some(at),
+        version: None,
+        git: None,
+    });
+    let mut taken = Vec::new();
+    while let Some(edge) = edges.next().await {
+        let edge = edge?;
+        if taken.len() == cap {
+            return Ok((taken, true));
+        }
+        taken.push(edge);
+    }
+    Ok((taken, false))
 }
 
 /// The identity one stored edge row has within a pinned read: a both-direction walk
