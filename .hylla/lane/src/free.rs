@@ -116,6 +116,9 @@ pub trait Edge {
     fn files_open(&self, folder: &Path) -> Result<bool, String>;
     /// The bytes the folder takes on disk.
     fn disk_bytes(&self, folder: &Path) -> u64;
+    /// Whether the folder holds cargo's [`BUILD_FOLDER_MARK`] as a file: xtask's build-trim
+    /// refuses a folder without it, as one that is no cargo build folder.
+    fn built_in(&self, folder: &Path) -> bool;
     /// Runs the keep-newest policy on the folder.
     fn keep_newest(&self, folder: &Path) -> Result<Freed, String>;
     /// Runs cargo with `args` in the main checkout: xtask's build-empty, as
@@ -442,6 +445,18 @@ fn free_folder(edge: &dyn Edge, folder: &Path) -> Line {
         Ok(true) => return Line::left(folder, "a process has a file open in it"),
         Err(e) => return Line::left(folder, &format!("lsof could not tell: {e}")),
     }
+    // An emptied folder (build-empty removes the mark) or one cargo never built in holds no build
+    // output to trim, and build-trim would refuse it as no cargo build folder.
+    if !edge.built_in(folder) {
+        return Line {
+            text: format!(
+                "build output: {} holds no cargo build (no {BUILD_FOLDER_MARK}), so there is nothing to trim; {} MiB",
+                folder.display(),
+                edge.disk_bytes(folder) / (1024 * 1024)
+            ),
+            left: false,
+        };
+    }
     let freed = match edge.keep_newest(folder) {
         Ok(freed) => freed,
         Err(e) => return Line::left(folder, &e),
@@ -533,6 +548,10 @@ impl Edge for RealEdge<'_> {
 
     fn disk_bytes(&self, folder: &Path) -> u64 {
         disk_bytes(folder)
+    }
+
+    fn built_in(&self, folder: &Path) -> bool {
+        fs::symlink_metadata(folder.join(BUILD_FOLDER_MARK)).is_ok_and(|m| m.file_type().is_file())
     }
 
     fn keep_newest(&self, folder: &Path) -> Result<Freed, String> {
@@ -805,6 +824,8 @@ mod tests {
         held: Option<Result<bool, String>>,
         open: Option<Result<bool, String>>,
         fails: bool,
+        /// Folders that hold no cargo build.
+        unbuilt: Vec<PathBuf>,
         /// What the policy run reports.
         report: Freed,
         /// How xtask's build-empty ends and what it prints.
@@ -848,6 +869,9 @@ mod tests {
         fn disk_bytes(&self, _: &Path) -> u64 {
             self.walks.set(self.walks.get() + 1);
             if self.acted.get() { MIB } else { 3 * MIB }
+        }
+        fn built_in(&self, folder: &Path) -> bool {
+            !self.unbuilt.iter().any(|p| p == folder)
         }
         fn keep_newest(&self, folder: &Path) -> Result<Freed, String> {
             self.act("keep-newest", folder)
@@ -1456,6 +1480,96 @@ mod tests {
                 done
             );
             assert!(kept.ran.borrow().is_empty() && kept.argvs.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn keep_newest_trims_nothing_in_a_folder_with_no_cargo_build_and_says_so() {
+        let own = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x");
+        let mobile = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x-mobile");
+        let empty = format!(
+            "build output: {} holds no cargo build (no .rustc_info.json), so there is nothing to trim; 3 MiB",
+            own.display()
+        );
+        // (case, build-trim fails, the line for the built folder, left)
+        let cases = [
+            (
+                "the built folder is trimmed",
+                false,
+                format!(
+                    "build output: {} {KEEP_NEWEST_WORD}; 1 MiB left",
+                    mobile.display()
+                ),
+                false,
+            ),
+            (
+                "a real failure of build-trim is still left",
+                true,
+                format!("build output: {} left: xtask failed", mobile.display()),
+                true,
+            ),
+        ];
+        for (case, fails, built, left) in cases {
+            let fake = Fake {
+                present: vec![own.clone(), mobile.clone()],
+                unbuilt: vec![own.clone()],
+                fails,
+                ..Fake::default()
+            };
+            let lines = free_lane(&fake, Policy::KeepNewest, &scope());
+            let want = vec![
+                Line {
+                    text: empty.clone(),
+                    left: false,
+                },
+                Line { text: built, left },
+            ];
+            assert_eq!(lines, want, "{case}");
+            assert_eq!(
+                *fake.ran.borrow(),
+                vec![("keep-newest", mobile.clone())],
+                "{case}: build-trim never runs on the folder with no build"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_marked_file_reads_as_a_cargo_build() {
+        let edge = RealEdge {
+            main: Utf8Path::new("/nowhere"),
+        };
+        // (case, how the mark is made, built)
+        type Make = fn(&Path);
+        let cases: [(&str, Make, bool); 4] = [
+            (
+                "the mark as a file",
+                |t| touch(&t.join(BUILD_FOLDER_MARK)),
+                true,
+            ),
+            (
+                "no mark: emptied",
+                |t| touch(&t.join("CACHEDIR.TAG")),
+                false,
+            ),
+            (
+                "the mark as a folder",
+                |t| fs::create_dir_all(t.join(BUILD_FOLDER_MARK)).expect("dir"),
+                false,
+            ),
+            (
+                "the mark as a link",
+                |t| {
+                    touch(&t.join("real"));
+                    std::os::unix::fs::symlink(t.join("real"), t.join(BUILD_FOLDER_MARK))
+                        .expect("link");
+                },
+                false,
+            ),
+        ];
+        for (case, make, built) in cases {
+            let tmp = tempfile::tempdir().expect("tmp");
+            make(tmp.path());
+            assert_eq!(edge.built_in(tmp.path()), built, "{case}");
         }
     }
 

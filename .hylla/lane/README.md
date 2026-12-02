@@ -197,7 +197,12 @@ Nobody commits on `main` or in the main checkout.
      `build output: <folder> <what the policy did>; N MiB left` from one size walk after;
      `build output: <folder> left in part: <n> unit(s) removed only in part; ...` when build-trim
      says so; or `build output: <folder> left: <why>`; with no folder at all, `build output: no
-     build folder of <lane folder> to free`. `LANE_BUILD_VOLUME` names one folder to look in, in place of both
+     build folder of <lane folder> to free`. Under `KeepNewest` a folder that holds no
+     `.rustc_info.json` file (build-empty removes it, and cargo writes it at its first build there)
+     holds no build to trim, and build-trim would refuse it as no cargo build folder: build-trim
+     does not run, and the line is `build output: <folder> holds no cargo build (no
+     .rustc_info.json), so there is nothing to trim; N MiB`, never `left`. A build-trim that
+     fails on a folder that holds the file is still `left: <its failure>`. `LANE_BUILD_VOLUME` names one folder to look in, in place of both
      volumes; only the tests set it, and a value that is not an absolute path to an existing
      folder frees nothing.
 
@@ -334,8 +339,12 @@ Nobody commits on `main` or in the main checkout.
   runs out says `still after <what this run waited> of waiting in this run, of the N min --wait
   allows`.
 
-  In every other case (no remote branch, a diverged remote branch) H is HEAD, as above. Right after a push GitHub may still show the old head on the pull request: the
-  landing then refuses (77, the pull request shows another head) and the next run goes on. After
+  In every other case (no remote branch, a diverged remote branch) H is HEAD, as above. Right after a push GitHub may still show the old head on the pull request. After a push of
+  its own, the run reads the pull request again up to 4 more times, 30 s apart (about 2 minutes,
+  on the `--wait` clock's sleep but outside its budget), each time printing `pull request #N still
+  shows head <old> after this run's push; looking again in 30 s`; then it refuses (77, the pull
+  request shows another head) and the next run goes on. With no push in this run (origin already
+  holds the head), that refusal is at once. After
   an R with only clean merges over it lands, the lane keeps its HEAD, which adds only clean merges of `origin/main` to R; step 7
   prints `<lane> kept at its head L, which adds only clean merges of origin/main to the commit
   that landed`, and `lane cut --slot` reports that old branch as `adds only clean merges of

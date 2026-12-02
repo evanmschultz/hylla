@@ -108,6 +108,11 @@ const CONFLICTING: &str = "CONFLICTING";
 /// checkout can end it by a signal, and GitHub or the network can fail one read of it.
 const DEAD_LOOKS: u32 = 3;
 
+/// How many more looks, one [`POLL`] apart, a run that has just pushed takes before it refuses a
+/// pull request that still shows another head: GitHub shows a new head some seconds after the
+/// push, and four more looks wait about two minutes for it.
+const HEAD_LOOKS: u32 = 4;
+
 /// What a landing made or found, for the log.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Landed {
@@ -283,7 +288,7 @@ pub fn run(
     if mode != Mode::Hosted {
         prove(&main, mode, &head, &repo)?;
     }
-    let open = |head: &str| open_pr(git, &gh, &branch, head, mode);
+    let open = |head: &str| open_pr(git, &gh, &branch, head, mode, &clock);
     let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo, &clock);
     // A head pushed by --push-head that the proof refuses says so in its refusal.
     let judge_pushed = |pr: &Pr, head: &str| {
@@ -483,8 +488,16 @@ fn conflicts(git: &Git, base: &str, r: &str, local: &str, lane: &Utf8Path) -> Re
     })
 }
 
-/// Pushes H, opens or reuses its pull request and reads it.
-fn open_pr(git: &Git, gh: &Gh<'_>, branch: &str, head: &str, mode: Mode) -> Result<(u64, Pr)> {
+/// Pushes H, opens or reuses its pull request and reads it. After a push of this run, a pull
+/// request that still shows the old head is looked at again, as [`await_head`] says.
+fn open_pr(
+    git: &Git,
+    gh: &Gh<'_>,
+    branch: &str,
+    head: &str,
+    mode: Mode,
+    clock: &WaitClock,
+) -> Result<(u64, Pr)> {
     let subject = git
         .run(&["log", "-1", "--format=%s", head])?
         .trim()
@@ -492,10 +505,47 @@ fn open_pr(git: &Git, gh: &Gh<'_>, branch: &str, head: &str, mode: Mode) -> Resu
     // A push moves the head of every open pull request from the branch, one into another base
     // too: that one refuses first.
     gh.ours(branch)?;
-    push(git, branch, head)?;
-    let number = pull_request(gh, branch, head, &subject, mode)?;
-    let pr = gh.view(number)?;
-    Ok((number, pr))
+    let pushed = push(git, branch, head)?;
+    await_head(
+        pushed,
+        || {
+            let number = pull_request(gh, branch, head, &subject, mode)?;
+            let pr = gh.view(number)?;
+            if pr.state == "OPEN" && pr.head_ref_oid != head {
+                return Err(Refusal::PrHeadMoved {
+                    number,
+                    shown: pr.head_ref_oid,
+                }
+                .into());
+            }
+            Ok((number, pr))
+        },
+        |step| clock.pause(step),
+    )
+}
+
+/// Runs `look`, which reads the pull request. When this run has just `pushed`, a look that finds
+/// the pull request still showing another head is taken again, [`HEAD_LOOKS`] more times, one
+/// [`POLL`] apart; without a push of this run that refusal stands at once.
+fn await_head<T>(
+    pushed: bool,
+    mut look: impl FnMut() -> Result<T>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<T> {
+    let mut left = if pushed { HEAD_LOOKS } else { 0 };
+    loop {
+        match look() {
+            Err(Error::Refused(Refusal::PrHeadMoved { number, shown })) if left > 0 => {
+                left -= 1;
+                println!(
+                    "pull request #{number} still shows head {shown} after this run's push; looking again in {} s",
+                    POLL.as_secs()
+                );
+                sleep(POLL);
+            }
+            other => return other,
+        }
+    }
 }
 
 /// While the pull request is open, checks that it targets main and shows H, and in the hosted
@@ -555,6 +605,12 @@ impl WaitClock {
             }
             None => std::thread::sleep(step),
         }
+    }
+
+    /// Sleeps one look step of `step` outside every wait for the hosted gate, so it spends none
+    /// of the `--wait` budget.
+    fn pause(&self, step: Duration) {
+        std::thread::sleep(self.test.unwrap_or(step));
     }
 
     /// What this run's waits have spent of the budget.
@@ -1335,12 +1391,12 @@ fn one_sentence(reason: &str) -> String {
     reason.trim().trim_end_matches('.').replace(". ", "; ")
 }
 
-/// Pushes H to origin's branch unless origin already holds it. A remote branch with commits H
-/// does not hold refuses: the push is never forced.
-fn push(git: &Git, branch: &str, head: &str) -> Result<()> {
+/// Pushes H to origin's branch unless origin already holds it, and says whether it pushed. A
+/// remote branch with commits H does not hold refuses: the push is never forced.
+fn push(git: &Git, branch: &str, head: &str) -> Result<bool> {
     let remote = remote_tip(git, branch)?;
     match remote.as_deref() {
-        Some(r) if r == head => return Ok(()),
+        Some(r) if r == head => return Ok(false),
         None => {}
         Some(r) => {
             let known = git.test(&["cat-file", "-e", &format!("{r}^{{commit}}")])?;
@@ -1356,7 +1412,7 @@ fn push(git: &Git, branch: &str, head: &str) -> Result<()> {
         &format!("{head}:refs/heads/{branch}"),
     ])?;
     match remote_tip(git, branch)? {
-        Some(r) if r == head => Ok(()),
+        Some(r) if r == head => Ok(true),
         other => Err(Error::Failed(format!(
             "after the push origin's {branch} is {}, not {head}",
             other.as_deref().unwrap_or("absent")
@@ -2322,6 +2378,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn moved() -> Result<&'static str> {
+        Err(Refusal::PrHeadMoved {
+            number: 437,
+            shown: "e".repeat(40),
+        }
+        .into())
+    }
+
+    #[test]
+    fn only_after_its_own_push_a_run_looks_again_for_the_pull_requests_head() {
+        // (case, pushed by this run, looks that show another head before the right one, the looks
+        // taken, lands)
+        let cases = [
+            ("no push: refuses at once", false, 1, 1, false),
+            ("no push: the right head lands", false, 0, 1, true),
+            ("pushed: shown after one sleep", true, 1, 2, true),
+            (
+                "pushed: shown on the last look",
+                true,
+                HEAD_LOOKS,
+                HEAD_LOOKS + 1,
+                true,
+            ),
+            ("pushed: never shown", true, 99, HEAD_LOOKS + 1, false),
+        ];
+        for (case, pushed, stale, want_looks, lands) in cases {
+            let looks = Cell::new(0);
+            let slept = Cell::new(Duration::ZERO);
+            let got = await_head(
+                pushed,
+                || {
+                    looks.set(looks.get() + 1);
+                    if looks.get() <= stale {
+                        moved()
+                    } else {
+                        Ok("pr")
+                    }
+                },
+                |step| slept.set(slept.get() + step),
+            );
+            assert_eq!(looks.get(), want_looks, "{case}");
+            assert_eq!(slept.get(), POLL * (want_looks - 1), "{case}");
+            if lands {
+                assert_eq!(got.expect(case), "pr", "{case}");
+            } else {
+                assert!(
+                    matches!(
+                        got,
+                        Err(Error::Refused(Refusal::PrHeadMoved { number: 437, .. }))
+                    ),
+                    "{case}"
+                );
+            }
+        }
+        // About two minutes of looking, never more.
+        assert_eq!(POLL * HEAD_LOOKS, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn a_look_for_the_head_ends_at_once_on_any_other_refusal() {
+        let looks = Cell::new(0);
+        let got: Result<()> = await_head(
+            true,
+            || {
+                looks.set(looks.get() + 1);
+                Err(Refusal::PrClosed { number: 1 }.into())
+            },
+            |_| panic!("no sleep for another refusal"),
+        );
+        assert!(matches!(
+            got,
+            Err(Error::Refused(Refusal::PrClosed { number: 1 }))
+        ));
+        assert_eq!(looks.get(), 1);
     }
 
     #[test]

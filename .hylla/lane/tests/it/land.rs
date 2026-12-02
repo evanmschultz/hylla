@@ -992,6 +992,22 @@ fn a_pull_request_that_reads_another_head_before_the_merge_refuses() {
 }
 
 #[test]
+fn a_pull_request_that_shows_another_head_with_no_push_of_this_run_refuses_at_once() {
+    let l = Land::new();
+    l.push_by_hand(&l.head);
+    let other = "e".repeat(40);
+    l.knob("view-head", &other);
+    let out = l.land(&["--as", "orch"]);
+    assert_refused(&out, &format!("shows head {other}"));
+    assert!(
+        !stdout(&out).contains("still shows head"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge")));
+}
+
+#[test]
 fn a_fork_pull_request_with_the_same_branch_and_head_is_never_used() {
     let l = Land::new();
     l.pr_from(1, "OPEN", &l.head, "main", true);
@@ -2038,10 +2054,13 @@ fn a_pull_request_that_still_shows_the_old_head_after_a_push_refuses_once_and_th
     let local = l.merge_main_on_top();
     l.proof_at(1, &format!("gate-proof: not-hosted {r}: {}", failed(&r)), 1);
     l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
-    // GitHub shows R on the pull request for a while after the push of the lane's head.
+    // GitHub shows R on the pull request for longer than the run looks after its push of the
+    // lane's head: four more looks, then the refusal.
     l.knob("view-head", &r);
     let out = l.land(&["--as", "orch", "--hosted", "--push-head"]);
     assert_refused(&out, &format!("Pull request #1 shows head {r}"));
+    let again = format!("pull request #1 still shows head {r} after this run's push");
+    assert_eq!(stdout(&out).matches(&again).count(), 4, "{}", stdout(&out));
     assert_eq!(l.origin_ref("feat-l").as_deref(), Some(local.as_str()));
     fs::remove_file(l.fx.stub.join("view-head")).expect("knob");
     let out = l.land(&["--as", "orch", "--hosted"]);
