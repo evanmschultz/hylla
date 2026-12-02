@@ -1276,6 +1276,17 @@ impl BoardOrder {
     }
 }
 
+/// The columns `cards` show in, archived cards aside: a card's own column, or
+/// its run step's.
+fn columns_of(cards: &[hylla_storage::WorkCardFacts]) -> BTreeSet<String> {
+    cards
+        .iter()
+        .filter(|fact| !fact.archived)
+        .filter_map(|fact| fact.column.as_ref().or(fact.step_column.as_ref()))
+        .cloned()
+        .collect()
+}
+
 /// The sources of `edges`, earliest written first. Keys are minted at random,
 /// so id order is a shuffle. An edge is written with its source, and a new
 /// version of the node it points at leaves it as it was. Id breaks a tie.
@@ -1660,16 +1671,52 @@ impl WorkGraph {
         ahead: &crate::settings_request::DecisionsAhead,
         at: Snapshot,
     ) -> Result<(BoardOrder, SavedOrders), WorkError> {
-        let mut columns: BTreeSet<String> = cards
-            .iter()
-            .filter(|fact| !fact.archived)
-            .filter_map(|fact| fact.column.as_ref().or(fact.step_column.as_ref()))
-            .cloned()
-            .collect();
+        let mut columns = columns_of(cards);
         columns.extend(ahead.column.iter().cloned());
+        self.places_in_columns_at(columns, ahead, at).await
+    }
+
+    /// Where the one card whose facts are `card` shows, with `ahead` laid over
+    /// the order, reading only what that place can depend on. A decision takes
+    /// its card out of the column it sits in and puts it into
+    /// [`DecisionsAhead::column`]; it changes no other column. So the decided
+    /// column's order rows can move this card only when it shows there: when it
+    /// sits there, which its own column reads, or when a decision moves it there
+    /// (a card that is not archived and holds a column of its own; a run's card
+    /// keeps its step's column). Otherwise they are not read, and the answer's
+    /// list of that column holds only the cards the decisions name.
+    ///
+    /// [`DecisionsAhead::column`]: crate::settings_request::DecisionsAhead::column
+    ///
+    /// # Errors
+    /// As [`board_places_around_at`](Self::board_places_around_at).
+    pub(crate) async fn card_place_at(
+        &self,
+        card: &[hylla_storage::WorkCardFacts],
+        ahead: &crate::settings_request::DecisionsAhead,
+        at: Snapshot,
+    ) -> Result<BoardOrder, WorkError> {
+        let mut columns = columns_of(card);
+        let moved_here = card.iter().any(|fact| {
+            !fact.archived && fact.column.is_some() && ahead.on_card(&fact.id).is_some()
+        });
+        if moved_here {
+            columns.extend(ahead.column.iter().cloned());
+        }
+        Ok(self.places_in_columns_at(columns, ahead, at).await?.0)
+    }
+
+    /// "Your order" of `columns`, with `ahead` laid over it, and their saved
+    /// orders.
+    async fn places_in_columns_at(
+        &self,
+        columns: BTreeSet<String>,
+        ahead: &crate::settings_request::DecisionsAhead,
+        at: Snapshot,
+    ) -> Result<(BoardOrder, SavedOrders), WorkError> {
         let columns: Vec<String> = columns.into_iter().collect();
-        // A column's cards give only what order reads; `cards` were read in full by
-        // the caller, and a card a decision moves is read in full here.
+        // A column's cards give only what order reads; the cards placed were read in
+        // full by the caller, and a card a decision moves is read in full here.
         let orders = self.card_orders_in_columns_at(&columns, at).await?;
         let moved: Vec<NodeId> = ahead.cards().into_iter().collect();
         let moved = self.card_facts_of_at(&moved, at).await?;

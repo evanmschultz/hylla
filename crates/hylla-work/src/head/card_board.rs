@@ -7,7 +7,9 @@
 //! asked, the cards of its column. That read never builds the whole board: it
 //! does not grow with the cards of other columns. It grows with the card's own
 //! column, one small order row per card there, and with each pending decision,
-//! which adds the column the decision sends its card to and that card's row.
+//! which adds its card's row. The column a decision sends its card to is read
+//! only when the decision moves this card there: no other card's decision can
+//! change this card's place.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,9 +30,9 @@ pub struct CardBoard {
     pub head: WorkHead,
     /// The card's first version, by id: who made it, and when.
     pub created: Arc<BTreeMap<NodeId, WorkNodeVersion>>,
-    /// "Your order" of at least the card's own column and the column a
-    /// decision ahead sends a card to, with those decisions laid over it;
-    /// empty when a card read by its id was asked no place.
+    /// "Your order" with the decisions ahead laid over it, holding at least the
+    /// column the card shows in; empty when a card read by its id was asked no
+    /// place.
     pub order: Arc<BoardOrder>,
     /// The decisions `settings.db` holds whose answers `work.db` does not
     /// hold yet; none when no settings were given.
@@ -41,7 +43,7 @@ pub struct CardBoard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardPlace {
     /// Counted: a card read by its id then reads the order row of every card
-    /// of its column, and of the column a pending decision sends a card to.
+    /// of its column, and of the column a pending decision on it moves it to.
     Counted,
     /// Not counted: the reader shows no place. A card read by its id reads no
     /// other card, and its entry has no position. A card taken from a held
@@ -171,7 +173,7 @@ impl WorkGraph {
         let order = match place {
             CardPlace::Counted => {
                 let facts = self.card_facts_of_at(one, at).await?;
-                self.board_places_around_at(&facts, &ahead, at).await?.0
+                self.card_place_at(&facts, &ahead, at).await?
             }
             CardPlace::NotShown => BoardOrder::default(),
         };
