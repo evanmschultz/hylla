@@ -291,7 +291,7 @@ function GraphBody({
           className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden"
           data-testid="graph-flow-root"
         >
-          <CodeFlowPane />
+          <CodeFlowPane touch={layout.band === "phone" || isPhoneBuild()} />
         </div>
         {/* The map's search sits in the canvas; with no canvas the flow
             draws it, so a node can be picked here. */}

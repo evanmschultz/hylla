@@ -43,8 +43,23 @@ export function useKeptChoice<T extends string>(
   choice: KeptChoice<T>,
   store?: AppStore | null,
 ): [T, (next: T) => void] {
+  const [value, choose] = useKnownKeptChoice(choice, store);
+  return [value, choose];
+}
+
+/**
+ * As {@link useKeptChoice}, and whether the choice is known: true once the
+ * saved one is read or its read failed, once a choice is made, and at once
+ * where nothing is kept. A caller whose work depends on the choice waits for
+ * it, so it does no work for the fallback first.
+ */
+export function useKnownKeptChoice<T extends string>(
+  choice: KeptChoice<T>,
+  store?: AppStore | null,
+): [T, (next: T) => void, boolean] {
   const [held] = useState(() => (store === undefined ? defaultStore() : store));
   const [value, setValue] = useState<T>(choice.fallback);
+  const [known, setKnown] = useState(held === null);
   // A choice made before the saved one arrives is newer, so it stands.
   const chosen = useRef(false);
   const { key, fallback, isChoice, label, what } = choice;
@@ -54,7 +69,9 @@ export function useKeptChoice<T extends string>(
     let live = true;
     held.get<unknown>(key).then(
       (saved) => {
-        if (!live || chosen.current || saved === undefined) return;
+        if (!live) return;
+        setKnown(true);
+        if (chosen.current || saved === undefined) return;
         if (isChoice(saved)) {
           setValue(saved);
           return;
@@ -65,6 +82,7 @@ export function useKeptChoice<T extends string>(
       },
       (e: unknown) => {
         if (!live) return;
+        setKnown(true);
         toast.error(`${capital(what)} not loaded`, {
           description: `Showing ${label[fallback]}. ${message(e)}`,
         });
@@ -79,6 +97,7 @@ export function useKeptChoice<T extends string>(
     (next: T) => {
       chosen.current = true;
       setValue(next);
+      setKnown(true);
       if (held === null) return;
       held
         .set(key, next)
@@ -92,5 +111,5 @@ export function useKeptChoice<T extends string>(
     [held, key, what],
   );
 
-  return [value, choose];
+  return [value, choose, known];
 }
