@@ -19,9 +19,16 @@ pub fn run(cwd: &Utf8Path, name: &str, path: &Utf8Path) -> Result<Done> {
     if lane.is_main || lane.is_gate {
         return Err(Refusal::FreeGateOrMain.into());
     }
+    let git = lane.git();
+    // Untracked files count, as for lane release: what is not committed has not landed.
+    if !git.is_clean(true)? {
+        return Err(Refusal::Dirty {
+            path: lane.path.clone(),
+        }
+        .into());
+    }
     repo.main_git().run(&["fetch", "--quiet", REMOTE])?;
     let base = format!("{REMOTE}/{DEFAULT_BRANCH}");
-    let git = lane.git();
     // A head that adds only clean merges of main to what landed holds no work main lacks.
     if !git.is_ancestor("HEAD", &base)? && !only_clean_merges(&git, "HEAD", &base)? {
         return Err(Refusal::NotLanded {

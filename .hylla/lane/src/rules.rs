@@ -174,7 +174,7 @@ pub enum Refusal {
     )]
     PushedHeadConflicts { head: String, local: String },
     #[error(
-        "the pushed head {head} is green but GitHub cannot merge it into main (conflicts), and the lane's head {local} does not hold the newest main; nothing was pushed: merge main into the lane (lane sync {lane}), then run lane land --hosted --push-head."
+        "the pushed head {head} is green but GitHub cannot merge it into main (conflicts), and the lane's head {local} does not hold the newest main; nothing was pushed: merge main into the lane (lane sync --as <your name> --lane {lane}), then run lane land --hosted --push-head."
     )]
     PushedHeadConflictsBehindMain {
         head: String,
@@ -410,6 +410,8 @@ mod tests {
             },
             Refusal::NotALane { path: "a".into() },
             Refusal::Unreachable { path: "/a".into() },
+            Refusal::NotLanded { path: "/a".into() },
+            Refusal::FreeGateOrMain,
             Refusal::NoGateProof {
                 head: "h".into(),
                 reason: "r".into(),

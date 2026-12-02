@@ -88,8 +88,9 @@ Nobody commits on `main` or in the main checkout.
 - `lane free --as <orch> <absolute path>`: frees the build output of a lane whose branch landed,
   as step 8 of `lane land` does, for a lane an orch names by hand. It fetches `origin` and
   refuses (77) a lane whose HEAD holds a commit `origin/main` lacks, unless every such commit is
-  a merge git redoes with no conflict to the same tree. It refuses the main checkout and the gate's
-  checkout. It prints one line per build folder, as step 8 does, and exits 3 when a folder was left.
+  a merge git redoes with no conflict to the same tree. It refuses the main checkout, the gate's
+  checkout, and a lane with any change (untracked files too), as `lane release` does. It prints
+  the lines step 8 prints, and exits 3 when a folder was left or left in part.
 - `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]] [--push-head | --pushed-head]] [--keep-build]`:
   lands the lane's HEAD (H; with `--hosted`, at times origin's tip of the branch, as below) on
   `main` through a pull request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
@@ -189,9 +190,13 @@ Nobody commits on `main` or in the main checkout.
      worktree's build folders also have. A folder that is not there is passed over. A folder is
      left when a cargo lock in one of its profile folders is held (tested without waiting, as
      xtask's `object_prune::hold_cargo_locks` does), or when `lsof +D` finds a file open in it.
-     One line per folder: `build output: <folder> freed N MiB (<what the policy did>)`, or
-     `build output: <folder> left: <why>`; with no folder at all, `build output: no build folder
-     of <lane folder> to free`. `LANE_BUILD_VOLUME` names one folder to look in, in place of both
+     Before the first folder is freed it prints `freeing build output of <lane folder>: trimming
+     <n> folder(s)…` (`emptying` under `Empty`). Then one line per folder: `build output:
+     <folder> freed N GiB (<what the policy did>)` when the policy reports what it removed, else
+     `build output: <folder> <what the policy did>; N MiB left` from one size walk after;
+     `build output: <folder> left in part: <n> unit(s) removed only in part; ...` when build-trim
+     says so; or `build output: <folder> left: <why>`; with no folder at all, `build output: no
+     build folder of <lane folder> to free`. `LANE_BUILD_VOLUME` names one folder to look in, in place of both
      volumes; only the tests set it, and a value that is not an absolute path to an existing
      folder frees nothing.
 
@@ -202,10 +207,16 @@ Nobody commits on `main` or in the main checkout.
        `XTASK_OBJECT_KEEP_PER_CRATE=1`, so each profile folder (`debug`, `release`, and each
        target triple's) keeps the newest build of each artifact, and what that build was made
        from, and loses the older ones. That cargo call may build xtask first, outside the run
-       service, as the proof does.
-     - `Empty`: under cargo's locks, removes every entry of each profile folder but cargo's lock
-       files. `CACHEDIR.TAG`, the owner marker `.hylla-build-owner`, `.rustc_info.json` and
-       every folder that is not a profile folder (`doc`, `tmp`) stay.
+       service, as the proof does. The freed size is the sum of the GiB its removal lines name.
+       A trim that runs longer than 5 minutes (`TRIM_LIMIT`) is ended through its own process
+       handle and the folder is left: `left: the trim did not finish in 5 minutes`. The wait
+       looks every half second, counting real time; under `LANE_TEST_POLL_MS` it looks after
+       the milliseconds the key names.
+     - `Empty`: only in a folder that holds cargo's `.rustc_info.json`, and under cargo's locks in
+       each profile folder, made where missing as build-trim makes them, removes every entry of
+       each profile folder but cargo's lock files. `CACHEDIR.TAG`, the owner marker
+       `.hylla-build-owner`, `.rustc_info.json` and every folder that is not a profile folder
+       (`doc`, `tmp`) stay.
 
   With `--hosted`, the proof is the hosted gate on GitHub, not a local receipt, and no local
   receipt is asked. Step 2 checks the main checkout but runs no proof yet; steps 3 and 4 push H and
@@ -366,8 +377,8 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 2: a usage error.
 - 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named. For
   `land`, its merge landed but the sync or rules install after it left work; each is named. A
-  build folder that step 8 leaves never sets it. For `free`, a build folder was left; each is
-  named.
+  build folder that step 8 leaves never sets it. For `free`, a build folder was left, or left
+  in part; each is named.
 - 75: `land --hosted` found no hosted gate verdict yet (no run, its `gate` check queued or
   running, or its run not yet completed), or `--wait` ran out; the branch is pushed and the pull request open, and nothing is
   merged. Run it again later.
@@ -402,7 +413,7 @@ keeps pull requests as files and merges through a seed clone into the bare `orig
 invalid host. `LANE_GATE_VOLUME` names an empty folder of the test's own, so the tool sees no
 gate round unless the test holds the gate lock there. `LANE_BUILD_VOLUME` names another empty folder of
 the test's own, so no test frees a real build folder. `LANE_TEST_POLL_MS` is 0, so each 30 s step
-of a hosted wait sleeps no time. Under the key the budget counts steps, not real time: each step
+of a hosted wait, and each look of the wait on a trim, sleeps no time. Under the key a hosted wait's budget counts steps, not real time: each step
 spends 30 s of it whatever it slept, so a wait looks no more often than with real 30 s steps.
 Only the tests set it; unset, a step sleeps 30 s and the budget runs on the real clock. The test repositories set
 `commit.gpgsign` false. Nothing reaches the real lanes, the real repository, the real gate, the

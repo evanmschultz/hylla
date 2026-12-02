@@ -477,6 +477,12 @@ fn the_proven_commit_is_pushed_opened_merged_and_checked() {
     assert_eq!(last["pr"], 1);
 }
 
+/// A lane build folder as cargo leaves one: its mark and a profile folder.
+fn build_folder(folder: &Utf8PathBuf) {
+    fs::create_dir_all(folder.join("debug/deps")).expect("folder");
+    fs::write(folder.join(".rustc_info.json"), "{}").expect("mark");
+}
+
 /// The build-trim call freeing `folder` makes under the policy the tool ships with; the empty
 /// policy runs no cargo and leaves the profile folders empty.
 fn want_trims(l: &Land, folder: &Utf8PathBuf) -> Vec<String> {
@@ -505,7 +511,7 @@ fn a_landing_frees_the_lanes_build_folder_and_keep_build_leaves_it() {
     for keep in [false, true] {
         let l = Land::new();
         let folder = l.fx.builds.join("hylla-build-wt-feat-l");
-        fs::create_dir_all(folder.join("debug/deps")).expect("folder");
+        build_folder(&folder);
         fs::create_dir_all(l.fx.builds.join("hylla-build-wt-other")).expect("other");
         let mut args = vec!["--as", "orch"];
         if keep {
@@ -523,7 +529,15 @@ fn a_landing_frees_the_lanes_build_folder_and_keep_build_leaves_it() {
         } else {
             assert_eq!(trims(&l), want_trims(&l, &folder));
             assert!(
-                text.contains(&format!("build output: {folder} freed 0 MiB")),
+                text.contains("freeing build output of wt-feat-l: ")
+                    && text.contains(" 1 folder(s)…"),
+                "{text}"
+            );
+            // The stub cargo reports no size, so the line names the size left.
+            assert!(
+                text.lines()
+                    .any(|t| t.starts_with(&format!("build output: {folder} "))
+                        && t.ends_with("; 0 MiB left")),
                 "{text}"
             );
         }
@@ -534,33 +548,80 @@ fn a_landing_frees_the_lanes_build_folder_and_keep_build_leaves_it() {
 fn lane_free_frees_only_a_landed_lane_and_only_for_an_orch() {
     let l = Land::new();
     let folder = l.fx.builds.join("hylla-build-wt-feat-l");
-    fs::create_dir_all(folder.join("debug/deps")).expect("folder");
+    build_folder(&folder);
     let lane = l.lane.as_str();
     let main = l.fx.main.clone();
 
-    let out = l.fx.lane(&main, &["free", "--as", "orch", lane]);
-    assert_refused(&out, "holds commits origin/main lacks");
-    assert_refused(
-        &l.fx.lane(&main, &["free", "--as", "astra5c", lane]),
-        "Only an orch may run lane free",
-    );
-    assert_refused(
-        &l.fx.lane(&main, &["free", "--as", "orch", main.as_str()]),
-        "never frees the main checkout's",
-    );
-    assert!(trims(&l).is_empty(), "{:?}", trims(&l));
+    let refusals = |landed: bool| {
+        // (case, name, path, untracked file, words)
+        let cases = [
+            (
+                "a builder",
+                "astra5c",
+                lane,
+                false,
+                "Only an orch may run lane free",
+            ),
+            (
+                "the main checkout",
+                "orch",
+                main.as_str(),
+                false,
+                "never frees the main checkout's",
+            ),
+            (
+                "untracked files",
+                "orch",
+                lane,
+                true,
+                "has uncommitted changes; commit or clear them first.",
+            ),
+            (
+                "not landed",
+                "orch",
+                lane,
+                false,
+                "holds commits origin/main lacks",
+            ),
+        ];
+        for (case, name, path, untracked, words) in cases {
+            if landed && words.contains("origin/main lacks") {
+                continue;
+            }
+            let scratch = l.lane.join("scratch.txt");
+            if untracked {
+                fs::write(&scratch, "x\n").expect("untracked");
+            }
+            let out = l.fx.lane(&main, &["free", "--as", name, path]);
+            if untracked {
+                fs::remove_file(&scratch).expect("clean");
+            }
+            assert_eq!(code(&out), REFUSED, "{case}: {}", stderr(&out));
+            assert!(stderr(&out).contains(words), "{case}: {}", stderr(&out));
+            assert!(trims(&l).is_empty(), "{case}: {:?}", trims(&l));
+        }
+    };
+    refusals(false);
 
     let out = l.land(&["--as", "orch", "--keep-build"]);
     assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
     assert!(trims(&l).is_empty(), "{:?}", trims(&l));
+    refusals(true);
     let out = l.fx.lane(&main, &["free", "--as", "orch", lane]);
     assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
     let text = stdout(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
     assert!(
-        text.starts_with(&format!("build output: {folder} freed 0 MiB (")),
+        lines[0].starts_with("freeing build output of wt-feat-l: ")
+            && lines[0].ends_with(" 1 folder(s)…"),
         "{text}"
     );
-    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        lines[1].starts_with(&format!("build output: {folder} "))
+            && lines[1].ends_with("; 0 MiB left"),
+        "{text}"
+    );
     assert_eq!(trims(&l), want_trims(&l, &folder));
     let last = l.last_log();
     assert_eq!(last["command"], "free");
@@ -1603,7 +1664,7 @@ fn a_green_pushed_head_github_cannot_merge_refuses_and_push_head_pushes_the_lane
                 assert_refused(
                     &out,
                     &format!(
-                        "the pushed head {r} is green but GitHub cannot merge it into main (conflicts), and the lane's head {local} does not hold the newest main; nothing was pushed: merge main into the lane (lane sync {}), then run lane land --hosted --push-head.",
+                        "the pushed head {r} is green but GitHub cannot merge it into main (conflicts), and the lane's head {local} does not hold the newest main; nothing was pushed: merge main into the lane (lane sync --as <your name> --lane {}), then run lane land --hosted --push-head.",
                         l.lane
                     ),
                 );
@@ -1994,6 +2055,11 @@ fn a_lane_ahead_of_its_pushed_head_pushes_only_over_a_refused_run_or_when_a_flag
         let l = Land::new();
         let r = l.head.clone();
         let local = l.commit_over_pushed_head();
+        // Only where the lane keeps unlanded commits, since a freeing adds a cargo call.
+        let folder = l.fx.builds.join("hylla-build-wt-feat-l");
+        if lands == Lands::PushedHead {
+            build_folder(&folder);
+        }
         let r_line = match gate {
             Gate::Green => (format!("gate-proof: hosted {r} run {RUN}"), 0),
             Gate::Pending => (
@@ -2079,6 +2145,16 @@ fn a_lane_ahead_of_its_pushed_head_pushes_only_over_a_refused_run_or_when_a_flag
                 "{case}: {text}"
             );
             assert_eq!(l.last_log()["target"], "hosted pushed-head", "{case}");
+            assert!(
+                stdout(&out)
+                    .contains("build output: left, since the lane holds commits that did not land"),
+                "{case}: {text}"
+            );
+            assert!(trims(&l).is_empty(), "{case}: {:?}", trims(&l));
+            assert!(
+                folder.join("debug/deps").is_dir(),
+                "{case}: the folder stays"
+            );
             assert_eq!(
                 l.fx.head(&l.fx.main),
                 l.merged(1),
