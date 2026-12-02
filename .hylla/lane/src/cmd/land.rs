@@ -105,7 +105,7 @@ const CONFLICTING: &str = "CONFLICTING";
 
 /// How many looks in a row a wait takes that end with no verdict at all before it gives up. Such
 /// a look says nothing about the gate: something that rebuilt or replaced xtask in the main
-/// checkout can end it by a signal.
+/// checkout can end it by a signal, and GitHub or the network can fail one read of it.
 const DEAD_LOOKS: u32 = 3;
 
 /// What a landing made or found, for the log.
@@ -308,24 +308,15 @@ pub fn run(
                             && pr.state == "OPEN"
                             && gh.mergeable(number)? == CONFLICTING =>
                     {
-                        // A lane head without the newest main would conflict as well: pushing
-                        // it would only start a run that cannot land.
-                        if !git.is_ancestor(&base, &local)? {
-                            return Err(Refusal::PushedHeadConflictsBehindMain {
-                                head: r.clone(),
-                                local: local.clone(),
-                                lane: here.top.to_string(),
-                            }
-                            .into());
+                        let refusal = conflicts(git, &base, &r, &local, &here.top)?;
+                        if matches!(refusal, Refusal::PushedHeadConflictsBehindMain { .. }) {
+                            return Err(refusal.into());
                         }
                         (
                             format!(
                                 "the pushed head {r} is green but GitHub cannot merge it into main (conflicts)"
                             ),
-                            Refusal::PushedHeadConflicts {
-                                head: r.clone(),
-                                local: local.clone(),
-                            },
+                            refusal,
                         )
                     }
                     Ok(()) => break 'picked (r, (number, pr)),
@@ -443,13 +434,22 @@ pub fn run(
             {
                 return Err(Refusal::BaseMoved.into());
             }
-            gh.run(&[
+            let merged = gh.run(&[
                 "pr",
                 "merge",
                 &number.to_string(),
                 "--merge",
                 &format!("--match-head-commit={head}"),
-            ])?;
+            ]);
+            // GitHub may still compute mergeability (UNKNOWN) when it is read before the merge, so
+            // a conflict can show only here: the pushed head refuses as one read CONFLICTING does.
+            if let Err(Error::Command { detail, .. }) = &merged
+                && pushed.as_deref() == Some(head.as_str())
+                && detail.to_lowercase().contains("merge conflicts")
+            {
+                return Err(conflicts(git, &base, &head, &local, &here.top)?.into());
+            }
+            merged?;
             proven
         }
     };
@@ -465,6 +465,22 @@ pub fn run(
             pr: Some(number),
         },
     ))
+}
+
+/// The refusal for a green pushed head `r` that GitHub cannot merge into main. A lane head
+/// without the newest main would conflict as well: pushing it would only start a run that cannot
+/// land, so that refusal asks for a sync first.
+fn conflicts(git: &Git, base: &str, r: &str, local: &str, lane: &Utf8Path) -> Result<Refusal> {
+    let (head, local) = (r.to_owned(), local.to_owned());
+    Ok(if git.is_ancestor(base, &local)? {
+        Refusal::PushedHeadConflicts { head, local }
+    } else {
+        Refusal::PushedHeadConflictsBehindMain {
+            head,
+            local,
+            lane: lane.to_string(),
+        }
+    })
 }
 
 /// Pushes H, opens or reuses its pull request and reads it.
@@ -1088,7 +1104,7 @@ fn out_of_wait(waited: Duration, limit: Duration, state: &str) -> String {
 /// Asks for the hosted proof until it is no longer pending. Without a wait, a pending verdict
 /// ends the landing at once; with one, it asks every `POLL` until the wait is spent, printing
 /// each new state. A look with no verdict at all is looked at again in the same budget, one line
-/// each time, and the [`DEAD_LOOKS`]-th in a row ends the wait with its error.
+/// each time, and the [`DEAD_LOOKS`]-th in a row ends the wait with a sentence that names its error.
 fn await_hosted(
     head: &str,
     wait: Wait,
@@ -1106,7 +1122,12 @@ fn await_hosted(
         match prove() {
             Err(Error::NoVerdict(why)) => {
                 dead += 1;
-                if dead >= DEAD_LOOKS || elapsed() + POLL > limit {
+                if dead >= DEAD_LOOKS {
+                    return Err(Error::NoVerdict(format!(
+                        "hosted gate: no verdict from {DEAD_LOOKS} looks in a row, so the wait ends; the last error: {why}"
+                    )));
+                }
+                if elapsed() + POLL > limit {
                     return Err(Error::NoVerdict(why));
                 }
                 println!(
@@ -1163,12 +1184,12 @@ fn prove(main: &Utf8Path, mode: Mode, head: &str, repo: &str) -> Result<()> {
             source,
         })?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let no_verdict = out.status.code().is_none() || stdout.lines().all(|l| l.trim().is_empty());
+    let blank = stdout.lines().all(|l| l.trim().is_empty());
     read_proof(mode, head, out.status.code(), &stdout).map_err(|e| match e {
         Error::Failed(why) => {
             let detail = failure(CARGO, main, &args, &out);
             let why = format!("{why}; {detail}");
-            if no_verdict {
+            if no_verdict(out.status.code(), blank, &why) {
                 Error::NoVerdict(why)
             } else {
                 Error::Failed(why)
@@ -1176,6 +1197,37 @@ fn prove(main: &Utf8Path, mode: Mode, head: &str, repo: &str) -> Result<()> {
         }
         other => other,
     })
+}
+
+/// True when a failed look gave no verdict on the gate: its cargo was killed by a signal; it
+/// printed no line and exited other than 1; or it printed no line and exited 1, xtask's exit for
+/// an error, on a failure [`github_unreachable`] reads in its text. Any other exit 1, such as
+/// GitHub's 404, is a real failure.
+fn no_verdict(code: Option<i32>, blank: bool, text: &str) -> bool {
+    match code {
+        None => true,
+        Some(1) => blank && github_unreachable(text),
+        Some(_) => blank,
+    }
+}
+
+/// True when the text shows a GitHub server error (HTTP 500, 502, 503 or 504) or a network
+/// error from gh: such a read says nothing about the gate.
+fn github_unreachable(text: &str) -> bool {
+    const NETWORK: [&str; 6] = [
+        "error connecting to",
+        "dial tcp",
+        "i/o timeout",
+        "connection reset",
+        "tls handshake timeout",
+        "unexpected eof",
+    ];
+    let text = text.to_lowercase();
+    let server = ["500", "502", "503", "504"].iter().any(|code| {
+        text.match_indices(&format!("http {code}"))
+            .any(|(at, m)| !text[at + m.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    });
+    server || NETWORK.iter().any(|n| text.contains(n))
 }
 
 /// AGENTS.md: the install script alone waits for a running gate round to end. `round_runs` is
@@ -2148,6 +2200,128 @@ mod tests {
             || Duration::from_secs(45),
         );
         assert!(matches!(got, Err(Error::NoVerdict(_))), "{got:?}");
+    }
+
+    /// The exact line of the look that ended a wait on pull request 425.
+    fn bad_gateway() -> Result<()> {
+        Err(Error::NoVerdict(format!(
+            "gate-proof gave exit 1 and 0 line(s), not one verdict for {H}; cargo -C /m run --locked --quiet --package xtask -- gate-proof --hosted o/r {H} failed (exit 1): Error: gate-proof: gh api repos/o/r/commits/{H}/check-runs?per_page=100 failed: gh: Server Error (HTTP 502)"
+        )))
+    }
+
+    #[test]
+    fn a_github_server_or_network_error_is_no_verdict_and_any_other_failure_stands() {
+        let line_502 = bad_gateway().unwrap_err().to_string();
+        let gh = |tail: &str| format!("gate-proof: gh api repos/o/r/pulls failed: {tail}");
+        for (name, text, want) in [
+            ("the 502 of pull request 425", line_502, true),
+            ("500", gh("gh: Internal Server Error (HTTP 500)"), true),
+            ("503", gh("gh: Service Unavailable (HTTP 503)"), true),
+            ("504", gh("gh: Gateway Timeout (HTTP 504)"), true),
+            (
+                "no connection",
+                gh("error connecting to api.github.com"),
+                true,
+            ),
+            (
+                "dial",
+                gh(
+                    "Get \"https://api.github.com/x\": dial tcp: lookup api.github.com: no such host",
+                ),
+                true,
+            ),
+            (
+                "timeout",
+                gh("read tcp 10.0.0.2:5->1.2.3.4:443: i/o timeout"),
+                true,
+            ),
+            ("reset", gh("read: connection reset by peer"), true),
+            (
+                "tls",
+                gh("Post \"https://api.github.com/graphql\": net/http: TLS handshake timeout"),
+                true,
+            ),
+            (
+                "eof",
+                gh("Get \"https://api.github.com/x\": unexpected EOF"),
+                true,
+            ),
+            ("404", gh("gh: Not Found (HTTP 404)"), false),
+            ("401", gh("gh: Bad credentials (HTTP 401)"), false),
+            (
+                "403",
+                gh("gh: Resource not accessible by integration (HTTP 403)"),
+                false,
+            ),
+            ("422", gh("gh: Validation Failed (HTTP 422)"), false),
+            ("5021 is no 502", gh("gh: odd (HTTP 5021)"), false),
+            (
+                "a git failure",
+                "gate-proof: git diff a..b failed: bad revision".into(),
+                false,
+            ),
+            ("nothing", String::new(), false),
+        ] {
+            assert_eq!(github_unreachable(&text), want, "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_look_has_no_verdict_by_a_signal_a_blank_exit_or_a_blank_exit_1_that_github_failed() {
+        let server = "failed: gh: Server Error (HTTP 502)";
+        let missing = "failed: gh: Not Found (HTTP 404)";
+        for (code, blank, text, want) in [
+            (None, false, missing, true),
+            (None, true, missing, true),
+            (Some(0), true, missing, true),
+            (Some(101), true, missing, true),
+            (Some(1), true, server, true),
+            (Some(1), true, missing, false),
+            (Some(1), false, server, false),
+            (Some(0), false, server, false),
+            (Some(3), false, server, false),
+        ] {
+            assert_eq!(
+                no_verdict(code, blank, text),
+                want,
+                "{code:?} blank {blank}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wait_lands_on_a_green_look_after_a_502_and_ends_after_three_502s_in_a_row() {
+        let green = || -> Result<()> { Ok(()) };
+        type Answer = fn() -> Result<()>;
+        for (name, answers, sleeps) in [
+            ("502 then green", vec![bad_gateway as Answer, green], 1),
+            ("three 502s", vec![bad_gateway, bad_gateway, bad_gateway], 2),
+        ] {
+            let slept = std::cell::Cell::new(Duration::ZERO);
+            let mut next = answers.into_iter();
+            let got = await_hosted(
+                H,
+                Some(Duration::from_secs(600)),
+                || next.next().expect("asked too often")(),
+                |d| slept.set(slept.get() + d),
+                || slept.get(),
+            );
+            assert_eq!(slept.get(), POLL * sleeps, "{name}");
+            match name {
+                "502 then green" => assert!(got.is_ok(), "{name}: {got:?}"),
+                _ => {
+                    let Err(Error::NoVerdict(why)) = got else {
+                        panic!("{name}: {got:?}")
+                    };
+                    assert!(
+                        why.starts_with(
+                            "hosted gate: no verdict from 3 looks in a row, so the wait ends; the last error: gate-proof gave exit 1"
+                        ) && why.ends_with("gh: Server Error (HTTP 502)"),
+                        "{name}: {why}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

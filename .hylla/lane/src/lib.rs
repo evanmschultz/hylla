@@ -71,7 +71,8 @@ pub enum Error {
     Parse { what: String, detail: String },
     #[error("{0}")]
     Failed(String),
-    /// A proof that ended with no verdict at all: killed by a signal, or no line printed. It
+    /// A proof that ended with no verdict at all: killed by a signal, no line printed, or a
+    /// GitHub server or network error. It
     /// fails as `Failed` does; only a hosted wait looks again after one.
     #[error("{0}")]
     NoVerdict(String),

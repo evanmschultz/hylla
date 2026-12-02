@@ -242,9 +242,11 @@ Nobody commits on `main` or in the main checkout.
   With `--wait` it asks again every 30 s, prints each new state and gives up, exit 75, after
   `--wait-minutes` (120 by default, 1 to 1440). A look that ends with no verdict at all (its
   cargo killed by a signal, as when something rebuilt or replaced xtask in the main checkout, or
-  no line printed) is no verdict yet under `--wait`: it prints `hosted gate: no verdict from look
+  no line printed; an exit 1 with no line counts only when its error shows a GitHub server error,
+  HTTP 500, 502, 503 or 504, or a network error from gh, so a 4xx such as 404 fails at once) is
+  no verdict yet under `--wait`: it prints `hosted gate: no verdict from look
   <k> of 3 in a row (...)`, looks again 30 s later in the same budget, and the third such look in
-  a row, or one when the budget is spent, fails with its error (exit 1), nothing merged; the proof
+  a row fails with `hosted gate: no verdict from 3 looks in a row, so the wait ends; the last error: ...`, and one when the budget is spent with its error (exit 1), nothing merged; the proof
   asked again just before the merge (step 5) is never retried, so a dead look there fails at once. A look
   that printed a verdict is never looked at again. Without `--wait` such a look fails at once.
   Step 5 then asks the hosted proof again, as for
@@ -283,7 +285,7 @@ Nobody commits on `main` or in the main checkout.
   pushes nothing and exits 77, with `--push-head` too, since L would conflict as well: `the
   pushed head R is green but GitHub cannot merge it into main (conflicts), and the lane's head L
   does not hold the newest main; nothing was pushed: merge main into the lane (lane sync <lane>),
-  then run lane land --hosted --push-head.` `UNKNOWN` (GitHub still computing) merges R as before.
+  then run lane land --hosted --push-head.` `UNKNOWN` (GitHub still computing) merges R as before; when that merge fails with GitHub's `merge conflicts`, R refuses with the same two sentences, and the next run reads `mergeable` again.
 
   When HEAD holds real commits over R (a commit that is not a clean merge of main on top, as when
   the builder committed a fix while R's run was going) and the lane's branch has any open pull
