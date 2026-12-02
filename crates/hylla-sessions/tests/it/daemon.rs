@@ -2,7 +2,7 @@
 
 #![cfg(unix)]
 
-use crate::common;
+use crate::common::{self, HANG, READ, hang_bounds};
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -16,14 +16,6 @@ use std::time::{Duration, Instant};
 use hylla_sessions::{Client, ClientError, Event, Open};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
-const TIMEOUTS: [&str; 6] = [
-    "--client-write-timeout-ms",
-    "2000",
-    "--open-timeout-ms",
-    "2000",
-    "--input-timeout-ms",
-    "2000",
-];
 
 struct Daemon {
     child: Child,
@@ -35,11 +27,11 @@ impl Daemon {
         let child = Command::new(BIN)
             .args(["serve", "--socket"])
             .arg(socket)
-            .args(TIMEOUTS)
+            .args(hang_bounds())
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn hylla-sessions");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         while UnixStream::connect(socket).is_err() {
             assert!(
                 Instant::now() < deadline,
@@ -98,7 +90,7 @@ fn alive(pid: u32) -> bool {
 /// Reads until `needle` appears in the live output. The shell echoes the
 /// typed command too, so needles are what only the shell's arithmetic prints.
 fn read_until(client: &mut Client, needle: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     let mut seen = Vec::new();
     loop {
         let text = String::from_utf8_lossy(&seen).into_owned();
@@ -142,9 +134,8 @@ fn within<T: Send + 'static>(
 fn a_shell_outlives_its_client_and_the_next_client_gets_the_replay() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let timeout = Duration::from_millis(500);
 
-    let mut first = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    let mut first = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     let pid = first.attached().pid;
     assert!(first.attached().created);
     first.send(b"echo mark-$((40+2))\n").expect("send");
@@ -155,7 +146,7 @@ fn a_shell_outlives_its_client_and_the_next_client_gets_the_replay() {
     thread::sleep(Duration::from_millis(200));
     assert!(alive(pid), "shell {pid} died with its client");
 
-    let mut second = Client::open(&daemon.socket, &shell("main"), timeout).expect("reopen");
+    let mut second = Client::open(&daemon.socket, &shell("main"), READ).expect("reopen");
     let replay = String::from_utf8_lossy(second.replay()).into_owned();
     assert_eq!(
         (
@@ -171,7 +162,7 @@ fn a_shell_outlives_its_client_and_the_next_client_gets_the_replay() {
     second.send(b"echo again-$((6*7))\n").expect("send");
     read_until(&mut second, "again-42");
     second.send(b"exit 3\n").expect("send");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     let exit = loop {
         assert!(Instant::now() < deadline, "no exit event");
         match second.next_event() {
@@ -201,14 +192,14 @@ fn a_daemon_that_is_still_starting_is_never_replaced_by_a_second() {
     let mut second = Command::new(BIN)
         .args(["serve", "--socket"])
         .arg(&socket)
-        .args(TIMEOUTS)
+        .args(hang_bounds())
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn the second daemon");
     // Judged on what the daemon did, never on how long it took: it either
     // says it is serving or exits. Only a real hang reaches the deadline.
-    let settled = common::settle(&mut second).recv_timeout(Duration::from_secs(60));
+    let settled = common::settle(&mut second).recv_timeout(HANG);
     let stderr = match settled {
         Ok((false, stderr)) => stderr,
         other => {
@@ -252,9 +243,10 @@ fn a_signal_to_the_launchers_process_group_reaches_neither_the_daemon_nor_its_sh
     // member of it, as a child of the app would.
     let mut launcher = Command::new("/bin/sh")
         .arg("-c")
-        .arg(r#""$0" serve --socket "$1" --client-write-timeout-ms 2000 --open-timeout-ms 2000 --input-timeout-ms 2000 & echo $!; wait"#)
+        .arg(r#""$0" serve --socket "$1" --client-write-timeout-ms "$2" --open-timeout-ms "$2" --input-timeout-ms "$2" & echo $!; wait"#)
         .arg(BIN)
         .arg(&socket)
+        .arg(HANG.as_millis().to_string())
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -266,13 +258,12 @@ fn a_signal_to_the_launchers_process_group_reaches_neither_the_daemon_nor_its_sh
         .expect("read the daemon pid");
     let daemon_pid: libc::pid_t = line.trim().parse().expect("daemon pid");
     let _reap = KillOnDrop(daemon_pid);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     while UnixStream::connect(&socket).is_err() {
         assert!(Instant::now() < deadline, "daemon never listened");
         thread::sleep(Duration::from_millis(10));
     }
-    let timeout = Duration::from_millis(500);
-    let mut client = Client::open(&socket, &shell("main"), timeout).expect("open");
+    let mut client = Client::open(&socket, &shell("main"), READ).expect("open");
     let shell_pid = client.attached().pid;
 
     // SAFETY: killpg(2) on the group this test just created.
@@ -298,7 +289,6 @@ fn a_signal_to_the_launchers_process_group_reaches_neither_the_daemon_nor_its_sh
 fn a_cut_replay_opens_in_the_modes_the_session_is_in() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let timeout = Duration::from_millis(500);
     let open = Open {
         argv: vec![
             "/bin/sh".into(),
@@ -310,10 +300,10 @@ fn a_cut_replay_opens_in_the_modes_the_session_is_in() {
         ..shell("fullscreen")
     };
 
-    let mut first = Client::open(&daemon.socket, &open, timeout).expect("open");
+    let mut first = Client::open(&daemon.socket, &open, READ).expect("open");
     read_until(&mut first, "drawn-42");
     drop(first);
-    let second = Client::open(&daemon.socket, &open, timeout).expect("reopen");
+    let second = Client::open(&daemon.socket, &open, HANG).expect("reopen");
     let replay = second.replay();
     let header: &[u8] = b"\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h";
     let mut modes = hylla_sessions::modes::Modes::default();
@@ -340,7 +330,6 @@ fn a_cut_replay_opens_in_the_modes_the_session_is_in() {
 fn a_replay_says_the_size_each_part_was_drawn_at() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let timeout = Duration::from_millis(500);
     let open = Open {
         argv: vec!["/bin/zsh".into(), "-f".into()],
         env: vec![
@@ -352,7 +341,7 @@ fn a_replay_says_the_size_each_part_was_drawn_at() {
     };
     let typed = "i=0; while [ $i -lt 2 ]; do i=$((i+1)); echo tick-$i; done";
 
-    let mut first = Client::open(&daemon.socket, &open, timeout).expect("open");
+    let mut first = Client::open(&daemon.socket, &open, READ).expect("open");
     read_until(&mut first, "P> ");
     first.send(format!("{typed}\r").as_bytes()).expect("send");
     read_until(&mut first, "tick-2");
@@ -361,7 +350,7 @@ fn a_replay_says_the_size_each_part_was_drawn_at() {
     read_until(&mut first, "wide-21");
     drop(first);
 
-    let second = Client::attach(&daemon.socket, "narrow-then-wide", timeout).expect("attach");
+    let second = Client::attach(&daemon.socket, "narrow-then-wide", HANG).expect("attach");
     let sizes = second.attached().sizes.clone();
     let replay = second.replay();
     let at = |cols: u16| sizes.iter().find(|s| s.cols == cols).map(|s| s.at as usize);
@@ -388,6 +377,8 @@ fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
     let mut daemon = Daemon::start(&socket);
+    // The bound under test, against a missing or a silent peer only; the
+    // live daemon is waited on for the hang guard.
     let timeout = Duration::from_millis(300);
     let limit = Duration::from_secs(5);
 
@@ -395,7 +386,7 @@ fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
     let Output { status, stderr, .. } = Command::new(BIN)
         .args(["serve", "--socket"])
         .arg(&socket)
-        .args(TIMEOUTS)
+        .args(hang_bounds())
         .output()
         .expect("run a second daemon");
     let stderr = String::from_utf8_lossy(&stderr);
@@ -404,7 +395,7 @@ fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
         "{status} {stderr}"
     );
 
-    let mut client = Client::open(&socket, &shell("doomed"), timeout).expect("open");
+    let mut client = Client::open(&socket, &shell("doomed"), READ).expect("open");
     client.send(b"echo up-$((1+1))\n").expect("send");
     read_until(&mut client, "up-2");
 
@@ -463,7 +454,7 @@ fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
     // The stale socket does not block the next daemon.
     let restarted = Daemon::start(&socket);
     let client =
-        Client::open(&restarted.socket, &shell("fresh"), timeout).expect("open after restart");
+        Client::open(&restarted.socket, &shell("fresh"), HANG).expect("open after restart");
     assert!(client.attached().created);
 }
 
@@ -482,7 +473,7 @@ fn a_daemon_launched_with_sigchld_ignored_still_reports_the_exit_code() {
     serve
         .args(["serve", "--socket"])
         .arg(&socket)
-        .args(TIMEOUTS)
+        .args(hang_bounds())
         .stdin(Stdio::null());
     // SAFETY: the closure runs in the forked child before exec and calls only
     // signal, which is async-signal-safe. Only the daemon gets the "ignore".
@@ -499,7 +490,7 @@ fn a_daemon_launched_with_sigchld_ignored_still_reports_the_exit_code() {
         child,
         socket: socket.clone(),
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     while UnixStream::connect(&socket).is_err() {
         assert!(
             Instant::now() < deadline,
@@ -508,12 +499,11 @@ fn a_daemon_launched_with_sigchld_ignored_still_reports_the_exit_code() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    let timeout = Duration::from_millis(500);
-    let mut client = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("main"), READ).expect("open");
     client.send(b"echo up-$((1+1))\n").expect("send");
     read_until(&mut client, "up-2");
     client.send(b"exit 7\n").expect("send");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     let exit = loop {
         assert!(Instant::now() < deadline, "no exit event");
         match client.next_event() {
