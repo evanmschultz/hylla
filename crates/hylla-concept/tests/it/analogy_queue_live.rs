@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! OPENROUTER_API_KEY=… cargo nextest run -p hylla-concept \
-//!   --run-ignored ignored-only -E 'binary(analogy_queue_live)'
+//!   --run-ignored ignored-only -E 'binary(=it) & test(/^analogy_queue_live::/)'
 //! ```
 
 use std::num::NonZeroUsize;
@@ -29,8 +29,6 @@ use hylla_test_support::dev_route::{
     DEV_CHAT_BASE_URL, DEV_CHAT_KEY_ENV_VAR, DEV_CHAT_MODEL, DEV_CHAT_REQUEST_EXTRA,
 };
 use smol_str::SmolStr;
-
-mod engine_guard;
 
 /// The canonical embedding model for Hylla's own evidence, on the same
 /// OpenRouter endpoint as the dev chat route.

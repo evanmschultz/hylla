@@ -14,7 +14,7 @@
 //! value here is SYNTHETIC — nothing endorses putting a real credential in
 //! `argv`.
 //!
-//! `tests/secret_on_disk.rs` locks the opposite direction.
+//! `tests/it/secret_on_disk.rs` locks the opposite direction.
 
 use std::collections::BTreeMap;
 use std::path::Path;

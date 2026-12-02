@@ -1,5 +1,5 @@
-//! One guard, compiled into every test binary here that opens the storage
-//! adapter.
+//! One guard, compiled into this crate's one test program, which opens the
+//! storage adapter.
 
 /// A pass in this binary is evidence about stock SQLite only if stock SQLite
 /// is the engine linked into it. The forked engine exports the same C symbols,

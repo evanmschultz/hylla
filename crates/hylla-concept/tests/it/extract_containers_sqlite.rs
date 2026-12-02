@@ -15,8 +15,6 @@ use hylla_model::{
 use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 
-mod engine_guard;
-
 /// Every node routes to `fixture`, whose functions are units, whose classes
 /// are containers and whose statements are graph-only.
 fn policy() -> DeclaredEligibilityPolicy {

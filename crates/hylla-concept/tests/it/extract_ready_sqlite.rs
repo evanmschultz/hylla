@@ -19,8 +19,6 @@ use hylla_model::{UnitClass, UnitRules};
 use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 
-mod engine_guard;
-
 /// A declaration for these fixtures: every node routes to `fixture`, whose
 /// one kind is a unit.
 fn policy() -> DeclaredEligibilityPolicy {

@@ -47,8 +47,6 @@ use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 use tokio::sync::Barrier;
 
-mod engine_guard;
-
 /// See module doc: a real, delegating bridge from `SqliteStorage`'s inherent
 /// methods to the `hylla_storage::Storage` port trait.
 struct SqliteAdapter {
