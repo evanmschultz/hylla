@@ -477,7 +477,7 @@ pub mod run {
     /// TWO INSTRUMENTS, AND THE `compile_fail` LOCKS ARE THE NARROWER ONE: each is pinned to the
     /// exact member spelling it writes out, so a member bearing an audit handle under any other
     /// name leaves both green. What ranges over spellings is
-    /// `tests/drive_leg_audit_route.rs`, which derives the declared members of this type, of
+    /// `tests/it/drive_leg_audit_route.rs`, which derives the declared members of this type, of
     /// [`StepSpawner`] and of [`WorkflowAgentSpawner`] at run time and reddens when any externally
     /// reachable one YIELDS an
     /// [`AuditDb`] — whatever it is called, field or method, `pub` or trait-provided. A

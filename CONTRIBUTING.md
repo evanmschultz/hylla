@@ -182,7 +182,7 @@ each property. When you change it:
   (`crates/hylla-settings/src/phone_link.rs`), a value in `crates/hylla-settings/seed/phone_link.json`,
   its leaf in `app/src-tauri/src/phone_link.rs`, and a refusal in the server when it is unusable.
   The seed is what a fresh install serves, so a bound missing from it cannot be served at all.
-- **A wire format change updates the hostile corpus.** `tests/corpus/record_plaintext.txt` carries
+- **A wire format change updates the hostile corpus.** `tests/it/corpus/record_plaintext.txt` carries
   hand-built record and ADMIT plaintexts, and `responder_hello_corpus_replays_without_panic` fails
   if any expected refusal stops being reached.
 - **A timing change is tested on a virtual clock.** The pacers in `pacing.rs` take `now` as an

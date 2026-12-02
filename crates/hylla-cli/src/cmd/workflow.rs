@@ -397,7 +397,7 @@ fn bound(value: &u64, key: &str) -> anyhow::Result<usize> {
         .with_context(|| format!("declared workflow.run.{key} = {value} exceeds this host's usize"))
 }
 
-/// The run itself, against the real `hylla serve`, is driven in `tests/workflow_run_command.rs`:
+/// The run itself, against the real `hylla serve`, is driven in `tests/it/workflow_run_command.rs`:
 /// only an integration test has the binary to serve with.
 #[cfg(test)]
 mod tests {

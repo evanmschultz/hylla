@@ -31,7 +31,7 @@ import {
  * backend sends, so their refusals can be seen. What each backend does send,
  * and the request each arm makes, is proven against the real devserver
  * (`tests/e2e/client-routes.spec.ts`, `board-control-client.spec.ts`) and the
- * real app (`src-tauri/tests/real_app_board_control.rs`).
+ * real app (`src-tauri/tests/it/real_app_board_control.rs`).
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

@@ -3,7 +3,7 @@
 # Its own `[workspace]` table (bottom) makes this a workspace ROOT, so the
 # repo-root `crates/*` glob never pulls it in and `libfuzzer-sys` (nightly-only,
 # non-`Send`/panic=abort ABI) never becomes a dependency of any shipped crate.
-# The stable CI lane lives in `../tests/fuzz_smoke.rs` and does NOT touch this
+# The stable CI lane lives in `../tests/it/fuzz_smoke.rs` and does NOT touch this
 # crate — it replays the committed corpus with plain `serde_json`, no libfuzzer.
 [package]
 name = "hylla-findings-fuzz"

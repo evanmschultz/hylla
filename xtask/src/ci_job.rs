@@ -8780,7 +8780,7 @@ pub(crate) mod tests {
             "crates/hylla-deps/src/join.rs",
             "crates/hylla-deps/src/nav.rs",
             "crates/hylla-mcp/src/lib.rs",
-            "crates/hylla-cli/tests/serve_server_info.rs",
+            "crates/hylla-cli/tests/it/serve_server_info.rs",
         ] {
             assert!(readers.iter().any(|r| r == known), "{known}: {readers:?}");
         }

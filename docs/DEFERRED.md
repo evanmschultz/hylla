@@ -967,7 +967,7 @@ appear at all; it is a Rule Zero defect — a surface saying something untrue.
 
 ## AF63 — the effort-domain prose guard is a total, so a listed file can contribute nothing
 
-`crates/hylla-config/tests/effort_domain_is_one_domain.rs:168-173`. The anti-vacuity check asserts
+`crates/hylla-config/tests/it/effort_domain_is_one_domain.rs:168-173`. The anti-vacuity check asserts
 `checked >= PROSE.len()` ACROSS the set rather than per file, so a file in `PROSE` that holds no tier
 tokens is silently out of scope while the total is met by another file's lines. Today that file is
 `crates/hylla-config/src/lib.rs` (`:33` in the list; `rg -w 'low|medium|high|xhigh|max'` over it exits
@@ -1089,7 +1089,7 @@ a second client (Tauri, MCP) relied on for a guard that lives only in the FE.
 emits the variants, `ReasoningEffort::ALL`, `as_str` and `from_normalized` together, and the typed
 refusal interpolates `ReasoningEffort::domain()` rather than spelling the tiers out. So no second
 copy exists in Rust to drift.
-`crates/hylla-config/tests/effort_domain_is_one_domain.rs` covers what Rust cannot reach: it reads
+`crates/hylla-config/tests/it/effort_domain_is_one_domain.rs` covers what Rust cannot reach: it reads
 `app/src/settings/sections/AlgoModelsPanel.tsx` and `app/tests/e2e/settings-algo-models.spec.ts` as
 bytes and fails when either list disagrees token for token and in order, and it fails any line in
 `README.md`, `models.rs`, `lib.rs`, `crates/hylla-mcp/src/tools/settings.rs` or

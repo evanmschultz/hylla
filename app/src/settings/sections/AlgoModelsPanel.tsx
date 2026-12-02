@@ -1,5 +1,5 @@
 /**
- * EM4E — per-algo model-routing panel (DL-41). Lists / adds / edits /
+ * EM4E — per-algo model-routing panel. Lists / adds / edits /
  * deletes the `models.<algo_id>` settings rows over the {@link HyllaClient} seam
  * (devserver HTTP in the browser, Tauri `invoke` in the shell — ONE surface,
  * Em4d client). Mounted inside {@link ModelsSection}.
@@ -36,7 +36,7 @@ import { MODEL_FIELD_LABELS, modelSlotName } from "../labels";
  * Effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset.
  *
  * Held to that enum, token for token and in order, by
- * `crates/hylla-config/tests/effort_domain_is_one_domain.rs` — no wire surface
+ * `crates/hylla-config/tests/it/effort_domain_is_one_domain.rs` — no wire surface
  * serves the domain, so a tier offered here that the backend refuses is a 400
  * the operator meets only after picking it.
  */

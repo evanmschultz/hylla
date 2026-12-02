@@ -6,7 +6,7 @@ import { HyllaClientError } from "./transport";
  * The client's own rules for sending a new file in parts. Sending one, in
  * parts, to the real backends, with the refusals they give, is proven against
  * the real devserver (`tests/e2e/client-routes.spec.ts`) and on the real app
- * (`src-tauri/tests/real_app_board_control.rs`,
+ * (`src-tauri/tests/it/real_app_board_control.rs`,
  * `tests/real-app/attachments.test.ts`).
  */
 describe("a new attachment is sent in parts the link can carry", () => {
