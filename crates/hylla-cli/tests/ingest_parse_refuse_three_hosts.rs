@@ -655,7 +655,7 @@ fn node_files(w: &World, artifact: &str) -> Vec<String> {
         .expect("open corpus file")
         .prepare(
             "SELECT DISTINCT file_path FROM nodes \
-             WHERE artifact_id = ?1 AND version_end IS NULL AND file_path IS NOT NULL",
+             WHERE artifact_id = ?1 AND snapshot_end IS NULL AND file_path IS NOT NULL",
         )
         .expect("prepare")
         .query_map([artifact], |row| row.get(0))
@@ -736,7 +736,7 @@ async fn cli_plain_text_opt_in_publishes_real_chunks_and_reports_every_path() {
         let chunks: Vec<(String, String)> = conn
             .prepare(
                 "SELECT file_path, content FROM nodes WHERE artifact_id = ?1 \
-                 AND version_end IS NULL AND kind = 'plain-text.Chunk' ORDER BY file_path",
+                 AND snapshot_end IS NULL AND kind = 'plain-text.Chunk' ORDER BY file_path",
             )
             .expect("prepare chunks")
             .query_map([artifact], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -817,7 +817,7 @@ async fn cli_plain_text_opt_in_keeps_real_server_code_as_code() {
     let kinds: Vec<String> = conn
         .prepare(
             "SELECT kind FROM nodes WHERE artifact_id = ?1 \
-             AND version_end IS NULL AND file_path = 'lib.rs'",
+             AND snapshot_end IS NULL AND file_path = 'lib.rs'",
         )
         .expect("prepare code rows")
         .query_map([artifact], |row| row.get(0))
@@ -840,7 +840,7 @@ async fn cli_plain_text_opt_in_keeps_real_server_code_as_code() {
             &w,
             "nodes",
             "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
-             AND version_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+             AND snapshot_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
             artifact,
         ),
         1,
@@ -1696,7 +1696,7 @@ async fn open_edit_session(w: &World, artifact: &str) -> hylla_model::NodeId {
         .expect("open corpus file")
         .query_row(
             "SELECT node_id FROM nodes WHERE artifact_id = ?1 \
-             AND version_end IS NULL AND file_path IS NOT NULL ORDER BY node_id LIMIT 1",
+             AND snapshot_end IS NULL AND file_path IS NOT NULL ORDER BY node_id LIMIT 1",
             [artifact],
             |row| row.get(0),
         )
@@ -1731,7 +1731,7 @@ fn assert_edit_survives(w: &World, host: &str, id: &hylla_model::NodeId) {
     let content: Option<String> = rusqlite::Connection::open(w.corpus.as_std_path())
         .expect("open corpus file")
         .query_row(
-            "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
             [id.as_str()],
             |row| row.get(0),
         )

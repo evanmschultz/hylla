@@ -59,15 +59,15 @@ const VECTOR_COLUMNS: [&str; 8] = [
     "node_id",
     "facet",
     "embedding",
-    "version_start",
-    "version_end",
+    "snapshot_start",
+    "snapshot_end",
 ];
 
 /// The new row is an open content vector. Tested before any lookup, so a
 /// close or a summary vector costs no seek.
 fn open_content() -> String {
     format!(
-        "NEW.facet = '{}' AND NEW.version_end IS NULL",
+        "NEW.facet = '{}' AND NEW.snapshot_end IS NULL",
         hylla_storage::EmbeddingFacet::Content.as_str()
     )
 }
@@ -99,7 +99,7 @@ fn triggers() -> [(&'static str, String); 2] {
     let raise = format!("SELECT RAISE(ABORT, '{REFUSAL}');");
     let changed = VECTOR_COLUMNS
         .iter()
-        .filter(|column| **column != "version_end")
+        .filter(|column| **column != "snapshot_end")
         .map(|column| format!("NEW.{column} IS NOT OLD.{column}"))
         .collect::<Vec<_>>()
         .join(" OR ");
@@ -119,7 +119,7 @@ END",
             "board_embed_guard_au",
             format!(
                 "CREATE TRIGGER board_embed_guard_au BEFORE UPDATE OF {columns} ON node_embeddings WHEN {open}
-    AND (OLD.version_end IS NOT NULL OR {changed})
+    AND (OLD.snapshot_end IS NOT NULL OR {changed})
     AND {unfenced} BEGIN
     {raise}
 END",
@@ -229,10 +229,10 @@ mod tests {
         let conn = Connection::open(path).expect("open");
         conn.execute_batch(&format!(
             "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
-                 kind TEXT, version_start INTEGER, version_end INTEGER);
+                 kind TEXT, snapshot_start INTEGER, snapshot_end INTEGER);
              CREATE TABLE node_embeddings (scope_kind TEXT, artifact_id TEXT, branch TEXT,
-                 node_id TEXT, facet TEXT, embedding BLOB, version_start INTEGER,
-                 version_end INTEGER, uuid TEXT);
+                 node_id TEXT, facet TEXT, embedding BLOB, snapshot_start INTEGER,
+                 snapshot_end INTEGER, uuid TEXT);
              {};",
             crate::board_embed_state::TABLE_SQL
         ))

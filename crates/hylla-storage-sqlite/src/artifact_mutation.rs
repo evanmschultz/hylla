@@ -170,27 +170,27 @@ pub(crate) fn reject_unpublished_committed_state(
 
     let mut stmt = tx.prepare(concat!(
         "SELECT MAX(snapshot) FROM (
-                 SELECT MAX(version_start) AS snapshot FROM nodes
+                 SELECT MAX(snapshot_start) AS snapshot FROM nodes
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                    AND (version_start < ?3 OR version_start % ?3 = 0)
+                    AND (snapshot_start < ?3 OR snapshot_start % ?3 = 0)
                  UNION ALL
-                 SELECT MAX(version_end) FROM nodes
+                 SELECT MAX(snapshot_end) FROM nodes
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                     AND ",
         window_closed!(),
         "
-                    AND (version_end < ?3 OR version_end % ?3 = 0)
+                    AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
                  UNION ALL
-                 SELECT MAX(version_start) FROM edges
+                 SELECT MAX(snapshot_start) FROM edges
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                    AND (version_start < ?3 OR version_start % ?3 = 0)
+                    AND (snapshot_start < ?3 OR snapshot_start % ?3 = 0)
                  UNION ALL
-                 SELECT MAX(version_end) FROM edges
+                 SELECT MAX(snapshot_end) FROM edges
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                     AND ",
         window_closed!(),
         "
-                    AND (version_end < ?3 OR version_end % ?3 = 0)
+                    AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
                  UNION ALL
                  SELECT MAX(snapshot) FROM snapshot_versions
                   WHERE artifact_id = ?1 AND branch = ?2
@@ -214,16 +214,16 @@ pub(crate) fn reject_unpublished_committed_state(
     if vector_table_present(tx)? {
         let mut vector_stmt = tx.prepare(concat!(
             "SELECT MAX(snapshot) FROM (
-                     SELECT MAX(version_start) AS snapshot FROM node_embeddings
+                     SELECT MAX(snapshot_start) AS snapshot FROM node_embeddings
                       WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                        AND (version_start < ?3 OR version_start % ?3 = 0)
+                        AND (snapshot_start < ?3 OR snapshot_start % ?3 = 0)
                      UNION ALL
-                     SELECT MAX(version_end) FROM node_embeddings
+                     SELECT MAX(snapshot_end) FROM node_embeddings
                       WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                         AND ",
             window_closed!(),
             "
-                        AND (version_end < ?3 OR version_end % ?3 = 0)
+                        AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
                  )"
         ))?;
         let mut vector_rows = vector_stmt.query((
@@ -587,7 +587,7 @@ mod tests {
             .execute(
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name,
-                     content, version_start, embedding_rejected)
+                     content, snapshot_start, embedding_rejected)
                  VALUES ('artifact', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
                 (
                     headed.artifact_id.as_str(),

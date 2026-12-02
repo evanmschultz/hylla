@@ -80,15 +80,15 @@ async fn whole_table_embedding_counts(path: &std::path::Path) -> (i64, i64, i64,
         .expect("second connection")
         .query_row(
             "SELECT count(node_id), \
-             (SELECT count(node_id) FROM node_embeddings WHERE version_end IS NULL), \
-             (SELECT count(node_id) FROM node_embeddings WHERE version_end IS NOT NULL), \
+             (SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NULL), \
+             (SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NOT NULL), \
              (SELECT count(e.node_id) FROM node_embeddings AS e \
-              WHERE e.version_end IS NULL \
+              WHERE e.snapshot_end IS NULL \
                 AND NOT EXISTS ( \
                   SELECT 1 FROM nodes AS n \
                   WHERE n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id \
                     AND n.branch = e.branch AND n.node_id = e.node_id \
-                    AND n.version_end IS NULL)) \
+                    AND n.snapshot_end IS NULL)) \
              FROM node_embeddings",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
