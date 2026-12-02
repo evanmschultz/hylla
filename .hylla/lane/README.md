@@ -290,7 +290,18 @@ Nobody commits on `main` or in the main checkout.
   `gate-proof: hosted-pending H: <state>`): without `--wait`, `lane land` prints the state and
   exits 75 with the pull request open and nothing merged, and a later run reuses that pull request.
   With `--wait` it asks again every 30 s, prints each new state and gives up, exit 75, after
-  `--wait-minutes` (120 by default, 1 to 1440). A look that ends with no verdict at all (its
+  `--wait-minutes` (120 by default, 1 to 1440). While the state names the hosted gate's run (its
+  URL ends `/actions/runs/<id>`), every 10 minutes of the wait at most, and once more when the
+  budget runs out, it reads that run's jobs once with `gh run view <id> --json=jobs` and names
+  each job not finished with its state and minutes since GitHub started it, or queued it for a
+  queued job: `hosted gate: <state>; still waiting at GitHub: mac tauri queued 113 min with no
+  runner; mac crates in progress 12 min`. GitHub's Mac runners may leave a job queued for hours.
+  A wait that runs out ends, exit 75, with `H has no hosted gate verdict yet: still after <what
+  this run waited> of waiting in this run, of the N min --wait allows: <state>; still waiting at
+  GitHub: <jobs>; nothing failed and nothing was merged, and the pull request stays open; run lane
+  land --hosted --wait again, or add --wait-minutes <n> to wait longer.` A failed read of the
+  jobs is never read again: it names no jobs and never ends the wait. Without `--wait` no job is
+  read. A look that ends with no verdict at all (its
   cargo killed by a signal, as when something rebuilt or replaced xtask in the main checkout, or
   no line printed; an exit 1 with no line counts only when its error shows a GitHub server error,
   HTTP 500, 502, 503 or 504, or a network error from gh, so a 4xx such as 404 fails at once) is
@@ -386,7 +397,7 @@ Nobody commits on `main` or in the main checkout.
   its first wait, so a run that waits on R and then on HEAD waits at most that long in all. A wait
   prints `at most N min` of what is left, or `one look now` when the budget is spent; a wait that
   runs out says `still after <what this run waited> of waiting in this run, of the N min --wait
-  allows`.
+  allows`, and the jobs GitHub still queues or runs, as above.
 
   In every other case (no remote branch, a diverged remote branch) H is HEAD, as above. Right after a push GitHub may still show the old head on the pull request. After a push of
   its own, the run reads the pull request again up to 4 more times, 30 s apart (at most 4 x 30 s,
@@ -453,8 +464,9 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
   build folder that step 8 leaves never sets it. For `free`, a build folder was left, or left
   in part; each is named.
 - 75: `land --hosted` found no hosted gate verdict yet (no run, its `gate` check queued or
-  running, or its run not yet completed), or `--wait` ran out; the branch is pushed and the pull request open, and nothing is
-  merged. Run it again later.
+  running, or its run not yet completed), or `--wait` ran out, naming the jobs GitHub still queues
+  or runs; the branch is pushed and the pull request open, and nothing failed or was merged. Run
+  it again later, or with `--wait` or a longer `--wait-minutes`.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
   includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a lane ahead of a pushed head whose run passed or has no verdict yet (nothing is pushed; `--pushed-head` lands that head, `--push-head` pushes the lane's), `--pushed-head` with no pushed head to land, a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
@@ -490,7 +502,9 @@ of a hosted wait, each 30 s look again for a head this run just pushed, each 30 
 a pull request, and each look of the wait
 on a trim, sleeps no time. A look again for a pushed head spends none of the budget. Under the key a hosted wait's budget counts steps, not real time: each step
 spends 30 s of it whatever it slept, so a wait looks no more often than with real 30 s steps.
-Only the tests set it; unset, a step sleeps 30 s and the budget runs on the real clock. The test repositories set
+Only the tests set it; unset, a step sleeps 30 s and the budget runs on the real clock. A test
+of a job's minutes sets `LANE_TEST_NOW` to the wall clock's Unix seconds at the start; under it
+that clock moves only by the budget the wait spent. Unset, the real clock is read. The test repositories set
 `commit.gpgsign` false. Nothing reaches the real lanes, the real repository, the real gate, the
 network or GitHub. The stub `cargo` stands in for xtask, so these tests never reach the hosted
 judge's own `gh api` reads; xtask's unit tests judge canned check-run JSON instead.
