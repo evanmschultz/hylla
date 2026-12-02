@@ -13,9 +13,10 @@
 //!
 //! The pin binds BOTH halves of a hop. Nodes and edges retire independently, so an
 //! open edge can point at an endpoint closed at the pin; every endpoint is admitted
-//! only if the pin's node read holds it — the shared endpoint helper, ONE scope drain
-//! per call, which also supplies each node's name, kind and veracity without a second
-//! scan.
+//! only if the pin's node read holds it. The shared endpoint helper reads the rows of
+//! the ids one level reaches, once per level and only those, so a small walk on a
+//! large scope never pays for the scope; the same read supplies each node's name,
+//! kind and veracity.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -25,7 +26,7 @@ use hylla_model::{Edge, EdgeQuery, NodeId, Scope, SnapshotPredicate, Veracity};
 use hylla_storage::Storage;
 
 use crate::SearchError;
-use crate::analytics::endpoint::{NodeLabel, open_node_labels};
+use crate::analytics::endpoint::{NodeLabel, open_node_labels_by_ids};
 
 /// Which edges a hop follows, relative to the node being expanded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +119,8 @@ pub struct Subgraph {
 /// node cut by `max_nodes` is always one at least as far out as every admitted one.
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from the node drain or an edge read.
+/// Propagates any [`hylla_storage::StorageError`] from a node label read or an edge
+/// read.
 pub async fn neighbourhood(
     storage: &dyn Storage,
     scope: &Scope,
@@ -126,13 +128,14 @@ pub async fn neighbourhood(
     starts: &[NodeId],
     bounds: &TraversalBounds,
 ) -> Result<Subgraph, SearchError> {
-    let present = open_node_labels(storage, Some(scope.clone()), Some(at)).await?;
     let max_nodes = bounds.max_nodes.get() as usize;
     let mut walk = Walk::default();
+    let mut presence = Presence::default();
+    presence.learn(storage, scope, at, starts).await?;
 
     let mut frontier = Vec::new();
     for start in starts {
-        let Some(label) = present.get(start) else {
+        let Some(label) = presence.present.get(start) else {
             if !walk.missing.contains(start) {
                 walk.missing.push(start.clone());
             }
@@ -152,12 +155,23 @@ pub async fn neighbourhood(
     let mut depth = 0u32;
     while !frontier.is_empty() {
         let expanding = depth < bounds.max_hops.get();
-        let mut next = Vec::new();
+        let mut hops = Vec::with_capacity(frontier.len());
         for node in &frontier {
-            for (edge, neighbour) in followable(storage, scope, at, node, bounds).await? {
-                if !present.contains_key(&neighbour) {
+            hops.push(followable(storage, scope, at, node, bounds).await?);
+        }
+        let reached: Vec<NodeId> = hops
+            .iter()
+            .flatten()
+            .map(|(_, neighbour)| neighbour.clone())
+            .collect();
+        presence.learn(storage, scope, at, &reached).await?;
+
+        let mut next = Vec::new();
+        for (node, hop) in frontier.iter().zip(hops) {
+            for (edge, neighbour) in hop {
+                let Some(label) = presence.present.get(&neighbour) else {
                     continue;
-                }
+                };
                 if walk.admitted.contains_key(&neighbour) {
                     walk.keep_edge(edge);
                     continue;
@@ -171,12 +185,7 @@ pub async fn neighbourhood(
                     walk.truncation.edges_cut += 1;
                     continue;
                 }
-                walk.admit(
-                    neighbour.clone(),
-                    &present[&neighbour],
-                    depth + 1,
-                    Some(node.clone()),
-                );
+                walk.admit(neighbour.clone(), label, depth + 1, Some(node.clone()));
                 walk.keep_edge(edge);
                 next.push(neighbour);
             }
@@ -195,6 +204,48 @@ pub async fn neighbourhood(
         missing_starts: walk.missing,
         truncation: walk.truncation,
     })
+}
+
+/// What the walk knows of node presence at its pin: the label of each id found
+/// present, and each id found absent, so no id is read twice.
+#[derive(Default)]
+struct Presence {
+    present: HashMap<NodeId, NodeLabel>,
+    absent: HashSet<NodeId>,
+}
+
+impl Presence {
+    /// Reads the rows of every id in `ids` not judged yet, in one label read.
+    async fn learn(
+        &mut self,
+        storage: &dyn Storage,
+        scope: &Scope,
+        at: SnapshotPredicate,
+        ids: &[NodeId],
+    ) -> Result<(), SearchError> {
+        let mut unknown = Vec::new();
+        let mut seen = HashSet::new();
+        for id in ids {
+            if !self.present.contains_key(id) && !self.absent.contains(id) && seen.insert(id) {
+                unknown.push(id.clone());
+            }
+        }
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let mut found = open_node_labels_by_ids(storage, scope, &unknown, Some(at)).await?;
+        for id in unknown {
+            match found.remove(&id) {
+                Some(label) => {
+                    self.present.insert(id, label);
+                }
+                None => {
+                    self.absent.insert(id);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Every edge a hop from `node` may follow, paired with the endpoint it reaches.
@@ -293,9 +344,19 @@ impl Walk {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use futures::stream::BoxStream;
     use hylla_model::{
-        ArtifactRef, ChangeSet, ConfidenceTier, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-        Snapshot, SnapshotWindow,
+        ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, EdgeFamily,
+        Node, NodeCore, NodeIdBuilder, NodeQuery, Page, SearchHit, SearchQuery, Snapshot,
+        SnapshotWindow,
+    };
+    use hylla_storage::{
+        ArtifactMeta, CasExpectation, GraphHead, NodeLabelRow, SnapshotVersion, StorageError,
+        VectorIndex,
     };
     use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
@@ -583,5 +644,261 @@ mod tests {
         .await
         .expect("band 2");
         assert_eq!(names(&at_two), vec![("old".into(), 0), ("later".into(), 1)]);
+    }
+
+    /// A [`Storage`] that forwards every read to SQLite and counts the node
+    /// rows it streams, so a test can tell a read of a few named nodes from a
+    /// drain of the whole scope. `node_ids` keeps its trait default, which maps
+    /// [`Storage::nodes`], so an id-only drain is counted too.
+    ///
+    /// The async methods are written in the form `#[async_trait]` expands to,
+    /// because this crate does not depend on that macro.
+    struct CountingNodeRows {
+        inner: SqliteStorage,
+        node_rows: AtomicUsize,
+    }
+
+    type Fut<'f, T> = Pin<Box<dyn Future<Output = Result<T, StorageError>> + Send + 'f>>;
+
+    impl CountingNodeRows {
+        fn count<'s, T: 's>(
+            &'s self,
+            rows: BoxStream<'s, Result<T, StorageError>>,
+        ) -> BoxStream<'s, Result<T, StorageError>> {
+            Box::pin(rows.inspect(|_| {
+                self.node_rows.fetch_add(1, Ordering::SeqCst);
+            }))
+        }
+    }
+
+    impl Storage for CountingNodeRows {
+        fn ensure_schema<'s, 'f>(&'s self) -> Fut<'f, ()>
+        where
+            's: 'f,
+            Self: 'f,
+        {
+            Storage::ensure_schema(&self.inner)
+        }
+
+        fn upsert_artifact<'s, 'r, 'm, 'f>(
+            &'s self,
+            r: &'r ArtifactRef,
+            m: &'m ArtifactMeta,
+        ) -> Fut<'f, ()>
+        where
+            's: 'f,
+            'r: 'f,
+            'm: 'f,
+            Self: 'f,
+        {
+            Storage::upsert_artifact(&self.inner, r, m)
+        }
+
+        fn get_artifact<'s, 'r, 'f>(&'s self, r: &'r ArtifactRef) -> Fut<'f, ArtifactMeta>
+        where
+            's: 'f,
+            'r: 'f,
+            Self: 'f,
+        {
+            Storage::get_artifact(&self.inner, r)
+        }
+
+        fn delete_artifact<'s, 'r, 'f>(&'s self, r: &'r ArtifactRef) -> Fut<'f, ()>
+        where
+            's: 'f,
+            'r: 'f,
+            Self: 'f,
+        {
+            Storage::delete_artifact(&self.inner, r)
+        }
+
+        fn list_artifacts<'s, 'f>(&'s self) -> Fut<'f, Vec<(ArtifactRef, ArtifactMeta)>>
+        where
+            's: 'f,
+            Self: 'f,
+        {
+            Storage::list_artifacts(&self.inner)
+        }
+
+        fn record_snapshot_version<'s, 'r, 'm, 'f>(
+            &'s self,
+            r: &'r ArtifactRef,
+            mapping: &'m SnapshotVersion,
+        ) -> Fut<'f, ()>
+        where
+            's: 'f,
+            'r: 'f,
+            'm: 'f,
+            Self: 'f,
+        {
+            Storage::record_snapshot_version(&self.inner, r, mapping)
+        }
+
+        fn snapshot_versions<'s, 'r, 'f>(
+            &'s self,
+            r: &'r ArtifactRef,
+        ) -> Fut<'f, Vec<SnapshotVersion>>
+        where
+            's: 'f,
+            'r: 'f,
+            Self: 'f,
+        {
+            Storage::snapshot_versions(&self.inner, r)
+        }
+
+        fn apply<'s, 'f>(&'s self, cs: ChangeSet) -> Fut<'f, ApplyReport>
+        where
+            's: 'f,
+            Self: 'f,
+        {
+            Storage::apply(&self.inner, cs)
+        }
+
+        fn apply_cas<'s, 'f>(
+            &'s self,
+            cs: ChangeSet,
+            expect: CasExpectation,
+        ) -> Fut<'f, ApplyReport>
+        where
+            's: 'f,
+            Self: 'f,
+        {
+            Storage::apply_cas(&self.inner, cs, expect)
+        }
+
+        fn get_node<'s, 'c, 'i, 'f>(&'s self, scope: &'c Scope, id: &'i NodeId) -> Fut<'f, Node>
+        where
+            's: 'f,
+            'c: 'f,
+            'i: 'f,
+            Self: 'f,
+        {
+            Storage::get_node(&self.inner, scope, id)
+        }
+
+        fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+            self.count(Storage::nodes(&self.inner, q))
+        }
+
+        fn nodes_page<'s, 'f>(
+            &'s self,
+            q: NodeQuery,
+            limit: NonZeroU32,
+            after: Option<Cursor>,
+        ) -> Fut<'f, Page<Node>>
+        where
+            's: 'f,
+            Self: 'f,
+        {
+            Storage::nodes_page(&self.inner, q, limit, after)
+        }
+
+        fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+            Storage::edges(&self.inner, q)
+        }
+
+        fn edges_page<'s, 'f>(
+            &'s self,
+            q: EdgeQuery,
+            limit: NonZeroU32,
+            after: Option<Cursor>,
+        ) -> Fut<'f, Page<Edge>>
+        where
+            's: 'f,
+            Self: 'f,
+        {
+            Storage::edges_page(&self.inner, q, limit, after)
+        }
+
+        fn dep_drift<'s, 'r, 'f>(&'s self, r: &'r ArtifactRef) -> Fut<'f, Vec<DriftFinding>>
+        where
+            's: 'f,
+            'r: 'f,
+            Self: 'f,
+        {
+            Storage::dep_drift(&self.inner, r)
+        }
+
+        fn graph_head<'s, 'f>(&'s self, scope: Option<Scope>) -> Fut<'f, GraphHead>
+        where
+            's: 'f,
+            Self: 'f,
+        {
+            Storage::graph_head(&self.inner, scope)
+        }
+
+        fn search<'s, 'f>(&'s self, q: SearchQuery) -> Fut<'f, Page<SearchHit>>
+        where
+            's: 'f,
+            Self: 'f,
+        {
+            Storage::search(&self.inner, q)
+        }
+
+        fn vector(&self) -> Option<&dyn VectorIndex> {
+            Storage::vector(&self.inner)
+        }
+
+        fn node_labels_by_ids(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            snapshot: Option<SnapshotPredicate>,
+        ) -> BoxStream<'_, Result<NodeLabelRow, StorageError>> {
+            self.count(Storage::node_labels_by_ids(
+                &self.inner,
+                scope,
+                ids,
+                snapshot,
+            ))
+        }
+    }
+
+    /// A walk of one hop on a scope of two hundred unrelated nodes reads the
+    /// start, the two nodes it reaches, and the one node past the hop limit
+    /// that tells it the limit cut something: four rows, never the scope.
+    #[tokio::test]
+    async fn a_small_walk_on_a_large_scope_reads_only_the_nodes_it_judges() {
+        let a = artifact();
+        let caller = node(&a, "caller");
+        let hub = node(&a, "hub");
+        let callee = node(&a, "callee");
+        let far = node(&a, "far");
+        let edges = vec![
+            edge(&caller, &hub, "calls"),
+            edge(&hub, &callee, "calls"),
+            edge(&callee, &far, "calls"),
+        ];
+        let mut nodes = vec![caller, hub.clone(), callee, far];
+        nodes.extend((0..200).map(|i| node(&a, &format!("unrelated-{i}"))));
+        let storage = CountingNodeRows {
+            inner: store(nodes, edges).await,
+            node_rows: AtomicUsize::new(0),
+        };
+
+        let sub = neighbourhood(
+            &storage,
+            &Scope::Artifact(a),
+            at1(),
+            std::slice::from_ref(&hub.core.id),
+            &bounds(Direction::Both, 1, 50),
+        )
+        .await
+        .expect("walk");
+
+        assert_eq!(
+            names(&sub),
+            vec![
+                ("hub".into(), 0),
+                ("callee".into(), 1),
+                ("caller".into(), 1)
+            ]
+        );
+        assert!(sub.truncation.depth_limited, "far lies beyond hop 1");
+        assert_eq!(
+            storage.node_rows.load(Ordering::SeqCst),
+            4,
+            "hub, then callee and caller, then far: the walk reads the nodes it judges"
+        );
     }
 }

@@ -775,6 +775,15 @@ impl Storage for StorageAdapter {
         self.0.node_versions_by_ids_at(scope, ids, at)
     }
 
+    fn node_labels_by_ids(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        snapshot: Option<hylla_model::SnapshotPredicate>,
+    ) -> BoxStream<'_, Result<hylla_storage::NodeLabelRow, StorageError>> {
+        self.0.node_labels_by_ids(scope, ids, snapshot)
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,

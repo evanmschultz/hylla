@@ -8,9 +8,12 @@
 //! consumer here that turns an edge into a node id owes that defence.
 //!
 //! A SET, not a point read: `NodeQuery` carries no id filter, so every per-id
-//! existence check is a full scope scan (`hylla-skill`'s `node_exists_at`, and
-//! its production impl in `hylla-mcp/src/tools/skill.rs`). One drain per call
-//! keeps a group of N members at one scan instead of N.
+//! existence check through it is a full scope scan (`hylla-skill`'s
+//! `node_exists_at`, and its production impl in `hylla-mcp/src/tools/skill.rs`).
+//! One drain per call keeps a group of N members at one scan instead of N. A
+//! consumer that knows the few ids it must judge, as a bounded walk does, asks
+//! for those alone through [`open_node_labels_by_ids`], which reads only the
+//! named rows.
 //!
 //! TWO reads, ONE predicate: membership drains `Storage::node_ids` and labels
 //! drain `Storage::nodes`, because a consumer that only tests presence must not
@@ -137,6 +140,40 @@ pub(crate) async fn open_node_labels(
     at: Option<SnapshotPredicate>,
 ) -> Result<HashMap<NodeId, NodeLabel>, SearchError> {
     drain_open_nodes(storage, scope, at).await
+}
+
+/// The ids of `ids` PRESENT at `at` within `scope`, with their labels: the
+/// answer [`open_node_labels`] gives for those ids, read from their own rows
+/// only, so a walk over a few nodes of a large scope pays for those few.
+///
+/// Presence is storage's own rule, the one [`Storage::nodes`] applies; an id
+/// with no row at the pin is absent from the map.
+///
+/// # Errors
+/// Propagates any [`hylla_storage::StorageError`] from the label stream,
+/// including an adapter that cannot read labels by id.
+pub(crate) async fn open_node_labels_by_ids(
+    storage: &dyn Storage,
+    scope: &Scope,
+    ids: &[NodeId],
+    at: Option<SnapshotPredicate>,
+) -> Result<HashMap<NodeId, NodeLabel>, SearchError> {
+    let mut rows = storage.node_labels_by_ids(scope, ids, at);
+    let mut present = HashMap::with_capacity(ids.len());
+    while let Some(row) = rows.next().await {
+        let row = row?;
+        present.insert(
+            row.id,
+            NodeLabel {
+                name: row.name,
+                kind: row.kind,
+                veracity: row
+                    .veracity
+                    .and_then(|v| hylla_model::Veracity::new(v).ok()),
+            },
+        );
+    }
+    Ok(present)
 }
 
 /// Why an edge cannot be drawn: an endpoint is missing from the drawn rows.
