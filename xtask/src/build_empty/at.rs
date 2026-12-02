@@ -4,7 +4,7 @@
 //! symlink after the handle was opened is never followed: the removals stay in the folder judged.
 
 use std::ffi::{CStr, CString, OsStr};
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
@@ -12,11 +12,18 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Component, Path};
 
-use super::{Id, Reopen, Target};
+use super::{Id, Locks, Reopen, Target, on_volume};
+use crate::object_prune::{LOCK_FILES, LockHeld};
 
 /// How every folder is opened: for reading, a folder only, never through a final link.
 const DIR_FLAGS: libc::c_int =
     libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+/// How a lock file is opened: for reading and writing, made when missing, never through a link.
+const LOCK_FLAGS: libc::c_int = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+/// The mode a lock file is made with, before the umask, as std's `OpenOptions` makes one.
+const LOCK_MODE: libc::c_uint = 0o666;
 
 /// Open handles on a target's volume root, its build folder and, when the target is a folder
 /// inside the build folder, on that folder.
@@ -31,7 +38,8 @@ pub(super) struct Handle {
 impl Handle {
     /// Opens `target`'s build folder from its volume root, and the folder inside it the target
     /// names, each without following a link; refuses with [`Reopen::Changed`] when either is not
-    /// the entry judged.
+    /// the entry judged, and with [`Reopen::OtherVolume`] when either is on another volume than
+    /// the volume root (a volume mounted there).
     pub(super) fn open(target: &Target) -> Result<Self, Reopen> {
         let (Some(root), Some(name)) = (target.build.parent(), target.build.file_name()) else {
             return Err(Reopen::Failed(io::Error::other(
@@ -47,6 +55,7 @@ impl Handle {
         let build_name = c_name(name)?;
         let build = open_dir(root.as_raw_fd(), &build_name, "the build folder")?;
         same(&build, target.ids.0, "the build folder")?;
+        on_volume(target.ids.0.0, fstat(&root)?.st_dev as u64, &target.build)?;
         let rel = target.path.strip_prefix(&target.build).map_err(|_| {
             Reopen::Failed(io::Error::other(
                 "the folder named lies outside its build folder",
@@ -61,6 +70,7 @@ impl Handle {
                 "the folder named",
             )?;
             same(&inner, target.ids.1, "the folder named")?;
+            on_volume(target.ids.1.0, target.ids.0.0, &target.path)?;
             Some(inner)
         };
         Ok(Self {
@@ -72,25 +82,93 @@ impl Handle {
         })
     }
 
-    /// Removes `rel`, a path relative to the target, through the handles: a folder whole, a file
-    /// or a symlink itself. An empty `rel` is the whole build folder: it is emptied, then removed
-    /// from the volume root while that name still names it.
-    pub(super) fn remove(&self, rel: &Path) -> Result<(), Reopen> {
-        if rel.as_os_str().is_empty() {
-            empty_at(self.build.as_raw_fd()).map_err(Reopen::Failed)?;
-            match stat_at(self.root.as_raw_fd(), &self.build_name) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(e) => return Err(Reopen::Failed(e)),
-                Ok(st) if id_of(&st) != self.build_id => {
-                    return Err(Reopen::Changed(
-                        "the build folder's name names another entry now".into(),
-                    ));
-                }
-                Ok(_) => {}
-            }
-            return unlink_at(self.root.as_raw_fd(), &self.build_name, libc::AT_REMOVEDIR)
-                .map_err(Reopen::Failed);
+    /// Removes the whole build folder, when the target is the build folder itself: it is
+    /// emptied, then removed from the volume root while that name still names it.
+    pub(super) fn remove_whole(&self) -> Result<(), Reopen> {
+        if self.inner.is_some() {
+            return Err(Reopen::Failed(io::Error::other(
+                "the target is a folder inside its build folder, never removed whole",
+            )));
         }
+        empty_at(self.build.as_raw_fd(), self.build_id.0, Path::new(""))?;
+        match stat_at(self.root.as_raw_fd(), &self.build_name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(Reopen::Failed(e)),
+            Ok(st) if id_of(&st) != self.build_id => {
+                return Err(Reopen::Changed(
+                    "the build folder's name names another entry now".into(),
+                ));
+            }
+            Ok(_) => {}
+        }
+        unlink_at(self.root.as_raw_fd(), &self.build_name, libc::AT_REMOVEDIR)
+            .map_err(Reopen::Failed)
+    }
+
+    /// Removes `rel`, a path relative to the target, through the handles: a folder whole, a file
+    /// or a symlink itself. An empty `rel` names no entry and fails: [`Self::remove_whole`]
+    /// removes the build folder.
+    pub(super) fn remove(&self, rel: &Path) -> Result<(), Reopen> {
+        let names = self.names(rel)?;
+        let Some((last, dirs)) = names.split_last() else {
+            return Err(Reopen::Failed(io::Error::other(
+                "an empty path names no entry to remove",
+            )));
+        };
+        let held = self.open_dirs(dirs).map_err(Reopen::Failed)?;
+        let at = held.last().map_or(self.base(), |f| f.as_raw_fd());
+        remove_at(at, last, self.build_id.0, rel)
+    }
+
+    /// Takes cargo's locks in the folder `rel` inside the target (the target itself when empty):
+    /// each lock file is opened, and made when missing, relative to the handles and never through
+    /// a link. A lock another process holds is [`Locks::Held`].
+    pub(super) fn hold_locks(&self, rel: &Path) -> Result<Vec<fs::File>, Locks> {
+        let names = self.names(rel)?;
+        let dirs = self.open_dirs(&names).map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR | libc::ENOENT) => Locks::Changed(format!(
+                "{} is no longer a folder there ({e})",
+                rel.display()
+            )),
+            _ => Locks::Failed(format!("could not open {}: {e}", rel.display())),
+        })?;
+        let dir = dirs.last().map_or(self.base(), |f| f.as_raw_fd());
+        let mut held = Vec::new();
+        for name in LOCK_FILES {
+            let path = || rel.join(name);
+            let file = open_lock_at(dir, &c_name(OsStr::new(name))?).map_err(|e| {
+                if e.raw_os_error() == Some(libc::ELOOP) {
+                    Locks::Failed(format!(
+                        "{} is a symlink, never cargo's lock file; nothing in this folder is touched",
+                        path().display()
+                    ))
+                } else {
+                    Locks::Failed(format!("could not open {}: {e}", path().display()))
+                }
+            })?;
+            match file.try_lock() {
+                Ok(()) => held.push(file),
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(Locks::Held(LockHeld(path()).to_string()));
+                }
+                Err(fs::TryLockError::Error(e)) => {
+                    return Err(Locks::Failed(format!(
+                        "could not lock {}: {e}",
+                        path().display()
+                    )));
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    /// The folder the target's relative paths start in.
+    fn base(&self) -> RawFd {
+        self.inner.as_ref().unwrap_or(&self.build).as_raw_fd()
+    }
+
+    /// The parts of `rel` as C strings; anything but a plain name fails.
+    fn names(&self, rel: &Path) -> Result<Vec<CString>, Reopen> {
         let mut names = Vec::new();
         for c in rel.components() {
             let Component::Normal(n) = c else {
@@ -101,17 +179,18 @@ impl Handle {
             };
             names.push(c_name(n)?);
         }
-        let Some((last, dirs)) = names.split_last() else {
-            return Ok(());
-        };
-        let base = self.inner.as_ref().unwrap_or(&self.build).as_raw_fd();
+        Ok(names)
+    }
+
+    /// Opens each folder of `dirs` in turn, the first in [`Self::base`], each in the one before,
+    /// never through a link.
+    fn open_dirs(&self, dirs: &[CString]) -> io::Result<Vec<OwnedFd>> {
         let mut held: Vec<OwnedFd> = Vec::new();
         for d in dirs {
-            let at = held.last().map_or(base, |f| f.as_raw_fd());
-            held.push(open_at(at, d, DIR_FLAGS).map_err(Reopen::Failed)?);
+            let at = held.last().map_or(self.base(), |f| f.as_raw_fd());
+            held.push(open_at(at, d, DIR_FLAGS)?);
         }
-        let at = held.last().map_or(base, |f| f.as_raw_fd());
-        remove_at(at, last).map_err(Reopen::Failed)
+        Ok(held)
     }
 }
 
@@ -132,18 +211,22 @@ fn open_dir(at: RawFd, name: &CStr, what: &str) -> Result<OwnedFd, Reopen> {
 
 /// Fails with [`Reopen::Changed`] unless the open `fd` is the entry `id`.
 fn same(fd: &OwnedFd, id: Id, what: &str) -> Result<(), Reopen> {
+    if id_of(&fstat(fd)?) == id {
+        Ok(())
+    } else {
+        Err(Reopen::Changed(format!("{what} is another entry now")))
+    }
+}
+
+/// The status of the open `fd`.
+fn fstat(fd: &OwnedFd) -> Result<libc::stat, Reopen> {
     let mut st = MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `fd` is open for the call and `st` has room for one `struct stat`.
     if unsafe { libc::fstat(fd.as_raw_fd(), st.as_mut_ptr()) } == -1 {
         return Err(Reopen::Failed(io::Error::last_os_error()));
     }
     // SAFETY: fstat returned 0, so it filled `st`.
-    let st = unsafe { st.assume_init() };
-    if id_of(&st) == id {
-        Ok(())
-    } else {
-        Err(Reopen::Changed(format!("{what} is another entry now")))
-    }
+    Ok(unsafe { st.assume_init() })
 }
 
 /// The device and inode in `st`, as std's `MetadataExt` gives them.
@@ -152,26 +235,29 @@ fn id_of(st: &libc::stat) -> Id {
 }
 
 /// Removes `name` in `at`: a folder with everything in it, a file or a link itself. A name gone
-/// already is no error.
-fn remove_at(at: RawFd, name: &CStr) -> io::Result<()> {
+/// already is no error. An entry on another device than `volume`, the build folder's, is
+/// [`Reopen::OtherVolume`] naming `rel`, its path inside the target: nothing in it is removed.
+fn remove_at(at: RawFd, name: &CStr, volume: u64, rel: &Path) -> Result<(), Reopen> {
     let st = match stat_at(at, name) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        other => other?,
+        other => other.map_err(Reopen::Failed)?,
     };
+    on_volume(st.st_dev as u64, volume, rel)?;
     if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-        let sub = open_at(at, name, DIR_FLAGS)?;
-        empty_at(sub.as_raw_fd())?;
+        let sub = open_at(at, name, DIR_FLAGS).map_err(Reopen::Failed)?;
+        empty_at(sub.as_raw_fd(), volume, rel)?;
         drop(sub);
-        unlink_at(at, name, libc::AT_REMOVEDIR)
+        unlink_at(at, name, libc::AT_REMOVEDIR).map_err(Reopen::Failed)
     } else {
-        unlink_at(at, name, 0)
+        unlink_at(at, name, 0).map_err(Reopen::Failed)
     }
 }
 
-/// Removes everything in the open folder `dir`.
-fn empty_at(dir: RawFd) -> io::Result<()> {
-    for name in list_at(dir)? {
-        remove_at(dir, &name)?;
+/// Removes everything in the open folder `dir`, whose path inside the target is `rel`.
+fn empty_at(dir: RawFd, volume: u64, rel: &Path) -> Result<(), Reopen> {
+    for name in list_at(dir).map_err(Reopen::Failed)? {
+        let path = rel.join(OsStr::from_bytes(name.to_bytes()));
+        remove_at(dir, &name, volume, &path)?;
     }
     Ok(())
 }
@@ -250,6 +336,19 @@ fn stat_at(at: RawFd, name: &CStr) -> io::Result<libc::stat> {
     Ok(unsafe { st.assume_init() })
 }
 
+/// Opens the lock file `name` in the folder `at` for reading and writing, making it when
+/// missing and never through a link, as a file.
+fn open_lock_at(at: RawFd, name: &CStr) -> io::Result<fs::File> {
+    // SAFETY: `name` is NUL-terminated and `at` stays open for the call. O_CREAT is given, so
+    // openat reads the mode argument passed.
+    let fd = unsafe { libc::openat(at, name.as_ptr(), LOCK_FLAGS, LOCK_MODE) };
+    if fd == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new descriptor that nothing else owns.
+    Ok(fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
 /// Opens `name` in the folder `at` with `flags`, as an owned descriptor.
 fn open_at(at: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
     // SAFETY: `name` is NUL-terminated and `at` stays open for the call. No flag creates a file,
@@ -323,7 +422,7 @@ mod tests {
         let handle = Handle::open(&target).unwrap();
         let moved = base.join("moved-r");
         swap(&build, &moved, &outside);
-        let got = handle.remove(Path::new(""));
+        let got = handle.remove_whole();
         assert!(matches!(got, Err(Reopen::Changed(_))), "{got:?}");
         keep();
         assert!(!moved.join("debug").exists());
@@ -347,6 +446,75 @@ mod tests {
         keep();
         assert!(!moved.join("debug/deps").exists());
         assert!(moved.join("debug").is_dir());
+    }
+
+    /// A whole tree on one device goes, and an entry on another device stops the removal before
+    /// anything in it goes: the device given stands in for a volume mounted there. An empty
+    /// relative path names nothing.
+    #[test]
+    fn removal_stays_on_the_build_folders_volume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let build = base.join("vol/hylla-build-wt-v");
+        fs::create_dir_all(build.join("debug/deps/a/b")).unwrap();
+        fs::write(build.join("debug/deps/a/b/x"), "x").unwrap();
+        fs::write(build.join("debug/y"), "y").unwrap();
+        let target = Target {
+            ids: (id(&build), id(&build)),
+            build: build.clone(),
+            path: build.clone(),
+            action: Action::Remove,
+        };
+        let handle = Handle::open(&target).unwrap();
+        let got = handle.remove(Path::new(""));
+        assert!(matches!(got, Err(Reopen::Failed(_))), "{got:?}");
+        assert!(build.join("debug/y").is_file());
+
+        let dir = open_at(handle.base(), c"debug", DIR_FLAGS).unwrap();
+        let other = target.ids.0.0.wrapping_add(1);
+        let got = empty_at(dir.as_raw_fd(), other, Path::new("debug"));
+        assert!(
+            matches!(&got, Err(Reopen::OtherVolume(p)) if p.starts_with("debug")),
+            "{got:?}"
+        );
+        assert!(build.join("debug/deps/a/b/x").is_file());
+        assert!(build.join("debug/y").is_file());
+        drop(dir);
+
+        handle.remove(Path::new("debug")).unwrap();
+        assert!(!build.join("debug").exists());
+        fs::create_dir_all(build.join("release/deps")).unwrap();
+        handle.remove_whole().unwrap();
+        assert!(!build.exists());
+    }
+
+    /// Cargo's lock files are made in the folder the handle opened, never through its name once
+    /// that name is swapped for a symlink to an outside folder.
+    #[test]
+    fn locks_are_made_through_the_handle_never_through_a_swapped_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let outside = base.join("outside");
+        fs::create_dir_all(outside.join("debug/deps")).unwrap();
+        let lane = base.join("vol/hylla-build-wt-l");
+        fs::create_dir_all(lane.join("debug/deps")).unwrap();
+        let target = Target {
+            ids: (id(&lane), id(&lane)),
+            build: lane.clone(),
+            path: lane.clone(),
+            action: Action::Empty { whole: true },
+        };
+        let handle = Handle::open(&target).unwrap();
+        let moved = base.join("moved-l");
+        swap(&lane, &moved, &outside);
+        let held = handle.hold_locks(Path::new("debug")).unwrap();
+        assert_eq!(held.len(), LOCK_FILES.len());
+        for name in LOCK_FILES {
+            assert!(moved.join("debug").join(name).is_file(), "{name}");
+            assert!(!outside.join("debug").join(name).exists(), "{name}");
+        }
+        let got = handle.hold_locks(Path::new("gone"));
+        assert!(matches!(got, Err(Locks::Changed(_))), "{got:?}");
     }
 
     /// A name that is a link, or another folder, when the handle is opened is refused.

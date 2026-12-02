@@ -28,6 +28,11 @@ struct FakeDisk {
     fail_remove: HashSet<PathBuf>,
     /// Targets whose folder is another entry by the time they are opened.
     changed: HashSet<PathBuf>,
+    /// When the first path is read by `kind`, the second becomes another entry: a folder renamed
+    /// onto its name during the shape checks.
+    swap_on_read: Option<(PathBuf, PathBuf)>,
+    /// Paths that became another entry, and how many times.
+    swapped: RefCell<HashMap<PathBuf, u64>>,
     log_fails: bool,
     log: RefCell<String>,
     removed: RefCell<Vec<PathBuf>>,
@@ -86,6 +91,11 @@ impl FakeDisk {
 
 impl Disk for FakeDisk {
     fn kind(&self, path: &Path) -> io::Result<Kind> {
+        if let Some((read, swap)) = &self.swap_on_read
+            && path == read
+        {
+            *self.swapped.borrow_mut().entry(swap.clone()).or_default() += 1;
+        }
         let p = self.resolve(path, false, 0)?;
         Ok(match self.nodes.borrow().get(&p) {
             None => Kind::Missing,
@@ -128,7 +138,9 @@ impl Disk for FakeDisk {
     fn id(&self, path: &Path) -> io::Result<Id> {
         use std::hash::{DefaultHasher, Hash as _, Hasher as _};
         let mut h = DefaultHasher::new();
-        self.resolve(path, false, 0)?.hash(&mut h);
+        let p = self.resolve(path, false, 0)?;
+        p.hash(&mut h);
+        self.swapped.borrow().get(&p).hash(&mut h);
         Ok((1, h.finish()))
     }
     fn open_target(&self, target: &Target) -> std::result::Result<Box<dyn Opened + '_>, Reopen> {
@@ -137,13 +149,9 @@ impl Disk for FakeDisk {
                 "the folder named is another entry now".into(),
             ));
         }
-        Ok(Box::new(FakeOpened(self)))
+        Ok(Box::new(FakeOpened(self, target.path.clone())))
     }
-    fn hold_locks(
-        &self,
-        folder: &Path,
-        _create: bool,
-    ) -> std::result::Result<Vec<fs::File>, Locks> {
+    fn hold_locks(&self, folder: &Path) -> std::result::Result<Vec<fs::File>, Locks> {
         match self
             .busy
             .iter()
@@ -173,10 +181,13 @@ impl Disk for FakeDisk {
     }
 }
 
-/// A target the fake opened: it removes by path.
-struct FakeOpened<'a>(&'a FakeDisk);
+/// A target the fake opened, and its folder: it removes by path.
+struct FakeOpened<'a>(&'a FakeDisk, PathBuf);
 
 impl Opened for FakeOpened<'_> {
+    fn hold_locks(&self) -> std::result::Result<Vec<fs::File>, Locks> {
+        self.0.hold_locks(&self.1)
+    }
     fn remove(&self, path: &Path) -> std::result::Result<(), Reopen> {
         let d = self.0;
         if d.fail_remove.contains(path) {
@@ -1327,6 +1338,107 @@ fn a_folder_that_changed_before_it_is_opened_is_refused() {
 }
 
 #[test]
+fn a_folder_renamed_onto_its_name_during_the_shape_checks_is_refused() {
+    // A case name, the argument, the path whose read swaps an entry, and the entry swapped.
+    let cases = [
+        (
+            "a lane, swapped when its marker is read",
+            LANE,
+            "/vol/build/hylla-build-wt-a/.hylla-build-owner",
+            LANE,
+        ),
+        (
+            "a stray, swapped when its tag is read",
+            STRAY,
+            "/vol/gate/other-build/CACHEDIR.TAG",
+            STRAY,
+        ),
+        (
+            "a lane's debug folder, swapped when it is checked to be a folder",
+            "/vol/build/hylla-build-wt-a/debug",
+            "/vol/build/hylla-build-wt-a/debug",
+            "/vol/build/hylla-build-wt-a/debug",
+        ),
+        (
+            "the build folder of a debug folder, swapped when its marker is read",
+            "/vol/build/hylla-build-wt-a/debug",
+            "/vol/build/hylla-build-wt-a/.hylla-build-owner",
+            LANE,
+        ),
+    ];
+    for (case, arg, read, swap) in cases {
+        for delete in [false, true] {
+            let (mut d, open, place) = volume();
+            d.swap_on_read = Some((PathBuf::from(read), PathBuf::from(swap)));
+            let r = one(&d, &open, &place, arg, delete);
+            assert!(
+                !d.swapped.borrow().is_empty(),
+                "{case}: the swap happened during the checks"
+            );
+            assert!(
+                r.lines[0].starts_with(&format!("refused {arg}: it changed while the command ran")),
+                "{case}: {:?}",
+                r.lines
+            );
+            assert_eq!(r.exit_code(), EXIT_REFUSED, "{case}");
+            assert!(d.removed.borrow().is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn removal_never_crosses_onto_another_volume() {
+    let p = Path::new("debug/mnt");
+    let cases = [
+        ("the same device", 7, 7, false),
+        ("another device", 8, 7, true),
+        ("device zero against another", 0, 7, true),
+    ];
+    for (case, dev, volume, refused) in cases {
+        match on_volume(dev, volume, p) {
+            Ok(()) => assert!(!refused, "{case}"),
+            Err(Reopen::OtherVolume(at)) => {
+                assert!(refused, "{case}");
+                assert_eq!(at, p, "{case}: the refusal names the entry");
+            }
+            Err(e) => panic!("{case}: {e:?}"),
+        }
+    }
+    let target = Target {
+        path: PathBuf::from(LANE),
+        action: Action::Empty { whole: true },
+        build: PathBuf::from(LANE),
+        ids: ((7, 1), (7, 1)),
+    };
+    assert_eq!(
+        stop_refusal(&target, Reopen::OtherVolume(p.to_path_buf())),
+        format!(
+            "{LANE}/debug/mnt is on another volume (a volume mounted inside the build folder): nothing on it is removed, and nothing more in the folder"
+        )
+    );
+}
+
+/// The removal by path, where there is no handle removal, refuses an entry on another device
+/// before it removes anything in it, and removes a tree on one device whole.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_removal_by_path_refuses_another_volume_and_removes_one_volume_whole() {
+    use std::os::unix::fs::MetadataExt as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tmp.path().join("debug");
+    put(&tree.join("deps/x"), "x");
+    let dev = fs::symlink_metadata(&tree).unwrap().dev();
+    let got = remove_by_path(&tree, dev.wrapping_add(1));
+    assert!(
+        matches!(&got, Err(Reopen::OtherVolume(p)) if *p == tree),
+        "{got:?}"
+    );
+    assert!(tree.join("deps/x").is_file());
+    remove_by_path(&tree, dev).unwrap();
+    assert!(!tree.exists());
+}
+
+#[test]
 fn the_old_log_is_kept_cut_or_moved_aside_before_the_first_line() {
     let long = "a line\n".repeat(4);
     let cases = [
@@ -1340,10 +1452,12 @@ fn the_old_log_is_kept_cut_or_moved_aside_before_the_first_line() {
     }
 }
 
-/// The real filesystem, with hooks that run when a target is opened and before each removal: the
-/// seam between the judgement and the removals.
+/// The real filesystem, with hooks that run when a target is opened, after it is opened and
+/// before its locks are taken, and before each removal: the seam between the judgement and the
+/// removals.
 struct HookDisk<'a> {
     on_open: &'a dyn Fn(&Target),
+    before_locks: &'a dyn Fn(),
     before_remove: &'a dyn Fn(&Path),
 }
 
@@ -1369,11 +1483,12 @@ impl Disk for HookDisk<'_> {
         (self.on_open)(target);
         Ok(Box::new(HookOpened {
             inner: REAL.open_target(target)?,
+            before_locks: self.before_locks,
             hook: self.before_remove,
         }))
     }
-    fn hold_locks(&self, folder: &Path, create: bool) -> std::result::Result<Vec<fs::File>, Locks> {
-        REAL.hold_locks(folder, create)
+    fn hold_locks(&self, folder: &Path) -> std::result::Result<Vec<fs::File>, Locks> {
+        REAL.hold_locks(folder)
     }
     fn start_log(&self, path: &Path) -> io::Result<Option<String>> {
         REAL.start_log(path)
@@ -1385,10 +1500,15 @@ impl Disk for HookDisk<'_> {
 
 struct HookOpened<'a> {
     inner: Box<dyn Opened + 'a>,
+    before_locks: &'a dyn Fn(),
     hook: &'a dyn Fn(&Path),
 }
 
 impl Opened for HookOpened<'_> {
+    fn hold_locks(&self) -> std::result::Result<Vec<fs::File>, Locks> {
+        (self.before_locks)();
+        self.inner.hold_locks()
+    }
     fn remove(&self, path: &Path) -> std::result::Result<(), Reopen> {
         (self.hook)(path);
         self.inner.remove(path)
@@ -1426,6 +1546,24 @@ fn really_refuses_a_folder_swapped_between_judge_and_remove() {
             "remove",
             false,
         ),
+        (
+            "a lane linked out between its open and its locks",
+            true,
+            "locks",
+            true,
+        ),
+        (
+            "a stray linked out between its open and its locks",
+            false,
+            "locks",
+            true,
+        ),
+        (
+            "a lane replaced by another folder between its open and its locks",
+            true,
+            "locks",
+            false,
+        ),
     ];
     for (case, lane, stage, link) in cases {
         let (_tmp, base, place) = real_volume();
@@ -1460,6 +1598,11 @@ fn really_refuses_a_folder_swapped_between_judge_and_remove() {
                 swap();
             }
         };
+        let before_locks = || {
+            if stage == "locks" {
+                swap();
+            }
+        };
         let before_remove = |_: &Path| {
             if stage == "remove" {
                 swap();
@@ -1467,6 +1610,7 @@ fn really_refuses_a_folder_swapped_between_judge_and_remove() {
         };
         let disk = HookDisk {
             on_open: &on_open,
+            before_locks: &before_locks,
             before_remove: &before_remove,
         };
         let r = run_with(
@@ -1525,6 +1669,7 @@ fn really_appends_each_folder_line_as_it_is_done_and_keeps_other_runs_lines() {
     };
     let disk = HookDisk {
         on_open: &on_open,
+        before_locks: &|| {},
         before_remove: &|_| {},
     };
     let r = run_with(&disk, &FakeOpen::default(), &place, &strays, del(true), 0);

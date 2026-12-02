@@ -287,7 +287,8 @@ passes a thread or job count, and the recipe sets none.
   when it refused one. It refuses the main checkout's warm build (`hylla-build-main` and its
   `-tauri` and `-mobile` siblings) unless `--main-build` is given; the next tool install then
   rebuilds it. A folder swapped or replaced after the checks is refused: removal goes through a
-  handle opened on the build folder. Only `--delete` removes, and each folder's line is appended to
+  handle opened on the build folder. It never removes anything on a volume mounted inside a build
+  folder: it refuses that folder. Only `--delete` removes, and each folder's line is appended to
   `/Volumes/HyllaBuild/build-empty.log` as it is done.
   With `--skip-busy`, a folder a cargo build holds or with a file open is skipped, not refused: it
   prints `skipped <path>: <why>`, does not make the exit 77, and the last line counts the skips. An

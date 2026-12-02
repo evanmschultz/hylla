@@ -29,12 +29,17 @@
 //! the others.
 //!
 //! The judgement records the device and inode of the build folder (the volume root's child) and
-//! of the folder named. A `--delete` run opens the build folder from the volume root without
-//! following a link, checks both against what was judged, and on macOS removes every entry
-//! relative to that open handle (`openat`, `unlinkat`), never through a path; before each removal
-//! both paths are read again by `lstat`. A folder swapped or replaced by a link meanwhile is
-//! refused: "it changed while the command ran". Elsewhere the removal goes by path after the same
-//! re-read, a weaker guard; the tool is made for this Mac's volumes.
+//! of the folder named before its shape checks, and confirms them after. A `--delete` run opens
+//! the build folder from the volume root without following a link, checks both against what was
+//! judged, and on macOS takes cargo's locks and removes every entry relative to that open handle
+//! (`openat`, `unlinkat`), never through a path; after the locks and before each removal both
+//! paths are read again by `lstat`. A folder swapped or replaced by a link meanwhile is refused:
+//! "it changed while the command ran". Elsewhere the locks and the removal go by path after the
+//! same re-read, a weaker guard; the tool is made for this Mac's volumes.
+//!
+//! An entry on another device than the build folder, a volume mounted inside it, is never
+//! entered or removed: the folder is refused ("is on another volume") and nothing more in it is
+//! removed. A build folder on another device than its volume root is refused the same way.
 //!
 //! With `--skip-busy`, a folder that is busy (a cargo build holds its lock, or `lsof` finds a file
 //! open in it) is skipped, not refused: one `skipped` line, and it does not make the exit 77. Every
@@ -142,7 +147,8 @@ pub const USAGE: &str =
     "usage: cargo xtask build-empty <folder>... [--delete] [--skip-busy] [--main-build]
 Each folder is a build folder directly on /Volumes/HyllaBuild or /Volumes/HyllaGate, or its debug,
 release, doc, package, tmp, nextest or target-triple folder. A lane's build folder is emptied and
-keeps its owner marker; a stray one is removed whole. Without --delete nothing is removed. With
+keeps its owner marker; a stray one is removed whole. A folder that holds another volume (a mount)
+is refused. Without --delete nothing is removed. With
 --skip-busy a folder a cargo build holds or with an open file is skipped, not refused. The main
 checkout's warm build (hylla-build-main and its -tauri/-mobile siblings) is freed only with
 --main-build; the next tool install then rebuilds it.";
@@ -171,9 +177,9 @@ pub trait Disk {
     /// Opens `target` for removal: refuses with [`Reopen::Changed`] when its build folder or the
     /// folder itself is no longer what was judged.
     fn open_target(&self, target: &Target) -> std::result::Result<Box<dyn Opened + '_>, Reopen>;
-    /// Takes cargo's locks in each profile folder in or at `folder`; with `create`, missing lock
-    /// files are made.
-    fn hold_locks(&self, folder: &Path, create: bool) -> std::result::Result<Vec<fs::File>, Locks>;
+    /// Takes cargo's locks that exist in each profile folder in or at `folder`, making none: a dry
+    /// run's. A `--delete` run takes them through [`Opened::hold_locks`].
+    fn hold_locks(&self, folder: &Path) -> std::result::Result<Vec<fs::File>, Locks>;
     /// Readies the log at `path` before a run's first line: cuts its oldest half once it passes
     /// [`LOG_LIMIT`], and moves a log that is not UTF-8 aside to [`BAD_LOG_NAME`]. The text is a
     /// line to print when it moved the log aside.
@@ -190,6 +196,9 @@ pub trait Opened {
     /// Removes `path`, inside the target: a folder whole, a file or a symlink itself, never
     /// through a link. The target is checked again first.
     fn remove(&self, path: &Path) -> std::result::Result<(), Reopen>;
+    /// Takes cargo's locks in each profile folder of the target, making a missing lock file only
+    /// inside the folder opened, then checks the target again.
+    fn hold_locks(&self) -> std::result::Result<Vec<fs::File>, Locks>;
 }
 
 /// Why a target could not be opened or a path in it removed.
@@ -197,6 +206,9 @@ pub trait Opened {
 pub enum Reopen {
     /// The build folder or the folder named is no longer what was judged; the text says how.
     Changed(String),
+    /// This entry is on another volume than the build folder (a volume mounted inside it):
+    /// nothing in it is removed. The path is relative to the target, or absolute.
+    OtherVolume(PathBuf),
     /// Another failure.
     Failed(io::Error),
 }
@@ -206,8 +218,20 @@ pub enum Reopen {
 pub enum Locks {
     /// A cargo build holds one; the text names it.
     Held(String),
+    /// The target is no longer what was judged; the text says how.
+    Changed(String),
     /// The locks could not be taken for another reason; the text says why.
     Failed(String),
+}
+
+impl From<Reopen> for Locks {
+    fn from(e: Reopen) -> Self {
+        match e {
+            Reopen::Changed(why) => Self::Changed(why),
+            Reopen::OtherVolume(p) => Self::Failed(format!("{} is on another volume", p.display())),
+            Reopen::Failed(e) => Self::Failed(e.to_string()),
+        }
+    }
 }
 
 /// What the open-file check found in a folder. Twin of `OpenFiles` in
@@ -443,6 +467,13 @@ pub fn judge(
         return Err(MAIN_BUILD_REFUSAL.into());
     }
     let child = root.join(child_name);
+    // The identities are taken before the shape checks and confirmed after them, so a folder
+    // renamed onto the name while it is checked is refused.
+    let id = |p: &Path| {
+        disk.id(p)
+            .map_err(|e| Refusal::from(format!("it could not be read ({e})")))
+    };
+    let ids = (id(&child)?, id(&real)?);
     if !is_kind(disk, &child, Kind::Dir) {
         return Err("it is a file directly under a volume root, never a build folder".into());
     }
@@ -470,11 +501,9 @@ pub fn judge(
             Action::Empty { whole: false }
         }
     };
-    let id = |p: &Path| {
-        disk.id(p)
-            .map_err(|e| Refusal::from(format!("it could not be read ({e})")))
-    };
-    let ids = (id(&child)?, id(&real)?);
+    if (id(&child)?, id(&real)?) != ids {
+        return Err(changed("it is another entry than the one checked").into());
+    }
     match open.check(&real) {
         Open::Clear => Ok(Target {
             path: real,
@@ -627,6 +656,28 @@ fn changed(why: &str) -> String {
     format!("it changed while the command ran ({why}); nothing more in it is removed")
 }
 
+/// The refusal a [`Reopen`] other than a plain failure makes, for a folder in `target`.
+fn stop_refusal(target: &Target, e: Reopen) -> String {
+    match e {
+        Reopen::Changed(why) => changed(&why),
+        Reopen::OtherVolume(p) => format!(
+            "{} is on another volume (a volume mounted inside the build folder): nothing on it is removed, and nothing more in the folder",
+            target.path.join(p).display()
+        ),
+        Reopen::Failed(e) => format!("it could not be read ({e})"),
+    }
+}
+
+/// Fails with [`Reopen::OtherVolume`] naming `path` unless the device `dev` is the build
+/// folder's `volume`: removal never crosses into a volume mounted inside a build folder.
+fn on_volume(dev: u64, volume: u64, path: &Path) -> std::result::Result<(), Reopen> {
+    if dev == volume {
+        Ok(())
+    } else {
+        Err(Reopen::OtherVolume(path.to_path_buf()))
+    }
+}
+
 /// Frees each of `args` (absolute paths), or without `flags.delete` only says what it would free.
 /// `now` is the log's time, in seconds since the Unix epoch.
 pub fn run_with(
@@ -685,23 +736,31 @@ pub fn run_with(
         let opened = if delete {
             match disk.open_target(&target) {
                 Ok(o) => Some(o),
-                Err(Reopen::Changed(why)) => {
-                    run.refuse(&shown_arg, changed(&why).into(), 0);
-                    continue;
-                }
                 Err(Reopen::Failed(e)) => {
                     run.fail(&path, format!("could not open it: {e}"), 0);
+                    continue;
+                }
+                Err(e) => {
+                    run.refuse(&shown_arg, stop_refusal(&target, e).into(), 0);
                     continue;
                 }
             }
         } else {
             None
         };
-        let _locks = match disk.hold_locks(&target.path, delete) {
+        let locks = match &opened {
+            Some(o) => o.hold_locks(),
+            None => disk.hold_locks(&target.path),
+        };
+        let _locks = match locks {
             Ok(locks) => locks,
             Err(Locks::Held(e)) => {
                 let why = format!("a cargo build holds it: {e}");
                 run.refuse(&shown_arg, Refusal { why, busy: true }, 0);
+                continue;
+            }
+            Err(Locks::Changed(why)) => {
+                run.refuse(&shown_arg, changed(&why).into(), 0);
                 continue;
             }
             Err(Locks::Failed(e)) => {
@@ -762,16 +821,13 @@ pub fn run_with(
         run.r.bytes += freed;
         let before = format!("{} GiB freed before it stopped", gib(freed));
         match e {
-            Reopen::Changed(why) => {
-                run.refuse(
-                    &shown_arg,
-                    format!("{}; {before}", changed(&why)).into(),
-                    freed,
-                );
-            }
             Reopen::Failed(e) => {
                 let why = format!("could not remove {}: {e}; {before}", p.display());
                 run.fail(&path, why, freed);
+            }
+            e => {
+                let why = format!("{}; {before}", stop_refusal(&target, e));
+                run.refuse(&shown_arg, why.into(), freed);
             }
         }
     }
@@ -884,32 +940,121 @@ impl Opened for RealOpened {
         })?;
         self.remove_in(rel, path)
     }
+
+    fn hold_locks(&self) -> std::result::Result<Vec<fs::File>, Locks> {
+        still_judged(&self.target)?;
+        let mut held = Vec::new();
+        for folder in lock_folders(&self.target.path) {
+            held.extend(self.lock_in(&folder)?);
+        }
+        still_judged(&self.target)?;
+        Ok(held)
+    }
 }
 
 impl RealOpened {
-    /// Removes `rel`, relative to the open handle on the target.
+    /// Removes `rel`, relative to the open handle on the target: the whole build folder when
+    /// `rel` is empty.
     #[cfg(target_os = "macos")]
     fn remove_in(&self, rel: &Path, _path: &Path) -> std::result::Result<(), Reopen> {
-        self.handle.remove(rel)
+        if rel.as_os_str().is_empty() {
+            self.handle.remove_whole()
+        } else {
+            self.handle.remove(rel)
+        }
     }
 
     /// Removes `path` by its path, after the re-read [`still_judged`] made.
     #[cfg(not(target_os = "macos"))]
     fn remove_in(&self, _rel: &Path, path: &Path) -> std::result::Result<(), Reopen> {
-        remove_by_path(path).map_err(Reopen::Failed)
+        remove_by_path(path, self.target.ids.0.0)
+    }
+
+    /// Takes cargo's locks in the profile folder `folder`, opening and making each lock file
+    /// relative to the open handle, so a folder swapped for a link gets no file made through it.
+    #[cfg(target_os = "macos")]
+    fn lock_in(&self, folder: &Path) -> std::result::Result<Vec<fs::File>, Locks> {
+        let rel = folder.strip_prefix(&self.target.path).map_err(|_| {
+            Locks::Changed(format!(
+                "{} lies outside the folder judged",
+                folder.display()
+            ))
+        })?;
+        self.handle.hold_locks(rel)
+    }
+
+    /// Takes cargo's locks in the profile folder `folder` by its path, with the identities read
+    /// again by `lstat` just before and just after. A change seen after names where lock files
+    /// may have been made. The weaker guard, for a system without the handle removal.
+    #[cfg(not(target_os = "macos"))]
+    fn lock_in(&self, folder: &Path) -> std::result::Result<Vec<fs::File>, Locks> {
+        let check = || -> std::result::Result<(), Locks> {
+            still_judged(&self.target)?;
+            if is_real_dir(folder) {
+                Ok(())
+            } else {
+                Err(Locks::Changed(format!(
+                    "{} is no real folder now",
+                    folder.display()
+                )))
+            }
+        };
+        check()?;
+        let held = hold_cargo_locks(folder, true).map_err(lock_error)?;
+        check().map_err(|e| match e {
+            Locks::Changed(why) => {
+                let at = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+                Locks::Changed(format!(
+                    "{why}; cargo's lock files may have been made in {}",
+                    at.display()
+                ))
+            }
+            other => other,
+        })?;
+        Ok(held)
     }
 }
 
-/// Removes `path` by its path: a folder whole, a file or a symlink itself, never through a final
-/// link. The weaker guard, for a system without the handle removal.
+/// Removes `path` by its path: a folder whole, a file or a symlink itself, never through a link.
+/// Every entry is checked to be on the build folder's `volume` before it is removed or entered.
+/// The weaker guard, for a system without the handle removal: a swap between a check and a
+/// removal is not seen.
 #[cfg(not(target_os = "macos"))]
-fn remove_by_path(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-        // std's remove_dir_all removes a symlink inside the tree without following it.
-        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
+fn remove_by_path(path: &Path, volume: u64) -> std::result::Result<(), Reopen> {
+    let m = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other.map_err(Reopen::Failed)?,
+    };
+    on_volume(m.dev(), volume, path)?;
+    if !m.is_dir() {
+        return fs::remove_file(path).map_err(Reopen::Failed);
+    }
+    for entry in fs::read_dir(path).map_err(Reopen::Failed)? {
+        remove_by_path(&entry.map_err(Reopen::Failed)?.path(), volume)?;
+    }
+    fs::remove_dir(path).map_err(Reopen::Failed)
+}
+
+/// The folders whose cargo locks freeing `folder` holds: `folder` itself when it is a profile
+/// folder, then each profile folder in it, as `build-trim` finds them.
+fn lock_folders(folder: &Path) -> Vec<PathBuf> {
+    let is_profile = ["incremental", "deps", ".fingerprint"]
+        .iter()
+        .any(|s| is_real_dir(&folder.join(s)))
+        || LOCK_FILES.iter().any(|l| folder.join(l).exists());
+    let mut folders = profile_dirs(folder);
+    if is_profile {
+        folders.insert(0, folder.to_path_buf());
+    }
+    folders
+}
+
+/// The [`Locks`] error of [`hold_cargo_locks`].
+fn lock_error(e: anyhow::Error) -> Locks {
+    if e.is::<LockHeld>() {
+        Locks::Held(e.to_string())
+    } else {
+        Locks::Failed(e.to_string())
     }
 }
 
@@ -977,24 +1122,10 @@ impl Disk for RealDisk {
         }))
     }
 
-    fn hold_locks(&self, folder: &Path, create: bool) -> std::result::Result<Vec<fs::File>, Locks> {
-        let is_profile = ["incremental", "deps", ".fingerprint"]
-            .iter()
-            .any(|s| is_real_dir(&folder.join(s)))
-            || LOCK_FILES.iter().any(|l| folder.join(l).exists());
-        let mut folders = profile_dirs(folder);
-        if is_profile {
-            folders.insert(0, folder.to_path_buf());
-        }
+    fn hold_locks(&self, folder: &Path) -> std::result::Result<Vec<fs::File>, Locks> {
         let mut held = Vec::new();
-        for f in &folders {
-            held.extend(hold_cargo_locks(f, create).map_err(|e| {
-                if e.is::<LockHeld>() {
-                    Locks::Held(e.to_string())
-                } else {
-                    Locks::Failed(e.to_string())
-                }
-            })?);
+        for f in lock_folders(folder) {
+            held.extend(hold_cargo_locks(&f, false).map_err(lock_error)?);
         }
         Ok(held)
     }

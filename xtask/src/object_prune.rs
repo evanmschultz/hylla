@@ -485,7 +485,7 @@ fn parse_args(args: &[String]) -> Result<Args> {
 /// The error of [`hold_cargo_locks`] when a cargo build holds a lock, so a caller can tell "busy"
 /// from "could not take the locks".
 #[derive(Debug)]
-pub(crate) struct LockHeld(PathBuf);
+pub(crate) struct LockHeld(pub(crate) PathBuf);
 
 impl std::fmt::Display for LockHeld {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
