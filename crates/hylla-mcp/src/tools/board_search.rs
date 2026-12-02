@@ -734,14 +734,31 @@ impl HyllaServer {
             let started = std::time::Instant::now();
             let reads_before = work.reader_timing();
             let retries_before = work.lock_retry_snapshot();
-            let page = hylla_work::search_board_withholding(
+            let steps = hylla_work::SearchSteps::default();
+            let page = hylla_work::search_board_timed(
                 work,
                 self.settings_db().ok(),
                 self.board_cascade(),
                 request.clone(),
                 withheld.clone(),
+                &steps,
             )
             .await
+            .inspect_err(|refusal| {
+                // A search cut off by its deadline says which steps ended and how long each took.
+                if let BoardSearchRefusal::Work(error) = refusal
+                    && matches!(
+                        **error,
+                        hylla_work::WorkError::SearchDeadlineExceeded { .. }
+                    )
+                {
+                    tracing::warn!(
+                        took = ?started.elapsed(),
+                        steps = %steps,
+                        "a board search ran out of its deadline"
+                    );
+                }
+            })
             .map_err(|e| self.naming_unreadable(e))
             .map_err(|e| self.naming_index_failure(e))
             .map_err(sealing_raw_refusal)?;
@@ -768,6 +785,7 @@ impl HyllaServer {
                     work_reader = %delta,
                     retries_before = ?retries_before,
                     retries_after = ?work.lock_retry_snapshot(),
+                    steps = %steps,
                     "a board search was slow"
                 );
             }

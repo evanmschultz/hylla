@@ -12,23 +12,29 @@
 //! read too ([`hylla_storage::Storage::keyword_prefix_ids`]). The cards the
 //! page returns are read last, for their titles and their questions.
 //!
-//! A page of a keyword search on a file whose index lists its words (Compact)
-//! reads no hit's row to rank: the list says which words a beginning stands
-//! for and which row holds each word in which column, the edges say whose
-//! card, and the index scores each hit; only the page's cards' rows are read
-//! ([`hylla_storage::Storage::keyword_terms_at`]).
+//! A page of a keyword search, and the keyword part of a mixed search, read
+//! no hit's row to rank when the file's index lists its words (Compact). The
+//! list says which words a beginning stands for and which row holds each word
+//! in which column. The edges say whose card, and the index scores each hit.
+//! Only the rows of the page's cards' hits are read, for their reasons
+//! ([`hylla_storage::Storage::keyword_terms_at`]). So a long sentence whose
+//! words most cards hold reads the rows of one page, not of nearly every card.
 //!
 //! Each piece is built as the whole board read builds it ([`Board::read`]),
 //! so both reads give the same answer; `search_board_whole_read` holds them
 //! to that.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
+use std::time::Instant;
 
 use futures::TryStreamExt;
+use futures::future::Either;
 use hylla_model::{Edge, Node, NodeId, NodeQuery, SearchHit, Snapshot, SnapshotPredicate};
 use hylla_settings::SettingsDb;
 use hylla_storage::StorageError;
 
+use super::steps::{Part, SearchStep, SearchSteps};
 use super::{
     Asked, Board, BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, Card, CardKind,
     CardState, KEYWORD_ONE_PAGE_ROWS, MatchField, MatchReason, Piece, best_first, fuse, hit,
@@ -103,6 +109,35 @@ enum Role {
     File,
 }
 
+/// The keyword part ranked from the index's list of its words: each kept
+/// card's score, and what [`WorkGraph::listed_reasons`] needs to read the
+/// reasons of the cards a page shows.
+struct Listed {
+    asked: Asked,
+    sought: BTreeSet<String>,
+    found: Vec<SearchHit>,
+    placed: HashMap<NodeId, (usize, Role)>,
+    scores: BTreeMap<usize, f64>,
+}
+
+impl Listed {
+    /// The scores as a part's ranks, with no reason yet.
+    fn ranked(&self) -> super::Ranked {
+        let mut ranked = super::Ranked::default();
+        for (card, score) in &self.scores {
+            ranked.by_card.insert(*card, (*score, Vec::new()));
+        }
+        ranked
+    }
+}
+
+/// The keyword part of a mixed search: ranked from the index's list of its
+/// words, its reasons read for the page alone, or ranked from every hit's row.
+enum KeywordPart {
+    Listed(Listed),
+    Read(super::Ranked),
+}
+
 /// What one narrow search has read, so far.
 struct Narrow<'a> {
     req: &'a BoardSearch,
@@ -116,6 +151,81 @@ struct Narrow<'a> {
     rows_read: usize,
 }
 
+impl Narrow<'_> {
+    /// What the meaning part reads of this search, copied out so the keyword
+    /// part may write the rest while the meaning part runs.
+    fn sight(&self) -> vector::Sight {
+        vector::Sight::of(self.at, &self.board.cards)
+    }
+
+    /// Takes in what the meaning part read: its rows and its counts.
+    fn take_meaning(
+        &mut self,
+        meant: vector::MeaningRead,
+        report: &mut BoardSearchReport,
+    ) -> super::Ranked {
+        self.rows_read += meant.rows;
+        // Every field named, so a field added to the report is handled here
+        // before this builds.
+        let BoardSearchReport {
+            on_board,
+            not_in_columns,
+            not_in_states,
+            not_matched,
+            metadata_only_hits,
+            embedded_now,
+            not_embedded,
+            not_embedded_yet,
+            newer_than_view,
+            changed_while_embedding,
+            below_threshold,
+            board_rows_read,
+            keyword_hits_read,
+            publication_overrun_ms,
+        } = meant.report;
+        debug_assert!(
+            on_board == 0
+                && not_in_columns == 0
+                && not_in_states == 0
+                && not_matched == 0
+                && metadata_only_hits == 0
+                && embedded_now == 0
+                && changed_while_embedding.is_empty()
+                && board_rows_read == 0
+                && keyword_hits_read == 0
+                && publication_overrun_ms.is_none(),
+            "the meaning part counts only what it is taken in for"
+        );
+        report.not_embedded = not_embedded;
+        report.not_embedded_yet += not_embedded_yet;
+        report.newer_than_view += newer_than_view;
+        report.below_threshold += below_threshold;
+        meant.ranked
+    }
+}
+
+/// Runs the keyword part and the meaning part side by side. A failure surfaces
+/// as it would were the keyword part run first: the keyword part's failure is
+/// returned at once, and the meaning part's waits for the keyword part to end,
+/// whose own failure comes first.
+async fn side_by_side<K, M>(
+    keyword: impl Future<Output = Result<K, WorkError>>,
+    meaning: impl Future<Output = Result<M, WorkError>>,
+) -> Result<(K, M), WorkError> {
+    let keyword = std::pin::pin!(keyword);
+    let meaning = std::pin::pin!(meaning);
+    match futures::future::select(keyword, meaning).await {
+        Either::Left((keyword, meaning)) => {
+            let keyword = keyword?;
+            Ok((keyword, meaning.await?))
+        }
+        Either::Right((meaning, keyword)) => {
+            let keyword = keyword.await?;
+            Ok((keyword, meaning?))
+        }
+    }
+}
+
 impl WorkGraph {
     /// A search with no query, or with `query`, answered exactly as the whole
     /// board read answers it, from the rows it names alone.
@@ -126,7 +236,9 @@ impl WorkGraph {
         vectors: Option<super::Meaning<&BoardVectors>>,
         settings: Option<&SettingsDb>,
         after: Option<(i64, usize)>,
+        steps: &SearchSteps,
     ) -> Result<BoardSearchPage, WorkError> {
+        let narrow_started = Instant::now();
         // The latest write is the pin of every read below, and the mark a
         // cursor carries, so a board changed since refuses it.
         let at = self.high_water().await?;
@@ -171,50 +283,101 @@ impl WorkGraph {
         };
         self.read_cards(&mut narrow, &ahead, waiting.as_ref(), &mut report)
             .await?;
+        if !narrow.req.withheld.is_empty() {
+            // The counts take in rows on withheld cards, which the reply keeps
+            // from its reader.
+            steps.withhold_rows();
+        }
+        steps.read(Part::Narrow, narrow.rows_read);
+        steps.ended(SearchStep::NarrowRead, narrow_started);
         // A page of a keyword search is read from the index where the file
         // lists its words; any other search reads each hit's row.
         let listed = match (query, req.limit) {
             (Some(BoardQuery::Keyword(text)), Some(_)) => {
-                self.listed_keyword_page(&mut narrow, text, offset, &mut report)
-                    .await?
+                let started = Instant::now();
+                let before = narrow.rows_read;
+                let listed = self
+                    .listed_keyword_page(&mut narrow, text, offset, &mut report)
+                    .await?;
+                if listed.is_some() {
+                    steps.read(Part::Keyword, narrow.rows_read - before);
+                    steps.read(Part::KeywordHits, report.keyword_hits_read);
+                    steps.ended(SearchStep::KeywordPart, started);
+                }
+                listed
             }
             _ => None,
         };
+        // The keyword part of a mixed search ranked from the index, whose
+        // reasons are read once the page is known.
+        let mut reasons_left: Option<Listed> = None;
         let (page, total, end) = match listed {
             Some(paged) => paged,
             None => {
                 let ranked = match (query, vectors) {
                     (None, _) => None,
-                    (Some(BoardQuery::Keyword(text)), _) => {
-                        Some(self.narrow_keyword(&mut narrow, text, &mut report).await?)
-                    }
-                    (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
-                        self.narrow_vector(&mut narrow, vectors, text, &mut report)
+                    (Some(BoardQuery::Keyword(text)), _) => Some(
+                        self.timed_keyword(&mut narrow, text, &mut report, steps)
                             .await?,
                     ),
+                    (Some(BoardQuery::Vector(text)), Some(vectors)) => {
+                        let sight = narrow.sight();
+                        let meant = self.narrow_vector(&sight, vectors, text, steps).await?;
+                        Some(narrow.take_meaning(meant, &mut report))
+                    }
                     (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
-                        let keyword = self.narrow_keyword(&mut narrow, text, &mut report).await?;
-                        let vector = self
-                            .narrow_vector(&mut narrow, vectors, text, &mut report)
-                            .await?;
-                        Some(fuse(&narrow.board, keyword, vector, weights)?)
+                        // The meaning part reads none of what the keyword part
+                        // writes, so neither waits on the other.
+                        let sight = narrow.sight();
+                        let (keyword, meant) = side_by_side(
+                            self.timed_mixed_keyword(&mut narrow, text, &mut report, steps),
+                            self.narrow_vector(&sight, vectors, text, steps),
+                        )
+                        .await?;
+                        let vector = narrow.take_meaning(meant, &mut report);
+                        let started = Instant::now();
+                        let keyword = match keyword {
+                            KeywordPart::Listed(listed) => {
+                                let ranked = listed.ranked();
+                                reasons_left = Some(listed);
+                                ranked
+                            }
+                            KeywordPart::Read(ranked) => ranked,
+                        };
+                        let fused = fuse(&narrow.board, keyword, vector, weights)?;
+                        steps.ended(SearchStep::Fuse, started);
+                        Some(fused)
                     }
                     (Some(_), None) => return Err(WorkError::VectorSearchUnavailable),
                 };
                 let matched = matches(&narrow.board, ranked, &mut report);
                 let total = matched.len();
                 let end = page_end(req.limit, offset, total);
-                let page: Vec<_> = matched
+                let mut page: Vec<_> = matched
                     .into_iter()
                     .skip(offset)
                     .take(end.saturating_sub(offset))
                     .collect();
+                if let Some(listed) = &reasons_left {
+                    // The keyword part's rows and time, counted with the rest
+                    // of it.
+                    let started = Instant::now();
+                    let before = narrow.rows_read;
+                    self.listed_reasons(&mut narrow, listed, &mut page).await?;
+                    steps.add(Part::Keyword, narrow.rows_read - before);
+                    steps.extend(SearchStep::KeywordPart, started);
+                }
                 (page, total, end)
             }
         };
         let shown: Vec<usize> = page.iter().map(|(idx, _, _)| *idx).collect();
+        let started = Instant::now();
+        let before = narrow.rows_read;
         self.read_shown(&mut narrow, &shown, waiting.is_none(), &ahead)
             .await?;
+        steps.read(Part::Page, narrow.rows_read - before);
+        steps.read(Part::KeywordHits, report.keyword_hits_read);
+        steps.ended(SearchStep::PageRead, started);
         report.board_rows_read = narrow.rows_read;
         let cards = page
             .into_iter()
@@ -286,6 +449,51 @@ impl WorkGraph {
         Ok(())
     }
 
+    /// [`Self::narrow_keyword`], its time and the rows it read recorded in
+    /// `steps`.
+    async fn timed_keyword(
+        &self,
+        narrow: &mut Narrow<'_>,
+        text: &str,
+        report: &mut BoardSearchReport,
+        steps: &SearchSteps,
+    ) -> Result<super::Ranked, WorkError> {
+        let started = Instant::now();
+        let before = narrow.rows_read;
+        let ranked = self.narrow_keyword(narrow, text, report).await?;
+        steps.read(Part::Keyword, narrow.rows_read - before);
+        steps.read(Part::KeywordHits, report.keyword_hits_read);
+        steps.ended(SearchStep::KeywordPart, started);
+        Ok(ranked)
+    }
+
+    /// The keyword part of a mixed search: from the index's list of its words
+    /// where the file keeps one ([`Self::listed_keyword`]), from every hit's
+    /// row where it does not. Its time and the rows it read are recorded in
+    /// `steps`.
+    ///
+    /// From the list, it carries the list's gap that [`Self::listed_keyword`]
+    /// names. Card edge-compact-keyword-word-list-folding-2026-11-13.
+    async fn timed_mixed_keyword(
+        &self,
+        narrow: &mut Narrow<'_>,
+        text: &str,
+        report: &mut BoardSearchReport,
+        steps: &SearchSteps,
+    ) -> Result<KeywordPart, WorkError> {
+        let started = Instant::now();
+        let before = narrow.rows_read;
+        if let Some(listed) = self.listed_keyword(narrow, text, report).await? {
+            steps.read(Part::Keyword, narrow.rows_read - before);
+            steps.read(Part::KeywordHits, report.keyword_hits_read);
+            steps.ended(SearchStep::KeywordPart, started);
+            return Ok(KeywordPart::Listed(listed));
+        }
+        Ok(KeywordPart::Read(
+            self.timed_keyword(narrow, text, report, steps).await?,
+        ))
+    }
+
     /// Keyword ranking over the pieces the index names, as
     /// [`WorkGraph::keyword`] ranks the whole board's.
     async fn narrow_keyword(
@@ -328,23 +536,9 @@ impl WorkGraph {
     }
 
     /// One page of a keyword search answered as [`Self::narrow_keyword`] and
-    /// [`matches()`] answer it, from the index's list of its words
-    /// ([`hylla_storage::Storage::keyword_terms_at`]) and the edges: which
-    /// words the last word stands for, which cards match, each card's score,
-    /// their order and every count, with no row read. Only the rows of the
-    /// page's cards are read, for its titles and its reasons.
-    ///
-    /// The list holds a word as the index folds it, and the whole board read
-    /// reads it as [`super::words`] folds it. The two agree on every word in
-    /// ASCII; a query word outside it is `None` here, and the rows are read.
-    /// A row's word that the index folds to other letters than `words` does
-    /// (`ș` to `s`, a final `ς` to `σ`, a Devanagari vowel sign split off)
-    /// can still change what the last word stands for, a reason's words or
-    /// whether a hit is counted as metadata alone. Card
-    /// edge-compact-keyword-word-list-folding-2026-11-13.
-    ///
-    /// `None` also when the file keeps no word list, before anything is read
-    /// or counted, so the caller reads the rows instead.
+    /// [`matches()`] answer it, from [`Self::listed_keyword`]: only the rows
+    /// of the page's cards are read, for its titles and its reasons. `None`
+    /// where the index lists no words, before anything is read or counted.
     async fn listed_keyword_page(
         &self,
         narrow: &mut Narrow<'_>,
@@ -352,6 +546,57 @@ impl WorkGraph {
         offset: usize,
         report: &mut BoardSearchReport,
     ) -> Result<Option<Paged>, WorkError> {
+        let Some(listed) = self.listed_keyword(narrow, text, report).await? else {
+            return Ok(None);
+        };
+        let cards = &narrow.board.cards;
+        let mut order: Vec<usize> = listed.scores.keys().copied().collect();
+        order.sort_by(|a, b| {
+            listed.scores[b]
+                .total_cmp(&listed.scores[a])
+                .then_with(|| cards[*a].id.as_str().cmp(cards[*b].id.as_str()))
+        });
+        report.not_matched = cards.iter().filter(|c| c.kept).count() - order.len();
+        let total = order.len();
+        let end = page_end(narrow.req.limit, offset, total);
+        let shown: Vec<usize> = order
+            .into_iter()
+            .skip(offset)
+            .take(end.saturating_sub(offset))
+            .collect();
+        let mut page: Vec<_> = shown
+            .into_iter()
+            .map(|idx| (idx, Some(listed.scores[&idx]), Vec::new()))
+            .collect();
+        self.listed_reasons(narrow, &listed, &mut page).await?;
+        Ok(Some((page, total, end)))
+    }
+
+    /// The keyword part ranked as [`Self::narrow_keyword`] ranks it, from the
+    /// index's list of its words ([`hylla_storage::Storage::keyword_terms_at`])
+    /// and the edges: which words the last word stands for, which cards match,
+    /// each card's score and every count, with no hit's row read. The reasons
+    /// are left for the cards a page shows ([`Self::listed_reasons`]), so the
+    /// rows read follow the page, not the hits.
+    ///
+    /// The list holds a word as the index folds it, and the whole board read
+    /// reads it as [`super::words`] folds it. Both remove accents alike, by
+    /// the index's own table. A query word outside ASCII is `None` here, and
+    /// the rows are read. A row's word that the index lowercases or splits
+    /// otherwise than `words` does (`ſ` to `s`, a final `ς` to `σ`, a
+    /// circled letter or a Devanagari vowel sign split off) can still change
+    /// what the last word stands for, a reason's words or whether a hit is
+    /// counted as metadata alone. Card
+    /// edge-compact-keyword-word-list-folding-2026-11-13.
+    ///
+    /// `None` also when the file keeps no word list, before anything is read
+    /// or counted, so the caller reads the rows instead.
+    async fn listed_keyword(
+        &self,
+        narrow: &mut Narrow<'_>,
+        text: &str,
+        report: &mut BoardSearchReport,
+    ) -> Result<Option<Listed>, WorkError> {
         let asked = Asked::of(text);
         if !asked
             .whole
@@ -438,38 +683,55 @@ impl WorkGraph {
         if narrow.req.every_word {
             by_card.retain(|_, (_, held)| asked.all_held(held));
         }
-        let cards = &narrow.board.cards;
-        let mut order: Vec<usize> = by_card.keys().copied().collect();
-        order.sort_by(|a, b| {
-            by_card[b]
-                .0
-                .total_cmp(&by_card[a].0)
-                .then_with(|| cards[*a].id.as_str().cmp(cards[*b].id.as_str()))
-        });
-        report.not_matched = cards.iter().filter(|c| c.kept).count() - order.len();
-        let total = order.len();
-        let end = page_end(narrow.req.limit, offset, total);
-        let shown: Vec<usize> = order
+        let scores = by_card
             .into_iter()
-            .skip(offset)
-            .take(end.saturating_sub(offset))
+            .map(|(card, (score, _))| (card, score))
             .collect();
-        let on_page: HashSet<usize> = shown.iter().copied().collect();
+        Ok(Some(Listed {
+            asked,
+            sought,
+            found,
+            placed,
+            scores,
+        }))
+    }
+
+    /// Adds to each card of `page` that the keyword part ranks the keyword
+    /// reasons [`Self::listed_keyword`] left out, ahead of any reason it holds
+    /// already, and sorts them best
+    /// first, as [`fuse`] and [`matches()`] order a card's reasons. Only the
+    /// rows of the page's cards' hits are read.
+    async fn listed_reasons(
+        &self,
+        narrow: &mut Narrow<'_>,
+        listed: &Listed,
+        page: &mut [(usize, Option<f64>, Vec<MatchReason>)],
+    ) -> Result<(), WorkError> {
+        // A card the keyword part left out, by `every_word`, holds no keyword
+        // reason, though the meaning part may still bring it to the page.
+        let on_page: HashSet<usize> = page
+            .iter()
+            .map(|(idx, _, _)| *idx)
+            .filter(|idx| listed.scores.contains_key(idx))
+            .collect();
         let mut ranked = self
-            .page_reasons(narrow, &found, &placed, &on_page, &asked, &sought)
+            .page_reasons(
+                narrow,
+                &listed.found,
+                &listed.placed,
+                &on_page,
+                &listed.asked,
+                &listed.sought,
+            )
             .await?;
-        let page = shown
-            .into_iter()
-            .map(|idx| {
-                let (score, mut reasons) = ranked
-                    .by_card
-                    .remove(&idx)
-                    .unwrap_or((by_card[&idx].0, Vec::new()));
-                best_first(&mut reasons);
-                (idx, Some(score), reasons)
-            })
-            .collect();
-        Ok(Some((page, total, end)))
+        for (idx, _, reasons) in page {
+            if let Some((_, mut keyword)) = ranked.by_card.remove(idx) {
+                keyword.append(reasons);
+                *reasons = keyword;
+            }
+            best_first(reasons);
+        }
+        Ok(())
     }
 
     /// The reasons of the cards `on_page`, read from the rows of their hits

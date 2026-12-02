@@ -54,7 +54,11 @@ use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 mod entries;
 mod entry_page;
+mod fold;
 mod narrow;
+mod steps;
+
+pub use steps::{SearchRows, SearchStep, SearchSteps};
 
 pub use entries::{EntriesFound, EntryWords};
 pub use entry_page::{EntryAsk, EntryPage, EntryPageError, EntryShown};
@@ -614,24 +618,24 @@ fn checked_scan(
     Ok(hits)
 }
 
-/// The words of `text` as the match check compares them: maximal runs of
-/// letters and digits, lowercased, accents folded as the full-text index
-/// folds them.
+/// The words of `text` as the match check compares them: the words the
+/// full-text index holds for it ([`fold`]).
 fn words(text: &str) -> BTreeSet<String> {
     // Repeated body words need normalization only once, not once per occurrence.
-    text.split(|c: char| !c.is_alphanumeric())
+    text.split(|c: char| !fold::in_word(c))
         .filter(|word| !word.is_empty())
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .map(|word| word.to_lowercase().chars().map(unaccent).collect())
+        .map(fold::fold)
+        .filter(|word| !word.is_empty())
         .collect()
 }
 
 /// [`words`] in the order they are written, repeats kept.
 fn word_list(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
+    text.split(|c: char| !fold::in_word(c))
+        .map(fold::fold)
         .filter(|w| !w.is_empty())
-        .map(|w| w.to_lowercase().chars().map(unaccent).collect())
         .collect()
 }
 
@@ -648,7 +652,11 @@ struct Asked {
 impl Asked {
     fn of(text: &str) -> Self {
         let mut list = word_list(text);
-        let typing = text.chars().last().is_some_and(char::is_alphanumeric);
+        // Typing when the text ends inside a word that holds a letter or digit.
+        let typing = text
+            .rsplit(|c: char| !fold::in_word(c))
+            .next()
+            .is_some_and(|last| !fold::fold(last).is_empty());
         let prefix = if typing { list.pop() } else { None };
         Self {
             whole: list.into_iter().collect(),
@@ -685,34 +693,6 @@ impl Asked {
                 .prefix
                 .as_ref()
                 .is_none_or(|p| held.iter().any(|w| w.starts_with(p.as_str())))
-    }
-}
-
-/// A lowercase Latin letter without its accent. The index removes accents,
-/// so a check that kept them would turn away hits the index rightly found;
-/// folding more letters than the index does only ever keeps a hit.
-fn unaccent(c: char) -> char {
-    match c {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
-        'ď' | 'đ' => 'd',
-        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
-        'ĥ' | 'ħ' => 'h',
-        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
-        'ĵ' => 'j',
-        'ķ' => 'k',
-        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
-        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
-        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
-        'ŕ' | 'ŗ' | 'ř' => 'r',
-        'ś' | 'ŝ' | 'ş' | 'š' => 's',
-        'ţ' | 'ť' | 'ŧ' => 't',
-        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
-        'ŵ' => 'w',
-        'ý' | 'ÿ' | 'ŷ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        other => other,
     }
 }
 
@@ -972,7 +952,23 @@ impl WorkGraph {
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
     ) -> Result<BoardSearchPage, WorkError> {
-        self.search_board_before(req, vectors.map(Meaning::Ready), settings, None)
+        self.search_board_timed(req, vectors, settings, &SearchSteps::default())
+            .await
+    }
+
+    /// [`search_board_deciding`](Self::search_board_deciding), recording in
+    /// `steps` how long each step took and the rows each part read.
+    ///
+    /// # Errors
+    /// As [`search_board_deciding`](Self::search_board_deciding).
+    pub async fn search_board_timed(
+        &self,
+        req: &BoardSearch,
+        vectors: Option<&BoardVectors>,
+        settings: Option<&SettingsDb>,
+        steps: &SearchSteps,
+    ) -> Result<BoardSearchPage, WorkError> {
+        self.search_board_before(req, vectors.map(Meaning::Ready), settings, None, steps)
             .await
     }
 
@@ -1007,8 +1003,14 @@ impl WorkGraph {
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
     ) -> Result<BoardSearchPage, WorkError> {
-        self.stage_search_board(req, vectors.map(Meaning::Ready), settings, Read::Whole)
-            .await
+        self.stage_search_board(
+            req,
+            vectors.map(Meaning::Ready),
+            settings,
+            Read::Whole,
+            &SearchSteps::default(),
+        )
+        .await
     }
 
     pub(crate) async fn search_board_before(
@@ -1017,8 +1019,9 @@ impl WorkGraph {
         vectors: Option<Meaning<&BoardVectors>>,
         settings: Option<&SettingsDb>,
         deadline: Option<SearchDeadline>,
+        steps: &SearchSteps,
     ) -> Result<BoardSearchPage, WorkError> {
-        let staged = self.stage_search_board(req, vectors, settings, Read::Narrow);
+        let staged = self.stage_search_board(req, vectors, settings, Read::Narrow, steps);
         match deadline {
             Some(deadline) => deadline.run(staged).await,
             None => staged.await,
@@ -1035,11 +1038,13 @@ impl WorkGraph {
         vectors: Option<Meaning<&BoardVectors>>,
         settings: Option<&SettingsDb>,
         read: Read,
+        steps: &SearchSteps,
     ) -> Result<BoardSearchPage, WorkError> {
         let mut tries = 1;
         loop {
+            steps.restart();
             match self
-                .stage_search_board_once(req, vectors, settings, read)
+                .stage_search_board_once(req, vectors, settings, read, steps)
                 .await
             {
                 Err(error) if pin_outrun(&error) && tries < PIN_TRIES => tries += 1,
@@ -1054,6 +1059,7 @@ impl WorkGraph {
         vectors: Option<Meaning<&BoardVectors>>,
         settings: Option<&SettingsDb>,
         read: Read,
+        steps: &SearchSteps,
     ) -> Result<BoardSearchPage, WorkError> {
         let offset = match &req.after {
             Some(raw) => Some(parse_cursor(raw)?),
@@ -1069,7 +1075,7 @@ impl WorkGraph {
         }
         if matches!(read, Read::Narrow) {
             return self
-                .stage_narrow(req, req.query.as_ref(), vectors, settings, offset)
+                .stage_narrow(req, req.query.as_ref(), vectors, settings, offset, steps)
                 .await;
         }
         let head = self.head().await?;
@@ -1100,7 +1106,7 @@ impl WorkGraph {
                     .await?,
             ),
             (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
-                self.vector(&head, &board, vectors, text, &mut report)
+                self.vector(&head, &board, vectors, text, &mut report, steps)
                     .await?,
             ),
             (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
@@ -1108,7 +1114,7 @@ impl WorkGraph {
                     .keyword(&head, &board, text, req.every_word, &mut report)
                     .await?;
                 let vector = self
-                    .vector(&head, &board, vectors, text, &mut report)
+                    .vector(&head, &board, vectors, text, &mut report, steps)
                     .await?;
                 Some(fuse(&board, keyword, vector, weights)?)
             }
@@ -1253,8 +1259,12 @@ impl WorkGraph {
         text: &str,
         k: NonZeroU32,
         rows: usize,
+        steps: &SearchSteps,
     ) -> Result<Meaning<(&'a BoardVectors, Vec<SearchHit>)>, WorkError> {
-        let query = vectors.embed_query(text).await?;
+        let query = steps
+            .time(SearchStep::EmbedCall, vectors.embed_query(text))
+            .await?;
+        let scan_started = std::time::Instant::now();
         let (scan_matches, hits) = if let Some(file) = &vectors.graph().file {
             let hits = file
                 .board_vector_snapshot(
@@ -1278,6 +1288,7 @@ impl WorkGraph {
                 .await?,
             )
         };
+        steps.ended(SearchStep::VectorScan, scan_started);
         #[cfg(test)]
         if let Some(pause) = &self.after_vector_scan {
             pause.hits.set(hits.clone()).expect("one scan per fixture");
@@ -1321,6 +1332,7 @@ impl WorkGraph {
         meaning: Meaning<&BoardVectors>,
         text: &str,
         report: &mut BoardSearchReport,
+        steps: &SearchSteps,
     ) -> Result<Ranked, WorkError> {
         let scanned = match meaning {
             Meaning::Ready(vectors) => {
@@ -1330,7 +1342,7 @@ impl WorkGraph {
                     .ok()
                     .and_then(NonZeroU32::new)
                     .ok_or(WorkError::BoardTooLargeForVectorScan { rows })?;
-                self.scan_meaning(vectors, text, k, rows).await?
+                self.scan_meaning(vectors, text, k, rows, steps).await?
             }
             Meaning::Pending { comments } => Meaning::Pending { comments },
         };
