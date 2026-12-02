@@ -11,8 +11,8 @@
 //! Light checks run here: in process, or as a plain command. Every heavy one (clippy, nextest, a
 //! vitest folder run) goes through the run service client, one at a time, each under a new key.
 //! Each hosted job, or part of one, that this command does not run is one `LEFT` line with the
-//! reason. It never runs the Tauri suites, the real-app, WebDriver or browser suites, the macOS job
-//! as such, mutation, coverage or a whole-workspace round.
+//! reason. It never runs the Tauri suites, the real-app, WebDriver or browser suites, a whole vitest
+//! suite, the macOS job as such, mutation, coverage or a whole-workspace round.
 
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -38,6 +38,27 @@ const FOUNDATION: &str = "hylla-foundation";
 const DENIED_EXIT: i32 = 77;
 /// The two hosts the dependency scans fetch from; either unreachable means offline.
 const ONLINE_PROBES: [&str; 2] = ["https://api.osv.dev/", "https://github.com/"];
+
+/// The words of a cfg predicate, spaces removed, that only a Linux build compiles.
+const LINUX_ONLY: [&str; 3] = [
+    r#"target_os="linux""#,
+    r#"not(target_os="macos")"#,
+    r#"not(target_vendor="apple")"#,
+];
+/// What opens a cfg predicate in Rust source or a manifest's target table.
+const CFG_OPENERS: [&str; 3] = ["cfg(", "cfg_attr(", "cfg!("];
+/// The app files that set biome's version or its rules: a change to one is checked over the whole
+/// app, as the hosted job checks it.
+const BIOME_CONFIG: [&str; 4] = [
+    "app/biome.json",
+    "app/biome.jsonc",
+    "app/package.json",
+    "app/pnpm-lock.yaml",
+];
+/// nextest's exit code (`NO_TESTS_RUN`) and its error words when a filter selects no test. The
+/// hosted jobs pass `--no-tests=warn`, which the run service refuses, so this run reads them.
+const NEXTEST_NO_TESTS_EXIT: i32 = 4;
+const NEXTEST_NO_TESTS: &str = "no tests to run";
 
 const USAGE: &str = "usage: cargo xtask check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]";
 
@@ -127,6 +148,29 @@ fn first_step_name(label: &str) -> String {
     format!("{kind}-{}", manifest_graph(&words))
 }
 
+/// Whether `text` holds a cfg predicate that only a Linux build compiles. A predicate ends at its
+/// closing parenthesis, or at a character no predicate holds.
+fn linux_only(text: &str) -> bool {
+    let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    CFG_OPENERS.iter().any(|opener| {
+        flat.match_indices(opener).any(|(i, _)| {
+            let mut depth = 1;
+            let inner: String = flat[i + opener.len()..]
+                .chars()
+                .take_while(|c| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    depth > 0 && !matches!(c, ']' | ';' | '{' | '}')
+                })
+                .collect();
+            LINUX_ONLY.iter().any(|g| inner.contains(g))
+        })
+    })
+}
+
 fn is_cargo_input(path: &str) -> bool {
     let file = path.rsplit('/').next().unwrap_or(path);
     matches!(file, "Cargo.toml" | "Cargo.lock")
@@ -207,13 +251,14 @@ fn vitest_folders(project: &str, files: &BTreeSet<String>) -> (Vec<String>, Vec<
 }
 
 /// The checks `p` (the plan of `changed`) asks for, in `root`. `mac` is what the hosted
-/// `mac-crates` job would test, by package name.
+/// `mac-crates` job would test, by package name. `read` gives a changed file's text, when it has one.
 pub fn derive(
     root: &Path,
     pkgs: &Packages,
     p: &Plan,
     changed: &[String],
     mac: &[String],
+    read: &dyn Fn(&str) -> Option<String>,
 ) -> Derived {
     let selection = gate_map::job_selection(p);
     let on = |job: &str| selection.iter().any(|(j, r)| *j == job && r.is_ok());
@@ -288,7 +333,11 @@ pub fn derive(
         }
         let mut parts: Vec<&str> = Vec::new();
         if let Some(why) = &everything {
-            parts.push("clippy of every other workspace package");
+            parts.push(if clippy.is_empty() {
+                "clippy of every workspace package"
+            } else {
+                "clippy of every other workspace package"
+            });
             parts.push("the workspace rustdoc check");
             leave(
                 &mut left,
@@ -319,8 +368,9 @@ pub fn derive(
     }
 
     if on("test") {
+        // The gate's default filter runs no foundation test, so a run of it here finds none.
         let names: Vec<String> = if everything.is_some() {
-            mine.clone()
+            mine.iter().filter(|n| *n != FOUNDATION).cloned().collect()
         } else {
             gate_map::test_packages(pkgs, p)
                 .split(' ')
@@ -339,8 +389,9 @@ pub fn derive(
                 &mut left,
                 "test",
                 format!(
-                    "the tests of every other workspace package, in six partitions: the plan \
-                     selects every job ({why})"
+                    "the tests of every {}workspace package, in six partitions: the plan selects \
+                     every job ({why})",
+                    if names.is_empty() { "" } else { "other " }
                 ),
             );
         }
@@ -386,6 +437,7 @@ pub fn derive(
             "no font sources or declared font packages",
             no_fonts::check,
         ));
+        let biome_whole = changed.iter().any(|c| BIOME_CONFIG.contains(&c.as_str()));
         let app_files: Vec<String> = changed
             .iter()
             .filter(|c| c.starts_with("app/") && !c.starts_with("app/src-tauri/"))
@@ -405,6 +457,19 @@ pub fn derive(
                         .map_or("tsconfig", |c| c.trim_end_matches(".json"));
                     checks.push(Check {
                         name: format!("typecheck-{}", slug(config)),
+                        how: How::Light(Cmd {
+                            program,
+                            args,
+                            cwd,
+                            probe: None,
+                        }),
+                    });
+                }
+                // A change to biome's version or rules can fail a file no one changed.
+                Some("biome") if biome_whole => {
+                    let verb = args.first().cloned().unwrap_or_default();
+                    checks.push(Check {
+                        name: format!("biome-{verb}"),
                         how: How::Light(Cmd {
                             program,
                             args,
@@ -451,17 +516,21 @@ pub fn derive(
         for (project, v) in [("app", &p.app), ("mobile", &p.mobile)] {
             match v {
                 Vitest::None => {}
-                Vitest::Full => match &everything {
-                    Some(why) => leave(
-                        &mut left,
-                        "frontend-unit",
-                        format!("the {project} suite whole: the plan selects every job ({why})"),
-                    ),
-                    None => checks.push(Check {
-                        name: format!("vitest-{project}"),
-                        how: How::Heavy(words(&["vitest", project, "run"])),
-                    }),
-                },
+                // A builder runs no whole front-end suite: the hosted gate does.
+                Vitest::Full => leave(
+                    &mut left,
+                    "frontend-unit",
+                    match &everything {
+                        Some(why) => format!(
+                            "the {project} suite whole (`vitest {project} run`): the plan selects \
+                             every job ({why})"
+                        ),
+                        None => format!(
+                            "the {project} suite whole (`vitest {project} run`): a builder runs no \
+                             whole front-end suite"
+                        ),
+                    },
+                ),
                 Vitest::Related(files) => {
                     let (folders, outside) = vitest_folders(project, files);
                     if !folders.is_empty() {
@@ -533,6 +602,28 @@ pub fn derive(
             &mut left,
             "e2e",
             "no hosted pull-request job runs it: the nightly does, or `cargo xtask ci-job e2e` here"
+                .to_owned(),
+        );
+    }
+    for c in changed {
+        let rust = c.ends_with(".rs") || c.rsplit('/').next() == Some("Cargo.toml");
+        if rust && read(c).is_some_and(|text| linux_only(&text)) {
+            leave(
+                &mut left,
+                "linux-only",
+                format!("code in {c}: this Mac does not compile it"),
+            );
+        }
+    }
+    if checks
+        .iter()
+        .any(|c| matches!(&c.how, How::Heavy(argv) if argv.first().is_some_and(|w| w == "cargo")))
+    {
+        leave(
+            &mut left,
+            "workspace-features",
+            "the whole-workspace feature set: a -p build can resolve a shared dependency's \
+             features differently"
                 .to_owned(),
         );
     }
@@ -832,7 +923,8 @@ pub fn failing_lines(log: &str) -> Vec<String> {
 pub enum Outcome {
     Pass(String),
     Fail(String, Vec<String>),
-    Skip(String),
+    /// Not checked here: why, and how to get the tool when a local one is missing.
+    Skip(String, Option<String>),
     /// The service refused the command: its exact words.
     Refused(String),
 }
@@ -856,10 +948,10 @@ fn run_one(
                     .collect(),
             ),
         },
-        How::Online(_) if !*online.get_or_insert_with(|| edge.online()) => Outcome::Skip(format!(
-            "offline: {} did not answer",
-            ONLINE_PROBES.join(" or ")
-        )),
+        How::Online(_) if !*online.get_or_insert_with(|| edge.online()) => Outcome::Skip(
+            format!("offline: {} did not answer", ONLINE_PROBES.join(" or ")),
+            None,
+        ),
         How::Light(c) | How::Online(c) => {
             if let Some(probe) = &c.probe {
                 let asked = Cmd {
@@ -868,11 +960,14 @@ fn run_one(
                     ..c.clone()
                 };
                 if !edge.light(&asked).is_ok_and(|(ok, _)| ok) {
-                    return Outcome::Skip(format!(
-                        "`{} {}` fails: the tool is not installed here",
-                        c.program.display(),
-                        probe.join(" ")
-                    ));
+                    return Outcome::Skip(
+                        format!(
+                            "`{} {}` fails: the tool is not installed here",
+                            c.program.display(),
+                            probe.join(" ")
+                        ),
+                        Some(how_to_get(c)),
+                    );
                 }
             }
             match edge.light(c) {
@@ -880,9 +975,10 @@ fn run_one(
                 Ok((false, tail)) => {
                     Outcome::Fail("here".to_owned(), tail.lines().map(str::to_owned).collect())
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    Outcome::Skip(format!("{} is not installed here", c.program.display()))
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Outcome::Skip(
+                    format!("{} is not installed here", c.program.display()),
+                    Some(how_to_get(c)),
+                ),
                 Err(e) => Outcome::Fail(format!("cannot start it: {e}"), Vec::new()),
             }
         }
@@ -891,11 +987,19 @@ fn run_one(
             Ok((exit, lines)) => match parse_service(exit, &lines) {
                 ServiceEnd::Ended { id, ok: true, .. } => Outcome::Pass(id),
                 ServiceEnd::Ended { id, exit, log, .. } => {
-                    let mut detail = vec![format!("log: {}", log.display())];
-                    if let Some(text) = edge.read(&log) {
-                        detail.extend(failing_lines(&text));
+                    let text = edge.read(&log);
+                    let no_tests = exit == NEXTEST_NO_TESTS_EXIT
+                        && argv.get(1).is_some_and(|w| w == "nextest")
+                        && text
+                            .as_deref()
+                            .is_some_and(|t| t.contains(NEXTEST_NO_TESTS));
+                    if no_tests {
+                        Outcome::Pass(format!("{id}: no tests in the reached crates"))
+                    } else {
+                        let mut detail = vec![format!("log: {}", log.display())];
+                        detail.extend(text.as_deref().map(failing_lines).unwrap_or_default());
+                        Outcome::Fail(format!("{id} failed exit {exit}"), detail)
                     }
-                    Outcome::Fail(format!("{id} failed exit {exit}"), detail)
                 }
                 ServiceEnd::Denied(words) => Outcome::Refused(words),
                 ServiceEnd::Unknown(why) => Outcome::Fail(why, Vec::new()),
@@ -904,8 +1008,29 @@ fn run_one(
     }
 }
 
+/// How to get the tool `c` needs: the hint of the job tool that probes it the same way.
+fn how_to_get(c: &Cmd) -> String {
+    let probe: Vec<&str> = c.probe.iter().flatten().map(String::as_str).collect();
+    let program = c.program.to_string_lossy();
+    ci_job::JOBS
+        .iter()
+        .flat_map(|j| j.tools.iter())
+        .find(|t| match &t.probe {
+            ci_job::Probe::Runs(p, a) | ci_job::Probe::Reports(p, a, _) => {
+                *p == program && *a == probe.as_slice()
+            }
+            ci_job::Probe::File(f) => c.program.ends_with(f),
+            _ => false,
+        })
+        .map_or_else(
+            || format!("install {}", c.program.display()),
+            |t| t.hint.to_owned(),
+        )
+}
+
 /// Runs `checks` one at a time, writing a line as each ends, then the LEFT lines and the total.
-/// The exit code: 0 only when nothing failed or was refused.
+/// The exit code: 0 only when nothing failed or was refused, and no check skipped for a tool
+/// missing here: a run that checked nothing is not green.
 pub fn execute(
     edge: &mut dyn Edge,
     root: &Path,
@@ -922,7 +1047,8 @@ pub fn execute(
     {
         bail!("check-mine: the run service client is not at {HEAVY_CLIENT}; nothing ran");
     }
-    let (mut passed, mut failed) = (0, 0);
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    let mut missing: Vec<(String, String)> = Vec::new();
     let mut online: Option<bool> = None;
     for check in &derived.checks {
         let key = key_for(&check.name, salt);
@@ -935,7 +1061,13 @@ pub fn execute(
                 passed += 1;
                 writeln!(out, "PASS {name}  {secs}s  {info}")?;
             }
-            Outcome::Skip(why) => writeln!(out, "SKIP {name}  {secs}s  {why}")?,
+            Outcome::Skip(why, get) => {
+                skipped += 1;
+                writeln!(out, "SKIP {name}  {secs}s  {why}")?;
+                if let Some(get) = get {
+                    missing.push((name.clone(), get.clone()));
+                }
+            }
             Outcome::Fail(info, detail) => {
                 failed += 1;
                 writeln!(out, "FAIL {name}  {secs}s  {info}")?;
@@ -958,12 +1090,23 @@ pub fn execute(
     for (job, why) in &derived.left {
         writeln!(out, "LEFT {job}  0s  left to GitHub: {job}: {why}")?;
     }
+    for (name, get) in &missing {
+        writeln!(
+            out,
+            "check-mine: NOT GREEN: {name} checked nothing, its tool is missing here: {get}"
+        )?;
+    }
     writeln!(
         out,
-        "check-mine: {passed} passed, {failed} failed, {} left to GitHub",
+        "check-mine: {passed} passed, {failed} failed, {skipped} skipped (not checked here), {} \
+         left to GitHub",
         derived.left.len()
     )?;
-    Ok(if failed == 0 { 0 } else { 1 })
+    Ok(if failed == 0 && missing.is_empty() {
+        0
+    } else {
+        1
+    })
 }
 
 /// `check`'s line in `--list`.
@@ -1006,8 +1149,16 @@ fn keep_only(derived: &mut Derived, only: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `cargo xtask check-mine`. Returns the exit code.
-pub fn run(root: &Path, args: &[String]) -> Result<i32> {
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+struct Opts {
+    base: String,
+    list: bool,
+    fail_fast: bool,
+    only: Vec<String>,
+}
+
+fn parse(args: &[String]) -> Result<Opts> {
     let mut base = DEFAULT_BASE.to_owned();
     let mut list = false;
     let mut fail_fast = false;
@@ -1034,8 +1185,28 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             other => bail!("check-mine: unexpected argument '{other}'\n{USAGE}"),
         }
     }
-    let mb = ci_job::git(root, &["merge-base", "HEAD", &base])?
-        .with_context(|| format!("check-mine: no merge-base between HEAD and {base}"))?;
+    Ok(Opts {
+        base,
+        list,
+        fail_fast,
+        only,
+    })
+}
+
+/// `cargo xtask check-mine`. Returns the exit code.
+pub fn run(root: &Path, args: &[String]) -> Result<i32> {
+    let Opts {
+        base,
+        list,
+        fail_fast,
+        only,
+    } = parse(args)?;
+    let mb = ci_job::git(root, &["merge-base", "HEAD", &base])?.with_context(|| {
+        format!(
+            "check-mine: no merge-base between HEAD and {base}: fetch it (git fetch origin) or \
+             name another with --base; nothing ran"
+        )
+    })?;
     let head = ci_job::git(root, &["rev-parse", "HEAD"])?.context("check-mine: no HEAD")?;
     let untracked = gate_map::untracked_paths(root)?;
     let mut set: BTreeSet<String> = gate_map::changed_paths(root, &mb)?.into_iter().collect();
@@ -1055,7 +1226,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             .collect(),
         _ => Vec::new(),
     };
-    let mut derived = derive(root, &pkgs, &p, &changed, &mac);
+    let read = |c: &str| std::fs::read_to_string(root.join(c)).ok();
+    let mut derived = derive(root, &pkgs, &p, &changed, &mac, &read);
     keep_only(&mut derived, &only)?;
 
     println!(
@@ -1125,7 +1297,18 @@ mod tests {
 
     /// The checks of `changed`; `lock` is what the root lock's change reaches, when it changed.
     fn derived(changed: &[&str], lock: Option<&[&str]>) -> Derived {
-        let pkgs = pkgs();
+        derived_with(&pkgs(), changed, lock, &[], |_| {})
+    }
+
+    /// The checks of `changed` over `pkgs`, each of `files` read as its text, after `adjust`
+    /// changes the plan.
+    fn derived_with(
+        pkgs: &Packages,
+        changed: &[&str],
+        lock: Option<&[&str]>,
+        files: &[(&str, &str)],
+        adjust: impl FnOnce(&mut Plan),
+    ) -> Derived {
         let changed = strings(changed);
         let delta = RootDelta {
             lock: lock.map_or_else(
@@ -1135,8 +1318,15 @@ mod tests {
             manifest: Err("not changed".to_owned()),
             native_at_base: None,
         };
-        let p = gate_map::plan_with(&pkgs, &changed, gate_map::READS, &delta, None);
-        derive(&root(), &pkgs, &p, &changed, &[])
+        let mut p = gate_map::plan_with(pkgs, &changed, gate_map::READS, &delta, None);
+        adjust(&mut p);
+        let read = |c: &str| {
+            files
+                .iter()
+                .find(|(f, _)| *f == c)
+                .map(|(_, t)| (*t).to_owned())
+        };
+        derive(&root(), pkgs, &p, &changed, &[], &read)
     }
 
     fn heavy_of<'a>(d: &'a Derived, name: &str) -> Option<&'a [String]> {
@@ -1163,6 +1353,8 @@ mod tests {
         what: &'static str,
         changed: &'static [&'static str],
         lock: Option<&'static [&'static str]>,
+        /// The text of a changed file, when the case reads one.
+        files: &'static [(&'static str, &'static str)],
         everything: bool,
         has: &'static [&'static str],
         lacks: &'static [&'static str],
@@ -1185,6 +1377,7 @@ mod tests {
             what: "a leaf crate: its format, its clippy and the tests of it and its dependents",
             changed: &["crates/a/src/lib.rs"],
             lock: None,
+            files: &[],
             everything: false,
             has: &[
                 "lint-constitution-check",
@@ -1235,15 +1428,15 @@ mod tests {
                         "--no-fail-fast",
                     ],
                 ),
-                ("vitest-mobile", &["vitest", "mobile", "run"]),
             ],
             light: &[],
-            left: &["lint"],
+            left: &["lint", "frontend-unit", "workspace-features"],
         },
         Case {
             what: "a root lock change: the licence check, the duplicate scans and the scanners",
             changed: &["Cargo.lock"],
             lock: Some(&["a"]),
+            files: &[],
             everything: false,
             has: &[
                 "licences",
@@ -1285,15 +1478,15 @@ mod tests {
                         "--no-fail-fast",
                     ],
                 ),
-                ("vitest-mobile", &["vitest", "mobile", "run"]),
             ],
             light: &[],
-            left: &["lint"],
+            left: &["lint", "frontend-unit", "workspace-features"],
         },
         Case {
             what: "docs only: no cargo run, the doc checks",
             changed: &["docs/notes.md"],
             lock: None,
+            files: &[],
             everything: false,
             has: &["doc-counts", "doc-foundation"],
             lacks: &[
@@ -1311,6 +1504,7 @@ mod tests {
             what: "an app file: the type check, biome on that file, vitest of its folder",
             changed: &["app/src/main.tsx"],
             lock: None,
+            files: &[],
             everything: false,
             has: &[
                 "typecheck-tsconfig",
@@ -1319,10 +1513,7 @@ mod tests {
                 "no-font-sources",
             ],
             lacks: &["clippy", "tests"],
-            heavy: &[
-                ("vitest-app", &["vitest", "app", "run", "src/"]),
-                ("vitest-mobile", &["vitest", "mobile", "run"]),
-            ],
+            heavy: &[("vitest-app", &["vitest", "app", "run", "src/"])],
             light: &[
                 (
                     "biome-lint",
@@ -1350,6 +1541,7 @@ mod tests {
             what: "an xtask gate file: every job selected, xtask's own lint and tests here",
             changed: &["xtask/src/gate_map.rs"],
             lock: None,
+            files: &[],
             everything: true,
             has: &[
                 "lint-constitution-check",
@@ -1398,14 +1590,82 @@ mod tests {
                 "frontend-unit",
                 "tauri-suites",
                 "e2e",
+                "workspace-features",
             ],
+        },
+        Case {
+            what: "linux-only code in a changed file: left to GitHub, which builds it",
+            changed: &["crates/a/src/lib.rs"],
+            lock: None,
+            files: &[(
+                "crates/a/src/lib.rs",
+                "#[cfg(target_os = \"linux\")]\nfn only_there() {}\n",
+            )],
+            everything: false,
+            has: &["unused-deps-workspace"],
+            lacks: &[],
+            heavy: &[
+                (
+                    "clippy",
+                    &[
+                        "cargo",
+                        "clippy",
+                        "--locked",
+                        "--all-targets",
+                        "--all-features",
+                        "-p",
+                        "a",
+                        "-p",
+                        "b",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ],
+                ),
+                (
+                    "tests",
+                    &[
+                        "cargo",
+                        "nextest",
+                        "run",
+                        "--locked",
+                        "--all-features",
+                        "-p",
+                        "a",
+                        "-p",
+                        "b",
+                        "-p",
+                        "xtask",
+                        "-E",
+                        "(package(=a) | package(=b) | package(=xtask)) & not group(=timing)",
+                        "--no-fail-fast",
+                    ],
+                ),
+            ],
+            light: &[],
+            left: &["lint", "frontend-unit", "workspace-features", "linux-only"],
+        },
+        Case {
+            what: "biome's config: biome over the whole app, as the hosted job runs it",
+            changed: &["app/biome.json"],
+            lock: None,
+            files: &[],
+            everything: false,
+            has: &["typecheck-tsconfig"],
+            lacks: &[],
+            heavy: &[],
+            light: &[
+                ("biome-lint", &["lint", "."]),
+                ("biome-format", &["format", "."]),
+            ],
+            left: &["lint", "frontend-static", "frontend-unit", "e2e"],
         },
     ];
 
     #[test]
     fn each_change_gets_the_checks_the_hosted_plan_selects() {
         for case in CASES {
-            let d = derived(case.changed, case.lock);
+            let d = derived_with(&pkgs(), case.changed, case.lock, case.files, |_| {});
             let what = case.what;
             let names: Vec<&str> = d.checks.iter().map(|c| c.name.as_str()).collect();
             assert_eq!(
@@ -1575,6 +1835,8 @@ mod tests {
         online: bool,
         answers: Vec<(Option<i32>, Vec<String>)>,
         failing: Vec<&'static str>,
+        /// Programs that are not installed: starting one fails as not found.
+        missing: Vec<&'static str>,
         log: Option<String>,
         calls: Vec<String>,
     }
@@ -1594,6 +1856,9 @@ mod tests {
         }
         fn light(&mut self, cmd: &Cmd) -> std::io::Result<(bool, String)> {
             self.calls.push(format!("light {}", cmd.args.join(" ")));
+            if self.missing.iter().any(|m| cmd.program == Path::new(m)) {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
             let failing = self.failing.iter().any(|f| cmd.args.iter().any(|a| a == f));
             Ok((!failing, "lint error here".to_owned()))
         }
@@ -1672,7 +1937,7 @@ mod tests {
             out,
             "FAIL clippy  0s  r7 failed exit 101\n    log: /runs/r7/output.log\n    error: unused \
              variable: `x`\nPASS tests  0s  r8\nLEFT e2e  0s  left to GitHub: e2e: no hosted \
-             job\ncheck-mine: 1 passed, 1 failed, 1 left to GitHub\n"
+             job\ncheck-mine: 1 passed, 1 failed, 0 skipped (not checked here), 1 left to GitHub\n"
         );
         assert_eq!(
             fake.calls,
@@ -1750,6 +2015,12 @@ mod tests {
         let (code, out) = ran(&mut fake, &offline, false);
         assert_eq!(code, 0, "{out}");
         assert!(out.starts_with("SKIP deps-osv  0s  offline: "), "{out}");
+        assert!(
+            out.ends_with(
+                "check-mine: 0 passed, 0 failed, 1 skipped (not checked here), 0 left to GitHub\n"
+            ),
+            "{out}"
+        );
         assert!(fake.calls.is_empty());
         // A light command that fails shows the end of its output.
         let mut fake = Fake {
@@ -1761,7 +2032,8 @@ mod tests {
         assert_eq!(code, 1);
         assert_eq!(
             out,
-            "FAIL deps-osv  0s  here\n    lint error here\ncheck-mine: 0 passed, 1 failed, 0 left to GitHub\n"
+            "FAIL deps-osv  0s  here\n    lint error here\ncheck-mine: 0 passed, 1 failed, 0 skipped (not \
+             checked here), 0 left to GitHub\n"
         );
     }
 
@@ -1776,5 +2048,377 @@ mod tests {
                 "thread 'a' panicked at src/a.rs:1:1"
             ])
         );
+    }
+
+    #[test]
+    fn a_cfg_that_only_linux_compiles_is_found() {
+        let cases = [
+            (
+                "a linux item",
+                "#[cfg(target_os = \"linux\")]\nfn f() {}\n",
+                true,
+            ),
+            (
+                "not macOS",
+                "#[cfg(not(target_os = \"macos\"))]\nmod other;\n",
+                true,
+            ),
+            (
+                "not Apple, split over lines",
+                "#[cfg(all(\n    unix,\n    not(target_vendor = \"apple\")\n))]\nfn f() {}\n",
+                true,
+            ),
+            (
+                "a cfg_attr",
+                "#[cfg_attr(target_os = \"linux\", path = \"l.rs\")]\n",
+                true,
+            ),
+            ("a cfg! call", "if cfg!(target_os = \"linux\") {}\n", true),
+            (
+                "a manifest's target table",
+                "[target.'cfg(target_os = \"linux\")'.dependencies]\nx = \"1\"\n",
+                true,
+            ),
+            (
+                "a macOS item",
+                "#[cfg(target_os = \"macos\")]\nfn f() {}\n",
+                false,
+            ),
+            ("no cfg", "fn f() {}\n", false),
+            (
+                "the words outside any cfg",
+                "let g = r#\"target_os=\"linux\"\"#;\nconst O: [&str; 1] = [\"cfg(\"];\n",
+                false,
+            ),
+        ];
+        for (what, text, want) in cases {
+            assert_eq!(linux_only(text), want, "{what}");
+        }
+        // This file names the words only outside a cfg, so a change to it is no linux-only code.
+        let own = std::fs::read_to_string(root().join("xtask/src/check_mine.rs")).expect("read");
+        assert!(!linux_only(&own));
+    }
+
+    #[test]
+    fn a_missing_local_tool_skips_says_how_to_get_it_and_is_not_green() {
+        let shear = Check {
+            name: "unused-deps-workspace".to_owned(),
+            how: How::Light(Cmd {
+                program: "cargo".into(),
+                args: strings(&["shear", "--locked"]),
+                cwd: "/lane".into(),
+                probe: Some(strings(&["shear", "--version"])),
+            }),
+        };
+        let tsc = Check {
+            name: "typecheck-tsconfig".to_owned(),
+            how: How::Light(Cmd {
+                program: "/lane/app/node_modules/.bin/tsc".into(),
+                args: strings(&["--noEmit"]),
+                cwd: "/lane/app".into(),
+                probe: None,
+            }),
+        };
+        let cases: [(&str, Check, Fake, &str, &str); 2] = [
+            (
+                "the version probe fails",
+                shear,
+                Fake {
+                    failing: vec!["--version"],
+                    ..Fake::default()
+                },
+                "SKIP unused-deps-workspace  0s  `cargo shear --version` fails: the tool is not \
+                 installed here\n",
+                "cargo install --locked cargo-shear --version =1.14.1",
+            ),
+            (
+                "the program is not found",
+                tsc,
+                Fake {
+                    missing: vec!["/lane/app/node_modules/.bin/tsc"],
+                    ..Fake::default()
+                },
+                "SKIP typecheck-tsconfig  0s  /lane/app/node_modules/.bin/tsc is not installed \
+                 here\n",
+                "cd app && pnpm install --frozen-lockfile",
+            ),
+        ];
+        for (what, check, mut fake, skip, get) in cases {
+            let name = check.name.clone();
+            let d = Derived {
+                everything: None,
+                checks: vec![check],
+                left: Vec::new(),
+            };
+            let (code, out) = ran(&mut fake, &d, false);
+            assert_eq!(code, 1, "{what}: {out}");
+            assert!(out.starts_with(skip), "{what}: {out}");
+            let not_green = format!(
+                "check-mine: NOT GREEN: {name} checked nothing, its tool is missing here: "
+            );
+            let line = out
+                .lines()
+                .find(|l| l.starts_with(&not_green))
+                .unwrap_or_default();
+            assert!(line.contains(get), "{what}: {out}");
+            assert!(
+                out.ends_with(
+                    "check-mine: 0 passed, 0 failed, 1 skipped (not checked here), 0 left to \
+                     GitHub\n"
+                ),
+                "{what}: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_selection_with_no_tests_passes_as_github_would() {
+        let no_tests = "error: no tests to run\n(hint: use `--no-tests` to customize)\n";
+        /// What, the run's words, its exit code, its log, the line it prints.
+        type NoTestsCase = (
+            &'static str,
+            &'static [&'static str],
+            i32,
+            Option<&'static str>,
+            &'static str,
+        );
+        let cases: [NoTestsCase; 4] = [
+            (
+                "nextest found no test",
+                &["cargo", "nextest", "run", "--locked"],
+                4,
+                Some(no_tests),
+                "PASS tests  0s  r5: no tests in the reached crates\n",
+            ),
+            (
+                "another tool's exit 4",
+                &["cargo", "clippy", "--locked"],
+                4,
+                Some(no_tests),
+                "FAIL tests  0s  r5 failed exit 4\n",
+            ),
+            (
+                "exit 4 with other words",
+                &["cargo", "nextest", "run", "--locked"],
+                4,
+                Some("error: something else\n"),
+                "FAIL tests  0s  r5 failed exit 4\n",
+            ),
+            (
+                "the log cannot be read",
+                &["cargo", "nextest", "run", "--locked"],
+                4,
+                None,
+                "FAIL tests  0s  r5 failed exit 4\n",
+            ),
+        ];
+        for (what, argv, exit, log, want) in cases {
+            let mut fake = Fake {
+                ready: true,
+                answers: vec![(Some(1), vec![format!("heavy: r5 failed exit {exit}")])],
+                log: log.map(str::to_owned),
+                ..Fake::default()
+            };
+            let d = Derived {
+                everything: None,
+                checks: vec![heavy_check("tests", argv)],
+                left: Vec::new(),
+            };
+            let (code, out) = ran(&mut fake, &d, false);
+            assert!(out.starts_with(want), "{what}: {out}");
+            assert_eq!(code, i32::from(want.starts_with("FAIL")), "{what}: {out}");
+        }
+    }
+
+    #[test]
+    fn the_command_line_is_read_or_refused_with_its_reason() {
+        let ok = |base: &str, list: bool, fail_fast: bool, only: &[&str]| Opts {
+            base: base.to_owned(),
+            list,
+            fail_fast,
+            only: strings(only),
+        };
+        let cases: Vec<(&str, &[&str], Result<Opts, &str>)> = vec![
+            ("nothing", &[], Ok(ok(DEFAULT_BASE, false, false, &[]))),
+            (
+                "--list",
+                &["--list"],
+                Ok(ok(DEFAULT_BASE, true, false, &[])),
+            ),
+            (
+                "--only one",
+                &["--only", "clippy"],
+                Ok(ok(DEFAULT_BASE, false, false, &["clippy"])),
+            ),
+            (
+                "--only several, by commas and again",
+                &[
+                    "--only",
+                    "clippy,tests",
+                    "--only",
+                    "licences",
+                    "--fail-fast",
+                ],
+                Ok(ok(
+                    DEFAULT_BASE,
+                    false,
+                    true,
+                    &["clippy", "tests", "licences"],
+                )),
+            ),
+            (
+                "--base",
+                &["--base", "main"],
+                Ok(ok("main", false, false, &[])),
+            ),
+            (
+                "--base with nothing",
+                &["--base"],
+                Err("--base needs a revision"),
+            ),
+            (
+                "--only with nothing",
+                &["--only"],
+                Err("--only needs a check name"),
+            ),
+            (
+                "an unknown flag",
+                &["--fast"],
+                Err("unexpected argument '--fast'"),
+            ),
+        ];
+        for (what, args, want) in cases {
+            match (parse(&strings(args)), want) {
+                (Ok(got), Ok(want)) => assert_eq!(got, want, "{what}"),
+                (Err(e), Err(want)) => assert!(e.to_string().contains(want), "{what}: {e}"),
+                (got, want) => panic!("{what}: {got:?}, want {want:?}"),
+            }
+        }
+        assert!(
+            parse(&strings(&["--fast"]))
+                .expect_err("unknown")
+                .to_string()
+                .ends_with(USAGE)
+        );
+    }
+
+    #[test]
+    fn run_refuses_before_any_check_when_it_cannot_plan_or_select() {
+        let root = root();
+        let err = run(
+            &root,
+            &strings(&["--base", "refs/heads/check-mine-no-such-rev"]),
+        )
+        .expect_err("no merge-base");
+        assert!(
+            err.to_string().contains(
+                "no merge-base between HEAD and refs/heads/check-mine-no-such-rev: fetch it"
+            ),
+            "{err}"
+        );
+        assert!(err.to_string().ends_with("nothing ran"), "{err}");
+        let err = run(
+            &root,
+            &strings(&["--base", "HEAD", "--list", "--only", "no-such-check"]),
+        )
+        .expect_err("unknown check");
+        let words = err.to_string();
+        assert!(
+            words.contains("--only no-such-check: this change has no such check; it has "),
+            "{words}"
+        );
+        assert!(words.contains("fmt-workspace"), "{words}");
+        assert_eq!(
+            run(&root, &strings(&["--base", "HEAD", "--list"])).expect("lists"),
+            0
+        );
+    }
+
+    #[test]
+    fn a_related_file_outside_every_folder_is_left_whole() {
+        let d = derived_with(&pkgs(), &["app/src/main.tsx"], None, &[], |p| {
+            p.app = Vitest::Related(
+                ["app/src/main.tsx", "app/vite.config.ts", "docs/x.ts"]
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+            );
+        });
+        assert_eq!(
+            heavy_of(&d, "vitest-app"),
+            Some(strings(&["vitest", "app", "run", "src/"]).as_slice())
+        );
+        let why: Vec<&str> = d
+            .left
+            .iter()
+            .filter(|(j, _)| j == "frontend-unit")
+            .map(|(_, w)| w.as_str())
+            .collect();
+        assert!(
+            why.iter().any(|w| w.starts_with("app: ")
+                && w.ends_with(", and every test of app/vite.config.ts docs/x.ts")),
+            "{why:?}"
+        );
+        let mut files = BTreeSet::new();
+        files.insert("app/top.ts".to_owned());
+        assert_eq!(
+            vitest_folders("app", &files),
+            (Vec::new(), strings(&["app/top.ts"]))
+        );
+    }
+
+    #[test]
+    fn the_whole_gate_says_what_it_left_and_runs_no_foundation_tests() {
+        let mut with_foundation = pkgs();
+        with_foundation
+            .0
+            .push(pkg(FOUNDATION, "crates/hylla-foundation/", &[]));
+        /// What, the changed paths, the packages tested here, the start of lint's and test's LEFT.
+        type WholeCase = (
+            &'static str,
+            &'static [&'static str],
+            Option<&'static [&'static str]>,
+            &'static str,
+            &'static str,
+        );
+        let cases: [WholeCase; 2] = [
+            (
+                "no package owns the change",
+                &["rust-toolchain.toml"],
+                None,
+                "clippy of every workspace package",
+                "the tests of every workspace package",
+            ),
+            (
+                "the foundation and xtask changed",
+                &[
+                    "xtask/src/gate_map.rs",
+                    "crates/hylla-foundation/src/lib.rs",
+                ],
+                Some(&["xtask"]),
+                "clippy of every other workspace package",
+                "the tests of every other workspace package",
+            ),
+        ];
+        for (what, changed, tests, lint, test) in cases {
+            let d = derived_with(&with_foundation, changed, None, &[], |_| {});
+            assert!(d.everything.is_some(), "{what}");
+            let left = |job: &str| {
+                d.left
+                    .iter()
+                    .find(|(j, _)| j == job)
+                    .map(|(_, w)| w.clone())
+                    .unwrap_or_default()
+            };
+            assert!(left("lint").starts_with(lint), "{what}: {}", left("lint"));
+            assert!(left("test").starts_with(test), "{what}: {}", left("test"));
+            let names: Option<Vec<String>> = heavy_of(&d, "tests").map(|argv| {
+                argv.windows(2)
+                    .filter(|w| w[0] == "-p")
+                    .map(|w| w[1].clone())
+                    .collect()
+            });
+            assert_eq!(names, tests.map(strings), "{what}");
+        }
     }
 }

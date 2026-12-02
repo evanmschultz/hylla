@@ -288,7 +288,7 @@ fn main() -> Result<()> {
                  [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
                  |gate-proof [--docs-only|--install-script|--tooling] <commit> | gate-proof --hosted <host/owner/name> <commit>\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\
-                 |check-mine [--base <rev>] [--list] [--only <check>...] [--fail-fast]\
+                 |check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]\
                  |nightly-timer <install [--holder <operator>]|remove|status>>",
                 other.unwrap_or("<none>")
             );
