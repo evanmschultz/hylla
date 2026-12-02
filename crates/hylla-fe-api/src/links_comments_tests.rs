@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::tests::{World, world_on};
 use super::*;
+use crate::work_board::kanban_card;
 
 /// A first page of 50 comments for `query`, searched across the board, written
 /// on a new public card, with neither filter.

@@ -81,8 +81,8 @@ pub use ended_holder::{
     EndedCard, EndedHolder, EndedMarks, EndedReceivers, NoNotice, ended_notice, ended_receivers,
 };
 pub use head::{
-    BoardHead, BoardOrder, CardAt, CursorAdvance, CursorWake, FullReadReason, RecipientCursor,
-    SavedOrders, WorkHead, added_order,
+    BoardHead, BoardOrder, CardAt, CardBoard, CardBoardRead, CardPlace, CursorAdvance, CursorWake,
+    FullReadReason, RecipientCursor, SavedOrders, WorkHead, added_order,
 };
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
