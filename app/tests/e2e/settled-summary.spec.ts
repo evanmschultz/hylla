@@ -264,6 +264,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "fold-bars.ts": "not-readiness",
   "fonts.spec.ts": "not-readiness",
   "graph-canvas.spec.ts": "not-readiness",
+  "graph-code-flow.spec.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),
   "graph-nav-breakpoints.spec.ts": "not-readiness",
   "graph-reachable.spec.ts": "not-readiness",
