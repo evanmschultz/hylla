@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
-use bage::parser::{Adapter, Lang, Node as MdNode, ParseError, ParserPort as BageParserPort};
+use bage::parser::{Adapter, Lang, Node as MdNode, ParseError, ParserPort as BageParserPort, Tree};
 use bage::region::hash_region;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
@@ -74,6 +74,13 @@ pub enum DocBuildError<E: std::error::Error + Send + Sync + 'static> {
     /// The registry's store-backed slot lookup failed.
     #[error("slot registry lookup failed: {0}")]
     Registry(#[source] E),
+    /// bage could not read the links of the parsed Markdown.
+    #[error("links of {path}: {source}")]
+    Links {
+        path: Utf8PathBuf,
+        #[source]
+        source: bage::inspect::InspectError,
+    },
 }
 
 /// The nodes/edges one markdown file's [`DocBuilder::build_file`] call
@@ -85,6 +92,8 @@ pub struct DocBuildOutput {
     pub nodes: Vec<Node>,
     /// `contains` (structural) and `renamed-to` (alias) edges.
     pub edges: Vec<Edge>,
+    /// Each heading section's node id, in the order of the sections built.
+    pub section_ids: Vec<NodeId>,
 }
 
 /// Builds a markdown section chain against a store-backed slot registry —
@@ -263,6 +272,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
             resolved_ids.push(id);
         }
 
+        out.section_ids = resolved_ids;
         Ok(out)
     }
 }
@@ -309,10 +319,16 @@ pub(crate) fn sections_in(
     src: &[u8],
 ) -> Result<Vec<MarkdownSection>, ParseError> {
     let tree = parser.parse(Lang::Markdown, src)?;
+    Ok(sections_of_tree(&tree, src))
+}
+
+/// Every heading section of `tree`, the Markdown `src` parsed, in source
+/// order.
+pub(crate) fn sections_of_tree(tree: &Tree, src: &[u8]) -> Vec<MarkdownSection> {
     let mut sections = Vec::new();
     let mut counters: HashMap<Option<usize>, u32> = HashMap::new();
     collect_sections(&tree.root, src, None, &mut counters, &mut sections);
-    Ok(sections)
+    sections
 }
 
 /// One Markdown heading section discovered by [`collect_sections`]: its

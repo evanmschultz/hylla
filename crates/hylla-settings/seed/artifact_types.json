@@ -6,7 +6,8 @@
       "covers": [
         "go", "typescript", "tsx", "javascript", "python", "rust", "json", "html", "css",
         "yaml", "toml", "xml", "makefile", "bash", "markdown", "dockerfile",
-        "github-actions", "lockfile", "dotenv", "jsonl"
+        "github-actions", "lockfile", "dotenv", "jsonl", "ruby", "sql", "ini", "requirements",
+        "zsh", "powershell", "gomod", "proto", "rst", "just", "svelte", "vue", "astro"
       ],
       "splitter": "lines",
       "split_max_chars": 4000,
@@ -25,6 +26,14 @@
             "go", "typescript", "tsx", "javascript", "python", "rust", "java", "c", "cpp",
             "csharp", "ruby", "json", "html", "css", "yaml", "toml", "xml", "makefile", "bash",
             "markdown", "dockerfile", "github-actions", "lockfile", "dotenv", "jsonl"
+          ]
+        },
+        {
+          "description": "A code repository: its languages, plus the config, docs and build files beside them.",
+          "covers": [
+            "go", "typescript", "tsx", "javascript", "python", "rust", "json", "html", "css",
+            "yaml", "toml", "xml", "makefile", "bash", "markdown", "dockerfile",
+            "github-actions", "lockfile", "dotenv", "jsonl"
           ]
         }
       ]

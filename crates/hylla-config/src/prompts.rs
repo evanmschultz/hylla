@@ -67,8 +67,8 @@ use crate::provenance::Resolved;
 /// `Lang::Markdown` alone — so they take markdown's own kinds. The paged spine
 /// (`doc.Doc`/`doc.Page`/`doc.Chunk`) is what a paper ingests as.
 ///
-/// The text routes a declared file rule picks (DL-386) — the opt-in
-/// plain-text split, `.jsonl` and an env template — each take a file kind
+/// The text routes a declared file rule picks — the plain-text split for a
+/// text file with no parser, `.jsonl` and an env template — each take a file kind
 /// and a piece kind of their own, since a size-cut chunk, a JSON record and a
 /// documented variable ask different things of a summary.
 pub const PROMPT_TAXONOMY_DEFAULTS_TOML: &str = r#"

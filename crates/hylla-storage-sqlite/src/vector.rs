@@ -934,6 +934,36 @@ fn node_embeddings_table_present(tx: &Connection) -> Result<bool, SqliteError> {
     Ok(present)
 }
 
+/// "This identity has a vector row whose window holds `?5`", any facet. The
+/// four leading columns are the primary key's prefix, so each probe is one
+/// index seek.
+const VECTOR_OPEN_AT_SQL: &str = "SELECT 1 FROM node_embeddings
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+       AND snapshot_start <= ?5 AND (snapshot_end IS NULL OR snapshot_end > ?5)
+     LIMIT 1";
+
+/// The ids of `ids` holding a vector in `scope` at `at`; none when the store
+/// has no vector table.
+fn vectors_open_at_on(
+    conn: &Connection,
+    scope: &Scope,
+    ids: &[NodeId],
+    at: Snapshot,
+) -> Result<Vec<NodeId>, SqliteError> {
+    if !node_embeddings_table_present(conn)? {
+        return Ok(Vec::new());
+    }
+    let (scope_kind, artifact_id, branch) = scope_columns(scope);
+    let mut stmt = conn.prepare(VECTOR_OPEN_AT_SQL)?;
+    let mut open = Vec::new();
+    for id in ids {
+        if stmt.exists((scope_kind, artifact_id, branch, id.as_str(), at.value()))? {
+            open.push(id.clone());
+        }
+    }
+    Ok(open)
+}
+
 /// One open `node_embeddings` row paired with the node window that BOUNDS it —
 /// the generation the embedding belongs to.
 ///
@@ -1924,6 +1954,27 @@ impl VectorIndex for SqliteStorage {
                 Err(SqliteError::ApproximateSearchUnavailable.into())
             }
         }
+    }
+
+    /// One primary-key lookup per id; see [`VECTOR_OPEN_AT_SQL`].
+    ///
+    /// # Errors
+    /// [`StorageError::Backend`] wrapping the driver failure.
+    async fn vectors_open_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, StorageError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let scope = scope.clone();
+        let ids = ids.to_vec();
+        self.conn
+            .with_read(move |conn| vectors_open_at_on(conn, &scope, &ids, at))
+            .await
+            .map_err(StorageError::from)
     }
 
     /// Exact, all-or-none terminal embedding batch through the public port.
@@ -5104,6 +5155,54 @@ mod tests {
             .with_conn_once(move |conn| Ok(row.insert(conn)?))
             .await
             .expect("insert raw vector head");
+    }
+
+    /// `vectors_open_at` names each id whose vector window, of any facet,
+    /// holds the snapshot asked about, and no other id.
+    #[tokio::test]
+    async fn vectors_open_at_names_only_ids_whose_window_holds_the_snapshot() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vectors-open-at", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |n: i64| Snapshot::committed(n).expect("committed").value();
+        let cases = [
+            ("open", "content", Window::open(at(1)), true),
+            ("summary-open", "summary", Window::open(at(1)), true),
+            (
+                "closed-after",
+                "content",
+                Window::closed(at(1), at(3)),
+                true,
+            ),
+            ("closed-at", "content", Window::closed(at(1), at(2)), false),
+            ("opened-after", "content", Window::open(at(3)), false),
+        ];
+        let id = |name: &str| NodeIdBuilder::new(&artifact).segment(name).build();
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        for (name, facet, window, _) in cases {
+            let row = EmbeddingRow::new(
+                ScopeKey::raw(scope_kind, artifact_id, branch),
+                id(name).as_str(),
+                facet,
+                blob_literal_bytes(AXIS_0_BLOB),
+                window,
+            );
+            storage
+                .conn
+                .with_conn_once(move |conn| Ok(row.insert(conn)?))
+                .await
+                .expect("insert raw vector row");
+        }
+        let mut asked: Vec<NodeId> = cases.iter().map(|(name, ..)| id(name)).collect();
+        asked.push(id("no-vector"));
+        let open =
+            VectorIndex::vectors_open_at(&storage, &scope, &asked, Snapshot::committed(2).unwrap())
+                .await
+                .expect("read");
+        for (name, _, _, want) in cases {
+            assert_eq!(open.contains(&id(name)), want, "{name}");
+        }
+        assert!(!open.contains(&id("no-vector")), "no-vector");
     }
 
     /// Test-only corruption helper. Duplicate open node rows must remain in a

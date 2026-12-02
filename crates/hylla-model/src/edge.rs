@@ -4,9 +4,10 @@
 //! we are (`confidence`), and a coarse trust bucket (`confidence_tier`) so a
 //! consumer can filter/rank without re-deriving trust from provenance
 //! strings. `confidence_tier` mirrors the GDD drift-sourcing taxonomy:
-//! `EXTRACTED` (tree-sitter structural or LSP-semantic — exact, high-trust),
-//! `INFERRED` (LLM/heuristic — used when no LSP or crossing a code↔non-code
-//! boundary), `AMBIGUOUS` (multiple unresolved candidates).
+//! `EXTRACTED` (tree-sitter structural, LSP-semantic, or an exact path a link
+//! names in a file's bytes — exact, high-trust), `INFERRED` (LLM/heuristic —
+//! used when no language server resolves a reference), `AMBIGUOUS` (multiple
+//! unresolved candidates).
 
 use std::fmt;
 
@@ -34,8 +35,8 @@ pub enum EdgeFamily {
     /// `relation_kind` is always `None`.
     Contains,
     /// Dependency/reference relationship refined by a `relation_kind` verb
-    /// (`imports`, `calls`, `cites`, `analogous-to`, …). `relation_kind` is
-    /// always `Some`.
+    /// (`imports`, `calls`, `cites`, `links-to`, `analogous-to`, …).
+    /// `relation_kind` is always `Some`.
     DependsOn,
     /// Value-definition edge (a symbol defines a constant/enum value).
     /// `relation_kind` is always `None`.
@@ -109,11 +110,12 @@ impl fmt::Display for EdgeFamily {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ConfidenceTier {
-    /// Tree-sitter structural fact or LSP-semantic resolution — exact,
+    /// Tree-sitter structural fact, LSP-semantic resolution, or an exact path
+    /// a link names in a file's bytes (a doc linking code included) — exact,
     /// high-trust.
     Extracted,
-    /// LLM/heuristic judgment — used when no LSP is available or the edge
-    /// crosses a code↔non-code boundary.
+    /// LLM/heuristic judgment — used when no language server resolves a
+    /// reference.
     Inferred,
     /// Multiple candidates were plausible and could not be resolved to one;
     /// never auto-rewritten, flagged for review.
@@ -387,6 +389,13 @@ pub const DEPENDENCY_VERBS: [&str; 5] = [
 /// [`DEPENDENCY_VERBS`] verb either — a summary accumulates through what a
 /// node USES, and a marker on it is neither used by it nor a user of it.
 pub const ANNOTATES_VERB: &str = "annotates";
+
+/// The verb from a doc block to the file or heading a Markdown link in it
+/// names. Read from the file's bytes, so the edge is extracted, not inferred.
+///
+/// Not a [`DEPENDENCY_VERBS`] verb: a doc that links another neither uses it
+/// nor waits for its summary. `cites` stays the verb for papers.
+pub const LINKS_TO_VERB: &str = "links-to";
 
 impl Edge {
     /// The semantic relation name for display/grouping: the `relation_kind`

@@ -10,11 +10,14 @@
 //! Literal matching only — an exact file name, a directory name at any depth,
 //! an extension ignoring ASCII case — so what a declaration matches is
 //! readable off the declaration itself. Dependency manifests are on no shipped
-//! list: one Hylla parses is ingested, one it cannot (`go.mod`) refuses the
-//! ingest like any other unparseable file.
+//! list: one Hylla parses is ingested, one it cannot is split as plain text
+//! like any other text file with no parser.
 
 use camino::Utf8Path;
-use hylla_config::{ConfigError, Provenance, Resolved, SkipListDeclaration, resolve_skip_list};
+use hylla_config::{
+    ConfigError, PLAIN_TEXT_MAX_BYTES_SHIPPED, Provenance, Resolved, SkipListDeclaration,
+    resolve_skip_list,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -55,6 +58,27 @@ impl DeclaredList {
     }
 }
 
+/// One declared size in bytes and the config layer that set it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredBytes {
+    /// The size, in bytes.
+    pub bytes: u64,
+    /// Which layer supplied it, e.g. `built-in default` or `settings:ingest.skip`.
+    pub provenance: String,
+}
+
+impl DeclaredBytes {
+    /// The shipped plain-text size limit; also what a report written before
+    /// the limit existed reads as.
+    #[must_use]
+    pub fn shipped_plain_text_max() -> Self {
+        Self {
+            bytes: PLAIN_TEXT_MAX_BYTES_SHIPPED,
+            provenance: Provenance::Default.to_string(),
+        }
+    }
+}
+
 /// The skip list one ingest applies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkipList {
@@ -64,6 +88,10 @@ pub struct SkipList {
     pub dirs: DeclaredList,
     /// Extensions, matched ignoring ASCII case.
     pub extensions: DeclaredList,
+    /// Bytes above which a file bound for the plain-text route is left out
+    /// unread, under "Over the plain-text size limit" in `crate::not_read`.
+    #[serde(default = "DeclaredBytes::shipped_plain_text_max")]
+    pub plain_text_max_bytes: DeclaredBytes,
 }
 
 impl SkipList {
@@ -74,6 +102,10 @@ impl SkipList {
             filenames: DeclaredList::from_resolved(declaration.filenames),
             dirs: DeclaredList::from_resolved(declaration.dirs),
             extensions: DeclaredList::from_resolved(declaration.extensions),
+            plain_text_max_bytes: DeclaredBytes {
+                bytes: declaration.plain_text_max_bytes.value,
+                provenance: declaration.plain_text_max_bytes.provenance.to_string(),
+            },
         }
     }
 
@@ -96,13 +128,15 @@ impl SkipList {
         Self::from_row(None).expect("shipped skip list is valid")
     }
 
-    /// A list built from literals, reported as a built-in default.
+    /// A list built from literals, with the shipped plain-text size limit,
+    /// reported as a built-in default.
     #[must_use]
     pub fn from_literals(filenames: &[&str], dirs: &[&str], extensions: &[&str]) -> Self {
         Self {
             filenames: DeclaredList::shipped(filenames),
             dirs: DeclaredList::shipped(dirs),
             extensions: DeclaredList::shipped(extensions),
+            plain_text_max_bytes: DeclaredBytes::shipped_plain_text_max(),
         }
     }
 
@@ -216,6 +250,27 @@ mod tests {
     #[test]
     fn a_file_named_like_a_skipped_dir_is_not_inside_one() {
         assert_eq!(rule("scripts/build"), None);
+    }
+
+    /// A report written before the plain-text size limit existed reads as
+    /// the shipped limit, and a declared limit round-trips.
+    #[test]
+    fn the_plain_text_size_limit_reads_from_old_and_new_reports() {
+        let mut declared = serde_json::to_value(SkipList::shipped()).expect("serializes");
+        assert_eq!(declared["plain_text_max_bytes"]["bytes"], 8 * 1024 * 1024);
+        declared
+            .as_object_mut()
+            .expect("object")
+            .remove("plain_text_max_bytes");
+        let old: SkipList = serde_json::from_value(declared).expect("an old report reads");
+        assert_eq!(
+            old.plain_text_max_bytes,
+            DeclaredBytes::shipped_plain_text_max()
+        );
+        let row = SkipList::from_row(Some(&serde_json::json!({"plain_text_max_bytes": 4096})))
+            .expect("row resolves");
+        assert_eq!(row.plain_text_max_bytes.bytes, 4096);
+        assert_eq!(row.plain_text_max_bytes.provenance, "settings:ingest.skip");
     }
 
     #[test]

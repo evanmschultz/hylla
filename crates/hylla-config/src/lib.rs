@@ -135,8 +135,9 @@ pub use rows::{
 };
 pub use shipped::{SHIPPED_DEFAULTS_TOML, push_shipped_defaults, shipped_defaults_document};
 pub use skip_list::{
-    SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,
-    SKIP_LIST_SHIPPED_JSON, SkipListDeclaration, SkipListRow, resolve_skip_list,
+    PLAIN_TEXT_MAX_BYTES_SHIPPED, SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD,
+    SKIP_LIST_ROW, SKIP_LIST_SHIPPED_JSON, SKIP_PLAIN_TEXT_MAX_BYTES_FIELD, SkipListDeclaration,
+    SkipListRow, resolve_skip_list,
 };
 // Keys stay module-scoped: `workflow_run`'s backoff keys already own the
 // crate-root names.

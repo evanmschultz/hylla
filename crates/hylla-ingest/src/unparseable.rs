@@ -46,18 +46,10 @@ pub struct Unparseable {
     pub formats: Vec<UnparseableFormat>,
     /// What the walk left out before routing, so the refusal hides nothing.
     pub not_read: crate::not_read::NotRead,
-    /// The declaration that splits unsupported text files as plain text
-    /// instead of refusing; `None` when every file here needs
-    /// a reader, which no text split can stand in for.
-    pub plain_text_opt_in: Option<&'static str>,
 }
 
 /// The setting that binds the PDF reader.
 pub const PDF_READER_SETTING: &str = "doc.pdfium_lib_path";
-
-/// The per-ingest declaration that opts into the plain-text split, spelled as
-/// every route declares it.
-pub const PLAIN_TEXT_OPT_IN: &str = "plain_text";
 
 /// Text-route files that cannot be built as their route, found by reading
 /// them before any write. The whole ingest refuses.
@@ -65,6 +57,9 @@ pub const PLAIN_TEXT_OPT_IN: &str = "plain_text";
 pub struct TextRouteRefusal {
     /// One failure per file, in path order.
     pub failures: Vec<crate::builder::plain::TextRouteError>,
+    /// What the walk and the text screen left out, so the refusal hides
+    /// nothing.
+    pub not_read: crate::not_read::NotRead,
 }
 
 impl fmt::Display for TextRouteRefusal {
@@ -77,29 +72,11 @@ impl fmt::Display for TextRouteRefusal {
         for failure in &self.failures {
             write!(f, "\n- {failure}")?;
         }
-        f.write_str("\nFix the file, or add it to this call's ignore list.")
-    }
-}
-
-/// The ingest declared the plain-text split but no split size, so there is
-/// nothing to cut at. The caller's to fix: declare a size, or drop the
-/// opt-in. Raised before any write.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
-#[error(
-    "{} routed to the plain-text split, which cuts at the declared split size, and none is declared: declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally. Nothing was ingested.",
-    files_are(.files.len())
-)]
-pub struct PlainTextNeedsSplitSize {
-    /// Every file the plain-text route reached, in path order.
-    pub files: Vec<Utf8PathBuf>,
-}
-
-/// `1 file is` / `3 files are`.
-fn files_are(n: usize) -> String {
-    if n == 1 {
-        "1 file is".to_owned()
-    } else {
-        format!("{n} files are")
+        f.write_str("\nFix the file, or add it to this call's ignore list.")?;
+        if !self.not_read.is_empty() {
+            write!(f, "\n{}", self.not_read)?;
+        }
+        Ok(())
     }
 }
 
@@ -120,7 +97,6 @@ impl Unparseable {
         if by_format.is_empty() {
             return None;
         }
-        let plain_text_opt_in = (!unsupported.is_empty()).then_some(PLAIN_TEXT_OPT_IN);
         let formats = by_format
             .into_iter()
             .map(|((format, reader), mut files)| {
@@ -141,7 +117,6 @@ impl Unparseable {
         Some(Self {
             formats,
             not_read: crate::not_read::NotRead::default(),
-            plain_text_opt_in,
         })
     }
 
@@ -267,12 +242,6 @@ impl Unparseable {
                 f,
                 "\nReady to paste: {}",
                 paste_ignores(self.ignore_patterns())
-            )?;
-        }
-        if let Some(flag) = self.plain_text_opt_in {
-            write!(
-                f,
-                "\nOr split the unsupported text files as plain text, a weaker result: declare `{flag}` on this call."
             )?;
         }
         if !self.not_read.is_empty() {
@@ -483,20 +452,44 @@ pub struct UnsupportedLanguage {
     pub supported: Vec<String>,
 }
 
+/// Whether `servers` refuses files of bage's `language`: a language the
+/// declaration does not name, or, under an empty declaration, any code.
+///
+/// Ingest refuses the walk on it and GDD refuses a write on it, so both read
+/// one rule. Whether an accepted language then needs a server is
+/// [`LanguageServers::requires_server`](crate::lsp::detect::LanguageServers::requires_server).
+#[must_use]
+pub fn refuses_language(language: &str, servers: &crate::lsp::detect::LanguageServers) -> bool {
+    if servers.declares_languages() {
+        !servers.is_declared(language)
+    } else {
+        is_code(language)
+    }
+}
+
 /// Whether bage's `language` is code rather than a document or config
-/// format. An unknown name is code, so a doubt refuses.
+/// format. An unknown name is code, so a doubt refuses. It decides only under
+/// an empty declaration; `Sql` and `Proto` count as code here, so an empty
+/// declaration refuses them, while the shipped declaration lets them in with
+/// no server.
 fn is_code(language: &str) -> bool {
     use bage::parser::Lang;
     !matches!(
         Lang::from_name(&language.to_ascii_lowercase()),
         Some(
             Lang::Markdown
+                | Lang::Rst
                 | Lang::Text
                 | Lang::Json
                 | Lang::Yaml
                 | Lang::Toml
                 | Lang::Xml
+                | Lang::Ini
+                | Lang::Requirements
+                | Lang::GoMod
                 | Lang::Makefile
+                | Lang::Just
+                | Lang::Dockerfile
         )
     )
 }
@@ -510,15 +503,9 @@ impl UnsupportedLanguage {
         found: impl IntoIterator<Item = (&'a str, &'a Utf8PathBuf)>,
         servers: &crate::lsp::detect::LanguageServers,
     ) -> Option<Self> {
-        let declared = servers.declares_languages();
         let mut by_language: BTreeMap<String, Vec<Utf8PathBuf>> = BTreeMap::new();
         for (language, path) in found {
-            let refused = if declared {
-                !servers.is_declared(language)
-            } else {
-                is_code(language)
-            };
-            if refused {
+            if refuses_language(language, servers) {
                 by_language
                     .entry(language.to_ascii_lowercase())
                     .or_default()
@@ -677,24 +664,21 @@ pub struct TypeSplitMismatch {
 }
 
 impl ArtifactTypeCover {
-    /// Refuses unless the size this ingest cuts at is the type's.
-    ///
-    /// `ingest` is `None` for an ingest that cuts nothing — one that embeds
-    /// nothing, or whose declared fallback rejects over-size content — and
-    /// there is then no size to disagree with.
+    /// Refuses unless the size this ingest cuts at is the type's. Every
+    /// ingest cuts at a size, with or without embeddings.
     ///
     /// # Errors
     /// [`TypeSplitMismatch`] naming both sizes.
-    pub fn check_split(&self, ingest: Option<SplitSize>) -> Result<(), TypeSplitMismatch> {
-        match ingest {
-            Some(size) if size.chars() != self.split.max_chars.get() => Err(TypeSplitMismatch {
-                artifact_type: self.name.clone(),
-                splitter: self.split.splitter,
-                type_chars: self.split.max_chars.get(),
-                ingest_chars: size.chars(),
-            }),
-            _ => Ok(()),
+    pub fn check_split(&self, ingest: SplitSize) -> Result<(), TypeSplitMismatch> {
+        if ingest.chars() == self.split.max_chars.get() {
+            return Ok(());
         }
+        Err(TypeSplitMismatch {
+            artifact_type: self.name.clone(),
+            splitter: self.split.splitter,
+            type_chars: self.split.max_chars.get(),
+            ingest_chars: ingest.chars(),
+        })
     }
 }
 
@@ -799,6 +783,35 @@ mod tests {
         );
     }
 
+    /// The refusal raised after the text screen names what the walk and the
+    /// screen left out, as the parse refusal does.
+    #[test]
+    fn the_text_screen_refusal_names_what_was_left_out() {
+        let mut not_read = crate::not_read::NotRead::default();
+        not_read.push(
+            crate::not_read::NotReadReason::KeyOrCertificate,
+            Utf8PathBuf::from("deploy_key"),
+        );
+        not_read.push(
+            crate::not_read::NotReadReason::NotText,
+            Utf8PathBuf::from("blob.bin"),
+        );
+        let text_route = |not_read| TextRouteRefusal {
+            failures: vec![crate::builder::plain::TextRouteError::NotJsonLine {
+                path: "rows.jsonl".into(),
+                line: 2,
+                reason: "EOF".into(),
+            }],
+            not_read,
+        };
+        let named = text_route(not_read.clone()).to_string();
+        for part in ["\nNot read: 2 files.", "`deploy_key`", "`blob.bin`"] {
+            assert!(named.contains(part), "{part:?} missing from {named}");
+        }
+        let bare = text_route(crate::not_read::NotRead::default()).to_string();
+        assert!(!bare.contains("Not read"), "{bare}");
+    }
+
     #[test]
     fn groups_by_format_and_names_a_file_and_the_fix() {
         let refusal = Unparseable::from_files(
@@ -815,22 +828,9 @@ mod tests {
              `LICENSE` to this call's ignore list.\n\
              - .pdf: 1 file, e.g. paper.pdf. Needs a reader. Set `doc.pdfium_lib_path`, or add \
              `*.pdf` to this call's ignore list.\n\
-             Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.pdf'\n\
-             Or split the unsupported text files as plain text, a weaker result: declare \
-             `plain_text` on this call."
+             Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.pdf'"
         );
         assert_eq!(refusal.formats[0].files, paths(&["a.jl", "b/solver.jl"]));
-        let json = serde_json::to_value(&refusal).expect("serializes");
-        assert_eq!(json["plain_text_opt_in"], "plain_text", "{json}");
-    }
-
-    /// A refusal holding only documents that need a reader offers no text
-    /// split: none can stand in for a reader.
-    #[test]
-    fn a_reader_only_refusal_names_no_plain_text_opt_in() {
-        let refusal = Unparseable::from_files(&[], &paths(&["paper.pdf"])).expect("refusal");
-        assert_eq!(refusal.plain_text_opt_in, None);
-        assert!(!refusal.to_string().contains("plain_text"), "{refusal}");
     }
 
     fn declared_languages() -> crate::lsp::detect::LanguageServers {
@@ -1006,14 +1006,9 @@ mod tests {
             covers: BTreeSet::from(["pdf".to_owned()]),
             split: type_split(Splitter::Paragraphs, 2000),
         };
-        assert_eq!(cover.check_split(Some(split_size(2000))), Ok(()));
-        assert_eq!(
-            cover.check_split(None),
-            Ok(()),
-            "an ingest that cuts nothing"
-        );
+        assert_eq!(cover.check_split(split_size(2000)), Ok(()));
         let err = cover
-            .check_split(Some(split_size(4000)))
+            .check_split(split_size(4000))
             .expect_err("4000 is not the type's size");
         assert_eq!((err.type_chars, err.ingest_chars), (2000, 4000));
         let text = err.to_string();

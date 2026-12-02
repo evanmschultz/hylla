@@ -18,6 +18,8 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 camino = { workspace = true }
+# WHY: pnpm lock files are YAML; bage holds the YAML grammar the build already ships.
+bage = { workspace = true }
 
 [dev-dependencies]
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
