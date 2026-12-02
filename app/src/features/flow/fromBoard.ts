@@ -40,7 +40,15 @@ export type FlowRead = KanbanCardGraph | KanbanBoardGraph;
 const isCardRead = (read: FlowRead): read is KanbanCardGraph =>
   "waits_on_focus" in read;
 
-export interface BoardFlowInput {
+/** The nouns a flow's words use for a node and a tie; each takes an "s" to plural. */
+export interface FlowNouns {
+  readonly card: string;
+  readonly tie: string;
+}
+
+const BOARD_NOUNS: FlowNouns = { card: "card", tie: "tie" };
+
+export interface FlowInput {
   /**
    * The graph to lay out. Its `width` and `height` are the arrays below, so
    * it goes to the worker with `keep`: the worker gets a copy and the page
@@ -81,7 +89,7 @@ const UPPER_IS_FROM: Record<KanbanCardEdgeKind, boolean> = {
 export function fromBoard(
   read: FlowRead,
   columnLabel: (column: string) => string = (column) => column,
-): BoardFlowInput {
+): FlowInput {
   const whole = !isCardRead(read);
   const index = new Map<string, number>();
   const nodes: FlowNodeContent[] = [];
@@ -168,15 +176,21 @@ export function narrowedWords(left: number): string {
  * What the view draws, in words: the boxes and edges, that nothing has a tie,
  * and the edges it could not draw.
  */
-export function shownWords(input: BoardFlowInput): string[] {
+export function shownWords(
+  input: FlowInput,
+  nouns: FlowNouns = BOARD_NOUNS,
+): string[] {
+  const { card, tie } = nouns;
   const words = [
-    `${count(input.nodes.length, "card", "cards")} · ${count(input.edges.length, "tie", "ties")}`,
+    `${count(input.nodes.length, card, `${card}s`)} · ${count(input.edges.length, tie, `${tie}s`)}`,
   ];
   if (input.edges.length === 0)
-    words.push(input.whole ? "No card has a tie." : "This card has no ties.");
+    words.push(
+      input.whole ? `No ${card} has a ${tie}.` : `This ${card} has no ${tie}s.`,
+    );
   if (input.dropped > 0)
     words.push(
-      `${count(input.dropped, "tie", "ties")} not drawn: an end is not a card here, or it repeats a tie.`,
+      `${count(input.dropped, tie, `${tie}s`)} not drawn: an end is not a ${card} here, or it repeats a ${tie}.`,
     );
   return words;
 }
