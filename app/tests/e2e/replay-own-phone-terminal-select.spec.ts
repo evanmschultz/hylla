@@ -264,7 +264,7 @@ async function timeMoves(page: Page, holdOne = false): Promise<void> {
         return;
       }
     };
-    // At the renderer boundary, held cells have already changed. This is an
+    // At the terminal boundary, held cells have changed. This is an
     // upper bound on the mutation time, not evidence that pixels were painted.
     const term = window.__term;
     const select = term.select.bind(term);
