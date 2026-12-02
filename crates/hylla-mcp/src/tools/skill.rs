@@ -4683,14 +4683,11 @@ mod tests {
             &dep_edges,
         );
 
-        // A ci.Workflow node + a deps.Finding that flags it — the cross-surface
-        // JOIN the deps/ci-workflow-exposure check reads back.
+        // A ci.Workflow node, flagged below by a deps.Finding the producer
+        // lands: the cross-surface JOIN the deps/ci-workflow-exposure check
+        // reads back.
         let workflow_id = NodeIdBuilder::new(&artifact)
             .segment(".github/workflows/ci.yml")
-            .build();
-        let finding_id = NodeIdBuilder::new(&artifact)
-            .segment("deps-findings")
-            .segment("root")
             .build();
         let mut nodes = graph.nodes;
         nodes.push(Node {
@@ -4710,37 +4707,6 @@ mod tests {
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         });
-        nodes.push(Node {
-            core: NodeCore {
-                id: finding_id.clone(),
-                scope: scope.clone(),
-                kind: "deps.Finding".into(),
-                name: "root: version-mismatch".into(),
-                locator: None,
-                content: None,
-                veracity: None,
-                embedding_rejected: false,
-                external_calls: Vec::new(),
-                split_label: None,
-                structural_only: false,
-            },
-            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
-            enrichment: None,
-        });
-        let mut edges = graph.edges;
-        edges.push(Edge {
-            from: finding_id.clone(),
-            to: workflow_id.clone(),
-            edge_family: EdgeFamily::DependsOn,
-            relation_kind: Some("flags".into()),
-            scope: scope.clone(),
-            algo_provenance: "hylla-deps@0.1.0".into(),
-            confidence: 1.0,
-            confidence_tier: ConfidenceTier::Extracted,
-            veracity: None,
-            span: None,
-            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
-        });
 
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
@@ -4749,10 +4715,26 @@ mod tests {
                 scope,
                 evict_file_paths: Vec::new(),
                 nodes,
-                edges,
+                edges: graph.edges,
             })
             .await
             .expect("apply");
+        hylla_deps::land_drift_findings(
+            &storage,
+            &artifact,
+            Snapshot::committed(1).unwrap(),
+            &"Cargo.toml".into(),
+            &[hylla_deps::DepDrift {
+                package: "root".into(),
+                ecosystem: "cargo".into(),
+                kind: hylla_deps::DriftKind::VersionMismatch,
+                manifest_version: Some("2.0.0".into()),
+                locked_version: Some("1.0.0".into()),
+            }],
+            &std::collections::HashMap::from([("root".to_string(), workflow_id)]),
+        )
+        .await
+        .expect("land the finding that flags the workflow");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
         let seed = hylla_deps::dep_package_id(&artifact, "cargo", "root", "1.0.0");
