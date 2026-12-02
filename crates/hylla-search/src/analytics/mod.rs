@@ -53,4 +53,6 @@ pub use neighbourhood::{
     Direction, Subgraph, SubgraphNode, TraversalBounds, Truncation, neighbourhood,
 };
 pub use shortest_path::shortest_path;
-pub use stats::{EnrichmentCounts, GraphStats, enrichment_coverage, graph_stats};
+pub use stats::{
+    EnrichmentCounts, GraphStats, enrichment_coverage, graph_stats, graph_stats_at_head,
+};

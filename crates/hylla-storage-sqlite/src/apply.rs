@@ -5223,7 +5223,9 @@ fn closed_node_overlaps_sql(rows: usize) -> String {
             "WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 ",
             // The unary `+` keeps the version terms off every index, so the
             // read searches by identity, never along the scope's closed rows.
-            "AND n.node_id = b.b_id AND +n.snapshot_end IS NOT NULL ",
+            "AND n.node_id = b.b_id AND +",
+            window_closed!("n."),
+            " ",
             "AND n.snapshot_start <> b.b_s AND b.b_s < +n.snapshot_end ",
             "AND (b.b_e IS NULL OR n.snapshot_start < b.b_e) ",
             "ORDER BY b.b_i, n.snapshot_start"
@@ -5666,7 +5668,9 @@ fn closed_edge_overlaps_sql(rows: usize) -> String {
             "AND e.edge_family = b.b_family AND e.relation_kind = b.b_relation ",
             // As in the node read, the unary `+` keeps the version terms off
             // every index.
-            "AND +e.snapshot_end IS NOT NULL ",
+            "AND +",
+            window_closed!("e."),
+            " ",
             "AND e.snapshot_start <> b.b_s AND b.b_s < +e.snapshot_end ",
             "AND (b.b_e IS NULL OR e.snapshot_start < b.b_e) ",
             "ORDER BY b.b_i, e.snapshot_start"
@@ -6046,6 +6050,44 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    /// The overlap reads take their closed test from the window home and keep
+    /// the text they had, so the statement cache and the plan see the same text.
+    #[test]
+    fn the_closed_overlap_reads_keep_their_text() {
+        assert_eq!(
+            closed_node_overlaps_sql(2),
+            format!(
+                concat!(
+                    "WITH b(b_i, b_id, b_s, b_e) AS (VALUES {}) ",
+                    "SELECT b.b_i, n.snapshot_start, n.snapshot_end FROM b CROSS JOIN nodes AS n ",
+                    "WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 ",
+                    "AND n.node_id = b.b_id AND +n.snapshot_end IS NOT NULL ",
+                    "AND n.snapshot_start <> b.b_s AND b.b_s < +n.snapshot_end ",
+                    "AND (b.b_e IS NULL OR n.snapshot_start < b.b_e) ",
+                    "ORDER BY b.b_i, n.snapshot_start"
+                ),
+                chunk_values(2, 3)
+            )
+        );
+        assert_eq!(
+            closed_edge_overlaps_sql(2),
+            format!(
+                concat!(
+                    "WITH b(b_i, b_from, b_to, b_family, b_relation, b_s, b_e) AS (VALUES {}) ",
+                    "SELECT b.b_i, e.snapshot_start, e.snapshot_end FROM b CROSS JOIN edges AS e ",
+                    "WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3 ",
+                    "AND e.from_id = b.b_from AND e.to_id = b.b_to ",
+                    "AND e.edge_family = b.b_family AND e.relation_kind = b.b_relation ",
+                    "AND +e.snapshot_end IS NOT NULL ",
+                    "AND e.snapshot_start <> b.b_s AND b.b_s < +e.snapshot_end ",
+                    "AND (b.b_e IS NULL OR e.snapshot_start < b.b_e) ",
+                    "ORDER BY b.b_i, e.snapshot_start"
+                ),
+                chunk_values(2, 6)
+            )
+        );
     }
 
     /// Schema-ready test store with a concrete vector capability.

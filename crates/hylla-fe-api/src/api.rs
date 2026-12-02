@@ -1351,16 +1351,12 @@ impl FeApi for LiveFeApi {
     }
 
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError> {
-        // Whole-store dashboard = current HEAD, all open rows (incl any open
-        // working-band). `graph_stats` is snapshot-bounded; `At(i64::MAX)`
-        // selects exactly the open-window rows, since a closed row's
-        // `snapshot_end` is never past `i64::MAX`. A per-artifact pinned
-        // dashboard is a separate FE surface, not this whole-store one.
+        // The dashboard counts HEAD: every open row, any open working-band row
+        // included. A per-artifact pinned dashboard is a separate FE surface.
         if let Some(scope) = &scope {
             checked_scope(scope)?;
         }
-        let at = hylla_model::SnapshotPredicate::At(hylla_model::Snapshot::new(i64::MAX));
-        Ok(hylla_search::analytics::graph_stats(self.storage.as_ref(), scope, at).await?)
+        Ok(hylla_search::analytics::graph_stats_at_head(self.storage.as_ref(), scope).await?)
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, FeError> {
@@ -1438,7 +1434,7 @@ mod tests {
     use futures::stream::BoxStream;
     use hylla_model::{
         ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, Node, NodeCore,
-        NodeIdBuilder, NodeQuery, SearchQuery, SnapshotWindow,
+        NodeIdBuilder, NodeQuery, SearchQuery, SnapshotPredicate, SnapshotWindow,
     };
     use hylla_storage::{
         ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport,
@@ -1582,6 +1578,8 @@ mod tests {
         node_streams: AtomicUsize,
         edge_streams: AtomicUsize,
         refuse_node_reads: Option<ArtifactRef>,
+        /// The snapshot predicate of every node and edge count asked for.
+        count_snapshots: std::sync::Mutex<Vec<Option<SnapshotPredicate>>>,
     }
 
     impl DrainSpy {
@@ -1591,6 +1589,7 @@ mod tests {
                 node_streams: AtomicUsize::new(0),
                 edge_streams: AtomicUsize::new(0),
                 refuse_node_reads: None,
+                count_snapshots: std::sync::Mutex::new(Vec::new()),
             }
         }
         fn refusing_node_reads(inner: Arc<dyn Storage>, artifact: ArtifactRef) -> Self {
@@ -1604,6 +1603,9 @@ mod tests {
         }
         fn edge_streams(&self) -> usize {
             self.edge_streams.load(Ordering::SeqCst)
+        }
+        fn count_snapshots(&self) -> Vec<Option<SnapshotPredicate>> {
+            self.count_snapshots.lock().expect("count log").clone()
         }
     }
 
@@ -1829,12 +1831,20 @@ mod tests {
             if let Some(artifact) = &self.refuse_node_reads {
                 return Err(StorageError::ArtifactNotFound(artifact.clone()));
             }
+            self.count_snapshots
+                .lock()
+                .expect("count log")
+                .push(q.snapshot);
             self.inner.node_counts(q).await
         }
         async fn edge_counts(
             &self,
             q: EdgeQuery,
         ) -> Result<Vec<hylla_storage::EdgeLabelCount>, StorageError> {
+            self.count_snapshots
+                .lock()
+                .expect("count log")
+                .push(q.snapshot);
             self.inner.edge_counts(q).await
         }
         async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
@@ -2919,6 +2929,52 @@ mod tests {
 
         let stats = api.graph_stats(Some(scope)).await.expect("graph_stats");
         assert_eq!(stats.node_count, 1);
+    }
+
+    /// The dashboard reads HEAD as every HEAD read does, with no snapshot
+    /// predicate, and on a store that holds closed rows it counts each open
+    /// row once.
+    #[tokio::test]
+    async fn graph_stats_counts_the_open_rows_through_a_head_read() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let band = |n| SnapshotWindow::open(Snapshot::committed(n).expect("band"));
+        let mut a = node(&artifact, "a.rs", "code.Function", "a");
+        a.version = band(1);
+        let mut b = node(&artifact, "b.rs", "file.Source", "b");
+        b.version = band(1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![a.clone(), b],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply band 1");
+        // Band 2 replaces a, closing its band-1 row.
+        a.version = band(2);
+        a.core.name = "a2".into();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![a],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply band 2");
+
+        let spy = Arc::new(DrainSpy::new(storage));
+        let api = LiveFeApi::new(spy.clone());
+        let stats = api.graph_stats(Some(scope)).await.expect("graph_stats");
+        assert_eq!(stats.node_count, 2);
+        assert_eq!(stats.nodes_by_kind.get("code.Function").copied(), Some(1));
+        assert_eq!(stats.nodes_by_kind.get("file.Source").copied(), Some(1));
+        let whole = api.graph_stats(None).await.expect("graph_stats");
+        assert_eq!(whole.node_count, 2);
+        assert_eq!(spy.count_snapshots(), vec![None; 4]);
     }
 
     #[tokio::test]
