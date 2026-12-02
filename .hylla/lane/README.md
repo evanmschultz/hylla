@@ -199,7 +199,8 @@ Nobody commits on `main` or in the main checkout.
   cargo killed by a signal, as when something rebuilt or replaced xtask in the main checkout, or
   no line printed) is no verdict yet under `--wait`: it prints `hosted gate: no verdict from look
   <k> of 3 in a row (...)`, looks again 30 s later in the same budget, and the third such look in
-  a row, or one when the budget is spent, fails with its error (exit 1), nothing merged. A look
+  a row, or one when the budget is spent, fails with its error (exit 1), nothing merged; the proof
+  asked again just before the merge (step 5) is never retried, so a dead look there fails at once. A look
   that printed a verdict is never looked at again. Without `--wait` such a look fails at once.
   Step 5 then asks the hosted proof again, as for
   every proof; a main that moved meanwhile refuses nothing here either.
@@ -233,7 +234,11 @@ Nobody commits on `main` or in the main checkout.
   into main (conflicts); nothing was pushed: the lane's head L holds main merged in, and lane land
   --hosted --push-head pushes it, which starts a new hosted run.` With `--push-head` it prints
   those first words, then `; pushing the lane's head L, as --push-head asks`, and judges HEAD,
-  which has no verdict yet. `UNKNOWN` (GitHub still computing) merges R as before.
+  which has no verdict yet. Both apply only when L holds `origin/main`. When it does not, it
+  pushes nothing and exits 77, with `--push-head` too, since L would conflict as well: `the
+  pushed head R is green but GitHub cannot merge it into main (conflicts), and the lane's head L
+  does not hold the newest main; nothing was pushed: merge main into the lane (lane sync <lane>),
+  then run lane land --hosted --push-head.` `UNKNOWN` (GitHub still computing) merges R as before.
 
   When HEAD holds real commits over R (a commit that is not a clean merge of main on top, as when
   the builder committed a fix while R's run was going) and the lane's branch has any open pull
@@ -360,8 +365,9 @@ keeps pull requests as files and merges through a seed clone into the bare `orig
 `insteadOf` sends git to the bare `origin`; the stub `gh` refuses any call without that `--repo`. `GH_CONFIG_DIR` is a temp folder and `GH_HOST` an
 invalid host. `LANE_GATE_VOLUME` names an empty folder of the test's own, so the tool sees no
 gate round unless the test holds the gate lock there. `LANE_TEST_POLL_MS` is 0, so each 30 s step
-of a hosted wait sleeps no time; the wait still counts 30 s steps in its budget and its lines.
-Only the tests set it; unset, a step sleeps 30 s. The test repositories set
+of a hosted wait sleeps no time. Under the key the budget counts steps, not real time: each step
+spends 30 s of it whatever it slept, so a wait looks no more often than with real 30 s steps.
+Only the tests set it; unset, a step sleeps 30 s and the budget runs on the real clock. The test repositories set
 `commit.gpgsign` false. Nothing reaches the real lanes, the real repository, the real gate, the
 network or GitHub. The stub `cargo` stands in for xtask, so these tests never reach the hosted
 judge's own `gh api` reads; xtask's unit tests judge canned check-run JSON instead.

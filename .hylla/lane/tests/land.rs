@@ -674,7 +674,7 @@ fn the_install_script_and_tooling_routes_ask_for_their_own_proof_and_say_so() {
         (
             "--tooling",
             "tooling",
-            "tooling only, with no gate round; lane land checked only that every changed path is a tooling or docs path. Lint and the tool's own tests on this commit are the lander's duty, named on the card.",
+            "tooling, or tooling and docs, with no gate round; lane land checked only that every changed path is a tooling or docs path. Lint and the tool's own tests on this commit are the lander's duty, named on the card.",
         ),
     ] {
         let l = Land::new();
@@ -1465,20 +1465,26 @@ fn a_lane_with_only_merges_of_main_on_its_pushed_head_lands_that_head_and_pushes
 
 #[test]
 fn a_green_pushed_head_github_cannot_merge_refuses_and_push_head_pushes_the_lanes_head() {
-    // Each case: GitHub's mergeable word and whether --push-head is passed.
-    for (mergeable, push_head) in [
-        ("CONFLICTING", false),
-        ("CONFLICTING", true),
-        ("MERGEABLE", false),
-        ("UNKNOWN", false),
+    // Each case: GitHub's mergeable word, whether --push-head is passed, and whether main moved
+    // again after the lane merged it, so the lane's head lacks the newest main.
+    for (mergeable, push_head, behind) in [
+        ("CONFLICTING", false, false),
+        ("CONFLICTING", true, false),
+        ("CONFLICTING", false, true),
+        ("CONFLICTING", true, true),
+        ("MERGEABLE", false, false),
+        ("UNKNOWN", false, false),
     ] {
-        let case = format!("{mergeable} push-head {push_head}");
+        let case = format!("{mergeable} push-head {push_head} behind {behind}");
         let l = Land::new();
         let r = l.head.clone();
         let local = l.merge_main_on_top();
+        if behind {
+            l.fx.advance_origin("e.txt", "e\n");
+        }
         l.knob("mergeable", mergeable);
         l.proof(&format!("gate-proof: hosted {r} run {RUN}"), 0);
-        if push_head {
+        if push_head && !behind {
             // The lane's head that --push-head pushes has no verdict yet.
             l.proof_at(
                 2,
@@ -1501,6 +1507,24 @@ fn a_green_pushed_head_github_cannot_merge_refuses_and_push_head_pushes_the_lane
             .count();
         assert_eq!(asked, 1, "{case}: {calls:?}");
         match (mergeable, push_head) {
+            ("CONFLICTING", _) if behind => {
+                // With or without --push-head: the lane's head would conflict as well.
+                assert_refused(
+                    &out,
+                    &format!(
+                        "the pushed head {r} is green but GitHub cannot merge it into main (conflicts), and the lane's head {local} does not hold the newest main; nothing was pushed: merge main into the lane (lane sync {}), then run lane land --hosted --push-head.",
+                        l.lane
+                    ),
+                );
+                assert_eq!(l.ref_updates("feat-l"), 1, "{case}: only the push by hand");
+                assert_eq!(
+                    l.origin_ref("feat-l").as_deref(),
+                    Some(r.as_str()),
+                    "{case}"
+                );
+                assert_eq!(merges, 0, "{case}");
+                assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &r)], "{case}");
+            }
             ("CONFLICTING", false) => {
                 assert_refused(
                     &out,

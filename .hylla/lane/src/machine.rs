@@ -16,8 +16,9 @@ pub const GATE_VOLUME: &str = "/Volumes/HyllaGate";
 pub const GATE_VOLUME_VAR: &str = "LANE_GATE_VOLUME";
 
 /// Variable, for tests only, that names how many milliseconds each step of a hosted wait really
-/// sleeps in place of its 30 s, so a test of a wait runs in no time. The wait's budget and every
-/// line it prints still count 30 s steps. Unset, or not a whole number, the step sleeps 30 s.
+/// sleeps in place of its 30 s, so a test of a wait runs in no time. Under it the wait's budget
+/// counts steps, not real time: each step spends 30 s of it, so a short step never makes a wait
+/// look more often. Unset, or not a whole number, the step sleeps 30 s on the real clock.
 pub const TEST_POLL_VAR: &str = "LANE_TEST_POLL_MS";
 
 /// File, in the gate's volume, the gate writes while its round's end-to-end job runs, and only

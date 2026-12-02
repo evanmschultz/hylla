@@ -25,10 +25,9 @@
 //! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
 //! never picks another remote.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -160,7 +159,7 @@ pub fn run(
 ) -> Result<(Done, Landed)> {
     // One budget for every wait of this run, so a second judged head never waits anew; its clock
     // starts at the first wait, so the reads before it spend none of it.
-    let clock = OnceCell::new();
+    let clock = WaitClock::from_env();
     let push_head = pick == Pick::PushHead;
     let name = SessionName::parse(name)?;
     decide(&name, Cmd::Land, None)?;
@@ -307,6 +306,16 @@ pub fn run(
                             && pr.state == "OPEN"
                             && gh.mergeable(number)? == CONFLICTING =>
                     {
+                        // A lane head without the newest main would conflict as well: pushing
+                        // it would only start a run that cannot land.
+                        if !git.is_ancestor(&base, &local)? {
+                            return Err(Refusal::PushedHeadConflictsBehindMain {
+                                head: r.clone(),
+                                local: local.clone(),
+                                lane: here.top.to_string(),
+                            }
+                            .into());
+                        }
                         (
                             format!(
                                 "the pushed head {r} is green but GitHub cannot merge it into main (conflicts)"
@@ -479,7 +488,7 @@ fn judge_open(
     mode: Mode,
     wait: Wait,
     repo: &str,
-    clock: &OnceCell<Instant>,
+    clock: &WaitClock,
 ) -> Result<()> {
     if pr.state != "MERGED" && pr.state != "CLOSED" {
         check_open(pr, head)?;
@@ -488,19 +497,54 @@ fn judge_open(
                 head,
                 wait,
                 || prove(main, mode, head, repo),
-                sleep_step,
-                || waited(clock, Instant::now()),
+                |step| clock.sleep(step),
+                || clock.waited(),
             )?;
         }
     }
     Ok(())
 }
 
-/// Sleeps one wait step: `step`, or what [`TEST_POLL_VAR`] names, read once.
-fn sleep_step(step: Duration) {
-    static TEST_STEP: OnceLock<Option<Duration>> = OnceLock::new();
-    let test = TEST_STEP.get_or_init(|| test_step(std::env::var(TEST_POLL_VAR).ok().as_deref()));
-    std::thread::sleep(test.unwrap_or(step));
+/// The clock and the sleep of every wait of one run. On the real clock by default. Under
+/// [`TEST_POLL_VAR`] a step sleeps what the key names and spends the whole step of the budget,
+/// so the budget counts steps, never real time: a short step cannot make a wait look more often.
+struct WaitClock {
+    test: Option<Duration>,
+    start: OnceCell<Instant>,
+    stepped: Cell<Duration>,
+}
+
+impl WaitClock {
+    fn from_env() -> Self {
+        Self::new(test_step(std::env::var(TEST_POLL_VAR).ok().as_deref()))
+    }
+
+    fn new(test: Option<Duration>) -> Self {
+        Self {
+            test,
+            start: OnceCell::new(),
+            stepped: Cell::new(Duration::ZERO),
+        }
+    }
+
+    /// Sleeps one wait step of `step`.
+    fn sleep(&self, step: Duration) {
+        match self.test {
+            Some(real) => {
+                self.stepped.set(self.stepped.get() + step);
+                std::thread::sleep(real);
+            }
+            None => std::thread::sleep(step),
+        }
+    }
+
+    /// What this run's waits have spent of the budget.
+    fn waited(&self) -> Duration {
+        match self.test {
+            Some(_) => self.stepped.get(),
+            None => waited(&self.start, Instant::now()),
+        }
+    }
 }
 
 /// The step [`TEST_POLL_VAR`]'s value names, when it is a whole number of milliseconds.
@@ -1334,7 +1378,7 @@ fn pull_request(gh: &Gh<'_>, branch: &str, head: &str, subject: &str, mode: Mode
             "Lands {head}: the install script alone, with no gate round; lane land checked only that every changed path is the install script or its test file. Its own tests and a verifier's read are the lander's duty, named on the card."
         ),
         Mode::Tooling => format!(
-            "Lands {head}: tooling only, with no gate round; lane land checked only that every changed path is a tooling or docs path. Lint and the tool's own tests on this commit are the lander's duty, named on the card."
+            "Lands {head}: tooling, or tooling and docs, with no gate round; lane land checked only that every changed path is a tooling or docs path. Lint and the tool's own tests on this commit are the lander's duty, named on the card."
         ),
         Mode::Hosted => format!(
             "Lands {head}: the hosted gate's gate check on this exact commit, checked by lane land before the merge."
@@ -1901,6 +1945,32 @@ mod tests {
         assert!(matches!(got, Err(Error::Pending { .. })), "{got:?}");
         assert_eq!(asked, 11);
         assert!(slept.get() <= Duration::from_secs(600), "{:?}", slept.get());
+    }
+
+    #[test]
+    fn under_the_test_step_the_budget_counts_steps_not_real_time() {
+        // A step that sleeps no time still spends 30 s of the budget, so a never-ending pending
+        // ends after the budget's steps: the first look, then one look after each step.
+        for steps in [1u32, 4, 240] {
+            let clock = WaitClock::new(Some(Duration::ZERO));
+            let mut asked = 0;
+            let got = await_hosted(
+                H,
+                Some(POLL * steps),
+                || {
+                    asked += 1;
+                    pending("in_progress")
+                },
+                |step| clock.sleep(step),
+                || clock.waited(),
+            );
+            assert!(
+                matches!(got, Err(Error::Pending { .. })),
+                "{steps}: {got:?}"
+            );
+            assert_eq!(asked, steps + 1, "{steps}");
+            assert_eq!(clock.waited(), POLL * steps, "{steps}");
+        }
     }
 
     #[test]
