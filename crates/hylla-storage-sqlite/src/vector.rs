@@ -939,7 +939,7 @@ fn node_embeddings_table_present(tx: &Connection) -> Result<bool, SqliteError> {
 /// index seek.
 const VECTOR_OPEN_AT_SQL: &str = "SELECT 1 FROM node_embeddings
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-       AND version_start <= ?5 AND (version_end IS NULL OR version_end > ?5)
+       AND snapshot_start <= ?5 AND (snapshot_end IS NULL OR snapshot_end > ?5)
      LIMIT 1";
 
 /// The ids of `ids` holding a vector in `scope` at `at`; none when the store

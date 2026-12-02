@@ -949,7 +949,7 @@ async fn a_structural_ingest_splits_plain_text_on_every_host() {
             &w,
             "nodes",
             "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
-             AND version_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+             AND snapshot_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
             artifact,
         )
     };

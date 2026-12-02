@@ -11469,7 +11469,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT to_id FROM edges WHERE from_id = ?1 AND version_end IS NULL",
+                "SELECT to_id FROM edges WHERE from_id = ?1 AND snapshot_end IS NULL",
                 [block.core.id.as_str()],
             )
             .await
