@@ -35,6 +35,16 @@ pub fn step_of(value: Option<&str>) -> Option<Duration> {
     value?.trim().parse().ok().map(Duration::from_millis)
 }
 
+/// Variable, for tests only, that names the wall clock's Unix seconds when a run starts, so a
+/// test controls how old a hosted gate job reads. Under it that clock moves only by the hosted
+/// wait's spent budget. Unset, or not a whole number, the real clock is read.
+pub const TEST_NOW_VAR: &str = "LANE_TEST_NOW";
+
+/// The Unix seconds [`TEST_NOW_VAR`] names, when its value is a whole number.
+pub fn test_now() -> Option<u64> {
+    std::env::var(TEST_NOW_VAR).ok()?.trim().parse().ok()
+}
+
 /// File, in the gate's volume, the gate writes while its round's end-to-end job runs, and only
 /// then.
 pub const GATE_RUNNING: &str = "gate-e2e-running";
