@@ -6,7 +6,7 @@
 //! write, and SQLite keeping another mode. Each leaves an open that worked
 //! before the opener switched, so the open goes on and reports the reason.
 
-use rusqlite::ffi::{SQLITE_CANTOPEN, SQLITE_READONLY};
+use rusqlite::ffi::{SQLITE_CANTOPEN, SQLITE_READONLY, SQLITE_READONLY_DIRECTORY};
 
 use crate::{BackendError, SqliteError};
 
@@ -65,6 +65,13 @@ pub(crate) enum SwitchMissed {
 /// Sorts the switch's outcome: `Ok(None)` it ran, `Ok(Some)` the open may
 /// go on in the old mode, `Err` fails the open (a file a newer build wrote,
 /// among others).
+///
+/// Only three exact codes mean this process may not write the file or its
+/// folder: plain `SQLITE_READONLY` for a file whose bits refuse a write,
+/// `SQLITE_READONLY_DIRECTORY` for a folder that refuses the side file, and
+/// plain `SQLITE_CANTOPEN` for a side file that cannot be made, as on a
+/// read-only mount. The rest of both families (a moved or recovering file, a
+/// lock that cannot be taken, a path that is a folder) are faults.
 pub(crate) fn sort_switch(
     outcome: Result<(), SqliteError>,
 ) -> Result<Option<SwitchMissed>, SqliteError> {
@@ -74,9 +81,12 @@ pub(crate) fn sort_switch(
             Ok(Some(SwitchMissed::Locked(source)))
         }
         Err(SqliteError::Backend(source))
-            if source
-                .code()
-                .is_some_and(|code| matches!(code.primary, SQLITE_READONLY | SQLITE_CANTOPEN)) =>
+            if source.code().is_some_and(|code| {
+                matches!(
+                    code.extended,
+                    SQLITE_READONLY | SQLITE_READONLY_DIRECTORY | SQLITE_CANTOPEN
+                )
+            }) =>
         {
             Ok(Some(SwitchMissed::CannotWrite(source)))
         }
@@ -138,7 +148,7 @@ mod tests {
     #[test]
     fn the_report_follows_the_mode_read_back() {
         type Attempt = fn() -> Result<(), SqliteError>;
-        let cases: [(&str, Attempt, &str, Option<&str>); 9] = [
+        let cases: [(&str, Attempt, &str, Option<&str>); 18] = [
             ("switched", || Ok(()), "wal", None),
             (
                 "a lock, yet the file is in wal",
@@ -160,10 +170,64 @@ mod tests {
                 Some("CannotWrite"),
             ),
             (
-                "no side file",
+                "a side file that cannot be made",
                 || Err(SqliteError::Backend(backend(14))),
                 "truncate",
                 Some("CannotWrite"),
+            ),
+            (
+                "a file being recovered (READONLY_RECOVERY)",
+                || Err(SqliteError::Backend(backend(264))),
+                "delete",
+                Some("Err"),
+            ),
+            (
+                "a lock that cannot be taken (READONLY_CANTLOCK)",
+                || Err(SqliteError::Backend(backend(520))),
+                "delete",
+                Some("Err"),
+            ),
+            (
+                "a hot journal left behind (READONLY_ROLLBACK)",
+                || Err(SqliteError::Backend(backend(776))),
+                "delete",
+                Some("Err"),
+            ),
+            (
+                "a file moved while open (READONLY_DBMOVED)",
+                || Err(SqliteError::Backend(backend(1032))),
+                "delete",
+                Some("Err"),
+            ),
+            (
+                "no temporary folder (CANTOPEN_NOTEMPDIR)",
+                || Err(SqliteError::Backend(backend(270))),
+                "delete",
+                Some("Err"),
+            ),
+            (
+                "a path that is a folder (CANTOPEN_ISDIR)",
+                || Err(SqliteError::Backend(backend(526))),
+                "delete",
+                Some("Err"),
+            ),
+            (
+                "a path with no full form (CANTOPEN_FULLPATH)",
+                || Err(SqliteError::Backend(backend(782))),
+                "delete",
+                Some("Err"),
+            ),
+            (
+                "a log left unclean (CANTOPEN_DIRTYWAL)",
+                || Err(SqliteError::Backend(backend(1294))),
+                "delete",
+                Some("Err"),
+            ),
+            (
+                "a link where a file must be (CANTOPEN_SYMLINK)",
+                || Err(SqliteError::Backend(backend(1550))),
+                "delete",
+                Some("Err"),
             ),
             (
                 "refused",
