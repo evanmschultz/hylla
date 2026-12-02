@@ -291,6 +291,19 @@ function nextWindow(old: Rect | null, cam: Camera, w: number, h: number): Rect {
   return visibleRect(cam, w, h, MARGIN);
 }
 
+/** Whether a scroller has room to scroll by a wheel's deltas: it overflows and is not at that end. */
+function canScroll(el: HTMLElement, dx: number, dy: number): boolean {
+  const down = el.scrollHeight - el.clientHeight - el.scrollTop;
+  const right = el.scrollWidth - el.clientWidth - el.scrollLeft;
+  // Under a px left is the end: a zoomed page scrolls by fractions.
+  return (
+    (dy > 0 && down >= 1) ||
+    (dy < 0 && el.scrollTop >= 1) ||
+    (dx > 0 && right >= 1) ||
+    (dx < 0 && el.scrollLeft >= 1)
+  );
+}
+
 const round = (v: number) => Math.round(v * 10) / 10;
 
 /** Builds an SVG path's text from the moves traceRun makes. */
@@ -757,13 +770,21 @@ export function FlowSurface({
     const host = hostRef.current;
     if (host === null) return;
     const onWheel = (e: WheelEvent) => {
-      // The open step list scrolls by the wheel itself; a pinch still zooms.
+      // Over the open step list, the wheel scrolls its names while they can
+      // scroll that way, and else moves nothing; a pinch still zooms.
+      const step = stepRef.current;
       if (
         !e.ctrlKey &&
         !e.metaKey &&
+        step !== null &&
         e.target instanceof Node &&
-        (stepRef.current?.contains(e.target) ?? false)
+        step.contains(e.target)
       ) {
+        const list = step.querySelector<HTMLElement>('[role="listbox"]');
+        if (list?.contains(e.target) && canScroll(list, e.deltaX, e.deltaY)) {
+          return;
+        }
+        e.preventDefault();
         return;
       }
       e.preventDefault();

@@ -1648,6 +1648,14 @@ function stepSetup(
       { direction },
     );
   const layout = relayout();
+  // Built once: a rerender with the same layout gives the surface the same
+  // arrays, so only a new layout is a new layout.
+  const boxWidth = new Float64Array(ids.length).fill(200);
+  const boxHeight = new Float64Array(ids.length).fill(50);
+  const edgeEnds = {
+    upper: Int32Array.from(ends.map(([upper]) => at(upper))),
+    lower: Int32Array.from(ends.map(([, lower]) => at(lower))),
+  };
   const calls = {
     onNodeClick: vi.fn(),
     onNodeDoubleClick: vi.fn(),
@@ -1661,14 +1669,11 @@ function stepSetup(
     <div style={{ width: 1200, height: 800 }}>
       <FlowSurface
         layout={layout}
-        boxWidth={new Float64Array(ids.length).fill(200)}
-        boxHeight={new Float64Array(ids.length).fill(50)}
+        boxWidth={boxWidth}
+        boxHeight={boxHeight}
         nodes={ids.map((id) => ({ id, title: `Box ${id}` }))}
         edges={ends.map((_, k) => ({ id: `e${k}`, kind: "level" as const }))}
-        edgeEnds={{
-          upper: Int32Array.from(ends.map(([upper]) => at(upper))),
-          lower: Int32Array.from(ends.map(([, lower]) => at(lower))),
-        }}
+        edgeEnds={edgeEnds}
         label="Board flow"
         {...calls}
         {...overrides}
@@ -1806,7 +1811,7 @@ describe("FlowSurface arrow keys", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
-  it("scrolls the open list by the wheel, and leaves the view where it is", () => {
+  it("scrolls the open list by the wheel only where it can scroll, and leaves the view where it is", () => {
     const { view, surface, press } = stepSetup("RIGHT", { selected: "a" });
     act(() => surface.focus());
     press("ArrowRight");
@@ -1814,9 +1819,31 @@ describe("FlowSurface arrow keys", () => {
       view.container.querySelector<HTMLElement>(".flow-world")?.style
         .transform ?? "";
     const before = world();
+    const list = screen.getByRole("listbox");
     const [option] = screen.getAllByRole("option");
-    // Not prevented: the list scrolls as any scroller does.
-    expect(fireEvent.wheel(option, { deltaY: 40, deltaMode: 0 })).toBe(true);
+    const label = view.container.querySelector<HTMLElement>(".flow-step-label");
+    if (label === null) throw new Error("no label");
+    const wheel = (el: HTMLElement, deltaY: number) =>
+      fireEvent.wheel(el, { deltaY, deltaMode: 0 });
+    // Prevented over the label, and over a list that fits its room.
+    expect(wheel(label, 40)).toBe(false);
+    expect(wheel(option, 40)).toBe(false);
+    expect(wheel(option, -40)).toBe(false);
+    // A list longer than its room scrolls as any scroller does, but not past
+    // either end.
+    const scroll = { top: 0 };
+    Object.defineProperty(list, "scrollHeight", { value: 400 });
+    Object.defineProperty(list, "clientHeight", { value: 100 });
+    Object.defineProperty(list, "scrollTop", { get: () => scroll.top });
+    expect(wheel(option, 40)).toBe(true);
+    expect(wheel(option, -40)).toBe(false);
+    scroll.top = 120;
+    expect(wheel(option, 40)).toBe(true);
+    expect(wheel(option, -40)).toBe(true);
+    scroll.top = 300;
+    expect(wheel(option, 40)).toBe(false);
+    expect(wheel(option, -40)).toBe(true);
+    expect(wheel(label, -40)).toBe(false);
     runFrames();
     expect(world()).toBe(before);
     // At its end the wheel stops in the list: it never scrolls what is under it.
@@ -1869,7 +1896,11 @@ describe("FlowSurface arrow keys", () => {
     });
     act(() => surface.focus());
     press("ArrowRight");
-    expect(screen.getByRole("listbox")).toBeTruthy();
+    const list = screen.getByRole("listbox");
+    // A rerender with the same layout keeps it open, with the keys.
+    again({});
+    expect(screen.getByRole("listbox")).toBe(list);
+    expect(list.contains(document.activeElement)).toBe(true);
     again({ layout: relayout() });
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(document.activeElement).toBe(box("a"));
@@ -1921,6 +1952,62 @@ describe("FlowSurface arrow keys", () => {
     expect(screen.getByRole("listbox")).toBe(list);
     expect(list.getAttribute("aria-activedescendant")).toBe(active);
     expect(calls.onNodeStep).not.toHaveBeenCalled();
+  });
+
+  it("leaves Left and Right with Cmd, Ctrl or Alt to the app while the list is open", () => {
+    const { calls, view, surface, press } = stepSetup("RIGHT", {
+      selected: "a",
+    });
+    act(() => surface.focus());
+    press("ArrowRight");
+    const list = screen.getByRole("listbox");
+    const active = list.getAttribute("aria-activedescendant");
+    const before =
+      view.container.querySelector<HTMLElement>(".flow-world")?.style
+        .transform ?? "";
+    const chords = [{ metaKey: true }, { ctrlKey: true }, { altKey: true }];
+    for (const chord of chords) {
+      for (const key of ["ArrowLeft", "ArrowRight"]) {
+        const name = `${Object.keys(chord)[0]} ${key}`;
+        expect(fireEvent.keyDown(list, { key, ...chord }), name).toBe(true);
+      }
+    }
+    runFrames();
+    expect(screen.getByRole("listbox")).toBe(list);
+    expect(list.getAttribute("aria-activedescendant")).toBe(active);
+    expect(
+      view.container.querySelector<HTMLElement>(".flow-world")?.style
+        .transform ?? "",
+    ).toBe(before);
+    expect(calls.onNodeStep).not.toHaveBeenCalled();
+  });
+
+  it("brings the name that has the keys into view only when that name changes", () => {
+    const proto = HTMLElement.prototype as { scrollIntoView?: unknown };
+    const own = Object.getOwnPropertyDescriptor(proto, "scrollIntoView");
+    const scrolled = vi.fn();
+    Object.defineProperty(proto, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: scrolled,
+    });
+    try {
+      const { surface, press, again } = stepSetup("RIGHT", { selected: "a" });
+      act(() => surface.focus());
+      press("ArrowRight");
+      const [option] = screen.getAllByRole("option");
+      const opened = scrolled.mock.calls.length;
+      expect(opened).toBeGreaterThan(0);
+      fireEvent.wheel(option, { deltaY: 40, deltaMode: 0 });
+      again({});
+      expect(screen.getByRole("listbox")).toBeTruthy();
+      expect(scrolled).toHaveBeenCalledTimes(opened);
+      press("ArrowDown");
+      expect(scrolled).toHaveBeenCalledTimes(opened + 1);
+    } finally {
+      if (own) Object.defineProperty(proto, "scrollIntoView", own);
+      else delete proto.scrollIntoView;
+    }
   });
 
   it("gives each name in the list a 44 px target, theme colours and nothing on hover", () => {

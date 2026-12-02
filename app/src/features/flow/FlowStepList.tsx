@@ -4,8 +4,8 @@
  * opens. Up and Down move through it, Home and End go to its ends, Enter or
  * a press on a name picks it, and Escape closes it; the surface gives the
  * keys back to the box it opened from. Left and Right do nothing while it is
- * open. A press anywhere in it keeps the keys in the list; when the keys
- * leave it, it closes. The wheel scrolls it. Nothing happens on hover, and
+ * open; with Cmd, Ctrl or Alt they are the app's. A press anywhere in it keeps the keys in the list; when the keys
+ * leave it, it closes. The wheel scrolls it while it can scroll that way. Nothing happens on hover, and
  * every colour is the theme's (flow.css).
  */
 import {
@@ -47,12 +47,14 @@ export function FlowStepList({
   useLayoutEffect(() => {
     listRef.current?.focus({ preventScroll: true });
   }, []);
-  // The name that has the keys stays in view in a list longer than its room.
+  // The name that has the keys comes into view in a list longer than its
+  // room when it gets the keys, and only then: the wheel scrolls it freely.
+  const activeId = optionId(active);
   useLayoutEffect(() => {
-    document.getElementById(optionId(active))?.scrollIntoView?.({
+    document.getElementById(activeId)?.scrollIntoView?.({
       block: "nearest",
     });
-  });
+  }, [activeId]);
   const last = names.length - 1;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a press here only keeps the keys in the listbox, which takes them.
@@ -99,6 +101,8 @@ export function FlowStepList({
               break;
             case "ArrowLeft":
             case "ArrowRight":
+              // A chord belongs to the app or the system.
+              if (e.ctrlKey || e.altKey || e.metaKey) return;
               break;
             case "Escape":
               onClose(true);
