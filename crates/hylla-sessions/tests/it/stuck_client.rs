@@ -1,6 +1,12 @@
-//! Measures what one client that stops reading costs: the daemon's write to
-//! it blocks while the session's sink lock is held, for up to the client write
-//! bound the app runs with. This module measures; it asserts no speed.
+//! One client that stops reading: the daemon's write to it blocks while
+//! the session's sink lock is held, for up to the client write bound the app
+//! runs with. Nothing else waits that long behind it: an attach to its session,
+//! a list, an attach to another session. With nobody taking over, it is
+//! dropped after the bound.
+//!
+//! "Fast" here is under half the bound, [`FAST`], while what it guards
+//! against waited about 4 s of the 5 s bound: a wide margin both ways, so a
+//! loaded runner neither fails a fast answer nor passes a stalled one.
 
 #![cfg(unix)]
 
@@ -22,10 +28,14 @@ const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 /// This crate cannot read that seed, so the number is written here.
 const PRODUCT_CLIENT_WRITE_MS: u64 = 5000;
 
+/// Each answer a stuck client must not hold up comes in under this: half the
+/// bound, where waiting behind the stuck write took about 4 s.
+const FAST: Duration = Duration::from_millis(PRODUCT_CLIENT_WRITE_MS / 2);
+
 /// Long enough for the flood to fill a stopped client's socket: macOS gives a
 /// unix stream 8 KiB to send and 8 KiB to receive
 /// (`net.local.stream.sendspace`, `recvspace`), Linux about 200 KiB each,
-/// and the flood writes megabytes a second. The stall's own length is read
+/// and the flood writes about 2 MB a second. The stall's own length is read
 /// from the shell's timestamps, so this wait only has to be long enough.
 const FILL: Duration = Duration::from_secs(1);
 
@@ -33,9 +43,11 @@ const FILL: Duration = Duration::from_secs(1);
 /// starts, so that attach runs while the list holds the registry.
 const LIST_FIRST: Duration = Duration::from_millis(100);
 
-/// Prints the time in microseconds, line after line, as fast as it can.
-const FLOOD: &str =
-    "use Time::HiRes qw(time); $| = 1; while (1) { printf \"t%d\\n\", time * 1000000 }";
+/// Prints the time in microseconds and 4000 bytes of padding, every 2 ms:
+/// about 2 MB a second, so the ring holds the whole test and a stall shows as
+/// a gap in the times.
+const FLOOD: &str = "use Time::HiRes qw(time sleep); $| = 1; my $pad = 'x' x 4000; \
+                     while (1) { printf \"t%d\\n%s\\n\", time * 1000000, $pad; sleep 0.002 }";
 
 struct Daemon {
     child: Child,
@@ -115,7 +127,7 @@ fn open(session: &str, argv: &[&str]) -> Open {
         rows: 24,
         // Holds the whole flood up to the stall and past it, so the replay
         // shows the stall's gap.
-        ring_bytes: 8 * 1024 * 1024,
+        ring_bytes: 32 * 1024 * 1024,
         space: None,
         name: None,
         name_max_chars: None,
@@ -154,8 +166,52 @@ fn timed_open(socket: &Path, open: &Open) -> Duration {
     took
 }
 
+/// Reads `client` until it ends, and gives the error it ended with.
+fn its_end(client: &mut Client) -> ClientError {
+    let deadline = Instant::now() + HANG;
+    loop {
+        assert!(Instant::now() < deadline, "the client never ended");
+        match client.next_event() {
+            Ok(_) | Err(ClientError::NoReply { .. }) => {}
+            Err(e) => break e,
+        }
+    }
+}
+
+/// Reads `client`'s replay and then `live` chunks of its output.
+fn replay_and_live(client: &mut Client, live: usize) -> Vec<u8> {
+    let mut seen = client.replay().to_vec();
+    let deadline = Instant::now() + HANG;
+    let mut got = 0;
+    while got < live {
+        assert!(Instant::now() < deadline, "no live output");
+        match client.next_event() {
+            Ok(Event::Output(bytes)) => {
+                seen.extend(bytes);
+                got += 1;
+            }
+            Err(ClientError::NoReply { .. }) => {}
+            other => panic!("live output: {other:?}"),
+        }
+    }
+    seen
+}
+
+fn assert_fast(what: &str, took: Duration) {
+    assert!(
+        took < FAST,
+        "{what} took {} ms, not under {} ms: it waited behind the stuck client",
+        took.as_millis(),
+        FAST.as_millis()
+    );
+}
+
+/// While client A is stuck and its write holds the sink, an attach to
+/// another session, a list, and an attach to another session during that
+/// list are each answered fast; then B's attach to A's session is answered
+/// fast too, cuts A off, and the shell runs on.
 #[test]
-fn a_client_that_stops_reading_stalls_its_session_for_the_write_bound() {
+fn a_client_that_stops_reading_holds_up_no_attach_and_no_list() {
     let dir = tempfile::Builder::new()
         .prefix("hs")
         .tempdir()
@@ -176,8 +232,9 @@ fn a_client_that_stops_reading_stalls_its_session_for_the_write_bound() {
     let _flood_leader = Leader::of(&stuck);
     thread::sleep(FILL);
 
+    // Nothing takes A's session over yet, so its write still blocks.
     let t_other = timed_open(socket, &other);
-    let measured = thread::scope(|scope| {
+    let (t_list, t_other_during_list) = thread::scope(|scope| {
         let list = scope.spawn(|| {
             let start = Instant::now();
             hylla_sessions::list(socket, HANG).expect("list within the hang guard");
@@ -187,63 +244,91 @@ fn a_client_that_stops_reading_stalls_its_session_for_the_write_bound() {
             thread::sleep(LIST_FIRST);
             timed_open(socket, &other)
         });
-        let reader = scope.spawn(|| {
-            let start = Instant::now();
-            let mut b = Client::open(socket, &flooded, HANG)
-                .unwrap_or_else(|e| panic!("B's attach failed within the hang guard: {e}"));
-            let t_attach = start.elapsed();
-            let since_a = attached_at.elapsed();
-            let mut seen = b.replay().to_vec();
-            let deadline = Instant::now() + HANG;
-            let mut live = 0;
-            while live < 200 {
-                assert!(Instant::now() < deadline, "B got no live output");
-                match b.next_event() {
-                    Ok(Event::Output(bytes)) => {
-                        seen.extend(bytes);
-                        live += 1;
-                    }
-                    Err(ClientError::NoReply { .. }) => {}
-                    got => panic!("B: {got:?}"),
-                }
-            }
-            (t_attach, since_a, seen)
-        });
         (
             list.join().expect("the list thread"),
             other_during_list.join().expect("the other attach thread"),
-            reader.join().expect("B's thread"),
         )
     });
-    let (t_list, t_other_during_list, (t_attach, since_a, seen)) = measured;
-    let shell_gap = longest_gap(&stamps(&seen));
+    let listed_by = attached_at.elapsed();
 
-    // What became of A: it is dropped, or told it was taken over.
-    let deadline = Instant::now() + HANG;
-    let a_end = loop {
-        assert!(
-            Instant::now() < deadline,
-            "A was neither dropped nor taken over"
-        );
-        match stuck.next_event() {
-            Ok(_) | Err(ClientError::NoReply { .. }) => {}
-            Err(e) => break e,
-        }
-    };
+    let start = Instant::now();
+    let mut b = Client::open(socket, &flooded, HANG)
+        .unwrap_or_else(|e| panic!("B's attach failed within the hang guard: {e}"));
+    let t_attach = start.elapsed();
+    let shell_gap = longest_gap(&stamps(&replay_and_live(&mut b, 200)));
+    let a_end = its_end(&mut stuck);
 
     eprintln!(
         "stuck_client: bound {PRODUCT_CLIENT_WRITE_MS} ms; \
-         t_attach {} ms (B's attach to the stalled session; {} ms after A attached); \
-         t_output {} ms (longest time the shell printed nothing); \
          t_other {} ms (attach to another session); \
          t_list {} ms (list during the stall); \
          t_other_during_list {} ms (attach to another session behind that list); \
+         listed {} ms after A attached; \
+         t_attach {} ms (B's attach to the stalled session); \
+         t_output {} ms (longest time the shell printed nothing); \
          A ended: {a_end}",
-        t_attach.as_millis(),
-        since_a.as_millis(),
-        shell_gap.as_millis(),
         t_other.as_millis(),
         t_list.as_millis(),
         t_other_during_list.as_millis(),
+        listed_by.as_millis(),
+        t_attach.as_millis(),
+        shell_gap.as_millis(),
+    );
+    // Those three ran inside the stall, or they prove nothing.
+    assert!(
+        listed_by < Duration::from_millis(PRODUCT_CLIENT_WRITE_MS),
+        "the list ended {} ms after A attached: A may have been dropped before it",
+        listed_by.as_millis()
+    );
+    assert_fast("an attach to another session", t_other);
+    assert_fast("a list", t_list);
+    assert_fast(
+        "an attach to another session during a list",
+        t_other_during_list,
+    );
+    assert_fast("B's attach to the stuck client's session", t_attach);
+    assert!(
+        !matches!(a_end, ClientError::TakenOver),
+        "A stopped reading, so nothing more could reach it: {a_end}"
+    );
+}
+
+/// With nobody taking over, client A that stopped reading is dropped after
+/// the write bound, and the shell stalls about that long. B attaches after
+/// that, so its replay holds the stall.
+#[test]
+fn a_client_that_stops_reading_is_dropped_after_the_write_bound() {
+    let dir = tempfile::Builder::new()
+        .prefix("hs")
+        .tempdir()
+        .expect("tempdir");
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let socket = daemon.socket.as_path();
+    let flooded = open("flood", &["/usr/bin/perl", "-e", FLOOD]);
+
+    let mut stuck = Client::open(socket, &flooded, READ).expect("open the flood");
+    let _flood_leader = Leader::of(&stuck);
+    // Past the bound with room to spare, so A is dropped before B comes.
+    thread::sleep(FILL + Duration::from_millis(PRODUCT_CLIENT_WRITE_MS) + FILL + FILL);
+
+    let mut b = Client::open(socket, &flooded, HANG)
+        .unwrap_or_else(|e| panic!("B's attach failed within the hang guard: {e}"));
+    let shell_gap = longest_gap(&stamps(&replay_and_live(&mut b, 200)));
+    let a_end = its_end(&mut stuck);
+    eprintln!(
+        "stuck_client: bound {PRODUCT_CLIENT_WRITE_MS} ms; t_output {} ms (longest time the \
+         shell printed nothing, nobody taking over); A ended: {a_end}",
+        shell_gap.as_millis()
+    );
+    assert!(
+        !matches!(a_end, ClientError::TakenOver),
+        "A was dropped before B came, so it was never taken over: {a_end}"
+    );
+    // The stall lasts the bound less the moment the buffers took to fill;
+    // half the bound is a wide margin under that and far over a normal pause.
+    assert!(
+        shell_gap >= FAST,
+        "the shell stalled only {} ms: A was dropped before the write bound",
+        shell_gap.as_millis()
     );
 }
