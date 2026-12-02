@@ -976,7 +976,7 @@ mod tests {
     use hylla_remote_link::record::{
         Inbound, LinkBounds, RecordBuckets, RecordError, PAIRING_APPROVED, PAIRING_DECLINED,
     };
-    use hylla_remote_link::test_responder::{Admitted, InProcessDesktop, PhoneRecord};
+    use hylla_remote_link::test_responder::{Admitted, InProcessDesktop, PhoneRecord, PhoneWrites};
     use serde_json::{json, Value};
     use tauri::async_runtime::block_on;
     use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
@@ -1662,24 +1662,12 @@ mod tests {
         }
     }
 
-    /// One frame inside the declared frame bound. Nothing here declares the kernel's buffer sizes,
-    /// so the setup sends these until one sticks rather than trusting one payload to fill them.
-    const WEDGE_FRAME: usize = 1024 * 1024;
-    /// How many frames may leave before the setup gives up on filling the buffers.
-    const WEDGE_FILL_CAP: usize = 64;
-    /// A send that has not returned after this long, with the desktop not reading, is stuck.
-    const STUCK_AFTER: Duration = Duration::from_secs(3);
     /// The short bound on anything an abandon frees. Far under [`wedge_bounds`]' handshake bound,
     /// so a close that merely waits that bound out does not pass as freed.
     const FREED_WITHIN: Duration = Duration::from_secs(10);
     /// How long a channel must stay quiet to count as finished. Only a negative rests on this, so
     /// a slow run can miss a second end but never invent one.
     const QUIET_FOR: Duration = Duration::from_millis(500);
-    /// Chaff leaves every [`stall_bounds`] tick, so a socket queue unchanged for this long is
-    /// taken as having no room left. Timing-based: nothing reports the phone's write as blocked.
-    const CHAFF_SETTLED: Duration = STUCK_AFTER;
-    /// How long the chaff may take to fill the socket before the setup fails.
-    const CHAFF_FILL_CAP: Duration = Duration::from_secs(60);
 
     fn wedge_bounds() -> LinkBounds {
         LinkBounds {
@@ -1815,6 +1803,20 @@ mod tests {
         });
     }
 
+    /// The pump has taken a call's send or a close off the queue and is inside it. With the
+    /// phone's writes held, that call is stuck from here.
+    fn wait_until_the_pump_is_writing(link: &OpenLink) {
+        use tauri::Manager;
+        let session = link.webview.state::<LinkSession>();
+        let id = parse_minted_id(link.id.as_str().expect("setup: the link id is a string"))
+            .expect("setup: the link id was minted");
+        wait_for_setup("the pump inside a write", || {
+            lock_cancels(&session.cancels)
+                .get(&id)
+                .is_some_and(|cancel| cancel.writing.load(Ordering::SeqCst))
+        });
+    }
+
     fn link_id_body(id: &Value) -> InvokeBody {
         InvokeBody::Json(json!({ "linkId": id }))
     }
@@ -1884,86 +1886,33 @@ mod tests {
         }
     }
 
-    /// A link whose send cannot finish: the desktop stops reading, and real frames go out until
-    /// one does not return.
+    /// A link whose send cannot finish: the phone's writes are held and one send stops at its
+    /// write. The test holds it there, so the send is stuck by setup, not by a wait running out.
     struct Wedge {
-        stop: Arc<std::sync::atomic::AtomicBool>,
+        writes: PhoneWrites,
         sends: mpsc::Receiver<Result<(), Value>>,
-        /// The frames that left before the stuck one.
-        accepted: usize,
     }
 
     impl Wedge {
-        /// No further frame starts once the stuck one returns, so its answer is the next one.
-        fn stop_filling(&self) {
-            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-
         fn stuck_send_answer(&self) -> Result<(), Value> {
             answer_within(&self.sends, "the stuck link_send")
         }
     }
 
-    /// How the setup knows the kernel's buffers filled: a send only returns once the socket has
-    /// taken all of its frame, so a send that stays out for [`STUCK_AFTER`] on a socket nobody
-    /// reads has run out of room. A cap's worth of frames that all return means the buffers never
-    /// filled, which fails as setup. [`Drained::assert_stuck_frame_never_arrived`] then checks the
-    /// claim from the desktop's side.
+    /// Holds the phone's writes, then sends one frame and returns once that send has tried to
+    /// write. Nothing else writes on a fresh link, so the write the valve saw is this send's.
     fn wedge(link: &OpenLink) -> Wedge {
-        block_on(link.end.link.stop_reading());
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (answer, sends) = mpsc::channel();
-        let (webview, id, stopped) = (link.webview.clone(), link.id.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let frame = vec![0x5a; WEDGE_FRAME];
-            for _ in 0..WEDGE_FILL_CAP {
-                if stopped.load(std::sync::atomic::Ordering::SeqCst) {
-                    return;
-                }
-                let body = InvokeBody::Raw(frame.clone());
-                let sent = ipc_call(&webview, "link_send", body, link_id_headers(&id)).map(drop);
-                if answer.send(sent).is_err() {
-                    return;
-                }
-            }
-        });
-        let mut accepted = 0;
-        loop {
-            match sends.recv_timeout(STUCK_AFTER) {
-                Ok(Ok(())) => accepted += 1,
-                Ok(Err(e)) => panic!("wedge setup: send {accepted} failed before any stall: {e}"),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Wedge {
-                        stop,
-                        sends,
-                        accepted,
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => panic!(
-                    "wedge setup: {WEDGE_FILL_CAP} frames of {WEDGE_FRAME} bytes all left with the \
-                     desktop not reading, so the kernel buffers never filled"
-                ),
-            }
-        }
+        let writes = link.end.link.phone_writes();
+        writes.hold();
+        let sends = send_off_thread(&link.webview, &link.id, b"stuck".to_vec());
+        block_on(writes.entered());
+        Wedge { writes, sends }
     }
 
     /// Everything the desktop could read off the socket, up to its end.
     struct Drained {
         frames: usize,
         sealed_close: Option<(u16, String)>,
-    }
-
-    impl Drained {
-        /// The stuck send never returned success, so its whole frame cannot have reached the
-        /// socket. A frame beyond the accepted ones means that send was only slow and the link was
-        /// never wedged, and the test proved nothing.
-        fn assert_stuck_frame_never_arrived(&self, wedge: &Wedge) {
-            assert_eq!(
-                self.frames, wedge.accepted,
-                "wedge setup: the desktop read a different count from the sends that returned, so \
-                 the stuck send was not stuck"
-            );
-        }
     }
 
     /// Reads again and follows the socket to its end. A socket still up and silent fails by name.
@@ -1989,11 +1938,14 @@ mod tests {
     }
 
     /// What a cancel owes a wedged link's stuck send and its socket: the send freed as
-    /// [`ABANDONED`], no frame beyond those that returned, and no sealed CLOSE.
+    /// [`ABANDONED`], none of its frame on the socket, and no sealed CLOSE.
     fn assert_wedged_link_cut_off(link: &mut OpenLink, wedge: &Wedge) {
         assert_freed_by_cancel(wedge.stuck_send_answer(), "the stuck link_send");
         let drained = drain_to_end(&mut link.end);
-        drained.assert_stuck_frame_never_arrived(wedge);
+        assert_eq!(
+            drained.frames, 0,
+            "the held send's frame reached the desktop"
+        );
         assert_eq!(
             drained.sealed_close, None,
             "a sealed CLOSE left after the cancel"
@@ -2007,7 +1959,6 @@ mod tests {
     fn link_abandon_frees_a_send_stuck_on_a_peer_that_stopped_reading() {
         let mut link = open_link();
         let wedge = wedge(&link);
-        wedge.stop_filling();
         let queued = send_off_thread(&link.webview, &link.id, b"queued behind".to_vec());
         wait_until_a_send_is_queued(&link);
 
@@ -2039,12 +1990,12 @@ mod tests {
     fn link_abandon_frees_a_close_queued_behind_a_stuck_send() {
         let mut link = open_link();
         let wedge = wedge(&link);
-        wedge.stop_filling();
         let closing = off_thread(&link.webview, "link_close", link_id_body(&link.id));
         wait_until_the_link_left_live(&link);
-        if let Ok(answer) = closing.recv_timeout(STUCK_AFTER) {
-            panic!("wedge setup: link_close returned on a wedged link: {answer:?}");
-        }
+        assert!(
+            matches!(closing.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "wedge setup: link_close returned on a wedged link"
+        );
 
         abandon(&link.webview, &link.id);
 
@@ -2062,12 +2013,12 @@ mod tests {
     fn link_forget_during_a_stuck_close_frees_it_and_ends_the_socket() {
         let mut link = open_link();
         let wedge = wedge(&link);
-        wedge.stop_filling();
         let closing = off_thread(&link.webview, "link_close", link_id_body(&link.id));
         wait_until_the_link_left_live(&link);
-        if let Ok(answer) = closing.recv_timeout(STUCK_AFTER) {
-            panic!("wedge setup: link_close returned on a wedged link: {answer:?}");
-        }
+        assert!(
+            matches!(closing.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "wedge setup: link_close returned on a wedged link"
+        );
 
         let forgot = off_thread(&link.webview, "link_forget", InvokeBody::default());
         answer_within(&forgot, "link_forget").expect("link_forget");
@@ -2081,17 +2032,26 @@ mod tests {
 
     /// The sealed CLOSE has left and the pump waits for a closing handshake the silent peer never
     /// answers. Only the declared handshake bound ends that wait, and it is far longer than the
-    /// bound on an abandon. The desktop finding that CLOSE, and no frame, is what shows the pump
-    /// had passed the write and this is the handshake wait, not a stall before it. A fix racing
-    /// the token against the write alone leaves the handshake wait running.
+    /// bound on an abandon. The desktop reading that CLOSE before the abandon is what shows the
+    /// pump had passed the write and this is the handshake wait, not a stall before it. A fix
+    /// racing the token against the write alone leaves the handshake wait running.
     #[test]
     fn link_abandon_frees_a_close_waiting_on_a_silent_peer_in_its_closing_handshake() {
         let mut link = open_link();
-        block_on(link.end.link.stop_reading());
+        block_on(link.end.link.silent_after_close());
         let closing = off_thread(&link.webview, "link_close", link_id_body(&link.id));
-        if let Ok(answer) = closing.recv_timeout(STUCK_AFTER) {
-            panic!("setup: link_close returned with its peer silent: {answer:?}");
-        }
+        assert_eq!(
+            block_on(link.end.link.next()),
+            Some(Inbound::Close {
+                code: PHONE_CLOSE_CODE,
+                reason: String::new()
+            }),
+            "setup: the sealed CLOSE never reached the socket, so this was no handshake wait"
+        );
+        assert!(
+            matches!(closing.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "setup: link_close returned with its peer silent"
+        );
 
         abandon(&link.webview, &link.id);
 
@@ -2104,43 +2064,23 @@ mod tests {
             drained.frames, 0,
             "setup: a frame left on a link that sent none"
         );
-        assert_eq!(
-            drained.sealed_close,
-            Some((PHONE_CLOSE_CODE, String::new())),
-            "setup: the sealed CLOSE never reached the socket, so this was no handshake wait"
-        );
     }
 
-    /// A socket filled by chaff alone: the desktop stops reading and one small frame starts the
-    /// tail, which the pump then writes from its receive arm until the writes run out of room.
-    /// Timing-based: the queue holding still is the only sign the phone's write has stopped. Too
-    /// slow a fill, or no chaff at all, fails as setup.
+    /// A pump stalled writing chaff: one small frame starts the tail and reaches the desktop, then
+    /// the phone's writes are held and the next chaff record, written from the receive arm with no
+    /// call in flight, stops at its write. No chaff at all fails as setup.
     fn chaff_stalled_link() -> OpenLink {
         chaff_stalled_link_on(stall_bounds())
     }
 
     fn chaff_stalled_link_on(bounds: LinkBounds) -> OpenLink {
         let link = open_link_on(bounds);
-        block_on(link.end.link.stop_reading());
         send_naming(&link.webview, &link.id, b"one paced frame")
             .expect("setup: the frame that starts the chaff tail");
-        let started = Instant::now();
-        let mut queued = 0;
-        let mut grew_at = started;
-        loop {
-            std::thread::sleep(Duration::from_millis(100));
-            let unread = block_on(link.end.link.unread_bytes());
-            if unread > queued {
-                queued = unread;
-                grew_at = Instant::now();
-            } else if queued > 0 && grew_at.elapsed() >= CHAFF_SETTLED {
-                return link;
-            }
-            assert!(
-                started.elapsed() < CHAFF_FILL_CAP,
-                "setup: chaff did not fill the socket in {CHAFF_FILL_CAP:?}: {queued} bytes queued"
-            );
-        }
+        let writes = link.end.link.phone_writes();
+        writes.hold();
+        block_on(writes.entered());
+        link
     }
 
     /// No call is in flight here, so a token checked only when a command arrives is never seen and
@@ -2176,8 +2116,8 @@ mod tests {
 
     /// A chaff write sets no `writing` flag, so forget leaves this pump to its close, and only the
     /// close's own bound can end it. The pump giving up its token is the socket gone, since the
-    /// close owns the client: the desktop must not read until then, because reading is what would
-    /// free the close without any bound. No sealed CLOSE on the socket shows the close did stall.
+    /// close owns the client. The phone's writes stay held, so nothing but that bound can free the
+    /// close. No sealed CLOSE on the socket shows the close did stall.
     #[test]
     fn link_forget_ends_the_socket_of_a_pump_stalled_writing_chaff() {
         use tauri::Manager;
@@ -2229,17 +2169,15 @@ mod tests {
         );
     }
 
-    /// The close stalls behind the chaff, before its sealed CLOSE reaches the socket. The desktop
-    /// reads again only after the abandon, so a pump left finishing that close flushes the CLOSE
-    /// to where this finds it.
+    /// The close stalls behind the chaff, before its sealed CLOSE reaches the socket. The phone's
+    /// writes stay held, so only a cut-off ends this socket: a pump left finishing that close
+    /// keeps it up, and the drain fails on that.
     #[test]
     fn link_abandon_frees_a_close_stuck_draining_into_a_full_socket() {
         let mut link = chaff_stalled_link();
         let closing = off_thread(&link.webview, "link_close", link_id_body(&link.id));
         wait_until_the_link_left_live(&link);
-        if let Ok(answer) = closing.recv_timeout(STUCK_AFTER) {
-            panic!("setup: link_close returned into a full socket: {answer:?}");
-        }
+        wait_until_the_pump_is_writing(&link);
 
         abandon(&link.webview, &link.id);
 
@@ -2302,7 +2240,6 @@ mod tests {
     fn link_abandon_during_an_in_flight_open_frees_the_older_link_without_waiting_for_the_dial() {
         let mut link = open_link();
         let wedge = wedge(&link);
-        wedge.stop_filling();
         let (dialling, _silent, _socket) = a_dial_held_by_a_silent_peer(&link);
 
         abandon(&link.webview, &link.id);
@@ -2321,7 +2258,6 @@ mod tests {
     fn link_open_frees_the_link_it_supersedes_while_wedged() {
         let mut link = open_link();
         let wedge = wedge(&link);
-        wedge.stop_filling();
 
         let reopened = off_thread(&link.webview, "link_open", open_body());
         answer_within(&reopened, "the superseding link_open").expect("the superseding link_open");
@@ -2345,7 +2281,6 @@ mod tests {
     fn link_abandon_reaches_a_link_superseded_while_wedged_and_leaves_its_replacement() {
         let mut link = open_link();
         let wedge = wedge(&link);
-        wedge.stop_filling();
         let reopened = off_thread(&link.webview, "link_open", open_body());
         answer_within(&reopened, "the superseding link_open").expect("the superseding link_open");
         let mut next = block_on(link.desktop.next_admitted());
@@ -2401,7 +2336,6 @@ mod tests {
     fn link_abandon_writes_no_sealed_close_and_ends_the_socket() {
         let mut link = open_link();
         let wedge = wedge(&link);
-        wedge.stop_filling();
 
         abandon(&link.webview, &link.id);
 
@@ -2436,7 +2370,6 @@ mod tests {
     fn link_forget_during_a_wedge_frees_the_send_and_ends_the_old_socket() {
         let mut link = open_link();
         let wedge = wedge(&link);
-        wedge.stop_filling();
 
         let forgot = off_thread(&link.webview, "link_forget", InvokeBody::default());
         answer_within(&forgot, "link_forget").expect("link_forget");
@@ -2512,17 +2445,14 @@ mod tests {
         assert_no_further_channel_end(&link.frames);
     }
 
-    /// The other side of every wedge test: with the desktop reading, a frame the same size as the
-    /// fill frames returns well inside the window that calls a send stuck, the close completes
-    /// and the CLOSE is sealed, and the observer that finds no CLOSE after an abandon finds this
-    /// one.
+    /// The other side of every wedge test: with the phone's writes open, the same send returns,
+    /// the close completes and the CLOSE is sealed, and the observer that finds no CLOSE after an
+    /// abandon finds this one.
     #[test]
     fn a_healthy_send_and_close_complete_and_the_close_seals_with_no_abandon() {
         let mut link = open_link();
-        let sent = send_off_thread(&link.webview, &link.id, vec![0x5a; WEDGE_FRAME]);
-        sent.recv_timeout(STUCK_AFTER)
-            .expect("a healthy send counted as stuck")
-            .expect("a healthy send failed");
+        let sent = send_off_thread(&link.webview, &link.id, b"stuck".to_vec());
+        answer_within(&sent, "a healthy link_send").expect("a healthy send failed");
 
         let closing = off_thread(&link.webview, "link_close", link_id_body(&link.id));
         answer_within(&closing, "a healthy link_close").expect("a healthy link_close");
@@ -2536,24 +2466,23 @@ mod tests {
         );
     }
 
-    /// A wedge is the peer and nothing else: when the desktop reads again with no abandon, the
-    /// stuck send finishes, every frame arrives, and the close seals. So a stuck send in the tests
-    /// above is the full buffers, not something the harness did.
+    /// A wedge is the held writes and nothing else: released with no abandon, the stuck send
+    /// finishes, its frame arrives, and the close seals. So a stuck send in the tests above is the
+    /// valve, not something else the harness did.
     #[test]
-    fn a_wedged_send_finishes_when_the_desktop_reads_again_and_the_close_still_seals() {
+    fn a_wedged_send_finishes_once_its_writes_are_released_and_the_close_still_seals() {
         let mut link = open_link();
         let wedge = wedge(&link);
-        wedge.stop_filling();
 
-        link.end.link.read_again();
+        wedge.writes.release();
 
         wedge
             .stuck_send_answer()
-            .expect("the send failed once the desktop read again");
+            .expect("the send failed once its writes were released");
         let closing = off_thread(&link.webview, "link_close", link_id_body(&link.id));
         answer_within(&closing, "link_close").expect("link_close");
         let drained = drain_to_end(&mut link.end);
-        assert_eq!(drained.frames, wedge.accepted + 1, "a frame went missing");
+        assert_eq!(drained.frames, 1, "the released frame went missing");
         assert_eq!(
             drained.sealed_close,
             Some((PHONE_CLOSE_CODE, String::new())),
