@@ -41,8 +41,9 @@ pub(crate) struct Symbol {
     pub(crate) id: NodeId,
     pub(crate) start: u64,
     pub(crate) end: u64,
-    /// Where the grammar read its name, inside its span: the position it is
-    /// asked about. `None` leaves it unasked.
+    /// Where the grammar read its name, inside its span, or before it for a
+    /// function expression bound to a name ([`admit_bound_names`]): the
+    /// position it is asked about. `None` leaves it unasked.
     pub(crate) name_at: Option<u64>,
     /// Containers standing above it, from [`ContainmentDepth`]: what
     /// [`innermost`] resolves by.
@@ -262,8 +263,8 @@ pub(crate) fn collect(
 
 /// One plan per language: every QUERYABLE declaration's name position. Sorts
 /// each file's symbols outermost-first, which is what [`innermost`] resolves
-/// against. Returns the queryable declarations with no name the grammar read
-/// inside their own span, so no position names them to a server.
+/// against. Returns the queryable declarations with no name position, so no
+/// position names them to a server.
 pub(crate) fn plan(by_language: &mut ByLanguage) -> (BTreeMap<String, Plan>, Vec<NodeId>) {
     let mut unnamed = Vec::new();
     let mut plans: BTreeMap<String, Plan> = BTreeMap::new();
@@ -481,6 +482,34 @@ fn read_answer<T>(
     }
 }
 
+/// Gives each declaration with no name inside its own bytes the name its
+/// grammar read before them, from `names`: a function expression bound to a
+/// name (`const f = () => …`), whose binding stands before the function. A
+/// server places such a function at that name, so the calls pass asks about it
+/// there and binds a callee found there to it ([`bound_at`]).
+pub(crate) fn admit_bound_names(by_language: &mut ByLanguage, names: &HashMap<NodeId, u64>) {
+    for language in by_language.values_mut() {
+        for (_, file_symbols) in language.files.values_mut() {
+            for symbol in file_symbols.iter_mut().filter(|s| s.name_at.is_none()) {
+                symbol.name_at = names
+                    .get(&symbol.id)
+                    .copied()
+                    .filter(|at| *at < symbol.start);
+            }
+        }
+    }
+}
+
+/// The declaration whose name was read at `byte`, before its own bytes: a
+/// function expression bound to a name, given that name by
+/// [`admit_bound_names`]. A name inside a declaration's bytes is found by
+/// [`innermost`].
+pub(crate) fn bound_at(symbols: &[Symbol], byte: u64) -> Option<&Symbol> {
+    symbols
+        .iter()
+        .find(|s| byte < s.start && s.name_at == Some(byte))
+}
+
 /// The DEEPEST declaration whose span holds `byte`, by [`ContainmentDepth`].
 ///
 /// Width is only the tie-break containment cannot make. It was the whole rule,
@@ -555,6 +584,34 @@ mod tests {
         LspError::Closed {
             method: "textDocument/definition".to_owned(),
         }
+    }
+
+    /// A declaration with no name inside its own bytes takes the name its
+    /// grammar read before them (a function expression's binding); a name
+    /// inside them stays, and a declaration with no name read stays unnamed.
+    #[test]
+    fn a_function_bound_to_a_name_takes_that_name() {
+        let bound = nested("bound", 20, 40, 1);
+        let mut own = nested("own", 50, 90, 1);
+        own.name_at = Some(59);
+        let unnamed = nested("unnamed", 100, 120, 1);
+        let names = HashMap::from([(bound.id.clone(), 6), (own.id.clone(), 59)]);
+        let mut language = LanguageSymbols::default();
+        language.files.insert(
+            Utf8PathBuf::from("a.ts"),
+            (
+                Arc::new(Document::new(String::new())),
+                vec![bound, own, unnamed],
+            ),
+        );
+        let mut by_language = ByLanguage::from([("typescript".to_owned(), language)]);
+        admit_bound_names(&mut by_language, &names);
+        let named: Vec<Option<u64>> = by_language["typescript"].files[Utf8Path::new("a.ts")]
+            .1
+            .iter()
+            .map(|s| s.name_at)
+            .collect();
+        assert_eq!(named, vec![Some(6), Some(59), None]);
     }
 
     /// Ten asks, one per line of one file; with four in flight they go in

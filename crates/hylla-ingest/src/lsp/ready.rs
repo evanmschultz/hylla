@@ -290,6 +290,11 @@ impl ReadyGates {
             else {
                 continue;
             };
+            // A name the node spells inside its own bytes: a binding's name
+            // before them (`const f = () => …`) is asked by the calls pass.
+            if !(locator.start_byte..locator.end_byte).contains(&at) {
+                continue;
+            }
             let Some(label) = serving(scopes, language, &locator.file_path) else {
                 continue;
             };

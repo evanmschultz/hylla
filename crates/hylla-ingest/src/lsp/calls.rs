@@ -1,9 +1,10 @@
 //! `calls` edges from each language server's call hierarchy.
 //!
 //! Every unit of a served language whose kind the language declares a
-//! call-hierarchy kind is asked for its outgoing calls;
-//! each callee the server names is attached to the innermost declared unit
-//! whose span holds the callee's name. A callee outside every unit of the
+//! call-hierarchy kind is asked for its outgoing calls, at its name;
+//! each callee the server names is attached to the unit declared at the
+//! callee's name, in a file of any served language, and each call to the
+//! innermost unit whose bytes hold its site. A callee outside every unit of the
 //! graph — the standard library, an uningested dependency — gets no node and
 //! no edge: it is not in the graph, so nothing is fabricated to stand in for it.
 //! It is recorded on the calling unit instead, so the edge can be made once
@@ -435,6 +436,9 @@ pub async fn build(
             EmbeddingUnits::is_unit as symbols::Select,
             EmbeddingUnits::asks_call_hierarchy as symbols::Select,
         )?;
+        // A function expression bound to a name (`const f = () => …`) is asked
+        // about, and found as a callee, at that name.
+        symbols::admit_bound_names(&mut by_language, names);
         if let Some(language) = by_language
             .keys()
             .find(|language| !units.declares_call_hierarchy(language))
@@ -521,42 +525,13 @@ pub async fn build(
                 )
             })?;
             unplaced.extend(placed_nowhere);
-            let Some(units) = by_language.get(&answer.language) else {
-                callees
-                    .iter()
-                    .for_each(|callee| record_external(&callee.from, callee));
-                continue;
-            };
             for callee in callees {
-                let from = calling_unit(&callee, units);
-                let Some((path, (document, file_units))) = Utf8Path::new(&callee.path)
-                    .strip_prefix(root)
-                    .ok()
-                    .and_then(|rel| units.files.get_key_value(rel))
-                else {
-                    record_external(&from, &callee);
-                    continue;
-                };
-                let byte = document
-                    .byte_offset(callee.line, callee.character)
-                    .map_err(|e| CallEdgeError::Position {
-                        language: answer.language.clone(),
-                        path: path.clone(),
-                        line: callee.line,
-                        character: callee.character,
-                        cause: e.to_string(),
-                    })? as u64;
-                let Some(target) = symbols::innermost(file_units, byte) else {
-                    record_external(&from, &callee);
-                    continue;
-                };
-                // Only a TRUE self-loop is recursion, so this is judged against the
-                // unit the call is ATTRIBUTED to. A later piece calling its own
-                // head is a real dependency: without the edge that piece computes
-                // dependency level 0 and is never re-summarised when the head
-                // changes.
-                if target.id != from {
-                    pairs.insert((from, target.id.clone()));
+                match bind(&by_language, &answer.language, root, &callee)? {
+                    Bound::Calls(from, to) => {
+                        pairs.insert((from, to));
+                    }
+                    Bound::Recursion(_) => {}
+                    Bound::External(from) => record_external(&from, &callee),
                 }
             }
         }
@@ -903,7 +878,10 @@ fn declares(
         return Ok(false);
     }
     let byte = caller.byte_offset(at.start_line, at.start_char)? as u64;
-    Ok((query.start..query.end).contains(&byte))
+    // A function expression bound to a name is declared at that name, before
+    // its own bytes: the very position the query asked about.
+    Ok((query.start..query.end).contains(&byte)
+        || (at.start_line, at.start_char) == (query.line, query.character))
 }
 
 /// The unit whose BYTES hold the call, not the one that was QUERIED.
@@ -922,6 +900,95 @@ fn calling_unit(callee: &Callee, units: &symbols::LanguageSymbols) -> NodeId {
         .zip(units.files.get(&callee.from_path))
         .and_then(|(byte, (_, file_units))| symbols::innermost(file_units, byte))
         .map_or_else(|| callee.from.clone(), |unit| unit.id.clone())
+}
+
+/// What one callee a server named becomes.
+#[derive(Debug, PartialEq, Eq)]
+enum Bound {
+    /// A `calls` edge from the unit that holds the call to the callee's unit.
+    Calls(NodeId, NodeId),
+    /// The unit that holds the call is the callee: recursion, which is no edge.
+    Recursion(NodeId),
+    /// The callee lies outside every unit of the graph; it is recorded on the
+    /// unit that holds the call.
+    External(NodeId),
+}
+
+/// Binds one callee `language`'s server named: the call is credited to the
+/// unit whose bytes hold its site ([`calling_unit`]), and the callee is the
+/// unit [`callee_unit`] finds at its name.
+///
+/// # Errors
+/// [`CallEdgeError::Position`] when the server named a position its file does
+/// not have.
+fn bind(
+    by_language: &symbols::ByLanguage,
+    language: &str,
+    root: &Utf8Path,
+    callee: &Callee,
+) -> Result<Bound, CallEdgeError> {
+    let Some(units) = by_language.get(language) else {
+        return Ok(Bound::External(callee.from.clone()));
+    };
+    let from = calling_unit(callee, units);
+    let Some(target) = callee_unit(by_language, language, root, callee)? else {
+        return Ok(Bound::External(from));
+    };
+    // Only a TRUE self-loop is recursion, so this is judged against the unit
+    // the call is ATTRIBUTED to. A later piece calling its own head is a real
+    // dependency: without the edge that piece computes dependency level 0 and
+    // is never re-summarised when the head changes.
+    Ok(if target.id == from {
+        Bound::Recursion(from)
+    } else {
+        Bound::Calls(from, target.id.clone())
+    })
+}
+
+/// The unit a callee a server named lands on; `None` when the callee lies
+/// outside every unit of the graph.
+///
+/// The callee's file is looked up among the files of every served language,
+/// not only those of the language whose server answered: one server answers
+/// for sibling languages, and a `.tsx` file calls into a `.ts` one. A file
+/// belongs to one language, so a callee in the caller's own language is found
+/// exactly as before.
+///
+/// In that file the callee is the unit whose name was read at the callee's
+/// position before its own bytes, a function expression bound to a name
+/// (`const f = () => …`), which a server places at that name; else the
+/// innermost unit holding the position.
+///
+/// # Errors
+/// [`CallEdgeError::Position`] when the server named a position its file does
+/// not have.
+fn callee_unit<'s>(
+    by_language: &'s symbols::ByLanguage,
+    language: &str,
+    root: &Utf8Path,
+    callee: &Callee,
+) -> Result<Option<&'s symbols::Symbol>, CallEdgeError> {
+    let Some((path, (document, file_units))) = Utf8Path::new(&callee.path)
+        .strip_prefix(root)
+        .ok()
+        .and_then(|rel| {
+            by_language
+                .values()
+                .find_map(|units| units.files.get_key_value(rel))
+        })
+    else {
+        return Ok(None);
+    };
+    let byte = document
+        .byte_offset(callee.line, callee.character)
+        .map_err(|e| CallEdgeError::Position {
+            language: language.to_owned(),
+            path: path.clone(),
+            line: callee.line,
+            character: callee.character,
+            cause: e.to_string(),
+        })? as u64;
+    Ok(symbols::bound_at(file_units, byte).or_else(|| symbols::innermost(file_units, byte)))
 }
 
 fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
@@ -1002,6 +1069,313 @@ mod tests {
             line: 0,
             character: 0,
         }
+    }
+
+    const ROOT: &str = "/root";
+
+    /// A unit's span and depth, its bytes being the first occurrence of
+    /// `span` in `text`; its name inside them at the first occurrence of
+    /// `name` from the span's start.
+    fn declared(id: NodeId, text: &str, span: &str, name: Option<&str>, depth: u32) -> Symbol {
+        let start = text.find(span).expect("span in text");
+        Symbol {
+            id,
+            start: start as u64,
+            end: (start + span.len()) as u64,
+            name_at: name.map(|name| (start + text[start..].find(name).expect("name")) as u64),
+            depth,
+            queryable: true,
+        }
+    }
+
+    fn ts_unit(path: &str, name: &str) -> NodeId {
+        NodeIdBuilder::new(&artifact())
+            .segment(path)
+            .segment(name)
+            .build()
+    }
+
+    /// The callee `name` at its first occurrence after `declared_after` in
+    /// `text` (the file `path`), called at the first occurrence of `site` in
+    /// `caller_text` (the file `from_path`), as the server answered when
+    /// asked about `from`.
+    #[allow(clippy::too_many_arguments)]
+    fn named_callee(
+        from: NodeId,
+        from_path: &str,
+        caller_text: &str,
+        site: &str,
+        path: &str,
+        text: &str,
+        declared_after: &str,
+        name: &str,
+    ) -> Callee {
+        let after = text.find(declared_after).expect("declaration in text");
+        let at = after + text[after..].find(name).expect("name in text");
+        let (line, character) = Document::new(text.to_owned())
+            .position_at(at)
+            .expect("position");
+        Callee {
+            from,
+            from_path: Utf8PathBuf::from(from_path),
+            site: Some(caller_text.find(site).expect("site in caller") as u64),
+            name: name.to_owned(),
+            detail: String::new(),
+            path: format!("{ROOT}/{path}"),
+            line,
+            character,
+        }
+    }
+
+    const GIVE_TS: &str = "export function rowOf() {\n  return 1;\n}\n";
+    const LAYOUT_TSX: &str = "export function Layout() {\n  return rowOf();\n}\n";
+    const PANELS_TS: &str = "export function width() {\n  return rowOf();\n}\n";
+
+    /// Two sibling languages one server answers for, as `symbols::collect`
+    /// gathers them: a `.ts` file and a `.tsx` file, each declaring one unit.
+    fn sibling_languages() -> symbols::ByLanguage {
+        let mut typescript = LanguageSymbols::default();
+        typescript.files.insert(
+            Utf8PathBuf::from("src/give.ts"),
+            (
+                Arc::new(Document::new(GIVE_TS.to_owned())),
+                vec![declared(
+                    ts_unit("src/give.ts", "rowOf"),
+                    GIVE_TS,
+                    GIVE_TS.trim_end(),
+                    Some("rowOf"),
+                    1,
+                )],
+            ),
+        );
+        typescript.files.insert(
+            Utf8PathBuf::from("src/panels.ts"),
+            (
+                Arc::new(Document::new(PANELS_TS.to_owned())),
+                vec![declared(
+                    ts_unit("src/panels.ts", "width"),
+                    PANELS_TS,
+                    PANELS_TS.trim_end(),
+                    Some("width"),
+                    1,
+                )],
+            ),
+        );
+        let mut tsx = LanguageSymbols::default();
+        tsx.files.insert(
+            Utf8PathBuf::from("src/Layout.tsx"),
+            (
+                Arc::new(Document::new(LAYOUT_TSX.to_owned())),
+                vec![declared(
+                    ts_unit("src/Layout.tsx", "Layout"),
+                    LAYOUT_TSX,
+                    LAYOUT_TSX.trim_end(),
+                    Some("Layout"),
+                    1,
+                )],
+            ),
+        );
+        symbols::ByLanguage::from([
+            ("typescript".to_owned(), typescript),
+            ("tsx".to_owned(), tsx),
+        ])
+    }
+
+    /// A `.tsx` caller's call into a `.ts` file binds to the unit there, the
+    /// same edge a `.ts` caller's call gets; a callee in no ingested file stays
+    /// external.
+    #[test]
+    fn a_call_binds_to_its_callee_in_a_sibling_languages_file() {
+        let by_language = sibling_languages();
+        let root = Utf8Path::new(ROOT);
+        let rows = [
+            (
+                "a .tsx caller, a .ts callee",
+                "tsx",
+                ts_unit("src/Layout.tsx", "Layout"),
+                "src/Layout.tsx",
+                LAYOUT_TSX,
+                "src/give.ts",
+                GIVE_TS,
+                Bound::Calls(
+                    ts_unit("src/Layout.tsx", "Layout"),
+                    ts_unit("src/give.ts", "rowOf"),
+                ),
+            ),
+            (
+                "a .ts caller, a .ts callee",
+                "typescript",
+                ts_unit("src/panels.ts", "width"),
+                "src/panels.ts",
+                PANELS_TS,
+                "src/give.ts",
+                GIVE_TS,
+                Bound::Calls(
+                    ts_unit("src/panels.ts", "width"),
+                    ts_unit("src/give.ts", "rowOf"),
+                ),
+            ),
+            (
+                "a callee in no ingested file",
+                "tsx",
+                ts_unit("src/Layout.tsx", "Layout"),
+                "src/Layout.tsx",
+                LAYOUT_TSX,
+                "node_modules/lib/give.d.ts",
+                GIVE_TS,
+                Bound::External(ts_unit("src/Layout.tsx", "Layout")),
+            ),
+        ];
+        for (case, language, from, from_path, caller_text, path, text, expected) in rows {
+            let callee = named_callee(
+                from,
+                from_path,
+                caller_text,
+                "rowOf()",
+                path,
+                text,
+                "function",
+                "rowOf",
+            );
+            assert_eq!(
+                bind(&by_language, language, root, &callee).expect("bind"),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    const MAIN_TSX: &str = "function Main() {
+  const panel = (id: string) => id;
+  const walk = (n: number): number => (n > 0 ? walk(n - 1) : 0);
+  [1].map((a) => [2].map((b) => panel(String(a + b))));
+  return panel(\"x\");
+}
+";
+    const PANEL_ARROW: &str = "(id: string) => id";
+    const WALK_ARROW: &str = "(n: number): number => (n > 0 ? walk(n - 1) : 0)";
+    const OUTER_CLOSURE: &str = "(a) => [2].map((b) => panel(String(a + b)))";
+    const INNER_CLOSURE: &str = "(b) => panel(String(a + b))";
+
+    /// One `.tsx` file as the graph holds it: a function, two arrow functions
+    /// bound to names inside it, and a closure nested in a closure. Each arrow's
+    /// name is its binding's, read before its own bytes, as the builder records
+    /// it.
+    fn main_tsx() -> symbols::ByLanguage {
+        let unit = |name: &str| ts_unit("src/Main.tsx", name);
+        let mut tsx = LanguageSymbols::default();
+        tsx.files.insert(
+            Utf8PathBuf::from("src/Main.tsx"),
+            (
+                Arc::new(Document::new(MAIN_TSX.to_owned())),
+                vec![
+                    declared(unit("Main"), MAIN_TSX, MAIN_TSX.trim_end(), Some("Main"), 1),
+                    declared(unit("panel"), MAIN_TSX, PANEL_ARROW, None, 2),
+                    declared(unit("walk"), MAIN_TSX, WALK_ARROW, None, 2),
+                    declared(unit("outer"), MAIN_TSX, OUTER_CLOSURE, None, 2),
+                    declared(unit("inner"), MAIN_TSX, INNER_CLOSURE, None, 3),
+                ],
+            ),
+        );
+        let mut by_language = symbols::ByLanguage::from([("tsx".to_owned(), tsx)]);
+        let names = HashMap::from([
+            (unit("Main"), MAIN_TSX.find("Main").expect("Main") as u64),
+            (unit("panel"), MAIN_TSX.find("panel").expect("panel") as u64),
+            (unit("walk"), MAIN_TSX.find("walk").expect("walk") as u64),
+        ]);
+        symbols::admit_bound_names(&mut by_language, &names);
+        by_language
+    }
+
+    /// A call to a function bound to a name binds to that function, credited to
+    /// the innermost unit whose bytes hold the call; only a call the function
+    /// makes to itself is recursion.
+    #[test]
+    fn a_call_to_a_function_bound_to_a_name_binds_to_that_function() {
+        let by_language = main_tsx();
+        let unit = |name: &str| ts_unit("src/Main.tsx", name);
+        let rows = [
+            (
+                "called from the body that declares it",
+                "panel(\"x\")",
+                "const panel",
+                "panel",
+                Bound::Calls(unit("Main"), unit("panel")),
+            ),
+            (
+                "called from a closure nested in a closure",
+                "panel(String",
+                "const panel",
+                "panel",
+                Bound::Calls(unit("inner"), unit("panel")),
+            ),
+            (
+                "calling itself",
+                "walk(n - 1)",
+                "const walk",
+                "walk",
+                Bound::Recursion(unit("walk")),
+            ),
+        ];
+        for (case, site, declared_after, name, expected) in rows {
+            let callee = named_callee(
+                unit("Main"),
+                "src/Main.tsx",
+                MAIN_TSX,
+                site,
+                "src/Main.tsx",
+                MAIN_TSX,
+                declared_after,
+                name,
+            );
+            assert_eq!(
+                bind(&by_language, "tsx", Utf8Path::new(ROOT), &callee).expect("bind"),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    /// The server places a function bound to a name at that name, before the
+    /// function's own bytes: asked there, its item is the declaration asked
+    /// about. An item at any other position outside the bytes is not.
+    #[test]
+    fn a_function_bound_to_a_name_is_declared_at_that_name() {
+        let document = Arc::new(Document::new(MAIN_TSX.to_owned()));
+        let start = MAIN_TSX.find(PANEL_ARROW).expect("arrow");
+        let at = |byte: usize| document.position_at(byte).expect("position");
+        let (line, character) = at(MAIN_TSX.find("panel").expect("panel"));
+        let query = symbols::Query {
+            node: ts_unit("src/Main.tsx", "panel"),
+            path: Utf8PathBuf::from("src/Main.tsx"),
+            document: Arc::clone(&document),
+            line,
+            character,
+            start: start as u64,
+            end: (start + PANEL_ARROW.len()) as u64,
+        };
+        let location = |(line, character): (u32, u32)| SymbolLocation {
+            path: format!("{ROOT}/src/Main.tsx"),
+            start_line: line,
+            start_char: character,
+            end_line: line,
+            end_char: character,
+        };
+        let root = Utf8Path::new(ROOT);
+        assert!(
+            declares(&query, root, &document, &location((line, character))).expect("in file"),
+            "the item at the asked name is the declaration asked about"
+        );
+        assert!(
+            !declares(
+                &query,
+                root,
+                &document,
+                &location(at(MAIN_TSX.find("Main").expect("Main")))
+            )
+            .expect("in file"),
+            "an item at another name outside the bytes is another declaration"
+        );
     }
 
     #[test]
