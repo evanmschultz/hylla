@@ -284,7 +284,7 @@ Nobody commits on `main` or in the main checkout.
   which has no verdict yet. Both apply only when L holds `origin/main`. When it does not, it
   pushes nothing and exits 77, with `--push-head` too, since L would conflict as well: `the
   pushed head R is green but GitHub cannot merge it into main (conflicts), and the lane's head L
-  does not hold the newest main; nothing was pushed: merge main into the lane (lane sync <lane>),
+  does not hold the newest main; nothing was pushed: merge main into the lane (lane sync --as <your name> --lane <lane>),
   then run lane land --hosted --push-head.` `UNKNOWN` (GitHub still computing) merges R as before; when that merge fails with GitHub's `merge conflicts`, R refuses with the same two sentences, and the next run reads `mergeable` again.
 
   When HEAD holds real commits over R (a commit that is not a clean merge of main on top, as when
