@@ -630,9 +630,7 @@ pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path:
         }
     }
     // Some cards are put under the card three before them after both exist,
-    // the way a person or an agent nests cards later. Each holds no comment:
-    // the per-card read lists a thread by id, not in the order it was
-    // written, so a keyed comment beside the line would sort apart.
+    // the way a person or an agent nests cards later.
     for i in (8..free).step_by(12) {
         let id = |n: usize| {
             work.id_for(WorkNodeKind::Card, &format!("card-{n}"))
