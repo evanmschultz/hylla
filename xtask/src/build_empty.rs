@@ -31,11 +31,11 @@
 //! The judgement records the device and inode of the build folder (the volume root's child) and
 //! of the folder named before its shape checks, and confirms them after. A `--delete` run opens
 //! the build folder from the volume root without following a link, checks both against what was
-//! judged, and on macOS takes cargo's locks and removes every entry relative to that open handle
-//! (`openat`, `unlinkat`), never through a path; after the locks and before each removal both
-//! paths are read again by `lstat`. A folder swapped or replaced by a link meanwhile is refused:
-//! "it changed while the command ran". Elsewhere the locks and the removal go by path after the
-//! same re-read, a weaker guard; the tool is made for this Mac's volumes.
+//! judged, takes cargo's locks and removes every entry relative to that open handle (`openat`,
+//! `unlinkat`), never through a path; after the locks and before each removal both paths are read
+//! again by `lstat`. A folder swapped or replaced by a link meanwhile is refused: "it changed while
+//! the command ran". The handle removal exists only on macOS, where the build volumes are: on any
+//! other system a `--delete` run is refused before anything is judged, and a dry run works.
 //!
 //! An entry on another device than the build folder, a volume mounted inside it, is never
 //! entered or removed: the folder is refused ("is on another volume") and nothing more in it is
@@ -205,9 +205,20 @@ pub trait Opened {
 #[derive(Debug)]
 pub enum Reopen {
     /// The build folder or the folder named is no longer what was judged; the text says how.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "only the macOS handle removal finds a change")
+    )]
     Changed(String),
     /// This entry is on another volume than the build folder (a volume mounted inside it):
     /// nothing in it is removed. The path is relative to the target, or absolute.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(
+            dead_code,
+            reason = "only the macOS handle removal finds another volume"
+        )
+    )]
     OtherVolume(PathBuf),
     /// Another failure.
     Failed(io::Error),
@@ -670,6 +681,7 @@ fn stop_refusal(target: &Target, e: Reopen) -> String {
 
 /// Fails with [`Reopen::OtherVolume`] naming `path` unless the device `dev` is the build
 /// folder's `volume`: removal never crosses into a volume mounted inside a build folder.
+#[cfg(any(target_os = "macos", test))]
 fn on_volume(dev: u64, volume: u64, path: &Path) -> std::result::Result<(), Reopen> {
     if dev == volume {
         Ok(())
@@ -899,6 +911,7 @@ fn log_options() -> fs::OpenOptions {
 
 /// Fails with [`Reopen::Changed`] unless the target's build folder and the folder itself are, by
 /// `lstat`, still the entries judged.
+#[cfg(target_os = "macos")]
 fn still_judged(target: &Target) -> std::result::Result<(), Reopen> {
     let checks = [
         (&target.build, target.ids.0, "the build folder"),
@@ -922,13 +935,24 @@ fn still_judged(target: &Target) -> std::result::Result<(), Reopen> {
     Ok(())
 }
 
-/// A target the real filesystem opened. On macOS the removals go through `handle`.
+/// Opens `target` for removal through a handle, after a re-read by `lstat`.
+#[cfg(target_os = "macos")]
+fn open_real(target: &Target) -> std::result::Result<RealOpened, Reopen> {
+    still_judged(target)?;
+    Ok(RealOpened {
+        handle: at::Handle::open(target)?,
+        target: target.clone(),
+    })
+}
+
+/// A target the real filesystem opened: the removals go through `handle`.
+#[cfg(target_os = "macos")]
 struct RealOpened {
     target: Target,
-    #[cfg(target_os = "macos")]
     handle: at::Handle,
 }
 
+#[cfg(target_os = "macos")]
 impl Opened for RealOpened {
     fn remove(&self, path: &Path) -> std::result::Result<(), Reopen> {
         still_judged(&self.target)?;
@@ -938,25 +962,6 @@ impl Opened for RealOpened {
                 path.display()
             )))
         })?;
-        self.remove_in(rel, path)
-    }
-
-    fn hold_locks(&self) -> std::result::Result<Vec<fs::File>, Locks> {
-        still_judged(&self.target)?;
-        let mut held = Vec::new();
-        for folder in lock_folders(&self.target.path) {
-            held.extend(self.lock_in(&folder)?);
-        }
-        still_judged(&self.target)?;
-        Ok(held)
-    }
-}
-
-impl RealOpened {
-    /// Removes `rel`, relative to the open handle on the target: the whole build folder when
-    /// `rel` is empty.
-    #[cfg(target_os = "macos")]
-    fn remove_in(&self, rel: &Path, _path: &Path) -> std::result::Result<(), Reopen> {
         if rel.as_os_str().is_empty() {
             self.handle.remove_whole()
         } else {
@@ -964,15 +969,28 @@ impl RealOpened {
         }
     }
 
-    /// Removes `path` by its path, after the re-read [`still_judged`] made.
-    #[cfg(not(target_os = "macos"))]
-    fn remove_in(&self, _rel: &Path, path: &Path) -> std::result::Result<(), Reopen> {
-        remove_by_path(path, self.target.ids.0.0)
+    fn hold_locks(&self) -> std::result::Result<Vec<fs::File>, Locks> {
+        self.hold_locks_then(&|| {})
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl RealOpened {
+    /// [`Opened::hold_locks`], running `after_locks` once every lock is taken and before the
+    /// target is checked again: the seam a test changes the target in.
+    fn hold_locks_then(&self, after_locks: &dyn Fn()) -> std::result::Result<Vec<fs::File>, Locks> {
+        still_judged(&self.target)?;
+        let mut held = Vec::new();
+        for folder in lock_folders(&self.target.path) {
+            held.extend(self.lock_in(&folder)?);
+        }
+        after_locks();
+        still_judged(&self.target)?;
+        Ok(held)
     }
 
     /// Takes cargo's locks in the profile folder `folder`, opening and making each lock file
     /// relative to the open handle, so a folder swapped for a link gets no file made through it.
-    #[cfg(target_os = "macos")]
     fn lock_in(&self, folder: &Path) -> std::result::Result<Vec<fs::File>, Locks> {
         let rel = folder.strip_prefix(&self.target.path).map_err(|_| {
             Locks::Changed(format!(
@@ -982,57 +1000,6 @@ impl RealOpened {
         })?;
         self.handle.hold_locks(rel)
     }
-
-    /// Takes cargo's locks in the profile folder `folder` by its path, with the identities read
-    /// again by `lstat` just before and just after. A change seen after names where lock files
-    /// may have been made. The weaker guard, for a system without the handle removal.
-    #[cfg(not(target_os = "macos"))]
-    fn lock_in(&self, folder: &Path) -> std::result::Result<Vec<fs::File>, Locks> {
-        let check = || -> std::result::Result<(), Locks> {
-            still_judged(&self.target)?;
-            if is_real_dir(folder) {
-                Ok(())
-            } else {
-                Err(Locks::Changed(format!(
-                    "{} is no real folder now",
-                    folder.display()
-                )))
-            }
-        };
-        check()?;
-        let held = hold_cargo_locks(folder, true).map_err(lock_error)?;
-        check().map_err(|e| match e {
-            Locks::Changed(why) => {
-                let at = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-                Locks::Changed(format!(
-                    "{why}; cargo's lock files may have been made in {}",
-                    at.display()
-                ))
-            }
-            other => other,
-        })?;
-        Ok(held)
-    }
-}
-
-/// Removes `path` by its path: a folder whole, a file or a symlink itself, never through a link.
-/// Every entry is checked to be on the build folder's `volume` before it is removed or entered.
-/// The weaker guard, for a system without the handle removal: a swap between a check and a
-/// removal is not seen.
-#[cfg(not(target_os = "macos"))]
-fn remove_by_path(path: &Path, volume: u64) -> std::result::Result<(), Reopen> {
-    let m = match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        other => other.map_err(Reopen::Failed)?,
-    };
-    on_volume(m.dev(), volume, path)?;
-    if !m.is_dir() {
-        return fs::remove_file(path).map_err(Reopen::Failed);
-    }
-    for entry in fs::read_dir(path).map_err(Reopen::Failed)? {
-        remove_by_path(&entry.map_err(Reopen::Failed)?.path(), volume)?;
-    }
-    fs::remove_dir(path).map_err(Reopen::Failed)
 }
 
 /// The folders whose cargo locks freeing `folder` holds: `folder` itself when it is a profile
@@ -1113,13 +1080,15 @@ impl Disk for RealDisk {
         Ok((m.dev(), m.ino()))
     }
 
+    #[cfg(target_os = "macos")]
     fn open_target(&self, target: &Target) -> std::result::Result<Box<dyn Opened + '_>, Reopen> {
-        still_judged(target)?;
-        Ok(Box::new(RealOpened {
-            #[cfg(target_os = "macos")]
-            handle: at::Handle::open(target)?,
-            target: target.clone(),
-        }))
+        Ok(Box::new(open_real(target)?))
+    }
+
+    /// Never reached: [`run`] refuses a `--delete` run off macOS before anything is judged.
+    #[cfg(not(target_os = "macos"))]
+    fn open_target(&self, _target: &Target) -> std::result::Result<Box<dyn Opened + '_>, Reopen> {
+        Err(Reopen::Failed(io::Error::other(DELETE_OFF_MACOS)))
     }
 
     fn hold_locks(&self, folder: &Path) -> std::result::Result<Vec<fs::File>, Locks> {
@@ -1208,6 +1177,15 @@ fn read_lsof(status: ExitStatus, stdout: &[u8], stderr: &[u8]) -> Open {
     }
 }
 
+/// Why a `--delete` run is refused off macOS.
+const DELETE_OFF_MACOS: &str = "refused --delete: the build volumes are on a Mac, and the removal through open handles that keeps a swapped folder safe exists only on macOS; nothing judged, removed or logged (a dry run, without --delete, works here)";
+
+/// The refusal of a run with `delete` on a system that is macOS or not, or `None`: only a
+/// `--delete` run off macOS is refused.
+fn delete_refusal(delete: bool, macos: bool) -> Option<&'static str> {
+    (delete && !macos).then_some(DELETE_OFF_MACOS)
+}
+
 /// The parsed command line: the folders, and the flags.
 fn parse_args(args: &[String]) -> Result<(Vec<PathBuf>, Flags)> {
     let (mut folders, mut flags) = (Vec::new(), Flags::default());
@@ -1236,6 +1214,10 @@ fn own_build() -> Option<PathBuf> {
 /// `cargo xtask build-empty`: prints each line and returns the exit code.
 pub fn run(args: &[String]) -> Result<i32> {
     let (folders, flags) = parse_args(args)?;
+    if let Some(why) = delete_refusal(flags.delete, cfg!(target_os = "macos")) {
+        println!("{why}");
+        return Ok(EXIT_REFUSED);
+    }
     let folders = folders
         .iter()
         .map(std::path::absolute)

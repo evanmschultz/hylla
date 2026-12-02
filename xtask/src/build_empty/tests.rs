@@ -1036,6 +1036,7 @@ fn put(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn really_empties_a_target_folder_and_keeps_the_marker() {
     let (_tmp, base, place) = real_volume();
@@ -1116,6 +1117,7 @@ fn really_refuses_a_symlink_that_leads_out_and_leaves_the_outside_intact() {
     assert!(base.join("vol/link").symlink_metadata().is_ok());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn really_refuses_a_folder_whose_cargo_lock_a_build_holds() {
     let (_tmp, base, place) = real_volume();
@@ -1418,24 +1420,36 @@ fn removal_never_crosses_onto_another_volume() {
     );
 }
 
-/// The removal by path, where there is no handle removal, refuses an entry on another device
-/// before it removes anything in it, and removes a tree on one device whole.
+/// Only a `--delete` run off macOS is refused: a dry run works everywhere.
+#[test]
+fn a_delete_run_is_refused_only_off_macos() {
+    // A case name, whether the run deletes, whether the system is macOS, and whether it is refused.
+    let cases = [
+        ("a dry run on macOS", false, true, false),
+        ("a dry run off macOS", false, false, false),
+        ("a delete run on macOS", true, true, false),
+        ("a delete run off macOS", true, false, true),
+    ];
+    for (case, delete, macos, refused) in cases {
+        assert_eq!(
+            delete_refusal(delete, macos),
+            refused.then_some(DELETE_OFF_MACOS),
+            "{case}"
+        );
+    }
+}
+
+/// Off macOS a `--delete` run refuses with the tool's refusal code before anything is judged:
+/// the folder named stays whole.
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn the_removal_by_path_refuses_another_volume_and_removes_one_volume_whole() {
-    use std::os::unix::fs::MetadataExt as _;
+fn a_delete_run_off_macos_refuses_before_anything_is_judged() {
     let tmp = tempfile::tempdir().unwrap();
-    let tree = tmp.path().join("debug");
-    put(&tree.join("deps/x"), "x");
-    let dev = fs::symlink_metadata(&tree).unwrap().dev();
-    let got = remove_by_path(&tree, dev.wrapping_add(1));
-    assert!(
-        matches!(&got, Err(Reopen::OtherVolume(p)) if *p == tree),
-        "{got:?}"
-    );
-    assert!(tree.join("deps/x").is_file());
-    remove_by_path(&tree, dev).unwrap();
-    assert!(!tree.exists());
+    let folder = tmp.path().join("stray");
+    put(&folder.join(CACHEDIR_TAG), "tag");
+    let args = [folder.display().to_string(), "--delete".to_owned()];
+    assert_eq!(run(&args).unwrap(), EXIT_REFUSED);
+    assert!(folder.join(CACHEDIR_TAG).is_file());
 }
 
 #[test]
@@ -1453,16 +1467,20 @@ fn the_old_log_is_kept_cut_or_moved_aside_before_the_first_line() {
 }
 
 /// The real filesystem, with hooks that run when a target is opened, after it is opened and
-/// before its locks are taken, and before each removal: the seam between the judgement and the
-/// removals.
+/// before its locks are taken, after its locks are taken and before it is checked again, and
+/// before each removal: the seam between the judgement and the removals.
+#[cfg(target_os = "macos")]
 struct HookDisk<'a> {
     on_open: &'a dyn Fn(&Target),
     before_locks: &'a dyn Fn(),
+    after_locks: &'a dyn Fn(),
     before_remove: &'a dyn Fn(&Path),
 }
 
+#[cfg(target_os = "macos")]
 static REAL: RealDisk = RealDisk;
 
+#[cfg(target_os = "macos")]
 impl Disk for HookDisk<'_> {
     fn kind(&self, path: &Path) -> io::Result<Kind> {
         REAL.kind(path)
@@ -1482,8 +1500,9 @@ impl Disk for HookDisk<'_> {
     fn open_target(&self, target: &Target) -> std::result::Result<Box<dyn Opened + '_>, Reopen> {
         (self.on_open)(target);
         Ok(Box::new(HookOpened {
-            inner: REAL.open_target(target)?,
+            inner: open_real(target)?,
             before_locks: self.before_locks,
+            after_locks: self.after_locks,
             hook: self.before_remove,
         }))
     }
@@ -1498,16 +1517,19 @@ impl Disk for HookDisk<'_> {
     }
 }
 
+#[cfg(target_os = "macos")]
 struct HookOpened<'a> {
-    inner: Box<dyn Opened + 'a>,
+    inner: RealOpened,
     before_locks: &'a dyn Fn(),
+    after_locks: &'a dyn Fn(),
     hook: &'a dyn Fn(&Path),
 }
 
+#[cfg(target_os = "macos")]
 impl Opened for HookOpened<'_> {
     fn hold_locks(&self) -> std::result::Result<Vec<fs::File>, Locks> {
         (self.before_locks)();
-        self.inner.hold_locks()
+        self.inner.hold_locks_then(self.after_locks)
     }
     fn remove(&self, path: &Path) -> std::result::Result<(), Reopen> {
         (self.hook)(path);
@@ -1515,6 +1537,7 @@ impl Opened for HookOpened<'_> {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn really_refuses_a_folder_swapped_between_judge_and_remove() {
     // A case name, whether the folder is a marked lane (else a stray), when the swap happens, and
@@ -1564,6 +1587,18 @@ fn really_refuses_a_folder_swapped_between_judge_and_remove() {
             "locks",
             false,
         ),
+        (
+            "a lane linked out after its locks are taken",
+            true,
+            "after locks",
+            true,
+        ),
+        (
+            "a stray replaced by another folder after its locks are taken",
+            false,
+            "after locks",
+            false,
+        ),
     ];
     for (case, lane, stage, link) in cases {
         let (_tmp, base, place) = real_volume();
@@ -1603,6 +1638,11 @@ fn really_refuses_a_folder_swapped_between_judge_and_remove() {
                 swap();
             }
         };
+        let after_locks = || {
+            if stage == "after locks" {
+                swap();
+            }
+        };
         let before_remove = |_: &Path| {
             if stage == "remove" {
                 swap();
@@ -1611,6 +1651,7 @@ fn really_refuses_a_folder_swapped_between_judge_and_remove() {
         let disk = HookDisk {
             on_open: &on_open,
             before_locks: &before_locks,
+            after_locks: &after_locks,
             before_remove: &before_remove,
         };
         let r = run_with(
@@ -1628,6 +1669,14 @@ fn really_refuses_a_folder_swapped_between_judge_and_remove() {
                 "refused {}: it changed while the command ran",
                 folder.display()
             )),
+            "{case}: {:?}",
+            r.lines
+        );
+        // Only a refusal at a removal has removed anything before it: every earlier check
+        // refuses before the plan is made.
+        assert_eq!(
+            r.lines[0].contains("freed before it stopped"),
+            stage == "remove",
             "{case}: {:?}",
             r.lines
         );
@@ -1650,6 +1699,7 @@ fn really_refuses_a_folder_swapped_between_judge_and_remove() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn really_appends_each_folder_line_as_it_is_done_and_keeps_other_runs_lines() {
     let (_tmp, base, place) = real_volume();
@@ -1670,6 +1720,7 @@ fn really_appends_each_folder_line_as_it_is_done_and_keeps_other_runs_lines() {
     let disk = HookDisk {
         on_open: &on_open,
         before_locks: &|| {},
+        after_locks: &|| {},
         before_remove: &|_| {},
     };
     let r = run_with(&disk, &FakeOpen::default(), &place, &strays, del(true), 0);
@@ -1702,6 +1753,7 @@ fn really_appends_each_folder_line_as_it_is_done_and_keeps_other_runs_lines() {
     assert!(lines[3].contains("\trefused: it does not exist"), "{log}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn really_moves_a_log_that_is_not_utf8_aside_and_cuts_a_long_one_first() {
     // A case name, the old log's bytes, and what the bad log must hold after the run, if any.

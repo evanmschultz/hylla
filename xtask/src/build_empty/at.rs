@@ -10,7 +10,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use super::{Id, Locks, Reopen, Target, on_volume};
 use crate::object_prune::{LOCK_FILES, LockHeld};
@@ -33,6 +33,8 @@ pub(super) struct Handle {
     build_id: Id,
     build: OwnedFd,
     inner: Option<OwnedFd>,
+    /// The device every folder opened and every entry removed must be on: the build folder's.
+    volume: u64,
 }
 
 impl Handle {
@@ -41,6 +43,14 @@ impl Handle {
     /// the entry judged, and with [`Reopen::OtherVolume`] when either is on another volume than
     /// the volume root (a volume mounted there).
     pub(super) fn open(target: &Target) -> Result<Self, Reopen> {
+        Self::open_on(target, None, target.ids.0.0)
+    }
+
+    /// [`Self::open`], with the devices it checks given: `root_dev` is the device the build folder
+    /// must share (the volume root's own when `None`), and `volume` the device the folder named
+    /// and every folder opened or entry removed later must be on. A device given that is not the
+    /// real one stands in for a volume mounted there.
+    fn open_on(target: &Target, root_dev: Option<u64>, volume: u64) -> Result<Self, Reopen> {
         let (Some(root), Some(name)) = (target.build.parent(), target.build.file_name()) else {
             return Err(Reopen::Failed(io::Error::other(
                 "the build folder has no volume root above it",
@@ -55,7 +65,11 @@ impl Handle {
         let build_name = c_name(name)?;
         let build = open_dir(root.as_raw_fd(), &build_name, "the build folder")?;
         same(&build, target.ids.0, "the build folder")?;
-        on_volume(target.ids.0.0, fstat(&root)?.st_dev as u64, &target.build)?;
+        let root_dev = match root_dev {
+            Some(dev) => dev,
+            None => fstat(&root)?.st_dev as u64,
+        };
+        on_volume(target.ids.0.0, root_dev, &target.build)?;
         let rel = target.path.strip_prefix(&target.build).map_err(|_| {
             Reopen::Failed(io::Error::other(
                 "the folder named lies outside its build folder",
@@ -70,7 +84,7 @@ impl Handle {
                 "the folder named",
             )?;
             same(&inner, target.ids.1, "the folder named")?;
-            on_volume(target.ids.1.0, target.ids.0.0, &target.path)?;
+            on_volume(target.ids.1.0, volume, &target.path)?;
             Some(inner)
         };
         Ok(Self {
@@ -79,6 +93,7 @@ impl Handle {
             build_id: target.ids.0,
             build,
             inner,
+            volume,
         })
     }
 
@@ -90,7 +105,7 @@ impl Handle {
                 "the target is a folder inside its build folder, never removed whole",
             )));
         }
-        empty_at(self.build.as_raw_fd(), self.build_id.0, Path::new(""))?;
+        empty_at(self.build.as_raw_fd(), self.volume, Path::new(""))?;
         match stat_at(self.root.as_raw_fd(), &self.build_name) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(Reopen::Failed(e)),
@@ -115,22 +130,26 @@ impl Handle {
                 "an empty path names no entry to remove",
             )));
         };
-        let held = self.open_dirs(dirs).map_err(Reopen::Failed)?;
+        let held = self.open_dirs(dirs)?;
         let at = held.last().map_or(self.base(), |f| f.as_raw_fd());
-        remove_at(at, last, self.build_id.0, rel)
+        remove_at(at, last, self.volume, rel)
     }
 
     /// Takes cargo's locks in the folder `rel` inside the target (the target itself when empty):
     /// each lock file is opened, and made when missing, relative to the handles and never through
-    /// a link. A lock another process holds is [`Locks::Held`].
+    /// a link. A lock another process holds is [`Locks::Held`]; a folder on another device than
+    /// the build folder gets no lock file and fails.
     pub(super) fn hold_locks(&self, rel: &Path) -> Result<Vec<fs::File>, Locks> {
         let names = self.names(rel)?;
-        let dirs = self.open_dirs(&names).map_err(|e| match e.raw_os_error() {
-            Some(libc::ELOOP | libc::ENOTDIR | libc::ENOENT) => Locks::Changed(format!(
-                "{} is no longer a folder there ({e})",
-                rel.display()
-            )),
-            _ => Locks::Failed(format!("could not open {}: {e}", rel.display())),
+        let dirs = self.open_dirs(&names).map_err(|e| match e {
+            Reopen::Failed(e) => match e.raw_os_error() {
+                Some(libc::ELOOP | libc::ENOTDIR | libc::ENOENT) => Locks::Changed(format!(
+                    "{} is no longer a folder there ({e})",
+                    rel.display()
+                )),
+                _ => Locks::Failed(format!("could not open {}: {e}", rel.display())),
+            },
+            other => other.into(),
         })?;
         let dir = dirs.last().map_or(self.base(), |f| f.as_raw_fd());
         let mut held = Vec::new();
@@ -183,12 +202,17 @@ impl Handle {
     }
 
     /// Opens each folder of `dirs` in turn, the first in [`Self::base`], each in the one before,
-    /// never through a link.
-    fn open_dirs(&self, dirs: &[CString]) -> io::Result<Vec<OwnedFd>> {
+    /// never through a link. A folder on another device than the build folder is
+    /// [`Reopen::OtherVolume`], naming its path inside the target, before anything is opened in it.
+    fn open_dirs(&self, dirs: &[CString]) -> Result<Vec<OwnedFd>, Reopen> {
         let mut held: Vec<OwnedFd> = Vec::new();
+        let mut path = PathBuf::new();
         for d in dirs {
             let at = held.last().map_or(self.base(), |f| f.as_raw_fd());
-            held.push(open_at(at, d, DIR_FLAGS)?);
+            let dir = open_at(at, d, DIR_FLAGS).map_err(Reopen::Failed)?;
+            path.push(OsStr::from_bytes(d.to_bytes()));
+            on_volume(fstat(&dir)?.st_dev as u64, self.volume, &path)?;
+            held.push(dir);
         }
         Ok(held)
     }
@@ -545,5 +569,78 @@ mod tests {
             let got = Handle::open(&target);
             assert!(matches!(got, Err(Reopen::Changed(_))), "{case}");
         }
+    }
+
+    /// The build folder must be on its volume root's device, and the folder named on the build
+    /// folder's: a device given that is not the real one stands in for a volume mounted there.
+    #[test]
+    fn open_refuses_a_folder_on_another_device() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let build = base.join("vol/hylla-build-wt-d");
+        let debug = build.join("debug");
+        fs::create_dir_all(&debug).unwrap();
+        let target = Target {
+            ids: (id(&build), id(&debug)),
+            build: build.clone(),
+            path: debug.clone(),
+            action: Action::Empty { whole: false },
+        };
+        let dev = target.ids.0.0;
+        let other = dev.wrapping_add(1);
+        // A case name, the volume root's device, the build folder's, and the path refused.
+        let cases = [
+            ("one device throughout", None, dev, None),
+            (
+                "the build folder on another device than its volume root",
+                Some(other),
+                dev,
+                Some(&build),
+            ),
+            (
+                "the folder named on another device than its build folder",
+                None,
+                other,
+                Some(&debug),
+            ),
+        ];
+        for (case, root_dev, volume, refused) in cases {
+            match (refused, Handle::open_on(&target, root_dev, volume)) {
+                (None, Ok(_)) => {}
+                (Some(want), Err(Reopen::OtherVolume(at))) => assert_eq!(&at, want, "{case}"),
+                (_, got) => panic!("{case}: {:?}", got.err()),
+            }
+        }
+    }
+
+    /// A folder on another device than the build folder, a profile folder that is a mount point,
+    /// gets no lock file and nothing in it is removed.
+    #[test]
+    fn locks_and_removals_never_open_a_folder_on_another_device() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let build = base.join("vol/hylla-build-wt-m");
+        fs::create_dir_all(build.join("debug/deps")).unwrap();
+        let target = Target {
+            ids: (id(&build), id(&build)),
+            build: build.clone(),
+            path: build.clone(),
+            action: Action::Empty { whole: true },
+        };
+        let handle = Handle::open_on(&target, None, target.ids.0.0.wrapping_add(1)).unwrap();
+        let got = handle.hold_locks(Path::new("debug"));
+        assert!(
+            matches!(&got, Err(Locks::Failed(why)) if why == "debug is on another volume"),
+            "{got:?}"
+        );
+        for name in LOCK_FILES {
+            assert!(!build.join("debug").join(name).exists(), "{name}");
+        }
+        let got = handle.remove(Path::new("debug/deps"));
+        assert!(
+            matches!(&got, Err(Reopen::OtherVolume(p)) if p == Path::new("debug")),
+            "{got:?}"
+        );
+        assert!(build.join("debug/deps").is_dir());
     }
 }
