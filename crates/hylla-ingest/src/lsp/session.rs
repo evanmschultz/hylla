@@ -272,6 +272,30 @@ pub(crate) struct SessionOutput<T> {
     pub(crate) output: T,
 }
 
+impl<T> SessionOutput<T> {
+    /// The same session with `output` as its result, this one's kept.
+    pub(crate) fn with<U>(&self, output: U) -> SessionOutput<U> {
+        SessionOutput {
+            language: self.language.clone(),
+            command: self.command.clone(),
+            install_hint: self.install_hint.clone(),
+            query_bounds: self.query_bounds,
+            output,
+        }
+    }
+
+    /// The same session's output with its result changed by `f`.
+    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> SessionOutput<U> {
+        SessionOutput {
+            language: self.language,
+            command: self.command,
+            install_hint: self.install_hint,
+            query_bounds: self.query_bounds,
+            output: f(self.output),
+        }
+    }
+}
+
 /// Which files one session answers for: every file of its language, or — for
 /// a server told the projects it loads — the files of the one project it was
 /// given.
@@ -355,6 +379,35 @@ impl SessionScope {
 
 struct RequestMetadata;
 
+/// Records `client`'s requests under `label` in `trace`, or as debug logs
+/// when no trace is declared.
+fn record_requests(client: &mut Client, label: &str, trace: Option<Arc<dyn RequestTraceSink>>) {
+    client.set_request_trace(
+        label.to_owned(),
+        Some(trace.unwrap_or_else(|| Arc::new(RequestMetadata))),
+    );
+}
+
+/// One session's client as [`LspSessions::run_each_ready`]'s work gets it:
+/// asked directly, and told which sink records its requests from here on, so
+/// work that runs several passes names each pass's requests as its own.
+pub(crate) struct Asking<'s> {
+    client: &'s mut Client,
+    trace_label: &'s str,
+}
+
+impl Asking<'_> {
+    pub(crate) fn client(&mut self) -> &mut Client {
+        self.client
+    }
+
+    /// Records this session's requests from now on in `trace`, or as debug
+    /// logs when no trace is declared.
+    pub(crate) fn set_trace(&mut self, trace: Option<Arc<dyn RequestTraceSink>>) {
+        record_requests(self.client, self.trace_label, trace);
+    }
+}
+
 impl RequestTraceSink for RequestMetadata {
     fn record(&self, event: &RequestTraceEvent) {
         tracing::debug!(
@@ -397,10 +450,7 @@ pub struct LspSessions {
 impl LspSessions {
     pub(crate) fn set_trace(&mut self, trace: Option<Arc<dyn RequestTraceSink>>) {
         for session in &mut self.sessions {
-            session.client.set_request_trace(
-                session.trace_label.clone(),
-                Some(trace.clone().unwrap_or_else(|| Arc::new(RequestMetadata))),
-            );
+            record_requests(&mut session.client, &session.trace_label, trace.clone());
         }
     }
 
@@ -593,10 +643,7 @@ impl LspSessions {
                     let sequence = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let trace_label =
                         format!("{}:{}:{sequence}", std::process::id(), scope.label());
-                    client.set_request_trace(
-                        trace_label.clone(),
-                        Some(trace.clone().unwrap_or_else(|| Arc::new(RequestMetadata))),
-                    );
+                    record_requests(&mut client, &trace_label, trace.clone());
                     if let Some(pid) = client.server_pid() {
                         observe_spawn(pid);
                     }
@@ -862,9 +909,11 @@ impl LspSessions {
 
     /// [`Self::run_each`] with every session first waiting, all at once, on
     /// `wait` — its readiness — and only then taking one of `parallelism`
-    /// slots to run `work`. A server that loads slowly holds no slot, so it
-    /// never keeps a loaded one from being asked. Each output
-    /// carries how long its session waited; a failed wait skips `work`.
+    /// slots to run `work`, which keeps the slot to its end. A server that
+    /// loads slowly holds no slot, so it never keeps a loaded one from being
+    /// asked. `work` may set the sink each of its steps' requests are
+    /// recorded in. Each output carries how long its session waited; a failed
+    /// wait skips `work`.
     pub(crate) async fn run_each_ready<T, E, W, F>(
         &mut self,
         parallelism: NonZeroUsize,
@@ -875,7 +924,7 @@ impl LspSessions {
         T: Send + 'static,
         E: Send + 'static,
         W: Fn(&SessionScope, &mut Client) -> Result<(), E> + Send + Sync + 'static,
-        F: Fn(&SessionScope, &mut Client) -> Result<T, E> + Send + Sync + 'static,
+        F: Fn(&SessionScope, &mut Asking<'_>) -> Result<T, E> + Send + Sync + 'static,
     {
         let (wait, work) = (Arc::new(wait), Arc::new(work));
         let slots = Arc::new(tokio::sync::Semaphore::new(parallelism.get()));
@@ -903,7 +952,13 @@ impl LspSessions {
                     .await
                     .expect("the slot semaphore is never closed");
                 let (session, output) = tokio::task::spawn_blocking(move || {
-                    let output = work(&session.scope, &mut session.client);
+                    let output = work(
+                        &session.scope,
+                        &mut Asking {
+                            client: &mut session.client,
+                            trace_label: &session.trace_label,
+                        },
+                    );
                     (session, output)
                 })
                 .await
@@ -1410,6 +1465,61 @@ fn private_home_env(home: &std::path::Path) -> [(&'static str, std::path::PathBu
         ("XDG_DATA_HOME", home.join(".local/share")),
         ("XDG_STATE_HOME", home.join(".local/state")),
     ]
+}
+
+/// Sessions whose servers are `sleep`: each starts and never answers, so a
+/// request to it runs out `call_timeout`. For tests of how work is scheduled
+/// over sessions.
+#[cfg(test)]
+pub(crate) struct IdleSessions {
+    pub(crate) sessions: LspSessions,
+    _dirs: [tempfile::TempDir; 2],
+}
+
+#[cfg(test)]
+impl IdleSessions {
+    /// One session per name in `languages`, in that order.
+    pub(crate) async fn start(languages: &[&str], call_timeout: Duration) -> Self {
+        let dirs = [
+            tempfile::TempDir::new().expect("tempdir"),
+            tempfile::TempDir::new().expect("tempdir"),
+        ];
+        let utf8 = |dir: &tempfile::TempDir| {
+            Utf8Path::from_path(dir.path())
+                .expect("utf8 tempdir")
+                .to_owned()
+        };
+        let detected: Vec<DetectedServer> = languages
+            .iter()
+            .map(|language| DetectedServer {
+                language: (*language).to_owned(),
+                server: ServerCandidate::new("sleep", vec!["3600".to_owned()]),
+            })
+            .collect();
+        let sessions = LspSessions::start(
+            &SourceTree::dir(utf8(&dirs[0])),
+            &utf8(&dirs[1]),
+            "idle",
+            &detected,
+            &SessionBounds {
+                call_timeout,
+                query_deadline: call_timeout,
+                query_retry: Duration::from_millis(1),
+                shutdown_timeout: Duration::from_millis(200),
+                exit_deadline: Duration::from_millis(200),
+                exit_poll: Duration::from_millis(20),
+                process_id: Some(std::process::id()),
+                ..SessionBounds::default()
+            },
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("sleep spawns");
+        Self {
+            sessions,
+            _dirs: dirs,
+        }
+    }
 }
 
 #[cfg(test)]
