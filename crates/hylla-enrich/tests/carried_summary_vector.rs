@@ -262,8 +262,8 @@ impl World {
         rusqlite::Connection::open(self.db.as_std_path())
             .expect("setup: open corpus file")
             .prepare(
-                "SELECT version_start FROM node_embeddings
-                 WHERE node_id = ?1 AND facet = 'summary' AND version_end IS NULL",
+                "SELECT snapshot_start FROM node_embeddings
+                 WHERE node_id = ?1 AND facet = 'summary' AND snapshot_end IS NULL",
             )
             .expect("setup: prepare the summary vector read")
             .query_map([node.as_str()], |row| row.get(0))
@@ -278,7 +278,7 @@ impl World {
             .expect("setup: open corpus file")
             .prepare(
                 "SELECT embedding FROM node_embeddings
-                 WHERE node_id = ?1 AND facet = 'summary' AND version_end IS NULL",
+                 WHERE node_id = ?1 AND facet = 'summary' AND snapshot_end IS NULL",
             )
             .expect("setup: prepare the summary blob read")
             .query_map([node.as_str()], |row| row.get(0))

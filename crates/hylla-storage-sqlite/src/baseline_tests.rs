@@ -92,8 +92,8 @@ async fn stored_vectors(storage: &SqliteStorage) -> Vec<(String, String, i64, Op
     let mut rows = storage
         .conn
         .query(
-            "SELECT node_id, facet, version_start, version_end, length(embedding)
-               FROM node_embeddings ORDER BY node_id, facet, version_start",
+            "SELECT node_id, facet, snapshot_start, snapshot_end, length(embedding)
+               FROM node_embeddings ORDER BY node_id, facet, snapshot_start",
             (),
         )
         .await
@@ -193,7 +193,7 @@ async fn the_corpus_answers_as_recorded() {
             .query(
                 &format!(
                     "SELECT node_id, facet, {COS_DISTANCE_FN}(embedding, ?1)
-                       FROM node_embeddings WHERE version_end IS NULL
+                       FROM node_embeddings WHERE snapshot_end IS NULL
                       ORDER BY 3 ASC, node_id ASC, facet ASC"
                 ),
                 [vector
@@ -245,7 +245,7 @@ async fn the_corpus_answers_as_recorded() {
         let mut rows = storage
             .conn
             .query(
-                "SELECT nodes_fts.rowid, n.node_id, n.version_start, bm25(nodes_fts)
+                "SELECT nodes_fts.rowid, n.node_id, n.snapshot_start, bm25(nodes_fts)
                    FROM nodes_fts JOIN nodes n ON n.rowid = nodes_fts.rowid
                   WHERE nodes_fts MATCH ?1 ORDER BY rank, nodes_fts.rowid",
                 [asked],
@@ -366,7 +366,7 @@ async fn a_moved_vector_is_seen_by_the_comparison() {
             .query(
                 &format!(
                     "SELECT {COS_DISTANCE_FN}(embedding, ?1) FROM node_embeddings
-                      WHERE version_end IS NULL AND node_id = ?2"
+                      WHERE snapshot_end IS NULL AND node_id = ?2"
                 ),
                 (
                     vector

@@ -596,7 +596,7 @@ fn open_edge_rows(dir: &tempfile::TempDir, id: &NodeId) -> Vec<(String, String, 
     let mut read = plain
         .prepare(
             "SELECT from_id, to_id, relation_kind FROM edges
-             WHERE version_end IS NULL AND (from_id = ?1 OR to_id = ?1)
+             WHERE snapshot_end IS NULL AND (from_id = ?1 OR to_id = ?1)
              ORDER BY from_id, to_id, relation_kind",
         )
         .expect("query");

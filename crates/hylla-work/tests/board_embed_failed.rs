@@ -330,7 +330,7 @@ async fn a_card_whose_rule_cannot_be_read_is_neither_listed_nor_retried() {
         .expect("question id");
     let broken = rig::raw(&rig.path)
         .execute(
-            "UPDATE nodes SET content = 'not json' WHERE node_id = ?1 AND version_end IS NULL",
+            "UPDATE nodes SET content = 'not json' WHERE node_id = ?1 AND snapshot_end IS NULL",
             [question.as_str()],
         )
         .expect("break the request");
