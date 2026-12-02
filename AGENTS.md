@@ -11,10 +11,15 @@ you ("Talking").
 
 ## Versions
 
-- Each app update bumps the shared version (the `hylla` program and the Mac app) by one patch
+- Each app update built on this Mac bumps the shared version (the `hylla` program and the Mac app) by one patch
   step (0.0.2, 0.0.3, ...); orch does it as part of the install duty. At release, when the
   repository moves to the hylla-up organisation, every version, the phone app's too, goes back to
   0.0.1. (card build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23)
+- A build that GitHub makes (`.github/workflows/app-update.yml`) needs no bump by orch. It sets the
+  shared version at build time to the committed patch number plus GitHub's count of that workflow's
+  runs, and commits nothing; so its numbers rise and may skip. At the release reset the workflow
+  gets a new name, so its count starts again. `scripts/update-from-github.sh` installs a build only
+  when its commit is newer than the installed one. (card f1b39cc3-aad4-402a-833d-fd9d139e553b)
 - The phone app has its own version; it moves one patch step only when the phone app is built and
   uploaded. Orch builds it and uploads it to TestFlight only when a change reaches it: a file the
   phone app is built from changed since its last upload, or no record says when it was last

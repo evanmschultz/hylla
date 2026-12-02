@@ -43,7 +43,16 @@ A new program upgrades the databases it opens, with no backup.
 Use the install script. It asks the running app to quit for the update, and the app says "Updating Hylla…" and quits by itself. If the app does not, the script waits for you to quit it. It then backs up every database and checks each copy, swaps the app and the program together, and opens the new app:
 
 ```sh
-scripts/stable-install.sh <new Hylla.app> <new hylla program> <log file>
+scripts/stable-install.sh <signed Hylla.app> <signed hylla program> <log file> <release receipt> <signing team id>
+```
+
+GitHub builds, signs and publishes each push to main that changes the program or the app as the rolling prerelease (`.github/workflows/app-update.yml`); a docs, rules, tooling or phone-only push builds nothing.
+It signs with an Apple Development certificate of your team and does not notarize.
+It reads the signing secrets from the GitHub Environment `app-update`; limit that environment's deployment branches to main.
+To install the build, run the update script from a checkout of this repository. It downloads the newest build and checks its sha256. It refuses a program that is not signed by an Apple Development or a Developer ID Application certificate Apple issued to your team, a version that is not newer than the installed app's, a commit that is not on main or is not the installed build's commit or after it, and a checkout whose `scripts/stable-install.sh` differs from the one at the build's commit (then update the checkout and run it again). Then it hands the build to the install script above:
+
+```sh
+scripts/update-from-github.sh <signing team id> <log file>
 ```
 
 **Only on a first install, where no Hylla data exists yet,** build the program in a clean checkout at that commit, from its root, and copy it onto your PATH:
@@ -62,8 +71,9 @@ command -v hylla
 It must print the path of the CLI you just built.
 A running board server keeps its old build until it restarts.
 
-You cannot check the commit afterward.
-`hylla --version` and the app's About page show no commit, and the version does not change between builds.
+`hylla --version` and the app's About page show no commit.
+An install by `scripts/stable-install.sh` keeps its release receipt at `~/.cargo/bin/.hylla-stable-install/installed-release.json`: its `hylla_source_commit` and `mac_source_commit` name the commits of the installed program and app.
+A program built and copied by hand, as above, leaves no receipt, so note its commit when you build it.
 
 ## 2. Point the CLI at Hylla's data folder
 
