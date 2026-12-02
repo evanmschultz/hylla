@@ -3,13 +3,13 @@
 import type { ReactElement } from "react";
 import type { FlowDirection } from "./FlowDirectionChoice";
 import { FlowPane, type FlowPaneWords } from "./FlowPane";
+import { BOARD_NOUNS } from "./fromBoard";
 import type { FlowState } from "./useBoardFlow";
 
 export const LAYING_OUT_WORDS = "Laying out the cards…";
 
-const BOARD_WORDS: FlowPaneWords = {
-  card: "card",
-  tie: "tie",
+export const BOARD_WORDS: FlowPaneWords = {
+  ...BOARD_NOUNS,
   layingOut: LAYING_OUT_WORDS,
   layoutFailed: "Could not lay out the cards",
 };
