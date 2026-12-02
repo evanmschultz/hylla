@@ -1280,3 +1280,191 @@ async fn each_compact_write_costs_its_index_no_more_than_legacy() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// What each part of a search reads for a long sentence on a Compact board of
+/// 8,000 cards, every card's text holding its vector: the rows the narrow read,
+/// the keyword part, the meaning part and the page read, as
+/// [`hylla_work::SearchRows`] counts them. The long sentence holds words every
+/// card holds, so the keyword part's rows are its cost to cut. A mixed search
+/// runs its two parts side by side, and each reads what it reads alone.
+///
+/// The counts are a ratchet, as the budgets above are: a change that moves one
+/// fails and prints the new counts as Rust, so a saving is shown as a count.
+#[tokio::test]
+async fn what_each_part_of_a_search_reads_for_a_long_sentence_on_8000_cards() {
+    use futures::TryStreamExt;
+    use hylla_config::Layer;
+    use hylla_model::{ArtifactRef, EmbeddingFacet, Node, NodeQuery, Scope, UnitWeight};
+    use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
+    use hylla_test_support::fixture_server::{
+        bag_of_words_vector, spawn_bag_of_words_embeddings_server,
+    };
+    use hylla_work::{BoardEmbedder, BoardVectors, MixedWeights, SearchRows, SearchSteps};
+
+    const DIM: u32 = 16;
+    const CARDS: usize = 8_000;
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, "providerrefusesthis");
+    let spread = ["backlog", "ready", "running", "blocked", "done"];
+    let board = seed_in_bulk_as(
+        &BoardShape {
+            columns: spread
+                .iter()
+                .map(|c| ((*c).to_owned(), CARDS / spread.len()))
+                .collect(),
+            plain_comments: 2,
+            addressed_comments: 1,
+        },
+        BoardFormat::Compact,
+    )
+    .await;
+    let work = &board.work;
+    let mut declared = cascade();
+    declared.push(
+        Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"fx/fixture-bag-of-words\"\nembedding_dim = {DIM}\n\
+             max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\n\
+             [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
+             timeout_ms = 5000\nconnect_timeout_ms = 5000\n",
+            fixture.base_url
+        ))
+        .expect("board model declaration"),
+    );
+    let embedder = BoardEmbedder::resolve(&declared, "embed_board")
+        .unwrap_or_else(|e| panic!("the declared route resolves: {}", e.explain()));
+    let vectors = BoardVectors::open(work, &cascade(), embedder, -1.0)
+        .await
+        .expect("vectors");
+
+    // Each card's text holds its vector, as the board's embed worker stores it.
+    let head = work.head().await.expect("head");
+    let rows: Vec<Node> = work
+        .storage()
+        .nodes(NodeQuery {
+            kinds: vec![WorkNodeKind::Card.as_str().into()],
+            ..NodeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("card rows");
+    let writes: Vec<EmbeddingWrite> = rows
+        .iter()
+        .filter_map(|row| {
+            let node = head.node(&row.core.id).ok()?;
+            node.column.as_ref()?;
+            let text = format!(
+                "{}\n\n{}",
+                node.title.as_deref().unwrap_or_default(),
+                node.body
+            );
+            Some(EmbeddingWrite {
+                node_id: row.core.id.clone(),
+                facet: EmbeddingFacet::Content,
+                expected_snapshot_start: row.version.snapshot_start,
+                expected_content_fingerprint: row.core.content_fingerprint(),
+                outcome: EmbeddingOutcome::Embedded(bag_of_words_vector(&text, DIM as usize)),
+            })
+        })
+        .collect();
+    assert_eq!(writes.len(), CARDS, "every card's text");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+    hylla_search::vector::apply_embedding_outcomes(
+        vectors.graph().storage().as_ref(),
+        &scope,
+        writes,
+    )
+    .await
+    .expect("the cards' vectors");
+
+    let text = "how do we keep the board search under its deadline when a card body of \
+                ordinary length holds a sentence or two about the work"
+        .to_owned();
+    let mut weights_declared = hylla_config::Cascade::new();
+    weights_declared.push(Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML).expect("weights"));
+    let range = hylla_config::resolve_weights_config(&weights_declared).expect("weights resolve");
+    let weights = MixedWeights {
+        keyword: UnitWeight::new(0.4).expect("unit"),
+        vector: UnitWeight::new(0.6).expect("unit"),
+        base_scale: range.base_scale.value,
+        relevance_half_saturation: range.relevance_half_saturation.value,
+    };
+    let mut read: BTreeMap<&str, (SearchRows, usize, usize)> = BTreeMap::new();
+    for (name, query) in [
+        ("keyword", BoardQuery::Keyword(text.clone())),
+        ("vector", BoardQuery::Vector(text.clone())),
+        (
+            "mixed",
+            BoardQuery::Mixed {
+                text: text.clone(),
+                weights,
+            },
+        ),
+    ] {
+        let req = BoardSearch {
+            query: Some(query),
+            limit: NonZeroUsize::new(20),
+            ..BoardSearch::default()
+        };
+        let steps = SearchSteps::default();
+        let page = work
+            .search_board_timed(&req, Some(&vectors), Some(&board.settings), &steps)
+            .await
+            .expect("search");
+        let rows = steps.rows();
+        println!(
+            "{name}: matched {}, board rows {}, {steps}",
+            page.matched, page.report.board_rows_read
+        );
+        assert_eq!(
+            page.report.not_embedded_yet, 0,
+            "every card holds its vector"
+        );
+        assert_eq!(
+            rows.narrow + rows.keyword + rows.meaning + rows.page,
+            page.report.board_rows_read,
+            "{name}: the parts' rows are every row the search read"
+        );
+        read.insert(name, (rows, page.matched, page.report.board_rows_read));
+    }
+    let (mixed, matched, _) = read["mixed"];
+    assert!(
+        matched > CARDS / 2,
+        "the sentence matches most cards: {matched}"
+    );
+    assert!(mixed.keyword > 0 && mixed.meaning > 0, "{mixed:?}");
+    assert_eq!(
+        mixed.meaning, read["vector"].0.meaning,
+        "the meaning part reads alike in a mixed search"
+    );
+    assert_eq!(mixed.narrow, read["vector"].0.narrow, "the same board");
+    let measured: Vec<(&str, [usize; 6])> = read
+        .iter()
+        .map(|(name, (rows, matched, _))| {
+            (
+                *name,
+                [
+                    rows.narrow,
+                    rows.keyword,
+                    rows.meaning,
+                    rows.page,
+                    rows.keyword_hits,
+                    *matched,
+                ],
+            )
+        })
+        .collect();
+    assert_eq!(
+        measured,
+        LONG_SENTENCE_READS.to_vec(),
+        "the rows each part reads moved; the new counts, ready to paste:\n\
+         const LONG_SENTENCE_READS: [(&str, [usize; 6]); 3] = {measured:?};"
+    );
+}
+
+/// What each mode's search for the long sentence reads on 8,000 cards, by
+/// mode: rows of the narrow read, the keyword part, the meaning part and the
+/// page read, then keyword index hits and the cards matched.
+const LONG_SENTENCE_READS: [(&str, [usize; 6]); 3] = [
+    ("keyword", [8_000, 24_140, 0, 60, 32_000, 8_000]),
+    ("mixed", [8_000, 24_140, 24_000, 60, 32_000, 8_000]),
+    ("vector", [8_000, 0, 24_000, 80, 0, 8_000]),
+];
