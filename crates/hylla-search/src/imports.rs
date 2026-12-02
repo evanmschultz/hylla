@@ -1,4 +1,4 @@
-//! The import-site reverse-lookup facet (SPEC §5.9).
+//! The import-site reverse-lookup facet.
 //!
 //! "Find imports of `glamour`" is a graph-structural question, not a
 //! free-text one: it asks which nodes carry an `imports` edge whose target
@@ -9,7 +9,7 @@
 //! mentions the word. [`imports_find`] instead walks real `imports` edges.
 //!
 //! `hylla_storage::Storage::edges` is cursor-drained by default (no
-//! `first:N` cap — SPEC §1.1.22), so this reverse-lookup itself never
+//! `first:N` cap), so this reverse-lookup itself never
 //! silently truncates: it returns every importer of `import_name`, however
 //! many there are.
 
@@ -21,7 +21,7 @@ use hylla_storage::{Storage, StorageError};
 
 use crate::SearchError;
 
-/// Edge kind carrying an import relationship (SPEC §5.9's imports facet;
+/// Edge kind carrying an import relationship (the imports facet;
 /// `hylla-ingest`'s code builder is the producer, out of this crate's
 /// scope).
 const IMPORTS_EDGE_KIND: &str = "imports";
@@ -127,7 +127,7 @@ pub async fn imports_find(
             id: importer.core.id,
             kind: importer.core.kind,
             name: importer.core.name,
-            // SPEC §6.4 wants `language` present on every hit; this
+            // Every hit should carry `language`; this
             // adapter-facing projection carries whatever the storage layer
             // tracks, which today is nothing (see
             // `hylla-storage-sqlite/src/search.rs`'s own documented

@@ -2,8 +2,7 @@
 //! express it (graphify parity: a concept's full membership listed as a
 //! group, not only its individual edges).
 //!
-//! A concept group IS a `concept.Concept` node (corpus-scoped, one per slug per
-//! SPEC §1.1.18) plus every node with an `expresses` edge pointing at it — the
+//! A concept group IS a `concept.Concept` node (corpus-scoped, one per slug) plus every node with an `expresses` edge pointing at it — the
 //! exact node/edge-kind convention `hylla-concept`'s submission handler writes
 //! (`hylla-concept/src/handlers/submit.rs`). This module only reads that shape
 //! back; it mints nothing.
@@ -17,11 +16,10 @@
 //! an agent through `hylla_submit_concepts`, or a declaration file through the
 //! devserver's `--seed-concepts`. No path in this workspace runs an embeddings
 //! prefilter or an LLM pairwise verdict before minting one. That is the
-//! designed provenance for a group (SPEC §4.3.2) and the standard these edges
+//! designed provenance for a group, and the standard these edges
 //! are owed — it is not a property a reader may assume of the rows here.
 //!
-//! This is NOT the network-science construct whose name this module vacated
-//! (SPEC §4.20.1) — that term denotes a vertex subset more densely connected
+//! This is NOT the network-science construct whose name this module vacated — that term denotes a vertex subset more densely connected
 //! internally than externally, decided by TOPOLOGY ALONE, with no semantics.
 //! A concept group is the opposite: its members may share no edges with one
 //! another at all. Two different objects wearing one name, hence the rename.
@@ -78,7 +76,7 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// to the nodes reachable at a pinned authority.
 ///
 /// Concept METADATA stays global — a `concept.Concept` node is corpus-scoped
-/// (ONE per slug, SPEC §1.1.18) and is listed regardless of `member_scope`, so
+/// (ONE per slug) and is listed regardless of `member_scope`, so
 /// the concept catalogue never varies by who is asking. Only the MEMBERSHIP is
 /// pinned: `member_scope` (`Some(Scope::Artifact(..))` for a bound read, `None`
 /// = every artifact) bounds each `expresses` lookup to one artifact+branch, and
@@ -103,7 +101,7 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// windows independently and declines to guarantee otherwise — so membership is
 /// filtered through [`open_node_ids`], one drain shared by every concept.
 ///
-/// Both streams are drained to completion (SPEC §1.1.22 NO SILENT CAPS) — a
+/// Both streams are drained to completion (no silent caps) — a
 /// concept with a thousand members is never silently cut short.
 ///
 /// # Errors

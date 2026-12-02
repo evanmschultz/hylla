@@ -3,7 +3,7 @@
 //!
 //! Degree here is simple in-degree + out-degree, tallied by draining
 //! [`hylla_storage::Storage::edges`] to completion (cursor-drained by
-//! default, SPEC §1.1.22 NO SILENT CAPS) — the RANKING itself always
+//! default; no silent caps) — the RANKING itself always
 //! considers every edge in scope; only the RETURNED page is bounded, via an
 //! explicit `limit` whose truncation is reported on the result the same way
 //! every other bounded storage read reports it.
@@ -84,8 +84,8 @@ const DATA_GRAMMAR_BLOCK_KINDS: &[&str] = &[
 
 /// The kind filter [`god_nodes`] applied to reach its ranking — always
 /// present on [`GodNodesResult`] so a caller can tell whether they saw the
-/// default behavior-carrier-only view or an explicit override (SPEC
-/// §1.1.22 NO SILENT CAPS: a kind-filtered ranking must say so).
+/// default behavior-carrier-only view or an explicit override (no silent
+/// caps: a kind-filtered ranking must say so).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KindFilter {
     /// `include_all` was set: every CANDIDATE was ranked regardless of kind.
