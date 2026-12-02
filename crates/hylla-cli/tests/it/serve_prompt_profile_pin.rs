@@ -155,7 +155,8 @@ use crate::settings_rows;
 /// Declares an on-disk corpus and a live embeddings route under an isolated data
 /// root, and returns the root. The isolated root is load-bearing: without it
 /// every spawned process opens the REAL user settings.db and this test edits
-/// the operator's rows.
+/// the operator's rows. The language-server pass is off: these tests read the
+/// prompts a node is handed, never its cross-file edges.
 fn write_config(dir: &Path, db_path: &Path) -> std::path::PathBuf {
     let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
         hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
@@ -166,6 +167,7 @@ fn write_config(dir: &Path, db_path: &Path) -> std::path::PathBuf {
         db_path.to_str().expect("utf8 tmp path"),
         &format!("{embed_base_url}/v1"),
     );
+    settings_rows::declare_no_language_server_blocking(&data_dir);
     data_dir
 }
 

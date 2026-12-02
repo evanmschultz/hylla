@@ -332,35 +332,21 @@ filter = '''package(=hylla-ingest) & binary(=it) & (
 threads-required = 2
 test-group = 'real-server'
 
-# A real `hylla ingest`, whose shipped declarations start the fixture's language servers.
+# The `hylla` program tests that ingest code with the shipped servers: a fresh install's own
+# declarations, the TypeScript server's readiness, a warm server, and the `calls` edges a server
+# finds. Every other `hylla-cli` test that ingests code turns the server pass off
+# (`settings_rows::declare_no_language_server`), so it starts none.
 [[profile.default.overrides]]
 filter = '''package(=hylla-cli) & binary(=it) & (
-    test(/^fresh_install_e2e::/)
-    | test(/^ingest_seeds_declarations::/)
+    test(=fresh_install_e2e::fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched)
+    | test(=ingest_seeds_declarations::fresh_data_dir_ingest_seeds_rules_and_reseed_keeps_an_edit)
     | test(/^ingest_ts_readiness::/)
-    | test(/^serve_prompt_profile_pin::/)
-)'''
-threads-required = 2
-test-group = 'real-server'
-
-# The other `hylla` program tests that ingest a Rust crate or a TypeScript project with the shipped
-# server, and the scripted-agent tests that do so in their setup.
-[[profile.default.overrides]]
-filter = '''package(=hylla-cli) & binary(=it) & (
-    test(/^fresh_install_ingest::/)
-    | test(/^ingest_config_embedding_units::/)
-    | test(/^ingest_parse_refuse_three_hosts::/)
-    | test(/^ingest_split_oversized::/)
     | test(/^ingest_typescript_tsc_lsp::/)
-    | test(/^one_node_agents::/)
-    | test(/^scripted_agent_drain::/)
-    | test(/^search_after_cli_ingest::/)
-    | test(/^serve_surface_kinds::/)
-    | test(/^shipped_projections_gate::/)
-    | test(=workflow_run_command::a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path)
-    | test(=workflow_run_command::a_fresh_install_runs_enrich_through_the_seeded_route_with_its_model_in_argv)
-    | test(=workflow_run_command::a_fresh_install_runs_the_shipped_enrichment_definition_by_name)
-    | test(=workflow_run_command::live_seeded_enrichment_route_runs_real_claude_on_subscription)
+    | test(=ingest_parse_refuse_three_hosts::request_trace_persistent_mcp_cold_then_warm_measurement)
+    | test(=ingest_parse_refuse_three_hosts::cli_plain_text_keeps_real_server_code_as_code)
+    | test(=ingest_split_oversized::oversized_function_and_paragraph_publish_embedded_pieces_with_live_edges)
+    | test(=ingest_split_oversized::a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head)
+    | test(=one_node_agents::each_member_of_a_cycle_group_gets_its_own_one_node_agent)
 )'''
 threads-required = 2
 test-group = 'real-server'

@@ -58,6 +58,9 @@ struct Sandbox {
     db_path: PathBuf,
     records: PathBuf,
     agent: PathBuf,
+    /// Whether an ingest starts its language servers. Only a test of the `calls` edges a server
+    /// finds needs them.
+    language_servers: bool,
 }
 
 impl Sandbox {
@@ -85,6 +88,14 @@ impl Sandbox {
             db_path,
             records,
             agent,
+            language_servers: false,
+        }
+    }
+
+    fn with_language_servers(self) -> Self {
+        Self {
+            language_servers: true,
+            ..self
         }
     }
 
@@ -122,8 +133,8 @@ impl Sandbox {
         }
     }
 
-    /// One file holding one function, in a crate its language server can load: the function is
-    /// ready first, the file only once the function carries a summary.
+    /// One file holding one function: the function is ready first, the file only once the function
+    /// carries a summary.
     async fn ingest(&self) {
         self.ingest_source("pub fn onenodeagenttarget() -> u32 {\n    7\n}\n")
             .await;
@@ -142,6 +153,9 @@ impl Sandbox {
         let repo = self.dir.path().join(repo_dir);
         std::fs::create_dir_all(&repo).expect("create repo");
         hylla_test_support::fixtures::write_rust_crate(&repo, source);
+        if !self.language_servers {
+            settings_rows::declare_no_language_server(&self.state()).await;
+        }
         let out = self
             .hylla()
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
@@ -646,7 +660,8 @@ async fn a_run_where_the_artifact_holds_nothing_is_refused_and_a_new_run_id_runs
 /// handed only its own node while the other member is unsummarised, and each writes only its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_member_of_a_cycle_group_gets_its_own_one_node_agent() {
-    let s = Sandbox::new();
+    // The cycle is the two functions' `calls` edges, which only a language server finds.
+    let s = Sandbox::new().with_language_servers();
     s.policies().await;
     s.ingest_source(
         "pub fn cyclea(n: u32) -> u32 {\n    if n == 0 { 0 } else { cycleb(n - 1) }\n}\n\n\

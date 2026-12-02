@@ -1279,6 +1279,8 @@ async fn the_same_repo_without_the_unparsed_file_ingests() {
         w.repo.as_std_path(),
         "pub fn f() -> u32 {\n    1\n}\n",
     );
+    // Which files reach the graph is the parser's answer, not a language server's.
+    settings_rows::declare_no_language_server(w.data_dir.as_std_path()).await;
     let ignore = ["*.java"];
     let call = Call {
         ignore: &ignore,
