@@ -151,8 +151,12 @@ pub fn build_folder_name(worktree: &Utf8Path) -> Option<String> {
 
 /// The build folder a lane's build file names.
 pub fn build_folder(worktree: &Utf8Path) -> Result<Option<Utf8PathBuf>> {
-    let file = worktree.join(BUILD_FILE);
-    let text = match std::fs::read_to_string(&file) {
+    target_dir_in(&worktree.join(BUILD_FILE))
+}
+
+/// The `target-dir` a cargo settings file names; `None` when the file or the key is missing.
+pub fn target_dir_in(file: &Utf8Path) -> Result<Option<Utf8PathBuf>> {
+    let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
@@ -168,7 +172,7 @@ pub fn build_folder(worktree: &Utf8Path) -> Result<Option<Utf8PathBuf>> {
     }))
 }
 
-fn check_build_file(worktree: &Utf8Path) -> Result<()> {
+pub(crate) fn check_build_file(worktree: &Utf8Path) -> Result<()> {
     let want = build_folder_name(worktree);
     let got = build_folder(worktree)?;
     let got_name = got.as_deref().and_then(Utf8Path::file_name);
