@@ -86,8 +86,15 @@ impl DriftChecker {
                 .or_default()
                 .push(declared);
         }
-        let lock_by_name: std::collections::BTreeMap<&str, &LockedDep> =
-            lock.iter().map(|d| (d.package.as_str(), d)).collect();
+        let mut pins_by_name: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for pin in lock {
+            let versions = pins_by_name.entry(pin.package.as_str()).or_default();
+            if !versions.contains(&pin.version.as_str()) {
+                versions.push(pin.version.as_str());
+            }
+        }
+        let lock_by_name = pins_by_name;
 
         let all_names: BTreeSet<&str> = manifest_by_name
             .keys()
@@ -118,30 +125,41 @@ impl DriftChecker {
                         }
                     }
                 }
-                (None, Some(locked)) => drifts.push(DepDrift {
-                    package: name.to_string(),
-                    ecosystem: ecosystem.to_string(),
-                    kind: DriftKind::LockOnly,
-                    manifest_version: None,
-                    locked_version: Some(locked.version.clone()),
-                }),
+                (None, Some(locked)) => {
+                    for version in locked {
+                        drifts.push(DepDrift {
+                            package: name.to_string(),
+                            ecosystem: ecosystem.to_string(),
+                            kind: DriftKind::LockOnly,
+                            manifest_version: None,
+                            locked_version: Some((*version).to_string()),
+                        });
+                    }
+                }
                 (Some(declared_list), Some(locked)) => {
                     // Check EVERY declared requirement against the locked
                     // version, not just one — a package declared in two
                     // tables with two different requirements can have one
                     // requirement satisfied and the other genuinely
-                    // mismatched, and both outcomes must be visible.
+                    // mismatched, and both outcomes must be visible. With
+                    // several pins kept, a requirement one of them meets is
+                    // met; one none meets is named against each.
                     let mut seen_requirements = BTreeSet::new();
                     for declared in declared_list {
-                        if !requirement_matches(&declared.requirement, &locked.version)
-                            && seen_requirements.insert(declared.requirement.as_str())
+                        if locked
+                            .iter()
+                            .any(|version| requirement_matches(&declared.requirement, version))
+                            || !seen_requirements.insert(declared.requirement.as_str())
                         {
+                            continue;
+                        }
+                        for version in locked {
                             drifts.push(DepDrift {
                                 package: name.to_string(),
                                 ecosystem: ecosystem.to_string(),
                                 kind: DriftKind::VersionMismatch,
                                 manifest_version: Some(declared.requirement.clone()),
-                                locked_version: Some(locked.version.clone()),
+                                locked_version: Some((*version).to_string()),
                             });
                         }
                     }
@@ -329,6 +347,66 @@ mod tests {
                 manifest_version: Some("1.0.0".into()),
                 locked_version: None,
             }]
+        );
+    }
+
+    /// Two pins of one name, in either lock order: a requirement any pin
+    /// meets is met, and a finding names every pin.
+    #[test]
+    fn a_requirement_any_pin_meets_is_met_and_a_miss_names_every_pin() {
+        for ecosystem in ["npm", "pypi"] {
+            for lock in [
+                vec![locked("a", "9.0.0"), locked("a", "10.0.0")],
+                vec![locked("a", "10.0.0"), locked("a", "9.0.0")],
+            ] {
+                let met = vec![declared("a", "9.0.0")];
+                assert!(
+                    DriftChecker::check(ecosystem, &met, &lock).is_empty(),
+                    "{ecosystem} {lock:?}"
+                );
+                let unmet = vec![declared("a", "8.0.0")];
+                let mut found: Vec<_> = DriftChecker::check(ecosystem, &unmet, &lock)
+                    .into_iter()
+                    .map(|d| (d.kind, d.locked_version.unwrap()))
+                    .collect();
+                found.sort();
+                assert_eq!(
+                    found,
+                    [
+                        (DriftKind::VersionMismatch, "10.0.0".to_string()),
+                        (DriftKind::VersionMismatch, "9.0.0".to_string()),
+                    ],
+                    "{ecosystem} {lock:?}"
+                );
+            }
+        }
+    }
+
+    /// Pins that are not plain releases are kept the same way.
+    #[test]
+    fn pins_that_are_not_plain_releases_are_all_kept_and_named() {
+        let lock = vec![locked("a", "2.0.0-beta.1"), locked("a", "1.0.0")];
+        let met = vec![declared("a", "1.0.0")];
+        assert!(DriftChecker::check("npm", &met, &lock).is_empty());
+        let unmet = vec![declared("a", "3.0.0")];
+        let found: Vec<_> = DriftChecker::check("npm", &unmet, &lock)
+            .into_iter()
+            .map(|d| d.locked_version)
+            .collect();
+        assert_eq!(
+            found,
+            [Some("2.0.0-beta.1".to_string()), Some("1.0.0".to_string())]
+        );
+        let lock_only: Vec<_> = DriftChecker::check("npm", &[], &lock)
+            .into_iter()
+            .map(|d| (d.kind, d.locked_version))
+            .collect();
+        assert_eq!(
+            lock_only,
+            [
+                (DriftKind::LockOnly, Some("2.0.0-beta.1".to_string())),
+                (DriftKind::LockOnly, Some("1.0.0".to_string())),
+            ]
         );
     }
 

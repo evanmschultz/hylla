@@ -1857,7 +1857,7 @@ impl HyllaServer {
     /// Runs one file-leg GDD edit op.
     #[tool(
         name = "hylla_graph_edit",
-        description = "File-first GDD edit leg: edit_region lands a region-anchored edit; create_file/delete_file/move_file drive bage's whole-file lifecycle ops. Every path is relative to the artifact root; absolute paths and escapes are refused. Every leg reflects its change in the graph in the same call. After the trust gate, edit_region and create_file/move_file DESTINATION refuse (lsp-unavailable) on CODE-language targets with no configured LSP; doc-class files (.txt/LICENSE/.env/Dockerfile/Cargo.lock/.md) proceed in bage whole-file/markdown mode, and delete_file/move_file SOURCE are unaffected."
+        description = "File-first GDD edit leg: edit_region lands a region-anchored edit; create_file/delete_file/move_file drive bage's whole-file lifecycle ops. Every path is relative to the artifact root; absolute paths and escapes are refused. Every leg reflects its change in the graph in the same call. After the trust gate, edit_region and create_file/move_file DESTINATION refuse (lsp-unavailable) when the target's language has no unit rule, or its unit rule says it needs a language server and none is configured; whatever ingest reads with no server (prose, data and build files such as a Dockerfile, and languages such as bash or Ruby) proceeds, and delete_file/move_file SOURCE are unaffected."
     )]
     async fn hylla_graph_edit_tool(
         &self,
@@ -2693,9 +2693,9 @@ impl HyllaServer {
         // disk write below (so a mid-flight read failure never leaves a pin).
         let plan = self.trust_gate(disk_path.as_str(), &artifact).await?;
 
-        // L2: AFTER trust, refuse a CODE-language edit whose
-        // language has no configured LSP; doc + config grammars (Text/Markdown +
-        // Json/Yaml/Toml/Xml/Makefile) are exempt. Runs before `reserve` so a
+        // L2: AFTER trust, refuse an edit whose language has no unit rule, or
+        // needs a server by its unit rule and has none configured; a language
+        // ingest reads with no server proceeds. Runs before `reserve` so a
         // refusal leaves nothing pinned. Classifies the CANONICAL target the trust
         // gate resolved (finding 8), never the raw locator alias.
         self.lsp_gate(plan.target_path().unwrap_or(disk_path.as_str()))
@@ -2850,10 +2850,10 @@ impl HyllaServer {
         // below never leave a pin).
         let LegPath { rel: path, disk } = self.resolve_leg_path(&artifact, &path).await?;
         let plan = self.trust_gate(&disk, &artifact).await?;
-        // L2: AFTER trust, refuse a CODE-language create
-        // whose language has no configured LSP; doc + config grammars (`.txt`,
-        // `LICENSE`, `Cargo.toml`, `*.yml`, `Makefile`, …) are exempt and proceed
-        // in bage's whole-file/structural mode. Nothing pinned yet. Classifies the
+        // L2: AFTER trust, refuse a create whose language has no unit rule, or
+        // needs a server by its unit rule and has none configured; a language
+        // ingest reads with no server (`.txt`, `Cargo.toml`, `Makefile`, `.rb`,
+        // …) proceeds in bage's structural mode. Nothing pinned yet. Classifies the
         // CANONICAL target the trust gate resolved (finding 8), not the raw alias.
         self.lsp_gate(plan.target_path().unwrap_or(&disk)).await?;
         let kind = file_node_kind(&path);
@@ -4032,34 +4032,33 @@ impl HyllaServer {
         }
     }
 
-    /// L2 LSP gate over the THREE-way refusal matrix:
-    /// `docs` = **exempt** · `config` grammars = grammar-**only** (exempt) ·
-    /// `code` grammars = grammar **+ LSP** (gated). Refuses a CODE-language GDD
-    /// write leg whose language has NO server in the BYO L1 registry — placed
-    /// AFTER [`Self::trust_gate`] and BEFORE any reserve/
-    /// disk/graph mutation, so a refusal leaves nothing pinned (the trust gate
-    /// itself takes no reserve).
+    /// L2 LSP gate. Refuses a content-landing GDD write leg whose language
+    /// the unit-rule declaration does not accept, or whose language the
+    /// declaration says needs a server while the L1 registry has none. Placed
+    /// AFTER [`Self::trust_gate`] and BEFORE any reserve/disk/graph mutation,
+    /// so a refusal leaves nothing pinned (the trust gate itself takes no
+    /// reserve).
     ///
-    /// DOC + CONFIG TARGETS ARE EXEMPT ([`grammar_class`] ≠ [`GrammarClass::Code`]):
-    /// prose whole-file (`Markdown`/`Text` — `.txt`, `LICENSE`, `.env.example`,
-    /// `Dockerfile`, `Cargo.lock`, unregistered extensions) AND data/build-manifest
-    /// grammars (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`) parse+edit through bage with
-    /// NO language server, so they PASS unconditionally. LSP-gating config grammars
-    /// would refuse every `Cargo.toml`/`*.yml`/`*.json`/`Makefile` write on a
-    /// machine with no registered server (Makefile has no mainstream LSP at all —
-    /// un-editable forever); config edits ride bage's structural parse instead
-    /// (the BLOCKER this split fixes). G12 dogfood depends on plain +
-    /// config files being writable.
+    /// ONE RULE WITH INGEST: the gate reads the same stored declaration ingest
+    /// reads ([`hylla_settings::SettingsDb::unit_language_requirements`]) and
+    /// asks it the same two questions, through the same functions:
+    /// [`hylla_ingest::unparseable::refuses_language`] (is the language
+    /// accepted at all) and [`hylla_ingest::LanguageServers::requires_server`]
+    /// (does it need a server). So a file ingest takes with no server, GDD
+    /// writes with no server: prose, data and build files, and every language
+    /// whose row says `requires_server: false` (bash, zsh, PowerShell, Ruby,
+    /// Vue, Svelte, Astro and the like on the shipped seed). A language the
+    /// declaration does not name refuses, as ingest refuses its walk; under an
+    /// empty declaration only code refuses.
     ///
-    /// CODE TARGETS require a DECLARED server: a code language with no
-    /// [`hylla_settings::SettingsDb::lsp_get`] row refuses LOUD with
-    /// [`McpError::LspUnavailable`] (wire tag `lsp-unavailable`). Startup seeds
-    /// editable defaults for the shipped languages, so the refusal is reachable
-    /// only for an unshipped language or a user-removed row. A driver failure on
-    /// the lookup propagates as [`GddToolError::Trust`] — an unverifiable registry
-    /// answer is never coerced to "registered". An ABSENT trust gate cannot be
-    /// reached here (a wired gate is what let `trust_gate` return `Ok`); the
-    /// defensive arm still refuses rather than silently proceed with no registry.
+    /// A language declared as needing a server requires a
+    /// [`hylla_settings::SettingsDb::lsp_get`] row, or the leg refuses LOUD
+    /// with [`McpError::LspUnavailable`] (wire tag `lsp-unavailable`). A
+    /// driver failure on either lookup propagates as [`GddToolError::Trust`]:
+    /// an unverifiable answer is never coerced to "accepted". An ABSENT trust
+    /// gate cannot be reached here (a wired gate is what let `trust_gate`
+    /// return `Ok`); the defensive arm still refuses rather than proceed with
+    /// no declaration.
     ///
     /// THE BAR IS THE ROW, NOT A RUNNING SERVER — and it is DELIBERATELY WEAKER
     /// than the one ingest applies. A row proves a language was declared; it
@@ -4076,20 +4075,15 @@ impl HyllaServer {
     /// passing gate as "the stack can format/lint/serve this language".
     ///
     /// SCOPE: the gate fires ONLY on CONTENT-LANDING
-    /// code legs — `edit_region`, `create_file`, and a `move_file` DESTINATION.
+    /// legs — `edit_region`, `create_file`, and a `move_file` DESTINATION.
     /// REMOVAL legs (`delete_file`, `move_file` SOURCE) are NOT gated: removing
     /// bytes / vacating a path makes no structural claim and needs no server, so
-    /// the ruled "every write leg → lsp_gate" reads as "every code-
-    /// EDITING leg" — a delete of code whose LSP is unregistered still succeeds.
+    /// a delete of code whose LSP is unregistered still succeeds.
     ///
     /// The grammar-load-failure half of the ratified gate is DROPPED (no reachable
     /// trigger against bage's static grammar registry — see the note above
     /// [`file_node_kind`]).
     async fn lsp_gate(&self, path: &str) -> Result<(), GddToolError> {
-        // Doc + config grammars need no server → exempt; only CODE grammars gate.
-        if grammar_class(path) != GrammarClass::Code {
-            return Ok(());
-        }
         let language = Lang::for_path(path).name();
         let refuse = || {
             GddToolError::Scope(McpError::LspUnavailable {
@@ -4099,11 +4093,22 @@ impl HyllaServer {
         };
         // Defensive: `lsp_gate` runs only after a PASSING `trust_gate`, which
         // fail-closes when the trust gate is absent — so `self.trust()` is `Some`
-        // on every real path. With no registry to consult we refuse (fail-closed),
-        // never silently proceed.
+        // on every real path. With no declaration to consult we refuse
+        // (fail-closed), never silently proceed.
         let Some(gate) = self.trust() else {
             return Err(refuse());
         };
+        let declared = hylla_ingest::LanguageServers::default().with_language_requirements(
+            gate.unit_language_requirements()
+                .await
+                .map_err(GddToolError::Trust)?,
+        );
+        if hylla_ingest::unparseable::refuses_language(language, &declared) {
+            return Err(refuse());
+        }
+        if !declared.requires_server(language) {
+            return Ok(());
+        }
         match gate.lsp_registered(language).await {
             Ok(()) => Ok(()),
             Err(hylla_settings::SettingsError::LspNotRegistered { .. }) => Err(refuse()),
@@ -6225,38 +6230,6 @@ fn file_node_kind(path: &str) -> &'static str {
     }
 }
 
-/// The GDD grammar class governing the L2 LSP refusal matrix:
-/// `code` = grammar **+ LSP** · `config` = grammar-**only** · `docs` = **exempt**.
-/// Distinct from [`file_node_kind`]'s doc/code NODE split: a config grammar mints
-/// a `file.Source` structural node yet is LSP-EXEMPT here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GrammarClass {
-    /// Prose whole-file (`Markdown`/`Text`) — no structure, no server: EXEMPT.
-    Doc,
-    /// Data/build-manifest grammar (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`) —
-    /// structural parse via bage, NO language server required: grammar-only,
-    /// EXEMPT from [`HyllaServer::lsp_gate`].
-    Config,
-    /// Genuine programming/markup language served by the GDD-IDE stack — grammar
-    /// AND a configured LSP required (fail-closed when unregistered).
-    Code,
-}
-
-/// Classifies a path into its [`GrammarClass`] via bage's total
-/// [`Lang::for_path`]. `Config` is enumerated EXPLICITLY (not "everything
-/// non-code") so a NEW bage grammar defaults to `Code` — fail-closed: an
-/// unclassified language errs toward REQUIRING a server, never toward silently
-/// skipping the gate. `Json`/`Yaml`/`Toml`/`Xml` are data-serialization formats
-/// and `Makefile` a build manifest — all parse structurally through bage but have
-/// no de-facto editing language server, so they edit grammar-only.
-fn grammar_class(path: &str) -> GrammarClass {
-    match Lang::for_path(path) {
-        Lang::Markdown | Lang::Text => GrammarClass::Doc,
-        Lang::Json | Lang::Yaml | Lang::Toml | Lang::Xml | Lang::Makefile => GrammarClass::Config,
-        _ => GrammarClass::Code,
-    }
-}
-
 /// The file node's `name`: the path's final component, or the whole path when
 /// it has none.
 fn file_node_name(path: &str) -> String {
@@ -6353,9 +6326,9 @@ mod tests {
     /// side too so the macOS `/var`→`/private/var` symlink matches the tool's
     /// own canonicalized query.
     ///
-    /// L2: ALSO registers L1 LSP rows for the code languages the fixtures
-    /// exercise (`go`, `rust`) so a code-language write leg passes the post-trust
-    /// `lsp_gate`. `python` is deliberately LEFT UNREGISTERED — the refusal tests
+    /// L2: ALSO seeds the shipped unit rules and registers L1 LSP rows for
+    /// the server languages the fixtures exercise (`go`, `rust`) so a write leg
+    /// passes the post-trust `lsp_gate`. `python` is deliberately LEFT UNREGISTERED — the refusal tests
     /// drive a `.py` target to prove the fail-closed miss.
     async fn temp_trust() -> TrustGate {
         TrustGate::new(temp_trust_db().await)
@@ -6374,14 +6347,19 @@ mod tests {
         db
     }
 
-    /// L2: registers L1 LSP rows for the code languages the GDD fixtures
-    /// exercise (`go`, `rust`, `bash` for the `run.sh` executable-bit fixture) so a
-    /// trusted code-language write leg passes the post-trust `lsp_gate`. `python` is
-    /// deliberately LEFT UNREGISTERED — the refusal tests drive a `.py` target to
-    /// prove the fail-closed miss. Shared by every test that wires a trust DB
-    /// feeding a code write leg.
+    /// L2: seeds the shipped unit-rule declaration, as every startup does, and
+    /// registers L1 LSP rows for the server languages the GDD fixtures exercise
+    /// (`go`, `rust`) so a trusted write leg passes the post-trust `lsp_gate`.
+    /// `bash` gets no row: its unit rule needs no server, so the `run.sh`
+    /// executable-bit fixture lands without one. `python` is deliberately LEFT
+    /// UNREGISTERED — the refusal tests drive a `.py` target to prove the
+    /// fail-closed miss. Shared by every test that wires a trust DB feeding a
+    /// code write leg.
     async fn seed_fixture_lsps(db: &SettingsDb) {
-        for language in ["go", "rust", "bash"] {
+        db.seed_default_unit_rules()
+            .await
+            .expect("shipped unit-rule seed");
+        for language in ["go", "rust"] {
             db.lsp_set(&hylla_settings::LspServer {
                 language: language.into(),
                 command: "srv".into(),
@@ -11123,52 +11101,135 @@ mod tests {
             .expect("create leg");
     }
 
-    // ---- L2 LSP refusal gate — REVERSED matrix ------------------
-    // Doc-class targets (Text fallback + Markdown) are EXEMPT and PROCEED; a
-    // CODE-language write leg with NO configured LSP refuses typed. `temp_trust`
-    // registers `go`/`rust` but NOT `python`, so `.py` is the missing-LSP probe.
+    // ---- L2 LSP refusal gate ------------------------------------
+    // The gate reads the unit-rule declaration ingest reads. `temp_trust` seeds
+    // the shipped declaration and registers `go`/`rust` but NOT `python`, so
+    // `.py` is the missing-server probe.
 
-    /// L2 classification unit: the post-trust
-    /// [`HyllaServer::lsp_gate`] EXEMPTS every doc-class target — the Text fallback
-    /// (`.txt`, `LICENSE`, `Dockerfile`, `.xyz`/unregistered) AND Markdown (`.md`) —
-    /// AND every CONFIG grammar (`.toml`/`.yml`/`.yaml`/`.json`/`.xml`/`Makefile`,
-    /// which parse structurally through bage but need no server), PASSES a code
-    /// language with a registered server (`.go`), but REFUSES a code language whose
-    /// L1 row is missing (`.py` → `python`) with a typed [`McpError::LspUnavailable`]
-    /// naming the language. The seeded L1 registry holds ONLY `go`/`rust`/`bash`
-    /// (`seed_fixture_lsps`), so the config-grammar passes PROVE grammar-only
-    /// exemption — toml/yaml/json/xml/makefile have NO registered server.
+    /// A server over `db` as its only settings handle, for a test that drives
+    /// [`HyllaServer::lsp_gate`] against a declaration of its own.
+    async fn server_over(db: SettingsDb) -> HyllaServer {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db))
+    }
+
+    /// Asserts `lsp_gate` refuses `path` typed, naming `language`.
+    async fn assert_gate_refuses(server: &HyllaServer, path: &str, language: &str) {
+        match server.lsp_gate(path).await {
+            Err(GddToolError::Scope(McpError::LspUnavailable {
+                path: refused,
+                language: named,
+            })) => {
+                assert_eq!(refused, path);
+                assert_eq!(named, language, "{path}");
+            }
+            other => panic!("{path} must refuse LspUnavailable, got {other:?}"),
+        }
+    }
+
+    /// L2 classification unit: on the shipped declaration the post-trust
+    /// [`HyllaServer::lsp_gate`] PASSES every file whose unit rule needs no
+    /// server — prose (`.txt`, `LICENSE`, `.xyz`/unregistered, `.md`, `.rst`)
+    /// and data, build and schema files (`.toml`/`.yml`/`.yaml`/`.json`/
+    /// `.xml`/`Makefile`, `Dockerfile`, `.ini`, `justfile`, `go.mod`,
+    /// `requirements.txt`, `.proto`, `.sql`) — PASSES a server language with a
+    /// registered server (`.go`), but REFUSES a server language whose L1 row
+    /// is missing (`.py` → `python`) with a typed [`McpError::LspUnavailable`]
+    /// naming the language. The registry holds ONLY `go`/`rust`
+    /// (`seed_fixture_lsps`), so every other pass is a pass with no server.
     #[tokio::test]
     async fn tools_gdd_lsp_gate_exempts_doc_and_config_and_refuses_missing_code_lsp() {
         let server = empty_server(ScopeBinding::unrestricted()).await;
-        // Doc-class + config-grammar + registered-code paths PASS.
         for ok in [
-            // doc-class (Text fallback + Markdown)
             "/w/notes.txt",
             "/w/LICENSE",
-            "/w/Dockerfile",
             "/w/notes.xyz",
             "/w/README.md",
-            // config grammars — grammar-only, NO server registered (the BLOCKER fix)
+            "/w/guide.rst",
             "/w/Cargo.toml",
             "/w/ci.yml",
             "/w/compose.yaml",
             "/w/pkg.json",
             "/w/config.xml",
             "/w/Makefile",
-            // code language WITH a registered server
+            "/w/Dockerfile",
+            "/w/setup.ini",
+            "/w/justfile",
+            "/w/go.mod",
+            "/w/requirements.txt",
+            "/w/api.proto",
+            "/w/schema.sql",
+            // a server language WITH a registered server
             "/w/main.go",
         ] {
             assert!(server.lsp_gate(ok).await.is_ok(), "{ok} must pass the gate");
         }
-        // A code language with NO registered server REFUSES, naming it.
-        match server.lsp_gate("/w/main.py").await {
-            Err(GddToolError::Scope(McpError::LspUnavailable { path, language })) => {
-                assert_eq!(path, "/w/main.py");
-                assert_eq!(language, "python");
-            }
-            other => panic!("missing-lsp code path must refuse LspUnavailable, got {other:?}"),
+        assert_gate_refuses(&server, "/w/main.py", "python").await;
+    }
+
+    /// GDD writes what ingest reads with no server: on the shipped
+    /// declaration with NO server registered for them, Ruby, Vue, Svelte,
+    /// Astro, zsh, bash and PowerShell files pass the gate, because each one's
+    /// unit rule says `requires_server: false` — the same rule ingest reads.
+    #[tokio::test]
+    async fn tools_gdd_lsp_gate_passes_every_language_ingest_reads_with_no_server() {
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+        for (path, language) in [
+            ("/w/Gemfile", "ruby"),
+            ("/w/app/models/user.rb", "ruby"),
+            ("/w/src/App.vue", "vue"),
+            ("/w/src/Card.svelte", "svelte"),
+            ("/w/src/pages/index.astro", "astro"),
+            ("/w/tools/setup.zsh", "zsh"),
+            ("/w/run.sh", "bash"),
+            ("/w/build.ps1", "powershell"),
+        ] {
+            assert_eq!(Lang::for_path(path).name(), language, "{path}");
+            assert!(
+                server.lsp_gate(path).await.is_ok(),
+                "{path} ({language}) must pass with no server registered"
+            );
         }
+    }
+
+    /// Fail closed where the declaration asks for a server: on the shipped
+    /// declaration with NO server registered at all, `.rs` and `.go` refuse
+    /// naming their language, while a serverless language still passes.
+    #[tokio::test]
+    async fn tools_gdd_lsp_gate_refuses_a_server_language_with_no_server() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        db.seed_default_unit_rules().await.expect("shipped seed");
+        let server = server_over(db).await;
+        for (path, language) in [("/w/src/lib.rs", "rust"), ("/w/main.go", "go")] {
+            assert_gate_refuses(&server, path, language).await;
+        }
+        assert!(server.lsp_gate("/w/app/models/user.rb").await.is_ok());
+    }
+
+    /// A language the declaration does not name refuses, as ingest refuses
+    /// its walk: under a declaration of `rust` alone, Ruby and Markdown
+    /// refuse. Under an EMPTY declaration only code refuses, as in ingest:
+    /// Markdown passes and Ruby refuses.
+    #[tokio::test]
+    async fn tools_gdd_lsp_gate_refuses_a_language_with_no_unit_rule() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        db.unit_language_set_requires_server("rust", true)
+            .await
+            .expect("declare rust alone");
+        let server = server_over(db).await;
+        for (path, language) in [
+            ("/w/app/models/user.rb", "ruby"),
+            ("/w/README.md", "markdown"),
+            ("/w/src/lib.rs", "rust"),
+        ] {
+            assert_gate_refuses(&server, path, language).await;
+        }
+
+        let empty = server_over(SettingsDb::open_in_memory().await.expect("settings db")).await;
+        assert!(empty.lsp_gate("/w/README.md").await.is_ok());
+        assert_gate_refuses(&empty, "/w/app/models/user.rb", "ruby").await;
     }
 
     /// L2 acceptance (reversed): a region edit on a CODE path whose language has NO

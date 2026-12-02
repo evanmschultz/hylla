@@ -226,6 +226,14 @@ impl std::fmt::Debug for GitSource {
     }
 }
 
+/// Where a checked source path's bytes are.
+enum Located<'a> {
+    /// The blob at the declared head, already in memory.
+    Blob(&'a [u8]),
+    /// The canonical file on disk, inside the root.
+    Disk(std::path::PathBuf),
+}
+
 /// Where one ingest's bytes come from.
 #[derive(Debug)]
 pub enum SourceTree {
@@ -390,6 +398,49 @@ impl SourceTree {
     /// resolving outside the root; `NotFound` for a path absent from the head
     /// tree; any disk read failure.
     pub fn read(&self, path: &Utf8Path) -> io::Result<Vec<u8>> {
+        match self.located(path)? {
+            Located::Blob(bytes) => Ok(bytes.to_vec()),
+            Located::Disk(path) => std::fs::read(path),
+        }
+    }
+
+    /// At most the first `limit` bytes of root-relative `path`, under the
+    /// same rules as [`Self::read`]: a caller that decides from a file's start
+    /// never reads the rest of a large one. Fewer than `limit` bytes means
+    /// the whole file.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn read_head(&self, path: &Utf8Path, limit: usize) -> io::Result<Vec<u8>> {
+        match self.located(path)? {
+            Located::Blob(bytes) => Ok(bytes[..bytes.len().min(limit)].to_vec()),
+            Located::Disk(path) => {
+                use std::io::Read as _;
+                let mut head = Vec::with_capacity(limit);
+                std::fs::File::open(path)?
+                    .take(u64::try_from(limit).unwrap_or(u64::MAX))
+                    .read_to_end(&mut head)?;
+                Ok(head)
+            }
+        }
+    }
+
+    /// The size in bytes of root-relative `path`, under the same rules as
+    /// [`Self::read`], with no read of its bytes: its blob's length, or its
+    /// disk metadata.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn size(&self, path: &Utf8Path) -> io::Result<u64> {
+        match self.located(path)? {
+            Located::Blob(bytes) => Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
+            Located::Disk(path) => Ok(std::fs::metadata(path)?.len()),
+        }
+    }
+
+    /// Where root-relative `path`'s bytes are, after the checks every read
+    /// shares.
+    fn located(&self, path: &Utf8Path) -> io::Result<Located<'_>> {
         if path.components().any(|c| c.as_str() == "..") {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -403,15 +454,19 @@ impl SourceTree {
             ));
         }
         match self {
-            Self::Git(git) => git.files.get(path).cloned().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!(
-                        "`{path}` is not a file in `{}` at {}",
-                        git.branch, git.commit
-                    ),
-                )
-            }),
+            Self::Git(git) => git
+                .files
+                .get(path)
+                .map(|bytes| Located::Blob(bytes.as_slice()))
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!(
+                            "`{path}` is not a file in `{}` at {}",
+                            git.branch, git.commit
+                        ),
+                    )
+                }),
             Self::Dir(root) => {
                 let source = root.join(path);
                 let canonical_root = std::fs::canonicalize(root.as_std_path())?;
@@ -422,7 +477,7 @@ impl SourceTree {
                         format!("source path `{path}` resolves outside root `{root}`"),
                     ));
                 }
-                std::fs::read(canonical_source)
+                Ok(Located::Disk(canonical_source))
             }
         }
     }
@@ -700,7 +755,14 @@ pub(crate) mod tests {
             source.read(Utf8Path::new("src/a.py")).unwrap(),
             b"committed\n"
         );
+        assert_eq!(
+            source.size(Utf8Path::new("src/a.py")).unwrap(),
+            10,
+            "the committed blob's size, not the edited disk file's"
+        );
         let absent = source.read(Utf8Path::new("untracked.py")).unwrap_err();
+        assert_eq!(absent.kind(), io::ErrorKind::NotFound);
+        let absent = source.size(Utf8Path::new("untracked.py")).unwrap_err();
         assert_eq!(absent.kind(), io::ErrorKind::NotFound);
     }
 
@@ -808,6 +870,8 @@ pub(crate) mod tests {
         assert!(matches!(source, SourceTree::Dir(_)));
         assert!(source.tracked_files().is_none());
         assert_eq!(source.read(Utf8Path::new("a.md")).unwrap(), b"# a\n");
+        assert_eq!(source.size(Utf8Path::new("a.md")).unwrap(), 4);
         assert!(source.read(Utf8Path::new("../a.md")).is_err());
+        assert!(source.size(Utf8Path::new("../a.md")).is_err());
     }
 }

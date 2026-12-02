@@ -11,6 +11,7 @@ import {
   type NotRead,
   type NotReadGroup,
   type NotReadReason,
+  type PlainTextReport,
   type PromptSetChoice,
   type ServerWithoutReadySignal,
   type WireErrorBody,
@@ -143,8 +144,11 @@ const DETAIL_LINES_SHOWN = 3;
 
 const NOT_READ_LABEL: Record<NotReadReason, string> = {
   never_ingested: "Never ingested (may hold secrets)",
+  key_or_certificate: "Private key or certificate, never read",
   skip_list: "On the skip list",
   hidden: "Dot paths",
+  not_text: "Not text",
+  over_size_limit: "Over the plain-text size limit",
   build_surface: "As a build surface",
   dependency_data: "As dependency data",
 };
@@ -265,6 +269,9 @@ export function IngestLauncher({
   const [error, setError] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<string | null>(null);
   const [notRead, setNotRead] = React.useState<NotRead | null>(null);
+  const [plainText, setPlainText] = React.useState<PlainTextReport | null>(
+    null,
+  );
   const [unsignalled, setUnsignalled] = React.useState<
     ServerWithoutReadySignal[]
   >([]);
@@ -336,6 +343,7 @@ export function IngestLauncher({
       setError(null);
       setStatus(null);
       setNotRead(null);
+      setPlainText(null);
       setUnsignalled([]);
       setGaveUpAfter(null);
       const patterns = ignore
@@ -360,6 +368,7 @@ export function IngestLauncher({
         );
         setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
         setNotRead(summary.not_read);
+        setPlainText(summary.plain_text ?? null);
         setUnsignalled(summary.servers_without_ready_signal ?? []);
       } catch (err) {
         if (err instanceof HyllaClientError && err.timeoutMs !== undefined) {
@@ -656,6 +665,24 @@ export function IngestLauncher({
               </>
             )}
           </div>
+        )}
+        {plainText && plainText.files.length > 0 && (
+          <Alert data-tone="warning" data-testid="ingest-plain-text">
+            <AlertDescription>
+              <p>{plainText.warning}</p>
+              <Fold
+                title={`Split as plain text, no parser: ${files(plainText.files.length)}`}
+                className="mt-1"
+                testId="ingest-plain-text-files"
+              >
+                <ul className="mt-1 list-disc pl-4">
+                  {plainText.files.map((file) => (
+                    <li key={file}>{file}</li>
+                  ))}
+                </ul>
+              </Fold>
+            </AlertDescription>
+          </Alert>
         )}
         {unsignalled.length > 0 && (
           <Alert data-tone="warning" data-testid="ingest-no-ready-signal">

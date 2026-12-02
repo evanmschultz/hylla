@@ -152,7 +152,6 @@ impl IntoResponse for FeError {
             | FeError::TypeDoesNotCover(_)
             | FeError::TypeSplitMismatch(_)
             | FeError::TextRoute(_)
-            | FeError::PlainTextNeedsSplitSize(_)
             | FeError::Split(_)
             | FeError::CallIgnore(_)
             // Same class: a prompt body this corpus declares it wants and does
@@ -235,10 +234,6 @@ impl FeError {
             }
             FeError::TypeSplitMismatch(refusal) => {
                 body["type_split_mismatch"] =
-                    serde_json::to_value(refusal).expect("refusal serializes");
-            }
-            FeError::PlainTextNeedsSplitSize(refusal) => {
-                body["plain_text_needs_split_size"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
             }
             FeError::EditSessionOpen(refusal) => {
@@ -372,7 +367,6 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
         IngestError::EditSessionOpen(refusal) => FeError::EditSessionOpen(refusal),
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
-        IngestError::PlainTextNeedsSplitSize(refusal) => FeError::PlainTextNeedsSplitSize(refusal),
         IngestError::Split(refusal) => FeError::Split(refusal),
         // The only gate this host installs is [`PromptProfileGate`]'s, and it
         // runs on memory after the walk: every refusal it raises is about the
@@ -424,6 +418,9 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
         files_ignored_by_call: report.files_ignored_by_call,
         not_read: report.not_read,
         skip_list: report.skip_list,
+        doc_links: report.doc_links,
+        plain_text: report.plain_text,
+        lockfile_dependencies: report.lockfile_dependencies,
     }
 }
 
@@ -3603,10 +3600,9 @@ mod tests {
         assert_eq!(head.core.content.as_deref(), Some("EDITED"));
     }
 
-    /// A text-route, missing-size or split refusal is fixed by the caller —
-    /// the file, the ignore list or a declared size — so each maps to its own
-    /// variant and answers 400, and the missing-size refusal carries its file
-    /// list as data beside the message.
+    /// A text-route or split refusal is fixed by the caller — the file, the
+    /// ignore list or a declared size — so each maps to its own variant and
+    /// answers 400.
     #[tokio::test]
     async fn text_route_and_split_refusals_are_the_callers_to_fix() {
         let over = || hylla_ingest::ClusterOverSize {
@@ -3617,7 +3613,7 @@ mod tests {
         let unit = NodeIdBuilder::new(&ArtifactRef::new("github.com/me/split", "main").unwrap())
             .segment("a.rs")
             .build();
-        let cases: [(&str, IngestError<CodeOnlyDocLoadError>); 3] = [
+        let cases: [(&str, IngestError<CodeOnlyDocLoadError>); 2] = [
             (
                 "text route",
                 IngestError::TextRoute(hylla_ingest::TextRouteRefusal {
@@ -3626,12 +3622,7 @@ mod tests {
                         line: 2,
                         reason: "EOF".into(),
                     }],
-                }),
-            ),
-            (
-                "no split size",
-                IngestError::PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize {
-                    files: vec!["notes.txt".into()],
+                    not_read: hylla_ingest::NotRead::default(),
                 }),
             ),
             (
@@ -3647,25 +3638,15 @@ mod tests {
             assert!(
                 matches!(
                     (case, &error),
-                    ("text route", FeError::TextRoute(_))
-                        | ("no split size", FeError::PlainTextNeedsSplitSize(_))
-                        | ("split", FeError::Split(_))
+                    ("text route", FeError::TextRoute(_)) | ("split", FeError::Split(_))
                 ),
                 "{case}: mapped to {error:?}"
             );
-            let body = error.wire_body();
             assert_eq!(
                 error.into_response().status(),
                 StatusCode::BAD_REQUEST,
                 "{case}"
             );
-            if case == "no split size" {
-                assert_eq!(
-                    body["plain_text_needs_split_size"]["files"],
-                    serde_json::json!(["notes.txt"]),
-                    "{body}"
-                );
-            }
         }
     }
 
@@ -5850,7 +5831,34 @@ mod tests {
                 "files_ignored_by_call",
                 "not_read",
                 "skip_list",
+                "doc_links",
+                "plain_text",
+                "lockfile_dependencies",
             ]
+        );
+    }
+
+    /// A lock file not read reaches the app with its reader and reason.
+    #[test]
+    fn ingest_summary_names_a_lock_file_not_read() {
+        let report = hylla_ingest::IngestReport {
+            lockfile_dependencies: serde_json::from_value(serde_json::json!([{
+                "path": "old/pnpm-lock.yaml",
+                "ecosystem": "npm",
+                "graph": {"packages_written": 0, "edges_written": 0,
+                          "edges_unresolved": 0, "edges_self_referential": 0},
+                "not_read": {"reader": "Pnpm", "reason": "lockfileVersion 5.4 is not read"}
+            }]))
+            .expect("lock report"),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        let lock = &v["lockfile_dependencies"][0];
+        assert_eq!(lock["path"], "old/pnpm-lock.yaml", "{v}");
+        assert_eq!(lock["not_read"]["reader"], "Pnpm", "{v}");
+        assert_eq!(
+            lock["not_read"]["reason"], "lockfileVersion 5.4 is not read",
+            "{v}"
         );
     }
 

@@ -23,7 +23,7 @@ fn artifact() -> ArtifactRef {
 /// Real bage blocks for `src` as `path` — the same outline ingest mints
 /// nodes from, so probe fixtures carry bage's OWN names/kinds/spans.
 fn blocks_of(path: &str, src: &str) -> Vec<Block> {
-    let lang = Lang::for_path(path);
+    let lang = Lang::for_file(path, src.as_bytes());
     let tree = Adapter::new().parse(lang, src.as_bytes()).expect("parse");
     read_blocks(
         &OpenedFile {

@@ -1,0 +1,23 @@
+---
+const name = "world";
+function greet(): string {
+  return `hello ${name}`;
+}
+---
+
+<h1>{greet()}</h1>
+
+<script>
+  const arrow = () => 2;
+  class Holder {
+    speak() {
+      return arrow();
+    }
+  }
+</script>
+
+<style>
+  h1 {
+    color: green;
+  }
+</style>

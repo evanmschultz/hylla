@@ -186,7 +186,7 @@ pub struct ParsedFile {
     pub blocks: Vec<ParsedBlock>,
     /// Tier-2 analysis-substrate sites in source order (empty for an opt-out
     /// language or the grammar-free text fallback — a valid absence, never an
-    /// error, per bage's tier-2 contract §8b).
+    /// error, per bage's tier-2 contract).
     pub sites: Vec<ParsedSite>,
     /// The whole-file source text (byte-for-byte the bytes read from disk).
     /// `None` iff the file is not valid UTF-8 (see [`ParsedBlock::content`]).
@@ -204,7 +204,7 @@ pub struct ParsedFile {
     pub gaps: Vec<ParsedGap>,
 }
 
-/// One file's cross-file linkage FACTS (bage `extract_facts`, §8c / XB1): the
+/// One file's cross-file linkage FACTS (bage `extract_facts`): the
 /// structured import/re-export/export constructs the corpus-level XH2 pass
 /// joins into real `imports` edges. A SEPARATE surface from [`ParsedBlock`]
 /// (tier-1 outline) and [`ParsedSite`] (tier-2 substrate) so the anchored node
@@ -239,10 +239,10 @@ pub struct FileLinkage {
 /// — a typed absence the reference pass branches on, never an empty tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileFacts {
-    /// Import/export/re-export FACTS (bage `extract_facts`, §8c).
+    /// Import/export/re-export FACTS (bage `extract_facts`).
     pub linkage: FileLinkage,
     /// Lexical scope tree: per-scope bindings + resolved value-identifier
-    /// occurrences (bage `extract_scopes`, §8d). `None` = unsupported language.
+    /// occurrences (bage `extract_scopes`). `None` = unsupported language.
     pub scopes: Option<ScopeTree>,
     /// Every statement the language's declared rule reads as a re-export, in
     /// source order; empty when no rule is declared for the language.
@@ -490,6 +490,15 @@ impl FileParser {
         src: &[u8],
     ) -> Result<Vec<crate::builder::MarkdownSection>, ParseError> {
         crate::builder::doc::sections_in(&self.port, src)
+    }
+
+    /// The Markdown `src` parsed once through this parser, so its tree is
+    /// counted like any other: the heading sections and the links come off it.
+    ///
+    /// # Errors
+    /// bage's parse failure.
+    pub(crate) fn markdown_tree(&self, src: &[u8]) -> Result<bage::parser::Tree, ParseError> {
+        bage::parser::ParserPort::parse(&self.port, Lang::Markdown, src)
     }
 
     /// Parses `file_path` (read fresh from disk) into a [`ParsedFile`].
@@ -837,7 +846,7 @@ fn gaps_between_blocks(
 }
 
 /// The cross-file [`FileFacts`] of `opened`: the bage import/export FACTS
-/// (§8c) the `imports` pass joins into edges, the lexical scope tree (§8d) its
+/// the `imports` pass joins into edges, the lexical scope tree its
 /// occurrence positions come from, and the re-export sites `re_exports`
 /// declares. `Facts::Unsupported` (a language with no bage query set, or the
 /// text fallback) yields `None` unless a declared rule found re-exports.
