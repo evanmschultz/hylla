@@ -1045,7 +1045,15 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   (the developer's ruling on card 8ea1e833). What no file check can see goes to the nightly too:
   a change outside a gated file that breaks code inside a gate elsewhere, and the platform's
   run-time checks. On demand they run for every package. Its job `gate` is the one check to
-  require. A newer run of a pull request cancels the older one. Build caches are restored in every
+  require. On a pull request a job, or the test build with its six partitions as one group, that
+  an earlier run of the same pull request passed on an ancestor head does not run again when the
+  map's plan of the change from that head to the tree under test, main's changes included, does
+  not select it; a failure in a newer run, a failed or partial read of the earlier runs, a force
+  push or a main that changed a file and changed it back carries nothing
+  (`xtask/src/gate_map/carry.rs`). `gate` names each carried job, the commit it passed on and the
+  run in the run's summary. Never carried: `quick` with its dependency scans, a push to main, a
+  run by hand, and every job after a change to the workflow, to xtask or to a path the map cannot
+  place. A newer run of a pull request cancels the older one. Build caches are restored in every
   run and saved only by a push to main, and by the nightly's `mac-crates` for that job. It leaves
   out the tests of `hylla-lane` and `hylla-build-clean`, the developer's own machine tools, which
   name programs at his Mac's paths. Until the

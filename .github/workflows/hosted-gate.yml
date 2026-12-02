@@ -7,7 +7,8 @@
 # THE JOBS, and what each runs. Each calls the repository's own entry point where one exists, so a
 # hosted run and a local run do the same thing.
 #   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
-#               change, the same map the local gate uses. A run by hand runs every job, and a
+#               change, the same map the local gate uses, less on a pull request what THE CARRY
+#               below takes from an earlier run. A run by hand runs every job, and a
 #               push to main every job but mac-crates, which follows its rule below (`--event`
 #               other than `pull_request`).
 #   quick       The format checks and the locked reads that `ci-job lint` runs first
@@ -37,6 +38,22 @@
 #               package.
 #   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here.
 #   gate        The fan-in.
+# THE CARRY. A push to a pull request runs only what changed since an earlier run passed it. The
+# changes job reads, with its own token (`actions: read`), this workflow's completed runs of the
+# pull request's branch, newest first, only those whose head is an ancestor of the new head, at
+# most ten. A job, or a group that passes together (rust build, lsp tools and the six partitions,
+# all eight green), is carried when its newest verdict in those runs is a pass on head E and the
+# map's plan of the change from E to the tree under test does not select it; main's changes since
+# E are in that change. A failure ends the walk; a skip, or a cancel together with its whole run,
+# says nothing, so a job carried once can be carried again from the run where it truly ran. A
+# carried job is skipped, and `gate` names it in the run's summary with E and the run. A job that
+# runs runs its whole pull request scope. Never carried: `quick` (its scans judge advisories that
+# change with the world, and it takes a minute), anything on a push to main or a run by hand, and
+# anything after a change to this file, to xtask or to a path the map cannot place, since the map
+# selects every job for those. Any doubt carries nothing: a failed or partial API read, a force
+# push, a main that changed a file and changed it back. xtask/src/gate_map/carry.rs holds the rule
+# and its tests.
+#
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
 # coverage and the foundation ratchet. nightly.yml runs some of them; the local gate runs the rest.
 #
@@ -104,6 +121,8 @@ jobs:
         timeout-minutes: 30
         permissions:
             contents: read
+            # The carry reads this workflow's earlier runs of the pull request and their jobs.
+            actions: read
         outputs:
             lint: ${{ steps.plan.outputs.lint }}
             test: ${{ steps.plan.outputs.test }}
@@ -115,6 +134,7 @@ jobs:
             frontend_static: ${{ steps.plan.outputs.frontend_static }}
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
             deps_security: ${{ steps.plan.outputs.deps_security }}
+            carried: ${{ steps.plan.outputs.carried }}
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,10 +186,13 @@ jobs:
                   BASE_SHA: ${{ github.event.pull_request.base.sha }}
                   # Main's commit before the push: mac-crates judges the pushed change against it.
                   BEFORE_SHA: ${{ github.event.before }}
+                  # THE CARRY: the pull request's head, and the token `gh api` reads earlier runs with.
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
                   if [ "$EVENT" = pull_request ]; then
-                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" > "$RUNNER_TEMP/plan"
+                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" --carry "$HEAD_SHA" > "$RUNNER_TEMP/plan"
                   elif [ "$EVENT" = push ]; then
                       cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" > "$RUNNER_TEMP/plan"
                   else
@@ -1084,7 +1107,8 @@ jobs:
         steps:
             # A job the map selected must have passed; a job it left out must be skipped or passed. A
             # selection that is missing counts as selected, so a failed `changes` never reads as "nothing
-            # needed".
+            # needed". A carried job is one the map left out in this run; the summary names where it
+            # passed.
             - name: Verdict
               env:
                   NEEDS: ${{ toJSON(needs) }}
@@ -1095,8 +1119,20 @@ jobs:
                   MAC_IN_NIGHTLY: ${{ needs.changes.outputs.mac_in_nightly }}
                   FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
                   FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
+                  CARRIED: ${{ needs.changes.outputs.carried }}
               run: |
                   set -euo pipefail
+                  # `<job>:<commit>:<run>` per carried job, space-separated.
+                  if [ -n "${CARRIED:-}" ]; then
+                      echo "### Carried from an earlier run of this pull request" >> "$GITHUB_STEP_SUMMARY"
+                      for item in $CARRIED; do
+                          job="${item%%:*}"
+                          rest="${item#*:}"
+                          line="$job: not selected in this run, green on ${rest%%:*} in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${rest#*:}"
+                          echo "carried: $line"
+                          echo "- $line" >> "$GITHUB_STEP_SUMMARY"
+                      done
+                  fi
                   selected() { if [ "$1" = false ]; then echo false; else echo true; fi; }
                   frontend=false
                   if [ "$(selected "$FRONTEND_STATIC")" = true ] || [ "$(selected "$FRONTEND_UNIT")" = true ]; then

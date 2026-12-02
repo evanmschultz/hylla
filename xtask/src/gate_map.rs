@@ -26,6 +26,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
 
+mod carry;
+
 /// One tier of the local gate recipe. Each name is the word the recipe passes to `runs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
@@ -2428,7 +2430,8 @@ fn untracked_warning(path: &str) -> String {
 }
 
 const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
-     [--shell [--heavy <tier,...|all>] [--no-stamps] | --github-output [--event <github event>]] \
+     [--shell [--heavy <tier,...|all>] [--no-stamps] \
+     | --github-output [--event <github event>] [--carry <pull request head>]] \
      | --backend [--path <p>...] \
      | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...> --scope <JSON> --head <commit> \
      --flakes <the run's flake dir>";
@@ -2478,7 +2481,9 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// as well, the root lock and manifest are compared against that revision. `--shell` prints the
 /// recipe's assignments, `--heavy` running heavy tiers locally on demand. `--github-output`
 /// prints the job selection as `key=value` lines; `--event` other than `pull_request` selects
-/// every job. `mac-crates` follows [`MacRule`]: `pull_request` judges the change from its
+/// every job. `--carry`, with `--event pull_request` only, leaves out what an earlier run of the
+/// same pull request passed and the change since does not reach (`carry`), and adds the `carried`
+/// line. `mac-crates` follows [`MacRule`]: `pull_request` judges the change from its
 /// merge-base, and `push` with `--base` naming main's commit before the push judges
 /// `<base>..HEAD` itself ([`push_mac_rule`]); every other event, or a push whose base does not
 /// resolve, runs every macOS package.
@@ -2502,6 +2507,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut recorded_scope: Option<String> = None;
     let mut recorded_head: Option<String> = None;
     let mut flakes_run: Option<PathBuf> = None;
+    let mut carry_head: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -2574,6 +2580,14 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                         .clone(),
                 )
             }
+            "--carry" => {
+                carry_head = Some(
+                    it.next()
+                        .filter(|h| !h.is_empty())
+                        .context("gate-plan: --carry needs the pull request's head commit")?
+                        .clone(),
+                )
+            }
             "--backend" => backend = true,
             other => bail!("gate-plan: unexpected argument '{other}'\n{USAGE}"),
         }
@@ -2623,6 +2637,14 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     }
     if event.is_some() && !github {
         bail!("gate-plan: --event selects jobs, with --github-output\n{USAGE}");
+    }
+    if carry_head.is_some()
+        && (!github || event.as_deref() != Some("pull_request") || !paths.is_empty())
+    {
+        bail!(
+            "gate-plan: --carry reads a pull request's earlier runs, with --github-output \
+             --event pull_request and no --path\n{USAGE}"
+        );
     }
     if backend {
         if base_arg.is_some() || shell_out {
@@ -2781,11 +2803,52 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 ),
             }
         }
-        for line in github_output(&pkgs, &p, &rule) {
+        let mut lines = github_output(&pkgs, &p, &rule);
+        if let Some(head) = carry_head {
+            lines = carried(root, &pkgs, &resolved_base, head, &lines);
+        }
+        for line in lines {
             println!("{line}");
         }
     }
     Ok(())
+}
+
+/// The main plan's `lines` less what an earlier run of this pull request passed (`carry`). The
+/// repository and the head branch come from the job's `GITHUB_REPOSITORY` and `GITHUB_HEAD_REF`;
+/// with either missing, nothing is carried.
+fn carried(
+    root: &Path,
+    pkgs: &Packages,
+    base: &str,
+    head: String,
+    lines: &[String],
+) -> Vec<String> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (Some(repo), Some(branch)) = (env("GITHUB_REPOSITORY"), env("GITHUB_HEAD_REF")) else {
+        eprintln!(
+            "gate-plan: carry: nothing carried: GITHUB_REPOSITORY or GITHUB_HEAD_REF is unset"
+        );
+        return lines
+            .iter()
+            .cloned()
+            .chain(["carried=".to_owned()])
+            .collect();
+    };
+    let edges = carry::GitHub {
+        root,
+        pkgs,
+        repo,
+        branch,
+        head,
+        base: base.to_owned(),
+    };
+    let outcome = carry::carry(&edges, lines);
+    for note in &outcome.notes {
+        eprintln!("gate-plan: {note}");
+    }
+    eprintln!("gate-plan: carry: {} job(s) carried", outcome.carried.len());
+    outcome.lines
 }
 
 /// The plan of an event that runs every job: a run by hand, the nightly, a push to main.
