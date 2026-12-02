@@ -80,11 +80,13 @@
 #     marker says so and names the failed check. No install removes a held folder. Only
 #     --clean-only offers it, in a list of its own under its own typed yes, and its line says it
 #     is held and why.
-#   - The live check only reads. It opens each live database read-only through its write-ahead
-#     log, never immutable or nolock. It never checkpoints, vacuums or sets the journal mode, never
+#   - The live check only reads. It opens each live database read-only, never immutable or
+#     nolock. It never checkpoints, vacuums or sets the journal mode, never
 #     connects to the app's socket, and sends no signal but the alarm it arms in its own sqlite3
-#     child. It reads a database only in WAL mode,
-#     where a reader never holds back a writer.
+#     child. In WAL mode a reader never holds back a writer. A database in another journal mode is
+#     read all the same: there each query holds a shared lock while it runs, and a writer's commit
+#     waits for it. Each query is one statement in its own sqlite3, so the lock is never held
+#     across queries.
 #
 # LIVE CHECK. It runs after a passed swap that started a new app. A program-only install starts no
 # new app, so no new code has opened the data: it checks nothing, keeps this install's backup and
@@ -99,7 +101,8 @@
 #     clock count whole seconds, so the install opens the new app only once the clock reads two
 #     seconds past the moment just before the swap (three seconds of waiting at most).
 #   - Then checks each database, with one time limit for all queries (LIVE_CHECK_LIMIT_S): the file
-#     and its -wal and -shm files are regular files, not links; its journal mode is wal; its schema
+#     and its -wal and -shm files are regular files, not links; its journal mode can be read (a
+#     mode that is not wal is a note in the log, not a fail); its schema
 #     version (PRAGMA user_version) is not lower than the backup copy's; PRAGMA integrity_check
 #     says ok; PRAGMA foreign_key_check reports nothing; and every table of the copy is there with
 #     no fewer rows. The tables come from the copy itself. LIVE_SHRINK_ANY names the tables that
@@ -112,13 +115,12 @@
 # and no older folder not yet removed. One line in the log and on the terminal names the database
 # (or "app"), the check and the kept backup folder. The check proved damage in a database when
 # journal, schema, integrity, foreign keys or rows read a whole answer from the live file that
-# fails or is not what a database gives (a schema version that is not a number, counts that are
-# not one per table, a count that cannot be read), or when a query on the live file (in any of
+# fails or is not what a database gives (an empty journal mode, a schema version that is not a
+# number, counts that are not one per table, a count that cannot be read), or when a query on the live file (in any of
 # these checks, or the first one, open) made sqlite3 run to its end and exit with an error while
-# the file still opens for reading. Three fails of a whole answer prove nothing, and so hold
-# nothing: a journal mode that reads but is not wal (a setting, not damage; a journal mode that
-# cannot be read still proves damage); and foreign key rows the backup copy reports too, row for
-# row (an old orphan row; only a row the copy does not report proves damage); and a table with
+# the file still opens for reading. Two fails of a whole answer prove nothing, and so hold
+# nothing: foreign key rows the backup copy reports too, row for row (an old orphan row; only a
+# row the copy does not report proves damage); and a table with
 # fewer rows than the copy that the shrink lists do not let shrink (a person may delete a card
 # between the backup and the check). A table of the copy that is gone from the live file proves
 # damage unless the shrink lists let it go. The same answer from the backup copy proves nothing. A
@@ -1657,8 +1659,9 @@ live_rows() {
 # the live file with an error (live_query_live). A whole answer from the live file that is not what
 # a database gives proves damage too: a schema version that is not a number, counts that are not
 # one per table, a count that cannot be read, an empty journal mode, and a table gone that the
-# shrink lists do not let go (live_rows). These fail the check and leave it empty: a journal mode
-# that reads but is not wal, which is a setting; foreign key rows that the backup copy reports
+# shrink lists do not let go (live_rows). A journal mode that reads but is not wal is a setting,
+# not damage: one line in the log notes it and the checks go on. These fail the check and leave
+# it empty: foreign key rows that the backup copy reports
 # too, row for row, or whose copy's rows cannot be listed; and a table with fewer rows than the
 # copy that the shrink lists do not let shrink, since a person may delete rows (live_rows). Only a
 # foreign key row the copy does not report proves damage. The same fault in an answer from the backup copy, a query stopped by the time limit or a
@@ -1672,9 +1675,7 @@ live_check_db() {
   live_query_live "$live" 'PRAGMA journal_mode;' || return 1
   LF_CHECK=journal
   if test -z "$LQ"; then LF_DAMAGE=1 LF_WHY="the journal mode cannot be read"; return 1; fi
-  if test "$LQ" != wal; then
-    LF_WHY="the journal mode is $LQ, not wal, so a long read would hold back the programs that write it"; return 1
-  fi
+  test "$LQ" = wal || say "LIVE CHECK NOTE: $1: journal: the journal mode is $LQ, not wal; judged all the same"
   LF_CHECK=schema
   live_query_live "$live" 'PRAGMA user_version;' || return 1
   LV=$LQ
