@@ -1,5 +1,6 @@
-# Foundation tests red because the founding behaviour is absent (DL-348 item 10).
+# Foundation tests red because the founding behaviour is absent.
 # One line per test: <target>::<test> | <owning unit> | <why it is red>.
+# Every test is in the one program `it`, so a key is `it::<module>::<test>`.
 # This list only shrinks. A listed test that passes must be removed here in the
 # same change that makes it pass; nothing is ever added back or skipped.
-gdd::gdd_edit_to_callee_marks_callers_stale | U14g | nothing marks a dependant stale: the edit lands and its own file's rows advance, but no production writer sets `Enrichment.review_due`, so caller `total_area`, its containers and the artifact node keep the summaries they had
+it::gdd::gdd_edit_to_callee_marks_callers_stale | U14g | nothing marks a dependant stale: the edit lands and its own file's rows advance, but no production writer sets `Enrichment.review_due`, so caller `total_area`, its containers and the artifact node keep the summaries they had

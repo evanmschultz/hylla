@@ -532,7 +532,7 @@ mod tests {
 
     /// The SHIPPED `codex-default` floor, read rather than restated: no per-tool deny
     /// (codex has no surface for one), and the vouch set it declares. The non-empty-deny refusal
-    /// is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
+    /// is locked in `hylla-runtime/tests/it/declared_deny_set_reaches_the_spawn.rs`.
     fn deny_set() -> BuiltinDenySet {
         crate::deny::shipped_floor("codex-default")
     }
