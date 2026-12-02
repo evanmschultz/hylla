@@ -272,6 +272,19 @@ pub(crate) struct SessionOutput<T> {
     pub(crate) output: T,
 }
 
+impl<T> SessionOutput<T> {
+    /// The same session's output with its result changed by `f`.
+    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> SessionOutput<U> {
+        SessionOutput {
+            language: self.language,
+            command: self.command,
+            install_hint: self.install_hint,
+            query_bounds: self.query_bounds,
+            output: f(self.output),
+        }
+    }
+}
+
 /// Which files one session answers for: every file of its language, or — for
 /// a server told the projects it loads — the files of the one project it was
 /// given.

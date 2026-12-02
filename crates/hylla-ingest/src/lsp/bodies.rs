@@ -14,7 +14,7 @@
 //! a node the language classes a `container` that holds no containment child.
 //! A container with a body of its own holds its members and is never asked.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ use crate::embedding::EmbeddingUnits;
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::{LspSessions, SessionScope};
+use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, Ask, ByLanguage, ContainmentDepth, OnRefusal, Plan, SymbolError};
 use crate::report::{DeclaredBodyGap, DeclaredBodyGapReason};
 
@@ -119,7 +119,7 @@ impl DeclaredBodyEdges {
 const PASS: &str = "declared bodies";
 
 /// One definition the server named for a queried declaration.
-struct Answer {
+pub(crate) struct Answer {
     of: NodeId,
     of_path: Utf8PathBuf,
     at: SymbolLocation,
@@ -151,8 +151,40 @@ pub async fn build(
     depth: &ContainmentDepth,
 ) -> Result<DeclaredBodyEdges, DeclaredBodyError> {
     let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
+    let plan = Arc::new(plan(&served, units, documents, names, nodes, edges, depth)?);
+    let answers = ask(sessions, &plan, root, parallelism, in_flight, ready).await;
+    fold(&plan, answers, root, documents, artifact, version)
+}
+
+/// What the pass asks each served language, and what its answers resolve
+/// against. Built without a server.
+pub(crate) struct BodiesPlan {
+    by_language: ByLanguage,
+    queries: BTreeMap<String, Plan>,
+    unnamed: Vec<NodeId>,
+    /// Root-relative path of every file of the candidate: an answer elsewhere
+    /// is no body.
+    files: HashSet<String>,
+}
+
+/// Plans the pass: every body-less container of a `served` language, at its
+/// own name. Only the `contains` edges of `edges` are read, and no
+/// language-server pass emits one, so the edges before or after the other
+/// passes plan the same.
+///
+/// # Errors
+/// [`DeclaredBodyError::Symbols`] when the declarations cannot be gathered.
+pub(crate) fn plan(
+    served: &HashSet<String>,
+    units: &EmbeddingUnits,
+    documents: &Documents,
+    names: &HashMap<NodeId, u64>,
+    nodes: &[Node],
+    edges: &[Edge],
+    depth: &ContainmentDepth,
+) -> Result<BodiesPlan, DeclaredBodyError> {
     let mut by_language = symbols::collect(
-        &served,
+        served,
         units,
         documents,
         names,
@@ -163,35 +195,77 @@ pub async fn build(
     )?;
     ask_only_the_bodyless(&mut by_language, edges);
     let (queries, unnamed) = symbols::plan(&mut by_language);
-
-    let by_language = Arc::new(by_language);
-    let queries = Arc::new(queries);
-    let absolute = root.to_owned();
-    let answers = {
-        let queries = Arc::clone(&queries);
-        let ready = Arc::clone(ready);
-        sessions
-            .run_each(parallelism, move |scope, client| {
-                let Some(plan) = queries.get(scope.language()) else {
-                    return Ok(Vec::new());
-                };
-                definitions(
-                    client,
-                    &absolute,
-                    scope,
-                    &plan.within(scope),
-                    &ready,
-                    in_flight,
-                )
-            })
-            .await
-    };
-
-    let files: HashSet<&str> = nodes
+    let files = nodes
         .iter()
         .filter(|n| n.core.kind.as_str() == hylla_model::node::SOURCE_FILE_KIND)
-        .map(|n| n.core.name.as_str())
+        .map(|n| n.core.name.to_string())
         .collect();
+    Ok(BodiesPlan {
+        by_language,
+        queries,
+        unnamed,
+        files,
+    })
+}
+
+impl BodiesPlan {
+    /// One session's share of the pass, on the blocking pool: its gate, then
+    /// every planned declaration in the files it answers for.
+    pub(crate) fn ask_session(
+        &self,
+        scope: &SessionScope,
+        client: &mut Client,
+        root: &Utf8Path,
+        ready: &ReadyGates,
+        in_flight: NonZeroUsize,
+    ) -> Result<Vec<Answer>, PassFailure> {
+        let Some(plan) = self.queries.get(scope.language()) else {
+            return Ok(Vec::new());
+        };
+        definitions(client, root, scope, &plan.within(scope), ready, in_flight)
+    }
+}
+
+/// Asks every session its share of `plan`, at most `parallelism` sessions at
+/// once; one output per session, in language order.
+pub(crate) async fn ask(
+    sessions: &mut LspSessions,
+    plan: &Arc<BodiesPlan>,
+    root: &Utf8Path,
+    parallelism: NonZeroUsize,
+    in_flight: NonZeroUsize,
+    ready: &Arc<ReadyGates>,
+) -> Vec<SessionOutput<Result<Vec<Answer>, PassFailure>>> {
+    let plan = Arc::clone(plan);
+    let ready = Arc::clone(ready);
+    let absolute = root.to_owned();
+    sessions
+        .run_each(parallelism, move |scope, client| {
+            plan.ask_session(scope, client, &absolute, &ready, in_flight)
+        })
+        .await
+}
+
+/// Turns the sessions' answers into the pass's edges and gaps. Asks nothing:
+/// the first failed session, in the order given, fails the pass.
+///
+/// # Errors
+/// [`DeclaredBodyError`] naming the server that failed, or a position outside
+/// its file.
+pub(crate) fn fold(
+    plan: &BodiesPlan,
+    answers: Vec<SessionOutput<Result<Vec<Answer>, PassFailure>>>,
+    root: &Utf8Path,
+    documents: &Documents,
+    artifact: &ArtifactRef,
+    version: Snapshot,
+) -> Result<DeclaredBodyEdges, DeclaredBodyError> {
+    let BodiesPlan {
+        by_language,
+        queries,
+        unnamed,
+        files,
+    } = plan;
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut resolved: HashSet<NodeId> = HashSet::new();
     let mut asked: BTreeSet<NodeId> = BTreeSet::new();
@@ -275,7 +349,7 @@ pub async fn build(
             .into_iter()
             .filter(|id| !resolved.contains(id))
             .collect(),
-        unnamed,
+        unnamed: unnamed.clone(),
     })
 }
 
