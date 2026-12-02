@@ -1,12 +1,12 @@
 //! One client that stops reading: the daemon's write to it blocks while
 //! the session's sink lock is held, for up to the client write bound the app
 //! runs with. Nothing else waits that long behind it: an attach to its session,
-//! a list, an attach to another session. With nobody taking over, it is
-//! dropped after the bound.
+//! a list, an attach to another session, a dismissal of its session. With
+//! nobody taking over, it is dropped after the bound.
 //!
-//! "Fast" here is under half the bound, [`FAST`], while what it guards
-//! against waited about 4 s of the 5 s bound: a wide margin both ways, so a
-//! loaded runner neither fails a fast answer nor passes a stalled one.
+//! "Fast" here is under half the bound, [`FAST`], while an answer that waits
+//! behind the stuck write waits most of the bound: a wide margin both ways, so
+//! a loaded runner neither fails a fast answer nor passes a stalled one.
 
 #![cfg(unix)]
 
@@ -25,12 +25,18 @@ const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 /// The client write bound the app starts its daemon with:
 /// `client_write_timeout_ms` in `crates/hylla-settings/seed/terminal_sessions.json`,
 /// passed as `--client-write-timeout-ms` by `app/src-tauri/src/modules/pty/daemon.rs`.
-/// This crate cannot read that seed, so the number is written here.
+/// The number is written here, since the gate map routes no read of that
+/// seed to this crate; keep the two equal.
 const PRODUCT_CLIENT_WRITE_MS: u64 = 5000;
 
 /// Each answer a stuck client must not hold up comes in under this: half the
-/// bound, where waiting behind the stuck write took about 4 s.
-const FAST: Duration = Duration::from_millis(PRODUCT_CLIENT_WRITE_MS / 2);
+/// bound, while one that waits behind the stuck write waits most of it.
+const FAST_MS: u64 = 2500;
+const FAST: Duration = Duration::from_millis(FAST_MS);
+
+// The bound is at least twice FAST, or a fast answer and one that waited
+// behind the stuck write could not be told apart.
+const _: () = assert!(PRODUCT_CLIENT_WRITE_MS >= 2 * FAST_MS);
 
 /// Long enough for the flood to fill a stopped client's socket: macOS gives a
 /// unix stream 8 KiB to send and 8 KiB to receive
@@ -57,12 +63,13 @@ struct Daemon {
 impl Daemon {
     fn start(socket: &Path) -> Self {
         let hang = HANG.as_millis().to_string();
+        let bound = PRODUCT_CLIENT_WRITE_MS.to_string();
         let child = Command::new(BIN)
             .args(["serve", "--socket"])
             .arg(socket)
             .args([
                 "--client-write-timeout-ms",
-                &PRODUCT_CLIENT_WRITE_MS.to_string(),
+                &bound,
                 "--open-timeout-ms",
                 &hang,
                 "--input-timeout-ms",
@@ -218,6 +225,7 @@ fn a_client_that_stops_reading_holds_up_no_attach_and_no_list() {
         .expect("tempdir");
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let socket = daemon.socket.as_path();
+    let bound = Duration::from_millis(PRODUCT_CLIENT_WRITE_MS);
     let other = open("other", &["/bin/sh"]);
     let flooded = open("flood", &["/usr/bin/perl", "-e", FLOOD]);
 
@@ -259,7 +267,7 @@ fn a_client_that_stops_reading_holds_up_no_attach_and_no_list() {
     let a_end = its_end(&mut stuck);
 
     eprintln!(
-        "stuck_client: bound {PRODUCT_CLIENT_WRITE_MS} ms; \
+        "stuck_client: bound {} ms; \
          t_other {} ms (attach to another session); \
          t_list {} ms (list during the stall); \
          t_other_during_list {} ms (attach to another session behind that list); \
@@ -267,6 +275,7 @@ fn a_client_that_stops_reading_holds_up_no_attach_and_no_list() {
          t_attach {} ms (B's attach to the stalled session); \
          t_output {} ms (longest time the shell printed nothing); \
          A ended: {a_end}",
+        bound.as_millis(),
         t_other.as_millis(),
         t_list.as_millis(),
         t_other_during_list.as_millis(),
@@ -276,7 +285,7 @@ fn a_client_that_stops_reading_holds_up_no_attach_and_no_list() {
     );
     // Those three ran inside the stall, or they prove nothing.
     assert!(
-        listed_by < Duration::from_millis(PRODUCT_CLIENT_WRITE_MS),
+        listed_by < bound,
         "the list ended {} ms after A attached: A may have been dropped before it",
         listed_by.as_millis()
     );
@@ -304,20 +313,22 @@ fn a_client_that_stops_reading_is_dropped_after_the_write_bound() {
         .expect("tempdir");
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let socket = daemon.socket.as_path();
+    let bound = Duration::from_millis(PRODUCT_CLIENT_WRITE_MS);
     let flooded = open("flood", &["/usr/bin/perl", "-e", FLOOD]);
 
     let mut stuck = Client::open(socket, &flooded, READ).expect("open the flood");
     let _flood_leader = Leader::of(&stuck);
     // Past the bound with room to spare, so A is dropped before B comes.
-    thread::sleep(FILL + Duration::from_millis(PRODUCT_CLIENT_WRITE_MS) + FILL + FILL);
+    thread::sleep(FILL + bound + FILL + FILL);
 
     let mut b = Client::open(socket, &flooded, HANG)
         .unwrap_or_else(|e| panic!("B's attach failed within the hang guard: {e}"));
     let shell_gap = longest_gap(&stamps(&replay_and_live(&mut b, 200)));
     let a_end = its_end(&mut stuck);
     eprintln!(
-        "stuck_client: bound {PRODUCT_CLIENT_WRITE_MS} ms; t_output {} ms (longest time the \
-         shell printed nothing, nobody taking over); A ended: {a_end}",
+        "stuck_client: bound {} ms; t_output {} ms (longest time the shell printed nothing, \
+         nobody taking over); A ended: {a_end}",
+        bound.as_millis(),
         shell_gap.as_millis()
     );
     assert!(
@@ -330,5 +341,84 @@ fn a_client_that_stops_reading_is_dropped_after_the_write_bound() {
         shell_gap >= FAST,
         "the shell stalled only {} ms: A was dropped before the write bound",
         shell_gap.as_millis()
+    );
+}
+
+/// While client A is stuck and its write holds the sink, a dismissal of A's
+/// session, a list, and an attach to another session during that dismissal
+/// are each answered fast: the dismissal reads the session's exit without
+/// its sink, and the shell's exit it brings about is written to A with the
+/// registry let go.
+#[test]
+fn a_client_that_stops_reading_holds_up_no_dismissal_of_its_session() {
+    let dir = tempfile::Builder::new()
+        .prefix("hs")
+        .tempdir()
+        .expect("tempdir");
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let socket = daemon.socket.as_path();
+    let bound = Duration::from_millis(PRODUCT_CLIENT_WRITE_MS);
+    let other = open("other", &["/bin/sh"]);
+    let flooded = open("flood", &["/usr/bin/perl", "-e", FLOOD]);
+
+    let other_first = Client::open(socket, &other, READ).expect("open the other session");
+    let _other_leader = Leader::of(&other_first);
+    drop(other_first);
+
+    let stuck = Client::open(socket, &flooded, READ).expect("open the flood");
+    let attached_at = Instant::now();
+    let _flood_leader = Leader::of(&stuck);
+    thread::sleep(FILL);
+
+    let (t_dismiss, t_list, t_other_during_dismiss) = thread::scope(|scope| {
+        let dismissal = scope.spawn(|| {
+            let start = Instant::now();
+            hylla_sessions::dismiss(socket, "flood", Duration::from_millis(100), HANG)
+                .expect("dismiss within the hang guard");
+            start.elapsed()
+        });
+        let list = scope.spawn(|| {
+            thread::sleep(LIST_FIRST);
+            let start = Instant::now();
+            hylla_sessions::list(socket, HANG).expect("list within the hang guard");
+            start.elapsed()
+        });
+        let other_during_dismiss = scope.spawn(|| {
+            thread::sleep(LIST_FIRST);
+            timed_open(socket, &other)
+        });
+        (
+            dismissal.join().expect("the dismissal thread"),
+            list.join().expect("the list thread"),
+            other_during_dismiss
+                .join()
+                .expect("the other attach thread"),
+        )
+    });
+    let answered_by = attached_at.elapsed();
+    drop(stuck);
+
+    eprintln!(
+        "stuck_client: bound {} ms; \
+         t_dismiss {} ms (dismissal of the stalled session); \
+         t_list {} ms (list during that dismissal); \
+         t_other_during_dismiss {} ms (attach to another session during it); \
+         answered {} ms after A attached",
+        bound.as_millis(),
+        t_dismiss.as_millis(),
+        t_list.as_millis(),
+        t_other_during_dismiss.as_millis(),
+        answered_by.as_millis(),
+    );
+    assert!(
+        answered_by < bound,
+        "the answers ended {} ms after A attached: A may have been dropped before them",
+        answered_by.as_millis()
+    );
+    assert_fast("a dismissal of the stuck client's session", t_dismiss);
+    assert_fast("a list during that dismissal", t_list);
+    assert_fast(
+        "an attach to another session during that dismissal",
+        t_other_during_dismiss,
     );
 }

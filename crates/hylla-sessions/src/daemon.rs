@@ -439,6 +439,7 @@ impl Core {
     pub(crate) fn move_client(&self, session: &Session, wait: Duration) -> Option<u64> {
         let mut sink = lock(&session.sink);
         let (id, mut stream) = sink.client.take()?;
+        session.drop_client_end(id);
         let offset = sink.ring.written();
         let moving = proto::Moving {
             offset,
@@ -1069,9 +1070,10 @@ pub(crate) struct Session {
     /// Held across every publish and every attach, so a client's replay and
     /// its first live chunk can neither overlap nor leave a gap.
     pub(crate) sink: Mutex<Sink>,
-    /// The shell's exit, as [`Sink::exited`] holds it, set beside it under the
-    /// registry lock: a listing holds the registry and reads it here, so a
-    /// write that holds the sink never holds a listing.
+    /// The shell's exit, set under the registry lock as the exit waiter
+    /// records it, before the sink's own copy: a listing and a dismissal hold
+    /// the registry and read it here, so a write that holds the sink holds
+    /// neither.
     exit_listed: OnceLock<Exited>,
     /// The ring's bound, fixed when the session opens.
     ring_bytes: usize,
@@ -1150,8 +1152,8 @@ impl Session {
         let end = match stream.try_clone() {
             Ok(end) => Some((id, Arc::new(end))),
             Err(e) => {
-                // Without it an attach waits on a blocked write as before:
-                // up to the client write bound.
+                // Without it an attach to this session waits out a write to
+                // this client that blocks: up to the client write bound.
                 log!("hylla-sessions: client {id}: keeping a handle to end it by: {e}");
                 None
             }
@@ -1302,15 +1304,20 @@ impl Sink {
     /// dropped, and the ring still has the output for its next attach. Until
     /// then the session's output waits, and so does anything else that waits
     /// on the sink; an attach does not: it ends such a client's connection
-    /// from outside ([`attach_sink`]).
-    fn send(&mut self, tag: Tag, payload: &[u8]) {
+    /// from outside ([`attach_sink`]). Gives the id of a client it dropped,
+    /// whose handle the caller lets go of with `Session::drop_client_end`.
+    #[must_use = "a dropped client's handle must be let go of"]
+    fn send(&mut self, tag: Tag, payload: &[u8]) -> Option<u64> {
         if let Some((id, stream)) = &mut self.client
             && let Err(e) = proto::write_frame(stream, tag, payload)
         {
+            let id = *id;
             log!("hylla-sessions: client {id} dropped: {e}");
             shutdown(stream);
             self.client = None;
+            return Some(id);
         }
+        None
     }
 }
 
@@ -1349,39 +1356,52 @@ const ATTACH_SINK_WAIT: Duration = Duration::from_millis(250);
 /// How often an attach tries a sink that is busy with a client that reads.
 const ATTACH_SINK_TRY: Duration = Duration::from_millis(5);
 
+/// How many times an attach tries a sink that is busy with a client that
+/// reads, about 50 ms of `ATTACH_SINK_TRY`, before it waits its turn on the
+/// sink: under a steady flood the output reader holds the sink almost always,
+/// and a client that reads holds the attach only as long as a write to it.
+const ATTACH_SINK_TRIES: u32 = 10;
+
 /// What the client the sink writes to does, as an attach waiting on a busy
 /// sink sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Peer {
     /// It made room for a write: a write to it ends soon.
     Reading,
-    /// It made none within [`ATTACH_SINK_WAIT`]: client `id` stopped reading.
+    /// It made none within `ATTACH_SINK_WAIT`: client `id` stopped reading.
     Stuck(u64),
-    /// No client, no handle on it, or a handover runs: nothing to end.
+    /// No client, no handle on it, a handover runs, or the attach will be
+    /// refused: nothing to end.
     Unknown,
 }
 
 /// Tries `try_take` until it gives something. Between tries it asks `peer`:
-/// a client that reads is waited on, `pause` at a time; a stuck one is
-/// `cut` and then `take` waits for the thing; otherwise `take` waits.
+/// a client that reads is waited on, `pause` at a time, for `tries` turns,
+/// and then `take` waits; a stuck one is `cut` and then `take` waits for
+/// the thing; otherwise `take` waits.
 fn take_or_cut<T>(
     pause: Duration,
+    tries: u32,
     mut try_take: impl FnMut() -> Option<T>,
     mut peer: impl FnMut() -> Peer,
     cut: impl FnOnce(u64),
     take: impl FnOnce() -> T,
 ) -> T {
+    let mut reading = 0;
     loop {
         if let Some(taken) = try_take() {
             return taken;
         }
         match peer() {
-            Peer::Reading => thread::sleep(pause),
+            Peer::Reading if reading < tries => {
+                reading += 1;
+                thread::sleep(pause);
+            }
             Peer::Stuck(id) => {
                 cut(id);
                 return take();
             }
-            Peer::Unknown => return take(),
+            Peer::Reading | Peer::Unknown => return take(),
         }
     }
 }
@@ -1412,22 +1432,29 @@ fn makes_room(stream: &UnixStream, wait: Duration) -> io::Result<bool> {
 }
 
 /// The sink, for client `id`'s attach. While a write holds the sink and the
-/// client it writes to makes no room within [`ATTACH_SINK_WAIT`], that
+/// client it writes to makes no room within `ATTACH_SINK_WAIT`, that
 /// client's connection is ended from outside the sink, so the write fails at
 /// once and lets the sink go. That client is told nothing more: whatever is
-/// written to it waits behind what it did not read. While a handover runs
-/// nothing is ended, since the client may be moving to the next daemon; the
-/// attach waits as before and is refused.
-fn attach_sink<'a>(id: u64, session: &'a Session, core: &Core) -> MutexGuard<'a, Sink> {
+/// written to it waits behind what it did not read. Nothing is ended while a
+/// handover runs, since the client may be moving to the next daemon, nor
+/// while `refused` says the attach will be refused: such an attach waits its
+/// turn on the sink and is refused under it.
+fn attach_sink<'a>(
+    id: u64,
+    session: &'a Session,
+    core: &Core,
+    refused: impl Fn() -> bool,
+) -> MutexGuard<'a, Sink> {
     take_or_cut(
         ATTACH_SINK_TRY,
+        ATTACH_SINK_TRIES,
         || match session.sink.try_lock() {
             Ok(sink) => Some(sink),
             Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) => None,
         },
         || {
-            if core.frozen() {
+            if core.frozen() || refused() {
                 return Peer::Unknown;
             }
             let Some((held, end)) = session.client_end() else {
@@ -1443,7 +1470,7 @@ fn attach_sink<'a>(id: u64, session: &'a Session, core: &Core) -> MutexGuard<'a,
             }
         },
         |stuck| {
-            if session.cut_client(stuck) {
+            if cut_if_allowed(core, session, stuck, &refused) {
                 log!(
                     "hylla-sessions: client {stuck} cut off: it took nothing for {} ms while \
                      its session's output waited on it, and client {id} takes the session over",
@@ -1453,6 +1480,20 @@ fn attach_sink<'a>(id: u64, session: &'a Session, core: &Core) -> MutexGuard<'a,
         },
         || lock(&session.sink),
     )
+}
+
+/// Ends stuck client `stuck`'s connection unless a handover froze the daemon
+/// while the attach waited on it, or `refused` says the attach will be
+/// refused; says whether it ended it. Under the registry, the lock a handover
+/// freezes under: a freeze either comes first and is seen here, or comes
+/// after the cut, and the handover then finds no client to move. The
+/// registry goes before the about and the client's handle, as in a listing.
+fn cut_if_allowed(core: &Core, session: &Session, stuck: u64, refused: impl Fn() -> bool) -> bool {
+    let _map = lock(&core.sessions);
+    if core.frozen() || refused() {
+        return false;
+    }
+    session.cut_client(stuck)
 }
 
 /// Tells a client that another took its session over, and ends its
@@ -1781,7 +1822,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
             }
             sink.ring.push(crate::modes::PROMPT_RESET);
-            sink.send(Tag::Output, crate::modes::PROMPT_RESET);
+            if let Some(gone) = sink.send(Tag::Output, crate::modes::PROMPT_RESET) {
+                session.drop_client_end(gone);
+            }
             drop(sink);
             return proto::write_frame(&mut stream, Tag::Done, &[]);
         }
@@ -1847,7 +1890,10 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         (0, 0)
     });
     let (previous, resumed) = {
-        let mut sink = attach_sink(id, &session, core);
+        // The not-ready refusal below, asked before a stuck client is cut off
+        // too, so an attach that is refused cuts nobody off.
+        let not_ready = || !created && from.is_none() && lock(&session.about).pending;
+        let mut sink = attach_sink(id, &session, core, not_ready);
         // Under the sink lock, which a handover takes to move this session's
         // client: an attach either lands before and is moved, or is refused.
         if core.frozen() {
@@ -1863,7 +1909,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         // on: it is a client moving its own connection, such as an opener
         // coming back after a move, and refusing it would cut that opener off
         // from its session. The daemon cannot tell whose resume it is.
-        if !created && from.is_none() && lock(&session.about).pending {
+        if not_ready() {
             drop(sink);
             let message = NOT_READY_WORDS.to_owned();
             return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
@@ -2060,6 +2106,7 @@ fn end_mine<T: serde::Serialize>(id: u64, session: &Session, tag: Tag, why: &T) 
     let mine = {
         let mut sink = lock(&session.sink);
         if sink.client.as_ref().is_some_and(|(held, _)| *held == id) {
+            session.drop_client_end(id);
             sink.client.take()
         } else {
             None
@@ -3003,10 +3050,12 @@ fn dismiss(core: &Core, name: &str, grace: Option<Duration>) -> Option<bool> {
         let Some(session) = map.get(name).cloned() else {
             return Some(false);
         };
-        // Registry before sink, as the exit waiter takes them: whichever of
-        // the two sees the other's mark removes the session.
+        // The exit waiter marks the exit and reads this mark under one hold
+        // of the registry too: whichever of the two sees the other's mark
+        // removes the session. The exit is read without the sink, so a write
+        // that holds the sink holds up no dismissal.
         session.closed.store(true, Ordering::Release);
-        let ended = lock(&session.sink).exited.is_some();
+        let ended = session.exit_listed.get().is_some();
         if ended {
             forget(&mut map, name, &session);
             return Some(true);
@@ -3209,7 +3258,9 @@ pub(crate) fn start_reader(session: &Arc<Session>, mut output: File) -> io::Resu
                         session.output_ms.store(now_ms(), Ordering::Relaxed);
                         let mut sink = lock(&session.sink);
                         sink.ring.push(&buf[..n]);
-                        sink.send(Tag::Output, &buf[..n]);
+                        if let Some(gone) = sink.send(Tag::Output, &buf[..n]) {
+                            session.drop_client_end(gone);
+                        }
                         drop(sink);
                         if ended {
                             after_exit += n;
@@ -3340,24 +3391,34 @@ pub(crate) fn start_waiter(
 }
 
 fn record_exit(core: &Core, name: &str, session: &Arc<Session>, exited: Exited) {
-    // Registry before sink, as a dismissal takes them, so exactly one of
-    // the two sees the other's mark. The session stays, listed as ended,
-    // until it is dismissed: a client told of the exit may go away before
-    // its user sees it. One dismissed while running goes now.
-    let mut map = lock(&core.sessions);
+    // The exit's mark and the read of a dismissal's mark share one hold of
+    // the registry, as a dismissal's do, so exactly one of the two sees the
+    // other's mark. A listing reads the mark under the registry too. The
+    // session stays, listed as ended, until it is dismissed: a client told of
+    // the exit may go away before its user sees it. One dismissed while
+    // running goes now.
+    {
+        let mut map = lock(&core.sessions);
+        let _ = session.exit_listed.set(exited); // set once: a shell exits once
+        if session.closed.load(Ordering::Acquire) {
+            forget(&mut map, name, session);
+        }
+    }
+    // With the registry let go: a client that stopped reading holds this
+    // write for up to the client write bound, and no request that takes the
+    // registry waits on it.
     let mut sink = lock(&session.sink);
     match serde_json::to_vec(&exited) {
-        Ok(body) => sink.send(Tag::Exit, &body),
+        Ok(body) => {
+            if let Some(gone) = sink.send(Tag::Exit, &body) {
+                session.drop_client_end(gone);
+            }
+        }
         Err(e) => log!("hylla-sessions: encoding exit of {}: {e}", session.pid),
     }
     sink.exited = Some(exited);
-    // Under the registry, which a listing holds as it reads this.
-    let _ = session.exit_listed.set(exited); // set once: a shell exits once
-    if session.closed.load(Ordering::Acquire) {
-        forget(&mut map, name, session);
-    }
-    drop(map);
-    if let Some((_, stream)) = sink.client.take() {
+    if let Some((id, stream)) = sink.client.take() {
+        session.drop_client_end(id);
         shutdown(&stream);
     }
 }
@@ -4238,10 +4299,12 @@ mod tests {
         for (case, tag, body, done) in cases {
             let (core, session) = null_session();
             // Ended already, so a dismissal forgets it with no hang-up.
-            lock(&session.sink).exited = Some(Exited {
+            let ended = Exited {
                 code: Some(0),
                 signal: None,
-            });
+            };
+            lock(&session.sink).exited = Some(ended);
+            session.exit_listed.set(ended).unwrap();
             let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
             hello(&mut client_end);
             client_end.write_all(&frame(tag, &body)).unwrap();
@@ -4602,16 +4665,29 @@ mod tests {
     #[test]
     fn an_attach_cuts_off_only_a_client_that_makes_no_room() {
         use std::cell::{Cell, RefCell};
+        // Turns a client that reads is waited on before the attach waits its
+        // turn.
+        const TRIES: u32 = 3;
         // (case, tries that find the sink busy, what each busy try hears,
-        // the client cut, what the attach got)
-        let cases: [(&str, usize, Peer, Option<u64>, &str); 4] = [
-            ("free at once", 0, Peer::Reading, None, "tried"),
+        // the client cut, what the attach got, times the peer was asked)
+        type Case = (&'static str, usize, Peer, Option<u64>, &'static str, usize);
+        let cases: [Case; 5] = [
+            ("free at once", 0, Peer::Reading, None, "tried", 0),
             (
                 "busy while its client reads",
                 3,
                 Peer::Reading,
                 None,
                 "tried",
+                3,
+            ),
+            (
+                "busy past the tries while its client reads",
+                100,
+                Peer::Reading,
+                None,
+                "waited",
+                4,
             ),
             (
                 "busy behind a stuck client",
@@ -4619,15 +4695,24 @@ mod tests {
                 Peer::Stuck(7),
                 Some(7),
                 "waited",
+                1,
             ),
-            ("busy with nothing to end", 1, Peer::Unknown, None, "waited"),
+            (
+                "busy with nothing to end",
+                1,
+                Peer::Unknown,
+                None,
+                "waited",
+                1,
+            ),
         ];
-        for (case, busy, heard, cut_off, got) in cases {
+        for (case, busy, heard, cut_off, got, expect_asked) in cases {
             let tries = Cell::new(0);
             let asked = Cell::new(0);
             let cut = RefCell::new(None);
             let taken = take_or_cut(
                 Duration::ZERO,
+                TRIES,
                 || {
                     tries.set(tries.get() + 1);
                     (tries.get() > busy).then_some("tried")
@@ -4641,11 +4726,6 @@ mod tests {
             );
             assert_eq!(taken, got, "{case}");
             assert_eq!(*cut.borrow(), cut_off, "{case}");
-            let expect_asked = if heard == Peer::Reading {
-                busy
-            } else {
-                busy.min(1)
-            };
             assert_eq!(asked.get(), expect_asked, "{case}");
         }
     }
@@ -4681,27 +4761,61 @@ mod tests {
     }
 
     /// A write holds the sink, as the output reader's does, while an attach
-    /// waits for it. Its client is cut off only if it makes no room and no
-    /// handover runs. Catches: an attach that waits out a stuck client's write
-    /// bound, or one that cuts off a client that reads or one that is moving.
+    /// waits for it. Its client is cut off only if it makes no room, no
+    /// handover runs, not even one that froze the daemon while the attach
+    /// waited on the client, and the attach will not be refused. Catches: an
+    /// attach that waits out a stuck client's write bound, or one that cuts
+    /// off a client that reads, one that is moving, or one for an attach
+    /// that is refused.
     #[test]
     fn an_attach_ends_a_write_to_a_stuck_client_from_outside_the_sink() {
-        // (case, the client reads, a handover runs, the client is cut off)
+        use std::cell::Cell;
+        // What the attach's refusal check says.
+        #[derive(Clone, Copy)]
+        enum Asked {
+            Allowed,
+            Refused,
+            // A handover freezes the daemon as the attach first asks, so
+            // the freeze lands while it waits on the client.
+            FreezesOnFirstAsk,
+        }
+        // (case, the client reads, a handover runs, the refusal check, the
+        // client is cut off)
         let cases = [
-            ("a stuck client", false, false, true),
-            ("a client that reads", true, false, false),
-            ("a stuck client while a handover runs", false, true, false),
+            ("a stuck client", false, false, Asked::Allowed, true),
+            ("a client that reads", true, false, Asked::Allowed, false),
+            (
+                "a stuck client while a handover runs",
+                false,
+                true,
+                Asked::Allowed,
+                false,
+            ),
+            (
+                "a stuck client, the attach refused as not ready",
+                false,
+                false,
+                Asked::Refused,
+                false,
+            ),
+            (
+                "a stuck client, a handover freezing while the attach waits",
+                false,
+                false,
+                Asked::FreezesOnFirstAsk,
+                false,
+            ),
         ];
-        for (case, reads, frozen, cut_off) in cases {
+        for (case, reads, frozen, asked, cut_off) in cases {
             let (core, session) = null_session();
             core.frozen.store(frozen, Ordering::Release);
             let (daemon_end, mut peer) = UnixStream::pair().unwrap();
-            // Only a cut ends the stuck write early; while frozen the write
+            // Only a cut ends the stuck write early; with no cut the write
             // bound ends it.
-            let bound = if frozen {
-                Duration::from_millis(500)
-            } else {
+            let bound = if reads || cut_off {
                 Duration::from_secs(60)
+            } else {
+                Duration::from_millis(500)
             };
             daemon_end.set_write_timeout(Some(bound)).unwrap();
             session.keep_client_end(7, &daemon_end);
@@ -4727,8 +4841,22 @@ mod tests {
                 })
             };
             held.recv().unwrap();
+            let asks = Cell::new(0);
+            let refused = || {
+                asks.set(asks.get() + 1);
+                match asked {
+                    Asked::Allowed => false,
+                    Asked::Refused => true,
+                    Asked::FreezesOnFirstAsk => {
+                        if asks.get() == 1 {
+                            core.frozen.store(true, Ordering::Release);
+                        }
+                        false
+                    }
+                }
+            };
             let start = Instant::now();
-            drop(attach_sink(8, &session, &core));
+            drop(attach_sink(8, &session, &core, refused));
             let took = start.elapsed();
             let wrote = writer.join().unwrap();
             if let Some(peer_thread) = peer_thread {
@@ -4738,6 +4866,90 @@ mod tests {
             assert!(took < Duration::from_secs(30), "{case}: waited {took:?}");
             assert_eq!(wrote.is_ok(), reads, "{case}: {wrote:?}");
             assert_eq!(session.client_end().is_none(), cut_off, "{case}");
+        }
+    }
+
+    /// The exit waiter writes the exit to a client that stopped reading
+    /// after it lets the registry go, and a dismissal reads the exit without
+    /// the sink, so neither a listing nor a dismissal waits on that write.
+    /// Catches: an exit recorded with the registry held across its write, or
+    /// a dismissal that takes the sink under the registry.
+    #[test]
+    fn an_exit_written_to_a_stuck_client_holds_up_no_listing_and_no_dismissal() {
+        let (core, session) = null_session();
+        let (daemon_end, _stuck) = UnixStream::pair().unwrap();
+        daemon_end.set_nonblocking(true).unwrap();
+        while (&daemon_end).write(&[0; 4096]).is_ok() {}
+        daemon_end.set_nonblocking(false).unwrap();
+        let bound = Duration::from_secs(1);
+        daemon_end.set_write_timeout(Some(bound)).unwrap();
+        session.keep_client_end(7, &daemon_end);
+        lock(&session.sink).client = Some((7, daemon_end));
+        let exited = Exited {
+            code: Some(0),
+            signal: None,
+        };
+        let recorder = {
+            let (core, session) = (core.clone(), session.clone());
+            thread::spawn(move || record_exit(&core, "s", &session, exited))
+        };
+        // Into the write, which blocks for the whole bound.
+        thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        let listed = listing(&core.sessions);
+        let t_list = start.elapsed();
+        assert_eq!(session.exit_listed.get(), Some(&exited));
+        let start = Instant::now();
+        let dismissed = dismiss(&core, "s", None);
+        let t_dismiss = start.elapsed();
+        recorder.join().unwrap();
+        for (what, took) in [("the listing", t_list), ("the dismissal", t_dismiss)] {
+            assert!(took < bound / 2, "{what} waited {took:?} on the write");
+        }
+        assert!(listed.len() <= 1, "{listed:?}");
+        assert_eq!(dismissed, Some(true));
+        assert!(lock(&core.sessions).is_empty(), "the ended session stayed");
+        let sink = lock(&session.sink);
+        assert_eq!(sink.exited, Some(exited));
+        assert!(sink.client.is_none());
+        drop(sink);
+        assert!(session.client_end().is_none());
+    }
+
+    /// Wherever the sink lets its client go, the handle an attach would cut
+    /// it by goes too. Catches: a handle that points at a client the sink no
+    /// longer writes to, which a later attach would cut instead of waiting.
+    #[test]
+    fn the_handle_goes_with_the_client_the_sink_lets_go() {
+        const EXITED: Exited = Exited {
+            code: Some(0),
+            signal: None,
+        };
+        // (case, the client is gone, what lets it go)
+        type LetsGo = fn(&Arc<Core>, &Arc<Session>);
+        let cases: [(&str, bool, LetsGo); 4] = [
+            ("the exit's write fails", true, |core, session| {
+                record_exit(core, "s", session, EXITED);
+            }),
+            ("the exit ends the client", false, |core, session| {
+                record_exit(core, "s", session, EXITED);
+            }),
+            ("its input stalled", false, |_, session| {
+                assert!(end_stalled(7, session, 0, Duration::ZERO));
+            }),
+            ("a handover moves it", false, |core, session| {
+                assert!(core.move_client(session, Duration::ZERO).is_some());
+            }),
+        ];
+        for (case, gone, lets_go) in cases {
+            let (core, session) = null_session();
+            let (daemon_end, peer) = UnixStream::pair().unwrap();
+            session.keep_client_end(7, &daemon_end);
+            lock(&session.sink).client = Some((7, daemon_end));
+            let _peer = (!gone).then_some(peer);
+            lets_go(&core, &session);
+            assert!(lock(&session.sink).client.is_none(), "{case}");
+            assert!(session.client_end().is_none(), "{case}");
         }
     }
 
