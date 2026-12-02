@@ -7518,7 +7518,7 @@ async fn landed(work: &WorkGraph, id: &NodeId) -> hylla_model::Snapshot {
         .version(id)
         .expect("version")
         .window
-        .version_start
+        .snapshot_start
 }
 
 /// Moves `a` to Done and releases it under `rules`, as a board move does.

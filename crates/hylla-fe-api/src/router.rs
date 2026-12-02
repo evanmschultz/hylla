@@ -5725,6 +5725,8 @@ mod tests {
             .clone();
         let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
         let names = hylla_settings::BoardNames::default();
+        let columns = hylla_work::BoardColumns::new(["todo"], &std::collections::BTreeSet::new());
+        let settled = hylla_settings::shipped_board_settled().expect("the seed");
         work.assignment_set(
             hylla_work::AssignmentSet {
                 card: focus.id.clone(),
@@ -5742,6 +5744,8 @@ mod tests {
                 queue: &queue,
                 sight: &sight,
                 names: &names,
+                columns: &columns,
+                settled: &settled,
             },
             &["b-an1".to_owned()],
             &limits,
