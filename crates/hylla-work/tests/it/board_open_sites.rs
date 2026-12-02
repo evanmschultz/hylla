@@ -40,8 +40,8 @@ const INVENTORY: &[(&str, usize, &str)] = &[
     ("crates/hylla-work/src/lib.rs", 1, "work.db, board role"),
     // The corpus the CLI and its serve resolve.
     ("crates/hylla-cli/src/cmd/common.rs", 1, "hylla.db, corpus"),
-    // The desktop app's corpus: its file, and the `:memory:` sentinel.
-    ("app/src-tauri/src/hylla.rs", 2, "hylla.db, corpus"),
+    // The desktop app's corpus file. Its `:memory:` sentinel opens no file.
+    ("app/src-tauri/src/hylla.rs", 1, "hylla.db, corpus"),
     // The dev server's `--db` corpus.
     (
         "crates/hylla-fe-api/src/bin/devserver.rs",
