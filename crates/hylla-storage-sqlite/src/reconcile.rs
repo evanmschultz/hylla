@@ -11,7 +11,7 @@
 //! working row is opened; further edits advance that working row in place. A
 //! clean end runs `promote_working` (commit) or an abandon (discard). If the
 //! process instead crashes mid-session, the DB is left with:
-//! - OPEN working rows (`version_start % SCALE != 0`, `version_end IS NULL`),
+//! - OPEN working rows (`snapshot_start % SCALE != 0`, `snapshot_end IS NULL`),
 //! - CLOSED working residue (`version_start % SCALE != 0`, closed), and
 //! - a COMMITTED row closed INTO the working band — `version_start` on a
 //!   committed boundary (`% SCALE == 0`) OR a legacy band-0 RAW value
@@ -73,7 +73,7 @@ use crate::{
 // (`version_start` on a committed boundary `% SCALE = 0` OR a band-0 RAW value
 // `< SCALE`; `version_end` a band-`>= 1` working close). It has CONFLICTING LATER
 // TRUTH when its identity ALSO holds any of: an already-open COMMITTED HEAD
-// (`version_end IS NULL` on a committed / band-0 row — reopening would
+// (`snapshot_end IS NULL` on a committed / band-0 row — reopening would
 // double-open); a COMMITTED `version_start` STRICTLY AFTER the candidate's (a
 // committed successor superseded it); or a COMMITTED `version_end` boundary
 // STRICTLY AFTER the candidate's (the identity was committed-CLOSED/deleted later
@@ -105,10 +105,10 @@ use crate::{
 const REOPEN_ANOMALY_SQL: &str = concat!(
     "SELECT DISTINCT c.node_id FROM nodes AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
-       AND (c.version_start % ?4 = 0 OR c.version_start < ?4)
+       AND (c.snapshot_start % ?4 = 0 OR c.snapshot_start < ?4)
        AND ",
     window_closed!("c."),
-    " AND c.version_end >= ?4 AND c.version_end % ?4 != 0
+    " AND c.snapshot_end >= ?4 AND c.snapshot_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM nodes AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
@@ -116,11 +116,11 @@ const REOPEN_ANOMALY_SQL: &str = concat!(
               AND (
                   (",
     window_open!("later."),
-    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
+    " AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
+                  OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > c.snapshot_start)
                   OR (",
     window_closed!("later."),
-    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+    " AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > c.snapshot_start)
               )
        )
      ORDER BY c.node_id"
@@ -137,10 +137,10 @@ const REOPEN_ANOMALY_SQL: &str = concat!(
 const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
     "SELECT DISTINCT c.from_id FROM edges AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
-       AND (c.version_start % ?4 = 0 OR c.version_start < ?4)
+       AND (c.snapshot_start % ?4 = 0 OR c.snapshot_start < ?4)
        AND ",
     window_closed!("c."),
-    " AND c.version_end >= ?4 AND c.version_end % ?4 != 0
+    " AND c.snapshot_end >= ?4 AND c.snapshot_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM edges AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
@@ -149,11 +149,11 @@ const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
               AND (
                   (",
     window_open!("later."),
-    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
+    " AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
+                  OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > c.snapshot_start)
                   OR (",
     window_closed!("later."),
-    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+    " AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > c.snapshot_start)
               )
        )
      ORDER BY c.from_id"
@@ -246,31 +246,31 @@ impl SqliteStorage {
                 {
                     let mut stmt = tx.prepare(concat!(
                         "SELECT DISTINCT band FROM (
-                         SELECT version_start / ?1 AS band FROM nodes
+                         SELECT snapshot_start / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_start >= ?1 AND version_start % ?1 != 0
-                            AND version_start / ?1 > ?5
+                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                            AND snapshot_start / ?1 > ?5
                          UNION
-                         SELECT version_start / ?1 AS band FROM edges
+                         SELECT snapshot_start / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_start >= ?1 AND version_start % ?1 != 0
-                            AND version_start / ?1 > ?5
+                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                            AND snapshot_start / ?1 > ?5
                          UNION
-                         SELECT version_end / ?1 AS band FROM nodes
+                         SELECT snapshot_end / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                             AND ",
                         window_closed!(),
                         "
-                            AND version_end >= ?1 AND version_end % ?1 != 0
-                            AND version_end / ?1 > ?5
+                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                            AND snapshot_end / ?1 > ?5
                          UNION
-                         SELECT version_end / ?1 AS band FROM edges
+                         SELECT snapshot_end / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                             AND ",
                         window_closed!(),
                         "
-                            AND version_end >= ?1 AND version_end % ?1 != 0
-                            AND version_end / ?1 > ?5
+                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                            AND snapshot_end / ?1 > ?5
                      )
                      ORDER BY band"
                     ))?;
@@ -614,7 +614,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE version_end IS NULL) FROM nodes
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE snapshot_end IS NULL) FROM nodes
                  WHERE node_id = ?1",
                 [id.as_str()],
             )
@@ -1049,7 +1049,7 @@ mod tests {
         store
             .conn
             .execute(
-                "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2",
+                "UPDATE nodes SET snapshot_end = ?1 WHERE node_id = ?2",
                 (Snapshot::working(3, 1).unwrap().value(), id.as_str()),
             )
             .await
@@ -1146,7 +1146,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_end FROM nodes WHERE node_id = ?1 AND version_start = ?2",
+                "SELECT snapshot_end FROM nodes WHERE node_id = ?1 AND snapshot_start = ?2",
                 (id.as_str(), Snapshot::committed(1).unwrap().value()),
             )
             .await
@@ -1257,7 +1257,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_end FROM nodes WHERE node_id = ?1 AND version_start = 1",
+                "SELECT snapshot_end FROM nodes WHERE node_id = ?1 AND snapshot_start = 1",
                 [id.as_str()],
             )
             .await
@@ -1277,7 +1277,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE version_end IS NULL) FROM edges
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE snapshot_end IS NULL) FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
                 (sk, aid, br),
             )
@@ -1441,12 +1441,12 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_start FROM nodes WHERE artifact_id = ?1
-                 UNION SELECT version_end FROM nodes
-                     WHERE artifact_id = ?1 AND version_end IS NOT NULL
-                 UNION SELECT version_start FROM edges WHERE artifact_id = ?1
-                 UNION SELECT version_end FROM edges
-                     WHERE artifact_id = ?1 AND version_end IS NOT NULL
+                "SELECT snapshot_start FROM nodes WHERE artifact_id = ?1
+                 UNION SELECT snapshot_end FROM nodes
+                     WHERE artifact_id = ?1 AND snapshot_end IS NOT NULL
+                 UNION SELECT snapshot_start FROM edges WHERE artifact_id = ?1
+                 UNION SELECT snapshot_end FROM edges
+                     WHERE artifact_id = ?1 AND snapshot_end IS NOT NULL
                  ORDER BY 1",
                 [artifact().artifact_id.as_str()],
             )

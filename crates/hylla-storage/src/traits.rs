@@ -1292,7 +1292,7 @@ pub struct PromoteWorking {
     /// artifact-scoped code).
     pub artifact: ArtifactRef,
     /// The working band `N` being promoted. Its OPEN working rows
-    /// (`version_start ∈ (N*SCALE, (N+1)*SCALE)`, `version_end IS NULL`)
+    /// (`snapshot_start ∈ (N*SCALE, (N+1)*SCALE)`, `snapshot_end IS NULL`)
     /// re-stamp to `committed(N+1)`; its CLOSED working rows (session residue)
     /// are DELETED. Fail-loud on a band whose `committed(N+1)` overflows.
     pub band: i64,
@@ -1497,7 +1497,7 @@ pub struct WorkingBandState {
 /// live-growth seam (F1).
 ///
 /// Computed by a single `COUNT`/`MAX` aggregate over the OPEN (HEAD) window
-/// (`version_end IS NULL`), NEVER a cursor-drain of `nodes`/`edges`: a poll
+/// (`snapshot_end IS NULL`), NEVER a cursor-drain of `nodes`/`edges`: a poll
 /// marker must stay O(1) so the FE can hit it frequently and refetch the
 /// expensive `graph_view` only when this value moves. Because it reads the
 /// db itself (not a process-lifetime in-memory `ingest_status` signal), it
@@ -1510,7 +1510,7 @@ pub struct WorkingBandState {
 /// moves `edge_count`/`max_snapshot` without touching `node_count`; a GDD
 /// promotion bumps `max_snapshot`. What it CANNOT see is an enrichment-in-place
 /// update: `hylla_submit_summary` writes a summary via `apply`'s
-/// `ON CONFLICT ... DO UPDATE` at the SAME `version_start`, mutating a node's
+/// `ON CONFLICT ... DO UPDATE` at the SAME `snapshot_start`, mutating a node's
 /// CONTENT while its open-row identity, count, and `version_start` all stay put
 /// — so two polls can return an identical `GraphHead` while node bodies changed
 /// underneath. Identical `GraphHead` therefore ⇒ no GROWTH (no new nodes/edges,
@@ -2860,7 +2860,7 @@ pub trait Storage: Send + Sync {
     /// delete row at a shared working `as_of` (two rows resolvable at one
     /// snapshot), or (b) RESURRECTING a closed delete row when the recreate
     /// reuses a `version_start` a closed row already occupies via the
-    /// `ON CONFLICT(...,version_start) DO UPDATE` upsert. Both are the V2b-F1
+    /// `ON CONFLICT(...,snapshot_start) DO UPDATE` upsert. Both are the V2b-F1
     /// overlapping-window bug.
     ///
     /// Counts `version_end` too: a mid-session delete/move CLOSES its row at
@@ -2892,12 +2892,12 @@ pub trait Storage: Send + Sync {
     ///
     /// Three effects, atomic:
     /// - RE-STAMP every OPEN working row of band `N`
-    ///   (`version_start ∈ (N*SCALE, (N+1)*SCALE)`, `version_end IS NULL`) to
+    ///   (`snapshot_start ∈ (N*SCALE, (N+1)*SCALE)`, `snapshot_end IS NULL`) to
     ///   `committed(N+1)` — the edits and session-created nodes become the new
     ///   committed HEAD. No new PK collision: band `N+1` is a fresh, never-yet-
     ///   written committed band.
     /// - DELETE the band's CLOSED working residue
-    ///   (`version_start` in the band, `version_end IS NOT NULL`) — a
+    ///   (`snapshot_start` in the band, `snapshot_end IS NOT NULL`) — a
     ///   create-then-delete / edit-then-delete node that never reached commit
     ///   does NOT persist.
     /// - RE-STAMP FORWARD every PRE-SESSION close

@@ -22,7 +22,10 @@
 //!   compares as a multiset.
 //! - Columns are compared by NAME, so a rebuilt table whose column order moved
 //!   still matches. A column one side lacks, or whose declared type changed,
-//!   is one difference for the table, never one per row.
+//!   is one difference for the table, never one per row. A column
+//!   [`COLUMN_RENAMES`] renamed matches its new name, so a renaming step still
+//!   has its values compared; the `CREATE` text matches when the rename is its
+//!   only change.
 //! - A rowid table's rowids are compared as values, under [`ROWID_COLUMN`].
 //! - An FTS5 table is compared by what it answers: every token either side's
 //!   indexed text holds is queried on both, and the ranked rowids and bm25
@@ -77,6 +80,15 @@ pub const COMPARED_PRAGMAS: [&str; 6] = [
     "auto_vacuum",
     "page_size",
     "journal_mode",
+];
+
+/// Each column a schema step renamed, `(old name, new name)`. In a table whose
+/// old side holds only the old name and whose new side holds only the new one,
+/// the two are one column. A `CREATE` text matches when spelling the old names
+/// as the new is its only change.
+pub const COLUMN_RENAMES: [(&str, &str); 2] = [
+    ("version_start", "snapshot_start"),
+    ("version_end", "snapshot_end"),
 ];
 
 /// Which directory a fact was read from.
@@ -678,7 +690,10 @@ pub fn compare_databases(
                 name: key.1.clone(),
                 side: Side::Old,
             }),
-            Some(new_object) if new_object.sql != old_object.sql => {
+            Some(new_object)
+                if new_object.sql != old_object.sql
+                    && new_object.sql != old_object.sql.as_deref().map(renamed_sql) =>
+            {
                 report.differences.push(Difference::SchemaObjectChanged {
                     file: file.to_owned(),
                     kind: key.0.clone(),
@@ -975,14 +990,40 @@ struct ColumnInfo {
     pk: i64,
 }
 
+/// `sql` with every name in [`COLUMN_RENAMES`] spelled as its new name,
+/// wherever it stands as a whole identifier.
+fn renamed_sql(sql: &str) -> String {
+    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    let mut out = sql.to_owned();
+    for (old, new) in COLUMN_RENAMES {
+        let mut renamed = String::with_capacity(out.len());
+        let mut copied = 0;
+        for (at, _) in out.match_indices(old) {
+            let before = out[..at].chars().next_back();
+            let after = out[at + old.len()..].chars().next();
+            if !is_word(before) && !is_word(after) {
+                renamed.push_str(&out[copied..at]);
+                renamed.push_str(new);
+                copied = at + old.len();
+            }
+        }
+        renamed.push_str(&out[copied..]);
+        out = renamed;
+    }
+    out
+}
+
 fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 /// How one table's rows are read and matched on both sides.
 struct TablePlan {
-    /// Every column both sides hold, sorted by name.
+    /// Every column both sides hold, by its new side's name, sorted.
     columns: Vec<String>,
+    /// The same columns by the old side's names, which differ only for a
+    /// column [`COLUMN_RENAMES`] renamed.
+    old_names: Vec<String>,
     /// Positions in `columns` that identify a row.
     key: Vec<usize>,
 }
@@ -1031,13 +1072,43 @@ fn table_plan(
     new_columns: &[ColumnInfo],
 ) -> (TablePlan, Vec<Difference>) {
     let mut differences = Vec::new();
+    let holds = |columns: &[ColumnInfo], name: &str| columns.iter().any(|c| c.name == name);
+    let renames: Vec<(&str, &str)> = COLUMN_RENAMES
+        .into_iter()
+        .filter(|(old, new)| {
+            holds(old_columns, old)
+                && !holds(old_columns, new)
+                && holds(new_columns, new)
+                && !holds(new_columns, old)
+        })
+        .collect();
+    // The new side's name of an old side's column.
+    let new_name = |old: &str| -> String {
+        renames
+            .iter()
+            .find(|(from, _)| *from == old)
+            .map_or(old, |(_, to)| *to)
+            .to_owned()
+    };
+    // The old side's name of a new side's column.
+    let old_name = |new: &str| -> String {
+        renames
+            .iter()
+            .find(|(_, to)| *to == new)
+            .map_or(new, |(from, _)| *from)
+            .to_owned()
+    };
 
     for (side, ours, theirs) in [
         (Side::Old, old_columns, new_columns),
         (Side::New, new_columns, old_columns),
     ] {
         for column in ours {
-            if !theirs.iter().any(|other| other.name == column.name) {
+            let theirs_name = match side {
+                Side::Old => new_name(&column.name),
+                Side::New => old_name(&column.name),
+            };
+            if !holds(theirs, &theirs_name) {
                 differences.push(Difference::ColumnOnlyIn {
                     file: file.to_owned(),
                     table: table.to_owned(),
@@ -1048,33 +1119,33 @@ fn table_plan(
         }
     }
     let mut columns: Vec<String> = Vec::new();
+    let mut old_names: Vec<String> = Vec::new();
     let mut shared: Vec<(&ColumnInfo, &ColumnInfo)> = old_columns
         .iter()
         .filter_map(|o| {
-            new_columns
-                .iter()
-                .find(|n| n.name == o.name)
-                .map(|n| (o, n))
+            let name = new_name(&o.name);
+            new_columns.iter().find(|n| n.name == name).map(|n| (o, n))
         })
         .collect();
-    shared.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    shared.sort_by(|a, b| a.1.name.cmp(&b.1.name));
     for (o, n) in &shared {
         if o.declared != n.declared {
             differences.push(Difference::ColumnTypeChanged {
                 file: file.to_owned(),
                 table: table.to_owned(),
-                column: o.name.clone(),
+                column: n.name.clone(),
                 old_type: o.declared.clone(),
                 new_type: n.declared.clone(),
             });
         }
-        columns.push(o.name.clone());
+        columns.push(n.name.clone());
+        old_names.push(o.name.clone());
     }
 
-    let mut pk: Vec<(i64, &str)> = old_columns
+    let mut pk: Vec<(i64, String)> = old_columns
         .iter()
         .filter(|c| c.pk > 0)
-        .map(|c| (c.pk, c.name.as_str()))
+        .map(|c| (c.pk, new_name(&c.name)))
         .collect();
     pk.sort_unstable();
     let key: Vec<usize> = pk
@@ -1088,8 +1159,16 @@ fn table_plan(
     // breaks search while every declared column still matches.
     if rowid {
         columns.push(ROWID_COLUMN.to_owned());
+        old_names.push(ROWID_COLUMN.to_owned());
     }
-    (TablePlan { columns, key }, differences)
+    (
+        TablePlan {
+            columns,
+            old_names,
+            key,
+        },
+        differences,
+    )
 }
 
 fn compare_table(
@@ -1211,8 +1290,11 @@ fn read_table(
     if plan.columns.is_empty() {
         return Ok(());
     }
-    let expressions: Vec<String> = plan
-        .columns
+    let names = match handle.side {
+        Side::Old => &plan.old_names,
+        Side::New => &plan.columns,
+    };
+    let expressions: Vec<String> = names
         .iter()
         .map(|c| {
             if c == ROWID_COLUMN {
@@ -1550,6 +1632,29 @@ mod tests {
         ];
         let encoded: BTreeSet<Vec<u8>> = spellings.iter().map(canonical_value).collect();
         assert_eq!(encoded.len(), spellings.len());
+    }
+
+    #[test]
+    fn renamed_sql_respells_only_whole_identifiers() {
+        for (case, sql, expected) in [
+            (
+                "a column and its key",
+                "CREATE TABLE t (version_start INTEGER, version_end INTEGER, PRIMARY KEY (version_start))",
+                "CREATE TABLE t (snapshot_start INTEGER, snapshot_end INTEGER, PRIMARY KEY (snapshot_start))",
+            ),
+            (
+                "a quoted name",
+                "CREATE INDEX i ON t (\"version_end\")",
+                "CREATE INDEX i ON t (\"snapshot_end\")",
+            ),
+            (
+                "a longer identifier",
+                "CREATE TABLE t (expected_version_start INTEGER, version_start2 INTEGER)",
+                "CREATE TABLE t (expected_version_start INTEGER, version_start2 INTEGER)",
+            ),
+        ] {
+            assert_eq!(renamed_sql(sql), expected, "{case}");
+        }
     }
 
     #[test]

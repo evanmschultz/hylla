@@ -20,7 +20,7 @@
 //! index over `nodes`, so the text itself is stored once.
 //! A search hit is reconstructed by joining back to `nodes`
 //! on `rowid` so `search()` can apply the temporal predicate (HEAD =
-//! `version_end IS NULL`, or a typed [`hylla_model::SnapshotPredicate`] pin —
+//! `snapshot_end IS NULL`, or a typed [`hylla_model::SnapshotPredicate`] pin —
 //! see [`crate::window::push_snapshot_predicate`]) and the scope filter — a matched window
 //! outside the pin (a stale/newer version, or an uncommitted GDD working-band
 //! row on a range read) must never surface as a search result.
@@ -1005,7 +1005,7 @@ mod tests {
             storage
                 .conn
                 .execute(
-                    "UPDATE nodes SET veracity = ?1 WHERE version_end IS NULL",
+                    "UPDATE nodes SET veracity = ?1 WHERE snapshot_end IS NULL",
                     [written],
                 )
                 .await
@@ -1693,7 +1693,7 @@ mod tests {
         storage
             .conn
             .execute(
-                "UPDATE nodes SET content = 'fn body qzvrewritten' WHERE version_end IS NULL",
+                "UPDATE nodes SET content = 'fn body qzvrewritten' WHERE snapshot_end IS NULL",
                 (),
             )
             .await
@@ -1758,8 +1758,8 @@ mod tests {
             "UPDATE nodes SET embedding_rejected = 0",
             "UPDATE nodes SET enrichment_json = '{}', enrichment_status = 'fixture'",
             "UPDATE nodes SET review_due = 1, review_pass = 1, veracity = 0.5",
-            "UPDATE nodes SET version_end = version_start + 1000000",
-            "UPDATE nodes SET version_end = NULL",
+            "UPDATE nodes SET snapshot_end = snapshot_start + 1000000",
+            "UPDATE nodes SET snapshot_end = NULL",
         ] {
             storage.conn.execute(sql, ()).await.expect("update");
             assert_eq!(
@@ -2144,11 +2144,11 @@ END;
                 true,
             ),
             (
-                "UPDATE nodes SET version_end = version_start + 1000000",
+                "UPDATE nodes SET snapshot_end = snapshot_start + 1000000",
                 "qzvloudbody",
                 false,
             ),
-            ("UPDATE nodes SET version_end = NULL", "qzvloudbody", true),
+            ("UPDATE nodes SET snapshot_end = NULL", "qzvloudbody", true),
         ] {
             let was = compact_index_bytes(&storage).await;
             storage.conn.execute(sql, ()).await.expect("update");

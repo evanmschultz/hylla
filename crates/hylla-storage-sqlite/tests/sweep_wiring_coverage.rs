@@ -15,29 +15,29 @@
 //!
 //! ADMITTED CLOSE FORMS — a SINGLE Rust string literal, normal or raw, matched
 //! case-insensitively with whitespace collapsed. Exactly two: an `UPDATE nodes`
-//! whose `SET` list assigns `version_end` to anything but `NULL`, AT ANY
-//! POSITION in that list — `SET kind = ?1, version_end = ?2` closes the same
-//! window as `SET version_end = ?1` — and a `DELETE FROM nodes`
+//! whose `SET` list assigns `snapshot_end` to anything but `NULL`, AT ANY
+//! POSITION in that list — `SET kind = ?1, snapshot_end = ?2` closes the same
+//! window as `SET snapshot_end = ?1` — and a `DELETE FROM nodes`
 //! followed by a separator, so `nodes_fts` never matches. THE LIST ENDS AT THE
 //! TOP-LEVEL SPACE-DELIMITED `WHERE`, outside parentheses and outside
 //! SINGLE-QUOTED text, so a `WHERE` belonging to a subquery or to a
-//! single-quoted literal does not truncate it and a `version_end` comparison in
+//! single-quoted literal does not truncate it and a `snapshot_end` comparison in
 //! the predicate still assigns nothing. SQLite's three other quoting styles, and
 //! the unspaced `WHERE(`, are excluded by name below.
-//! `version_end = NULL` is a reopen, not a close — the BARE token at a token
-//! boundary, so `version_end = NULLIF(?1, ?2)` and a column merely beginning
+//! `snapshot_end = NULL` is a reopen, not a close — the BARE token at a token
+//! boundary, so `snapshot_end = NULLIF(?1, ?2)` and a column merely beginning
 //! `null` still close. That boundary set is end-of-value, space, comma and `)`,
-//! so a trailing `;` falls outside it and `version_end = NULL;` scores as a
+//! so a trailing `;` falls outside it and `snapshot_end = NULL;` scores as a
 //! close — an obligation added, never one hidden. A `DELETE FROM nodes` whose
 //! own predicate restricts to rows off a committed `SCALE` boundary
-//! (`version_start % ... != 0`) purges GDD working residue: that band IS in the
+//! (`snapshot_start % ... != 0`) purges GDD working residue: that band IS in the
 //! literal, so it is not a committed close. THAT CARVE-OUT READS ONLY THE `%`
 //! SPELLING. A residue delete written instead as a snapshot INTERVAL between
 //! two `SCALE` boundaries — promotion's own purge of leftover open working rows
 //! — carries no `%`, so it scores as a committed close. That direction is
 //! deliberate: it can only ADD a sweep obligation to an owner that had none, so
 //! it reddens a clean tree at worst and never excuses a real leak.
-//! The `UPDATE ... SET ... version_end`
+//! The `UPDATE ... SET ... snapshot_end`
 //! form carries no such predicate at any `SET` position — its band rides in a
 //! bound parameter and the working and committed writers share one literal — so
 //! band for that form is decided at the OWNER, never at the text. The residue
@@ -46,13 +46,13 @@
 //!
 //! HOW THE WORKING-BAND OWNER IS TOLD APART, STRUCTURALLY. Not by name and not
 //! by file: an owner is working-band when a literal reachable from it moves a
-//! row's `version_start` AND makes at least one FURTHER assignment in the same
-//! `SET` list — `UPDATE nodes SET version_start = ..., <another column> = ...`.
+//! row's `snapshot_start` AND makes at least one FURTHER assignment in the same
+//! `SET` list — `UPDATE nodes SET snapshot_start = ..., <another column> = ...`.
 //! THE TEST IS THE SECOND ASSIGNMENT, WHATEVER COLUMN IT NAMES; it is not
-//! restricted to payload columns, so a hypothetical `SET version_start = ?1,
-//! version_end = ?2` — a pure WINDOW rewrite — would exempt its owner too. The
+//! restricted to payload columns, so a hypothetical `SET snapshot_start = ?1,
+//! snapshot_end = ?2` — a pure WINDOW rewrite — would exempt its owner too. The
 //! motivating case is payload: a working row holds no per-edit history, so an
-//! edit overwrites the payload of the row it advances. `version_start` MOVING
+//! edit overwrites the payload of the row it advances. `snapshot_start` MOVING
 //! ALONE is NOT the property and must not be read as one — promotion re-stamps
 //! open working rows forward to committed(N+1) with exactly that single-column
 //! form, so a start-only test exempts a committed owner and voids its sweep
@@ -60,7 +60,7 @@
 //!
 //! WHAT THE PROPERTY DOES NOT COVER: it is a property of the SQL SHAPE, not of
 //! the band, and the band still rides in a bound parameter. A committed writer
-//! that ever makes a second assignment beside `version_start` in one statement
+//! that ever makes a second assignment beside `snapshot_start` in one statement
 //! would be exempted wrongly; a working writer that split its edit into two
 //! statements would be enforced wrongly. Neither shape exists here, and the
 //! guard is deliberately not extended to decide the band itself — that is the
@@ -121,12 +121,12 @@
 //!
 //! TWO MORE ARE LITERAL SPELLINGS, both zero-instance here. [`normalise`]
 //! COLLAPSES runs of whitespace but cannot INSERT any, so spacing around `=` is
-//! significant: `UPDATE nodes SET version_end=?1` is not an admitted close, and
-//! `SET version_start=?1, kind=?2` is not the exempting shape. DECLARED, NOT
+//! significant: `UPDATE nodes SET snapshot_end=?1` is not an admitted close, and
+//! `SET snapshot_start=?1, kind=?2` is not the exempting shape. DECLARED, NOT
 //! NORMALISED — padding `=` would have to leave `!=`, `>=` and `<=` intact, and
 //! the residue carve-out reads `!= 0`, so the fix that buys this one spelling
 //! risks the carve-outs the guard actually depends on. Second: a reopen written
-//! with a BOUND parameter, `UPDATE node_embeddings SET version_end = ?1` with
+//! with a BOUND parameter, `UPDATE node_embeddings SET snapshot_end = ?1` with
 //! `NULL` bound, reads as accounting for embedding windows and excuses its
 //! closer; only the literal `NULL` is visible to a text recogniser.
 //!
@@ -143,7 +143,7 @@
 //! here. [`set_list`] toggles on the SINGLE quote only, while SQLite also
 //! accepts double-quoted, square-bracket and backtick identifiers, and reads a
 //! double-quoted identifier as text when no column matches. A `where` inside any
-//! of the three cuts the `SET` list early, so `SET "a where b" = ?1, version_end
+//! of the three cuts the `SET` list early, so `SET "a where b" = ?1, snapshot_end
 //! = ?2` reads as assigning one column and its close is invisible — the silent
 //! direction. Named rather than tracked: a column name carrying the token
 //! `where` is not a shape this crate writes, and three further quote states buy
@@ -157,8 +157,8 @@
 //! BOTH spaces, so an unspaced `WHERE(` at depth 0 never cuts and the whole
 //! predicate reads as `SET` list; elements are only ADDED there, never dropped,
 //! so a close standing before it is still found and the miss can only redden.
-//! And row-value assignment, `SET (kind, version_end) = (?1, ?2)`, is valid
-//! SQLite the comma split cannot read: no element begins `version_end =`, so
+//! And row-value assignment, `SET (kind, snapshot_end) = (?1, ?2)`, is valid
+//! SQLite the comma split cannot read: no element begins `snapshot_end =`, so
 //! that close is invisible too. Zero instances of any of the three here.
 //!
 //! THE REQUIRED-OWNER KEY BELOW IS (FILE BASENAME, FN NAME), AND THE PAIR IS
@@ -172,9 +172,9 @@
 //!
 //! TWO MORE ARE FIRST-COLUMN ANCHORS KEPT DELIBERATELY. Only the close
 //! recogniser reads the whole `SET` list; the working-band exemption
-//! ([`working_inplace_advance`]) still requires `version_start` as the FIRST
+//! ([`working_inplace_advance`]) still requires `snapshot_start` as the FIRST
 //! assignment, and the embedding-accounting excuse
-//! ([`accounts_for_embedding_windows`]) still requires `version_end` first.
+//! ([`accounts_for_embedding_windows`]) still requires `snapshot_end` first.
 //! Both are exits from enforcement, so a spelling they miss is enforced rather
 //! than excused: the miss can only ADD a sweep obligation. The close
 //! recogniser is an ENTRANCE, where a miss is instead a silent hole, so it
@@ -183,7 +183,7 @@
 //! the same way: [`working_inplace_advance`] cuts at the FIRST ` where ` rather
 //! than the top-level one, so a truncated list can only lose the second
 //! assignment and fail the exemption; and [`accounts_for_embedding_windows`]
-//! tests `null` with no token boundary, so `version_end = NULLIF(?1, ?2)` reads
+//! tests `null` with no token boundary, so `snapshot_end = NULLIF(?1, ?2)` reads
 //! as a reopen and excuses nothing.
 //!
 //! THREE MORE ARE OWNER SPELLINGS THE PREDICATE CANNOT SEE. An owner is found
@@ -775,7 +775,7 @@ fn parse_source(path: &Path, src: &str) -> (Vec<Fun>, Vec<StrConst>) {
 /// Cutting at the FIRST `where` in the whole statement truncates the list at a
 /// `where` belonging to a subquery or to a string literal, dropping every
 /// assignment after it. A closer spelled `SET kind = (SELECT k FROM t WHERE
-/// id = ?1), version_end = ?2` then reads as assigning `kind` only and never
+/// id = ?1), snapshot_end = ?2` then reads as assigning `kind` only and never
 /// enters the walk, which is the silent direction: the guard stays green over
 /// an unswept close. Cutting too LATE only lets predicate text read as an
 /// assignment, which adds an obligation and reddens.
@@ -797,7 +797,7 @@ fn set_list(rest: &str) -> &str {
     rest
 }
 
-/// A `version_end` value that REOPENS the window: the bare token `null`, ending
+/// A `snapshot_end` value that REOPENS the window: the bare token `null`, ending
 /// at a boundary. A prefix test with no boundary refuses `nullif(?1, ?2)` and a
 /// column named `null_end_col` as reopens, and a refused close is a silent hole.
 ///
@@ -805,8 +805,8 @@ fn set_list(rest: &str) -> &str {
 /// before calling here, so no value carries one. The other two are not merely
 /// defensive — what arrives here is a post-split FRAGMENT of the `SET` list, not
 /// a whole statement. A BALANCED nested paren, `SET kind = coalesce(?1,
-/// version_end = null) WHERE ...`, hands this the fragment `null)` and the `)`
-/// arm decides; `SET version_end = NULL RETURNING id`, having no `WHERE` to cut
+/// snapshot_end = null) WHERE ...`, hands this the fragment `null)` and the `)`
+/// arm decides; `SET snapshot_end = NULL RETURNING id`, having no `WHERE` to cut
 /// at, hands it `null returning id` and the SPACE arm decides. No control
 /// distinguishes the three, and this `src` holds neither shape.
 fn reopens_window(value: &str) -> bool {
@@ -817,23 +817,23 @@ fn reopens_window(value: &str) -> bool {
 
 /// A single literal that closes or removes a `nodes` window.
 ///
-/// The `version_end` assignment is read ANYWHERE in the `SET` list, not only
-/// first: a closer spelled `SET kind = ?1, version_end = ?2` moves the same
-/// window as `SET version_end = ?1`, and anchoring on the first column drops it
+/// The `snapshot_end` assignment is read ANYWHERE in the `SET` list, not only
+/// first: a closer spelled `SET kind = ?1, snapshot_end = ?2` moves the same
+/// window as `SET snapshot_end = ?1`, and anchoring on the first column drops it
 /// out of the walk entirely — the guard then stays green over a real unswept
 /// close. The list ends at the top-level `WHERE` ([`set_list`]), so a
-/// `version_end` comparison in the predicate is not read as an assignment.
+/// `snapshot_end` comparison in the predicate is not read as an assignment.
 ///
-/// `version_end = NULL` is a REOPEN, not a close, and only the BARE token is
+/// `snapshot_end = NULL` is a REOPEN, not a close, and only the BARE token is
 /// ([`reopens_window`]). `nodes_fts` is a different table and never matches,
 /// because `nodes` must be followed by a separator. The column name must END
-/// where the prefix ends, or `version_end_backup` would read as a close.
+/// where the prefix ends, or `snapshot_end_backup` would read as a close.
 fn admitted_close(lit: &str) -> bool {
     if let Some(rest) = lit.strip_prefix("update nodes set ") {
         return set_list(rest).split(',').any(|assignment| {
             assignment
                 .trim()
-                .strip_prefix("version_end =")
+                .strip_prefix("snapshot_end =")
                 .is_some_and(|value| !reopens_window(value.trim_start()))
         });
     }
@@ -842,10 +842,10 @@ fn admitted_close(lit: &str) -> bool {
 
 /// A `DELETE` restricted to rows off a committed `SCALE` boundary purges GDD
 /// working residue only; the band IS in that literal. The `UPDATE ... SET
-/// version_end` form carries no such predicate — its band rides in a bound
+/// snapshot_end` form carries no such predicate — its band rides in a bound
 /// parameter — so it is never excluded here.
 fn working_residue_purge(lit: &str) -> bool {
-    lit.starts_with("delete from nodes") && lit.contains("version_start %") && lit.contains("!= 0")
+    lit.starts_with("delete from nodes") && lit.contains("snapshot_start %") && lit.contains("!= 0")
 }
 
 /// A direct write of `node_embeddings` window state. A closer carrying one of
@@ -855,15 +855,15 @@ fn working_residue_purge(lit: &str) -> bool {
 /// owner's reach: an accounting done by some other function in the transaction
 /// says nothing about THIS closer.
 ///
-/// `version_end = NULL` is a REOPEN and accounts for nothing, mirroring the
+/// `snapshot_end = NULL` is a REOPEN and accounts for nothing, mirroring the
 /// [`admitted_close`] carve-out: a reopened embedding window is exactly what
 /// the sweep still has to retire. Only the LITERAL `NULL` is visible — a reopen
 /// binding `NULL` to a parameter is a declared exclusion.
 ///
-/// The column name must END where the prefix ends, or `version_end_backup` and
+/// The column name must END where the prefix ends, or `snapshot_end_backup` and
 /// every other column sharing that prefix would read as accounting.
 fn accounts_for_embedding_windows(lit: &str) -> bool {
-    if let Some(rest) = lit.strip_prefix("update node_embeddings set version_end") {
+    if let Some(rest) = lit.strip_prefix("update node_embeddings set snapshot_end") {
         if !rest.starts_with(' ') && !rest.starts_with('=') {
             return false;
         }
@@ -872,18 +872,18 @@ fn accounts_for_embedding_windows(lit: &str) -> bool {
     lit.starts_with("delete from node_embeddings")
 }
 
-/// The working band's in-place row rewrite: one statement moving `version_start`
+/// The working band's in-place row rewrite: one statement moving `snapshot_start`
 /// AND making at least one further assignment in the same `SET` list, whatever
 /// column that names. A working row holds no per-edit history, so its edit
 /// rewrites the payload it advances; committed history is append-and-close and
 /// never rewrites a payload in place.
 ///
 /// The multi-column requirement is load-bearing, not incidental: promotion
-/// re-stamps open working rows forward with a SINGLE-column `SET version_start`,
+/// re-stamps open working rows forward with a SINGLE-column `SET snapshot_start`,
 /// so a start-only test classifies that committed owner as working-band and
 /// silently drops its sweep obligation.
 fn working_inplace_advance(lit: &str) -> bool {
-    let Some(rest) = lit.strip_prefix("update nodes set version_start =") else {
+    let Some(rest) = lit.strip_prefix("update nodes set snapshot_start =") else {
         return false;
     };
     // The SET list ends at WHERE; a further comma-separated assignment inside it
@@ -925,16 +925,16 @@ fn reachable(funs: &[Fun], by_name: &BTreeMap<String, Vec<usize>>, root: usize) 
 #[test]
 fn carve_out_predicates_separate_the_shapes_they_exist_to_separate() {
     let promote_restamp = normalise(
-        "UPDATE nodes SET version_start = ?1
+        "UPDATE nodes SET snapshot_start = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-           AND version_start > ?5 AND version_start < ?6
-           AND version_end IS NULL",
+           AND snapshot_start > ?5 AND snapshot_start < ?6
+           AND snapshot_end IS NULL",
     );
     let working_edit = normalise(
         "UPDATE nodes
-            SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
+            SET snapshot_start = ?1, kind = ?2, name = ?3, file_path = ?4,
                 locator_json = ?5, content = ?6
-         WHERE scope_kind = ?7 AND version_end IS NULL",
+         WHERE scope_kind = ?7 AND snapshot_end IS NULL",
     );
     assert!(
         !working_inplace_advance(&promote_restamp),
@@ -942,54 +942,54 @@ fn carve_out_predicates_separate_the_shapes_they_exist_to_separate() {
     );
     assert!(working_inplace_advance(&working_edit));
 
-    let reopen = normalise("UPDATE node_embeddings SET version_end = NULL WHERE node_id = ?1");
-    let close = normalise("UPDATE node_embeddings SET version_end = ?1 WHERE node_id = ?2");
+    let reopen = normalise("UPDATE node_embeddings SET snapshot_end = NULL WHERE node_id = ?1");
+    let close = normalise("UPDATE node_embeddings SET snapshot_end = ?1 WHERE node_id = ?2");
     assert!(
         !accounts_for_embedding_windows(&reopen),
         "a reopen accounts for nothing the sweep would retire"
     );
     assert!(accounts_for_embedding_windows(&close));
 
-    let prefixed = normalise("UPDATE node_embeddings SET version_end_backup = ?1 WHERE id = ?2");
+    let prefixed = normalise("UPDATE node_embeddings SET snapshot_end_backup = ?1 WHERE id = ?2");
     assert!(
         !accounts_for_embedding_windows(&prefixed),
-        "a column merely starting with version_end moves no embedding window"
+        "a column merely starting with snapshot_end moves no embedding window"
     );
 
-    // A close read only when version_end LEADS the SET list drops a real
+    // A close read only when snapshot_end LEADS the SET list drops a real
     // committed closer out of the walk, and the walk cannot report a closer it
     // never saw.
-    let trailing = normalise("UPDATE nodes SET kind = ?1, version_end = ?2 WHERE node_id = ?3");
+    let trailing = normalise("UPDATE nodes SET kind = ?1, snapshot_end = ?2 WHERE node_id = ?3");
     assert!(admitted_close(&trailing));
     let trailing_reopen =
-        normalise("UPDATE nodes SET kind = ?1, version_end = NULL WHERE node_id = ?2");
+        normalise("UPDATE nodes SET kind = ?1, snapshot_end = NULL WHERE node_id = ?2");
     assert!(
         !admitted_close(&trailing_reopen),
         "a reopen stays a reopen wherever it sits in the SET list"
     );
-    let predicate_only = normalise("UPDATE nodes SET kind = ?1 WHERE version_end = ?2");
+    let predicate_only = normalise("UPDATE nodes SET kind = ?1 WHERE snapshot_end = ?2");
     assert!(
         !admitted_close(&predicate_only),
-        "a version_end comparison in the WHERE clause assigns nothing"
+        "a snapshot_end comparison in the WHERE clause assigns nothing"
     );
 
     // Cutting the SET list at the FIRST `where` truncates it at a `where` owned
     // by a subquery or by a string literal, so every later assignment — the
-    // version_end that makes it a close — disappears.
+    // snapshot_end that makes it a close — disappears.
     let subquery_where = normalise(
-        "UPDATE nodes SET kind = (SELECT k FROM t WHERE id = ?1), version_end = ?2
+        "UPDATE nodes SET kind = (SELECT k FROM t WHERE id = ?1), snapshot_end = ?2
          WHERE node_id = ?3",
     );
     assert!(admitted_close(&subquery_where));
     let literal_where =
-        normalise("UPDATE nodes SET kind = 'a where b', version_end = ?1 WHERE node_id = ?2");
+        normalise("UPDATE nodes SET kind = 'a where b', snapshot_end = ?1 WHERE node_id = ?2");
     assert!(admitted_close(&literal_where));
 
     // The cut's own falsifier: the predicate carries text that reads as an
     // assignment, so a recogniser that never cuts admits a statement assigning
     // nothing.
     let predicate_literal =
-        normalise("UPDATE nodes SET kind = ?1 WHERE note = 'a, version_end = ?9'");
+        normalise("UPDATE nodes SET kind = ?1 WHERE note = 'a, snapshot_end = ?9'");
     assert!(
         !admitted_close(&predicate_literal),
         "text inside the WHERE clause assigns no column"
@@ -997,10 +997,10 @@ fn carve_out_predicates_separate_the_shapes_they_exist_to_separate() {
 
     // The reopen is the BARE token; a prefix test refuses these two closes and a
     // refused close is a hole the walk never reports.
-    let nullif_close = normalise("UPDATE nodes SET version_end = NULLIF(?1, ?2) WHERE id = ?3");
+    let nullif_close = normalise("UPDATE nodes SET snapshot_end = NULLIF(?1, ?2) WHERE id = ?3");
     assert!(admitted_close(&nullif_close));
     let null_prefixed_column =
-        normalise("UPDATE nodes SET version_end = null_end_col WHERE id = ?1");
+        normalise("UPDATE nodes SET snapshot_end = null_end_col WHERE id = ?1");
     assert!(admitted_close(&null_prefixed_column));
 }
 
@@ -1016,11 +1016,11 @@ fn fun_named<'a>(funs: &'a [Fun], name: &str) -> &'a Fun {
 #[test]
 fn a_body_naming_a_string_const_holds_its_literals() {
     let rows = r#"
-const CLOSE_SQL: &str = "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2";
+const CLOSE_SQL: &str = "UPDATE nodes SET snapshot_end = ?1 WHERE node_id = ?2";
 pub(crate) const REOPEN_SQL: &'static str =
-    "UPDATE nodes SET version_end = NULL WHERE node_id = ?1";
+    "UPDATE nodes SET snapshot_end = NULL WHERE node_id = ?1";
 pub const CLOSE_OPEN_SQL: &str = concat!(
-    "UPDATE nodes SET version_end = ?1
+    "UPDATE nodes SET snapshot_end = ?1
       WHERE node_id = ?2 AND ",
     window_open!(),
     r" RETURNING node_id"
@@ -1066,7 +1066,7 @@ fn names_what_is_not_collected(tx: &Tx) {
     let reopens = fun_named(&funs, "reopens");
     assert_eq!(
         reopens.literals,
-        ["update nodes set version_end = null where node_id = ?1"],
+        ["update nodes set snapshot_end = null where node_id = ?1"],
         "a `&'static str` const is collected like a `&str` one"
     );
     assert!(!is_closer(reopens), "a named reopen stays a reopen");
@@ -1074,7 +1074,7 @@ fn names_what_is_not_collected(tx: &Tx) {
     // Piece by piece: the first piece is admitted although the `concat!` goes
     // on, and the pieces are never joined into one literal.
     let by_concat = fun_named(&funs, "closes_by_concat");
-    let close_piece = "update nodes set version_end = ?1 where node_id = ?2 and";
+    let close_piece = "update nodes set snapshot_end = ?1 where node_id = ?2 and";
     assert_eq!(by_concat.literals, [close_piece, "returning node_id"]);
     assert!(is_closer(by_concat));
 
@@ -1103,10 +1103,10 @@ fn names_what_is_not_collected(tx: &Tx) {
 #[test]
 fn a_qualified_const_takes_its_own_module_and_never_a_homonym() {
     let nodes = r#"
-pub(crate) const X_SQL: &str = "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2";
+pub(crate) const X_SQL: &str = "UPDATE nodes SET snapshot_end = ?1 WHERE node_id = ?2";
 "#;
     let edges = r#"
-pub(crate) const X_SQL: &str = "UPDATE edges SET version_end = ?1 WHERE from_id = ?2";
+pub(crate) const X_SQL: &str = "UPDATE edges SET snapshot_end = ?1 WHERE from_id = ?2";
 fn own(tx: &Tx) {
     tx.execute(X_SQL, ());
 }
@@ -1155,8 +1155,8 @@ pub(crate) const Z_SQL: &str = "DELETE FROM node_embeddings WHERE node_id = ?1";
         (Path::new("f.rs"), embedding_delete),
         (Path::new("c.rs"), callers),
     ]);
-    let node_close = "update nodes set version_end = ?1 where node_id = ?2";
-    let edge_close = "update edges set version_end = ?1 where from_id = ?2";
+    let node_close = "update nodes set snapshot_end = ?1 where node_id = ?2";
+    let edge_close = "update edges set snapshot_end = ?1 where from_id = ?2";
 
     let takes_nodes = fun_named(&funs, "takes_nodes");
     assert_eq!(takes_nodes.literals, [node_close]);
