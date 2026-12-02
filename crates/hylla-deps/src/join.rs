@@ -20,7 +20,7 @@ use futures::StreamExt;
 use hylla_findings::{Finding, FindingError, Severity, SourceLocation};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
-    NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow,
+    NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow, escape_name_segment,
 };
 use hylla_storage::{Storage, StorageError};
 use thiserror::Error;
@@ -144,16 +144,26 @@ pub async fn land_drift_findings(
         };
         finding.validate()?;
 
-        // Keyed on ecosystem + drift kind + package (never a batch index)
-        // so a re-run upserts the same finding node instead of minting a
-        // new id each time — the same identity convention
-        // `hylla-checks::sarif_ingest` uses for its own finding nodes.
-        let finding_id = NodeIdBuilder::new(artifact)
+        // Keyed on what the finding states (never a batch index) so a re-run
+        // upserts the same finding node instead of minting a new id each
+        // time — the same identity convention `hylla-checks::sarif_ingest`
+        // uses for its own finding nodes. One package can drift several
+        // ways within one kind (two pins, two requirements), so the
+        // requirement and the locked version the finding names are part of
+        // its id; each kind always carries the same ones, so no two
+        // findings share an id.
+        let mut id = NodeIdBuilder::new(artifact)
             .segment("deps-findings")
             .segment(drift.ecosystem.as_str())
             .segment(drift_kind_rule_id(drift.kind))
-            .segment(drift.package.as_str())
-            .build();
+            .segment(drift.package.as_str());
+        for value in [&drift.manifest_version, &drift.locked_version]
+            .into_iter()
+            .flatten()
+        {
+            id = id.segment(escape_name_segment(value));
+        }
+        let finding_id = id.build();
 
         nodes.push(Node {
             core: NodeCore {
@@ -307,6 +317,78 @@ mod tests {
     #[test]
     fn surface_of_a_kind_with_no_dot_is_the_whole_kind() {
         assert_eq!(surface_of("Unnamespaced"), "Unnamespaced");
+    }
+
+    /// Every way one package yields several findings of one kind: the
+    /// landing is accepted, each finding is its own node, and landing the
+    /// same facts again writes the same ids.
+    #[tokio::test]
+    async fn several_findings_of_one_package_and_kind_all_land() {
+        use hylla_storage_sqlite::SqliteStorage;
+
+        use crate::drift::DriftChecker;
+        use crate::manifest::{DeclaredDep, LockedDep};
+
+        let declared = |requirement: &str| DeclaredDep {
+            package: "a".into(),
+            requirement: requirement.into(),
+        };
+        let locked = |version: &str| LockedDep {
+            package: "a".into(),
+            version: version.into(),
+        };
+        let cases = [
+            (
+                "undeclared, locked at two versions",
+                vec![],
+                vec![locked("1.0.0"), locked("2.0.0")],
+            ),
+            (
+                "one pin, two declared requirements that miss it",
+                vec![declared("1.0.0"), declared("2.0.0")],
+                vec![locked("3.0.0")],
+            ),
+            (
+                "two declared requirements, no lock entry",
+                vec![declared("1.0.0"), declared("2.0.0")],
+                vec![],
+            ),
+        ];
+        for (name, manifest, lock) in cases {
+            let drifts = DriftChecker::check("npm", &manifest, &lock);
+            assert_eq!(drifts.len(), 2, "{name}: {drifts:?}");
+            let store = SqliteStorage::open_in_memory().await.expect("open");
+            store.ensure_schema().await.expect("ensure_schema");
+            let artifact = ArtifactRef::new("github.com/hylla-io/deps-fixture", "main").unwrap();
+            let mut ids_per_landing = Vec::new();
+            for _ in 0..2 {
+                let report = land_drift_findings(
+                    &store,
+                    &artifact,
+                    Snapshot::new(1),
+                    &"package.json".into(),
+                    &drifts,
+                    &HashMap::new(),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(report.findings_landed, 2, "{name}");
+                let mut ids: Vec<NodeId> = store
+                    .nodes(NodeQuery {
+                        scope: Some(Scope::Artifact(artifact.clone())),
+                        ..Default::default()
+                    })
+                    .map(|node| node.expect("read node"))
+                    .filter(|node| std::future::ready(node.core.kind == DRIFT_FINDING_NODE_KIND))
+                    .map(|node| node.core.id)
+                    .collect()
+                    .await;
+                ids.sort();
+                ids_per_landing.push(ids);
+            }
+            assert_eq!(ids_per_landing[0].len(), 2, "{name}: {ids_per_landing:?}");
+            assert_eq!(ids_per_landing[0], ids_per_landing[1], "{name}");
+        }
     }
 
     #[test]
