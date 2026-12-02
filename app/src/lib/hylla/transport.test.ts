@@ -403,11 +403,55 @@ describe("httpRequest transport primitive", () => {
       expect((err as HyllaClientError).kind).toBe("network");
       expect((err as HyllaClientError).message).toContain("body read");
       expect((err as HyllaClientError).message).not.toContain("malformed JSON");
+      // The core was reached: its answer had begun.
+      expect((err as HyllaClientError).responded).toBe(true);
       // The body budget is a SEPARATE, more generous deadline than the connect one.
       expect(HTTP_BODY_TIMEOUT_MS).toBeGreaterThan(HTTP_TIMEOUT_MS);
     } finally {
       await close(server);
     }
+  });
+
+  it("a body read past its budget is a network error from a core that answered", async () => {
+    vi.useFakeTimers();
+    // The headers come; the body never ends until the read is aborted.
+    vi.stubGlobal(
+      "fetch",
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init?.signal?.addEventListener("abort", () =>
+                controller.error(new DOMException("Aborted", "AbortError")),
+              );
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+    try {
+      const p = httpRequest("http://core.test", "/graph_view", { body: {} });
+      const assertion = expect(p).rejects.toMatchObject({
+        kind: "network",
+        responded: true,
+        message: `body read from /graph_view timed out after ${HTTP_BODY_TIMEOUT_MS}ms`,
+      });
+      await vi.advanceTimersByTimeAsync(HTTP_BODY_TIMEOUT_MS);
+      await assertion;
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a refused connection is a network error from a core that never answered", async () => {
+    const { base, server } = await serve(() => {});
+    await close(server);
+    const err = await httpRequest<unknown>(base, "/graph_head").catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ kind: "network", timeoutMs: undefined });
+    expect((err as HyllaClientError).responded).toBeUndefined();
   });
 
   it("a whole body that is not JSON is a decode error", async () => {
