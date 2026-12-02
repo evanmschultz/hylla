@@ -1087,7 +1087,7 @@ mod tests {
                 .insert(&conn)
                 .expect("the node");
             conn.execute(
-                "UPDATE nodes SET version_end = -1
+                "UPDATE nodes SET snapshot_end = -1
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = 'main'
                    AND node_id = ?2",
                 rusqlite::params![ARTIFACT, NODE],

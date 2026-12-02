@@ -446,7 +446,7 @@ fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<Node
         Snapshot::committed(*writes).expect("snapshot").value()
     };
     let id = |kind, key: &str| t.ids.id_for(kind, key).expect("id");
-    let at = |row: &mut Row, start: i64| row.set("version_start", Value::Integer(start));
+    let at = |row: &mut Row, start: i64| row.set("snapshot_start", Value::Integer(start));
     // Each write's snapshot is its own, and a card write's column row is its
     // second row, so each row's ordinal is its own.
     let ordinal =
@@ -472,8 +472,8 @@ fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<Node
         if let Some(opened) = column_opened.insert(column, s) {
             let closed = tx
                 .prepare_cached(
-                    "UPDATE nodes SET version_end = ?1 WHERE scope_kind = ?2 AND artifact_id = ?3 \
-                     AND branch = ?4 AND node_id = ?5 AND version_start = ?6",
+                    "UPDATE nodes SET snapshot_end = ?1 WHERE scope_kind = ?2 AND artifact_id = ?3 \
+                     AND branch = ?4 AND node_id = ?5 AND snapshot_start = ?6",
                 )
                 .expect("close statement")
                 .execute(rusqlite::params![
@@ -694,14 +694,14 @@ impl BoardStats {
             entry.1 += payload;
         }
         let kinds = grouped(
-            "SELECT kind, count(*), sum(version_end IS NULL), sum(length(content)) \
+            "SELECT kind, count(*), sum(snapshot_end IS NULL), sum(length(content)) \
              FROM nodes GROUP BY kind",
         )
         .into_iter()
         .map(|(kind, rows, open, content)| (kind, (rows, open, content)))
         .collect();
         let relations = grouped(
-            "SELECT relation_kind, count(*), sum(version_end IS NULL), 0 \
+            "SELECT relation_kind, count(*), sum(snapshot_end IS NULL), 0 \
              FROM edges GROUP BY relation_kind",
         )
         .into_iter()
@@ -794,7 +794,7 @@ impl BoardRows {
     pub fn read(path: &Utf8Path) -> Self {
         let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
         let nodes = conn
-            .prepare("SELECT node_id, version_start, version_end, content FROM nodes")
+            .prepare("SELECT node_id, snapshot_start, snapshot_end, content FROM nodes")
             .expect("nodes")
             .query_map([], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, without_times(r.get(3)?)))
@@ -803,7 +803,9 @@ impl BoardRows {
             .map(|row| row.expect("node"))
             .collect();
         let edges = conn
-            .prepare("SELECT from_id, to_id, relation_kind, version_start, version_end FROM edges")
+            .prepare(
+                "SELECT from_id, to_id, relation_kind, snapshot_start, snapshot_end FROM edges",
+            )
             .expect("edges")
             .query_map([], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -815,7 +817,7 @@ impl BoardRows {
         for table in ["work_receipt_routes", "work_addressed_routes"] {
             let mut statement = conn
                 .prepare(&format!(
-                    "SELECT node_id, version_start, recipient FROM {table}"
+                    "SELECT node_id, snapshot_start, recipient FROM {table}"
                 ))
                 .expect("routes");
             for row in statement

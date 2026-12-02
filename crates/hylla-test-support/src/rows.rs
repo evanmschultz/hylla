@@ -58,8 +58,8 @@ impl Window {
     fn columns(self) -> [(&'static str, Value); 2] {
         let end = self.end.map_or(Value::Null, Value::Integer);
         [
-            ("version_start", Value::Integer(self.start)),
-            ("version_end", end),
+            ("snapshot_start", Value::Integer(self.start)),
+            ("snapshot_end", end),
         ]
     }
 }

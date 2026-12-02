@@ -172,10 +172,10 @@ fn close_page(
 /// The key of the last row a page walks: the `?4`-th row of the scope past
 /// the cursor, closed rows and rows of every kind counted, so a page reads
 /// at most `limit` rows whatever they hold.
-const PAGE_END_SQL: &str = "SELECT node_id, version_start FROM nodes
+const PAGE_END_SQL: &str = "SELECT node_id, snapshot_start FROM nodes
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-      AND (node_id, version_start) > (?4, ?5)
-    ORDER BY node_id, version_start
+      AND (node_id, snapshot_start) > (?4, ?5)
+    ORDER BY node_id, snapshot_start
     LIMIT 1 OFFSET ?6";
 
 /// Queues each row of the page that waits for a vector and has none: no
@@ -188,7 +188,7 @@ fn fill_sql(vectors: bool, bounded: bool) -> String {
                 " AND NOT EXISTS (SELECT 1 FROM node_embeddings e
                 WHERE e.scope_kind = n.scope_kind AND e.artifact_id = n.artifact_id
                   AND e.branch = n.branch AND e.node_id = n.node_id
-                  AND e.facet = '{}' AND e.version_start = n.version_start
+                  AND e.facet = '{}' AND e.snapshot_start = n.snapshot_start
                   AND ",
                 window_open!("e."),
                 ")"
@@ -199,15 +199,15 @@ fn fill_sql(vectors: bool, bounded: bool) -> String {
         String::new()
     };
     let upper = if bounded {
-        " AND (n.node_id, n.version_start) <= (?6, ?7)"
+        " AND (n.node_id, n.snapshot_start) <= (?6, ?7)"
     } else {
         ""
     };
     format!(
-        "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, version_start)
-         SELECT n.scope_kind, n.artifact_id, n.branch, n.node_id, n.version_start FROM nodes n
+        "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, snapshot_start)
+         SELECT n.scope_kind, n.artifact_id, n.branch, n.node_id, n.snapshot_start FROM nodes n
          WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3
-           AND (n.node_id, n.version_start) > (?4, ?5){upper}
+           AND (n.node_id, n.snapshot_start) > (?4, ?5){upper}
            AND {qualifies}{no_vector}
          ON CONFLICT DO NOTHING",
         qualifies = crate::board_embed_queue::qualifies("n")

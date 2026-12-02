@@ -56,9 +56,9 @@ fn projection(path: &Utf8Path) -> Vec<Vec<String>> {
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("read projection");
     [
-        "SELECT json_array(scope_kind,artifact_id,branch,node_id,version_start,recipient) FROM work_receipt_routes ORDER BY scope_kind,artifact_id,branch,node_id,version_start,recipient",
-        "SELECT json_array(scope_kind,artifact_id,branch,node_id,version_start,recipient) FROM work_addressed_routes ORDER BY scope_kind,artifact_id,branch,node_id,version_start,recipient",
-        "SELECT json_array(scope_kind,artifact_id,branch,node_id,version_start,validation_content) FROM work_addressed_versions ORDER BY scope_kind,artifact_id,branch,node_id,version_start",
+        "SELECT json_array(scope_kind,artifact_id,branch,node_id,snapshot_start,recipient) FROM work_receipt_routes ORDER BY scope_kind,artifact_id,branch,node_id,snapshot_start,recipient",
+        "SELECT json_array(scope_kind,artifact_id,branch,node_id,snapshot_start,recipient) FROM work_addressed_routes ORDER BY scope_kind,artifact_id,branch,node_id,snapshot_start,recipient",
+        "SELECT json_array(scope_kind,artifact_id,branch,node_id,snapshot_start,validation_content) FROM work_addressed_versions ORDER BY scope_kind,artifact_id,branch,node_id,snapshot_start",
     ]
     .iter()
     .map(|sql| {

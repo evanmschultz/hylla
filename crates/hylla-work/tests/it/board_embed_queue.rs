@@ -80,7 +80,7 @@ fn open_version(path: &Utf8Path, id: &NodeId) -> i64 {
     rusqlite::Connection::open(path.as_std_path())
         .expect("raw")
         .query_row(
-            "SELECT version_start FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
             [id.as_str()],
             |row| row.get(0),
         )
@@ -184,7 +184,7 @@ async fn one_comment(work: &WorkGraph, card: &NodeId, i: usize) {
 fn node_rows(path: &Utf8Path) -> (i64, i64) {
     raw(path)
         .query_row(
-            "SELECT count(*), count(version_end) FROM nodes",
+            "SELECT count(*), count(snapshot_end) FROM nodes",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

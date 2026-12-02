@@ -22,11 +22,11 @@ fn print_counts(rig: &Rig, id: &NodeId, kind: &str, step: &str) -> i64 {
     };
     let open = count(
         "SELECT count(*) FROM node_embeddings
-         WHERE node_id = ?1 AND facet = 'content' AND version_end IS NULL",
+         WHERE node_id = ?1 AND facet = 'content' AND snapshot_end IS NULL",
     );
     let closed = count(
         "SELECT count(*) FROM node_embeddings
-         WHERE node_id = ?1 AND facet = 'content' AND version_end IS NOT NULL",
+         WHERE node_id = ?1 AND facet = 'content' AND snapshot_end IS NOT NULL",
     );
     let node_rows = count("SELECT count(*) FROM nodes WHERE node_id = ?1");
     let rows: i64 = conn

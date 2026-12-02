@@ -105,7 +105,7 @@ pub fn insert(conn: &Connection, key: &str, kind: &str, write: i64, content: &st
 /// Closes the open row of `key` at `write` and opens a new one with `content`.
 pub fn new_version(conn: &Connection, key: &str, kind: &str, write: i64, content: &str) {
     conn.execute(
-        "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2 AND version_end IS NULL",
+        "UPDATE nodes SET snapshot_end = ?1 WHERE node_id = ?2 AND snapshot_end IS NULL",
         rusqlite::params![at(write).value(), id(key)],
     )
     .expect("close");
@@ -154,9 +154,9 @@ pub fn embedded(key: &str, kind: &str, write: i64, content: &str, seed: usize) -
 pub fn queued(conn: &Connection) -> Vec<(String, i64, String, i64)> {
     let mut stmt = conn
         .prepare(
-            "SELECT n.name, q.version_start / ?1, q.state, q.tries FROM board_embed_queue q
-             JOIN nodes n USING (scope_kind, artifact_id, branch, node_id, version_start)
-             ORDER BY n.name, q.version_start",
+            "SELECT n.name, q.snapshot_start / ?1, q.state, q.tries FROM board_embed_queue q
+             JOIN nodes n USING (scope_kind, artifact_id, branch, node_id, snapshot_start)
+             ORDER BY n.name, q.snapshot_start",
         )
         .expect("prepare");
     stmt.query_map([Snapshot::SCALE], |row| {
@@ -184,7 +184,7 @@ pub fn vectors(conn: &Connection) -> Vec<(String, i64, i64)> {
     let mut stmt = conn
         .prepare(
             "SELECT COALESCE((SELECT n.name FROM nodes n WHERE n.node_id = e.node_id LIMIT 1), e.node_id),
-                    e.version_start / ?1, COALESCE(e.version_end / ?1, -1)
+                    e.snapshot_start / ?1, COALESCE(e.snapshot_end / ?1, -1)
              FROM node_embeddings e ORDER BY 1, 2",
         )
         .expect("prepare");
@@ -228,11 +228,11 @@ pub fn dump(conn: &Connection) -> Vec<String> {
     ));
     all.extend(table_rows(
         conn,
-        "SELECT node_id, version_start, version_end, embedding_rejected FROM nodes ORDER BY 1, 2",
+        "SELECT node_id, snapshot_start, snapshot_end, embedding_rejected FROM nodes ORDER BY 1, 2",
     ));
     all.extend(table_rows(
         conn,
-        "SELECT node_id, facet, version_start, version_end, hex(embedding) FROM node_embeddings ORDER BY 1, 2, 3",
+        "SELECT node_id, facet, snapshot_start, snapshot_end, hex(embedding) FROM node_embeddings ORDER BY 1, 2, 3",
     ));
     all
 }

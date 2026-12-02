@@ -116,8 +116,8 @@ pub(crate) fn ensure_schema(conn: &mut rusqlite::Connection) -> Result<(), Sqlit
         ", result_uuid TEXT NOT NULL REFERENCES work_embedding_job_results(uuid),
             artifact_id TEXT NOT NULL, branch TEXT NOT NULL, declaration_id TEXT NOT NULL,
             node_id TEXT NOT NULL, facet TEXT NOT NULL CHECK (facet='content'),
-            version_start INTEGER NOT NULL, content_fingerprint TEXT NOT NULL,
-            UNIQUE(artifact_id,branch,declaration_id,node_id,facet,version_start,content_fingerprint)
+            snapshot_start INTEGER NOT NULL, content_fingerprint TEXT NOT NULL,
+            UNIQUE(artifact_id,branch,declaration_id,node_id,facet,snapshot_start,content_fingerprint)
         );"
     ))?;
     tx.commit()?;
@@ -365,8 +365,8 @@ impl SqliteStorage {
             for write in &result.batch.writes {
                 if matches!(write.outcome, hylla_storage::EmbeddingOutcome::Embedded(_)) {
                     tx.execute(
-                            "INSERT INTO work_embedding_coverage(result_uuid,artifact_id,branch,declaration_id,node_id,facet,version_start,content_fingerprint)
-                             VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(artifact_id,branch,declaration_id,node_id,facet,version_start,content_fingerprint)
+                            "INSERT INTO work_embedding_coverage(result_uuid,artifact_id,branch,declaration_id,node_id,facet,snapshot_start,content_fingerprint)
+                             VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(artifact_id,branch,declaration_id,node_id,facet,snapshot_start,content_fingerprint)
                              DO UPDATE SET result_uuid=excluded.result_uuid",
                             rusqlite::params![result.uuid, scope.artifact_id.as_str(), scope.branch.as_str(), declaration.as_str(),
                                 write.node_id.as_str(), write.facet.as_str(), write.expected_version_start.value(),
@@ -536,7 +536,7 @@ impl SqliteStorage {
                     AND j.branch=c.branch AND j.declaration_id=c.declaration_id
                  JOIN work_embedding_job_results r ON r.uuid=c.result_uuid AND r.job_uuid=j.uuid
                  WHERE j.uuid=?1 AND r.state='published' AND c.node_id=?2 AND c.facet=?3
-                    AND c.version_start=?4 AND c.content_fingerprint=?5)",
+                    AND c.snapshot_start=?4 AND c.content_fingerprint=?5)",
                     rusqlite::params![
                         fence.job_uuid,
                         key.node_id.as_str(),
@@ -548,7 +548,7 @@ impl SqliteStorage {
                 )?;
                 let current = if covered {
                     let mut statement = tx.prepare(concat!(
-                        "SELECT n.version_start, n.locator_json, CAST(n.kind AS BLOB),
+                        "SELECT n.snapshot_start, n.locator_json, CAST(n.kind AS BLOB),
                         CAST(n.name AS BLOB), CAST(n.content AS BLOB)
                      FROM nodes n JOIN work_embedding_jobs j
                         ON n.artifact_id=j.artifact_id AND n.branch=j.branch

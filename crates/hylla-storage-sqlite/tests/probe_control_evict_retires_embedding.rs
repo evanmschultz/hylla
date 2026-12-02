@@ -68,7 +68,7 @@ async fn raw_embedding_counts(path: &std::path::Path) -> (i64, i64) {
         .expect("second connection")
         .query_row(
             "SELECT count(node_id), \
-             (SELECT count(node_id) FROM node_embeddings WHERE version_end IS NULL) \
+             (SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NULL) \
              FROM node_embeddings",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -80,7 +80,7 @@ async fn open_node_rows(path: &std::path::Path, id: &NodeId) -> i64 {
     rusqlite::Connection::open(path)
         .expect("second connection")
         .query_row(
-            "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
             [id.as_str()],
             |row| row.get(0),
         )

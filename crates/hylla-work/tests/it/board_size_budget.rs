@@ -1098,7 +1098,7 @@ async fn board_with_planted_uuid(format: BoardFormat) -> SeededBoard {
     seeded_board::edited(board, |conn| {
         let content: String = conn
             .query_row(
-                "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
                 [comment.as_str()],
                 |r| r.get(0),
             )
@@ -1108,7 +1108,7 @@ async fn board_with_planted_uuid(format: BoardFormat) -> SeededBoard {
         // The `nodes` update triggers index the new content as a write would.
         let changed = conn
             .execute(
-                "UPDATE nodes SET content = ?1 WHERE node_id = ?2 AND version_end IS NULL",
+                "UPDATE nodes SET content = ?1 WHERE node_id = ?2 AND snapshot_end IS NULL",
                 rusqlite::params![content.to_string(), comment.as_str()],
             )
             .expect("plant the uuid");

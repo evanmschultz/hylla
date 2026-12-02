@@ -1050,13 +1050,13 @@ mod tests {
                     name TEXT NOT NULL,
                     file_path TEXT,
                     locator_json TEXT,
-                    version_start INTEGER NOT NULL,
-                    version_end INTEGER,
+                    snapshot_start INTEGER NOT NULL,
+                    snapshot_end INTEGER,
                     enrichment_json TEXT,
                     content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
                 );
-                INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start)
                     VALUES ('artifact', 'github.com/me/foo', 'main', 'n1', 'code.Function', 'f', 1);
                 "#,
             )

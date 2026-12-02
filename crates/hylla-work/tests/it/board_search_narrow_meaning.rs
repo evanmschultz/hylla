@@ -797,7 +797,7 @@ async fn search_by_meaning_with_comments_on(
         let lines = conn
             .execute(
                 "UPDATE nodes SET content = json_set(content, '$.change', json('{\"action\":\"pinned\"}')) \
-                 WHERE kind = 'work.comment' AND version_end IS NULL AND name LIKE '%-p1'",
+                 WHERE kind = 'work.comment' AND snapshot_end IS NULL AND name LIKE '%-p1'",
                 [],
             )
             .expect("the lines");
