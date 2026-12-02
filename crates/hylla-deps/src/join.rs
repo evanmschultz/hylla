@@ -101,6 +101,52 @@ fn drift_reason(drift: &DepDrift) -> String {
     }
 }
 
+/// The id of the finding node for `drift`.
+///
+/// Keyed on what the finding states (never a batch index), so a re-run
+/// upserts the same finding node instead of minting a new id each time: the
+/// same identity convention `hylla-checks::sarif_ingest` uses for its own
+/// finding nodes. One package can drift several ways within one kind (two
+/// pins, two requirements), so the requirement and the locked version the
+/// finding names are part of its id; each kind always carries the same ones,
+/// so no two findings share an id. The package, the requirement and the
+/// version are names, so each is escaped to stay one segment (`@scope/pkg`,
+/// `github:o/r`).
+fn drift_finding_id(artifact: &ArtifactRef, drift: &DepDrift) -> NodeId {
+    let mut id = NodeIdBuilder::new(artifact)
+        .segment("deps-findings")
+        .segment(drift.ecosystem.as_str())
+        .segment(drift_kind_rule_id(drift.kind))
+        .segment(escape_name_segment(&drift.package));
+    for value in [&drift.manifest_version, &drift.locked_version]
+        .into_iter()
+        .flatten()
+    {
+        id = id.segment(escape_name_segment(value));
+    }
+    id.build()
+}
+
+/// The display name of the finding node for `drift`: `<package> <version>:
+/// <kind>`, where the version is the locked one when the finding has one and
+/// the requirement otherwise; a mismatch adds `with <requirement>`. It names
+/// the same versions the id holds, so the findings of one package read apart
+/// (`serde 1.0.2: version-mismatch with ^1.0.1`).
+fn drift_finding_name(drift: &DepDrift) -> String {
+    let rule = drift_kind_rule_id(drift.kind);
+    let shown = drift
+        .locked_version
+        .as_deref()
+        .or(drift.manifest_version.as_deref())
+        .unwrap_or("?");
+    let mut name = format!("{} {shown}: {rule}", drift.package);
+    if let (Some(requirement), Some(_)) = (&drift.manifest_version, &drift.locked_version) {
+        name.push_str(" with ");
+        name.push_str(requirement);
+    }
+    name
+}
+
 /// Lands `drifts` onto `artifact`'s graph at `version`: one `deps.Finding`
 /// node per drift, edged to the target node `target_for_package` resolves
 /// for that package (when the caller can supply one — resolution to a real
@@ -143,36 +189,18 @@ pub async fn land_drift_findings(
             }),
         };
         finding.validate()?;
-
-        // Keyed on what the finding states (never a batch index) so a re-run
-        // upserts the same finding node instead of minting a new id each
-        // time — the same identity convention `hylla-checks::sarif_ingest`
-        // uses for its own finding nodes. One package can drift several
-        // ways within one kind (two pins, two requirements), so the
-        // requirement and the locked version the finding names are part of
-        // its id; each kind always carries the same ones, so no two
-        // findings share an id.
-        let mut id = NodeIdBuilder::new(artifact)
-            .segment("deps-findings")
-            .segment(drift.ecosystem.as_str())
-            .segment(drift_kind_rule_id(drift.kind))
-            .segment(drift.package.as_str());
-        for value in [&drift.manifest_version, &drift.locked_version]
-            .into_iter()
-            .flatten()
-        {
-            id = id.segment(escape_name_segment(value));
-        }
-        let finding_id = id.build();
+        let finding_id = drift_finding_id(artifact, drift);
 
         nodes.push(Node {
             core: NodeCore {
                 id: finding_id.clone(),
                 scope: scope.clone(),
                 kind: DRIFT_FINDING_NODE_KIND.into(),
-                name: format!("{}: {}", drift.package, drift_kind_rule_id(drift.kind)).into(),
+                name: drift_finding_name(drift).into(),
                 locator: None,
-                content: None,
+                // The checked reason, so a reader of the node learns why it
+                // was landed.
+                content: Some(finding.reasons.join("\n")),
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
@@ -373,22 +401,131 @@ mod tests {
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
                 assert_eq!(report.findings_landed, 2, "{name}");
-                let mut ids: Vec<NodeId> = store
+                let findings: Vec<Node> = store
                     .nodes(NodeQuery {
                         scope: Some(Scope::Artifact(artifact.clone())),
                         ..Default::default()
                     })
                     .map(|node| node.expect("read node"))
                     .filter(|node| std::future::ready(node.core.kind == DRIFT_FINDING_NODE_KIND))
-                    .map(|node| node.core.id)
                     .collect()
                     .await;
+                let names: std::collections::BTreeSet<_> =
+                    findings.iter().map(|node| node.core.name.clone()).collect();
+                assert_eq!(names.len(), 2, "{name}: one name each: {names:?}");
+                let mut ids: Vec<NodeId> = findings.into_iter().map(|node| node.core.id).collect();
                 ids.sort();
                 ids_per_landing.push(ids);
             }
             assert_eq!(ids_per_landing[0].len(), 2, "{name}: {ids_per_landing:?}");
             assert_eq!(ids_per_landing[0], ids_per_landing[1], "{name}");
         }
+    }
+
+    /// Each finding read back from the store: its id holds every name it
+    /// is keyed on as one segment, its name tells it apart from the other
+    /// findings of its package, and its content holds the reason it was
+    /// landed with.
+    #[tokio::test]
+    async fn a_finding_reads_back_with_its_id_name_and_reason() {
+        use hylla_storage_sqlite::SqliteStorage;
+
+        let drift =
+            |package: &str, kind, requirement: Option<&str>, locked: Option<&str>| DepDrift {
+                package: package.into(),
+                ecosystem: "npm".into(),
+                kind,
+                manifest_version: requirement.map(Into::into),
+                locked_version: locked.map(Into::into),
+            };
+        let cases = [
+            (
+                "a mismatch names the locked version and the requirement",
+                drift(
+                    "serde",
+                    DriftKind::VersionMismatch,
+                    Some("^1.0.1"),
+                    Some("1.0.2"),
+                ),
+                "deps-findings/npm/version-mismatch/serde/^1.0.1/1.0.2",
+                "serde 1.0.2: version-mismatch with ^1.0.1",
+            ),
+            (
+                "a lock-only finding names the locked version",
+                drift("serde", DriftKind::LockOnly, None, Some("1.0.2")),
+                "deps-findings/npm/lock-only/serde/1.0.2",
+                "serde 1.0.2: lock-only",
+            ),
+            (
+                "a manifest-only finding names the requirement",
+                drift("serde", DriftKind::ManifestOnly, Some("^1.0.1"), None),
+                "deps-findings/npm/manifest-only/serde/^1.0.1",
+                "serde ^1.0.1: manifest-only",
+            ),
+            (
+                "a scoped package stays one segment",
+                drift(
+                    "@scope/pkg",
+                    DriftKind::VersionMismatch,
+                    Some("^2.0.0"),
+                    Some("1.0.0"),
+                ),
+                "deps-findings/npm/version-mismatch/@scope%2Fpkg/^2.0.0/1.0.0",
+                "@scope/pkg 1.0.0: version-mismatch with ^2.0.0",
+            ),
+            (
+                "a requirement holding a slash stays one segment",
+                drift("a", DriftKind::ManifestOnly, Some("github:o/r"), None),
+                "deps-findings/npm/manifest-only/a/github:o%2Fr",
+                "a github:o/r: manifest-only",
+            ),
+        ];
+        let artifact = ArtifactRef::new("github.com/hylla-io/deps-fixture", "main").unwrap();
+        let mut wrong = Vec::new();
+        for (name, drift, id_suffix, display) in cases {
+            let store = SqliteStorage::open_in_memory().await.expect("open");
+            store.ensure_schema().await.expect("ensure_schema");
+            land_drift_findings(
+                &store,
+                &artifact,
+                Snapshot::new(1),
+                &"package.json".into(),
+                std::slice::from_ref(&drift),
+                &HashMap::new(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let nodes: Vec<Node> = store
+                .nodes(NodeQuery {
+                    scope: Some(Scope::Artifact(artifact.clone())),
+                    ..Default::default()
+                })
+                .map(|node| node.expect("read node"))
+                .collect()
+                .await;
+            let [node] = nodes.as_slice() else {
+                panic!("{name}: one node, got {nodes:?}");
+            };
+            let reason = drift_reason(&drift);
+            for (field, got, want) in [
+                (
+                    "id",
+                    node.core.id.as_str(),
+                    format!("{artifact}/{id_suffix}"),
+                ),
+                ("name", node.core.name.as_str(), display.to_string()),
+                (
+                    "content",
+                    node.core.content.as_deref().unwrap_or("<none>"),
+                    reason,
+                ),
+            ] {
+                if got != want {
+                    wrong.push(format!("{name}: {field} is {got:?}, want {want:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
