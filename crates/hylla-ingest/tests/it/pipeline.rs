@@ -1193,7 +1193,7 @@ async fn open_link_edges(
             };
             (
                 (name(&e.from), name(&e.to)),
-                e.version.version_start.value(),
+                e.version.snapshot_start.value(),
             )
         })
         .collect()
