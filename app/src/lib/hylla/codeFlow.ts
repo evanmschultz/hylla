@@ -18,11 +18,15 @@ export interface CodeFlowNode {
   readonly name: string;
   /** Its column: below zero up from the focus, above zero down from it. */
   readonly column: number;
-  /** The node it was first reached from; null for the focus. */
+  /**
+   * The node this one was reached through; it is one hop nearer the focus on
+   * this node's side, and it may be shown in a column of the other side.
+   * Null for the focus.
+   */
   readonly via: string | null;
-  /** More edges lead up from it than the answer holds. */
+  /** The edge cap stopped a read of its incoming edges; an edge into it may be missing. */
   readonly more_up: boolean;
-  /** More edges lead down from it than the answer holds. */
+  /** The edge cap stopped a read of its outgoing edges; an edge out of it may be missing. */
   readonly more_down: boolean;
 }
 
@@ -48,15 +52,15 @@ export interface CodeFlowCappedHub {
 
 /** What the walk's bounds cut; all zero, false and empty when the answer is whole. */
 export interface CodeFlowTruncation {
-  /** A node at the up side's hop limit still had an edge to follow. */
+  /** More nodes lie past the up side's hops, or past the edge cap at its last hop. */
   readonly depth_limited_up: boolean;
-  /** A node at the down side's hop limit still had an edge to follow. */
+  /** More nodes lie past the down side's hops, or past the edge cap at its last hop. */
   readonly depth_limited_down: boolean;
-  /** Nodes the node limit kept out, at least. */
+  /** Nodes within the hops that the node limit kept out, at least. */
   readonly nodes_cut: number;
-  /** Edges to those nodes, at least. */
+  /** Pairs of a shown node and one of those nodes joined by an edge, at least. */
   readonly edges_cut: number;
-  /** Each node and side the edge cap stopped, the down walk's first. */
+  /** Each node and side the edge cap stopped: by hop, the down side first in a hop. */
   readonly capped_hubs: readonly CodeFlowCappedHub[];
 }
 

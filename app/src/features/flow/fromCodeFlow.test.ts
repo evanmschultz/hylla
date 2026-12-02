@@ -300,6 +300,25 @@ describe("fromCodeFlow", () => {
     ).toEqual(["1 node · 0 edges", "This node has no edges."]);
   });
 
+  it("lays out an edge to a node reached through a box on the other side", () => {
+    // f calls x and x calls f, so x is a callee; z calls x, so the up side
+    // walked on through x and put z two hops up, its via x at column 1.
+    const input = fromCodeFlow(
+      answer(
+        [node("z", -2, { via: "x" }), node("f", 0), node("x", 1)],
+        [calls("f", "x"), calls("x", "f"), calls("z", "x")],
+      ),
+    );
+    const laid = levelLayout(input.graph);
+    expect([...laid.level]).toEqual([0, 2, 3]);
+    expect([...laid.route]).toEqual([
+      EdgeRoute.routed,
+      EdgeRoute.reversed,
+      EdgeRoute.routed,
+    ]);
+    expect([...laid.brokenEdges]).toEqual([]);
+  });
+
   it("lays a code cycle out in the column order, the back edge drawn against the flow", () => {
     // u calls f, f calls g, g calls u: the core put them at -1, 0 and 1.
     const input = fromCodeFlow(

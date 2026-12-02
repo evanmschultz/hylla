@@ -142,12 +142,19 @@ pub struct FlowNode {
     pub name: String,
     /// Hops from the focus: below zero up, above zero down, zero for the focus.
     pub column: i32,
-    /// The node one column nearer the focus, on the same side, that this one was
-    /// first reached from; `None` for the focus.
+    /// The node this one was reached through; it is one hop nearer the focus on
+    /// this node's side, and it may be shown in a column of the other side.
+    /// `None` for the focus.
     pub via: Option<NodeId>,
-    /// The walk stopped reading this node's incoming edges at the edge cap.
+    /// This node is an up capped hub ([`FlowTruncation::capped_hubs`]): the edge
+    /// cap stopped a read of its incoming edges, so an edge into it may be
+    /// missing. A node read only at the up side's hop limit is not marked:
+    /// `depth_limited_up` says more lies past it.
     pub more_up: bool,
-    /// The walk stopped reading this node's outgoing edges at the edge cap.
+    /// This node is a down capped hub: the edge cap stopped a read of its
+    /// outgoing edges, so an edge out of it may be missing. A node read only at
+    /// the down side's hop limit is not marked: `depth_limited_down` says more
+    /// lies past it.
     pub more_down: bool,
 }
 
@@ -188,22 +195,26 @@ pub struct FlowCappedHub {
 /// What the bounds cut. All zero, `false` and empty means the flow is whole.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FlowTruncation {
-    /// A node at the up side's hop limit still had an edge to a node not shown,
-    /// or more incoming edges than the edge cap.
+    /// A node at the up side's hop limit has an incoming edge from a node that
+    /// is neither shown nor cut, or more incoming edges than the edge cap.
     pub depth_limited_up: bool,
-    /// A node at the down side's hop limit still had an edge to a node not
-    /// shown, or more outgoing edges than the edge cap.
+    /// A node at the down side's hop limit has an outgoing edge to a node that
+    /// is neither shown nor cut, or more outgoing edges than the edge cap.
     pub depth_limited_down: bool,
-    /// Distinct nodes the node limit kept out of the flow; none of them is shown.
-    /// A lower bound: a cut node is never expanded.
+    /// Distinct nodes within a side's hops of the focus, through shown nodes,
+    /// that the node limit kept out of the flow; none of them is shown. A lower
+    /// bound: a cut node is never expanded.
     pub nodes_cut: usize,
-    /// Edges from a shown node to a node the node limit kept out. A lower bound,
-    /// for the same reason.
+    /// Ordered pairs of a shown node and a cut node joined by an edge of the
+    /// mode, each pair once, as the answer draws edges. A lower bound, for the
+    /// same reason.
     pub edges_cut: usize,
-    /// Each node and side whose edges the edge cap stopped reading while the walk
-    /// went on past the node, in the order met, the down side first within a hop.
-    /// A node at its side's hop limit is never one: that side's `depth_limited_*`
-    /// flag says more lies beyond it.
+    /// Each node and side whose edges the edge cap stopped reading where an edge
+    /// past the cap could join shown nodes or lead to a node within the hops: a
+    /// node the walk went on past, in the order met, the down side first within
+    /// a hop; then a node of the read for caller-to-callee edges, by id. A node
+    /// read only at its side's hop limit is not one: that side's
+    /// `depth_limited_*` flag says more lies beyond it.
     pub capped_hubs: Vec<FlowCappedHub>,
 }
 
@@ -229,20 +240,40 @@ pub struct FlowView {
 /// each hop, and a node is shown once, in the first column that reaches it. So a
 /// node both sides reach sits in the column nearer the focus, and on a tie in the
 /// down column, and a direct recursion shows the other node once, as a callee.
-/// A side never walks on through a node the other side shows, so a node's `via`
-/// is always one column nearer the focus on its own side; what lies past such a
-/// node on the first side is not shown.
+///
+/// A side walks on through a node the other side shows: it does not show that
+/// node again, but reads its edges in its own direction and places the nodes
+/// past it in its own columns, by its own hop count. So a node's `via` is the
+/// node this one was reached through; it is one hop nearer the focus on this
+/// node's side, and it may be shown in a column of the other side.
+///
+/// After the walk, each side is walked again over the shown nodes alone, to
+/// find what the bounds cut: a node within the side's hops that is not shown is
+/// counted cut, and a node past the side's last hop that is not shown sets that
+/// side's `depth_limited_*` flag. So a truncation of all zero, `false` and
+/// empty means every node within the hops is shown.
 ///
 /// The node limit is shared. Each side first has half of the nodes after the
-/// focus, the odd one going down; a side the half cut then takes what the other
-/// side left unused, in a second pass, and the answer never holds more than
-/// `max_nodes`. The second pass reads no edge or node row twice: every read is
-/// kept for the whole call.
+/// focus, the odd one going down. While one side's limit cut a node and the
+/// other side left room, the walk runs again with that room handed over, at
+/// most [`MAX_ROOM_PASSES`] walks in all; the answer is the walk that showed
+/// the most nodes, the first on a tie. No answer holds more than `max_nodes`.
 ///
 /// Every stored edge of the mode between two shown nodes is in the answer,
 /// except one past a node's edge cap. The walk reads the edges of each node on
 /// its side; one more read per node on the smaller side finds the edges from a
-/// caller straight to a callee, which neither side's own reads meet.
+/// caller straight to a callee, which neither side's own reads meet. Where that
+/// read stops at the edge cap, the node's `more_*` flag on that side is set and
+/// it is a capped hub, since an edge to a shown node may lie past the cap.
+///
+/// Every read is kept for the whole call, so no edge or node row is read twice,
+/// whichever walk asks. The rows read: each node that any walk shows is read at
+/// most once in each direction, at most `max_edges_per_node + 1` edge rows a
+/// read; one node label row is read for the focus and for each distinct far end
+/// of an edge kept, each id once. With R the nodes any walk shows (R is at most
+/// [`MAX_ROOM_PASSES`] times `max_nodes`), that is at most
+/// `2 * R * (max_edges_per_node + 1)` edge rows and `1 + 2 * R * max_edges_per_node`
+/// label rows. No read is a read of the scope.
 ///
 /// # Errors
 /// Propagates any [`hylla_storage::StorageError`] from a node or edge read.
@@ -289,22 +320,34 @@ pub async fn flow_view(
         },
     ];
     let others = bounds.max_nodes.get() as usize - 1;
-    let caps = match (bounds.hops_down > 0, bounds.hops_up > 0) {
+    let mut caps = match (bounds.hops_down > 0, bounds.hops_up > 0) {
         (true, true) => [others - others / 2, others / 2],
         (true, false) => [others, 0],
         (false, _) => [0, others],
     };
-    let mut pass = walk(&mut reads, focus, &sides, caps).await?;
-    let second = if pass.starved(DOWN) && pass.used[UP] < caps[UP] {
-        Some([others - pass.used[UP], pass.used[UP]])
-    } else if pass.starved(UP) && pass.used[DOWN] < caps[DOWN] {
-        Some([pass.used[DOWN], others - pass.used[DOWN]])
-    } else {
-        None
-    };
-    if let Some(caps) = second {
-        pass = walk(&mut reads, focus, &sides, caps).await?;
+    let mut tried = vec![caps];
+    let mut best: Option<(Pass, Audit)> = None;
+    loop {
+        let pass = walk(&mut reads, focus, &sides, caps).await?;
+        let audit = audit(&mut reads, focus, &sides, &pass.shown).await?;
+        let next = hand_out(caps, &pass, &audit);
+        if best
+            .as_ref()
+            .is_none_or(|(kept, _)| pass.shown.len() > kept.shown.len())
+        {
+            best = Some((pass, audit));
+        }
+        match next {
+            Some(next) if tried.len() < MAX_ROOM_PASSES && !tried.contains(&next) => {
+                tried.push(next);
+                caps = next;
+            }
+            _ => break,
+        }
     }
+    let Some((pass, mut audit)) = best else {
+        return Ok(FlowView::missing(focus.clone()));
+    };
 
     // An edge from a caller to a callee is an outgoing edge of an up node and an
     // incoming edge of a down node, so neither side's own reads meet it.
@@ -316,32 +359,34 @@ pub async fn flow_view(
             Ordering::Equal => {}
         }
     }
-    if ups.len() <= downs.len() {
-        reads.read(&ups, true).await?;
+    let (mut across, outgoing, side) = if ups.len() <= downs.len() {
+        (ups, true, FlowSide::Down)
     } else {
-        reads.read(&downs, false).await?;
+        (downs, false, FlowSide::Up)
+    };
+    across.sort();
+    reads.read(&across, outgoing).await?;
+    for id in &across {
+        let Some(read) = reads.get(id, outgoing) else {
+            continue;
+        };
+        if read.more
+            && !audit
+                .capped
+                .iter()
+                .any(|hub| hub.id == *id && hub.side == side)
+        {
+            audit.capped.push(FlowCappedHub {
+                id: id.clone(),
+                side,
+                shown: read.edges.len(),
+            });
+        }
     }
 
-    let mut truncation = FlowTruncation {
-        depth_limited_up: pass.depth_limited[UP],
-        depth_limited_down: pass.depth_limited[DOWN],
-        ..FlowTruncation::default()
-    };
-    let cut: HashSet<&NodeId> = pass
-        .refused
-        .iter()
-        .flatten()
-        .filter(|id| !pass.shown.contains_key(*id))
-        .collect();
-    truncation.nodes_cut = cut.len();
-    truncation.edges_cut = pass
-        .refused_edges
-        .iter()
-        .filter(|id| cut.contains(id))
-        .count();
     let (more_up, more_down) = (
-        capped_ids(&pass.capped, FlowSide::Up),
-        capped_ids(&pass.capped, FlowSide::Down),
+        capped_ids(&audit.capped, FlowSide::Up),
+        capped_ids(&audit.capped, FlowSide::Down),
     );
 
     let mut nodes: Vec<FlowNode> = pass
@@ -370,7 +415,14 @@ pub async fn flow_view(
                 pass.shown.contains_key(&edge.from) && pass.shown.contains_key(&edge.to)
             }),
     );
-    truncation.capped_hubs = pass.capped;
+    let cut: HashSet<&NodeId> = audit.cut.iter().flatten().collect();
+    let truncation = FlowTruncation {
+        depth_limited_up: audit.depth_limited[UP],
+        depth_limited_down: audit.depth_limited[DOWN],
+        nodes_cut: cut.len(),
+        edges_cut: audit.cut_pairs.len(),
+        capped_hubs: audit.capped,
+    };
 
     Ok(FlowView {
         focus: focus.clone(),
@@ -380,6 +432,10 @@ pub async fn flow_view(
         missing_focus: false,
     })
 }
+
+/// The most walks one flow runs to hand room under the node limit from one side
+/// to the other; each walk after the first reads only rows no walk read before.
+pub const MAX_ROOM_PASSES: usize = 4;
 
 const DOWN: usize = 0;
 const UP: usize = 1;
@@ -403,7 +459,7 @@ struct SideRead {
 }
 
 /// Every edge and node read of one flow, each node and direction read once,
-/// whichever pass asks for it.
+/// whichever walk asks for it.
 struct Reads<'a> {
     storage: &'a dyn Storage,
     scope: &'a Scope,
@@ -415,8 +471,10 @@ struct Reads<'a> {
 }
 
 impl Reads<'_> {
-    /// Reads the edges of each of `nodes` in one direction, unless already read.
+    /// Reads the edges of each of `nodes` in one direction, unless already read,
+    /// and learns which far ends are present at the pin.
     async fn read(&mut self, nodes: &[NodeId], outgoing: bool) -> Result<(), SearchError> {
+        let mut reached = Vec::new();
         for node in nodes {
             let key = (node.clone(), outgoing);
             if self.done.contains_key(&key) {
@@ -432,9 +490,10 @@ impl Reads<'_> {
                 self.cap,
             )
             .await?;
+            reached.extend(edges.iter().map(|edge| far_end(edge, outgoing).clone()));
             self.done.insert(key, SideRead { edges, more });
         }
-        Ok(())
+        self.learn(&reached).await
     }
 
     /// Learns which of `ids` are present at the pin, each id read once.
@@ -446,6 +505,10 @@ impl Reads<'_> {
 
     fn get(&self, node: &NodeId, outgoing: bool) -> Option<&SideRead> {
         self.done.get(&(node.clone(), outgoing))
+    }
+
+    fn present(&self, node: &NodeId) -> bool {
+        self.presence.present.contains_key(node)
     }
 }
 
@@ -469,34 +532,47 @@ struct Placed {
     via: Option<NodeId>,
 }
 
-/// One walk of both sides under one pair of node caps.
+/// One walk of both sides under one pair of node caps: what it shows.
 #[derive(Default)]
 struct Pass {
     shown: HashMap<NodeId, Placed>,
     /// Nodes each side showed, the focus not counted.
     used: [usize; 2],
-    /// Nodes each side's cap kept out.
-    refused: [HashSet<NodeId>; 2],
-    /// The far end of each edge a cap refused, once per edge.
-    refused_edges: Vec<NodeId>,
+}
+
+/// What the bounds cut from one walk, found by walking each side again over
+/// the shown nodes alone.
+#[derive(Default)]
+struct Audit {
+    /// Nodes within each side's hops that are not shown.
+    cut: [HashSet<NodeId>; 2],
+    /// Each (from, to) pair of an edge between a shown node and a cut one.
+    cut_pairs: HashSet<(NodeId, NodeId)>,
     depth_limited: [bool; 2],
     capped: Vec<FlowCappedHub>,
 }
 
-impl Pass {
-    /// The side's cap kept out a node no side shows.
-    fn starved(&self, side: usize) -> bool {
-        self.refused[side]
-            .iter()
-            .any(|id| !self.shown.contains_key(id))
+/// The caps of the next walk: the room the other side left goes to a side whose
+/// limit cut a node, when the other side's cut nothing. `None` when no room
+/// can move.
+fn hand_out(caps: [usize; 2], pass: &Pass, audit: &Audit) -> Option<[usize; 2]> {
+    for (side, other) in [(DOWN, UP), (UP, DOWN)] {
+        if !audit.cut[side].is_empty()
+            && audit.cut[other].is_empty()
+            && pass.used[other] < caps[other]
+        {
+            let mut next = [0; 2];
+            next[other] = pass.used[other];
+            next[side] = caps[side] + caps[other] - pass.used[other];
+            return Some(next);
+        }
     }
+    None
 }
 
-/// Walks both sides from `focus`, one hop at a time, the down side first.
-///
-/// A node at a side's last hop is read too, for its edges to shown nodes and to
-/// learn whether more lies past the hop limit; that is the side's
-/// `depth_limited_*` flag, never a capped hub.
+/// Walks both sides from `focus`, one hop at a time, the down side first, and
+/// places the nodes it shows. A side walks on through a node the other side
+/// shows. Only the nodes a side expands are read; the audit reads the last hop.
 async fn walk(
     reads: &mut Reads<'_>,
     focus: &NodeId,
@@ -511,6 +587,10 @@ async fn walk(
             via: None,
         },
     );
+    let mut seen: [HashSet<NodeId>; 2] = [
+        HashSet::from([focus.clone()]),
+        HashSet::from([focus.clone()]),
+    ];
     let mut frontiers: [Vec<NodeId>; 2] = sides.map(|side| {
         if side.hops > 0 {
             vec![focus.clone()]
@@ -520,52 +600,35 @@ async fn walk(
     });
     let mut depth = 0u32;
     while frontiers.iter().any(|frontier| !frontier.is_empty()) {
+        // A node a side's cap refused that the other side then shows in the same
+        // hop is walked through, as if it had been shown when met.
+        let mut refused: [Vec<NodeId>; 2] = [Vec::new(), Vec::new()];
         for s in [DOWN, UP] {
             let frontier = std::mem::take(&mut frontiers[s]);
             if frontier.is_empty() {
                 continue;
             }
             let side = sides[s];
-            let expanding = depth < side.hops;
+            let goes_on = depth + 1 < side.hops;
             reads.read(&frontier, side.outgoing).await?;
-            let reached: Vec<NodeId> = frontier
-                .iter()
-                .filter_map(|node| reads.get(node, side.outgoing))
-                .flat_map(|read| &read.edges)
-                .map(|edge| far_end(edge, side.outgoing).clone())
-                .collect();
-            reads.learn(&reached).await?;
             let column = side.sign * i32::try_from(depth + 1).unwrap_or(i32::MAX);
             let mut next = Vec::new();
             for node in &frontier {
                 let Some(read) = reads.get(node, side.outgoing) else {
                     continue;
                 };
-                if read.more {
-                    if expanding {
-                        pass.capped.push(FlowCappedHub {
-                            id: node.clone(),
-                            side: side.name,
-                            shown: read.edges.len(),
-                        });
-                    } else {
-                        pass.depth_limited[s] = true;
-                    }
-                }
                 for edge in &read.edges {
                     let neighbour = far_end(edge, side.outgoing);
-                    if !reads.presence.present.contains_key(neighbour)
-                        || pass.shown.contains_key(neighbour)
-                    {
+                    if !reads.present(neighbour) || seen[s].contains(neighbour) {
                         continue;
                     }
-                    if !expanding {
-                        pass.depth_limited[s] = true;
+                    if pass.shown.contains_key(neighbour) {
+                        seen[s].insert(neighbour.clone());
+                        next.push(neighbour.clone());
                         continue;
                     }
                     if pass.used[s] >= caps[s] {
-                        pass.refused[s].insert(neighbour.clone());
-                        pass.refused_edges.push(neighbour.clone());
+                        refused[s].push(neighbour.clone());
                         continue;
                     }
                     pass.used[s] += 1;
@@ -576,16 +639,112 @@ async fn walk(
                             via: Some(node.clone()),
                         },
                     );
+                    seen[s].insert(neighbour.clone());
                     next.push(neighbour.clone());
                 }
             }
-            if expanding {
+            if goes_on {
                 frontiers[s] = next;
+            }
+        }
+        for s in [DOWN, UP] {
+            if depth + 1 >= sides[s].hops {
+                continue;
+            }
+            for neighbour in std::mem::take(&mut refused[s]) {
+                if pass.shown.contains_key(&neighbour) && seen[s].insert(neighbour.clone()) {
+                    frontiers[s].push(neighbour);
+                }
             }
         }
         depth += 1;
     }
     Ok(pass)
+}
+
+/// Walks each side again from `focus` over the `shown` nodes alone, one hop
+/// at a time, the down side first, and finds what the bounds cut: a node within
+/// the side's hops not shown is cut; a node past the last hop not shown, and
+/// not cut on either side, sets the side's `depth_limited_*` flag, as does a
+/// read at the last hop that stopped at the edge cap. A read the edge cap
+/// stopped before the last hop is a capped hub.
+async fn audit(
+    reads: &mut Reads<'_>,
+    focus: &NodeId,
+    sides: &[Side; 2],
+    shown: &HashMap<NodeId, Placed>,
+) -> Result<Audit, SearchError> {
+    let mut audit = Audit::default();
+    let mut seen: [HashSet<NodeId>; 2] = [
+        HashSet::from([focus.clone()]),
+        HashSet::from([focus.clone()]),
+    ];
+    let mut frontiers: [Vec<NodeId>; 2] = sides.map(|side| {
+        if side.hops > 0 {
+            vec![focus.clone()]
+        } else {
+            Vec::new()
+        }
+    });
+    // Each (side, from, to) of an edge from a node at its side's last hop to a
+    // node not shown; judged once every cut is known.
+    let mut past: Vec<(usize, (NodeId, NodeId), NodeId)> = Vec::new();
+    let mut depth = 0u32;
+    while frontiers.iter().any(|frontier| !frontier.is_empty()) {
+        for s in [DOWN, UP] {
+            let frontier = std::mem::take(&mut frontiers[s]);
+            if frontier.is_empty() {
+                continue;
+            }
+            let side = sides[s];
+            let within = depth < side.hops;
+            reads.read(&frontier, side.outgoing).await?;
+            let mut next = Vec::new();
+            for node in &frontier {
+                let Some(read) = reads.get(node, side.outgoing) else {
+                    continue;
+                };
+                if read.more {
+                    if within {
+                        audit.capped.push(FlowCappedHub {
+                            id: node.clone(),
+                            side: side.name,
+                            shown: read.edges.len(),
+                        });
+                    } else {
+                        audit.depth_limited[s] = true;
+                    }
+                }
+                for edge in &read.edges {
+                    let neighbour = far_end(edge, side.outgoing);
+                    if !reads.present(neighbour) {
+                        continue;
+                    }
+                    let pair = (edge.from.clone(), edge.to.clone());
+                    if shown.contains_key(neighbour) {
+                        if within && seen[s].insert(neighbour.clone()) {
+                            next.push(neighbour.clone());
+                        }
+                    } else if within {
+                        audit.cut[s].insert(neighbour.clone());
+                        audit.cut_pairs.insert(pair);
+                    } else {
+                        past.push((s, pair, neighbour.clone()));
+                    }
+                }
+            }
+            frontiers[s] = next;
+        }
+        depth += 1;
+    }
+    for (s, pair, neighbour) in past {
+        if audit.cut.iter().any(|cut| cut.contains(&neighbour)) {
+            audit.cut_pairs.insert(pair);
+        } else {
+            audit.depth_limited[s] = true;
+        }
+    }
+    Ok(audit)
 }
 
 impl FlowView {
@@ -1307,43 +1466,297 @@ mod tests {
         }
     }
 
-    /// A node the up side reaches nearer than the down side sits up, and the down
-    /// side does not walk on through it: x sits at -1, and y, a callee of x only,
-    /// is not shown, so no column is skipped and every `via` is one column nearer
-    /// the focus on its own side.
+    /// Each node as (name, column, the name of its via).
+    fn placed(view: &FlowView) -> Vec<(String, i32, Option<String>)> {
+        view.nodes
+            .iter()
+            .map(|n| (n.name.clone(), n.column, n.via.as_ref().map(short)))
+            .collect()
+    }
+
+    fn at(name: &str, column: i32, via: Option<&str>) -> (String, i32, Option<String>) {
+        (name.to_string(), column, via.map(String::from))
+    }
+
+    /// A side walks on through a node the other side shows: the node is shown
+    /// once, and the nodes past it sit in the walking side's columns by its own
+    /// hop count, their `via` in a column of the other side. What the hops
+    /// still leave out sets that side's `depth_limited_*` flag; else the
+    /// truncation is all zero, which means whole.
     #[tokio::test]
-    async fn a_node_shown_up_is_not_walked_through_on_the_down_side() {
-        let [focus, a, x, y] = ["focus", "a", "x", "y"].map(node);
-        let edges = vec![
-            calls(&focus, &a),
-            calls(&a, &x),
-            calls(&x, &focus),
-            calls(&x, &y),
+    async fn a_side_walks_on_through_a_node_the_other_side_shows() {
+        let [f, x, z, a, y] = ["f", "x", "z", "a", "y"].map(node);
+        let up_through = vec![calls(&f, &x), calls(&x, &f), calls(&z, &x)];
+        let down_through = vec![calls(&f, &a), calls(&a, &x), calls(&x, &f), calls(&x, &y)];
+        let cases = [
+            (
+                "recursion: x is a callee, and z, x's caller, sits two hops up",
+                up_through.clone(),
+                (2, 1),
+                vec![
+                    at("z", -2, Some("x")),
+                    at("f", 0, None),
+                    at("x", 1, Some("f")),
+                ],
+                owned(&[("f", "x"), ("x", "f"), ("z", "x")]),
+                FlowTruncation::default(),
+            ),
+            (
+                "recursion, one hop up: z lies past the up side's hops",
+                up_through,
+                (1, 1),
+                vec![at("f", 0, None), at("x", 1, Some("f"))],
+                owned(&[("f", "x"), ("x", "f")]),
+                FlowTruncation {
+                    depth_limited_up: true,
+                    ..FlowTruncation::default()
+                },
+            ),
+            (
+                "x is a caller, and y, x's callee, sits three hops down",
+                down_through.clone(),
+                (1, 3),
+                vec![
+                    at("x", -1, Some("f")),
+                    at("f", 0, None),
+                    at("a", 1, Some("f")),
+                    at("y", 3, Some("x")),
+                ],
+                owned(&[("a", "x"), ("f", "a"), ("x", "f"), ("x", "y")]),
+                FlowTruncation::default(),
+            ),
+            (
+                "two hops down: y lies past the down side's hops",
+                down_through,
+                (1, 2),
+                vec![
+                    at("x", -1, Some("f")),
+                    at("f", 0, None),
+                    at("a", 1, Some("f")),
+                ],
+                owned(&[("a", "x"), ("f", "a"), ("x", "f")]),
+                FlowTruncation {
+                    depth_limited_down: true,
+                    ..FlowTruncation::default()
+                },
+            ),
         ];
-        let storage = store(vec![focus.clone(), a, x, y], edges).await;
-        let mut request = ask(&focus);
-        request.hops_down = Some(3);
-        request.hops_up = Some(1);
+        for (case, edges, (hops_up, hops_down), want_nodes, want_edges, want_cut) in cases {
+            let storage = store(
+                vec![f.clone(), x.clone(), z.clone(), a.clone(), y.clone()],
+                edges,
+            )
+            .await;
+            let mut request = ask(&f);
+            request.hops_up = Some(hops_up);
+            request.hops_down = Some(hops_down);
+
+            let view = flow(&storage, &request).await;
+
+            assert_eq!(placed(&view), want_nodes, "{case}");
+            assert_eq!(pairs(&view), want_edges, "{case}");
+            assert_eq!(view.truncation, want_cut, "{case}");
+        }
+    }
+
+    /// A node a side's limit refused, shown by the other side only at a later
+    /// hop, is one the refusing side could not walk on through in time; what
+    /// lies past it within that side's hops is counted cut, never left out
+    /// silently. l is f's callee and, through p, its caller two hops up; q,
+    /// l's callee, is two hops down and has no room.
+    #[tokio::test]
+    async fn a_node_past_one_the_limit_refused_and_the_other_side_shows_is_counted_cut() {
+        let [f, a, b, l, q, p] = ["f", "a", "b", "l", "q", "p"].map(node);
+        let edges = vec![
+            calls(&f, &a),
+            calls(&f, &b),
+            calls(&f, &l),
+            calls(&l, &q),
+            calls(&p, &f),
+            calls(&l, &p),
+        ];
+        let storage = store(vec![f.clone(), a, b, l, q, p], edges).await;
+        let mut request = ask(&f);
+        request.hops_up = Some(2);
+        request.hops_down = Some(2);
+        request.max_nodes = Some(5);
 
         let view = flow(&storage, &request).await;
 
-        let placed: Vec<(String, i32, Option<String>)> = view
-            .nodes
-            .iter()
-            .map(|n| (n.name.clone(), n.column, n.via.as_ref().map(short)))
-            .collect();
         assert_eq!(
-            placed,
+            placed(&view),
             vec![
-                ("x".into(), -1, Some("focus".into())),
-                ("focus".into(), 0, None),
-                ("a".into(), 1, Some("focus".into())),
+                at("l", -2, Some("p")),
+                at("p", -1, Some("f")),
+                at("f", 0, None),
+                at("a", 1, Some("f")),
+                at("b", 1, Some("f")),
             ]
         );
         assert_eq!(
-            pairs(&view),
-            owned(&[("a", "x"), ("focus", "a"), ("x", "focus")])
+            view.truncation,
+            FlowTruncation {
+                nodes_cut: 1,
+                edges_cut: 1,
+                ..FlowTruncation::default()
+            },
+            "q only, and the edge l to q"
         );
+    }
+
+    /// Room the other side left goes to a side whose limit cut a node, walk
+    /// after walk, until nothing is cut: four callees and a callee that also
+    /// calls the focus fill a limit of five, and so does the mirror. The walks
+    /// after the first read no row twice.
+    #[tokio::test]
+    async fn room_under_the_node_limit_is_handed_on_until_nothing_is_cut() {
+        let [f, a, b, l, m] = ["f", "a", "b", "l", "m"].map(node);
+        let cases = [
+            (
+                "f calls a, b, l, m; l calls f",
+                vec![
+                    calls(&f, &a),
+                    calls(&f, &b),
+                    calls(&f, &l),
+                    calls(&f, &m),
+                    calls(&l, &f),
+                ],
+                vec![("f", 0), ("a", 1), ("b", 1), ("l", 1), ("m", 1)],
+            ),
+            (
+                "a, b, l, m call f; f calls l",
+                vec![
+                    calls(&a, &f),
+                    calls(&b, &f),
+                    calls(&l, &f),
+                    calls(&m, &f),
+                    calls(&f, &l),
+                ],
+                vec![("a", -1), ("b", -1), ("m", -1), ("f", 0), ("l", 1)],
+            ),
+        ];
+        for (case, edges, want) in cases {
+            let storage = CountingNodeRows::new(
+                store(
+                    vec![f.clone(), a.clone(), b.clone(), l.clone(), m.clone()],
+                    edges,
+                )
+                .await,
+            );
+            let mut request = ask(&f);
+            request.max_nodes = Some(5);
+
+            let view = flow(&storage, &request).await;
+
+            let want: Vec<(String, i32)> = want
+                .into_iter()
+                .map(|(name, column)| (name.to_string(), column))
+                .collect();
+            assert_eq!(columns(&view), want, "{case}");
+            assert_eq!(view.truncation, FlowTruncation::default(), "{case}");
+            assert_eq!(storage.node_rows.load(Ordering::SeqCst), 5, "{case}");
+            assert_eq!(
+                storage.edge_rows.load(Ordering::SeqCst),
+                7,
+                "{case}: four and one at the focus, one each way at l"
+            );
+        }
+    }
+
+    /// The read for caller-to-callee edges stops at the edge cap like any other,
+    /// and says so: u, f's caller, calls sixty nodes, f's callee zed past the
+    /// first forty by id, so the edge u to zed is not read, and u is a down
+    /// capped hub with its `more_down` flag set.
+    #[tokio::test]
+    async fn a_capped_read_for_caller_to_callee_edges_is_reported() {
+        let [u, f, zed] = ["u", "focus", "zed"].map(node);
+        let others: Vec<Node> = (0..58).map(|i| node(&format!("aa-{i:02}"))).collect();
+        let mut edges = vec![calls(&u, &f), calls(&f, &zed), calls(&u, &zed)];
+        edges.extend(others.iter().map(|other| calls(&u, other)));
+        let mut nodes = vec![u.clone(), f.clone(), zed];
+        nodes.extend(others);
+        let storage = store(nodes, edges).await;
+
+        let view = flow(&storage, &ask(&f)).await;
+
+        assert_eq!(pairs(&view), owned(&[("focus", "zed"), ("u", "focus")]));
+        assert_eq!(
+            view.truncation.capped_hubs,
+            vec![FlowCappedHub {
+                id: u.core.id.clone(),
+                side: FlowSide::Down,
+                shown: 40,
+            }]
+        );
+        let flags: Vec<(String, bool, bool)> = view
+            .nodes
+            .iter()
+            .map(|n| (n.name.clone(), n.more_up, n.more_down))
+            .collect();
+        assert_eq!(
+            flags,
+            vec![
+                ("u".into(), false, true),
+                ("focus".into(), false, false),
+                ("zed".into(), false, false),
+            ]
+        );
+    }
+
+    /// `depth_limited_*` says only that a node not shown and not cut lies past
+    /// the hops: a node past the down side's last hop that the up side shows
+    /// sets nothing, and one past it that the node limit kept out within the
+    /// hops is a cut edge.
+    #[tokio::test]
+    async fn depth_limited_is_set_only_for_a_node_neither_shown_nor_cut() {
+        let [f, d, u, x, a, n] = ["f", "d", "u", "x", "a", "n"].map(node);
+        let cases = [
+            (
+                "x is past d, the down side's last hop, and two hops up",
+                vec![calls(&f, &d), calls(&u, &f), calls(&x, &u), calls(&d, &x)],
+                (2, 1, None),
+                vec![("x", -2), ("u", -1), ("f", 0), ("d", 1)],
+                FlowTruncation::default(),
+            ),
+            (
+                "n is past a, the last hop, and a callee the limit kept out",
+                vec![calls(&f, &a), calls(&f, &n), calls(&a, &n)],
+                (0, 1, Some(2)),
+                vec![("f", 0), ("a", 1)],
+                FlowTruncation {
+                    nodes_cut: 1,
+                    edges_cut: 2,
+                    ..FlowTruncation::default()
+                },
+            ),
+        ];
+        for (case, edges, (hops_up, hops_down, max_nodes), want, want_cut) in cases {
+            let storage = store(
+                vec![
+                    f.clone(),
+                    d.clone(),
+                    u.clone(),
+                    x.clone(),
+                    a.clone(),
+                    n.clone(),
+                ],
+                edges,
+            )
+            .await;
+            let mut request = ask(&f);
+            request.hops_up = Some(hops_up);
+            request.hops_down = Some(hops_down);
+            request.max_nodes = max_nodes;
+
+            let view = flow(&storage, &request).await;
+
+            let want: Vec<(String, i32)> = want
+                .into_iter()
+                .map(|(name, column)| (name.to_string(), column))
+                .collect();
+            assert_eq!(columns(&view), want, "{case}");
+            assert_eq!(view.truncation, want_cut, "{case}");
+        }
     }
 
     /// A node at its side's last hop with more edges than the cap is no capped
