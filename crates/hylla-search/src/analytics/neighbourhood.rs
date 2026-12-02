@@ -8,14 +8,16 @@
 //!
 //! Every bound that cuts the answer is REPORTED in [`Truncation`]: the hop limit
 //! (probed, so "stopped at the limit" and "nothing further exists" are told apart)
-//! and the node limit (with a lower bound on the nodes and edges it cut). Nothing is dropped
+//! the node limit (with a lower bound on the nodes and edges it cut), and the per-node
+//! edge cap (each hub it capped, with how many edges it showed). Nothing is dropped
 //! silently.
 //!
 //! The pin binds BOTH halves of a hop. Nodes and edges retire independently, so an
 //! open edge can point at an endpoint closed at the pin; every endpoint is admitted
-//! only if the pin's node read holds it — the shared endpoint helper, ONE scope drain
-//! per call, which also supplies each node's name, kind and veracity without a second
-//! scan.
+//! only if the pin's node read holds it. The shared endpoint helper reads the rows of
+//! the ids one level reaches, once per level and only those, so a small walk on a
+//! large scope never pays for the scope; the same read supplies each node's name,
+//! kind and veracity.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -25,7 +27,7 @@ use hylla_model::{Edge, EdgeQuery, NodeId, Scope, SnapshotPredicate, Veracity};
 use hylla_storage::Storage;
 
 use crate::SearchError;
-use crate::analytics::endpoint::{NodeLabel, open_node_labels};
+use crate::analytics::endpoint::{NodeLabel, open_node_labels_by_ids};
 
 /// Which edges a hop follows, relative to the node being expanded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +63,34 @@ pub struct TraversalBounds {
     pub max_hops: NonZeroU32,
     /// Distinct nodes returned, starts included.
     pub max_nodes: NonZeroU32,
+    /// Edge rows a hop takes from one node, per side it follows. The walk takes at
+    /// most `max_edges_per_node + 1` rows a side from a hub's edge stream, the last
+    /// only to learn that more exist; the store behind the stream fetches its rows
+    /// a chunk at a time, so it may fetch more than the walk takes. Each capped side
+    /// is reported in [`Truncation::capped_hubs`].
+    pub max_edges_per_node: NonZeroU32,
 }
+
+/// A node whose edges on one side the walk stopped reading at
+/// [`TraversalBounds::max_edges_per_node`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CappedHub {
+    /// The node.
+    pub id: NodeId,
+    /// The side whose read was capped: [`Direction::Out`] or [`Direction::In`], never
+    /// [`Direction::Both`].
+    pub side: Direction,
+    /// Edge rows the walk took and judged on that side.
+    pub shown: usize,
+    /// A LOWER BOUND on the edge rows left unread on that side. The read stops at the
+    /// first row past the cap, so this is `Some(1)`: "more", never an exact count.
+    pub more: Option<usize>,
+}
+
+/// A per-node edge cap for a caller that wants every edge of today's graphs: a node
+/// with fewer edges than this reads in full, and one with more is still bounded and
+/// reported.
+pub const WIDE_EDGE_CAP: NonZeroU32 = NonZeroU32::new(10_000).unwrap();
 
 /// One node the walk admitted.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +125,10 @@ pub struct Truncation {
     /// Followable edges from an admitted node to a cut node. A lower bound, for
     /// the same reason.
     pub edges_cut: usize,
+    /// Each node and side whose edges `max_edges_per_node` stopped reading, in the
+    /// order the walk met them. The unread edges count in neither `nodes_cut` nor
+    /// `edges_cut`.
+    pub capped_hubs: Vec<CappedHub>,
 }
 
 /// The walked neighbourhood.
@@ -118,7 +151,8 @@ pub struct Subgraph {
 /// node cut by `max_nodes` is always one at least as far out as every admitted one.
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from the node drain or an edge read.
+/// Propagates any [`hylla_storage::StorageError`] from a node label read or an edge
+/// read.
 pub async fn neighbourhood(
     storage: &dyn Storage,
     scope: &Scope,
@@ -126,13 +160,14 @@ pub async fn neighbourhood(
     starts: &[NodeId],
     bounds: &TraversalBounds,
 ) -> Result<Subgraph, SearchError> {
-    let present = open_node_labels(storage, Some(scope.clone()), Some(at)).await?;
     let max_nodes = bounds.max_nodes.get() as usize;
     let mut walk = Walk::default();
+    let mut presence = Presence::default();
+    presence.learn(storage, scope, at, starts).await?;
 
     let mut frontier = Vec::new();
     for start in starts {
-        let Some(label) = present.get(start) else {
+        let Some(label) = presence.present.get(start) else {
             if !walk.missing.contains(start) {
                 walk.missing.push(start.clone());
             }
@@ -152,12 +187,33 @@ pub async fn neighbourhood(
     let mut depth = 0u32;
     while !frontier.is_empty() {
         let expanding = depth < bounds.max_hops.get();
-        let mut next = Vec::new();
+        let mut hops = Vec::with_capacity(frontier.len());
         for node in &frontier {
-            for (edge, neighbour) in followable(storage, scope, at, node, bounds).await? {
-                if !present.contains_key(&neighbour) {
+            hops.push(
+                followable(
+                    storage,
+                    scope,
+                    at,
+                    node,
+                    bounds,
+                    &mut walk.truncation.capped_hubs,
+                )
+                .await?,
+            );
+        }
+        let reached: Vec<NodeId> = hops
+            .iter()
+            .flatten()
+            .map(|(_, neighbour)| neighbour.clone())
+            .collect();
+        presence.learn(storage, scope, at, &reached).await?;
+
+        let mut next = Vec::new();
+        for (node, hop) in frontier.iter().zip(hops) {
+            for (edge, neighbour) in hop {
+                let Some(label) = presence.present.get(&neighbour) else {
                     continue;
-                }
+                };
                 if walk.admitted.contains_key(&neighbour) {
                     walk.keep_edge(edge);
                     continue;
@@ -171,12 +227,7 @@ pub async fn neighbourhood(
                     walk.truncation.edges_cut += 1;
                     continue;
                 }
-                walk.admit(
-                    neighbour.clone(),
-                    &present[&neighbour],
-                    depth + 1,
-                    Some(node.clone()),
-                );
+                walk.admit(neighbour.clone(), label, depth + 1, Some(node.clone()));
                 walk.keep_edge(edge);
                 next.push(neighbour);
             }
@@ -197,53 +248,119 @@ pub async fn neighbourhood(
     })
 }
 
-/// Every edge a hop from `node` may follow, paired with the endpoint it reaches.
+/// What the walk knows of node presence at its pin: the label of each id found
+/// present, and each id found absent, so no id is read twice.
+#[derive(Default)]
+pub(super) struct Presence {
+    pub(super) present: HashMap<NodeId, NodeLabel>,
+    absent: HashSet<NodeId>,
+}
+
+impl Presence {
+    /// Reads the rows of every id in `ids` not judged yet, in one label read.
+    pub(super) async fn learn(
+        &mut self,
+        storage: &dyn Storage,
+        scope: &Scope,
+        at: SnapshotPredicate,
+        ids: &[NodeId],
+    ) -> Result<(), SearchError> {
+        let mut unknown = Vec::new();
+        let mut seen = HashSet::new();
+        for id in ids {
+            if !self.present.contains_key(id) && !self.absent.contains(id) && seen.insert(id) {
+                unknown.push(id.clone());
+            }
+        }
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let mut found = open_node_labels_by_ids(storage, scope, &unknown, Some(at)).await?;
+        for id in unknown {
+            match found.remove(&id) {
+                Some(label) => {
+                    self.present.insert(id, label);
+                }
+                None => {
+                    self.absent.insert(id);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The edges a hop from `node` may follow, paired with the endpoint each reaches,
+/// at most `max_edges_per_node` a side. A side with more is pushed onto `capped`.
 async fn followable(
     storage: &dyn Storage,
     scope: &Scope,
     at: SnapshotPredicate,
     node: &NodeId,
     bounds: &TraversalBounds,
+    capped: &mut Vec<CappedHub>,
 ) -> Result<Vec<(Edge, NodeId)>, SearchError> {
-    let kinds: Vec<_> = bounds
-        .edge_kinds
-        .iter()
-        .map(|k| k.as_str().into())
-        .collect();
+    let cap = bounds.max_edges_per_node.get() as usize;
     let mut out = Vec::new();
-    if bounds.direction.follows_out() {
-        let mut edges = storage.edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            kinds: kinds.clone(),
-            from: Some(node.clone()),
-            to: None,
-            snapshot: Some(at),
-            version: None,
-            git: None,
-        });
-        while let Some(edge) = edges.next().await {
-            let edge = edge?;
-            let to = edge.to.clone();
-            out.push((edge, to));
+    for (follows, side, outgoing) in [
+        (bounds.direction.follows_out(), Direction::Out, true),
+        (bounds.direction.follows_in(), Direction::In, false),
+    ] {
+        if !follows {
+            continue;
         }
-    }
-    if bounds.direction.follows_in() {
-        let mut edges = storage.edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            kinds,
-            from: None,
-            to: Some(node.clone()),
-            snapshot: Some(at),
-            version: None,
-            git: None,
-        });
-        while let Some(edge) = edges.next().await {
-            let edge = edge?;
-            let from = edge.from.clone();
-            out.push((edge, from));
+        let (edges, more) =
+            read_side(storage, scope, at, node, &bounds.edge_kinds, outgoing, cap).await?;
+        if more {
+            capped.push(CappedHub {
+                id: node.clone(),
+                side,
+                shown: edges.len(),
+                more: Some(1),
+            });
         }
+        out.extend(edges.into_iter().map(|edge| {
+            let far = if outgoing {
+                edge.to.clone()
+            } else {
+                edge.from.clone()
+            };
+            (edge, far)
+        }));
     }
     Ok(out)
+}
+
+/// The edges of `node` in one direction whose label is one of `edge_kinds`
+/// (every edge when empty), at most `cap` of them, and whether at least one more
+/// exists. It takes at most `cap + 1` rows from the edge stream.
+pub(super) async fn read_side(
+    storage: &dyn Storage,
+    scope: &Scope,
+    at: SnapshotPredicate,
+    node: &NodeId,
+    edge_kinds: &[String],
+    outgoing: bool,
+    cap: usize,
+) -> Result<(Vec<Edge>, bool), SearchError> {
+    let mut edges = storage.edges(EdgeQuery {
+        scope: Some(scope.clone()),
+        kinds: edge_kinds.iter().map(|k| k.as_str().into()).collect(),
+        from: outgoing.then(|| node.clone()),
+        to: (!outgoing).then(|| node.clone()),
+        snapshot: Some(at),
+        version: None,
+        git: None,
+    });
+    let mut taken = Vec::new();
+    while let Some(edge) = edges.next().await {
+        let edge = edge?;
+        if taken.len() == cap {
+            return Ok((taken, true));
+        }
+        taken.push(edge);
+    }
+    Ok((taken, false))
 }
 
 /// The identity one stored edge row has within a pinned read: a both-direction walk
@@ -293,6 +410,8 @@ impl Walk {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, EdgeFamily, Node, NodeCore, NodeIdBuilder,
         Snapshot, SnapshotWindow,
@@ -301,6 +420,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::analytics::counting_storage::CountingNodeRows;
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/neighbourhood-fixture", "main").unwrap()
@@ -375,6 +495,7 @@ mod tests {
             edge_kinds: Vec::new(),
             max_hops: NonZeroU32::new(hops).unwrap(),
             max_nodes: NonZeroU32::new(nodes).unwrap(),
+            max_edges_per_node: NonZeroU32::new(1_000).unwrap(),
         }
     }
 
@@ -583,5 +704,165 @@ mod tests {
         .await
         .expect("band 2");
         assert_eq!(names(&at_two), vec![("old".into(), 0), ("later".into(), 1)]);
+    }
+
+    /// A walk of one hop on a scope of two hundred unrelated nodes reads the
+    /// start, the two nodes it reaches, and the one node past the hop limit
+    /// that tells it the limit cut something: four rows, never the scope.
+    #[tokio::test]
+    async fn a_small_walk_on_a_large_scope_reads_only_the_nodes_it_judges() {
+        let a = artifact();
+        let caller = node(&a, "caller");
+        let hub = node(&a, "hub");
+        let callee = node(&a, "callee");
+        let far = node(&a, "far");
+        let edges = vec![
+            edge(&caller, &hub, "calls"),
+            edge(&hub, &callee, "calls"),
+            edge(&callee, &far, "calls"),
+        ];
+        let mut nodes = vec![caller, hub.clone(), callee, far];
+        nodes.extend((0..200).map(|i| node(&a, &format!("unrelated-{i}"))));
+        let storage = CountingNodeRows::new(store(nodes, edges).await);
+
+        let sub = neighbourhood(
+            &storage,
+            &Scope::Artifact(a),
+            at1(),
+            std::slice::from_ref(&hub.core.id),
+            &bounds(Direction::Both, 1, 50),
+        )
+        .await
+        .expect("walk");
+
+        assert_eq!(
+            names(&sub),
+            vec![
+                ("hub".into(), 0),
+                ("callee".into(), 1),
+                ("caller".into(), 1)
+            ]
+        );
+        assert!(sub.truncation.depth_limited, "far lies beyond hop 1");
+        assert_eq!(
+            storage.node_rows.load(Ordering::SeqCst),
+            4,
+            "hub, then callee and caller, then far: the walk reads the nodes it judges"
+        );
+    }
+    /// A hub with five hundred callees, walked with a cap of forty edges a node,
+    /// shows forty, says the hub has more, and takes at most forty-one edge rows.
+    #[tokio::test]
+    async fn a_hub_past_the_edge_cap_shows_the_cap_and_reports_more() {
+        let a = artifact();
+        let hub = node(&a, "hub");
+        let callees: Vec<Node> = (0..500).map(|i| node(&a, &format!("callee-{i}"))).collect();
+        let edges = callees.iter().map(|c| edge(&hub, c, "calls")).collect();
+        let mut nodes = vec![hub.clone()];
+        nodes.extend(callees);
+        let storage = CountingNodeRows::new(store(nodes, edges).await);
+        let mut capped = bounds(Direction::Out, 1, 1_000);
+        capped.max_edges_per_node = NonZeroU32::new(40).unwrap();
+
+        let sub = neighbourhood(
+            &storage,
+            &Scope::Artifact(a),
+            at1(),
+            std::slice::from_ref(&hub.core.id),
+            &capped,
+        )
+        .await
+        .expect("walk");
+
+        assert_eq!(
+            sub.nodes.len(),
+            41,
+            "the hub and the forty callees it shows"
+        );
+        assert_eq!(sub.edges.len(), 40);
+        assert_eq!(
+            sub.truncation,
+            Truncation {
+                capped_hubs: vec![CappedHub {
+                    id: hub.core.id.clone(),
+                    side: Direction::Out,
+                    shown: 40,
+                    more: Some(1),
+                }],
+                ..Truncation::default()
+            }
+        );
+        assert!(
+            storage.edge_rows.load(Ordering::SeqCst) <= 41,
+            "the hub's read stops one row past the cap; took {}",
+            storage.edge_rows.load(Ordering::SeqCst)
+        );
+    }
+
+    /// A node with exactly as many edges as the cap is complete, not capped; each
+    /// side of a both-ways walk is capped and reported on its own.
+    #[tokio::test]
+    async fn the_cap_reports_only_the_sides_it_cut() {
+        let a = artifact();
+        let hub = node(&a, "hub");
+        let callees: Vec<Node> = (0..3).map(|i| node(&a, &format!("callee-{i}"))).collect();
+        let callers: Vec<Node> = (0..5).map(|i| node(&a, &format!("caller-{i}"))).collect();
+        let mut edges: Vec<Edge> = callees.iter().map(|c| edge(&hub, c, "calls")).collect();
+        edges.extend(callers.iter().map(|c| edge(c, &hub, "calls")));
+        let mut nodes = vec![hub.clone()];
+        nodes.extend(callees);
+        nodes.extend(callers);
+        let storage = store(nodes, edges).await;
+        let scope = Scope::Artifact(a);
+
+        let cases = [
+            ("out at the cap", Direction::Out, 3, 3, vec![]),
+            (
+                "out past the cap",
+                Direction::Out,
+                2,
+                2,
+                vec![(Direction::Out, 2)],
+            ),
+            (
+                "in past the cap",
+                Direction::In,
+                3,
+                3,
+                vec![(Direction::In, 3)],
+            ),
+            (
+                "both past the cap",
+                Direction::Both,
+                2,
+                4,
+                vec![(Direction::Out, 2), (Direction::In, 2)],
+            ),
+        ];
+        for (case, direction, cap, shown_edges, expected) in cases {
+            let mut b = bounds(direction, 1, 50);
+            b.max_edges_per_node = NonZeroU32::new(cap).unwrap();
+            let sub = neighbourhood(
+                &storage,
+                &scope,
+                at1(),
+                std::slice::from_ref(&hub.core.id),
+                &b,
+            )
+            .await
+            .expect(case);
+            assert_eq!(sub.edges.len(), shown_edges, "{case}");
+            let got: Vec<_> = sub
+                .truncation
+                .capped_hubs
+                .iter()
+                .map(|h| {
+                    assert_eq!(h.id, hub.core.id, "{case}");
+                    assert_eq!(h.more, Some(1), "{case}");
+                    (h.side, h.shown)
+                })
+                .collect();
+            assert_eq!(got, expected, "{case}");
+        }
     }
 }

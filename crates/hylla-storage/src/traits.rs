@@ -1583,6 +1583,21 @@ pub struct GraphEdgeRow {
     pub relation_kind: Option<String>,
 }
 
+/// What a reader that names nodes shows of each one: its id, kind, name and
+/// veracity, never its body or JSON columns. [`Storage::node_labels_by_ids`]
+/// streams one per row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeLabelRow {
+    /// The node's identity.
+    pub id: NodeId,
+    /// The structural kind.
+    pub kind: String,
+    /// The display name.
+    pub name: String,
+    /// The stored external-fact weight, `None` when none is asserted.
+    pub veracity: Option<f32>,
+}
+
 /// Receipt encoding understood by this version of the ingest pipeline.
 ///
 /// Storage carries receipt bytes opaquely, but records the version beside
@@ -3226,6 +3241,27 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// Streams the label of each of `ids` that `snapshot` selects in `scope`: the
+    /// rows [`Storage::nodes`] streams for that scope and snapshot, narrowed to
+    /// `ids`, with only the id, kind, name and veracity of each. `None` is HEAD.
+    /// An id with no such row is omitted; a repeated id is read once.
+    ///
+    /// The working band is the store's own rule, the one [`Storage::nodes`]
+    /// applies, so a caller holds no copy of it.
+    ///
+    /// The DEFAULT fails loud with [`StorageError::NodeIdentityReadUnsupported`],
+    /// never an empty answer, which would read as "none of these nodes exist".
+    fn node_labels_by_ids(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _snapshot: Option<hylla_model::SnapshotPredicate>,
+    ) -> BoxStream<'_, Result<NodeLabelRow, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
     /// Atomically admits durable pending work, coalesced by artifact, branch and
     /// resolved non-secret declaration identity within this adapter's store.
     /// Repeated and concurrent admissions return the same persisted job UUID.
@@ -4363,6 +4399,37 @@ mod tests {
             store.doi_bindings("10.1/a").await,
             Err(StorageError::ExternalFactsUnsupported)
         ));
+    }
+
+    /// A store that does not override the label read refuses it, never an
+    /// empty answer that reads as "none of these nodes exist".
+    #[tokio::test]
+    async fn the_node_label_read_default_is_unsupported() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let id = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("p")
+            .build();
+        for (case, snapshot) in [
+            ("HEAD", None),
+            (
+                "a pin",
+                Some(hylla_model::SnapshotPredicate::At(
+                    Snapshot::committed(1).unwrap(),
+                )),
+            ),
+        ] {
+            let rows: Vec<_> = futures::StreamExt::collect(DefaultOnlyStore.node_labels_by_ids(
+                &Scope::Artifact(artifact.clone()),
+                std::slice::from_ref(&id),
+                snapshot,
+            ))
+            .await;
+            assert_eq!(rows.len(), 1, "{case}: one refusal, no rows");
+            assert!(
+                matches!(rows[0], Err(StorageError::NodeIdentityReadUnsupported)),
+                "{case}: {rows:?}"
+            );
+        }
     }
 
     /// A store or wrapper that does not answer the entry search says which
