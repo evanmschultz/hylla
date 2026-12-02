@@ -3553,7 +3553,7 @@ mod tests {
         let mut seen = 0u64;
         while let Some(edge) = edges.next().await {
             let edge = edge.expect("edge read");
-            let start = edge.version.version_start;
+            let start = edge.version.snapshot_start;
             assert_eq!(
                 start.seq(),
                 0,

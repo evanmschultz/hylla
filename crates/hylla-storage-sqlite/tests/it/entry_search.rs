@@ -772,12 +772,12 @@ async fn a_hit_whose_card_tie_is_gone_is_walked_and_never_kept() {
             .await
             .expect("edges");
         assert_eq!(opened.len(), 1, "{format:?}");
-        let start = opened[0].version.version_start;
+        let start = opened[0].version.snapshot_start;
         land(&store, |at| {
             let mut closed = tie.clone();
             closed.version = SnapshotWindow {
-                version_start: start,
-                version_end: Some(at),
+                snapshot_start: start,
+                snapshot_end: Some(at),
             };
             (Vec::new(), vec![closed])
         })

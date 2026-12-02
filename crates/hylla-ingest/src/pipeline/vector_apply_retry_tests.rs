@@ -215,8 +215,8 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
     );
     let v2_answer = answer_node(&v2_after_apply.0);
     assert_eq!(v2_answer.core.id, v1_answer.core.id);
-    assert_eq!(v1_answer.version.version_start, v1);
-    assert_eq!(v2_answer.version.version_start, v2);
+    assert_eq!(v1_answer.version.snapshot_start, v1);
+    assert_eq!(v2_answer.version.snapshot_start, v2);
     assert!(
         v1_answer
             .core

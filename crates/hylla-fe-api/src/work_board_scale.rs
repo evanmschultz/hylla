@@ -912,7 +912,7 @@ async fn measure_answered_history(total: usize) {
             .await
             .unwrap()
             .window
-            .version_start;
+            .snapshot_start;
         if i % 2 == 0 {
             hylla_work::Board::new(&work, &settings)
                 .edit(
@@ -959,8 +959,8 @@ async fn measure_answered_history(total: usize) {
             assert_eq!(
                 rows.iter()
                     .filter(|row| row.core.id == *id
-                        && row.version.version_start <= *at
-                        && row.version.version_end.is_none_or(|end| end > *at))
+                        && row.version.snapshot_start <= *at
+                        && row.version.snapshot_end.is_none_or(|end| end > *at))
                     .count(),
                 1
             );

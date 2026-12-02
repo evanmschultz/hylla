@@ -956,12 +956,12 @@ mod tests {
                     },
                     hylla_storage::CasExpectation {
                         node_id: question.clone(),
-                        expected_version_start: row.version.version_start,
+                        expected_snapshot_start: row.version.snapshot_start,
                         intent: hylla_storage::CasIntent::Retire {
                             anchors: std::collections::BTreeMap::from([(
                                 question.clone(),
                                 hylla_storage::RetireAnchor {
-                                    expected_version_start: row.version.version_start,
+                                    expected_snapshot_start: row.version.snapshot_start,
                                     expected_content_hash: row.core.content_fingerprint(),
                                 },
                             )]),
@@ -1043,7 +1043,7 @@ mod tests {
         // What was known at the old head: an end recorded after it is a
         // later fact, so the row reads as still open there.
         let known = |window: hylla_model::SnapshotWindow| hylla_model::SnapshotWindow {
-            version_end: window.version_end.filter(|end| *end <= old),
+            snapshot_end: window.snapshot_end.filter(|end| *end <= old),
             ..window
         };
         let reads = |at: Snapshot| {
@@ -1062,8 +1062,8 @@ mod tests {
                         .await
                         .expect("nodes");
                     rows.sort_by(|a, b| {
-                        (a.core.id.as_str(), a.version.version_start)
-                            .cmp(&(b.core.id.as_str(), b.version.version_start))
+                        (a.core.id.as_str(), a.version.snapshot_start)
+                            .cmp(&(b.core.id.as_str(), b.version.snapshot_start))
                     });
                     nodes.extend(rows.into_iter().map(|row| Node {
                         version: known(row.version),

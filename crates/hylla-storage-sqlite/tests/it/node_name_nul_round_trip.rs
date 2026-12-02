@@ -176,7 +176,7 @@ async fn assert_name_round_trips(db_name: &str, segment: &str, kind: &str, name:
             vec![EmbeddingWrite {
                 node_id: node.core.id.clone(),
                 facet: EmbeddingFacet::Content,
-                expected_version_start: node.version.version_start,
+                expected_snapshot_start: node.version.snapshot_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: EmbeddingOutcome::Embedded(probe_vec()),
             }],
@@ -272,7 +272,7 @@ async fn assert_cas_graft_preserves_name(db_name: &str, segment: &str, name: &st
             },
             CasExpectation {
                 node_id: node.core.id.clone(),
-                expected_version_start: node.version.version_start,
+                expected_snapshot_start: node.version.snapshot_start,
                 intent: CasIntent::EnrichmentSubmit {
                     expected_content_fingerprint: node.core.content_fingerprint(),
                     expected_prior_enrichment: None,

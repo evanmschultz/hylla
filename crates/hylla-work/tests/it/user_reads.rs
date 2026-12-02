@@ -520,7 +520,7 @@ async fn clearing_a_notice_closes_its_user_reads_in_the_same_write() {
             .find(|row| row.core.id == *id)
             .expect("historical row")
             .version
-            .version_end
+            .snapshot_end
     };
     assert!(closed(&read.id).is_some());
     assert_eq!(closed(&read.id), closed(&notice.id));

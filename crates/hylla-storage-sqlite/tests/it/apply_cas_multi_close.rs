@@ -88,7 +88,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
     EmbeddingWrite {
         node_id: node.core.id.clone(),
         facet: EmbeddingFacet::Content,
-        expected_version_start: node.version.version_start,
+        expected_snapshot_start: node.version.snapshot_start,
         expected_content_fingerprint: node.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(probe_vec()),
     }
@@ -97,7 +97,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
 fn structural(target: &Node) -> CasExpectation {
     CasExpectation {
         node_id: target.core.id.clone(),
-        expected_version_start: target.version.version_start,
+        expected_snapshot_start: target.version.snapshot_start,
         intent: CasIntent::Structural {
             expected_region_hash: HashHex::parse(REGION_A).expect("region hash"),
         },
@@ -108,7 +108,7 @@ fn second_conn(path: &std::path::Path) -> rusqlite::Connection {
     rusqlite::Connection::open(path).expect("second connection")
 }
 
-/// Every `(version_start, version_end)` embedding window stored for `id`,
+/// Every `(snapshot_start, snapshot_end)` embedding window stored for `id`,
 /// oldest first — the endpoint is the whole subject, so it is read verbatim.
 async fn embedding_windows(path: &std::path::Path, id: &NodeId) -> Vec<(i64, Option<i64>)> {
     let conn = second_conn(path);

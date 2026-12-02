@@ -1483,7 +1483,7 @@ async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, Kanba
         match node.kind {
             WorkNodeKind::Comment => {
                 let shape = CommentShape::of(&node);
-                thread.comment(shape, read.window.version_start, entry(head, node)?);
+                thread.comment(shape, read.window.snapshot_start, entry(head, node)?);
             }
             WorkNodeKind::Outcome => thread.outcomes.push(entry(head, node)?),
             WorkNodeKind::Question => {
@@ -1652,7 +1652,7 @@ async fn board_entry(
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
     // HEAD's author is whoever last moved or edited the card; its first version's wrote it.
     let author = origin.node.author.as_str().to_owned();
-    let created_at = origin.window.version_start;
+    let created_at = origin.window.snapshot_start;
     // Shared with every other board reader, so "changed since" means one thing.
     let updated_seq = write_number(head.thread_latest(&id)?);
     let touched_seq = write_number(head.card_touched(&id)?);
@@ -3503,7 +3503,7 @@ mod tests {
             .await
             .unwrap();
         let answer_version = work.node_version(&answer.id).await.expect("stored answer");
-        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let before = Snapshot::new(answer_version.window.snapshot_start.value() - 1);
         let history = work.history(&card.id).await.expect("stored card versions");
         let edited_version = history
             .iter()
@@ -3512,12 +3512,12 @@ mod tests {
         let answer_time = history
             .iter()
             .find(|version| {
-                version.window.version_start <= before
-                    && version.window.version_end.is_none_or(|end| before < end)
+                version.window.snapshot_start <= before
+                    && version.window.snapshot_end.is_none_or(|end| before < end)
             })
             .expect("card version at answer minus one");
         assert!(
-            answer_time.window.version_start > edited_version.window.version_start,
+            answer_time.window.snapshot_start > edited_version.window.snapshot_start,
             "the answer must read a later producer than the text edit"
         );
         assert_eq!(answer_time.node.title, edited_version.node.title);
@@ -4461,8 +4461,13 @@ mod tests {
         let a = work.answer(&q, author(), "this").await.unwrap();
         let created = work.history(&free.id).await.unwrap()[0]
             .window
-            .version_start;
-        let answered = work.node_version(&a.id).await.unwrap().window.version_start;
+            .snapshot_start;
+        let answered = work
+            .node_version(&a.id)
+            .await
+            .unwrap()
+            .window
+            .snapshot_start;
 
         let board = kanban_board(&work, &settings, None, None)
             .await

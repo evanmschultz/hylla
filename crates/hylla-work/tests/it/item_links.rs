@@ -221,7 +221,7 @@ impl World {
     async fn refers_rows(&self) -> Vec<Edge> {
         let made = self.work.history(&self.card.id).await.expect("history")[0]
             .window
-            .version_start;
+            .snapshot_start;
         let rows: Vec<Edge> = self
             .work
             .storage()
@@ -247,7 +247,7 @@ impl World {
             .last()
             .expect("a version")
             .window
-            .version_start
+            .snapshot_start
     }
 
     /// How many board-change lines the card's thread holds.
@@ -462,7 +462,7 @@ async fn a_card_edit_moves_its_refers_to_edges_in_the_same_write() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].to, other.id);
     assert_eq!(
-        (rows[0].version.version_start, rows[0].version.version_end),
+        (rows[0].version.snapshot_start, rows[0].version.snapshot_end),
         (linked_at, None),
         "the edge opens with the version that links it"
     );
@@ -484,7 +484,7 @@ async fn a_card_edit_moves_its_refers_to_edges_in_the_same_write() {
         "the edge closes, nothing new opens: {rows:?}"
     );
     assert_eq!(
-        (rows[0].version.version_start, rows[0].version.version_end),
+        (rows[0].version.snapshot_start, rows[0].version.snapshot_end),
         (linked_at, Some(unlinked_at)),
         "the edge closes with the version that drops the link"
     );

@@ -104,7 +104,7 @@ async fn open_members(store: &SqliteStorage, sense: &ConceptSenseId) -> BTreeSet
         .expect("edges");
     edges
         .into_iter()
-        .filter(|edge| edge.version.version_end.is_none())
+        .filter(|edge| edge.version.snapshot_end.is_none())
         .map(|edge| edge.from.to_string())
         .collect()
 }
@@ -120,7 +120,7 @@ async fn open_kind(store: &SqliteStorage, sense: &ConceptSenseId) -> Option<Stri
         .expect("nodes");
     nodes
         .into_iter()
-        .find(|node| node.core.id == *sense.as_node_id() && node.version.version_end.is_none())
+        .find(|node| node.core.id == *sense.as_node_id() && node.version.snapshot_end.is_none())
         .map(|node| node.core.kind.to_string())
 }
 

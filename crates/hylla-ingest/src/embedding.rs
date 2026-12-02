@@ -57,7 +57,7 @@ pub enum EmbeddingCapability {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbeddingTarget {
     node_id: NodeId,
-    version_start: Snapshot,
+    snapshot_start: Snapshot,
     content_fingerprint: HashHex,
 }
 
@@ -70,8 +70,8 @@ impl EmbeddingTarget {
 
     /// Exact lineage start used by the later write guard.
     #[must_use]
-    pub fn version_start(&self) -> Snapshot {
-        self.version_start
+    pub fn snapshot_start(&self) -> Snapshot {
+        self.snapshot_start
     }
 
     /// Content-defining CAS fingerprint from the planned node.
@@ -956,7 +956,7 @@ pub fn lower_content_outcomes(
             EmbedOutcome::Embedded(vector) => writes.push(EmbeddingWrite {
                 node_id: target.node_id,
                 facet: EmbeddingFacet::Content,
-                expected_version_start: target.version_start,
+                expected_snapshot_start: target.snapshot_start,
                 expected_content_fingerprint: target.content_fingerprint,
                 outcome: EmbeddingOutcome::Embedded(vector),
             }),
@@ -976,7 +976,7 @@ pub fn lower_content_outcomes(
                     writes.push(EmbeddingWrite {
                         node_id: target.node_id,
                         facet: EmbeddingFacet::Content,
-                        expected_version_start: target.version_start,
+                        expected_snapshot_start: target.snapshot_start,
                         expected_content_fingerprint: target.content_fingerprint,
                         outcome: EmbeddingOutcome::RejectedOverCap,
                     });
@@ -1011,12 +1011,12 @@ pub enum EmbeddingPlanError {
         node_id: NodeId,
     },
     /// The node's lineage is not safe to embed.
-    #[error("node {node_id} has non-committed embedding lineage {version_start}")]
+    #[error("node {node_id} has non-committed embedding lineage {snapshot_start}")]
     InvalidLineage {
         /// Rejected node.
         node_id: NodeId,
         /// Raw snapshot value.
-        version_start: i64,
+        snapshot_start: i64,
     },
     /// Two nodes share one identity, regardless of structural eligibility.
     #[error("duplicate embedding node id {node_id} in configured batch")]
@@ -1411,11 +1411,11 @@ pub fn plan_content_embeddings<'a>(
                 node_id: node.core.id.clone(),
             });
         }
-        let version_start = node.version.version_start;
-        if !embedding_committed_compatible(version_start) {
+        let snapshot_start = node.version.snapshot_start;
+        if !embedding_committed_compatible(snapshot_start) {
             return Err(EmbeddingPlanError::InvalidLineage {
                 node_id: node.core.id.clone(),
-                version_start: version_start.value(),
+                snapshot_start: snapshot_start.value(),
             });
         }
     }
@@ -1423,7 +1423,7 @@ pub fn plan_content_embeddings<'a>(
     let mut entries = Vec::new();
     let mut ineligible = Vec::new();
     for node in nodes {
-        let version_start = node.version.version_start;
+        let snapshot_start = node.version.snapshot_start;
         let declared_not_unit = units
             .class_of(&node.core)?
             .is_some_and(|class| !class.embeds_content());
@@ -1443,7 +1443,7 @@ pub fn plan_content_embeddings<'a>(
             EmbeddingEligibility::Eligible => {
                 let target = EmbeddingTarget {
                     node_id: node.core.id.clone(),
-                    version_start,
+                    snapshot_start,
                     content_fingerprint: node.core.content_fingerprint(),
                 };
                 match node.core.content.as_ref() {
@@ -1589,9 +1589,9 @@ pub fn resolve_embedding_inputs(
     })
 }
 
-fn embedding_committed_compatible(version_start: Snapshot) -> bool {
-    let value = version_start.value();
-    value >= 0 && (value < Snapshot::SCALE || version_start.is_committed())
+fn embedding_committed_compatible(snapshot_start: Snapshot) -> bool {
+    let value = snapshot_start.value();
+    value >= 0 && (value < Snapshot::SCALE || snapshot_start.is_committed())
 }
 
 fn locator_request(target: EmbeddingTarget, locator: &Locator) -> EmbeddingReadRequest {
@@ -1996,9 +1996,9 @@ mod tests {
         name: &str,
         content: Option<&str>,
         locator: Option<Locator>,
-        version_start: Snapshot,
+        snapshot_start: Snapshot,
     ) -> Node {
-        node_in_scope(scope(), name, content, locator, version_start)
+        node_in_scope(scope(), name, content, locator, snapshot_start)
     }
 
     fn node_in_scope(
@@ -2006,7 +2006,7 @@ mod tests {
         name: &str,
         content: Option<&str>,
         locator: Option<Locator>,
-        version_start: Snapshot,
+        snapshot_start: Snapshot,
     ) -> Node {
         let artifact = scope.artifact().unwrap();
         Node {
@@ -2019,7 +2019,7 @@ mod tests {
                 content: content.map(str::to_owned),
                 ..Default::default()
             },
-            version: SnapshotWindow::open(version_start),
+            version: SnapshotWindow::open(snapshot_start),
             enrichment: None,
         }
     }
@@ -2593,7 +2593,7 @@ mod tests {
         let node = node("fault", None, None, Snapshot::new(1));
         let target = EmbeddingTarget {
             node_id: node.core.id.clone(),
-            version_start: Snapshot::new(1),
+            snapshot_start: Snapshot::new(1),
             content_fingerprint: node.core.content_fingerprint(),
         };
         EmbeddingReadRequest {

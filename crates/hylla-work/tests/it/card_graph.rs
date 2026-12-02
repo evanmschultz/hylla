@@ -1704,7 +1704,7 @@ async fn seed_board(work: &WorkGraph, cards: usize, links: usize, duties: usize)
             Some(format!("d{k}").as_str()),
             &[ids[blocker].clone()],
             0x10_0000 + k,
-            open.version_start,
+            open.snapshot_start,
         ));
     }
     store

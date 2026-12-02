@@ -38,7 +38,7 @@ use crate::{
 /// forward-only rewind; subtle and load-bearing): a normal fresh `Missing` initialization
 /// uses this fixed lineage, and later grounded submissions converge without a
 /// node write. A legacy `Blank` heal is the exception: it preserves the exact
-/// open `version_start` observed by the caller, so healing a later lineage is
+/// open `snapshot_start` observed by the caller, so healing a later lineage is
 /// an in-place update rather than a backward write or history remint.
 ///
 /// **Committed-band, never a raw band-0 value.** The old
@@ -499,16 +499,16 @@ async fn execute_plan(
         }
         Some(_) => None,
     };
-    let expected_version_start = plan
+    let expected_snapshot_start = plan
         .before
         .as_ref()
-        .map_or(CONCEPT_VERSION, |existing| existing.version_start);
+        .map_or(CONCEPT_VERSION, |existing| existing.snapshot_start);
     let concept = Concept {
         slug: plan.node_slug.clone(),
         summary: plan.summary.clone(),
         domain: plan.domain.clone(),
     };
-    let mint_node = concept_sense_node(&plan.sense_id, &concept, expected_version_start);
+    let mint_node = concept_sense_node(&plan.sense_id, &concept, expected_snapshot_start);
 
     let edges: Vec<Edge> = plan
         .node_ids
@@ -534,7 +534,7 @@ async fn execute_plan(
             store,
             &plan,
             initialize_expected,
-            expected_version_start,
+            expected_snapshot_start,
             mint_node,
         )
         .await?
@@ -565,7 +565,7 @@ async fn write_sense_alone(
     store: &dyn Storage,
     plan: &SubmissionPlan,
     initialize_expected: Option<InitializeContentExpected>,
-    expected_version_start: Snapshot,
+    expected_snapshot_start: Snapshot,
     mint_node: hylla_model::Node,
 ) -> Result<bool, SubmitConceptsError> {
     let Some(expected) = initialize_expected else {
@@ -581,7 +581,7 @@ async fn write_sense_alone(
             },
             CasExpectation {
                 node_id: plan.sense_id.as_node_id().clone(),
-                expected_version_start,
+                expected_snapshot_start,
                 intent: CasIntent::InitializeContent {
                     expected,
                     requires_open: std::collections::BTreeSet::new(),
@@ -620,10 +620,10 @@ async fn write_sense_with_membership(
     edges: Vec<Edge>,
 ) -> Result<bool, SubmitConceptsError> {
     let membership = |anchor: ConceptMutationAnchor, mint: Option<Box<ConceptMint>>| {
-        let expected_version_start = anchor.expected_version_start;
+        let expected_snapshot_start = anchor.expected_snapshot_start;
         CasExpectation {
             node_id: plan.sense_id.as_node_id().clone(),
-            expected_version_start,
+            expected_snapshot_start,
             intent: CasIntent::ConceptMutation {
                 anchors: BTreeMap::from([(plan.sense_id.as_node_id().clone(), anchor)]),
                 retirements: BTreeSet::new(),
@@ -644,7 +644,7 @@ async fn write_sense_with_membership(
         Some(InitializeContentExpected::Missing) => (
             membership(
                 ConceptMutationAnchor {
-                    expected_version_start: mint_node.version.version_start,
+                    expected_snapshot_start: mint_node.version.snapshot_start,
                     expected_aliases: BTreeSet::new(),
                 },
                 Some(Box::new(ConceptMint {
@@ -727,7 +727,7 @@ async fn observe_concept_mutation_anchor(
         .try_collect::<BTreeSet<_>>()
         .await?;
     Ok(ConceptMutationAnchor {
-        expected_version_start: existing.version_start,
+        expected_snapshot_start: existing.snapshot_start,
         expected_aliases,
     })
 }
@@ -736,7 +736,7 @@ async fn observe_concept_mutation_anchor(
 struct ExistingConcept {
     reference: ConceptSenseRef,
     summary: SmolStr,
-    version_start: Snapshot,
+    snapshot_start: Snapshot,
 }
 
 async fn lookup_existing(
@@ -756,7 +756,7 @@ async fn lookup_existing(
             Ok(Some(ExistingConcept {
                 reference,
                 summary: node.core.content.map(SmolStr::from).unwrap_or_default(),
-                version_start: node.version.version_start,
+                snapshot_start: node.version.snapshot_start,
             }))
         }
         Err(StorageError::NodeNotFound { .. }) => Ok(None),

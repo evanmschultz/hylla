@@ -99,7 +99,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         for waiting in page {
             let now = self
                 .pieces
-                .read(&waiting.node_id, waiting.version_start)
+                .read(&waiting.node_id, waiting.snapshot_start)
                 .await
                 .map_err(port)?;
             match now {
@@ -158,7 +158,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             }
             kept.push(PieceResult {
                 node_id: piece.waiting.node_id,
-                version_start: piece.waiting.version_start,
+                snapshot_start: piece.waiting.snapshot_start,
                 fingerprint: piece.fingerprint,
                 result,
             });
@@ -169,7 +169,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     async fn still_allowed(&self, piece: &Candidate) -> bool {
         let now = self
             .pieces
-            .read(&piece.waiting.node_id, piece.waiting.version_start)
+            .read(&piece.waiting.node_id, piece.waiting.snapshot_start)
             .await;
         matches!(now, Ok(PieceNow::Allowed { fingerprint, .. }) if fingerprint == piece.fingerprint)
     }
