@@ -12,9 +12,6 @@
 //! Each row's version uuid and times are fixed ([`seeded_uuid`], [`SEED_TIME`]), so
 //! a seeded board holds the same words in its keyword index on every run.
 
-// Each test binary reaches a different part of this file.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use camino::{Utf8Path, Utf8PathBuf};

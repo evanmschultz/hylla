@@ -40,7 +40,7 @@ import { OPEN_PALETTE, WebDriver } from "./webdriver";
  * tests answer the file commands (`fsBoundary.test-support.ts`), moves
  * included, exactly as the desktop's real commands answer the same calls.
  *
- * The gate runs this file through `src-tauri/tests/real_app_files.rs`, on an
+ * The gate runs this file through `src-tauri/tests/it/real_app_files.rs`, on an
  * app it starts for the run.
  */
 
@@ -90,7 +90,7 @@ const SEARCH_TREE: Record<string, FakeEntry[]> = {
 
 /**
  * Every piece of text the window draws: its size, its weight, the role its
- * own class names and the role it sits under (DL-598). What the terminal and
+ * own class names and the role it sits under. What the terminal and
  * the editor draw is their renderers', read by their own cases.
  */
 const MEASURE = `const ROLE = /^text-(small|body|label|section|panel|page)!?$/;
@@ -155,7 +155,7 @@ const BY_SURFACE = `const by = {};
   }
   return by;`;
 
-/** Every panel title on screen: its words, size and weight (DL-598 item 2). */
+/** Every panel title on screen: its words, size and weight. */
 const PANEL_TITLES = `return [...document.querySelectorAll("[data-panel-title]")]
   .filter((el) => el.getClientRects().length > 0 &&
     getComputedStyle(el).visibility !== "hidden" &&
@@ -1052,7 +1052,7 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
   }, 90_000);
 
   /**
-   * ONE SET OF TEXT ROLES ON THE DESKTOP'S OWN WINDOW (DL-598): every piece of
+   * ONE SET OF TEXT ROLES ON THE DESKTOP'S OWN WINDOW: every piece of
    * text is a share of the global base in whole px, a role is one size
    * wherever it is used, bold is a weight and never a size, and a file-tree
    * row is never bold. Read off the real window at three bases and two
@@ -1155,7 +1155,7 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       await save("surfaceFontSizes", {});
       await save("terminalFontOverride", false);
       await save("editorFontOverride", false);
-      // Bold is the weight plus the bold step (DL-609 item 2).
+      // Bold is the weight plus the bold step.
       for (const [base, weight, normal, bold, step] of [
         [11, "300", 300, 400, 100],
         [11, "normal", 400, 600, 200],

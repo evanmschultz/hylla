@@ -11,7 +11,7 @@ types only in JSDoc, and the TypeScript server reading JavaScript through `jscon
 
 **Node names.** `path::Name` — a language unit in the file at `path`, relative to the artifact
 root. A method is `Class.method`. A test finds a node by (file, name), as
-`crates/hylla-foundation/tests/containers_ids.rs` does; the exact id string is whatever
+`crates/hylla-foundation/tests/it/containers_ids.rs` does; the exact id string is whatever
 `hylla-model` mints.
 
 **Containers.** `module src/x.js` is the ES module for that file. `ARTIFACT` is the artifact

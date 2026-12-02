@@ -2668,14 +2668,15 @@ pub fn gate_filterset<S: AsRef<str>>(names: &[S]) -> String {
     }
 }
 
-/// The real-app tier's filterset over the Tauri crate's ignored tests. It runs every real-app
-/// suite but three standalone board diagnostics, whose cases the six-spec board loop already runs,
+/// The real-app tier's filterset over the Tauri crate's ignored tests. Each real-app suite is a
+/// module of the crate's one test program `it`, so a test is named `<suite>::<test>`. It runs every
+/// real-app suite but three standalone board diagnostics, whose cases the six-spec board loop already runs,
 /// and one declared skip: `real_app_quit_at_once_keeps_a_burst_of_stored_writes` measures WebKit's
 /// own localStorage flush, which drafts no longer rely on; turn back on and fix once the feature
 /// is built; card quitflush-webkit-localstorage-flush-2026-11-09. The tier runs ignored tests on
 /// purpose, so an `#[ignore]` alone would not keep a test out. `cargo xtask ci-job real-app`
 /// runs it whole, whatever changed.
-pub const REAL_APP_FILTER: &str = "test(real_app_files) | binary(=real_app_card_text) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_search_setup) | binary(real_app_board_specs) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) & not test(=real_app_quit_at_once_keeps_a_burst_of_stored_writes) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)";
+pub const REAL_APP_FILTER: &str = "package(=hylla-app) & binary(=it) & test(/^real_app_(files|card_text|terminals|type_look|terminal_drop|terminal_paste|card_drop|card_drop_entropy|board_control|board_search_setup|settings_request|update_keeps_shells|every_quit_asks|exit_failure_visual|private_webkit_call|parked_frames)::/) | package(=hylla-app) & binary(=it) & test(/^real_app_board_specs::/) & not test(=real_app_board_specs::real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_board_specs::real_app_links_pass_against_the_real_desktop) & not test(=real_app_board_specs::real_app_links_show_more_passes_against_the_real_desktop) & not test(=real_app_board_specs::real_app_quit_at_once_keeps_a_burst_of_stored_writes)";
 
 /// How many nextest partitions a whole-workspace test run is split into: the gate recipe's
 /// `GATE_PARTITIONS`, and the runs `ci-job changed` makes of its test job one after another.
@@ -4772,15 +4773,6 @@ GATE_FLAKES=/owned/flakes
             && term.text.contains(&format!(" & not test(={full})"))
     }
 
-    /// The real-app filter the app's move writes: its suites as modules of `it`.
-    const MOVED_REAL_APP_FILTER: &str = "package(=hylla-app) & binary(=it) & \
-        test(/^real_app_(files|card_text|exit_failure_visual)::/) \
-        | package(=hylla-app) & binary(=it) & test(/^real_app_board_specs::/) \
-        & not test(=real_app_board_specs::real_app_board_column_readiness_passes_against_the_real_desktop) \
-        & not test(=real_app_board_specs::real_app_links_pass_against_the_real_desktop) \
-        & not test(=real_app_board_specs::real_app_links_show_more_passes_against_the_real_desktop) \
-        & not test(=real_app_board_specs::real_app_quit_at_once_keeps_a_burst_of_stored_writes)";
-
     /// Both forms of a suite's term read as the same suite, each in its layout.
     #[test]
     fn a_real_app_term_reads_as_its_suite_in_either_layout() {
@@ -4858,32 +4850,32 @@ GATE_FLAKES=/owned/flakes
         assert!(leaves_out(&terms[0], "real_app_board_specs", skipped));
     }
 
-    /// The filter the app's move writes reads without a panic, its board term leaves out the
-    /// same tests, and a group regex names each of its suites.
+    /// The real-app filter reads without a panic, as modules of `it` only: its group regex names
+    /// each suite, and only the board term leaves tests out.
     #[test]
-    fn the_moved_real_app_filter_reads_as_the_same_suites() {
-        let terms = real_app_terms(MOVED_REAL_APP_FILTER);
-        assert_eq!(terms.len(), 2, "{terms:?}");
-        assert!(terms.iter().all(|t| t.layout == Layout::Module));
-        assert_eq!(
-            terms[0].suites,
-            [
-                "real_app_files",
-                "real_app_card_text",
-                "real_app_exit_failure_visual"
-            ]
+    fn the_real_app_filter_reads_as_modules_of_the_one_program() {
+        let terms = real_app_terms(REAL_APP_FILTER);
+        assert!(
+            terms.iter().all(|t| t.layout == Layout::Module),
+            "{terms:?}"
         );
-        let board = board_specs_term(MOVED_REAL_APP_FILTER);
-        for name in [
-            "real_app_board_column_readiness_passes_against_the_real_desktop",
-            "real_app_links_pass_against_the_real_desktop",
-            "real_app_links_show_more_passes_against_the_real_desktop",
-            "real_app_quit_at_once_keeps_a_burst_of_stored_writes",
+        let whole = terms
+            .iter()
+            .find(|t| selects_whole(t))
+            .expect("a whole-suite term");
+        for suite in [
+            "real_app_files",
+            "real_app_card_drop",
+            "real_app_card_drop_entropy",
+            "real_app_parked_frames",
         ] {
-            assert!(leaves_out(&board, "real_app_board_specs", name), "{name}");
+            assert!(
+                whole.suites.iter().any(|s| s == suite),
+                "{suite}: {whole:?}"
+            );
         }
         assert!(!leaves_out(
-            &terms[0],
+            whole,
             "real_app_files",
             "real_app_links_pass_against_the_real_desktop"
         ));
@@ -4931,11 +4923,6 @@ GATE_FLAKES=/owned/flakes
         ] {
             assert!(!runs_whole(filter, "real_app_x"), "{filter}");
         }
-        assert!(runs_whole(MOVED_REAL_APP_FILTER, "real_app_card_text"));
-        assert!(runs_whole(
-            MOVED_REAL_APP_FILTER,
-            "real_app_exit_failure_visual"
-        ));
     }
 
     /// The real-app filter runs the card-text suite whole.

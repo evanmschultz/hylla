@@ -5,9 +5,6 @@
 //! Each budget is a ratchet, as in `board_size_budget.rs`: a count above it fails,
 //! and so does one below it, asking for the budget to be lowered.
 
-// Each test binary reaches a different part of this file.
-#![allow(dead_code)]
-
 use hylla_model::NodeId;
 use hylla_settings::{SettingsChangeSet, SettingsDb};
 use hylla_work::settings_request::decided_column;
