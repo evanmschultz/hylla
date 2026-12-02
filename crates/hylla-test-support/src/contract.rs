@@ -5123,7 +5123,7 @@ where
 /// Port invariant (J5c — closed-row re-open keeps ONE row): an identity whose only
 /// row at a `version_start` is CLOSED, re-upserted OPEN at that same
 /// `version_start`, must REPLACE the closed row IN PLACE (the adapter's
-/// `ON CONFLICT (… version_start) DO UPDATE` keeps ONE row) — never leave a
+/// `ON CONFLICT (… snapshot_start) DO UPDATE` keeps ONE row) — never leave a
 /// closed row AND a new open row at the same PK. Proven via an `At` read that
 /// would return TWO rows against the pre-fix double (which matched in-place only
 /// among OPEN rows and pushed a duplicate).

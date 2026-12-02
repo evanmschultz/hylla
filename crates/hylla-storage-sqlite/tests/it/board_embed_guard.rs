@@ -33,7 +33,7 @@ fn assert_refused(error: &dyn std::fmt::Debug, what: &str) {
 fn raw_vector(conn: &Connection, key: &str, write: i64) -> rusqlite::Result<usize> {
     conn.execute(
         "INSERT INTO node_embeddings
-             (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start)
+             (scope_kind, artifact_id, branch, node_id, facet, embedding, snapshot_start)
          VALUES ('artifact', 'hylla.work', 'main', ?1, 'content', zeroblob(?2), ?3)",
         rusqlite::params![id(key), (DIM * 4) as i64, at(write).value()],
     )
@@ -327,9 +327,9 @@ CREATE TABLE node_embeddings (
     branch TEXT NOT NULL,
     node_id TEXT NOT NULL,
     embedding BLOB NOT NULL CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * 3),
-    version_start INTEGER NOT NULL,
-    version_end INTEGER,
-    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+    snapshot_start INTEGER NOT NULL,
+    snapshot_end INTEGER,
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
 );";
 
 #[tokio::test]
@@ -381,7 +381,7 @@ async fn a_reopened_window_of_a_board_vector_is_refused() {
         )
         .await;
         conn.execute(
-            "UPDATE node_embeddings SET version_end = ?1 WHERE node_id = ?2",
+            "UPDATE node_embeddings SET snapshot_end = ?1 WHERE node_id = ?2",
             rusqlite::params![at(2).value(), id("a")],
         )
         .expect("a close is not guarded");
@@ -389,9 +389,9 @@ async fn a_reopened_window_of_a_board_vector_is_refused() {
         // The shape of the ingest checkpoint's undo.
         let refused = conn
             .execute(
-                "UPDATE node_embeddings SET version_end = NULL
+                "UPDATE node_embeddings SET snapshot_end = NULL
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                   AND version_end = ?3",
+                   AND snapshot_end = ?3",
                 rusqlite::params!["hylla.work", "main", at(2).value()],
             )
             .expect_err("a reopen");

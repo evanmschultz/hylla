@@ -41,7 +41,7 @@ async fn publish(
 
 fn rejected(conn: &Connection, key: &str) -> i64 {
     conn.query_row(
-        "SELECT embedding_rejected FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+        "SELECT embedding_rejected FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
         [id(key)],
         |row| row.get(0),
     )
@@ -235,14 +235,14 @@ async fn the_fill_queues_each_row_once_in_pages_and_keeps_what_is_queued() {
         to_filling(&store, &fence).await;
         // One row already queued and failed; one already has a vector.
         conn.execute(
-            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, version_start, state, tries)
+            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, snapshot_start, state, tries)
              VALUES ('artifact', 'hylla.work', 'main', ?1, ?2, 'failed', 5)",
             rusqlite::params![id("b"), at(2).value()],
         )
         .expect("failed row");
         // The worker's own vector of a row queued and published mid-fill.
         conn.execute(
-            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, version_start)
+            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, snapshot_start)
              VALUES ('artifact', 'hylla.work', 'main', ?1, ?2)",
             rusqlite::params![id("c"), at(3).value()],
         )
@@ -518,7 +518,7 @@ async fn a_stale_or_deleted_piece_is_counted_changed_and_the_rest_publish() {
         .expect("rewrite");
         // A queue row the trigger did not remove, for the stale version.
         conn.execute(
-            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, version_start)
+            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, snapshot_start)
              VALUES ('artifact', 'hylla.work', 'main', ?1, ?2)",
             rusqlite::params![id("b"), at(2).value()],
         )
@@ -555,7 +555,7 @@ async fn a_stale_or_deleted_piece_is_counted_changed_and_the_rest_publish() {
         );
         let stale: i64 = conn
             .query_row(
-                "SELECT count(*) FROM board_embed_queue WHERE node_id = ?1 AND version_start = ?2",
+                "SELECT count(*) FROM board_embed_queue WHERE node_id = ?1 AND snapshot_start = ?2",
                 rusqlite::params![id("b"), at(2).value()],
                 |row| row.get(0),
             )
@@ -656,7 +656,7 @@ async fn a_piece_deleted_during_the_close_leaves_no_open_vector_and_is_not_queue
         conn.execute("DELETE FROM nodes WHERE name IN ('b', 'c')", [])
             .expect("delete");
         conn.execute(
-            "UPDATE nodes SET version_end = ?1 WHERE name = 'd'",
+            "UPDATE nodes SET snapshot_end = ?1 WHERE name = 'd'",
             [at(5).value()],
         )
         .expect("close d");

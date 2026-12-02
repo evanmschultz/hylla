@@ -8,7 +8,7 @@
 //! is promoted at once:
 //!
 //! - OPEN working rows (`version_start` strictly inside band `N`,
-//!   `version_end IS NULL`) RE-STAMP to `committed(N+1)` — the edits and
+//!   `snapshot_end IS NULL`) RE-STAMP to `committed(N+1)` — the edits and
 //!   session-created nodes become the new committed HEAD.
 //! - CLOSED working residue (a `version_start` inside band `N` whose window is
 //!   closed) is DELETED — a create-then-delete / edit-then-delete node that
@@ -266,27 +266,27 @@ impl SqliteStorage {
                 {
                     let mut stmt = tx.prepare(concat!(
                         "SELECT DISTINCT band FROM (
-                         SELECT version_start / ?1 AS band FROM nodes
+                         SELECT snapshot_start / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_start >= ?1 AND version_start % ?1 != 0
+                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
                          UNION
-                         SELECT version_start / ?1 AS band FROM edges
+                         SELECT snapshot_start / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_start >= ?1 AND version_start % ?1 != 0
+                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
                          UNION
-                         SELECT version_end / ?1 AS band FROM nodes
+                         SELECT snapshot_end / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                             AND ",
                         window_closed!(),
                         "
-                            AND version_end >= ?1 AND version_end % ?1 != 0
+                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                          UNION
-                         SELECT version_end / ?1 AS band FROM edges
+                         SELECT snapshot_end / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                             AND ",
                         window_closed!(),
                         "
-                            AND version_end >= ?1 AND version_end % ?1 != 0
+                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                      )
                      WHERE band != ?5
                      ORDER BY band"
@@ -610,7 +610,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE version_end IS NULL) FROM nodes
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE snapshot_end IS NULL) FROM nodes
                  WHERE node_id = ?1",
                 [id],
             )
@@ -622,7 +622,7 @@ mod tests {
         let mut ors = store
             .conn
             .query(
-                "SELECT version_start FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
                 [id],
             )
             .await
@@ -1012,7 +1012,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_start FROM nodes WHERE branch = 'dev' AND node_id = ?1",
+                "SELECT snapshot_start FROM nodes WHERE branch = 'dev' AND node_id = ?1",
                 [id_of(&dev, "n").as_str()],
             )
             .await

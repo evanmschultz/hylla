@@ -1,7 +1,7 @@
 //! The one home of a row's validity window in this crate.
 //!
 //! A `nodes`, `edges` or `node_embeddings` row is current over the half-open
-//! window `[version_start, version_end)`; a NULL `version_end` means it is
+//! window `[snapshot_start, snapshot_end)`; a NULL `snapshot_end` means it is
 //! still open. The tests "this row is open", "this row is closed" and a
 //! reader's snapshot predicate are spelled here, once, with the working-band
 //! test. A statement that compares a window with a bound or with another row's
@@ -22,10 +22,10 @@ use hylla_model::{Snapshot, SnapshotPredicate};
 use rusqlite::types::Value;
 
 /// The column a window starts at: the snapshot the row became current at.
-pub(crate) const START: &str = "version_start";
+pub(crate) const START: &str = "snapshot_start";
 
 /// The column a window ends at; NULL while the row is open.
-pub(crate) const END: &str = "version_end";
+pub(crate) const END: &str = "snapshot_end";
 
 /// "This row is open", as SQL text, for a `const` or a `concat!`.
 ///
@@ -33,10 +33,10 @@ pub(crate) const END: &str = "version_end";
 /// it is qualified by that table alias.
 macro_rules! window_open {
     () => {
-        "version_end IS NULL"
+        "snapshot_end IS NULL"
     };
     ($qualifier:literal) => {
-        concat!($qualifier, "version_end IS NULL")
+        concat!($qualifier, "snapshot_end IS NULL")
     };
 }
 pub(crate) use window_open;
@@ -46,10 +46,10 @@ pub(crate) use window_open;
 /// Takes a table alias as [`window_open`] does.
 macro_rules! window_closed {
     () => {
-        "version_end IS NOT NULL"
+        "snapshot_end IS NOT NULL"
     };
     ($qualifier:literal) => {
-        concat!($qualifier, "version_end IS NOT NULL")
+        concat!($qualifier, "snapshot_end IS NOT NULL")
     };
 }
 pub(crate) use window_closed;
@@ -66,7 +66,7 @@ pub(crate) fn open(qualifier: &str) -> String {
 /// This is the only Rust arbiter of the working band. `apply` (the
 /// working-band mint reject), [`crate::advance`] (the open-mint reject and an
 /// edge's committed close) and the SQL in [`crate::reconcile`], which spells
-/// the same test as `version_start >= SCALE AND version_start % SCALE != 0`,
+/// the same test as `snapshot_start >= SCALE AND snapshot_start % SCALE != 0`,
 /// must never disagree, or reconcile would delete rows `apply` accepted.
 ///
 /// A raw band-0 snapshot (`1..SCALE-1`) is committed content, not working
@@ -81,7 +81,7 @@ pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
 /// across its windows.
 ///
 /// `identity_cols` are the leading columns of the table's primary key, before
-/// `version_start`, so the successor probe of [`committed_successor_exists_sql`]
+/// `snapshot_start`, so the successor probe of [`committed_successor_exists_sql`]
 /// is covered by the primary key's own index.
 #[derive(Clone, Copy)]
 pub(crate) struct SnapshotIdentity {
@@ -275,14 +275,14 @@ fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>,
 
 /// The clause [`push_snapshot_predicate`] pushes for `At` and `AtOrBefore` on an
 /// unaliased read.
-const START_AT_OR_BEFORE: &str = "version_start <= ?";
+const START_AT_OR_BEFORE: &str = "snapshot_start <= ?";
 
 /// Returns `clause` with its start bound made unusable as an index range, when
 /// it is the start bound of an unaliased read; any other clause comes back as
 /// it was.
 ///
 /// A read that seeks each row by its key wants the planner on the primary key.
-/// A usable `version_start <= ?` draws it to a range over every row opened
+/// A usable `snapshot_start <= ?` draws it to a range over every row opened
 /// before the pin instead. The unary `+` keeps the test and hides the column
 /// from the planner.
 pub(crate) fn without_start_seek(clause: String) -> String {
@@ -314,23 +314,23 @@ mod tests {
 
     #[test]
     fn the_open_and_closed_fragments_keep_their_text() {
-        assert_eq!(window_open!(), "version_end IS NULL");
-        assert_eq!(window_open!("n."), "n.version_end IS NULL");
-        assert_eq!(window_closed!(), "version_end IS NOT NULL");
-        assert_eq!(window_closed!("later."), "later.version_end IS NOT NULL");
+        assert_eq!(window_open!(), "snapshot_end IS NULL");
+        assert_eq!(window_open!("n."), "n.snapshot_end IS NULL");
+        assert_eq!(window_closed!(), "snapshot_end IS NOT NULL");
+        assert_eq!(window_closed!("later."), "later.snapshot_end IS NOT NULL");
         assert_eq!(open(""), window_open!());
-        assert_eq!(open("NEW."), "NEW.version_end IS NULL");
+        assert_eq!(open("NEW."), "NEW.snapshot_end IS NULL");
     }
 
     #[test]
     fn head_reads_the_open_row() {
         assert_eq!(
             predicate(None, NODE_IDENTITY),
-            (vec!["version_end IS NULL".to_owned()], Vec::new())
+            (vec!["snapshot_end IS NULL".to_owned()], Vec::new())
         );
         assert_eq!(
             predicate(None, ALIASED_NODE_IDENTITY),
-            (vec!["n.version_end IS NULL".to_owned()], Vec::new())
+            (vec!["n.snapshot_end IS NULL".to_owned()], Vec::new())
         );
     }
 
@@ -341,8 +341,8 @@ mod tests {
             predicate(Some(SnapshotPredicate::At(v)), EDGE_IDENTITY),
             (
                 vec![
-                    "version_start <= ?".to_owned(),
-                    "(version_end IS NULL OR version_end > ?)".to_owned(),
+                    "snapshot_start <= ?".to_owned(),
+                    "(snapshot_end IS NULL OR snapshot_end > ?)".to_owned(),
                 ],
                 ints(&[v.value(), v.value()])
             )
@@ -350,8 +350,8 @@ mod tests {
         assert_eq!(
             predicate(Some(SnapshotPredicate::At(v)), ALIASED_NODE_IDENTITY).0,
             vec![
-                "n.version_start <= ?".to_owned(),
-                "(n.version_end IS NULL OR n.version_end > ?)".to_owned(),
+                "n.snapshot_start <= ?".to_owned(),
+                "(n.snapshot_end IS NULL OR n.snapshot_end > ?)".to_owned(),
             ]
         );
     }
@@ -364,18 +364,18 @@ mod tests {
             predicate(Some(SnapshotPredicate::At(v)), NODE_IDENTITY),
             (
                 vec![
-                    "version_start <= ?".to_owned(),
-                    "(version_end IS NULL OR (version_end > ? AND version_end % ? = 0) \
-                     OR (version_end >= ? AND version_end % ? <> 0 \
+                    "snapshot_start <= ?".to_owned(),
+                    "(snapshot_end IS NULL OR (snapshot_end > ? AND snapshot_end % ? = 0) \
+                     OR (snapshot_end >= ? AND snapshot_end % ? <> 0 \
                      AND NOT EXISTS (SELECT 1 FROM nodes succ \
                      WHERE succ.scope_kind = nodes.scope_kind \
                      AND succ.artifact_id = nodes.artifact_id \
                      AND succ.branch = nodes.branch AND succ.node_id = nodes.node_id \
-                     AND succ.version_start % ? = 0 \
-                     AND succ.version_start > nodes.version_start \
-                     AND succ.version_start <= ?)))"
+                     AND succ.snapshot_start % ? = 0 \
+                     AND succ.snapshot_start > nodes.snapshot_start \
+                     AND succ.snapshot_start <= ?)))"
                         .to_owned(),
-                    "(version_start < ? OR version_start % ? = 0)".to_owned(),
+                    "(snapshot_start < ? OR snapshot_start % ? = 0)".to_owned(),
                 ],
                 ints(&[
                     v.value(),
@@ -398,17 +398,17 @@ mod tests {
         assert_eq!(
             predicate(Some(SnapshotPredicate::At(v)), ALIASED_NODE_IDENTITY).0,
             vec![
-                "n.version_start <= ?".to_owned(),
-                "(n.version_end IS NULL OR (n.version_end > ? AND n.version_end % ? = 0) \
-                 OR (n.version_end >= ? AND n.version_end % ? <> 0 \
+                "n.snapshot_start <= ?".to_owned(),
+                "(n.snapshot_end IS NULL OR (n.snapshot_end > ? AND n.snapshot_end % ? = 0) \
+                 OR (n.snapshot_end >= ? AND n.snapshot_end % ? <> 0 \
                  AND NOT EXISTS (SELECT 1 FROM nodes succ \
                  WHERE succ.scope_kind = n.scope_kind AND succ.artifact_id = n.artifact_id \
                  AND succ.branch = n.branch AND succ.node_id = n.node_id \
-                 AND succ.version_start % ? = 0 \
-                 AND succ.version_start > n.version_start \
-                 AND succ.version_start <= ?)))"
+                 AND succ.snapshot_start % ? = 0 \
+                 AND succ.snapshot_start > n.snapshot_start \
+                 AND succ.snapshot_start <= ?)))"
                     .to_owned(),
-                "(n.version_start < ? OR n.version_start % ? = 0)".to_owned(),
+                "(n.snapshot_start < ? OR n.snapshot_start % ? = 0)".to_owned(),
             ]
         );
     }
@@ -422,9 +422,9 @@ mod tests {
              AND succ.from_id = edges.from_id AND succ.to_id = edges.to_id \
              AND succ.edge_family = edges.edge_family \
              AND succ.relation_kind = edges.relation_kind \
-             AND succ.version_start % ? = 0 \
-             AND succ.version_start > edges.version_start \
-             AND succ.version_start <= ?)"
+             AND succ.snapshot_start % ? = 0 \
+             AND succ.snapshot_start > edges.snapshot_start \
+             AND succ.snapshot_start <= ?)"
         );
     }
 
@@ -433,22 +433,22 @@ mod tests {
         let v = Snapshot::new(3 * Snapshot::SCALE);
         let scale = Snapshot::SCALE;
         let cases = [
-            (SnapshotPredicate::Before(v), "version_start < ?"),
-            (SnapshotPredicate::AtOrBefore(v), "version_start <= ?"),
-            (SnapshotPredicate::After(v), "version_start > ?"),
-            (SnapshotPredicate::AtOrAfter(v), "version_start >= ?"),
+            (SnapshotPredicate::Before(v), "snapshot_start < ?"),
+            (SnapshotPredicate::AtOrBefore(v), "snapshot_start <= ?"),
+            (SnapshotPredicate::After(v), "snapshot_start > ?"),
+            (SnapshotPredicate::AtOrAfter(v), "snapshot_start >= ?"),
         ];
         for (pred, bound) in cases {
             assert_eq!(
                 predicate(Some(pred), NODE_IDENTITY),
                 (
-                    vec![bound.to_owned(), "version_start % ? = 0".to_owned()],
+                    vec![bound.to_owned(), "snapshot_start % ? = 0".to_owned()],
                     ints(&[v.value(), scale])
                 )
             );
             assert_eq!(
                 predicate(Some(pred), ALIASED_NODE_IDENTITY).0,
-                vec![format!("n.{bound}"), "n.version_start % ? = 0".to_owned()]
+                vec![format!("n.{bound}"), "n.snapshot_start % ? = 0".to_owned()]
             );
         }
     }
@@ -461,9 +461,9 @@ mod tests {
             predicate(Some(SnapshotPredicate::ClosedAfter(v)), NODE_IDENTITY),
             (
                 vec![
-                    "version_end IS NOT NULL AND version_end > ? AND version_end % ? = 0"
+                    "snapshot_end IS NOT NULL AND snapshot_end > ? AND snapshot_end % ? = 0"
                         .to_owned(),
-                    "version_start % ? = 0".to_owned(),
+                    "snapshot_start % ? = 0".to_owned(),
                 ],
                 ints(&[v.value(), scale, scale])
             )
@@ -475,9 +475,9 @@ mod tests {
             )
             .0,
             vec![
-                "n.version_end IS NOT NULL AND n.version_end > ? AND n.version_end % ? = 0"
+                "n.snapshot_end IS NOT NULL AND n.snapshot_end > ? AND n.snapshot_end % ? = 0"
                     .to_owned(),
-                "n.version_start % ? = 0".to_owned(),
+                "n.snapshot_start % ? = 0".to_owned(),
             ]
         );
     }
@@ -485,13 +485,13 @@ mod tests {
     #[test]
     fn only_the_unaliased_start_bound_loses_its_seek() {
         assert_eq!(
-            without_start_seek("version_start <= ?".to_owned()),
-            "+version_start <= ?"
+            without_start_seek("snapshot_start <= ?".to_owned()),
+            "+snapshot_start <= ?"
         );
         for kept in [
-            "n.version_start <= ?",
-            "version_start < ?",
-            "version_end IS NULL",
+            "n.snapshot_start <= ?",
+            "snapshot_start < ?",
+            "snapshot_end IS NULL",
         ] {
             assert_eq!(without_start_seek(kept.to_owned()), kept);
         }

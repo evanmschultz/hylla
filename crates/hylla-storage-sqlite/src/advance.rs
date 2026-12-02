@@ -18,7 +18,7 @@
 //! The compare-and-set (BOTH working snapshot AND `region_hash`, read inside
 //! one `IMMEDIATE` transaction so the check-then-write is race-free) mirrors
 //! [`crate::SqliteStorage::apply_cas`]'s gate, but the mutation is an
-//! in-place `UPDATE` of `version_start`, deliberately NOT the close+insert of
+//! in-place `UPDATE` of `snapshot_start`, deliberately NOT the close+insert of
 //! `apply` (which would create the history row this primitive exists to avoid).
 //!
 //! [`advance_working_set`](SqliteStorage::advance_working_set) also folds in a
@@ -279,25 +279,25 @@ pub(crate) fn artifact_head_committed_band(
     // keyed), so its arm keys on `(artifact_id, branch)` alone.
     let mut stmt = tx.prepare(concat!(
         "SELECT MAX(band) FROM (
-                 SELECT MAX(version_start / ?1) AS band FROM nodes
+                 SELECT MAX(snapshot_start / ?1) AS band FROM nodes
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND version_start % ?1 = 0
+                    AND snapshot_start % ?1 = 0
                  UNION ALL
-                 SELECT MAX(version_start / ?1) FROM edges
+                 SELECT MAX(snapshot_start / ?1) FROM edges
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND version_start % ?1 = 0
+                    AND snapshot_start % ?1 = 0
                  UNION ALL
-                 SELECT MAX(version_end / ?1) FROM nodes
+                 SELECT MAX(snapshot_end / ?1) FROM nodes
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                     AND ",
         window_closed!(),
-        " AND version_end % ?1 = 0
+        " AND snapshot_end % ?1 = 0
                  UNION ALL
-                 SELECT MAX(version_end / ?1) FROM edges
+                 SELECT MAX(snapshot_end / ?1) FROM edges
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                     AND ",
         window_closed!(),
-        " AND version_end % ?1 = 0
+        " AND snapshot_end % ?1 = 0
                  UNION ALL
                  SELECT MAX(snapshot / ?1) FROM snapshot_versions
                   WHERE artifact_id = ?3 AND branch = ?4 AND snapshot % ?1 = 0
@@ -323,7 +323,7 @@ struct AdvancePlan {
     /// First edit (close committed + insert one working row) vs in-place
     /// UPDATE of an already-open working row.
     first_edit: bool,
-    /// The open row's current `version_start` — the UPDATE/close CAS guard.
+    /// The open row's current `snapshot_start` — the UPDATE/close CAS guard.
     open_start: i64,
     /// The committed row's enrichment blob, carried forward on a first edit
     /// (structural edit never mints or drops enrichment). `None`/ignored for
@@ -410,7 +410,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         // `name` (a tier-2 node's is its whole source expression) and
         // `content` may each legally contain U+0000 (`crate::text`).
         concat!(
-            "SELECT version_start, locator_json, enrichment_json, veracity,
+            "SELECT snapshot_start, locator_json, enrichment_json, veracity,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content,
@@ -580,8 +580,8 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
                  COUNT(*) FILTER (WHERE ",
         window_open!(),
         "),
-                 MAX(version_start),
-                 MAX(version_end)
+                 MAX(snapshot_start),
+                 MAX(snapshot_end)
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4"
     ))?;
@@ -758,7 +758,7 @@ fn execute_plan(
 
         // CLOSE (mid-session delete): close the open row's window at
         // `working(N, next seq)` with NO successor row — the node is invisible
-        // at HEAD (`version_end IS NOT NULL`) yet still resolvable at a prior
+        // at HEAD (`snapshot_end IS NOT NULL`) yet still resolvable at a prior
         // committed `as_of`. The forward guard runs through the domain model
         // (never a raw `<`); the `version_start = open_start` guard makes a
         // 0-row close impossible (the CAS already proved the open row).
@@ -858,7 +858,7 @@ struct EdgePlan {
     /// The working snapshot the row opens at (`EdgeOpen`) or is closed AT
     /// (`EdgeClose`).
     new_snapshot: Snapshot,
-    /// The open row's current `version_start` — the `EdgeClose` UPDATE CAS
+    /// The open row's current `snapshot_start` — the `EdgeClose` UPDATE CAS
     /// guard (`0`/ignored for an `EdgeOpen`, which INSERTs a fresh row).
     open_start: i64,
 }
@@ -892,7 +892,7 @@ fn validate_and_plan_edge(tx: &Connection, op: &WorkingSetOp) -> Result<EdgePlan
 /// `tx`'s write lock — the anti-clobber gate an open runs INSTEAD of a
 /// prior-row compare-and-set. An existing open row is a typed
 /// [`WorkingEdgeConflict::AlreadyOpen`] reject naming the edge; otherwise it
-/// plans a fresh INSERT at the edge's own `version.version_start` (honored
+/// plans a fresh INSERT at the edge's own `version.snapshot_start` (honored
 /// verbatim — see [`WorkingEdgeOpen`]).
 ///
 /// KNOWN LIMITATION (add-edge-endpoint-TOCTOU, DEFERRED): this gate checks the
@@ -961,8 +961,8 @@ fn validate_and_plan_edge_open(
                  COUNT(*) FILTER (WHERE ",
         window_open!(),
         "),
-                 MAX(version_start),
-                 MAX(version_end)
+                 MAX(snapshot_start),
+                 MAX(snapshot_end)
              FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7"
@@ -1015,7 +1015,7 @@ fn validate_and_plan_edge_close(
     let relation_kind = c.relation_kind.as_deref().unwrap_or("");
 
     let mut stmt = tx.prepare(concat!(
-        "SELECT version_start, algo_provenance, confidence, confidence_tier FROM edges
+        "SELECT snapshot_start, algo_provenance, confidence, confidence_tier FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
                AND ",
@@ -1625,8 +1625,8 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_start, name, content FROM nodes
-                 WHERE node_id = ?1 AND version_end IS NULL",
+                "SELECT snapshot_start, name, content FROM nodes
+                 WHERE node_id = ?1 AND snapshot_end IS NULL",
                 [id],
             )
             .await
@@ -1675,8 +1675,8 @@ mod tests {
             .query(
                 "SELECT
                      COUNT(*),
-                     COUNT(*) FILTER (WHERE version_end IS NULL),
-                     COUNT(*) FILTER (WHERE version_start % 1000000 != 0)
+                     COUNT(*) FILTER (WHERE snapshot_end IS NULL),
+                     COUNT(*) FILTER (WHERE snapshot_start % 1000000 != 0)
                  FROM nodes WHERE node_id = ?1",
                 [id],
             )
@@ -1782,7 +1782,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_end FROM nodes WHERE node_id = ?1 AND version_start = ?2",
+                "SELECT snapshot_end FROM nodes WHERE node_id = ?1 AND snapshot_start = ?2",
                 (id.as_str(), committed),
             )
             .await
@@ -2647,7 +2647,7 @@ mod tests {
     async fn row_version_end(store: &SqliteStorage, id: &str) -> Option<i64> {
         let mut rows = store
             .conn
-            .query("SELECT version_end FROM nodes WHERE node_id = ?1", [id])
+            .query("SELECT snapshot_end FROM nodes WHERE node_id = ?1", [id])
             .await
             .expect("version_end query");
         let row = rows.next().await.expect("row").expect("one row");
@@ -3204,8 +3204,8 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_start, version_end FROM edges
-                 WHERE from_id LIKE ?1 AND to_id LIKE ?2 ORDER BY version_start ASC",
+                "SELECT snapshot_start, snapshot_end FROM edges
+                 WHERE from_id LIKE ?1 AND to_id LIKE ?2 ORDER BY snapshot_start ASC",
                 (format!("%{from_seg}"), format!("%{to_seg}")),
             )
             .await

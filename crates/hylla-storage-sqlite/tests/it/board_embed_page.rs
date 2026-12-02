@@ -17,7 +17,7 @@ async fn page_steps(not_due: usize) -> u64 {
         {
             let mut stmt = tx
                 .prepare(
-                    "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, version_start, next_try_ms)
+                    "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, snapshot_start, next_try_ms)
                      VALUES ('artifact', 'hylla.work', 'main', ?1, ?2, ?3)",
                 )
                 .expect("prepare");

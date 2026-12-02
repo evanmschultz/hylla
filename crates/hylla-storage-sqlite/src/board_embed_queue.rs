@@ -23,7 +23,7 @@ const TABLE_SQL: &str = concat!(
     artifact_id TEXT NOT NULL,
     branch TEXT NOT NULL,
     node_id TEXT NOT NULL,
-    version_start INTEGER NOT NULL,
+    snapshot_start INTEGER NOT NULL,
     state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting','failed','too_long')),
     tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
     last_error TEXT,
@@ -31,7 +31,7 @@ const TABLE_SQL: &str = concat!(
     uuid TEXT NOT NULL ",
     hylla_sqlite::uuid_v4_default!(),
     ",
-    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
 ) WITHOUT ROWID"
 );
 
@@ -47,22 +47,22 @@ pub(crate) fn qualifies(r: &str) -> String {
     )
 }
 
-const KEY_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, version_start";
+const KEY_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, snapshot_start";
 
 /// `r`'s key, as the values of [`KEY_COLUMNS`].
 fn key_values(r: &str) -> String {
-    format!("{r}.scope_kind, {r}.artifact_id, {r}.branch, {r}.node_id, {r}.version_start")
+    format!("{r}.scope_kind, {r}.artifact_id, {r}.branch, {r}.node_id, {r}.snapshot_start")
 }
 
 /// The queue row whose key is `r`'s.
 fn at_key(r: &str) -> String {
     format!(
-        "scope_kind = {r}.scope_kind AND artifact_id = {r}.artifact_id AND branch = {r}.branch AND node_id = {r}.node_id AND version_start = {r}.version_start"
+        "scope_kind = {r}.scope_kind AND artifact_id = {r}.artifact_id AND branch = {r}.branch AND node_id = {r}.node_id AND snapshot_start = {r}.snapshot_start"
     )
 }
 
 /// A key queued again starts over: waiting, no tries, no error, no wait.
-const AFRESH: &str = "ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET state = 'waiting', tries = 0, last_error = NULL, next_try_ms = NULL";
+const AFRESH: &str = "ON CONFLICT (scope_kind, artifact_id, branch, node_id, snapshot_start) DO UPDATE SET state = 'waiting', tries = 0, last_error = NULL, next_try_ms = NULL";
 
 /// The three triggers as `(name, definition)`, each definition the exact text
 /// `sqlite_master` stores, so an up-to-date file compares equal and the open
@@ -70,7 +70,7 @@ const AFRESH: &str = "ON CONFLICT (scope_kind, artifact_id, branch, node_id, ver
 /// they were keeps its tries and state.
 fn triggers() -> [(&'static str, String); 3] {
     let (new, old) = (qualifies("NEW"), qualifies("OLD"));
-    let moved = "(OLD.scope_kind IS NOT NEW.scope_kind OR OLD.artifact_id IS NOT NEW.artifact_id OR OLD.branch IS NOT NEW.branch OR OLD.node_id IS NOT NEW.node_id OR OLD.version_start IS NOT NEW.version_start)";
+    let moved = "(OLD.scope_kind IS NOT NEW.scope_kind OR OLD.artifact_id IS NOT NEW.artifact_id OR OLD.branch IS NOT NEW.branch OR OLD.node_id IS NOT NEW.node_id OR OLD.snapshot_start IS NOT NEW.snapshot_start)";
     [
         (
             "board_embed_queue_ai",
@@ -93,7 +93,7 @@ END",
         (
             "board_embed_queue_au",
             format!(
-                "CREATE TRIGGER board_embed_queue_au AFTER UPDATE OF kind, name, content, version_start, version_end ON nodes WHEN ({old}) OR ({new}) BEGIN
+                "CREATE TRIGGER board_embed_queue_au AFTER UPDATE OF kind, name, content, snapshot_start, snapshot_end ON nodes WHEN ({old}) OR ({new}) BEGIN
     DELETE FROM board_embed_queue WHERE {} AND ({moved} OR NOT {new});
     INSERT INTO board_embed_queue({KEY_COLUMNS}) SELECT {} WHERE {new} AND (NOT {old} OR {moved} OR NEW.name IS NOT OLD.name OR NEW.content IS NOT OLD.content) {AFRESH};
 END",
@@ -115,13 +115,13 @@ fn objects_present(conn: &Connection) -> Result<bool, SqliteError> {
 /// The page read's index: a scope's waiting rows, soonest due first, so a
 /// page never reads a row that is not due. The text is what `sqlite_master`
 /// stores, so a current file compares equal.
-const DUE_INDEX_SQL: &str = "CREATE INDEX idx_board_embed_queue_due ON board_embed_queue (scope_kind, artifact_id, branch, coalesce(next_try_ms, 0), node_id, version_start) WHERE state = 'waiting'";
+const DUE_INDEX_SQL: &str = "CREATE INDEX idx_board_embed_queue_due ON board_embed_queue (scope_kind, artifact_id, branch, coalesce(next_try_ms, 0), node_id, snapshot_start) WHERE state = 'waiting'";
 
 pub(crate) const FAILED_INDEX: &str = "idx_board_embed_queue_failed";
 
 /// The failed list's and the daily retry's index: a scope's failed rows,
 /// oldest failure first.
-const FAILED_INDEX_SQL: &str = "CREATE INDEX idx_board_embed_queue_failed ON board_embed_queue (scope_kind, artifact_id, branch, coalesce(next_try_ms, 0), node_id, version_start) WHERE state = 'failed'";
+const FAILED_INDEX_SQL: &str = "CREATE INDEX idx_board_embed_queue_failed ON board_embed_queue (scope_kind, artifact_id, branch, coalesce(next_try_ms, 0), node_id, snapshot_start) WHERE state = 'failed'";
 
 /// The queue's indexes as `(name, definition)`.
 const INDEXES: [(&str, &str); 2] = [(DUE_INDEX, DUE_INDEX_SQL), (FAILED_INDEX, FAILED_INDEX_SQL)];
@@ -207,10 +207,10 @@ pub struct BoardEmbedCounts {
 /// Written in the due index's own terms, so SQLite walks that index in its
 /// order and stops at the first row not due. A row with no wait counts as
 /// due at 0.
-const PAGE_SQL: &str = "SELECT node_id, version_start, tries FROM board_embed_queue
+const PAGE_SQL: &str = "SELECT node_id, snapshot_start, tries FROM board_embed_queue
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'waiting'
       AND coalesce(next_try_ms, 0) <= ?4
-    ORDER BY coalesce(next_try_ms, 0), node_id, version_start
+    ORDER BY coalesce(next_try_ms, 0), node_id, snapshot_start
     LIMIT ?5";
 
 const COUNTS_SQL: &str = "SELECT
@@ -317,7 +317,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().expect("open");
         conn.execute_batch(
             "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
-                 kind TEXT, name TEXT, version_start INTEGER, version_end INTEGER, content TEXT);",
+                 kind TEXT, name TEXT, snapshot_start INTEGER, snapshot_end INTEGER, content TEXT);",
         )
         .expect("nodes");
         ensure_board_embed_queue(&mut conn).expect("queue");
@@ -349,7 +349,7 @@ mod tests {
         let mut conn = Connection::open(&path).expect("open");
         conn.execute_batch(
             "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
-                 kind TEXT, name TEXT, version_start INTEGER, version_end INTEGER, content TEXT);",
+                 kind TEXT, name TEXT, snapshot_start INTEGER, snapshot_end INTEGER, content TEXT);",
         )
         .expect("nodes");
         ensure_board_embed_queue(&mut conn).expect("first");
