@@ -323,8 +323,8 @@ impl SqliteStorage {
         if result.batch.writes.is_empty()
             || result.batch.writes.iter().any(|write| {
                 write.facet != hylla_model::EmbeddingFacet::Content
-                    || write.expected_version_start.value() < 0
-                    || crate::apply::is_gdd_working_band(write.expected_version_start)
+                    || write.expected_snapshot_start.value() < 0
+                    || crate::apply::is_gdd_working_band(write.expected_snapshot_start)
             })
         {
             // The content anchor does not identify summary bytes. Summary publication
@@ -369,7 +369,7 @@ impl SqliteStorage {
                              VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(artifact_id,branch,declaration_id,node_id,facet,snapshot_start,content_fingerprint)
                              DO UPDATE SET result_uuid=excluded.result_uuid",
                             rusqlite::params![result.uuid, scope.artifact_id.as_str(), scope.branch.as_str(), declaration.as_str(),
-                                write.node_id.as_str(), write.facet.as_str(), write.expected_version_start.value(),
+                                write.node_id.as_str(), write.facet.as_str(), write.expected_snapshot_start.value(),
                                 write.expected_content_fingerprint.as_str()],
                         )?;
                 }
@@ -432,8 +432,8 @@ impl SqliteStorage {
             check_fence(&tx, &fence, now_ms)?;
             this.prevalidate_embedding_outcomes(&tx, &batch.writes)?;
             if batch.writes.iter().any(|write| {
-                write.expected_version_start.value() < 0
-                    || crate::apply::is_gdd_working_band(write.expected_version_start)
+                write.expected_snapshot_start.value() < 0
+                    || crate::apply::is_gdd_working_band(write.expected_snapshot_start)
             }) {
                 return Err(WorkEmbeddingJobError::InvalidResult.into());
             }
@@ -541,7 +541,7 @@ impl SqliteStorage {
                         fence.job_uuid,
                         key.node_id.as_str(),
                         key.facet.as_str(),
-                        key.version_start.value(),
+                        key.snapshot_start.value(),
                         key.content_fingerprint.as_str()
                     ],
                     |row| row.get(0),
@@ -559,7 +559,7 @@ impl SqliteStorage {
                     let mut rows =
                         statement.query(rusqlite::params![fence.job_uuid, key.node_id.as_str()])?;
                     let matches = if let Some(row) = rows.next()? {
-                        let version_start: i64 = row.get(0)?;
+                        let snapshot_start: i64 = row.get(0)?;
                         let locator = row
                             .get::<_, Option<String>>(1)?
                             .as_deref()
@@ -570,7 +570,7 @@ impl SqliteStorage {
                         let name = crate::text::blob_text(row, 3, "name")?
                             .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".into()))?;
                         let content = crate::text::blob_text(row, 4, "content")?;
-                        version_start == key.version_start.value()
+                        snapshot_start == key.snapshot_start.value()
                             && hylla_model::content_fingerprint(
                                 &kind,
                                 &name,
@@ -826,7 +826,7 @@ mod tests {
             writes: vec![hylla_storage::EmbeddingWrite {
                 node_id: node.core.id.clone(),
                 facet: hylla_model::EmbeddingFacet::Content,
-                expected_version_start: hylla_model::Snapshot::committed(1).unwrap(),
+                expected_snapshot_start: hylla_model::Snapshot::committed(1).unwrap(),
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
             }],

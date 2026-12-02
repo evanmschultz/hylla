@@ -2,8 +2,7 @@
 //! express it (graphify parity: a concept's full membership listed as a
 //! group, not only its individual edges).
 //!
-//! A concept group IS a `concept.Concept` node (corpus-scoped, one per slug per
-//! SPEC §1.1.18) plus every node with an `expresses` edge pointing at it — the
+//! A concept group IS a `concept.Concept` node (corpus-scoped, one per slug) plus every node with an `expresses` edge pointing at it — the
 //! exact node/edge-kind convention `hylla-concept`'s submission handler writes
 //! (`hylla-concept/src/handlers/submit.rs`). This module only reads that shape
 //! back; it mints nothing.
@@ -17,11 +16,10 @@
 //! an agent through `hylla_submit_concepts`, or a declaration file through the
 //! devserver's `--seed-concepts`. No path in this workspace runs an embeddings
 //! prefilter or an LLM pairwise verdict before minting one. That is the
-//! designed provenance for a group (SPEC §4.3.2) and the standard these edges
+//! designed provenance for a group, and the standard these edges
 //! are owed — it is not a property a reader may assume of the rows here.
 //!
-//! This is NOT the network-science construct whose name this module vacated
-//! (SPEC §4.20.1) — that term denotes a vertex subset more densely connected
+//! This is NOT the network-science construct whose name this module vacated — that term denotes a vertex subset more densely connected
 //! internally than externally, decided by TOPOLOGY ALONE, with no semantics.
 //! A concept group is the opposite: its members may share no edges with one
 //! another at all. Two different objects wearing one name, hence the rename.
@@ -78,7 +76,7 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// to the nodes reachable at a pinned authority.
 ///
 /// Concept METADATA stays global — a `concept.Concept` node is corpus-scoped
-/// (ONE per slug, SPEC §1.1.18) and is listed regardless of `member_scope`, so
+/// (ONE per slug) and is listed regardless of `member_scope`, so
 /// the concept catalogue never varies by who is asking. Only the MEMBERSHIP is
 /// pinned: `member_scope` (`Some(Scope::Artifact(..))` for a bound read, `None`
 /// = every artifact) bounds each `expresses` lookup to one artifact+branch, and
@@ -91,9 +89,9 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// predicate of its own, so there is one definition of "working" rather than a
 /// Rust copy that can drift from it. A COMMITTED `At` pin routes through
 /// `push_exclude_working_band` (`hylla-storage-sqlite/src/window.rs`), which
-/// excludes the scaled in-flight overlay (`version_start >= SCALE` off a
+/// excludes the scaled in-flight overlay (`snapshot_start >= SCALE` off a
 /// boundary) while deliberately KEEPING legacy band-0 raw committed content
-/// (`version_start` below `SCALE`) — a Rust-side band test cannot express that,
+/// (`snapshot_start` below `SCALE`) — a Rust-side band test cannot express that,
 /// because `Snapshot`'s modulo reports such a raw row as in-flight. A WORKING
 /// `At` pin resolves that session's own overlay as a plain half-open window.
 /// Every inequality comparator excludes the working band via
@@ -103,7 +101,7 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// windows independently and declines to guarantee otherwise — so membership is
 /// filtered through [`open_node_ids`], one drain shared by every concept.
 ///
-/// Both streams are drained to completion (SPEC §1.1.22 NO SILENT CAPS) — a
+/// Both streams are drained to completion (no silent caps) — a
 /// concept with a thousand members is never silently cut short.
 ///
 /// # Errors
@@ -770,7 +768,7 @@ mod tests {
     /// that differ. A WORKING `At` pin resolves the session's own overlay edge,
     /// so dropping it would hide membership storage returns. A COMMITTED pin is
     /// another caller's question and never sees that overlay. A legacy band-0
-    /// RAW edge (`version_start` below `SCALE`) reads as in-flight by the modulo
+    /// RAW edge (`snapshot_start` below `SCALE`) reads as in-flight by the modulo
     /// yet is committed content storage deliberately KEEPS at a committed pin —
     /// the arm a Rust-side band predicate gets wrong.
     #[tokio::test]

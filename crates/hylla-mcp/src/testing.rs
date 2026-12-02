@@ -1322,7 +1322,7 @@ pub(crate) async fn assert_work_embedding_job_round_trip(store: &dyn Storage) {
         writes: vec![hylla_storage::EmbeddingWrite {
             node_id: node.core.id.clone(),
             facet: hylla_storage::EmbeddingFacet::Content,
-            expected_version_start: node.version.version_start,
+            expected_snapshot_start: node.version.snapshot_start,
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
         }],

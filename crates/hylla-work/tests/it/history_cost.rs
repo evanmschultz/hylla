@@ -123,13 +123,13 @@ async fn history_rows(others: usize) -> u64 {
     assert!(
         history
             .windows(2)
-            .all(|pair| pair[0].window.version_start < pair[1].window.version_start),
+            .all(|pair| pair[0].window.snapshot_start < pair[1].window.snapshot_start),
         "oldest first: {history:?}"
     );
     let (head, closed) = history.split_last().expect("versions");
-    assert_eq!(head.window.version_end, None, "the last version is HEAD");
+    assert_eq!(head.window.snapshot_end, None, "the last version is HEAD");
     assert!(
-        closed.iter().all(|v| v.window.version_end.is_some()),
+        closed.iter().all(|v| v.window.snapshot_end.is_some()),
         "every earlier version is closed and still listed: {history:?}"
     );
     assert_eq!(

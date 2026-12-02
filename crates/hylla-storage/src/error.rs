@@ -79,9 +79,9 @@ pub const REMEDY_MARKER: &str = "To proceed:";
 /// to a row that is fine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowBound {
-    /// The `version_start` column — where the window opens.
+    /// The `snapshot_start` column — where the window opens.
     Start,
-    /// The `version_end` column — where the window closes. `None` is an open
+    /// The `snapshot_end` column — where the window closes. `None` is an open
     /// HEAD row, so a stamped end reaching a refusal came from a caller payload
     /// rather than from a row the adapter read.
     End,
@@ -580,7 +580,7 @@ pub enum StorageError {
 
     /// A guarded or invariant-checked write was refused with zero writes: the
     /// `apply_cas` compare-and-set predicate failed (concurrent mutation,
-    /// eviction, ABA caught by `version_start`), or a write — CAS or plain —
+    /// eviction, ABA caught by `snapshot_start`), or a write — CAS or plain —
     /// would break a window, working-band or stored-history invariant. Never a
     /// silent no-op that would leave a landed file edit orphaned from its
     /// graph projection.
@@ -846,11 +846,11 @@ pub enum StorageError {
     /// is the general/veracity path refusing working-band residue it must never
     /// create. Callers branch on the VARIANT, never `Display` text.
     #[error(
-        "apply rejected: version_start {version_start} is a GDD working band (>= SCALE, off a committed boundary) — working-band writes go through advance_working/promote_working"
+        "apply rejected: version_start {snapshot_start} is a GDD working band (>= SCALE, off a committed boundary) — working-band writes go through advance_working/promote_working"
     )]
     WorkingBandApply {
-        /// The offending packed `version_start`.
-        version_start: i64,
+        /// The offending packed `snapshot_start`.
+        snapshot_start: i64,
     },
 
     /// [`crate::traits::Storage::advance_artifact_latest_version`] was handed a
@@ -1130,7 +1130,7 @@ pub enum WorkingAdvanceConflict {
     /// rather than silently applying one and dropping the other.
     #[error("node identity appears more than once in one advance_working_set batch")]
     DuplicateNode,
-    /// A [`crate::WorkingSetOp::Open`] carried a `version.version_start` that is
+    /// A [`crate::WorkingSetOp::Open`] carried a `version.snapshot_start` that is
     /// NOT a GDD working band (F-D3s-1a-2 ruling 1): a committed `SCALE`-boundary
     /// snapshot, or a `<= 0` / negative packed value. An `advance_working_set`
     /// open MINTS a working-band row only — committed content is `apply`/
@@ -1139,19 +1139,19 @@ pub enum WorkingAdvanceConflict {
     /// zero-write reject (killed probe P2's committed-mint bypass on the node leg).
     #[error("open snapshot {snapshot} is not a GDD working band (committed/negative)")]
     NonWorkingOpenSnapshot {
-        /// The offending packed `version_start` the open carried.
+        /// The offending packed `snapshot_start` the open carried.
         snapshot: i64,
     },
     /// A [`crate::WorkingSetOp::Open`]'s node carried a CLOSED window
-    /// (`version.version_end` is `Some`) (F-D3s-1a-2 ruling 3): an open INSERTs a
-    /// fresh HEAD row, so a caller-supplied `version_end` would be SILENTLY
+    /// (`version.snapshot_end` is `Some`) (F-D3s-1a-2 ruling 3): an open INSERTs a
+    /// fresh HEAD row, so a caller-supplied `snapshot_end` would be SILENTLY
     /// coerced to `NULL` (open-coercion). Rejected LOUD, zero writes, so the
     /// intent-vs-effect mismatch can never slip through.
     #[error("open leg was handed a closed window (version_end is set); an open mints a HEAD row")]
     ClosedOpenWindow,
     /// A [`crate::WorkingSetOp::Open`] tried to land AT or BEHIND the node
     /// identity's latest existing window boundary (F-D3s-1a-2 ruling 2, forward
-    /// guard): the open row (if any) or the max `version_end` of closed history.
+    /// guard): the open row (if any) or the max `snapshot_end` of closed history.
     /// A backward re-open reintroduces the dead overlap (TWO rows resolvable
     /// at one `as_of` — runtime-proven probe S1), so it is a LOUD zero-write
     /// reject. The open must land STRICTLY forward of all prior lineage.
@@ -1159,13 +1159,13 @@ pub enum WorkingAdvanceConflict {
         "backward open: attempted {attempted} at/behind the identity's latest boundary {latest}"
     )]
     BackwardOpen {
-        /// The packed `version_start` the open attempted to land at.
+        /// The packed `snapshot_start` the open attempted to land at.
         attempted: i64,
         /// The identity's latest existing boundary the open failed to clear.
         latest: i64,
     },
     /// A [`crate::WorkingSetOp::Open`]'s INSERT collided with an existing row's
-    /// primary key (`version_start` reused) (F-D3s-1a-2 ruling 3): the raw SQLite
+    /// primary key (`snapshot_start` reused) (F-D3s-1a-2 ruling 3): the raw SQLite
     /// `SQLITE_CONSTRAINT_PRIMARYKEY` (1555) / `UNIQUE` (2067) surfaced as an
     /// opaque `Backend` error on this path is mapped to this typed conflict so a
     /// GDD caller branches on it. The forward guard normally makes this
@@ -1175,10 +1175,10 @@ pub enum WorkingAdvanceConflict {
         "open snapshot {snapshot} reuses an existing row's version_start (primary-key/unique conflict)"
     )]
     SeqReused {
-        /// The packed `version_start` that collided with an existing row.
+        /// The packed `snapshot_start` that collided with an existing row.
         snapshot: i64,
     },
-    /// A [`crate::WorkingSetOp::Open`] carried a `version_start` whose BAND is
+    /// A [`crate::WorkingSetOp::Open`] carried a `snapshot_start` whose BAND is
     /// not the artifact's current SESSION band (W11-5b). A
     /// working-band mint MUST open at `max(artifact_head_committed_band, 1)` —
     /// the ONE authoritative in-txn head source. A RETIRED band
@@ -1198,7 +1198,7 @@ pub enum WorkingAdvanceConflict {
     SessionBandMismatch {
         /// The artifact's current session band `max(head_committed_band, 1)`.
         expected_band: i64,
-        /// The band the open's `version_start` actually landed in.
+        /// The band the open's `snapshot_start` actually landed in.
         got_band: i64,
     },
 }
@@ -1259,7 +1259,7 @@ pub enum WorkingEdgeConflict {
     /// ambiguous, so it is a typed zero-write reject.
     #[error("edge identity appears more than once in one advance_working_set batch")]
     DuplicateEdge,
-    /// A [`crate::WorkingSetOp::EdgeOpen`] carried a `version.version_start` that
+    /// A [`crate::WorkingSetOp::EdgeOpen`] carried a `version.snapshot_start` that
     /// is NOT a GDD working band (F-D3s-1a-2 ruling 1): a committed `SCALE`-
     /// boundary snapshot, or a `<= 0` / negative packed value. An edge open is
     /// MINT-ONLY (D3s-1a) — it opens a working-band row only — so minting a
@@ -1268,7 +1268,7 @@ pub enum WorkingEdgeConflict {
     /// `committed(3)` edge-mint bypass).
     #[error("edge open snapshot {snapshot} is not a GDD working band (committed/negative)")]
     NonWorkingOpenSnapshot {
-        /// The offending packed `version_start` the edge open carried.
+        /// The offending packed `snapshot_start` the edge open carried.
         snapshot: i64,
     },
     /// A [`crate::WorkingSetOp::EdgeClose`] matched a COMMITTED open edge row
@@ -1280,11 +1280,11 @@ pub enum WorkingEdgeConflict {
         "edge close matched a committed open row at {snapshot}; committed closes are apply/promote's job"
     )]
     CommittedClose {
-        /// The committed packed `version_start` the matched open row carried.
+        /// The committed packed `snapshot_start` the matched open row carried.
         snapshot: i64,
     },
     /// A [`crate::WorkingSetOp::EdgeOpen`]'s edge carried a CLOSED window
-    /// (`version.version_end` is `Some`) (F-D3s-1a-2 ruling 3): the open would
+    /// (`version.snapshot_end` is `Some`) (F-D3s-1a-2 ruling 3): the open would
     /// SILENTLY coerce it to an open HEAD row. Rejected LOUD, zero writes.
     #[error(
         "edge open leg was handed a closed window (version_end is set); an open mints a HEAD row"
@@ -1298,13 +1298,13 @@ pub enum WorkingEdgeConflict {
         "backward edge open: attempted {attempted} at/behind the identity's latest boundary {latest}"
     )]
     BackwardOpen {
-        /// The packed `version_start` the edge open attempted to land at.
+        /// The packed `snapshot_start` the edge open attempted to land at.
         attempted: i64,
         /// The identity's latest existing boundary the open failed to clear.
         latest: i64,
     },
     /// A [`crate::WorkingSetOp::EdgeOpen`]'s INSERT collided with an existing
-    /// row's primary key (`version_start` reused) (F-D3s-1a-2 ruling 3): the raw
+    /// row's primary key (`snapshot_start` reused) (F-D3s-1a-2 ruling 3): the raw
     /// SQLite `SQLITE_CONSTRAINT_PRIMARYKEY` (1555) / `UNIQUE` (2067) is mapped to
     /// this typed conflict so a caller branches on it (the forward guard normally
     /// makes it unreachable; kept as a fail-loud belt-and-suspenders).
@@ -1312,10 +1312,10 @@ pub enum WorkingEdgeConflict {
         "edge open snapshot {snapshot} reuses an existing row's version_start (primary-key/unique conflict)"
     )]
     SeqReused {
-        /// The packed `version_start` that collided with an existing row.
+        /// The packed `snapshot_start` that collided with an existing row.
         snapshot: i64,
     },
-    /// A [`crate::WorkingSetOp::EdgeOpen`] carried a `version_start` whose BAND
+    /// A [`crate::WorkingSetOp::EdgeOpen`] carried a `snapshot_start` whose BAND
     /// is not the artifact's current SESSION band (W11-5b) — the
     /// edge counterpart of [`WorkingAdvanceConflict::SessionBandMismatch`]. An
     /// edge mint MUST open at `max(artifact_head_committed_band, 1)` (the
@@ -1332,7 +1332,7 @@ pub enum WorkingEdgeConflict {
     SessionBandMismatch {
         /// The artifact's current session band `max(head_committed_band, 1)`.
         expected_band: i64,
-        /// The band the edge open's `version_start` actually landed in.
+        /// The band the edge open's `snapshot_start` actually landed in.
         got_band: i64,
     },
 }

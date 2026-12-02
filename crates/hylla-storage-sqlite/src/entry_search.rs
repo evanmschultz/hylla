@@ -238,7 +238,7 @@ fn text_column(index: KeywordIndex) -> &'static str {
 }
 
 /// The edge clauses of a read at `at`, unqualified, so inside a subquery over
-/// `edges` they name its own row. As in the card-place read, `version_start`
+/// `edges` they name its own row. As in the card-place read, `snapshot_start`
 /// is kept from the planner, so the seek on `from_id` drives.
 fn edge_clauses(scope: &Scope, at: Snapshot) -> (String, Vec<Value>) {
     let (clauses, params) = crate::reads::edge_predicates(&EdgeQuery {

@@ -4739,7 +4739,7 @@ async fn card_view(
             WorkNodeKind::Comment if node.is_board_change() => {}
             WorkNodeKind::Comment => {
                 if node.escalated {
-                    topped = topped.max(read.window.version_start);
+                    topped = topped.max(read.window.snapshot_start);
                 }
                 comments.push(entry(head, names, node, shows)?);
             }
@@ -4757,7 +4757,7 @@ async fn card_view(
                 }
                 // A question is written once, so the window it opened is when
                 // it was asked; the id breaks ties within one band.
-                let asked = read.window.version_start;
+                let asked = read.window.snapshot_start;
                 let (title, body) = head.card_question_words(sight, &node, &card.id).await?;
                 questions.push((
                     asked,
@@ -5059,7 +5059,7 @@ impl HyllaServer {
                 })
             })?
             .window
-            .version_start;
+            .snapshot_start;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
         let names = self.names_for_links(TOOL).await?;
         let sight = self.sight(TOOL).await?;
@@ -8318,8 +8318,8 @@ impl HyllaServer {
                 pinned: v.node.pinned,
                 kind: v.node.card_kind,
                 colour: v.node.colour,
-                written_seq: write_number(v.window.version_start),
-                replaced_seq: v.window.version_end.map(write_number),
+                written_seq: write_number(v.window.snapshot_start),
+                replaced_seq: v.window.snapshot_end.map(write_number),
             })
             .collect();
         let board_changes = self
@@ -8360,7 +8360,7 @@ impl HyllaServer {
             let read = thread.version(&on).map_err(work_err)?;
             if read.node.is_board_change() {
                 // A line is written once, so the write that opened it is when.
-                let written = read.window.version_start;
+                let written = read.window.snapshot_start;
                 let line = entry(thread, names.as_ref(), read.node, &shows).map_err(work_err)?;
                 lines.push((written, line));
             }
@@ -18208,7 +18208,7 @@ mod tests {
             .await
             .expect("answer");
         let answer_version = work.node_version(&answer.id).await.expect("stored answer");
-        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let before = Snapshot::new(answer_version.window.snapshot_start.value() - 1);
         let history = work.history(&card.id).await.expect("stored card versions");
         let edited_version = history
             .iter()
@@ -18217,12 +18217,12 @@ mod tests {
         let answer_time = history
             .iter()
             .find(|version| {
-                version.window.version_start <= before
-                    && version.window.version_end.is_none_or(|end| before < end)
+                version.window.snapshot_start <= before
+                    && version.window.snapshot_end.is_none_or(|end| before < end)
             })
             .expect("card version at answer minus one");
         assert!(
-            answer_time.window.version_start > edited_version.window.version_start,
+            answer_time.window.snapshot_start > edited_version.window.snapshot_start,
             "the answer must read a later producer than the text edit"
         );
         assert_eq!(answer_time.node.title, edited_version.node.title);

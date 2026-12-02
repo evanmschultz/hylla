@@ -1855,7 +1855,7 @@ mod tests {
                 vec![hylla_storage::EmbeddingWrite {
                     node_id: victim.core.id.clone(),
                     facet: hylla_storage::EmbeddingFacet::Content,
-                    expected_version_start: victim.version.version_start,
+                    expected_snapshot_start: victim.version.snapshot_start,
                     expected_content_fingerprint: victim.core.content_fingerprint(),
                     outcome: hylla_storage::EmbeddingOutcome::Embedded(vector),
                 }],

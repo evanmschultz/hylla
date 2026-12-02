@@ -134,7 +134,7 @@ pub enum RowState {
 #[derive(Debug, Clone)]
 pub struct QueueRow {
     pub node_id: NodeId,
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     pub tries: u32,
     /// When a waiting row is due; when a failed row failed, as the real
     /// store keeps it.
@@ -209,10 +209,10 @@ impl StoreRow {
         }
     }
 
-    fn row(&mut self, node_id: &NodeId, version_start: Snapshot) -> Option<&mut QueueRow> {
+    fn row(&mut self, node_id: &NodeId, snapshot_start: Snapshot) -> Option<&mut QueueRow> {
         self.queue.iter_mut().find(|row| {
             row.node_id == *node_id
-                && row.version_start == version_start
+                && row.snapshot_start == snapshot_start
                 && row.state == RowState::Waiting
         })
     }
@@ -430,7 +430,7 @@ impl Store for FakeStore {
                 .take(limit as usize)
                 .map(|q| Waiting {
                     node_id: q.node_id.clone(),
-                    version_start: q.version_start,
+                    snapshot_start: q.snapshot_start,
                     tries: q.tries,
                 })
                 .collect())
@@ -456,15 +456,15 @@ impl Store for FakeStore {
             }
             let mut published = Published::default();
             for result in &results {
-                let Some(queued) = row.row(&result.node_id, result.version_start) else {
+                let Some(queued) = row.row(&result.node_id, result.snapshot_start) else {
                     published.not_queued += 1;
                     continue;
                 };
                 match result.result {
                     TextResult::Vector(_) => {
-                        let key = (queued.node_id.clone(), queued.version_start);
+                        let key = (queued.node_id.clone(), queued.snapshot_start);
                         row.queue
-                            .retain(|q| (q.node_id.clone(), q.version_start) != key);
+                            .retain(|q| (q.node_id.clone(), q.snapshot_start) != key);
                         published.embedded += 1;
                     }
                     TextResult::TooLong => {
@@ -489,7 +489,7 @@ impl Store for FakeStore {
             if let Err(refused) = row.check_generation(fence, now, generation) {
                 return Ok(Err(refused));
             }
-            if let Some(queued) = row.row(&failure.node_id, failure.version_start) {
+            if let Some(queued) = row.row(&failure.node_id, failure.snapshot_start) {
                 queued.tries += 1;
                 queued.next_try_ms = now + failure.retry_in_ms;
                 if queued.tries >= failure.max_tries {
@@ -515,13 +515,13 @@ impl Store for FakeStore {
                 return Ok(Err(refused));
             }
             for piece in &aside.held {
-                if let Some(queued) = row.row(&piece.node_id, piece.version_start) {
+                if let Some(queued) = row.row(&piece.node_id, piece.snapshot_start) {
                     queued.next_try_ms = now.saturating_add(aside.retry_in_ms);
                 }
                 row.defers.push((piece.node_id.clone(), aside.retry_in_ms));
             }
             for piece in &aside.parked {
-                if let Some(queued) = row.row(&piece.node_id, piece.version_start) {
+                if let Some(queued) = row.row(&piece.node_id, piece.snapshot_start) {
                     queued.next_try_ms = PARKED;
                 }
                 row.parked.push(piece.node_id.clone());
@@ -529,7 +529,7 @@ impl Store for FakeStore {
             for piece in &aside.gone {
                 row.queue.retain(|q| {
                     !(q.node_id == piece.node_id
-                        && q.version_start == piece.version_start
+                        && q.snapshot_start == piece.snapshot_start
                         && q.state == RowState::Waiting)
                 });
                 row.gone.push(piece.node_id.clone());
@@ -582,10 +582,10 @@ impl Store for FakeStore {
                 .iter_mut()
                 .filter(|q| due(q))
                 .min_by(|a, b| {
-                    (a.next_try_ms, &a.node_id, a.version_start).cmp(&(
+                    (a.next_try_ms, &a.node_id, a.snapshot_start).cmp(&(
                         b.next_try_ms,
                         &b.node_id,
-                        b.version_start,
+                        b.snapshot_start,
                     ))
                 })
                 .expect("a due row");
@@ -829,7 +829,7 @@ impl Rig {
     pub fn piece(&self, name: &str, n: u64) {
         self.store.row().queue.push(QueueRow {
             node_id: node(name),
-            version_start: Snapshot::new(1),
+            snapshot_start: Snapshot::new(1),
             tries: 0,
             next_try_ms: 0,
             state: RowState::Waiting,

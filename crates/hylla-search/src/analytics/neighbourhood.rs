@@ -307,7 +307,7 @@ fn edge_key(edge: &Edge) -> EdgeKey {
         edge.to.clone(),
         edge.edge_family.as_str(),
         edge.relation_kind.as_ref().map(ToString::to_string),
-        edge.version.version_start.value(),
+        edge.version.snapshot_start.value(),
     )
 }
 

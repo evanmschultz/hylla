@@ -156,7 +156,7 @@ impl Lister<'_> {
                         tries: row.tries,
                         failed_at_ms: row.failed_at_ms,
                     };
-                    pieces.push((row.version_start, piece));
+                    pieces.push((row.snapshot_start, piece));
                     if pieces.len() == limit {
                         return Ok(pieces);
                     }

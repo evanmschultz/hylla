@@ -544,7 +544,7 @@ impl Storage for CommittedOnlyReads<'_> {
         });
         while let Some(node) = nodes.try_next().await? {
             node_count += 1;
-            max_snapshot = max_snapshot.max(node.version.version_start.value());
+            max_snapshot = max_snapshot.max(node.version.snapshot_start.value());
         }
         drop(nodes);
 
@@ -555,7 +555,7 @@ impl Storage for CommittedOnlyReads<'_> {
         });
         while let Some(edge) = edges.try_next().await? {
             edge_count += 1;
-            max_snapshot = max_snapshot.max(edge.version.version_start.value());
+            max_snapshot = max_snapshot.max(edge.version.snapshot_start.value());
         }
 
         Ok(GraphHead {
@@ -1222,7 +1222,7 @@ mod tests {
         artifact: &ArtifactRef,
         from: &Node,
         to: &Node,
-        version_start: Snapshot,
+        snapshot_start: Snapshot,
     ) -> Edge {
         Edge {
             from: from.core.id.clone(),
@@ -1235,7 +1235,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
-            version: SnapshotWindow::open(version_start),
+            version: SnapshotWindow::open(snapshot_start),
         }
     }
 
@@ -1476,7 +1476,7 @@ mod tests {
     /// takes the `advance_working_set` leg.
     ///
     /// WHY band 2 exists: at a `committed(1)` pin the overlay at `working(1,1)`
-    /// is already excluded by the window's `version_start <= pin` arm, so that
+    /// is already excluded by the window's `snapshot_start <= pin` arm, so that
     /// pin cannot tell the band guard apart from ordinary window ordering. Only
     /// a pin ABOVE the overlay's start leaves the band clause as the sole
     /// exclusion — that is the arm a deleted band guard reddens.
@@ -1557,9 +1557,9 @@ mod tests {
             .await
             .expect("the stored overlay resolves at HEAD");
         assert!(
-            stored.version.version_start.value() < Snapshot::committed(2).unwrap().value(),
+            stored.version.snapshot_start.value() < Snapshot::committed(2).unwrap().value(),
             "the stored overlay must start BELOW the committed(2) pin, or the band clause is not what excludes it there: {:?}",
-            stored.version.version_start
+            stored.version.snapshot_start
         );
 
         (storage, a, b, legacy, later, w, working)
@@ -1815,7 +1815,7 @@ mod tests {
                 };
                 let expect = CasExpectation {
                     node_id: self.probe.core.id.clone(),
-                    expected_version_start: self.probe.version.version_start,
+                    expected_snapshot_start: self.probe.version.snapshot_start,
                     intent: hylla_storage::CasIntent::InitializeContent {
                         expected: hylla_storage::traits::InitializeContentExpected::Missing,
                         requires_open: std::collections::BTreeSet::new(),
@@ -1956,8 +1956,12 @@ mod tests {
             .expect("pinned edge rows");
         let pinned_max = pinned_nodes
             .iter()
-            .map(|n| n.version.version_start.value())
-            .chain(pinned_edges.iter().map(|e| e.version.version_start.value()))
+            .map(|n| n.version.snapshot_start.value())
+            .chain(
+                pinned_edges
+                    .iter()
+                    .map(|e| e.version.snapshot_start.value()),
+            )
             .max()
             .expect("the fixture has pinned rows");
         let head_marker = storage
@@ -2563,7 +2567,7 @@ mod tests {
             writes: vec![hylla_storage::EmbeddingWrite {
                 node_id: work_node.core.id.clone(),
                 facet: hylla_storage::EmbeddingFacet::Content,
-                expected_version_start: work_node.version.version_start,
+                expected_snapshot_start: work_node.version.snapshot_start,
                 expected_content_fingerprint: work_node.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
             }],
@@ -2695,7 +2699,7 @@ mod tests {
                         },
                         hylla_storage::CasExpectation {
                             node_id: probe.core.id.clone(),
-                            expected_version_start: band,
+                            expected_snapshot_start: band,
                             intent: hylla_storage::CasIntent::InitializeContent {
                                 expected: hylla_storage::traits::InitializeContentExpected::Missing,
                                 requires_open: std::collections::BTreeSet::new(),
@@ -2740,7 +2744,7 @@ mod tests {
                         },
                         hylla_storage::CasExpectation {
                             node_id: probe.core.id.clone(),
-                            expected_version_start: band,
+                            expected_snapshot_start: band,
                             intent: hylla_storage::CasIntent::InitializeContent {
                                 expected: hylla_storage::traits::InitializeContentExpected::Missing,
                                 requires_open: std::collections::BTreeSet::new(),
@@ -2981,7 +2985,7 @@ mod tests {
                         },
                         hylla_storage::CasExpectation {
                             node_id: probe.core.id.clone(),
-                            expected_version_start: band,
+                            expected_snapshot_start: band,
                             intent: hylla_storage::CasIntent::EnrichmentSubmit {
                                 expected_content_fingerprint: probe.core.content_fingerprint(),
                                 expected_prior_enrichment: None,
@@ -3020,7 +3024,7 @@ mod tests {
                         },
                         hylla_storage::CasExpectation {
                             node_id: probe.core.id.clone(),
-                            expected_version_start: band,
+                            expected_snapshot_start: band,
                             intent: hylla_storage::CasIntent::InitializeContent {
                                 expected: hylla_storage::traits::InitializeContentExpected::Missing,
                                 requires_open: std::collections::BTreeSet::new(),
@@ -3821,7 +3825,7 @@ mod tests {
     /// legacy band-0 raw content is kept at every one of them.
     ///
     /// The band-2 pin is the DISCRIMINATING one: it sits ABOVE the overlay's
-    /// `version_start`, so the window's `version_start <= pin` arm admits the
+    /// `snapshot_start`, so the window's `snapshot_start <= pin` arm admits the
     /// overlay and only the committed-`At` band clause excludes it. At the band-1
     /// pin ordering alone would do it, which credits a guard the arm never
     /// exercises.
@@ -4051,7 +4055,7 @@ mod tests {
         artifact: &ArtifactRef,
         parent: &Node,
         child: &Node,
-        version_start: Snapshot,
+        snapshot_start: Snapshot,
     ) -> Edge {
         Edge {
             from: parent.core.id.clone(),
@@ -4064,7 +4068,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
-            version: SnapshotWindow::open(version_start),
+            version: SnapshotWindow::open(snapshot_start),
         }
     }
 

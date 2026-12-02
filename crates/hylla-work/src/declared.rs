@@ -801,7 +801,7 @@ mod cascade_search_cost {
                     hylla_storage::EmbeddingWrite {
                         node_id: id,
                         facet: hylla_model::EmbeddingFacet::Content,
-                        expected_version_start: row.version.version_start,
+                        expected_snapshot_start: row.version.snapshot_start,
                         expected_content_fingerprint: row.core.content_fingerprint(),
                         outcome: hylla_storage::EmbeddingOutcome::Embedded(bag_of_words_vector(
                             &text, 16,

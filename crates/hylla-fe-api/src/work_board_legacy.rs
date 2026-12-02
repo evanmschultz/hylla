@@ -145,7 +145,7 @@ async fn own_touched(
     let mut latest = at;
     for kind in [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf] {
         for source in incoming(work, scope, item, kind).await? {
-            latest = latest.max(work.node_version(&source).await?.window.version_start);
+            latest = latest.max(work.node_version(&source).await?.window.snapshot_start);
         }
     }
     Ok(latest)
@@ -169,15 +169,15 @@ async fn card_thread(
     let mut touched: Option<Snapshot> = None;
     for from in incoming(work, scope, card, WorkEdgeKind::On).await? {
         let read = work.node_version(&from).await?;
-        latest = latest.max(Some(read.window.version_start));
+        latest = latest.max(Some(read.window.snapshot_start));
         touched = touched.max(Some(
-            own_touched(work, scope, &from, read.window.version_start).await?,
+            own_touched(work, scope, &from, read.window.snapshot_start).await?,
         ));
         let node = read.node;
         match node.kind {
             WorkNodeKind::Comment => {
                 let shape = CommentShape::of(&node);
-                thread.comment(shape, read.window.version_start, entry(work, node).await?);
+                thread.comment(shape, read.window.snapshot_start, entry(work, node).await?);
             }
             WorkNodeKind::Outcome => thread.outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
@@ -186,13 +186,13 @@ async fn card_thread(
                 for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
                     let read = work.node_version(&answer).await?;
                     answered_at = Some(
-                        answered_at.map_or(read.window.version_start, |at: Snapshot| {
-                            at.min(read.window.version_start)
+                        answered_at.map_or(read.window.snapshot_start, |at: Snapshot| {
+                            at.min(read.window.snapshot_start)
                         }),
                     );
-                    latest = latest.max(Some(read.window.version_start));
+                    latest = latest.max(Some(read.window.snapshot_start));
                     touched = touched.max(Some(
-                        own_touched(work, scope, &answer, read.window.version_start).await?,
+                        own_touched(work, scope, &answer, read.window.snapshot_start).await?,
                     ));
                     answers.push(entry(work, read.node).await?);
                 }
@@ -343,12 +343,12 @@ async fn read_board_entry(
     let id = row.core.id.clone();
     let current = work.node_version(&id).await?;
     let card = current.node;
-    let card_at = current.window.version_start;
+    let card_at = current.window.snapshot_start;
     let origin = created
         .get(&id)
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
     let author = origin.node.author.as_str().to_owned();
-    let created_at = origin.window.version_start;
+    let created_at = origin.window.snapshot_start;
     let card_touched = own_touched(work, scope, &id, card_at).await?;
     let seqs = |latest: Option<Snapshot>, touched: Option<Snapshot>| {
         (

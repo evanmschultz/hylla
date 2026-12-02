@@ -26,7 +26,7 @@ use crate::{SqliteError, SqliteStorage};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardEmbedPieceFailure {
     pub node_id: NodeId,
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     /// The fingerprint of the text the try was made on, computed as
     /// [`EmbeddingWrite::expected_content_fingerprint`] is.
     pub content_fingerprint: HashHex,
@@ -136,7 +136,7 @@ fn still_current(
     let Some(row) = rows.next()? else {
         return Ok(Current::Moved);
     };
-    let version_start: i64 = row.get(0)?;
+    let snapshot_start: i64 = row.get(0)?;
     let locator = row
         .get::<_, Option<String>>(1)?
         .as_deref()
@@ -148,7 +148,7 @@ fn still_current(
     if rows.next()?.is_some() {
         return Ok(Current::Several);
     }
-    if Snapshot::new(version_start) != version {
+    if Snapshot::new(snapshot_start) != version {
         return Ok(Current::Moved);
     }
     let stored =
@@ -220,12 +220,12 @@ fn sort_writes(
             tx,
             key,
             &write.node_id,
-            write.expected_version_start,
+            write.expected_snapshot_start,
             &write.expected_content_fingerprint,
         )?;
         match current {
             Current::Yes => {
-                if waiting(tx, key, &write.node_id, write.expected_version_start)? {
+                if waiting(tx, key, &write.node_id, write.expected_snapshot_start)? {
                     kept.push(write.clone());
                 } else {
                     not_queued += 1;
@@ -243,7 +243,7 @@ fn sort_writes(
                         &key.artifact,
                         &key.branch,
                         write.node_id.as_str(),
-                        write.expected_version_start.value(),
+                        write.expected_snapshot_start.value(),
                     ),
                 )?;
             }
@@ -268,7 +268,7 @@ fn settle_queue(
             &key.artifact,
             &key.branch,
             write.node_id.as_str(),
-            write.expected_version_start.value(),
+            write.expected_snapshot_start.value(),
         );
         match write.outcome {
             EmbeddingOutcome::Embedded(_) => {
@@ -386,7 +386,7 @@ impl SqliteStorage {
                 tx,
                 key,
                 &failure.node_id,
-                failure.version_start,
+                failure.snapshot_start,
                 &failure.content_fingerprint,
             )?;
             if !matches!(current, Current::Yes) {
@@ -404,7 +404,7 @@ impl SqliteStorage {
                     &key.artifact,
                     &key.branch,
                     failure.node_id.as_str(),
-                    failure.version_start.value(),
+                    failure.snapshot_start.value(),
                     &failure.error,
                     now_ms.saturating_add(failure.retry_in_ms),
                     i64::from(failure.max_tries),
@@ -477,11 +477,11 @@ impl SqliteStorage {
         clock: &BoardEmbedClock,
         generation: &str,
         node_id: &NodeId,
-        version_start: Snapshot,
+        snapshot_start: Snapshot,
         retry_in_ms: i64,
     ) -> Result<BoardEmbedResult<bool>, SqliteError> {
         let aside = BoardEmbedSetAside {
-            held: vec![(node_id.clone(), version_start)],
+            held: vec![(node_id.clone(), snapshot_start)],
             retry_in_ms,
             ..BoardEmbedSetAside::default()
         };

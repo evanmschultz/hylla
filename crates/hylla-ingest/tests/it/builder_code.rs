@@ -113,7 +113,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
         .expect("apply v1");
 
     // Attach a summary to the v1 row directly (simulating the enrichment
-    // pipeline), re-applied at the SAME version_start so it updates the
+    // pipeline), re-applied at the SAME snapshot_start so it updates the
     // still-open v1 row in place rather than opening a new window.
     let mut enriched = storage.get_node(&scope, &primary_id).await.unwrap();
     enriched.enrichment = Some(Enrichment {

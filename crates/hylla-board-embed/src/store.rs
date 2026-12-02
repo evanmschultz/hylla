@@ -54,7 +54,7 @@ pub struct Page {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
     pub node_id: NodeId,
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     /// Failed tries counted so far.
     pub tries: u32,
 }
@@ -63,7 +63,7 @@ pub struct Waiting {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PieceResult {
     pub node_id: NodeId,
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     pub fingerprint: HashHex,
     pub result: TextResult,
 }
@@ -72,7 +72,7 @@ pub struct PieceResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PieceFailure {
     pub node_id: NodeId,
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     pub fingerprint: HashHex,
     pub error: String,
     pub retry_in_ms: i64,

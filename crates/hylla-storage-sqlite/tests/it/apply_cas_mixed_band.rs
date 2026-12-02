@@ -2,7 +2,7 @@
 //! batch as a working-band sibling.
 //!
 //! An aggregate over a heterogeneous batch cannot express a per-node property.
-//! The batch's MAXIMUM `version_start` belongs to whichever sibling ranks
+//! The batch's MAXIMUM `snapshot_start` belongs to whichever sibling ranks
 //! highest, so a working-band mint hides the committed close that actually
 //! happened — and `top_k` filters the EMBEDDING window, never the node's, so
 //! the closed identity resurfaces at HEAD.
@@ -79,7 +79,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
     EmbeddingWrite {
         node_id: node.core.id.clone(),
         facet: EmbeddingFacet::Content,
-        expected_version_start: node.version.version_start,
+        expected_snapshot_start: node.version.snapshot_start,
         expected_content_fingerprint: node.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(probe_vec()),
     }
@@ -88,7 +88,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
 fn structural(target: &Node) -> CasExpectation {
     CasExpectation {
         node_id: target.core.id.clone(),
-        expected_version_start: target.version.version_start,
+        expected_snapshot_start: target.version.snapshot_start,
         intent: CasIntent::Structural {
             expected_region_hash: HashHex::parse(REGION_A).expect("region hash"),
         },
@@ -99,7 +99,7 @@ fn second_conn(path: &std::path::Path) -> rusqlite::Connection {
     rusqlite::Connection::open(path).expect("second connection")
 }
 
-/// Every `(version_start, version_end)` embedding window stored for `id`,
+/// Every `(snapshot_start, snapshot_end)` embedding window stored for `id`,
 /// oldest first — the leak is an OPEN window carrying `None` where the
 /// committing snapshot was required.
 async fn embedding_windows(path: &std::path::Path, id: &NodeId) -> Vec<(i64, Option<i64>)> {
@@ -227,7 +227,7 @@ async fn mixed_band_cas_retires_the_committed_close_behind_a_working_sibling() {
 }
 
 /// THE OVER-SWEEP GUARD. Same mixed shape, but the committed sibling is
-/// restated OPEN at its own `version_start`, so the batch closes NOTHING in the
+/// restated OPEN at its own `snapshot_start`, so the batch closes NOTHING in the
 /// committed band. No committed close means no committed retirement: sweeping
 /// anyway would hand the sweep this batch's working snapshot and abort a
 /// legitimate GDD mint.

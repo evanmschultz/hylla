@@ -68,7 +68,7 @@ fn link(from: &NodeId, to: &NodeId, verb: &str) -> Edge {
 fn create_missing(id: &NodeId) -> CasExpectation {
     CasExpectation {
         node_id: id.clone(),
-        expected_version_start: Snapshot::committed(1).expect("c1"),
+        expected_snapshot_start: Snapshot::committed(1).expect("c1"),
         intent: CasIntent::InitializeContent {
             expected: InitializeContentExpected::Missing,
             requires_open: std::collections::BTreeSet::new(),
@@ -561,8 +561,8 @@ async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exi
         .await
         .expect("open rival edge");
     rival.version = SnapshotWindow {
-        version_start: Snapshot::committed(1).expect("c1"),
-        version_end: Some(Snapshot::committed(2).expect("c2")),
+        snapshot_start: Snapshot::committed(1).expect("c1"),
+        snapshot_end: Some(Snapshot::committed(2).expect("c2")),
     };
     storage
         .apply(ChangeSet {
@@ -580,7 +580,7 @@ async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exi
     let mut node = concept("history-only", "grounded content");
     node.version = SnapshotWindow::open(Snapshot::committed(3).expect("c3"));
     let mut expect = create_missing(&id);
-    expect.expected_version_start = Snapshot::committed(3).expect("c3");
+    expect.expected_snapshot_start = Snapshot::committed(3).expect("c3");
     let err = storage
         .apply_cas(
             ChangeSet {
@@ -688,7 +688,7 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
         assert!(stale(&plain, &concept_id("late")), "band {band}: {plain:?}");
 
         let mut guarded_expect = create_missing(&concept_id("guarded"));
-        guarded_expect.expected_version_start = at(band);
+        guarded_expect.expected_snapshot_start = at(band);
         let guarded = storage
             .apply_cas_forward(
                 ChangeSet {
@@ -719,7 +719,7 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
         .await
         .expect("a plain write above the mark lands");
     let mut guarded_expect = create_missing(&concept_id("guarded"));
-    guarded_expect.expected_version_start = at(5);
+    guarded_expect.expected_snapshot_start = at(5);
     storage
         .apply_cas_forward(
             ChangeSet {
@@ -806,7 +806,7 @@ async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artif
         "{err:?}"
     );
     let held = pinned.get_node(&scope, &open.core.id).await.expect("open");
-    assert_eq!(held.version.version_end, None, "nothing closed");
+    assert_eq!(held.version.snapshot_end, None, "nothing closed");
     assert_eq!(held.core.content.as_deref(), Some("rewritten"));
 
     let epoch = pinned

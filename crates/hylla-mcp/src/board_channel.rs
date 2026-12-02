@@ -6464,7 +6464,7 @@ mod tests {
             .await
             .unwrap();
         let answer_version = work.node_version(&answer.id).await.expect("stored answer");
-        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let before = Snapshot::new(answer_version.window.snapshot_start.value() - 1);
         let history = work.history(&on.id).await.expect("stored card versions");
         let edited_version = history
             .iter()
@@ -6473,12 +6473,12 @@ mod tests {
         let answer_time = history
             .iter()
             .find(|version| {
-                version.window.version_start <= before
-                    && version.window.version_end.is_none_or(|end| before < end)
+                version.window.snapshot_start <= before
+                    && version.window.snapshot_end.is_none_or(|end| before < end)
             })
             .expect("card version at answer minus one");
         assert!(
-            answer_time.window.version_start > edited_version.window.version_start,
+            answer_time.window.snapshot_start > edited_version.window.snapshot_start,
             "the answer must read a later producer than the text edit"
         );
         assert_eq!(answer_time.node.title, edited_version.node.title);

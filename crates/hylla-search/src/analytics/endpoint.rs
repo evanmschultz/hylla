@@ -60,8 +60,8 @@ pub(crate) struct NodeLabel {
 /// one definition of "working" rather than a Rust copy that can drift from it. A
 /// COMMITTED `At` pin routes through `push_exclude_working_band`
 /// (`hylla-storage-sqlite/src/window.rs`), which excludes the scaled in-flight
-/// overlay (`version_start >= SCALE` off a boundary) while deliberately KEEPING
-/// legacy band-0 raw committed content (`version_start` below `SCALE`) — a
+/// overlay (`snapshot_start >= SCALE` off a boundary) while deliberately KEEPING
+/// legacy band-0 raw committed content (`snapshot_start` below `SCALE`) — a
 /// Rust-side band test cannot express that, because `Snapshot`'s modulo reports
 /// such a raw row as in-flight. A WORKING `At` pin resolves that session's own
 /// overlay as a plain half-open window. Every inequality comparator excludes the
@@ -229,7 +229,7 @@ mod tests {
     /// bands that differ. A WORKING `At` pin resolves the in-flight overlay, so
     /// dropping it would call an endpoint `get_node` returns at that pin
     /// absent. A COMMITTED pin is another caller's question and never sees that
-    /// overlay. A legacy band-0 RAW row (`version_start` below `SCALE`) reads
+    /// overlay. A legacy band-0 RAW row (`snapshot_start` below `SCALE`) reads
     /// as in-flight by the modulo yet is committed content storage deliberately
     /// KEEPS at a committed pin — the arm a Rust-side band predicate gets wrong.
     #[tokio::test]

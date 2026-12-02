@@ -1355,7 +1355,7 @@ mod tests {
     ///   - `None` (HEAD) sees the latest COMMITTED window AND the live working
     ///     overlay (the working band IS the HEAD overlay).
     ///   - `At(committed(N))` sees window `N`'s content, NOT `N+1`'s, and
-    ///     EXCLUDES the working overlay even when `wip.version_start <= N·SCALE`
+    ///     EXCLUDES the working overlay even when `wip.snapshot_start <= N·SCALE`
     ///     ([`push_exclude_working_band`], the RETRO ghost — the discriminating
     ///     assertion: pre-fix `At(c3)` leaked `gammawip`).
     ///   - `At(working)` reads the GDD session's own in-flight window back.
@@ -1369,8 +1369,8 @@ mod tests {
         let c1 = Snapshot::committed(1).unwrap();
         let c2 = Snapshot::committed(2).unwrap();
         let c3 = Snapshot::committed(3).unwrap();
-        // wip.version_start = 2·SCALE+5 — BELOW c3 (3·SCALE) so a committed
-        // `At(c3)` read matches it by `version_start <= v` and only the ruling-3
+        // wip.snapshot_start = 2·SCALE+5 — BELOW c3 (3·SCALE) so a committed
+        // `At(c3)` read matches it by `snapshot_start <= v` and only the ruling-3
         // exclusion drops it (a genuine RETRO-ghost discriminator).
         let wip = Snapshot::working(2, 5).unwrap();
 
@@ -1475,7 +1475,7 @@ mod tests {
     /// committed truth (`[committed(3), None)`) on the SAME identity must STOP
     /// resolving as an FTS hit once the later truth supersedes it — otherwise
     /// `search(At(committed(3)))` double-resolves BOTH. Pre-fix the FTS
-    /// working-end-stamp honor disjunct (`n.version_end % SCALE <> 0`) resurfaced
+    /// working-end-stamp honor disjunct (`n.snapshot_end % SCALE <> 0`) resurfaced
     /// the residue; the D6 correlated committed-successor `NOT EXISTS` withdraws
     /// the honor because `committed(3)` (`% SCALE = 0`, `> working(1,1)`, `<=
     /// 3·SCALE`) supersedes it → EXACTLY the later truth.
@@ -1492,7 +1492,7 @@ mod tests {
         // close never promoted (working end-stamp still on the row).
         let mut stale = make_node(&artifact, "orig", c1.value());
         stale.core.name = "p8tok staleresidue".into();
-        stale.version.version_end = Some(w1);
+        stale.version.snapshot_end = Some(w1);
         storage
             .seed_raw(make_changeset(scope.clone(), vec![stale]))
             .await
@@ -1543,9 +1543,9 @@ mod tests {
     /// D6 SAME-BAND BOUNDARY FTS twin (finding 6): a stranded residue
     /// `[committed(1), working(3,1))` whose working close stamp
     /// (`working(3,1) = 3*SCALE+1`) sits ABOVE `committed(3) = 3*SCALE`. The
-    /// ordinary `n.version_end > v` arm (now committed-end-only) must not honor
+    /// ordinary `n.snapshot_end > v` arm (now committed-end-only) must not honor
     /// the working stamp, and the successor probe (now anchored on
-    /// `version_start`) must still detect the band-3 truth. `search(At(committed(3)))`
+    /// `snapshot_start`) must still detect the band-3 truth. `search(At(committed(3)))`
     /// resolves EXACTLY the truth — never both.
     #[tokio::test]
     async fn search_committed_at_drops_stranded_residue_at_same_band_boundary_d6() {
@@ -1558,7 +1558,7 @@ mod tests {
 
         let mut stale = make_node(&artifact, "orig", c1.value());
         stale.core.name = "d6tok staleresidue".into();
-        stale.version.version_end = Some(w31);
+        stale.version.snapshot_end = Some(w31);
         storage
             .seed_raw(make_changeset(scope.clone(), vec![stale]))
             .await
@@ -1670,7 +1670,7 @@ mod tests {
         assert_index_matches_nodes(&storage).await;
 
         let mut next = node;
-        next.version.version_start = Snapshot::committed(2).unwrap();
+        next.version.snapshot_start = Snapshot::committed(2).unwrap();
         next.core.content = Some("fn body qzvsecondbody".into());
         storage
             .apply(make_changeset(scope.clone(), vec![next]))
@@ -1838,7 +1838,7 @@ mod tests {
             .await
             .expect("seed");
         let mut next = nodes[1].clone();
-        next.version.version_start = Snapshot::committed(2).unwrap();
+        next.version.snapshot_start = Snapshot::committed(2).unwrap();
         next.core.content = Some("wind wave grain".into());
         storage
             .apply(make_changeset(scope.clone(), vec![next]))
@@ -1950,7 +1950,7 @@ END;
         assert_index_matches_nodes(&storage).await;
 
         let mut next = node;
-        next.version.version_start = Snapshot::committed(2).unwrap();
+        next.version.snapshot_start = Snapshot::committed(2).unwrap();
         next.core.content = Some("qzvmigratedbody".into());
         storage
             .apply(make_changeset(scope.clone(), vec![next]))

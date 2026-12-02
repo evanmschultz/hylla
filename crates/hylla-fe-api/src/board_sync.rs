@@ -154,7 +154,7 @@ fn store_id(view: &BoardView) -> String {
         .values()
         .min_by_key(|first| {
             (
-                first.window.version_start,
+                first.window.snapshot_start,
                 first.node.id.as_str().to_owned(),
             )
         })
@@ -411,7 +411,7 @@ pub async fn kanban_archived_page(
     let lane = &view.order.archived;
     let key_of = |id: &NodeId| -> Result<(i64, String), KanbanBoardError> {
         Ok((
-            view.head.version(id)?.window.version_start.value(),
+            view.head.version(id)?.window.snapshot_start.value(),
             id.as_str().to_owned(),
         ))
     };

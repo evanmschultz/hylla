@@ -109,14 +109,14 @@ pub enum ModelError {
     #[error("{field} must not contain control characters (0x00-0x1f or 0x7f)")]
     ControlCharacter { field: &'static str },
 
-    /// A [`snapshot::SnapshotWindow`] may only close forward: `version_end`
-    /// must be strictly greater than `version_start`. This is the same
+    /// A [`snapshot::SnapshotWindow`] may only close forward: `snapshot_end`
+    /// must be strictly greater than `snapshot_start`. This is the same
     /// forward-only-ingest invariant enforced at the storage `apply()` layer,
     /// expressed here so the pure type cannot represent an invalid window.
     #[error("snapshot window must close forward: start={start} end={end}")]
     NonForwardVersion { start: i64, end: i64 },
 
-    /// A [`snapshot::SnapshotWindow`]'s `version_start` was NEGATIVE — caught by
+    /// A [`snapshot::SnapshotWindow`]'s `snapshot_start` was NEGATIVE — caught by
     /// [`snapshot::SnapshotWindow::validate`], the WRITE-path gate that rides
     /// [`ChangeSet::validate`] → the storage `apply`/`apply_cas` `validate_batch`
     /// so a serde-deserialized or struct-literal window can never land a

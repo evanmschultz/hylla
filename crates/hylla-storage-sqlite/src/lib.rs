@@ -374,7 +374,7 @@ pub enum SqliteError {
     EvictionRequiresVersion,
 
     /// A [`hylla_model::ChangeSet`] — the GENERAL, non-GDD write unit — carried
-    /// a node/edge whose `version_start` lands in a GDD *working band*: at or
+    /// a node/edge whose `snapshot_start` lands in a GDD *working band*: at or
     /// above band 1 (`>= SCALE`) AND off a committed `SCALE` boundary
     /// (`% SCALE != 0`). Rejected LOUD, zero writes. This predicate is
     /// BYTE-IDENTICAL to [`crate::reconcile`]'s destroy filter, so a
@@ -387,11 +387,11 @@ pub enum SqliteError {
     /// `reconcile` spares. The MCP and fe-api ingests mint committed bands by
     /// ingest count, as the CLI does, so a fresh ingest never produces them.
     #[error(
-        "apply rejected: version_start {version_start} is a GDD working band (>= SCALE, off a committed boundary); ChangeSet writes must land committed — working-band writes go through advance_working/promote_working"
+        "apply rejected: version_start {snapshot_start} is a GDD working band (>= SCALE, off a committed boundary); ChangeSet writes must land committed — working-band writes go through advance_working/promote_working"
     )]
     WorkingBandApply {
-        /// The offending packed `version_start`.
-        version_start: i64,
+        /// The offending packed `snapshot_start`.
+        snapshot_start: i64,
     },
 
     /// A plain [`SqliteStorage::apply`] batch (the GENERAL write unit) carried
@@ -1108,13 +1108,13 @@ pub enum SqliteError {
 
     /// [`crate::SqliteStorage::ensure_vector_schema`] found a
     /// `node_embeddings` table carrying SOME but not ALL of the WG6 versioned
-    /// shape (`version_start` NOT NULL IN the PK + nullable `version_end`) — a
+    /// shape (`snapshot_start` NOT NULL IN the PK + nullable `snapshot_end`) — a
     /// PARTIAL / drifted migration. The completeness probe checks the FULL shape,
-    /// not just `version_start` presence: a table with `version_start` yet no
-    /// `version_end` (or with `version_start` OUTSIDE the PK) is neither a clean
+    /// not just `snapshot_start` presence: a table with `snapshot_start` yet no
+    /// `snapshot_end` (or with `snapshot_start` OUTSIDE the PK) is neither a clean
     /// pre-WG6 table to migrate nor a fully-migrated one to reuse. Accepting it
-    /// (the old `version_start`-only probe) let `top_k` / the superseding upsert
-    /// reference a missing `version_end` and fail at RUNTIME. Fails LOUD naming
+    /// (the old `snapshot_start`-only probe) let `top_k` / the superseding upsert
+    /// reference a missing `snapshot_end` and fail at RUNTIME. Fails LOUD naming
     /// exactly what the full WG6 shape is missing (NO SILENT CAPS),
     /// so the operator migrates deliberately rather than hitting an opaque
     /// query-time error.
@@ -1158,7 +1158,7 @@ pub enum SqliteError {
 
     /// `SqliteStorage::upsert_node_embedding` was asked to write
     /// an embedding at a snapshot STRICTLY EARLIER than the identity's currently-
-    /// open (HEAD) embedding row's `version_start` — a stale / out-of-order
+    /// open (HEAD) embedding row's `snapshot_start` — a stale / out-of-order
     /// writer. The open row is NEWER than the incoming snapshot, so
     /// overwriting it in place would let a late-arriving earlier-snapshot embed
     /// CLOBBER the newer HEAD vector. Forward-only: a strictly-earlier snapshot is
@@ -1175,7 +1175,7 @@ pub enum SqliteError {
     EmbeddingSnapshotNotForward {
         /// The node id whose open embedding row is newer than `attempted`.
         id: NodeId,
-        /// The currently-open (HEAD) embedding row's `version_start` band.
+        /// The currently-open (HEAD) embedding row's `snapshot_start` band.
         open: i64,
         /// The strictly-earlier snapshot band the stale writer attempted.
         attempted: i64,
@@ -1422,8 +1422,8 @@ impl From<SqliteError> for hylla_storage::StorageError {
             SqliteError::WorkingAdvanceEmptySet => {
                 hylla_storage::StorageError::WorkingAdvanceEmptySet
             }
-            SqliteError::WorkingBandApply { version_start } => {
-                hylla_storage::StorageError::WorkingBandApply { version_start }
+            SqliteError::WorkingBandApply { snapshot_start } => {
+                hylla_storage::StorageError::WorkingBandApply { snapshot_start }
             }
             SqliteError::ArtifactAdvanceWorkingBand { candidate } => {
                 hylla_storage::StorageError::ArtifactAdvanceWorkingBand { candidate }
