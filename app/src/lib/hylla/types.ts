@@ -56,11 +56,11 @@ export type EnrichmentStatus = "enriched" | "enrichment_ineligible";
 
 /**
  * Half-open snapshot lineage window — `hylla_model::SnapshotWindow`.
- * `version_end === null` ⇒ this row is HEAD (still current).
+ * `snapshot_end === null` ⇒ this row is HEAD (still current).
  */
 export interface SnapshotWindow {
-  version_start: Snapshot;
-  version_end: Snapshot | null;
+  snapshot_start: Snapshot;
+  snapshot_end: Snapshot | null;
 }
 
 /**

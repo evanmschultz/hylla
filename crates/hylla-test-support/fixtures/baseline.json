@@ -10,136 +10,136 @@
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": 2000000,
+      "snapshot_start": 1000000,
+      "snapshot_end": 2000000,
       "bytes": 6144,
       "sha256": "cc94f920240b6f899178f5acde9e292979b28250516342d86785f53da7030eac"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
       "facet": "content",
-      "version_start": 2000000,
-      "version_end": null,
+      "snapshot_start": 2000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "597a32aa06170d43f01b448df5532f470ab9a6bd25b58bbd8b1ebc93754dbbcc"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "0ee2a63e634af971317cef0171947a5445590229de058726dfa7436a3e0904d4"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "39d002cfb7a65efb975393aac90c6973cc310dab0916e21c1d577852cb16cae2"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": 2000000,
+      "snapshot_start": 1000000,
+      "snapshot_end": 2000000,
       "bytes": 6144,
       "sha256": "0ced99a7dced664d9166a2f6ebfe1e8e9a6aae9af9b8deae58d8566f000f8f9d"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
       "facet": "content",
-      "version_start": 2000000,
-      "version_end": null,
+      "snapshot_start": 2000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "daafe13c0ceb41db77d6cb545a6bf8937264cad1947f1b63142153f3c44b4846"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "03132471735165ccbedf8b66d572accfe96590f20c58124b235a77b8882516ac"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "cfe9c95717de1208ef59fb9db2d49cdaa094152ba341e09e1d6ce4f4e6127e7c"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "c90f95a4c0a5e1a4de4af952b9897af779ef927ace173c4efea1c54ca29e43ab"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "feb93d562bffcf0c0a1d4125fdd4cc85d41e8cfecd84be951b9e7f376d4fc3d7"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "2a4891f8b137ff00dcd118f8d22c700cb43c696993034ebedcbbac12d7acf53c"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "d346429e4dc3b7a7f1ab1be8e3e59bac846bc453e82646a985c944909dbd2aaa"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "e56b2a47b2516475b73a5092694ffd44d1fa2631246e74be76c3b6287727ff17"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "ea5dd45a1be9125b6a363f4e4c7677bd0fecb9ae21911ec2805b7d6c93ab0227"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "aa7e025c4a0496d2442327cbd16f9462a563e9d7ee83e8e83bf85189ea4d7c63"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "c5ce1a744e8feba9ded259c3ed15a72759fb401e5f31de8b927ba8dc349d8c82"
     },
     {
       "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
       "facet": "content",
-      "version_start": 1000000,
-      "version_end": null,
+      "snapshot_start": 1000000,
+      "snapshot_end": null,
       "bytes": 6144,
       "sha256": "dedd41c6c9be35ff6970b57e6285fe966a249d456b896e40adb2c14ed65a4b99"
     }
@@ -1018,43 +1018,43 @@
         {
           "rowid": 10,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.590167704324223"
         },
         {
           "rowid": 12,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.5616989099150872"
         },
         {
           "rowid": 11,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.4737271280944722"
         },
         {
           "rowid": 1,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.4312925934336118"
         },
         {
           "rowid": 15,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.3415414981898941"
         },
         {
           "rowid": 14,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.32589134867714964"
         },
         {
           "rowid": 2,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.30712707119192845"
         }
       ],
@@ -1096,55 +1096,55 @@
         {
           "rowid": 6,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000018246445497630331"
         },
         {
           "rowid": 17,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-          "version_start": 2000000,
+          "snapshot_start": 2000000,
           "bm25": "-0.0000017160140082776186"
         },
         {
           "rowid": 5,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000017120169401799893"
         },
         {
           "rowid": 12,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000016693766937669378"
         },
         {
           "rowid": 4,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000015578034682080925"
         },
         {
           "rowid": 2,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000014965293845441927"
         },
         {
           "rowid": 3,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000014965293845441927"
         },
         {
           "rowid": 1,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.000001281807372175981"
         },
         {
           "rowid": 14,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000009685534591194968"
         }
       ],
@@ -1190,55 +1190,55 @@
         {
           "rowid": 12,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000016693766937669378"
         },
         {
           "rowid": 7,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000016584615384615386"
         },
         {
           "rowid": 4,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000015578034682080925"
         },
         {
           "rowid": 2,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000014965293845441927"
         },
         {
           "rowid": 10,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000013449781659388648"
         },
         {
           "rowid": 3,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000012902453620586475"
         },
         {
           "rowid": 5,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.000001185918591859186"
         },
         {
           "rowid": 6,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-0.0000010845070422535213"
         },
         {
           "rowid": 17,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-          "version_start": 2000000,
+          "snapshot_start": 2000000,
           "bm25": "-0.0000009127857747671464"
         }
       ],
@@ -1284,7 +1284,7 @@
         {
           "rowid": 8,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-3.1581320758419595"
         }
       ],
@@ -1302,19 +1302,19 @@
         {
           "rowid": 6,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-2.065032027013196"
         },
         {
           "rowid": 17,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-          "version_start": 2000000,
+          "snapshot_start": 2000000,
           "bm25": "-1.833936282518003"
         },
         {
           "rowid": 14,
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-          "version_start": 1000000,
+          "snapshot_start": 1000000,
           "bm25": "-1.3766880180087975"
         }
       ],

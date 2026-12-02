@@ -2,7 +2,7 @@
 
 /**
  * A structure-only artifact must never look like an embedded one that is
- * merely not summarised yet (DL-320 item 4). Locks the label on the two
+ * merely not summarised yet. Locks the label on the two
  * surfaces that show summary state: the artifact picker row and the node
  * detail panel. Each case has an unlabelled control, so a label rendered
  * everywhere would fail too.
@@ -37,7 +37,7 @@ function detail(structuralOnly: boolean): NodeDetail {
         content: null,
         ...(structuralOnly ? { structural_only: true } : {}),
       },
-      version: { version_start: 1000000, version_end: null },
+      version: { snapshot_start: 1000000, snapshot_end: null },
       enrichment: null,
     },
     incoming: [],
