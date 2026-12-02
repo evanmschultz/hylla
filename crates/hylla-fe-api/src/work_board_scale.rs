@@ -111,6 +111,9 @@ pub(crate) struct CallCount {
     /// rather than with what changed: what a check must never repeat.
     pub(crate) scans: AtomicUsize,
     history_pairs: AtomicUsize,
+    /// Cards the column order reads returned: one small row per card of each
+    /// column read, which no payload count sees.
+    pub(crate) order_rows: AtomicUsize,
     /// Runs once, before the next edge read starts: a write landing between
     /// two reads of one board read.
     before_edges: std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
@@ -124,6 +127,7 @@ impl CallCount {
             streams: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
             history_pairs: AtomicUsize::new(0),
+            order_rows: AtomicUsize::new(0),
             before_edges: std::sync::Mutex::new(None),
         }
     }
@@ -312,7 +316,9 @@ impl Storage for CallCount {
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardOrder>, StorageError> {
         self.call();
-        self.inner.work_card_orders_in(scope, columns, at).await
+        let orders = self.inner.work_card_orders_in(scope, columns, at).await?;
+        self.order_rows.fetch_add(orders.len(), Ordering::SeqCst);
+        Ok(orders)
     }
     async fn work_card_places(
         &self,

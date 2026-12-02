@@ -2275,7 +2275,8 @@ pub async fn kanban_card(
 }
 
 /// [`kanban_card`] for a reader that shows no place: a card read by its id
-/// reads no other card of its column, and its `position` is then absent.
+/// reads no other card of its column, and its `position` is then absent. A
+/// card taken from a held board keeps the position the board holds.
 ///
 /// # Errors
 /// As [`kanban_card`].
