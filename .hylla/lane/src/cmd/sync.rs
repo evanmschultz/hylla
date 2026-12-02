@@ -123,7 +123,7 @@ fn retry_while_locked(
 }
 
 /// True when git's words say it could not take the index lock because the lock file exists:
-/// "Unable to create '<path>/index.lock': File exists."
+/// `Unable to create '<path>/index.lock': File exists.`
 fn held_lock(text: &str) -> bool {
     text.contains("index.lock") && text.contains("File exists")
 }
