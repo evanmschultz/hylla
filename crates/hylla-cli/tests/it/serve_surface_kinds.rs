@@ -26,14 +26,30 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
 const WORKFLOW: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    \
 steps:\n      - uses: actions/checkout@v4\n      - run: cargo test\n";
 
-const DOCKERFILE: &str = "FROM rust:1.80\nRUN cargo build\n";
+/// The other lock kinds, each in the smallest form its reader reads.
+const OTHER_LOCKS: [(&str, &str); 4] = [
+    (
+        "web/bun.lock",
+        "{\"lockfileVersion\": 1, \"workspaces\": {\"\": {\"name\": \"web\", \"version\": \"1.0.0\"}}, \"packages\": {}}\n",
+    ),
+    ("py/uv.lock", "version = 1\n"),
+    ("pdm/pdm.lock", "[metadata]\nlock_version = \"4.5.0\"\n"),
+    (
+        "pipenv/Pipfile.lock",
+        "{\"_meta\": {\"pipfile-spec\": 6}, \"default\": {}, \"develop\": {}}\n",
+    ),
+];
 
 /// Kinds the surface builders mint over the fixture above.
-const SURFACE_KINDS: [&str; 4] = [
+const SURFACE_KINDS: [&str; 8] = [
     "build.Lockfile.Cargo",
     "deps.Package.cargo",
+    "deps.Package.npm",
     "ci.Workflow",
-    "build.Dockerfile",
+    "build.Lockfile.Bun",
+    "build.Lockfile.Uv",
+    "build.Lockfile.Pdm",
+    "build.Lockfile.Pipenv",
 ];
 
 /// Frontier passes before a non-emptying drain is called a stall. The fixture's chain is a
@@ -177,7 +193,11 @@ fn ingest_fixture(dir: &Path, config_path: &Path) {
     );
     std::fs::write(repo.join("Cargo.lock"), CARGO_LOCK).expect("write Cargo.lock");
     std::fs::write(repo.join(".github/workflows/ci.yml"), WORKFLOW).expect("write workflow");
-    std::fs::write(repo.join("Dockerfile"), DOCKERFILE).expect("write Dockerfile");
+    for (at, body) in OTHER_LOCKS {
+        let path = repo.join(at);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("create lock dir");
+        std::fs::write(path, body).expect("write lock");
+    }
     let ingest = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config_path)
         .args([

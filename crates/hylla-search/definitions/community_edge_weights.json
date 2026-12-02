@@ -10,6 +10,7 @@
     "annotates": 1.0,
     "depends_on": 1.0,
     "cites": 1.0,
+    "links-to": 1.0,
     "retracts": 1.0,
     "corrects": 1.0,
     "concern": 1.0,

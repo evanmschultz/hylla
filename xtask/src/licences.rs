@@ -777,6 +777,7 @@ fn render_from_tools(root: &Path) -> Result<[(&'static str, String); 2]> {
     let app = root.join(APP_DIR);
     let css = css_imported_packages(&app.join("src"))?;
     let rust = rust_entries(&metas, &standard, &mut texts)?;
+    stale_recorded_rust(&rust)?;
     let npm = npm_entries(
         &pnpm(true)?,
         &pnpm(false)?,
@@ -890,9 +891,12 @@ pub fn rust_entries(metas: &[Value], standard: &Standard, texts: &mut Texts) -> 
         let name = str_field(pkg, "name").context("a package with no name")?;
         let version = str_field(pkg, "version").context("a package with no version")?;
         let who = format!("{name} {version}");
-        let license = str_field(pkg, "license").with_context(|| {
-            format!("{who} declares no SPDX `license`; the page cannot state its terms")
-        })?;
+        let license = match recorded_rust_licence(name, version) {
+            Some(spdx) => spdx,
+            None => str_field(pkg, "license").with_context(|| {
+                format!("{who} declares no SPDX `license`; the page cannot state its terms")
+            })?,
+        };
         let manifest = str_field(pkg, "manifest_path")
             .with_context(|| format!("{who} has no manifest path"))?;
         let dir = Path::new(manifest)
@@ -1054,6 +1058,41 @@ const UNDECLARED_NPM: [(&str, &str, &str, &str); 1] = [(
     "MIT",
     "https://github.com/fabiospampinato/khroma/blob/v2.1.0/license",
 )];
+
+/// Rust crates whose manifest `license` is not an SPDX expression: `(name, version, SPDX
+/// expression, where it was read)`. Each expression is the licence the crate's own shipped files
+/// grant, read at that version; it stands in for the manifest's text.
+const UNREADABLE_RUST: [(&str, &str, &str, &str); 1] = [(
+    // WHY: the manifest writes "MIT or Apache-2.0", which is not SPDX, and the package ships the
+    // Apache-2.0 text only.
+    "tree-sitter-astro-next",
+    "0.1.1",
+    "Apache-2.0",
+    "https://static.crates.io/crates/tree-sitter-astro-next/0.1.1/download",
+)];
+
+/// The licence [`UNREADABLE_RUST`] records for this crate and version, if any.
+fn recorded_rust_licence(name: &str, version: &str) -> Option<&'static str> {
+    UNREADABLE_RUST
+        .iter()
+        .find(|(n, v, ..)| *n == name && *v == version)
+        .map(|(.., spdx, _)| *spdx)
+}
+
+/// An [`UNREADABLE_RUST`] row no app ships fails the run: a licence read for one version must be
+/// read again before it stands for another.
+fn stale_recorded_rust(rust: &[Entry]) -> Result<()> {
+    match UNREADABLE_RUST
+        .iter()
+        .find(|(n, v, ..)| !rust.iter().any(|e| e.name == *n && e.version == *v))
+    {
+        Some((name, version, ..)) => bail!(
+            "UNREADABLE_RUST records {name} {version}, which no app ships any more; remove the \
+             row, and read the licence files of any version that replaced it"
+        ),
+        None => Ok(()),
+    }
+}
 
 /// Whether an npm manifest names its licence, in the current `license` form or the old
 /// `licenses` list.
@@ -2512,6 +2551,74 @@ mod tests {
             err.contains("nameless 1.0.0") && err.contains("UNDECLARED_NPM"),
             "{err}"
         );
+    }
+
+    /// The app with one normal dependency `id` that declares `license`.
+    fn one_crate_graph(id: &str, license: &str, dir: &Path) -> Value {
+        json!({
+            "packages": [
+                pkg("app 0.0.1", None, Some("Apache-2.0"), dir),
+                pkg(id, REG, Some(license), dir),
+            ],
+            "resolve": {
+                "root": "app 0.0.1",
+                "nodes": [
+                    {"id": "app 0.0.1", "deps": [dep(id, None)]},
+                    {"id": id, "deps": []},
+                ],
+            },
+        })
+    }
+
+    /// A recorded licence stands only for its own crate and version, and a record the apps no
+    /// longer ship fails, as the npm table's does.
+    #[test]
+    fn a_recorded_rust_licence_holds_for_its_crate_and_version_only() {
+        let dir = package(&[("LICENSE", APACHE_BODY)]);
+        // (case, crate id, its manifest licence, the licence listed or a word the error holds)
+        let cases: [(&str, &str, &str, Result<&str, &str>); 4] = [
+            (
+                "the recorded crate and version",
+                "tree-sitter-astro-next 0.1.1",
+                "MIT or Apache-2.0",
+                Ok("Apache-2.0"),
+            ),
+            (
+                "the same text for another crate",
+                "tree-sitter-other 0.1.1",
+                "MIT or Apache-2.0",
+                Err("cannot read the licence expression"),
+            ),
+            (
+                "the same text for another version",
+                "tree-sitter-astro-next 0.1.2",
+                "MIT or Apache-2.0",
+                Err("cannot read the licence expression"),
+            ),
+            (
+                "a record whose crate is gone",
+                "serde 1.0.0",
+                "MIT OR Apache-2.0",
+                Err("UNREADABLE_RUST records tree-sitter-astro-next 0.1.1"),
+            ),
+        ];
+        for (case, id, license, want) in cases {
+            let got = rust(&one_crate_graph(id, license, dir.path())).and_then(|rust| {
+                stale_recorded_rust(&rust)?;
+                Ok(rust)
+            });
+            match (got, want) {
+                (Ok(rust), Ok(listed)) => {
+                    assert_eq!(rust.len(), 1, "{case}");
+                    assert_eq!(rust[0].license, listed, "{case}");
+                }
+                (Err(e), Err(word)) => {
+                    let e = format!("{e:#}");
+                    assert!(e.contains(word), "{case}: {e}");
+                }
+                (got, want) => panic!("{case}: got {:?}, want {want:?}", got.map(|r| r.len())),
+            }
+        }
     }
 
     /// A record whose version the app stopped shipping fails: it was read for that version only.

@@ -18,6 +18,7 @@ use hylla_model::{ContainerScope, LanguageContainer, ReExportRule, UnitClass, Un
 use serde_json::Value as Json;
 
 use crate::db::{Row, Value};
+use crate::enrich_kinds::ENRICHMENT_KIND_RULES_SEED_SET;
 use crate::lsp::LSP_SEED_SET;
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
@@ -694,7 +695,8 @@ impl SettingsDb {
     /// Seeds every shipped declaration ingest and enrichment read — unit rules,
     /// language-server declarations, their session bounds and pool policy, and
     /// which surface kinds are summarized — so removals and edits survive
-    /// (language servers also move an unedited row to a newer shipped body).
+    /// (language servers and the surface kinds also move an unedited row to a
+    /// newer shipped body).
     /// One entry point so no startup path can seed one half and forget the
     /// other.
     ///
@@ -705,14 +707,16 @@ impl SettingsDb {
     ) -> Result<IngestSeedReport, SettingsError> {
         let units = self.seed_default_unit_rules().await?;
         let lsp = self.seed_default_lsp_servers().await?;
+        let kinds = self.seed_default_enrichment_kind_rules().await?;
         let written = units
             + lsp.written()
             + self.seed_default_lsp_session_bounds().await?
             + self.seed_default_lsp_session_pool().await?
             + self.seed_default_artifact_types().await?
-            + self.seed_default_enrichment_kind_rules().await?;
+            + kinds.written();
         let mut kept = ShippedSeedReport::default();
         kept.absorb(LSP_SEED_SET, lsp);
+        kept.absorb(ENRICHMENT_KIND_RULES_SEED_SET, kinds);
         Ok(IngestSeedReport {
             written,
             edited_kept: kept.edited_kept,
@@ -998,23 +1002,37 @@ mod tests {
     const FILE_IS_CONTAINER: [&str; 6] =
         ["go", "javascript", "python", "rust", "tsx", "typescript"];
 
-    const SEEDED_LANGUAGES: [&str; 16] = [
+    const SEEDED_LANGUAGES: [&str; 30] = [
+        "astro",
         "bash",
         "css",
+        "dockerfile",
         "go",
+        "gomod",
         "html",
+        "ini",
         "javascript",
         "json",
+        "just",
         "makefile",
         "markdown",
+        "powershell",
+        "proto",
         "python",
+        "requirements",
+        "rst",
+        "ruby",
         "rust",
+        "sql",
+        "svelte",
         "text",
         "toml",
         "tsx",
         "typescript",
+        "vue",
         "xml",
         "yaml",
+        "zsh",
     ];
 
     /// A language whose whole declaration the user removed comes back whole on

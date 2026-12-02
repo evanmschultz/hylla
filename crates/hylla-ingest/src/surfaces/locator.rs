@@ -1,7 +1,7 @@
-//! Shared whole-file [`Locator`] derivation for the three flat
-//! build-surface walkers ([`super::gh_actions`], [`super::dockerfile`],
-//! [`super::lockfile`]): each mints one node per matched file with no
-//! sub-file structure to anchor a narrower span to, so all three need the
+//! Shared whole-file [`Locator`] derivation for the flat build-surface
+//! walkers ([`super::gh_actions`], [`super::lockfile`]): each mints one node
+//! per matched file with no sub-file structure to anchor a narrower span
+//! to, so both need the
 //! same start-at-origin/end-derived-from-`src` locator plus the
 //! NEVER-DRIFT xxHash64 raw/norm/region hash triple. Single-sourced here
 //! (was 3 byte-identical copies) so the hashing derivation can't drift

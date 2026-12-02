@@ -10,8 +10,8 @@
 //! BOUNDS, stated: a paged document plans its whole page spine, because which
 //! pages exist is known only once the loader reads it and that read stores
 //! blobs ([`crate::builder::docload`]). Surface walkers (CI workflows,
-//! Dockerfiles, lockfiles) mint nodes the enrichment policy does not class
-//! summarizable, so they are not planned.
+//! lockfiles) mint nodes the enrichment policy does not class summarizable,
+//! so they are not planned.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

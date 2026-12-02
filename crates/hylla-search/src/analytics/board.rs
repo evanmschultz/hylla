@@ -38,7 +38,7 @@ use std::pin::Pin;
 
 use futures::StreamExt;
 use futures::stream::{BoxStream, Peekable};
-use hylla_model::edge::ANNOTATES_VERB;
+use hylla_model::edge::{ANNOTATES_VERB, LINKS_TO_VERB};
 use hylla_model::{
     DEPENDENCY_VERBS, Edge, Node, NodeId, Scope, Snapshot, corpus_concept_namespace,
 };
@@ -73,10 +73,11 @@ pub const BOARD_USE_VERBS: [&str; DEPENDENCY_VERBS.len() + 1] = {
 
 /// The labels a shipped writer stores that are neither containment nor a use:
 /// a board shows each apart from the uses, with its verb and direction.
-pub const RELATED_LABELS: [&str; 15] = [
+pub const RELATED_LABELS: [&str; 16] = [
     "defines_value_of",
     ANNOTATES_VERB,
     "cites",
+    LINKS_TO_VERB,
     "retracts",
     "corrects",
     "concern",
@@ -1263,6 +1264,7 @@ mod tests {
         edges.push(uses("a/one.rs/run", "b/one.rs/run", "renamed-to"));
         edges.push(uses("c/one.rs/run", "a/one.rs/run", "analogous-to"));
         edges.push(uses("a/one.rs/run", "a/two.rs/run", "cites"));
+        edges.push(uses("a/one.rs/run", "b/one.rs/run", LINKS_TO_VERB));
         let storage = store(nodes.clone(), edges).await;
         let board = board(&storage, &scope(), at(), &id("a"), &wide())
             .await
@@ -1291,6 +1293,7 @@ mod tests {
             related,
             vec![
                 ("b", "annotates", false, 1),
+                ("b", "links-to", true, 1),
                 ("b", "renamed-to", true, 1),
                 ("c", "analogous-to", false, 1),
                 ("c", "cites", true, 1),

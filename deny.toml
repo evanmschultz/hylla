@@ -76,3 +76,7 @@ unknown-registry = "deny"
 unknown-git = "deny"
 # The owned packages, pinned by release tag.
 allow-org = { github = ["hylla-io"] }
+# WHY: bage pins the Ruby grammar to the commit that fixes its build on tree-sitter 0.27; no
+# release holds it yet. Card d2110c3d-149f-440a-a7cb-de47cc9424ea. Look again when
+# tree-sitter-ruby releases past 0.23.1: then bage takes the release and this line goes.
+allow-git = ["https://github.com/tree-sitter/tree-sitter-ruby"]

@@ -293,6 +293,39 @@ impl Report {
                     line.push('\n');
                     line.push_str(&r.ingest.not_read.to_string());
                 }
+                // A refused lock keeps its node but gives no dependency graph,
+                // and an unresolved request gives no edge: both are invisible
+                // in the graph, so each is named here and not only in --json.
+                // A lock its package manager does not read either (shadowed)
+                // and optional dependencies left unpinned are no fault: they
+                // are in --json only.
+                let unread: Vec<_> = r
+                    .ingest
+                    .lockfile_dependencies
+                    .iter()
+                    .filter_map(|lock| lock.not_read.as_ref().map(|why| (lock, why)))
+                    .filter(|(_, why)| !why.shadowed)
+                    .collect();
+                if !unread.is_empty() {
+                    line.push_str(&format!(
+                        "\nWARNING: Lock files not read: {}.",
+                        unread.len()
+                    ));
+                    for (lock, why) in unread {
+                        line.push_str(&format!(
+                            "\n- {} ({} reader): {}",
+                            lock.path, why.reader, why.reason
+                        ));
+                    }
+                }
+                for lock in &r.ingest.lockfile_dependencies {
+                    if lock.graph.edges_unresolved > 0 {
+                        line.push_str(&format!(
+                            "\n{}: {} unresolved dependency request(s), no edge for each.",
+                            lock.path, lock.graph.edges_unresolved
+                        ));
+                    }
+                }
                 // On its own line: an edge missing because a server answered
                 // while loading is invisible in the graph, so the servers that
                 // could have are named with what to do about it.
@@ -1151,6 +1184,72 @@ mod tests {
                 "\nNot read: 1 file.\n- Never ingested (may hold secrets): 1 file: `.env`."
             ),
             "{line}"
+        );
+    }
+
+    /// A refused lock is named with its reader and reason, and a lock with
+    /// unresolved requests with their count; a clean lock, a shadowed lock and
+    /// optional dependencies left unpinned add no line.
+    #[test]
+    fn ingest_human_output_names_refused_locks_and_unresolved_counts() {
+        let locks: Vec<hylla_ingest::surfaces::lockfile::LockfileDependencyReport> =
+            serde_json::from_value(serde_json::json!([
+                {
+                    "path": "old/pnpm-lock.yaml",
+                    "ecosystem": "npm",
+                    "graph": {"packages_written": 0, "edges_written": 0,
+                              "edges_unresolved": 0, "edges_self_referential": 0},
+                    "not_read": {"reader": "Pnpm", "reason": "lockfileVersion 5.4 is not read"}
+                },
+                {
+                    "path": "web/bun.lock",
+                    "ecosystem": "npm",
+                    "graph": {"packages_written": 9, "edges_written": 7,
+                              "edges_unresolved": 3, "edges_self_referential": 0}
+                },
+                {
+                    "path": "Cargo.lock",
+                    "ecosystem": "cargo",
+                    "graph": {"packages_written": 2, "edges_written": 1,
+                              "edges_unresolved": 0, "edges_self_referential": 0,
+                              "optional_not_locked": 4}
+                },
+                {
+                    "path": "npm/package-lock.json",
+                    "ecosystem": "npm",
+                    "graph": {"packages_written": 0, "edges_written": 0,
+                              "edges_unresolved": 0, "edges_self_referential": 0},
+                    "not_read": {"reader": "Npm", "shadowed": true,
+                                 "reason": "npm reads npm-shrinkwrap.json in this folder and ignores this file"}
+                }
+            ]))
+            .expect("lock reports");
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                lockfile_dependencies: locks,
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains(
+                "\nWARNING: Lock files not read: 1.\n\
+                 - old/pnpm-lock.yaml (Pnpm reader): lockfileVersion 5.4 is not read"
+            ),
+            "{line}"
+        );
+        assert!(
+            line.contains("\nweb/bun.lock: 3 unresolved dependency request(s), no edge for each."),
+            "{line}"
+        );
+        assert!(
+            !line.contains("Cargo.lock"),
+            "a clean lock adds no line: {line}"
+        );
+        assert!(
+            !line.contains("package-lock.json"),
+            "a shadowed lock adds no line: {line}"
         );
     }
 
