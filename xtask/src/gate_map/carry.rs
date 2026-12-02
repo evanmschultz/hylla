@@ -311,7 +311,7 @@ pub fn carry(edges: &dyn Edges, main: &[String]) -> Outcome {
 }
 
 /// A full commit id: forty lowercase hex digits.
-fn is_commit_id(s: &str) -> bool {
+pub(super) fn is_commit_id(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -371,50 +371,72 @@ pub struct GitHub<'a> {
     pub base: String,
 }
 
-impl GitHub<'_> {
-    fn gh(&self, endpoint: &str, fields: &[String]) -> Result<serde_json::Value> {
-        let mut cmd = Command::new("gh");
-        cmd.args(["api", "-X", "GET", endpoint]);
-        for f in fields {
-            cmd.args(["-f", f]);
-        }
-        let out = cmd
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("NO_COLOR", "1")
-            .output()
-            .context("spawning gh api")?;
-        if !out.status.success() {
-            bail!(
-                "gh api {endpoint} failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        serde_json::from_slice(&out.stdout).with_context(|| format!("gh api {endpoint}"))
+/// One `gh api` GET with the job's token.
+pub(super) fn gh_api(endpoint: &str, fields: &[String]) -> Result<serde_json::Value> {
+    let mut cmd = Command::new("gh");
+    cmd.args(["api", "-X", "GET", endpoint]);
+    for f in fields {
+        cmd.args(["-f", f]);
     }
+    let out = cmd
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1")
+        .output()
+        .context("spawning gh api")?;
+    if !out.status.success() {
+        bail!(
+            "gh api {endpoint} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    serde_json::from_slice(&out.stdout).with_context(|| format!("gh api {endpoint}"))
+}
 
-    fn git_ok(&self, args: &[&str]) -> Result<Option<bool>> {
-        let status = Command::new("git")
-            .args(args)
-            .current_dir(self.root)
-            .status()
-            .with_context(|| format!("failed to spawn `git {}`", args.join(" ")))?;
-        Ok(match status.code() {
-            Some(0) => Some(true),
-            Some(1) => Some(false),
-            _ => None,
-        })
+/// One page of the hosted gate's runs in `repo` (`owner/name`), filtered by `fields`.
+pub(super) fn hosted_gate_runs(repo: &str, fields: &[String]) -> Result<serde_json::Value> {
+    let file = HOSTED_GATE_WORKFLOW
+        .rsplit('/')
+        .next()
+        .unwrap_or(HOSTED_GATE_WORKFLOW);
+    gh_api(
+        &format!("repos/{repo}/actions/workflows/{file}/runs"),
+        fields,
+    )
+}
+
+fn git_ok(root: &Path, args: &[&str]) -> Result<Option<bool>> {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .status()
+        .with_context(|| format!("failed to spawn `git {}`", args.join(" ")))?;
+    Ok(match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    })
+}
+
+/// Whether `commit`, a full commit id, is an ancestor of `of` in `root`, or `of` itself. The
+/// checkout holds the whole history of the tree under test, so a commit that is not here is no
+/// ancestor of it.
+pub(super) fn is_ancestor(root: &Path, commit: &str, of: &str) -> Result<bool> {
+    if !is_commit_id(commit) {
+        return Ok(false);
     }
+    let spec = format!("{commit}^{{commit}}");
+    if git_ok(root, &["cat-file", "-e", &spec])? != Some(true) {
+        return Ok(false);
+    }
+    git_ok(root, &["merge-base", "--is-ancestor", commit, of])?
+        .with_context(|| format!("git merge-base --is-ancestor {commit} {of} failed"))
 }
 
 impl Edges for GitHub<'_> {
     fn runs(&self) -> Result<Vec<Run>> {
-        let file = HOSTED_GATE_WORKFLOW
-            .rsplit('/')
-            .next()
-            .unwrap_or(HOSTED_GATE_WORKFLOW);
-        let page = self.gh(
-            &format!("repos/{}/actions/workflows/{file}/runs", self.repo),
+        let page = hosted_gate_runs(
+            &self.repo,
             &[
                 "event=pull_request".to_owned(),
                 "status=completed".to_owned(),
@@ -426,25 +448,15 @@ impl Edges for GitHub<'_> {
     }
 
     fn jobs(&self, run: u64) -> Result<Vec<(String, Option<String>)>> {
-        let page = self.gh(
+        let page = gh_api(
             &format!("repos/{}/actions/runs/{run}/jobs", self.repo),
             &["filter=latest".to_owned(), "per_page=100".to_owned()],
         )?;
         jobs_from(&page)
     }
 
-    /// The checkout holds the whole history of the tree under test, so a commit that is not here
-    /// is no ancestor of it.
     fn ancestor(&self, commit: &str) -> Result<bool> {
-        if !is_commit_id(commit) {
-            return Ok(false);
-        }
-        let spec = format!("{commit}^{{commit}}");
-        if self.git_ok(&["cat-file", "-e", &spec])? != Some(true) {
-            return Ok(false);
-        }
-        self.git_ok(&["merge-base", "--is-ancestor", commit, &self.head])?
-            .with_context(|| format!("git merge-base --is-ancestor {commit} {} failed", self.head))
+        is_ancestor(self.root, commit, &self.head)
     }
 
     /// The tree under test is the pull request merged into main. The earlier run's tree was the

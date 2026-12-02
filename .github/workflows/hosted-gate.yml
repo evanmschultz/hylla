@@ -7,10 +7,10 @@
 # THE JOBS, and what each runs. Each calls the repository's own entry point where one exists, so a
 # hosted run and a local run do the same thing.
 #   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
-#               change, the same map the local gate uses, less on a pull request what THE CARRY
-#               below takes from an earlier run. A run by hand runs every job, and a
-#               push to main every job but mac-crates, which follows its rule below (`--event`
-#               other than `pull_request`).
+#               change, the same map the local gate uses: on a pull request the change from its
+#               base, less what THE CARRY below takes from an earlier run; on a push to main the
+#               change since the newest green push run of main (THE PUSH below). A run by hand
+#               runs every job (`--event` other than `pull_request` and `push`).
 #   quick       The format checks and the locked reads that `ci-job lint` runs first
 #               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
 #               point of its own), and `ci-job deps-security` when the map selects it.
@@ -30,8 +30,9 @@
 #               the check cannot read. Cargo.lock and the Cargo.toml files do not count by
 #               themselves: every builder builds a dependency change on macOS, on the developer's
 #               Mac, before the pull request, and the nightly runs the job whole. A push is
-#               judged on `before..HEAD` itself; a `before` that names no commit runs every
-#               package. Otherwise nightly.yml's mac-crates job runs it, for every package (the
+#               judged on the change since its base (THE PUSH), or, when every other job runs,
+#               on `before..HEAD` itself; a `before` that names no commit runs every package.
+#               Otherwise nightly.yml's mac-crates job runs it, for every package (the
 #               developer's ruling on card 8ea1e833). What no file check can see goes to the
 #               nightly too: a change outside a gated file that breaks code inside a gate
 #               elsewhere, and the platform's run-time checks. A run by hand runs it for every
@@ -53,6 +54,15 @@
 # selects every job for those. Any doubt carries nothing: a failed or partial API read, a force
 # push, a main that changed a file and changed it back. xtask/src/gate_map/carry.rs holds the rule
 # and its tests.
+# THE PUSH. A push to main runs only what changed since the newest push run of main that passed,
+# as a pull request runs what changed since its base. `gate-plan --since-green` reads, with the
+# same token, this workflow's completed push runs of main, newest first, at most twenty, and plans
+# from the head of the first that concluded `success` and is an ancestor of the pushed head. A red
+# or cancelled run does not move that base, so a job red on main, or a merge whose run a newer push
+# cancelled, is judged again by the next run. Any doubt runs every job: a `before` that names no
+# commit or is no ancestor (a force push), a failed API read, no green run among the twenty, a
+# change that cannot be measured. `gate` names the base in the run's summary.
+# xtask/src/gate_map/push_base.rs holds the rule and its tests.
 #
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
 # coverage and the foundation ratchet. nightly.yml runs some of them; the local gate runs the rest.
@@ -62,7 +72,10 @@
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
 # then of any. Only a push to main saves one (`SAVE_CACHE`), and nightly.yml's mac-crates job saves
 # mac-crates' under the same key, so a pull request always starts from main's newest build and
-# never writes. "Source times": a checkout gives every file a new modified
+# never writes. A push run saves only for the jobs it runs; a job it skips keeps its newest entry,
+# which the fallback key finds. A cancelled run saves nothing: a cancel can stop a build half done,
+# and a half-built target/ recorded as built on its commit would test stale code. The newer run
+# that cancelled it saves instead, so the cache follows main whenever merges pause for one run. "Source times": a checkout gives every file a new modified
 # time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
 # one old time, and only the files that differ from the commit the cache was built on (kept in
 # target/.ci-cache-marker) get the current one. With no marker every file counts as changed: a wrong
@@ -95,11 +108,12 @@ on:
 # No job writes to the repository; each job names the one read it needs.
 permissions: {}
 
-# A new push to a pull request cancels its older run. Runs on main never cancel each other: each
-# one saves the cache the next pull request starts from.
+# A new push to a pull request, or to main, cancels its older run: the newer run's plan holds the
+# older run's change (THE CARRY, THE PUSH), and it saves the cache (THE BUILD CACHE). A run by hand
+# has a group of its own, which a push never cancels.
 concurrency:
-    group: hosted-gate-${{ github.event.pull_request.number || github.ref }}
-    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    group: hosted-gate-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.event_name) }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 env:
     CARGO_TERM_COLOR: always
@@ -121,7 +135,8 @@ jobs:
         timeout-minutes: 30
         permissions:
             contents: read
-            # The carry reads this workflow's earlier runs of the pull request and their jobs.
+            # The carry reads this workflow's earlier runs of the pull request and their jobs, and a
+            # push reads main's earlier push runs.
             actions: read
         outputs:
             lint: ${{ steps.plan.outputs.lint }}
@@ -135,6 +150,7 @@ jobs:
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
             deps_security: ${{ steps.plan.outputs.deps_security }}
             carried: ${{ steps.plan.outputs.carried }}
+            push_base: ${{ steps.plan.outputs.push_base }}
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -184,9 +200,11 @@ jobs:
               env:
                   EVENT: ${{ github.event_name }}
                   BASE_SHA: ${{ github.event.pull_request.base.sha }}
-                  # Main's commit before the push: mac-crates judges the pushed change against it.
+                  # Main's commit before the push: a push with no green run of main to plan from
+                  # judges mac-crates against it.
                   BEFORE_SHA: ${{ github.event.before }}
-                  # THE CARRY: the pull request's head, and the token `gh api` reads earlier runs with.
+                  # THE CARRY: the pull request's head; THE CARRY and THE PUSH: the token `gh api`
+                  # reads earlier runs with.
                   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
                   GH_TOKEN: ${{ github.token }}
               run: |
@@ -194,7 +212,7 @@ jobs:
                   if [ "$EVENT" = pull_request ]; then
                       cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" --carry "$HEAD_SHA" > "$RUNNER_TEMP/plan"
                   elif [ "$EVENT" = push ]; then
-                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" > "$RUNNER_TEMP/plan"
+                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" --since-green > "$RUNNER_TEMP/plan"
                   else
                       cargo xtask gate-plan --github-output --event "$EVENT" > "$RUNNER_TEMP/plan"
                   fi
@@ -1108,9 +1126,10 @@ jobs:
             # A job the map selected must have passed; a job it left out must be skipped or passed. A
             # selection that is missing counts as selected, so a failed `changes` never reads as "nothing
             # needed". A carried job is one the map left out in this run; the summary names where it
-            # passed.
+            # passed. On a push the summary names the green run of main the plan started from.
             - name: Verdict
               env:
+                  EVENT: ${{ github.event_name }}
                   NEEDS: ${{ toJSON(needs) }}
                   LINT: ${{ needs.changes.outputs.lint }}
                   TEST: ${{ needs.changes.outputs.test }}
@@ -1120,8 +1139,21 @@ jobs:
                   FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
                   FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
                   CARRIED: ${{ needs.changes.outputs.carried }}
+                  PUSH_BASE: ${{ needs.changes.outputs.push_base }}
               run: |
                   set -euo pipefail
+                  # `<commit>:<run>` on a push planned from the newest green run of main; empty when
+                  # every job ran.
+                  if [ "$EVENT" = push ]; then
+                      if [ -n "${PUSH_BASE:-}" ]; then
+                          line="planned from ${PUSH_BASE%%:*}, the head of the newest green run of main, $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${PUSH_BASE#*:}"
+                      else
+                          line="every job: no green run of main to plan from; the changes job's log says why"
+                      fi
+                      echo "push: $line"
+                      echo "### A push to main" >> "$GITHUB_STEP_SUMMARY"
+                      echo "- $line" >> "$GITHUB_STEP_SUMMARY"
+                  fi
                   # `<job>:<commit>:<run>` per carried job, space-separated.
                   if [ -n "${CARRIED:-}" ]; then
                       echo "### Carried from an earlier run of this pull request" >> "$GITHUB_STEP_SUMMARY"
