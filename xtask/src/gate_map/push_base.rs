@@ -698,21 +698,27 @@ mod tests {
     /// times" give old times to sources the run never rebuilt, and cargo then tests stale code.
     /// For the same reason a saving job builds the same set in every run: the hosted mac-crates
     /// job tests only the packages a change reaches, so it never saves or records, and only the
-    /// nightly's, which tests every package, writes that cache.
+    /// nightly's, which tests every package, writes that cache. The nightly's saves key on its
+    /// build-only step and run after a red test too (`!cancelled()`): a red test leaves a whole
+    /// build, and every pull request of the next day builds from it.
     #[test]
     fn a_build_cache_is_saved_only_when_its_jobs_main_step_passed() {
         let root = crate::workspace_root().unwrap();
-        let cases: &[(&str, &[(&str, &str)])] = &[
+        // Each saving job, its main step's id, and whether its save runs after a red later step.
+        let cases: &[(&str, &[(&str, &str, bool)])] = &[
             (
                 super::super::HOSTED_GATE_WORKFLOW,
                 &[
-                    ("changes", "plan"),
-                    ("lint", "lint"),
-                    ("rust-build", "build"),
-                    ("mac-tauri", "suites"),
+                    ("changes", "plan", false),
+                    ("lint", "lint", false),
+                    ("rust-build", "build", false),
+                    ("mac-tauri", "suites", false),
                 ],
             ),
-            (".github/workflows/nightly.yml", &[("mac-crates", "tests")]),
+            (
+                ".github/workflows/nightly.yml",
+                &[("mac-crates", "build", true)],
+            ),
         ];
         for (workflow, expected) in cases {
             let yml = std::fs::read_to_string(root.join(workflow)).unwrap();
@@ -744,15 +750,23 @@ mod tests {
                     continue;
                 }
                 saving.push(*job);
-                let Some((_, id)) = expected.iter().find(|(j, _)| j == job) else {
+                let Some((_, id, after_red)) = expected.iter().find(|(j, _, _)| j == job) else {
                     panic!("{workflow}: job {job} saves a cache and names no main step here");
                 };
                 assert!(
                     steps.iter().any(|s| has(s, &format!("id: {id}"))),
                     "{workflow}: job {job} has no step with id {id}"
                 );
+                if *after_red {
+                    let main = steps.iter().find(|s| has(s, &format!("id: {id}"))).unwrap();
+                    assert!(
+                        has(main, "cargo nextest run") && has(main, "--no-run"),
+                        "{workflow}: job {job}'s step {id} only builds, so its success says nothing of the tests"
+                    );
+                }
+                let status = if *after_red { "!cancelled() && " } else { "" };
                 let guard = format!(
-                    "if: ${{{{ steps.{id}.outcome == 'success' && env.SAVE_CACHE == 'true' }}}}"
+                    "if: ${{{{ {status}steps.{id}.outcome == 'success' && env.SAVE_CACHE == 'true' }}}}"
                 );
                 for step in steps {
                     if has(step, "uses: actions/cache/save@")
@@ -763,10 +777,15 @@ mod tests {
                             "{workflow}: job {job}, step {:?}, lacks: {guard}",
                             step[0].trim()
                         );
+                        assert!(
+                            !*after_red || !has(step, "steps.tests."),
+                            "{workflow}: job {job}, step {:?}, waits on the tests' outcome",
+                            step[0].trim()
+                        );
                     }
                 }
             }
-            let named: Vec<&str> = expected.iter().map(|(j, _)| *j).collect();
+            let named: Vec<&str> = expected.iter().map(|(j, _, _)| *j).collect();
             assert_eq!(
                 saving, named,
                 "{workflow}: the jobs that save a build cache"

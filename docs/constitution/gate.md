@@ -1067,7 +1067,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   `mac-crates` on `macos-26`. Each job but `docs` and `mac-crates` calls `cargo xtask ci-job
   <job>`, the entry point a local run uses; `docs` calls `cargo doc` directly until `ci-job docs`
   is in main. `mac-crates` runs the hosted gate's job of that name for every package of
-  `gate_map::MAC_PACKAGES`, and is the only job that saves that job's build cache. It holds no merge: a red night is
+  `gate_map::MAC_PACKAGES`, and is the only job that saves that job's build cache: it builds the
+  test programs in a step of their own and saves when that build passed, even when a test then fails. It holds no merge: a red night is
   a card. Every job is off while the repository is private, where each runner minute is billed.
   `cargo xtask ci-job nightly` still runs the other three jobs locally, by hand (it has no docs
   job yet), and the timer and the run service's job below still exist.
@@ -1141,7 +1142,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   saves none, since its half-built cache recorded as built on its commit would test stale code. A
   job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the
   packages a change reaches, so it never saves, and the nightly's `mac-crates`, which tests every
-  package, is that cache's only saver. It leaves out the tests of `hylla-lane` and `hylla-build-clean`, the developer's
+  package, is that cache's only saver; it saves when its build step passed, whatever its tests then say. It leaves out the tests of `hylla-lane` and `hylla-build-clean`, the developer's
   own machine tools, which name programs at his Mac's paths. Its `gate` check, green on a pull
   request's exact head commit, is the merge gate (AGENTS.md, "Git and worktrees").
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the

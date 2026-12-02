@@ -21,8 +21,9 @@
 # ubuntu-24.04 (4 cores, 16 GB) and macos-26 (3 Apple M1 cores, 7 GB) are standard runners.
 #
 # Build cache: only `mac-crates` keeps one. It restores and saves hosted-gate.yml's mac-crates
-# cache, and is its only saver: the hosted job tests only the packages a change reaches, so a
-# commit it recorded would give old times to another package's newer change. The pull requests
+# cache, when its build step passed, whatever its tests then say. It is that cache's only saver:
+# the hosted job tests only the packages a change reaches, so a commit it recorded would give old
+# times to another package's newer change. The pull requests
 # that run that job build from the night's build; every other job builds from a clean checkout.
 #
 # EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with its release beside
@@ -470,6 +471,23 @@ jobs:
                   cat "$RUNNER_TEMP/plan"
                   cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
 
+            # The test programs are built in a step of their own, with the Tests step's packages,
+            # features and lock flag, so the Tests step rebuilds nothing. The cache is saved when this
+            # build passed, whatever the tests then say: a red test leaves a whole build, and without
+            # the save every pull request of the next day builds from an older night.
+            - name: Build
+              id: build
+              env:
+                  PACKAGES: ${{ steps.plan.outputs.mac_packages }}
+              run: |
+                  set -euo pipefail
+                  if [ -z "$PACKAGES" ]; then
+                      echo "::error::the gate map named no macOS package"
+                      exit 1
+                  fi
+                  # shellcheck disable=SC2046,SC2086
+                  cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --no-run
+
             # PARTITIONS is `gate_map::TEST_PARTITIONS`.
             - name: Tests
               id: tests
@@ -484,7 +502,7 @@ jobs:
                   fi
                   echo "packages: $PACKAGES"
                   # nextest's run ceiling (`global-timeout`) is per run, so each hashed partition has the
-                  # whole of it. The first run builds; the later ones reuse its build. A red partition
+                  # whole of it. Each run reuses the Build step's build. A red partition
                   # stops none after it, as in `ci-job changed`, and fails the step at the end.
                   failed=0
                   for part in $(seq 1 "$PARTITIONS"); do
@@ -497,16 +515,18 @@ jobs:
                   exit "$failed"
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
+            # The save steps run after a red Tests step too (`!cancelled()`), keyed on the Build
+            # step alone; a red test still ends the job red.
             - name: Trim before the save
-              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: cargo xtask build-trim target --delete
 
             - name: Record the built commit
-              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
