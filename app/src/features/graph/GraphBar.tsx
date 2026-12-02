@@ -231,8 +231,11 @@ function BarDismiss(): null {
 export function GraphBar({
   rows,
   openedByKey = () => {},
+  layoutChoice,
 }: {
   rows: 1 | 2;
+  /** The pane's layout choice, after the kind filter. */
+  layoutChoice?: React.ReactNode;
   /** Notes a box a key press opened, so focus moves into it; null for a
    * click. */
   openedByKey?: (box: BarBox | null) => void;
@@ -255,6 +258,7 @@ export function GraphBar({
         part="kind"
         className={two ? "flex min-w-0 flex-1" : "flex w-28 shrink-0"}
       />
+      {layoutChoice}
       <div role="toolbar" aria-label="Graph boxes" className="flex gap-1">
         {BAR_BOXES.map((box) => {
           const name = barButtonName(box, ingestRun);
@@ -386,10 +390,13 @@ function BoxPlace({
 export function GraphShell({
   layout,
   rootRef,
+  layoutChoice,
   children,
 }: {
   layout: GraphLayout;
   rootRef?: React.Ref<HTMLDivElement>;
+  /** The pane's layout choice: in the bar, or in the search row. */
+  layoutChoice?: React.ReactNode;
   children: React.ReactNode;
 }): React.ReactElement {
   const [hosts] = React.useState(createGraphHosts);
@@ -657,6 +664,7 @@ export function GraphShell({
               <GraphBar
                 rows={layout.barRows === 2 ? 2 : 1}
                 openedByKey={openedByKey}
+                layoutChoice={layoutChoice}
               />
             )}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -667,6 +675,7 @@ export function GraphShell({
                 >
                   <HostSlot part="search" className="flex min-w-0 flex-1" />
                   <HostSlot part="kind" className="flex w-40 shrink-0" />
+                  {layoutChoice}
                 </div>
               )}
               <div className="relative min-h-0 flex-1">

@@ -48,6 +48,9 @@ export interface GraphState {
   selection: NodeId | null;
   /** The selection is pinned: the canvas draws only its chain. */
   pinned: boolean;
+  /** The flow layout is shown. The flow selects nodes the map's view may not
+   * hold, so a new view keeps a selection it lacks. */
+  flowShown: boolean;
   /** The open list of several next steps (see `stage.ts`), or `null`. */
   list: StepList | null;
   /** Whether a node is drawn now. The canvas registers it; while pinned, only
@@ -108,6 +111,10 @@ export interface GraphState {
   select: (id: NodeId | null) => void;
   /** The canvas writes the stage its clicks and keys computed. */
   setStage: (stage: Stage) => void;
+  /** The page shows the flow layout, or the map. The map's list of next steps
+   * closes with the map. Back on the map, a selection its view lacks is
+   * cleared, as a new view clears one. */
+  setFlowShown: (shown: boolean) => void;
   /** The canvas registers what it draws; `null` when it unmounts. */
   setDrawnTest: (test: ((id: NodeId) => boolean) | null) => void;
   /** The canvas registers its pin test; `null` when it unmounts. */
@@ -155,6 +162,7 @@ export const useGraphStore = create<GraphState>((set) => ({
   scope: null,
   selection: null,
   pinned: false,
+  flowShown: false,
   list: null,
   isDrawn: () => false,
   pinReach: () => "filtered",
@@ -173,6 +181,12 @@ export const useGraphStore = create<GraphState>((set) => ({
   setScope: (scope) => set({ scope }),
   pick: (scope) =>
     set((state) => ({
+      ...(state.flowShown &&
+      JSON.stringify(state.scope) !== JSON.stringify(scope)
+        ? // The flow keeps a selection by id across views; another scope
+          // holds other ids.
+          { selection: null, pinned: false, list: null }
+        : {}),
       scope,
       head: null,
       status: "loading",
@@ -204,6 +218,17 @@ export const useGraphStore = create<GraphState>((set) => ({
       pinned: stage.pinned,
       list: stage.list,
     }),
+  setFlowShown: (shown) =>
+    set((state) => {
+      if (shown) return { flowShown: true, list: null };
+      const held =
+        state.view === null ||
+        state.selection === null ||
+        state.view.nodes.some((n) => n.id === state.selection);
+      return held
+        ? { flowShown: false }
+        : { flowShown: false, selection: null, pinned: false, list: null };
+    }),
   setDrawnTest: (test) => set({ isDrawn: test ?? (() => false) }),
   setPinReach: (test) => set({ pinReach: test ?? (() => "filtered") }),
   setHead: (head) => set({ head }),
@@ -216,6 +241,8 @@ export const useGraphStore = create<GraphState>((set) => ({
     // absent from the refetched node set, CLEAR it — a dangling id would keep an
     // inspector panel open on a node that no longer exists (panel-safe,
     // never a false state). O(view size) once per refetch (rare, F1-gated).
+    // While the flow is shown the selection stays: the flow and the info box
+    // read it by id, and say so when it is gone.
     set((state) => {
       const stillPresent =
         state.selection !== null &&
@@ -231,7 +258,7 @@ export const useGraphStore = create<GraphState>((set) => ({
         retryable: true,
         read: null,
         givenUp: null,
-        selection: stillPresent ? state.selection : null,
+        selection: stillPresent || state.flowShown ? state.selection : null,
         pinned: stillPresent && state.pinned,
         // The list names nodes of the old view; the new view may not hold them.
         list: null,
