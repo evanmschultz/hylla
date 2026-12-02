@@ -23,6 +23,7 @@ pub mod lsp {
     pub mod documents;
     pub mod implements;
     pub mod imports;
+    pub(crate) mod passes;
     pub mod pool;
     pub mod re_exports;
     pub mod ready;

@@ -151,6 +151,17 @@ impl RequestTraceSink for PhaseSink {
     }
 }
 
+/// A run's trace check that other threads can hold. It keeps no channel
+/// open: [`RunTrace::finish`] still closes it.
+pub(crate) struct TraceCheck(Option<TraceSender>);
+
+impl TraceCheck {
+    /// An error once a request could not be recorded.
+    pub(crate) fn check(&self) -> Result<(), TraceError> {
+        self.0.as_ref().map_or(Ok(()), TraceSender::check)
+    }
+}
+
 pub(crate) struct RunTrace {
     sender: Option<TraceSender>,
     writer: Option<TraceWriter>,
@@ -204,6 +215,11 @@ impl RunTrace {
 
     pub(crate) fn check(&self) -> Result<(), TraceError> {
         self.sender.as_ref().map_or(Ok(()), TraceSender::check)
+    }
+
+    /// [`Self::check`] as a value other threads can hold.
+    pub(crate) fn checker(&self) -> TraceCheck {
+        TraceCheck(self.sender.clone())
     }
 
     pub(crate) async fn finish(&mut self) -> Result<(), TraceError> {

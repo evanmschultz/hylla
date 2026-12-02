@@ -52,18 +52,19 @@ use crate::embedding::{
     resolve_embedding_inputs,
 };
 use crate::ignore_list::CallIgnore;
-use crate::lsp::bodies::{self as lsp_bodies, DeclaredBodyError};
+use crate::lsp::bodies::DeclaredBodyError;
+use crate::lsp::calls::CallEdgeError;
 #[cfg(test)]
 use crate::lsp::calls::LSP_CALLS_PROVENANCE;
-use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
 use crate::lsp::detect::{
     self as lsp_detect, DetectedServer, LanguageServerMissing, LanguageServers,
 };
 use crate::lsp::documents::Documents;
-use crate::lsp::implements::{self as lsp_implements, ImplementsEdgeError};
-use crate::lsp::imports::{self as lsp_imports, ImportEdgeError};
+use crate::lsp::implements::ImplementsEdgeError;
+use crate::lsp::imports::ImportEdgeError;
+use crate::lsp::passes::{self as lsp_passes, PassError};
 use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
-use crate::lsp::re_exports::{self as lsp_re_exports, ReExportError};
+use crate::lsp::re_exports::ReExportError;
 use crate::lsp::ready::ReadyGates;
 use crate::lsp::session::LanguageServerSessionError;
 use crate::lsp::symbols::ContainmentDepth;
@@ -2502,38 +2503,66 @@ where
                 .map_err(CallEdgeError::from)?,
             );
             phase.finish(scopes.len());
-            // The servers' warm-up runs inside the calls pass: each server is
-            // asked as soon as it has loaded its project, so a slow one never
-            // holds back the rest. The wall time until the
-            // last one was ready is the warm-up; the rest is the pass's own.
+            // Each session asks every pass in turn as soon as its server is
+            // ready, so the passes run side by side: their own phases overlap,
+            // and `lsp.passes` is their wall time. Its head, until the last
+            // server was ready, is the warm-up.
             trace.check()?;
             lease.sessions().set_trace(trace.sink("lsp.calls"));
-            let phase = PhaseClock::start(timings, &artifact, "lsp.calls");
-            let (warm_up, calls) = lsp_calls::build(
+            let phase = PhaseClock::start(timings, &artifact, "lsp.passes");
+            let plans = match lsp_passes::plan(
                 lease.sessions(),
-                &root,
-                parallelism,
-                in_flight,
                 &self.embedding_units,
                 &documents,
-                &ready,
                 &name_starts,
+                &facts,
                 &artifact,
-                version,
                 &cs.nodes,
+                &cs.edges,
                 &depth,
-            )
-            .await;
-            let calls = match calls {
-                Ok(calls) => {
-                    phase.finish_after("lsp.warmup", warm_up, calls.edges.len());
-                    calls
-                }
+            ) {
+                Ok(plans) => Arc::new(plans),
                 Err(error) => {
-                    phase.end_after("lsp.warmup", warm_up);
+                    // Planning asks no server, so none was waited for.
+                    phase.end_after("lsp.warmup", std::time::Duration::ZERO);
                     return Err(error.into());
                 }
             };
+            let asked = lsp_passes::ask(
+                lease.sessions(),
+                &plans,
+                &root,
+                parallelism,
+                in_flight,
+                &ready,
+                trace,
+            )
+            .await;
+            let (warm_up, spans) = (asked.warm_up, asked.spans.clone());
+            let folded = lsp_passes::fold(
+                &plans,
+                asked,
+                &root,
+                lease.sessions().call_timeout(),
+                &documents,
+                &artifact,
+                version,
+            );
+            record_passes(
+                phase,
+                warm_up,
+                &spans,
+                folded.as_ref().ok().map(lsp_passes::Folded::counts),
+            );
+            let folded = folded?;
+            trace.check()?;
+            let lsp_passes::Folded {
+                calls,
+                imports,
+                implements,
+                re_exports,
+                bodies,
+            } = folded;
             if !calls.unnamed_units.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -2571,26 +2600,6 @@ where
             );
             cs.edges.extend(calls.edges);
 
-            trace.check()?;
-            lease.sessions().set_trace(trace.sink("lsp.imports"));
-            let phase = PhaseClock::start(timings, &artifact, "lsp.imports");
-            let imports = lsp_imports::build(
-                lease.sessions(),
-                &root,
-                parallelism,
-                in_flight,
-                &self.embedding_units,
-                &documents,
-                &ready,
-                &name_starts,
-                &facts,
-                &artifact,
-                version,
-                &cs.nodes,
-                &depth,
-            )
-            .await?;
-            phase.finish(imports.edges.len());
             if !imports.external.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -2621,25 +2630,6 @@ where
             unresolved_imports = imports.unresolved;
             cs.edges.extend(imports.edges);
 
-            trace.check()?;
-            lease.sessions().set_trace(trace.sink("lsp.implements"));
-            let phase = PhaseClock::start(timings, &artifact, "lsp.implements");
-            let implements = lsp_implements::build(
-                lease.sessions(),
-                &root,
-                parallelism,
-                in_flight,
-                &self.embedding_units,
-                &documents,
-                &ready,
-                &name_starts,
-                &artifact,
-                version,
-                &cs.nodes,
-                &depth,
-            )
-            .await?;
-            phase.finish(implements.edges.len());
             if !implements.unsupported_languages.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -2668,26 +2658,6 @@ where
             implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
 
-            trace.check()?;
-            lease.sessions().set_trace(trace.sink("lsp.re_exports"));
-            let phase = PhaseClock::start(timings, &artifact, "lsp.re_exports");
-            let re_exports = lsp_re_exports::build(
-                lease.sessions(),
-                &root,
-                parallelism,
-                in_flight,
-                &self.embedding_units,
-                &documents,
-                &ready,
-                &name_starts,
-                &facts,
-                &artifact,
-                version,
-                &cs.nodes,
-                &depth,
-            )
-            .await?;
-            phase.finish(re_exports.edges.len());
             if !re_exports.external.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -2707,28 +2677,6 @@ where
             re_export_gaps = re_exports.gaps;
             cs.edges.extend(re_exports.edges);
 
-            trace.check()?;
-            lease
-                .sessions()
-                .set_trace(trace.sink("lsp.declared_bodies"));
-            let phase = PhaseClock::start(timings, &artifact, "lsp.declared_bodies");
-            let bodies = lsp_bodies::build(
-                lease.sessions(),
-                &root,
-                parallelism,
-                in_flight,
-                &self.embedding_units,
-                &documents,
-                &ready,
-                &name_starts,
-                &artifact,
-                version,
-                &cs.nodes,
-                &cs.edges,
-                &depth,
-            )
-            .await?;
-            phase.finish(bodies.edges.len());
             declared_body_gaps = bodies.gaps();
             // Warn, not info: each gap is a summary grounded in nothing, and every container
             // above it waits on that summary.
@@ -3282,18 +3230,13 @@ impl<'t> PhaseClock<'t> {
         );
     }
 
-    /// Finishes a phase whose first `head` of wall time belongs to the phase
-    /// `before`: recorded as `before` for that span and as this phase for the
-    /// rest, so the two sum to the wall time and neither is counted twice.
-    fn finish_after(mut self, before: &'static str, head: std::time::Duration, items: usize) {
-        self.end_head(before, head);
-        self.finish(items);
-    }
-
     fn end_after(mut self, before: &'static str, head: std::time::Duration) {
         self.end_head(before, head);
     }
 
+    /// Ends the phase `before`, which held this phase's first `head` of wall
+    /// time: recorded as `before` for that span, and this phase keeps the
+    /// rest, so the two sum to the wall time and neither is counted twice.
     fn end_head(&mut self, before: &'static str, head: std::time::Duration) {
         let elapsed = self.started.elapsed();
         let head = head.min(elapsed);
@@ -3306,6 +3249,45 @@ impl<'t> PhaseClock<'t> {
             "ingest phase finished"
         );
         self.started += head;
+    }
+}
+
+/// Records the language-server passes' time, in the order each part ended:
+/// the warm-up, the head of `passes`; then each pass, as
+/// the passes' `Asked::spans` lists them, with its edge count when the fold
+/// gave one; then `passes` itself, finished only when the fold succeeded.
+fn record_passes(
+    mut passes: PhaseClock<'_>,
+    warm_up: std::time::Duration,
+    spans: &[(usize, std::time::Duration)],
+    counts: Option<[usize; 5]>,
+) {
+    passes.end_head("lsp.warmup", warm_up);
+    for &(at, span) in spans {
+        let phase = lsp_passes::PASSES[at];
+        let elapsed_ms = u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+        // Each pass ran beside the others: its time overlaps theirs, so it is
+        // listed with every phase but summed into no total.
+        passes.timings.record(phase, elapsed_ms);
+        match counts {
+            Some(counts) => tracing::info!(
+                artifact = %passes.artifact,
+                phase,
+                items = counts[at],
+                elapsed_ms,
+                "ingest phase finished beside others: its time overlaps theirs and is in no total"
+            ),
+            None => tracing::info!(
+                artifact = %passes.artifact,
+                phase,
+                elapsed_ms,
+                "ingest phase ended beside others, in a run whose passes failed: its time \
+                 overlaps theirs and is in no total"
+            ),
+        }
+    }
+    if let Some(counts) = counts {
+        passes.finish(counts.iter().sum());
     }
 }
 
@@ -3353,6 +3335,7 @@ impl Timings {
             let bucket = match phase {
                 "lsp.start" => &mut summary.lsp_start_ms,
                 "lsp.warmup" => &mut summary.lsp_warmup_ms,
+                p if lsp_passes::PASSES.contains(&p) => continue,
                 p if p.starts_with("lsp.") => &mut summary.lsp_queries_ms,
                 p if p.starts_with("embed") && p != "embedding.plan" => &mut summary.embedding_ms,
                 _ => &mut summary.structural_ms,
@@ -3388,11 +3371,13 @@ struct TimingSummary {
     lsp_start_ms: u64,
     /// Waiting for each server to load its project.
     lsp_warmup_ms: u64,
-    /// Every server pass's questions, once the servers were ready.
+    /// Every server pass's questions, once the servers were ready: the wall
+    /// time of `lsp.passes`, never the sum of the passes, which overlap.
     lsp_queries_ms: u64,
     /// Embedding provider calls.
     embedding_ms: u64,
-    /// Every phase, in the order it ended.
+    /// Every phase, in the order it ended. A language-server pass no session
+    /// asked is listed at zero, after the passes that ran.
     phases: Vec<(&'static str, u64)>,
 }
 
@@ -3799,6 +3784,22 @@ fn servers_without_ready_signal(detected: &[DetectedServer]) -> Vec<ServerWithou
             command: d.server.command.clone(),
         })
         .collect()
+}
+
+impl<LE> From<PassError> for IngestError<LE>
+where
+    LE: std::error::Error + Send + Sync + 'static,
+{
+    fn from(error: PassError) -> Self {
+        match error {
+            PassError::Calls(e) => Self::CallEdges(e),
+            PassError::Imports(e) => Self::ImportEdges(e),
+            PassError::Implements(e) => Self::ImplementsEdges(e),
+            PassError::ReExports(e) => Self::ReExportEdges(e),
+            PassError::Bodies(e) => Self::DeclaredBodyEdges(e),
+            PassError::Trace(e) => Self::RequestTrace(e),
+        }
+    }
 }
 
 impl<LE> IngestError<LE>
@@ -10525,37 +10526,39 @@ while True:
         }
     }
 
+    /// Every tracing event's fields, as `name=value;` lines.
+    #[derive(Default)]
+    struct Events(std::sync::Mutex<Vec<String>>);
+    impl tracing::Subscriber for Events {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = String::new();
+            event.record(
+                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    use std::fmt::Write;
+                    write!(&mut fields, "{}={value:?};", field.name()).unwrap();
+                },
+            );
+            self.0.lock().unwrap().push(fields);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
     #[test]
     fn a_failed_split_phase_logs_an_incomplete_end() {
-        #[derive(Default)]
-        struct Events(std::sync::Mutex<Vec<String>>);
-        impl tracing::Subscriber for Events {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn event(&self, event: &tracing::Event<'_>) {
-                let mut fields = String::new();
-                event.record(
-                    &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                        use std::fmt::Write;
-                        write!(&mut fields, "{}={value:?};", field.name()).unwrap();
-                    },
-                );
-                self.0.lock().unwrap().push(fields);
-            }
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-        }
         let events = std::sync::Arc::new(Events::default());
         let timings = Timings::default();
         let artifact = ArtifactRef::new("github.com/me/incomplete-phase", "main").unwrap();
         tracing::subscriber::with_default(events.clone(), || {
-            let mut phase = PhaseClock::start(&timings, &artifact, "lsp.calls");
+            let mut phase = PhaseClock::start(&timings, &artifact, "lsp.passes");
             phase.started -= std::time::Duration::from_millis(300);
             phase.end_after("lsp.warmup", std::time::Duration::from_millis(200));
             PhaseClock::start(&timings, &artifact, "parse").finish(1);
@@ -10563,7 +10566,7 @@ while True:
         let events = events.0.lock().unwrap();
         let calls: Vec<_> = events
             .iter()
-            .filter(|line| line.contains("phase=\"lsp.calls\""))
+            .filter(|line| line.contains("phase=\"lsp.passes\""))
             .collect();
         assert!(
             calls
@@ -10595,12 +10598,75 @@ while True:
         assert!(summary.lsp_queries_ms >= 100, "{summary:?}");
     }
 
+    /// The passes are timed after the warm-up, in the order they ended, each
+    /// with its edge count when the fold gave one; `lsp.passes` ends last,
+    /// finished only when the fold succeeded.
+    #[test]
+    fn the_passes_are_timed_after_the_warm_up_in_the_order_they_ended() {
+        let ms = std::time::Duration::from_millis;
+        // Re-exports ended first; no session asked declared bodies.
+        let spans = [
+            (3, ms(10)),
+            (0, ms(40)),
+            (1, ms(30)),
+            (2, ms(20)),
+            (4, ms(0)),
+        ];
+        let order = [
+            "lsp.warmup",
+            "lsp.re_exports",
+            "lsp.calls",
+            "lsp.imports",
+            "lsp.implements",
+            "lsp.declared_bodies",
+            "lsp.passes",
+        ];
+        for (case, counts, passes_end) in [
+            ("folded", Some([1, 2, 3, 4, 5]), "ingest phase finished"),
+            ("failed", None, "ingest phase ended before completion"),
+        ] {
+            let events = std::sync::Arc::new(Events::default());
+            let timings = Timings::default();
+            let artifact = ArtifactRef::new("github.com/me/pass-timing", "main").unwrap();
+            tracing::subscriber::with_default(events.clone(), || {
+                let mut passes = PhaseClock::start(&timings, &artifact, "lsp.passes");
+                passes.started -= ms(300);
+                record_passes(passes, ms(200), &spans, counts);
+            });
+            let summary = timings.summary();
+            let names: Vec<_> = summary.phases.iter().map(|(phase, _)| *phase).collect();
+            assert_eq!(names, order, "{case}");
+            assert_eq!(summary.lsp_warmup_ms, 200, "{case}");
+            let events = events.0.lock().unwrap();
+            let line = |phase: &str| {
+                events
+                    .iter()
+                    .find(|line| line.contains(&format!("phase=\"{phase}\";")))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            for (at, phase) in lsp_passes::PASSES.iter().enumerate() {
+                let items = counts.map(|counts| format!("items={};", counts[at]));
+                assert_eq!(
+                    items.is_some_and(|items| line(phase).contains(&items)),
+                    counts.is_some(),
+                    "{case} {phase}: {events:?}"
+                );
+            }
+            assert!(
+                events.iter().any(|line| line.contains("phase=\"lsp.passes\";")
+                    && line.contains(passes_end)),
+                "{case}: {events:?}"
+            );
+        }
+    }
+
     #[test]
     fn finished_and_split_phases_are_recorded_once() {
         let timings = Timings::default();
         let artifact = ArtifactRef::new("github.com/me/finished-phase-timing", "main").unwrap();
         PhaseClock::start(&timings, &artifact, "parse").finish(1);
-        let mut calls = PhaseClock::start(&timings, &artifact, "lsp.calls");
+        let mut calls = PhaseClock::start(&timings, &artifact, "lsp.passes");
         calls.started -= std::time::Duration::from_millis(300);
         let started = calls.started;
         calls.end_head("lsp.warmup", std::time::Duration::from_millis(200));
@@ -10613,7 +10679,7 @@ while True:
         assert_eq!(summary.phases.len(), 3, "{summary:?}");
         assert_eq!(summary.lsp_warmup_ms, 200);
         assert!(summary.lsp_queries_ms >= 100, "{summary:?}");
-        assert_eq!(summary.phases[2].0, "lsp.calls");
+        assert_eq!(summary.phases[2].0, "lsp.passes");
     }
 
     #[test]
@@ -10621,7 +10687,7 @@ while True:
         let timings = Timings::default();
         let artifact = ArtifactRef::new("github.com/me/failed-phase-timing", "main").unwrap();
         let failed = || -> Result<(), ()> {
-            let mut phase = PhaseClock::start(&timings, &artifact, "lsp.imports");
+            let mut phase = PhaseClock::start(&timings, &artifact, "lsp.passes");
             phase.started -= std::time::Duration::from_millis(250);
             Err(())?;
             phase.finish(0);
@@ -10630,13 +10696,14 @@ while True:
         assert!(failed().is_err());
         let summary = timings.summary();
         assert_eq!(summary.phases.len(), 1);
-        assert_eq!(summary.phases[0].0, "lsp.imports");
+        assert_eq!(summary.phases[0].0, "lsp.passes");
         assert!(summary.lsp_queries_ms >= 250, "{summary:?}");
     }
 
     /// A server's start and warm-up are reported apart from Hylla's own
     /// structural work and from the queries that follow them, so no total
-    /// hides where the time went.
+    /// hides where the time went. The passes run side by side, so their own
+    /// phases overlap: only `lsp.passes`, their wall time, is in a total.
     #[test]
     fn warm_up_is_timed_apart_from_structural_work_and_queries() {
         let timings = Timings::default();
@@ -10650,6 +10717,7 @@ while True:
             ("lsp.warmup", 20),
             ("lsp.calls", 100),
             ("lsp.imports", 200),
+            ("lsp.passes", 250),
             ("embed", 1000),
             ("apply", 6),
         ] {
@@ -10664,9 +10732,9 @@ while True:
                 s.lsp_queries_ms,
                 s.embedding_ms
             ),
-            (21, 10, 20, 300, 1000)
+            (21, 10, 20, 250, 1000)
         );
-        assert_eq!(s.phases.len(), 11);
+        assert_eq!(s.phases.len(), 12);
     }
 
     /// A parsed file is parsed ONCE per ingest: its nodes, its cross-file facts

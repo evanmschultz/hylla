@@ -27,8 +27,8 @@ use thiserror::Error;
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{NotReady, ReadyGates};
-use crate::lsp::session::{LspSessions, SessionScope};
-use crate::lsp::symbols::{self, ContainmentDepth, Plan, SymbolError};
+use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
+use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, Plan, SymbolError};
 
 /// Provenance of every edge this pass builds.
 pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
@@ -358,7 +358,7 @@ pub struct CallEdges {
 /// One outgoing call as the server reported it: the caller unit queried, where
 /// the call appears in that unit's own file, and the callee's name,
 /// description and name position.
-struct Callee {
+pub(crate) struct Callee {
     from: NodeId,
     /// Root-relative file of the queried unit, and the call's byte offset in
     /// it. `None` when the server named no site inside that file, which is the
@@ -394,143 +394,201 @@ fn root_relative(root: &Utf8Path, text: &str) -> String {
     text.replace(&inside, "")
 }
 
-/// Asks every session for the outgoing calls of its language's declared units
-/// and joins the answers onto `nodes`.
-///
-/// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `documents` reads. Each server first passes its readiness gate
-/// (`ready`): an empty call list from a server that has not loaded the
-/// project would otherwise read as "calls nothing". Every server waits on its
-/// own gate at once, and is asked as soon as it passes: this is the servers'
-/// warm-up, and later passes pass the same gates at once.
+/// What the pass asks each served language, and the units its answers
+/// resolve onto. Built without a server.
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct CallsPlan {
+    by_language: ByLanguage,
+    queries: BTreeMap<String, Plan>,
+    unnamed_units: Vec<NodeId>,
+}
+
+/// Plans the pass: every declared callable of a `served` language, at its
+/// own name.
 ///
 /// # Errors
-/// [`CallEdgeError`] naming the node, file, or server that failed.
-#[allow(clippy::too_many_arguments)]
-pub async fn build(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    in_flight: NonZeroUsize,
+/// [`CallEdgeError::Symbols`] when the units cannot be gathered;
+/// [`CallEdgeError::NoCallHierarchyKinds`] for a served language that holds
+/// units but declares no call-hierarchy kind.
+pub(crate) fn plan(
+    served: &HashSet<String>,
     units: &EmbeddingUnits,
     documents: &Documents,
-    ready: &Arc<ReadyGates>,
     names: &HashMap<NodeId, u64>,
-    artifact: &ArtifactRef,
-    version: Snapshot,
     nodes: &[Node],
     depth: &ContainmentDepth,
-) -> (Duration, Result<CallEdges, CallEdgeError>) {
-    let mut warm_up = Duration::ZERO;
-    let outcome = async {
-        let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
-        let (by_language, queries, unnamed_units) =
-            plan_calls(&served, units, documents, names, nodes, depth)?;
+) -> Result<CallsPlan, CallEdgeError> {
+    let (by_language, queries, unnamed_units) =
+        plan_calls(served, units, documents, names, nodes, depth)?;
+    Ok(CallsPlan {
+        by_language,
+        queries,
+        unnamed_units,
+    })
+}
 
-        let queries = Arc::new(queries);
-        let absolute = root.to_owned();
+/// What one session answered: the callees, and the units its ready server
+/// placed no item at.
+pub(crate) type Asked = (Vec<Callee>, Vec<NodeId>);
+
+impl CallsPlan {
+    /// One session's share of the pass, on the blocking pool: its gate, then
+    /// every planned unit in the files it answers for.
+    pub(crate) fn ask_session(
+        &self,
+        scope: &SessionScope,
+        client: &mut Client,
+        root: &Utf8Path,
+        ready: &ReadyGates,
+        in_flight: NonZeroUsize,
+    ) -> Result<Asked, Failed> {
+        let Some(plan) = self.queries.get(scope.language()) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        outgoing(client, root, scope, &plan.within(scope), ready, in_flight)
+    }
+}
+
+/// The servers' warm-up: every session waits on its own readiness gate at
+/// once, before any pass asks it. An empty call list from a server that has
+/// not loaded its project would otherwise read as "calls nothing". Each wait
+/// is said as it ends, and while any server is still loading a reporter says
+/// which; later passes pass the same gates at once. Dropping it stops the
+/// reporter.
+pub(crate) struct WarmUp {
+    gate: Arc<Gate>,
+    reporter: tokio::task::JoinHandle<()>,
+}
+
+/// One session's wait on its gate, as [`WarmUp`] runs it.
+pub(crate) struct Gate {
+    ready: Arc<ReadyGates>,
+    root: Utf8PathBuf,
+    loading: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    started: std::time::Instant,
+}
+
+impl WarmUp {
+    /// Starts the warm-up of every session of `sessions`, opened at `root`.
+    pub(crate) fn start(sessions: &LspSessions, ready: &Arc<ReadyGates>, root: &Utf8Path) -> Self {
         let started = std::time::Instant::now();
         let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
             sessions.scopes().map(|s| s.label().to_owned()).collect(),
         ));
         let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
-        let answers = {
-            let queries = Arc::clone(&queries);
-            let waiting = Arc::clone(ready);
-            let ready = Arc::clone(ready);
-            let wait_root = absolute.clone();
-            let loading = Arc::clone(&loading);
-            sessions
-                .run_each_ready(
-                    parallelism,
-                    move |scope, client| {
-                        let outcome = waiting.wait(scope, client, &wait_root, None);
-                        tracing::info!(
-                            server = scope.label(),
-                            elapsed_ms = started.elapsed().as_millis() as u64,
-                            ready = outcome.is_ok(),
-                            "language server warm-up ended"
-                        );
-                        loading
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .remove(scope.label());
-                        outcome
-                    },
-                    move |scope, client| {
-                        let Some(plan) = queries.get(scope.language()) else {
-                            return Ok((Vec::new(), Vec::new()));
-                        };
-                        outgoing(
-                            client,
-                            &absolute,
-                            scope,
-                            &plan.within(scope),
-                            &ready,
-                            in_flight,
-                        )
-                    },
-                )
-                .await
-        };
-        reporter.abort();
-        warm_up = answers
-            .iter()
-            .map(|answer| answer.output.0)
-            .max()
-            .unwrap_or_default();
+        Self {
+            gate: Arc::new(Gate {
+                ready: Arc::clone(ready),
+                root: root.to_owned(),
+                loading,
+                started,
+            }),
+            reporter,
+        }
+    }
 
-        let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
-        let mut external: BTreeMap<NodeId, BTreeSet<ExternalCall>> = BTreeMap::new();
-        let mut record_external = |from: &NodeId, callee: &Callee| {
-            external
-                .entry(from.clone())
-                .or_default()
-                .insert(callee.external(root));
-        };
-        let session_call_timeout = sessions.call_timeout();
-        let mut unplaced: Vec<NodeId> = Vec::new();
-        for answer in answers {
-            let query_bounds = answer.query_bounds;
-            let (callees, placed_nowhere) = answer.output.1.map_err(|failed| {
-                refusal_with_hint(
-                    &answer.language,
-                    &answer.command,
-                    answer.install_hint.as_deref(),
-                    failed,
-                    session_call_timeout,
-                    query_bounds,
-                )
-            })?;
-            unplaced.extend(placed_nowhere);
-            for callee in callees {
-                match bind(&by_language, &answer.language, root, &callee)? {
-                    Bound::Calls(from, to) => {
-                        pairs.insert((from, to));
-                    }
-                    Bound::Recursion(_) => {}
-                    Bound::External(from) => record_external(&from, &callee),
+    /// The wait each session runs, on the blocking pool.
+    pub(crate) fn gate(&self) -> Arc<Gate> {
+        Arc::clone(&self.gate)
+    }
+}
+
+impl Drop for WarmUp {
+    fn drop(&mut self) {
+        self.reporter.abort();
+    }
+}
+
+impl Gate {
+    /// Blocks until the server of `scope` is ready, or its declared bound
+    /// runs out.
+    ///
+    /// # Errors
+    /// [`Failed`] when the gate never opened.
+    pub(crate) fn wait(&self, scope: &SessionScope, client: &mut Client) -> Result<(), Failed> {
+        let outcome = self.ready.wait(scope, client, &self.root, None);
+        tracing::info!(
+            server = scope.label(),
+            elapsed_ms = self.started.elapsed().as_millis() as u64,
+            ready = outcome.is_ok(),
+            "language server warm-up ended"
+        );
+        self.loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(scope.label());
+        outcome
+    }
+}
+
+/// Turns the sessions' answers into the pass's edges and the calls it
+/// records on their callers. Asks nothing: the first failed session, in the
+/// order given, fails the pass. `session_call_timeout` is the session-wide
+/// per-request wait, named in a time-bound refusal.
+///
+/// # Errors
+/// [`CallEdgeError`] naming the server that failed, or a position outside
+/// its file.
+pub(crate) fn fold(
+    plan: &CallsPlan,
+    answers: Vec<SessionOutput<Result<Asked, Failed>>>,
+    root: &Utf8Path,
+    session_call_timeout: Duration,
+    artifact: &ArtifactRef,
+    version: Snapshot,
+) -> Result<CallEdges, CallEdgeError> {
+    let CallsPlan {
+        by_language,
+        unnamed_units,
+        ..
+    } = plan;
+    let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
+    let mut external: BTreeMap<NodeId, BTreeSet<ExternalCall>> = BTreeMap::new();
+    let mut record_external = |from: &NodeId, callee: &Callee| {
+        external
+            .entry(from.clone())
+            .or_default()
+            .insert(callee.external(root));
+    };
+    let mut unplaced: Vec<NodeId> = Vec::new();
+    for answer in answers {
+        let query_bounds = answer.query_bounds;
+        let (callees, placed_nowhere) = answer.output.map_err(|failed| {
+            refusal_with_hint(
+                &answer.language,
+                &answer.command,
+                answer.install_hint.as_deref(),
+                failed,
+                session_call_timeout,
+                query_bounds,
+            )
+        })?;
+        unplaced.extend(placed_nowhere);
+        for callee in callees {
+            match bind(by_language, &answer.language, root, &callee)? {
+                Bound::Calls(from, to) => {
+                    pairs.insert((from, to));
                 }
+                Bound::Recursion(_) => {}
+                Bound::External(from) => record_external(&from, &callee),
             }
         }
-
-        let scope = Scope::Artifact(artifact.clone());
-        unplaced.sort();
-        Ok(CallEdges {
-            unplaced,
-            edges: pairs
-                .into_iter()
-                .map(|(from, to)| calls_edge(from, to, &scope, version))
-                .collect(),
-            external: external
-                .into_iter()
-                .map(|(from, calls)| (from, calls.into_iter().collect()))
-                .collect(),
-            unnamed_units,
-        })
     }
-    .await;
-    (warm_up, outcome)
+
+    let scope = Scope::Artifact(artifact.clone());
+    unplaced.sort();
+    Ok(CallEdges {
+        unplaced,
+        edges: pairs
+            .into_iter()
+            .map(|(from, to)| calls_edge(from, to, &scope, version))
+            .collect(),
+        external: external
+            .into_iter()
+            .map(|(from, calls)| (from, calls.into_iter().collect()))
+            .collect(),
+        unnamed_units: unnamed_units.clone(),
+    })
 }
 
 /// What [`plan_calls`] gives the pass: every unit by language and file, one
@@ -584,7 +642,7 @@ fn plan_calls(
 /// root-relative file being asked about when it happened. bage's time-bound
 /// errors name a request method but not always a file, and a refusal a user
 /// can act on names both.
-type Failed = NotReady;
+pub(crate) type Failed = NotReady;
 
 /// Binds a file to whatever its request fails with.
 fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
@@ -1018,7 +1076,7 @@ fn callee_unit<'s>(
     Ok(symbols::bound_at(file_units, byte).or_else(|| symbols::innermost(file_units, byte)))
 }
 
-fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+pub(crate) fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from,
         to,
