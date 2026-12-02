@@ -377,20 +377,30 @@ impl Conn {
         self.contention.get().copied()
     }
 
+    /// Puts the file in write-ahead-log mode, under the declared policy, then
+    /// [`map_pages`](Self::map_pages).
+    ///
+    /// # Errors
+    /// As [`switch_to_write_ahead_log`](Self::switch_to_write_ahead_log) and
+    /// [`map_pages`](Self::map_pages).
+    #[cfg(test)]
+    pub(crate) async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
+        self.switch_to_write_ahead_log().await?;
+        self.map_pages().await
+    }
+
     /// Puts the file in write-ahead-log mode, under the declared policy.
     ///
     /// The mode lives in the file, so every connection and process that opens
     /// it afterwards shares it. A reader then never blocks a writer, and a
     /// writer never blocks a reader: one long read cannot stall every other
-    /// process sharing the file. It also maps the file and widens the page
-    /// cache on the writer and the reader, so large reads stop going back to
-    /// disk.
+    /// process sharing the file.
     ///
     /// # Errors
     /// [`SqliteError::WriteAheadLogRefused`] naming the mode SQLite kept, for
     /// a database that cannot take the mode (an in-memory one); contention
     /// errors as [`with_conn`](Self::with_conn).
-    pub(crate) async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
+    pub(crate) async fn switch_to_write_ahead_log(&self) -> Result<(), SqliteError> {
         // The switch changes the file, so it is an upgrade behind the one
         // door: a file already in the mode is found so by a read and left
         // as it is.
@@ -400,7 +410,32 @@ impl Conn {
                 switch_to_write_ahead(conn, &database, leave)
             })
         })
-        .await?;
+        .await
+    }
+
+    /// The file's journal mode as SQLite reports it, lowercase.
+    ///
+    /// # Errors
+    /// As [`with_conn`](Self::with_conn).
+    pub(crate) async fn journal_mode(&self) -> Result<String, SqliteError> {
+        let mode: String = self
+            .with_conn(|conn| Ok(conn.query_row("PRAGMA journal_mode", (), |row| row.get(0))?))
+            .await?;
+        Ok(mode.to_ascii_lowercase())
+    }
+
+    /// The file this handle opened, or `:memory:`.
+    pub(crate) fn database(&self) -> &str {
+        &self.database
+    }
+
+    /// Maps the file and widens the page cache on the writer and the reader,
+    /// so large reads stop going back to disk. Run only on a file in
+    /// write-ahead-log mode, under the declared policy.
+    ///
+    /// # Errors
+    /// Contention errors as [`with_conn`](Self::with_conn).
+    pub(crate) async fn map_pages(&self) -> Result<(), SqliteError> {
         // A board file runs to hundreds of MiB while SQLite's default page
         // cache is about 2 MiB, so every whole-graph read went back to disk
         // through pread. Mapping lets reads come from the OS page cache and a
@@ -1275,8 +1310,9 @@ mod tests {
         assert_eq!(store.lock_retry_snapshot(), RetrySnapshot::default());
     }
 
-    /// The race behind both writers losing: under the shipped rollback journal
-    /// a writer's COMMIT needs every reader gone, and a rival reading at that
+    /// The race behind both writers losing: under the rollback journal (this
+    /// test's file, and a corpus file whose switch a rival's lock put off) a
+    /// writer's COMMIT needs every reader gone, and a rival reading at that
     /// moment refuses it. The busy handler covers that wait when declared.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_commit_refused_by_a_rival_reader_is_retried_whole_and_lands() {

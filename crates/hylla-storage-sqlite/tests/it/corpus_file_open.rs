@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use hylla_model::{ArtifactRef, Snapshot};
 use hylla_storage::{ArtifactMeta, Storage};
-use hylla_storage_sqlite::{SqliteError, SqliteStorage, WriteContention};
+use hylla_storage_sqlite::{JournalModeKept, SqliteError, SqliteStorage, WriteContention};
 use hylla_test_support::lock::{HeldRead, HeldWriteLock, shipped_lock_policy};
 
 /// Well under one statement's wait of the shipped lock policy, so an open or a
@@ -163,7 +163,7 @@ async fn a_rival_holding_a_lock_leaves_the_old_mode_and_the_next_open_switches()
         let took = asked.elapsed();
         assert!(took < AT_ONCE, "{case}: the open waited {took:?}");
         assert!(
-            matches!(kept, Some(SqliteError::WriteContentionUndeclared { .. })),
+            matches!(&kept, Some(JournalModeKept::Locked { mode, .. }) if mode == "delete"),
             "{case}: {kept:?}"
         );
         assert_eq!(journal_mode(&path), "delete", "{case}");
@@ -241,4 +241,69 @@ async fn a_write_lands_at_once_while_another_process_holds_a_read() {
     let took = asked.elapsed();
     assert!(took < AT_ONCE, "a write took {took:?} behind a read");
     read.release();
+}
+
+/// The switch writes the file, so a file this process may not write keeps its
+/// old mode and still opens and reads, as it did before the opener switched:
+/// a file whose own bits refuse a write, and one whose folder refuses the side
+/// file.
+#[tokio::test]
+async fn a_corpus_file_that_cannot_be_written_still_opens_in_its_old_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Gives `path` back its mode when the case ends, so the folder can go.
+    struct Restore(std::path::PathBuf, u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+    fn set_mode(path: &Path, mode: u32, back: u32) -> Restore {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        Restore(path.to_path_buf(), back)
+    }
+    type Lock = fn(&Path, &Path) -> Restore;
+    let cases: [(&str, Lock); 2] = [
+        ("a read-only file", |_, file| set_mode(file, 0o444, 0o644)),
+        ("a read-only folder", |dir, _| set_mode(dir, 0o555, 0o755)),
+    ];
+    for (case, lock) in cases {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("hylla.db");
+        rollback_corpus_file(&path, None).await;
+        let _restore = lock(dir.path(), &path);
+
+        // The open before the opener switched: the file, the declared policy,
+        // the schema, a read.
+        let before = SqliteStorage::open_local(&path).await.expect("open");
+        before
+            .configure_write_contention(policy())
+            .await
+            .expect("policy");
+        Storage::ensure_schema(&before)
+            .await
+            .unwrap_or_else(|error| panic!("{case}: the schema before: {error:?}"));
+        let _ = before
+            .list_artifacts()
+            .await
+            .unwrap_or_else(|error| panic!("{case}: a read before: {error:?}"));
+        drop(before);
+
+        let (store, kept) = SqliteStorage::open_corpus_file(&path, policy())
+            .await
+            .unwrap_or_else(|error| panic!("{case}: the open failed: {error:?}"));
+        assert!(
+            matches!(&kept, Some(JournalModeKept::CannotWrite { mode, .. }) if mode == "delete"),
+            "{case}: {kept:?}"
+        );
+        Storage::ensure_schema(&store)
+            .await
+            .unwrap_or_else(|error| panic!("{case}: the schema: {error:?}"));
+        let _ = store
+            .list_artifacts()
+            .await
+            .unwrap_or_else(|error| panic!("{case}: a read: {error:?}"));
+        drop(store);
+        assert_eq!(journal_mode(&path), "delete", "{case}");
+    }
 }

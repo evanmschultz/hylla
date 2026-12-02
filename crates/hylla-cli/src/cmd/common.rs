@@ -693,10 +693,7 @@ pub async fn open_corpus_storage_at_dim(
                 .await
                 .with_context(|| format!("open SQLite storage at {}", corpus.path))?;
         if let Some(why) = kept {
-            tracing::warn!(
-                "{} stays in its old journal mode until a later open: {why}",
-                corpus.path
-            );
+            tracing::warn!("{why}");
         }
         storage
     };
@@ -717,15 +714,10 @@ pub async fn open_corpus_storage_at_dim(
                 )
             })?;
     }
-    // Fully-qualified `Storage::ensure_schema` (not `storage.ensure_schema()`)
-    // so this always resolves to the `hylla_storage::Storage` trait method
-    // rather than risking a future inherent method of the same name on a
-    // different backend silently shadowing it — the exact ambiguity that
-    // once left this call site's `nodes_fts` table uncreated (see
-    // `hylla_storage_sqlite::schema`'s `ensure_schema` doc comment for the
-    // full history). `SqliteStorage`'s own inherent `ensure_schema` now runs
-    // the identical DDL, so this is defense-in-depth rather than the sole
-    // fix.
+    // Fully-qualified `Storage::ensure_schema` (not `storage.ensure_schema()`):
+    // an inherent method of the same name wins method resolution over the
+    // trait, so the qualified call is what reaches the trait's whole schema
+    // (base tables, `nodes_fts`, vectors) on any backend.
     //
     // The context carries the CONFIGURED width + its exact provenance: the
     // width-mismatch reject surfaces from inside `ensure_schema`, so without

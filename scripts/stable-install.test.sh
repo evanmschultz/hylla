@@ -2235,7 +2235,7 @@ t_k_live_file_that_is_a_link_keeps_the_backup() (
   test -L "$DATA/work.db" || fail 'the link was changed'
 )
 
-# rollback_db <database>: the database in rollback-journal (delete) mode, as the app's hylla.db is.
+# rollback_db <database>: the database in rollback-journal (delete) mode, as an older build left the app's hylla.db.
 rollback_db() { sqlite3 "$1" 'PRAGMA journal_mode = DELETE;' >/dev/null </dev/null || fail "rollback_db $1"; }
 
 # The journal mode is a setting, not damage: a sound database in delete mode is judged as a WAL one
