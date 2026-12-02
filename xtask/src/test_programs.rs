@@ -4,10 +4,10 @@
 //! tree that has a `tests/` folder and fails on a new program beside `tests/it`. A folder program
 //! is named `<dir>/main.rs`, in the messages and in [`KEPT_PROGRAMS`].
 //!
-//! [`KEPT_PROGRAMS`] names the files that stay their own program, each with its reason; every
-//! entry's file must exist, whether or not its package has moved. [`NOT_YET_MOVED`] names the
-//! packages still in the old layout; any other package with two or more programs must have
-//! `tests/it/main.rs`.
+//! [`KEPT_PROGRAMS`] names the files that stay their own program, each with its reason, and
+//! every entry's file must exist. Beside `tests/it/main.rs`, every other program must be a
+//! [`KEPT_PROGRAMS`] row. A package with no `tests/it/main.rs` may hold one program, which is
+//! then its one program; two or more fail, kept rows counted too.
 
 use std::path::Path;
 
@@ -50,43 +50,6 @@ const KEPT_PROGRAMS: &[(&str, &str, &str)] = &[
     ("xtask", "nextest_groups.rs", "reads the nextest config by program"),
 ];
 
-/// The packages that still hold several test files directly in `tests/`, with no
-/// `tests/it/main.rs`. A moved package on this list is fine; remove it when its move lands.
-const NOT_YET_MOVED: &[&str] = &[
-    ".hylla/build-clean",
-    ".hylla/lane",
-    ".hylla/launcher",
-    "app/src-tauri",
-    "crates/hylla-audit",
-    "crates/hylla-board-embed",
-    "crates/hylla-checks",
-    "crates/hylla-cli",
-    "crates/hylla-concept",
-    "crates/hylla-config",
-    "crates/hylla-core",
-    "crates/hylla-doc",
-    "crates/hylla-fe-api",
-    "crates/hylla-findings",
-    "crates/hylla-foundation",
-    "crates/hylla-gdd",
-    "crates/hylla-harness",
-    "crates/hylla-llm",
-    "crates/hylla-mcp",
-    "crates/hylla-remote-link",
-    "crates/hylla-runtime",
-    "crates/hylla-search",
-    "crates/hylla-sessions",
-    "crates/hylla-settings",
-    "crates/hylla-sqlite",
-    "crates/hylla-storage-sqlite",
-    "crates/hylla-test-support",
-    "crates/hylla-work",
-    "crates/hylla-workflow",
-    "crates/mapeq",
-    "mobile/src-tauri",
-    "xtask",
-];
-
 /// The test programs cargo builds from `tests`, sorted: each `.rs` file directly in it, by its
 /// name, and each folder other than `it` that holds `main.rs`, as `<dir>/main.rs`.
 fn programs(tests: &Path) -> Vec<String> {
@@ -118,7 +81,7 @@ fn relative(root: &Path, path: &Path) -> String {
 }
 
 /// What breaks the one-program layout under `root`, one message each; empty when nothing does.
-fn problems(root: &Path, kept: &[(&str, &str, &str)], not_yet_moved: &[&str]) -> Vec<String> {
+fn problems(root: &Path, kept: &[(&str, &str, &str)]) -> Vec<String> {
     let mut out = Vec::new();
     let manifests = crate::test_doubles_guard::manifests(root)
         .unwrap_or_else(|e| panic!("walking {}: {e:#}", root.display()));
@@ -149,11 +112,11 @@ fn problems(root: &Path, kept: &[(&str, &str, &str)], not_yet_moved: &[&str]) ->
                      own process, add it to KEPT_PROGRAMS in {THIS_FILE} with the reason"
                 ));
             }
-        } else if files.len() >= 2 && !not_yet_moved.contains(&package.as_str()) {
+        } else if files.len() >= 2 {
             out.push(format!(
                 "{shown} holds {} test programs and no tests/it/main.rs: make tests/it/main.rs \
-                 the one program and each test file a module of it; only the packages in \
-                 NOT_YET_MOVED in {THIS_FILE} keep the old layout",
+                 the one program and each test file a module of it, or, if a file must be its \
+                 own process, add it to KEPT_PROGRAMS in {THIS_FILE} with the reason",
                 files.len()
             ));
         }
@@ -181,7 +144,7 @@ mod tests {
         let root = Path::new(crate::test_package_dir())
             .parent()
             .expect("xtask sits in the repository");
-        let found = problems(root, KEPT_PROGRAMS, NOT_YET_MOVED);
+        let found = problems(root, KEPT_PROGRAMS);
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
@@ -201,7 +164,7 @@ mod tests {
         }
     }
 
-    /// The check against small trees: each case names its files, its two tables, and the words
+    /// The check against small trees: each case names its files, its kept table, and the words
     /// each expected message holds, one entry per message.
     #[test]
     fn the_check_fails_what_breaks_the_layout_and_nothing_else() {
@@ -209,46 +172,64 @@ mod tests {
             &'static str,
             &'static [&'static str],
             &'static [(&'static str, &'static str, &'static str)],
-            &'static [&'static str],
             &'static [&'static [&'static str]],
         );
         let cases: &[Case] = &[
             (
-                "a moved package with a stray file fails and names it",
+                "a stray file beside tests/it fails and names it",
                 &["crates/a/tests/it/main.rs", "crates/a/tests/stray.rs"],
-                &[],
                 &[],
                 &[&[
                     "crates/a/tests/stray.rs",
                     "move it to tests/it/stray.rs and add 'mod stray;' to tests/it/main.rs",
                     "KEPT_PROGRAMS",
+                    THIS_FILE,
                 ]],
             ),
             (
-                "a moved package with a kept file passes",
+                "each stray file beside tests/it fails on its own",
+                &[
+                    "crates/a/tests/it/main.rs",
+                    "crates/a/tests/one.rs",
+                    "crates/a/tests/two.rs",
+                ],
+                &[],
+                &[&["crates/a/tests/one.rs"], &["crates/a/tests/two.rs"]],
+            ),
+            (
+                "a kept file beside tests/it passes",
                 &["crates/a/tests/it/main.rs", "crates/a/tests/own.rs"],
                 &[("crates/a", "own.rs", "its own process")],
                 &[],
-                &[],
             ),
             (
-                "a stale kept entry of a moved package fails",
+                "a file kept for another package still fails",
+                &["crates/a/tests/it/main.rs", "crates/a/tests/own.rs"],
+                &[("crates/b", "own.rs", "its own process")],
+                &[
+                    &["crates/a/tests/own.rs", "KEPT_PROGRAMS"],
+                    &["crates/b/tests/own.rs", "remove the stale entry"],
+                ],
+            ),
+            (
+                "a stale kept entry fails",
                 &["crates/a/tests/it/main.rs"],
                 &[("crates/a", "gone.rs", "its own process")],
-                &[],
-                &[&["crates/a/tests/gone.rs", "remove the stale entry"]],
+                &[&[
+                    "crates/a/tests/gone.rs",
+                    "remove the stale entry",
+                    THIS_FILE,
+                ]],
             ),
             (
-                "a stale kept entry of a package not moved yet fails",
-                &["crates/a/tests/one.rs", "crates/a/tests/two.rs"],
+                "a stale kept entry of a package with no tests folder fails",
+                &[],
                 &[("crates/a", "gone.rs", "its own process")],
-                &["crates/a"],
                 &[&["crates/a/tests/gone.rs", "remove the stale entry"]],
             ),
             (
-                "a moved package with a folder program fails and names it",
+                "a folder program beside tests/it fails and names it",
                 &["crates/a/tests/it/main.rs", "crates/a/tests/foo/main.rs"],
-                &[],
                 &[],
                 &[&[
                     "crates/a/tests/foo/main.rs",
@@ -257,18 +238,38 @@ mod tests {
                 ]],
             ),
             (
-                "a moved package with a kept folder program passes",
+                "a kept folder program beside tests/it passes",
                 &["crates/a/tests/it/main.rs", "crates/a/tests/foo/main.rs"],
                 &[("crates/a", "foo/main.rs", "its own process")],
                 &[],
-                &[],
             ),
             (
-                "an unmoved package off the list with one file and a folder program fails",
+                "two files and no tests/it fail",
+                &["crates/a/tests/one.rs", "crates/a/tests/two.rs"],
+                &[],
+                &[&[
+                    "crates/a/tests holds 2 test programs",
+                    "make tests/it/main.rs the one program",
+                    THIS_FILE,
+                ]],
+            ),
+            (
+                "one file and a folder program with no tests/it fail",
                 &["crates/a/tests/one.rs", "crates/a/tests/x/main.rs"],
                 &[],
+                &[&["crates/a/tests holds 2 test programs"]],
+            ),
+            (
+                "a kept file still counts when there is no tests/it",
+                &["crates/a/tests/one.rs", "crates/a/tests/own.rs"],
+                &[("crates/a", "own.rs", "its own process")],
+                &[&["crates/a/tests holds 2 test programs"]],
+            ),
+            (
+                "one file and no tests/it is the one program and passes",
+                &["crates/a/tests/one.rs"],
                 &[],
-                &[&["crates/a/tests holds 2 test programs", "NOT_YET_MOVED"]],
+                &[],
             ),
             (
                 "helper folders without main.rs are no programs",
@@ -279,60 +280,33 @@ mod tests {
                 ],
                 &[],
                 &[],
-                &[],
             ),
             (
-                "helper folders beside tests/it pass",
+                "helper folders and modules beside tests/it pass",
                 &[
                     "crates/a/tests/it/main.rs",
+                    "crates/a/tests/it/one.rs",
                     "crates/a/tests/support/mod.rs",
                     "crates/a/tests/fixtures/data.txt",
                 ],
                 &[],
                 &[],
-                &[],
-            ),
-            (
-                "an unmoved package on the list passes",
-                &["crates/a/tests/one.rs", "crates/a/tests/two.rs"],
-                &[],
-                &["crates/a"],
-                &[],
-            ),
-            (
-                "an unmoved package off the list with two files fails",
-                &["crates/a/tests/one.rs", "crates/a/tests/two.rs"],
-                &[],
-                &[],
-                &[&["crates/a/tests holds 2 test programs", "NOT_YET_MOVED"]],
-            ),
-            (
-                "a package with one file and no tests/it passes",
-                &["crates/a/tests/one.rs"],
-                &[],
-                &[],
-                &[],
-            ),
-            (
-                "a moved package on the list passes",
-                &["crates/a/tests/it/main.rs", "crates/a/tests/it/one.rs"],
-                &[],
-                &["crates/a"],
-                &[],
             ),
         ];
-        for (name, files, kept, not_yet_moved, expected) in cases {
+        for (name, files, kept, expected) in cases {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
-            std::fs::create_dir_all(root.join("crates/a")).unwrap();
-            std::fs::write(root.join("crates/a/Cargo.toml"), "[package]\n").unwrap();
+            for package in ["crates/a", "crates/b"] {
+                std::fs::create_dir_all(root.join(package)).unwrap();
+                std::fs::write(root.join(package).join("Cargo.toml"), "[package]\n").unwrap();
+            }
             for file in *files {
                 let path = root.join(file);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, "").unwrap();
             }
-            let found = problems(root, kept, not_yet_moved);
+            let found = problems(root, kept);
             assert_eq!(found.len(), expected.len(), "{name}: {found:#?}");
             for (message, words) in found.iter().zip(expected.iter()) {
                 for word in *words {
