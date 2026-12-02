@@ -778,6 +778,9 @@ impl Reader {
         let deadline = Instant::now() + Duration::from_millis(moving.wait_ms);
         match self.move_line(&mut line, deadline, "move") {
             Ok(missed) => {
+                // A write cut on the old connection leaves the new one sound,
+                // and a stall wait armed by that cut finds nothing to end.
+                line.broken = None;
                 self.after_move = true;
                 Ok(missed)
             }
@@ -2359,5 +2362,100 @@ mod tests {
         }
         assert!(matches!(writer.send(b"x"), Err(ClientError::MoveFailed(_))));
         daemon.join().unwrap();
+    }
+
+    /// A daemon that stops reading the first connection until told a write
+    /// was cut on it, then moves the session: the new connection, attached
+    /// from offset 0 with `hi` missed, goes to `then`.
+    fn moves_after_a_cut(
+        then: impl FnOnce(UnixStream) + Send + 'static,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        std::sync::mpsc::Sender<()>,
+        thread::JoinHandle<()>,
+    ) {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (cut, was_cut) = std::sync::mpsc::channel::<()>();
+        let daemon = thread::spawn(move || {
+            let (mut old, _) = listener.accept().unwrap();
+            proto::read_frame(&mut old).unwrap().unwrap();
+            proto::read_frame(&mut old).unwrap().unwrap();
+            proto::write_json(&mut old, Tag::Attached, &attached(0, 0, false)).unwrap();
+            proto::write_replay(&mut old, b"").unwrap();
+            was_cut.recv().unwrap();
+            let moving = Moving {
+                offset: 0,
+                wait_ms: 5000,
+            };
+            proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
+            old.shutdown(Shutdown::Write).unwrap();
+            // The cut frame's torn bytes, up to the client's end.
+            let _ = std::io::copy(&mut old, &mut std::io::sink());
+            let (mut new, _) = listener.accept().unwrap();
+            proto::read_frame(&mut new).unwrap().unwrap();
+            proto::read_frame(&mut new).unwrap().unwrap();
+            proto::write_json(&mut new, Tag::Attached, &attached(2, 2, true)).unwrap();
+            proto::write_replay(&mut new, b"hi").unwrap();
+            then(new);
+        });
+        (dir, socket, cut, daemon)
+    }
+
+    /// Cuts a write on the client's first connection, with `margin` as its
+    /// stall wait, and follows the move that comes after: returns both halves.
+    fn cut_then_followed(
+        socket: &std::path::Path,
+        cut: &std::sync::mpsc::Sender<()>,
+        margin: Duration,
+    ) -> (Reader, Writer) {
+        let client = Client::open(socket, &shell(), Duration::from_millis(300)).unwrap();
+        let Parts {
+            mut reader,
+            mut writer,
+            ..
+        } = client.into_parts().unwrap();
+        writer.set_stall_wait(margin, Duration::ZERO);
+        // More than any socket buffer holds, so the write stops part way.
+        assert!(matches!(
+            writer.send(&vec![b'x'; 8 << 20]),
+            Err(ClientError::NoReply { .. })
+        ));
+        cut.send(()).unwrap();
+        assert_eq!(reader.next_event().unwrap(), Event::Output(b"hi".to_vec()));
+        (reader, writer)
+    }
+
+    /// A write cut on the old connection marks only that connection: once a
+    /// move lands, input goes out on the new one.
+    #[test]
+    fn a_write_cut_before_a_move_does_not_break_the_line_after_it() {
+        let (_dir, socket, cut, daemon) = moves_after_a_cut(|mut new| {
+            let (tag, typed) = proto::read_frame(&mut new).unwrap().unwrap();
+            assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"after"[..]));
+        });
+        let (_reader, mut writer) = cut_then_followed(&socket, &cut, Duration::from_secs(5));
+        let after = writer.send(b"after");
+        assert!(after.is_ok(), "input after the move: {after:?}");
+        daemon.join().unwrap();
+    }
+
+    /// A stall wait armed by a cut on the old connection, and ending after a
+    /// move landed, never ends the connection the move put in place.
+    #[test]
+    fn a_stall_wait_armed_before_a_move_never_ends_the_new_connection() {
+        let wait = Duration::from_millis(400);
+        let (_dir, socket, cut, daemon) = moves_after_a_cut(move |mut new| {
+            thread::sleep(wait * 3);
+            // A connection ended meanwhile fails this write; the reading
+            // half then says what it heard.
+            let _ = proto::write_frame(&mut new, Tag::Output, b"late");
+        });
+        let (mut reader, _writer) = cut_then_followed(&socket, &cut, wait);
+        let heard = reader.next_event();
+        daemon.join().unwrap();
+        assert_eq!(heard.unwrap(), Event::Output(b"late".to_vec()));
     }
 }
