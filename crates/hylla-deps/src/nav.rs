@@ -37,6 +37,9 @@ pub const DEPENDS_ON_KIND: &str = "depends_on";
 /// provenance from an older run.
 const NAV_PROVENANCE: &str = concat!("hylla-deps@", env!("CARGO_PKG_VERSION"));
 
+/// The id segment under the artifact that every `deps.Package` id starts with.
+pub const DEP_PACKAGE_SEGMENT: &str = "deps-package";
+
 /// The stable [`NodeId`] a locked `(ecosystem, package, version)` resolves to.
 ///
 /// Keyed on all three so two ecosystems — or two locked versions of one
@@ -50,7 +53,7 @@ pub fn dep_package_id(
     version: &str,
 ) -> NodeId {
     NodeIdBuilder::new(artifact)
-        .segment("deps-package")
+        .segment(DEP_PACKAGE_SEGMENT)
         .segment(ecosystem)
         .segment(package)
         .segment(version)

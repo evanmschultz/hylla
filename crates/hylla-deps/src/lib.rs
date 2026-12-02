@@ -40,7 +40,9 @@ pub use manifest::{
     ManifestError, ManifestParser, NpmManifestParser, PoetryManifestParser, UnresolvedDep,
     YarnManifestParser,
 };
-pub use nav::{DepGraphReport, DependencyGraph, build_dependency_graph, dep_package_id};
+pub use nav::{
+    DEP_PACKAGE_SEGMENT, DepGraphReport, DependencyGraph, build_dependency_graph, dep_package_id,
+};
 pub use pdm::PdmManifestParser;
 pub use pipfile::PipenvManifestParser;
 pub use pnpm::{PnpmImporterDep, PnpmManifestParser};

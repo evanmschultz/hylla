@@ -59,6 +59,10 @@ pub struct ChangeSet {
     /// This does not make a dangling edge impossible: a batch may still add an
     /// edge to an endpoint that never existed, so reads keep filtering edges
     /// whose endpoint is absent at HEAD.
+    ///
+    /// A path also names the rows whose ids nest under it (`evict_id_bounds`),
+    /// so the id path of a row with no locator, such as a `deps.Package` id
+    /// under its artifact, evicts that row and its id children alone.
     pub evict_file_paths: Vec<Utf8PathBuf>,
     /// Nodes to upsert.
     pub nodes: Vec<Node>,

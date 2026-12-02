@@ -2369,6 +2369,7 @@ where
                 &nodes,
                 &evict_file_paths,
             ));
+            evict_file_paths.extend(vanished_packages(&artifact, &reader.nodes, &nodes));
         }
         let mut cs = ChangeSet {
             scope,
@@ -3744,6 +3745,35 @@ fn vanished_paths(
         &still_seen,
     )
     .expect("the whole-artifact scope names no subtree root to refuse")
+}
+
+/// The id path under the artifact of every `prior` `deps.Package` row this
+/// branch ingest does not state again, in id order.
+///
+/// A package row has no locator and its id holds its version, so no file's
+/// eviction reaches it: a version bump or a removed package would keep its
+/// row and its `depends_on` edges open forever. A branch ingest reads every
+/// lock file of the branch again, so a package no lock file states now is
+/// gone. Its id path is evicted as a file path is: the store's id arm closes
+/// exactly that row, and every edge incident to it, a finding's `flags` edge
+/// too. A package some lock file still states is not named, so two lock files
+/// never close each other's packages and an unchanged package keeps its row.
+fn vanished_packages(
+    artifact: &ArtifactRef,
+    prior: &HashMap<NodeId, Node>,
+    nodes: &[Node],
+) -> Vec<Utf8PathBuf> {
+    let under_artifact = format!("{}/", hylla_model::NodeIdBuilder::new(artifact).build());
+    let packages = format!("{under_artifact}{}/", hylla_deps::DEP_PACKAGE_SEGMENT);
+    let stated: HashSet<&NodeId> = nodes.iter().map(|node| &node.core.id).collect();
+    let mut gone: Vec<Utf8PathBuf> = prior
+        .keys()
+        .filter(|id| id.as_str().starts_with(&packages) && !stated.contains(id))
+        .filter_map(|id| id.as_str().strip_prefix(&under_artifact))
+        .map(Utf8PathBuf::from)
+        .collect();
+    gone.sort();
+    gone
 }
 
 /// Walked languages that lost cross-file edges to a missing server, with their
