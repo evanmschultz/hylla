@@ -1,4 +1,4 @@
-//! A submitted summary is embedded (DL-320 item 3): a function-level unit ends
+//! A submitted summary is embedded: a function-level unit ends
 //! holding its content vector AND a summary vector, a container holds the
 //! summary vector alone, and a provider failure leaves neither the summary nor
 //! a vector behind.
@@ -422,8 +422,7 @@ async fn an_unreachable_endpoint_refuses_the_submit_and_writes_nothing() {
     );
 }
 
-/// A structural-only node promises no summaries and no vectors (DL-320 item 4,
-/// DL-328), so a summary for one is refused and the node stays exactly as the
+/// A structural-only node promises no summaries and no vectors, so a summary for one is refused and the node stays exactly as the
 /// label describes it. Accepting it would leave a labelled node holding a
 /// summary vector, which the artifact's label then denies.
 #[tokio::test]

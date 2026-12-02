@@ -4,7 +4,7 @@
 //! A naive implementation would stream EVERY edge in `scope` into an
 //! in-memory adjacency structure before searching it — on a large corpus that
 //! materializes the whole scope's edge set per call with no cap, trading an
-//! OOM for a bounded report and violating SPEC §1.1.22 NO SILENT CAPS in
+//! OOM for a bounded report and violating the NO SILENT CAPS rule in
 //! spirit (a cap that crashes instead of reporting is not "no cap", it is a
 //! worse, undocumented one). This implementation instead runs a batched frontier
 //! BFS: each round issues one [`hylla_storage::Storage::edges`] query PER

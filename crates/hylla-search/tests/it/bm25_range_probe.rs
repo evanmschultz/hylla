@@ -2,7 +2,7 @@
 //! set against, and the property that bound must keep across it.
 //!
 //! `weights.relevance_half_saturation` is a declared default with no golden
-//! query set behind it (DL-374 item 4), so what can be asserted is not that the
+//! query set behind it, so what can be asserted is not that the
 //! value is right but that the SHAPE is: the adapter's relevance is unbounded
 //! above, the squash never clamps it, and order survives the whole measured
 //! range. A bound read off the returned page instead would make one hit's score

@@ -1,4 +1,4 @@
-//! The prompt gate inside a real ingest (DL-378 items 7 and 8): a profile owes
+//! The prompt gate inside a real ingest: a profile owes
 //! a body only for the kinds THIS walk will summarize, and a miss refuses
 //! after the walk and before the first write.
 //!
