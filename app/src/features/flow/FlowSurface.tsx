@@ -183,6 +183,21 @@ export interface FlowSurfaceProps {
   readonly onBackgroundClick: () => void;
   /** The surface's accessible name. */
   readonly label: string;
+  /**
+   * A box to bring into view, by id: centred when any of it is out of view,
+   * and given the keys when `focus` is set. Each new `seq` asks again; a
+   * box this layout lacks waits for a layout that has it.
+   */
+  readonly reveal?: {
+    readonly id: string;
+    readonly seq: number;
+    readonly focus: boolean;
+  } | null;
+  /** Told each `reveal` done, by its `seq`, so the caller can let it go:
+   * a surface drawn again later asks nothing again. */
+  readonly onRevealed?: (seq: number) => void;
+  /** A pin draws only the pinned box's chain, so the help says so. */
+  readonly pinShowsChain?: boolean;
 }
 
 /** Room round the drawing when it is fitted, in screen px. */
@@ -265,7 +280,7 @@ const KEY_LINE_CLASS: Record<KeyStyle | "lit", string> = {
 };
 
 /** The pin drawn in the pinned box's corner: a push pin, its point down left. */
-const PIN_PATH =
+export const PIN_PATH =
   "M10 1 15 6 13.5 6.8 10.2 10.1 10.6 13.4 9.2 14.8 6.1 11.7 1.9 15.9 0.1 14.1 4.3 9.9 1.2 6.8 2.6 5.4 5.9 5.8 9.2 2.5Z";
 
 const NO_VISIBLE: Visible = { nodes: [], edges: [], trunks: [], blocks: [] };
@@ -454,6 +469,9 @@ export function FlowSurface({
   onClearSelection,
   onBackgroundClick,
   label,
+  reveal,
+  onRevealed,
+  pinShowsChain = false,
 }: FlowSurfaceProps): ReactElement {
   const hostRef = useRef<HTMLElement>(null);
   const keyRef = useRef<HTMLDivElement>(null);
@@ -1375,8 +1393,9 @@ export function FlowSurface({
     }
   });
 
-  // Gives a box the keys, and centres it when any of it is out of view.
-  const goTo = (box: number) => {
+  // Gives a box the keys, unless told not to, and centres it when any of it
+  // is out of view.
+  const goTo = (box: number, focus = true) => {
     const s = sizeRef.current;
     const cam = camRef.current ?? viewRef.current?.cam;
     if (s !== null && cam !== undefined) {
@@ -1396,7 +1415,7 @@ export function FlowSurface({
       }
     }
     const host = hostRef.current;
-    if (host === null) return;
+    if (host === null || !focus) return;
     if (overview) {
       parked.current = { box, index };
       host.focus({ preventScroll: true });
@@ -1410,6 +1429,19 @@ export function FlowSurface({
     pendingFocus.current = { box, index };
     setFocusedAt({ box, index });
   };
+
+  // The caller's ask to bring a box into view, once the layout has the box
+  // and the camera is set: after the home a new layout opens at.
+  const revealed = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (reveal == null || revealed.current === reveal.seq) return;
+    const box = nodeIndex.get(reveal.id);
+    if (box === undefined || (camRef.current ?? viewRef.current) === null)
+      return;
+    revealed.current = reveal.seq;
+    goTo(box, reveal.focus);
+    onRevealed?.(reveal.seq);
+  });
 
   // An arrow key's step: one box reached is selected and takes the keys;
   // several open the list.
@@ -1667,6 +1699,9 @@ export function FlowSurface({
         {
           " Enter opens the box that has the keys, or the selected box; P pins it. Escape unpins, then clears the selection."
         }
+        {pinShowsChain
+          ? " While pinned, only the pinned box's chain is shown."
+          : ""}
       </p>
       <div ref={paneRef} className="flow-view">
         <div

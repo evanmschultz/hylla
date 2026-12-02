@@ -212,6 +212,20 @@ export function shownWords(
 }
 
 /**
+ * How many boxes a pin hides, in words: the pinned chain is all that is drawn.
+ * With none hidden it still says so, so a pin is heard to take hold.
+ */
+export function pinnedWords(
+  hidden: number,
+  nouns: FlowNouns = BOARD_NOUNS,
+): string {
+  if (hidden === 0) return `Every ${nouns.node} is in the pinned chain.`;
+  return hidden === 1
+    ? `1 ${nouns.node} is outside the pinned chain and hidden.`
+    : `${hidden} ${nouns.nodes} are outside the pinned chain and hidden.`;
+}
+
+/**
  * What the read left out, in words, one sentence a part; empty when the read
  * is complete. In a card read the cards that wait on the focus are never
  * read, so that is always said.
