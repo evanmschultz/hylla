@@ -13,6 +13,8 @@
  * - Esc unpins first (the surface's unpin); then Esc, or a click on the
  *   background, clears the selection. Neither clears a pin: with one, the
  *   selection goes back to the pinned card.
+ * - An arrow key steps: the card it reaches is selected, and the pin stays.
+ *   {@link flowStepTargets} finds what a step reaches.
  * - Enter or a double click goes in: the card opens. The surface sends a
  *   double click's first click as a click, so a double click on the selected
  *   card pins it before it goes in; going in by a double click takes back the
@@ -46,6 +48,8 @@ export type FlowPickEvent =
   | { readonly kind: "enter"; readonly id: string }
   /** P on a card. */
   | { readonly kind: "pin"; readonly id: string }
+  /** An arrow key reached a card, or a card was chosen from a step's list. */
+  | { readonly kind: "step"; readonly id: string }
   /** The surface's unpin: Esc with a pin. */
   | { readonly kind: "unpin" }
   /** Esc with no pin. */
@@ -86,6 +90,8 @@ export function flowPickStep(
       return pinned === event.id
         ? to({ selected: event.id, pinned: null })
         : to({ selected: event.id, pinned: event.id });
+    case "step":
+      return to({ selected: event.id, pinned });
     case "unpin":
       return to({ selected, pinned: null });
     case "escape":
@@ -111,4 +117,55 @@ export function keepFlowPick(
       : (pinned ?? focus);
   if (selected === pick.selected && pinned === pick.pinned) return pick;
   return { selected, pinned, undo: null };
+}
+
+/**
+ * Where an arrow key steps from a box. Along the flow: up to the boxes one
+ * level edge towards its start, or down to those one edge towards its end.
+ * Across it: to the box before or after in the same column (level).
+ */
+export type FlowStep = "up" | "down" | "before" | "after";
+
+/** What a step reads of a laid-out flow, by box index. */
+export interface FlowStepGraph {
+  /** How many columns (levels) the flow has. */
+  readonly columns: number;
+  /** The boxes of a column, in order across the flow. */
+  readonly column: (level: number) => ArrayLike<number>;
+  readonly level: (box: number) => number;
+  /** The boxes one level edge up from a box, and one edge down. */
+  readonly up: (box: number) => Iterable<number>;
+  readonly down: (box: number) => Iterable<number>;
+}
+
+/**
+ * The boxes a step reaches: with no box to step from, the first box of the
+ * first column that has one. Several are each listed once, by column, then
+ * across; a box is never its own step.
+ */
+export function flowStepTargets(
+  graph: FlowStepGraph,
+  from: number | null,
+  step: FlowStep,
+): number[] {
+  if (from === null) {
+    for (let l = 0; l < graph.columns; l += 1) {
+      const col = graph.column(l);
+      if (col.length > 0) return [col[0]];
+    }
+    return [];
+  }
+  const placeIn = (box: number) =>
+    Array.prototype.indexOf.call(graph.column(graph.level(box)), box);
+  if (step === "before" || step === "after") {
+    const col = graph.column(graph.level(from));
+    const to = placeIn(from) + (step === "after" ? 1 : -1);
+    return to >= 0 && to < col.length ? [col[to]] : [];
+  }
+  const found = new Set(step === "up" ? graph.up(from) : graph.down(from));
+  found.delete(from);
+  return [...found]
+    .map((box) => ({ box, level: graph.level(box), place: placeIn(box) }))
+    .sort((p, q) => p.level - q.level || p.place - q.place)
+    .map((t) => t.box);
 }
