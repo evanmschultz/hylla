@@ -5,6 +5,8 @@
  * draws the columns as they come and decides none.
  */
 
+import type { Scope } from "./types";
+
 /** An edge's family, as the core stores it. */
 export type CodeFlowEdgeFamily = "contains" | "depends_on" | "defines_value_of";
 
@@ -16,11 +18,15 @@ export interface CodeFlowNode {
   readonly name: string;
   /** Its column: below zero up from the focus, above zero down from it. */
   readonly column: number;
-  /** The node it was first reached from; null for the focus. */
+  /**
+   * The node this one was reached through; it is one hop nearer the focus on
+   * this node's side, and it may be shown in a column of the other side.
+   * Null for the focus.
+   */
   readonly via: string | null;
-  /** More edges lead up from it than the answer holds. */
+  /** The edge cap stopped a read of its incoming edges; an edge into it may be missing. */
   readonly more_up: boolean;
-  /** More edges lead down from it than the answer holds. */
+  /** The edge cap stopped a read of its outgoing edges; an edge out of it may be missing. */
   readonly more_down: boolean;
 }
 
@@ -33,20 +39,64 @@ export interface CodeFlowEdge {
   readonly verb: string | null;
 }
 
-/** What the walk's bounds cut; all zero and false when the answer is whole. */
+/** The side of a node whose edges the walk stopped reading. */
+export type CodeFlowSide = "up" | "down";
+
+/** A node whose edges on one side the walk stopped reading at the edge cap. */
+export interface CodeFlowCappedHub {
+  readonly id: string;
+  readonly side: CodeFlowSide;
+  /** Edges the walk took on that side; at least one more exists. */
+  readonly shown: number;
+}
+
+/** What the walk's bounds cut; all zero, false and empty when the answer is whole. */
 export interface CodeFlowTruncation {
-  /** A node at the hop limit still had an edge to follow. */
-  readonly depth_limited: boolean;
-  /** Nodes the node limit kept out, at least. */
+  /** More nodes lie past the up side's hops, or past the edge cap at its last hop. */
+  readonly depth_limited_up: boolean;
+  /** More nodes lie past the down side's hops, or past the edge cap at its last hop. */
+  readonly depth_limited_down: boolean;
+  /** Nodes within the hops that the node limit kept out, at least. */
   readonly nodes_cut: number;
-  /** Edges to those nodes, at least. */
+  /** Pairs of a shown node and one of those nodes joined by an edge, at least. */
   readonly edges_cut: number;
+  /** Each node and side the edge cap stopped: by hop, the down side first in a hop. */
+  readonly capped_hubs: readonly CodeFlowCappedHub[];
 }
 
 export interface CodeFlow {
+  /** The focus the request named. */
+  readonly focus: string;
   readonly nodes: readonly CodeFlowNode[];
   readonly edges: readonly CodeFlowEdge[];
   readonly truncation: CodeFlowTruncation;
   /** The focus node is not in the graph at the time read. */
   readonly missing_focus: boolean;
+}
+
+/** Which edges the flow follows: calls, every dependency verb, or containment. */
+export type CodeFlowMode = "calls" | "deps" | "contains";
+
+/**
+ * What the flow asks the core for. Each limit left out takes the core's
+ * default, and each one given is clamped to the core's range.
+ */
+export interface CodeFlowRequest {
+  /** The node the flow centres on. */
+  readonly focus: string;
+  readonly mode?: CodeFlowMode;
+  /** Hops up to callers; 0 walks no callers. */
+  readonly hops_up?: number;
+  /** Hops down to callees; 0 walks no callees. */
+  readonly hops_down?: number;
+  /** Nodes the answer holds, the focus included. */
+  readonly max_nodes?: number;
+  /** Edges a hop takes from one node, per side. */
+  readonly max_edges_per_node?: number;
+}
+
+/** A flow read: the scope to read, and the request the core takes unchanged. */
+export interface CodeFlowQuery {
+  readonly scope: Scope;
+  readonly request: CodeFlowRequest;
 }
