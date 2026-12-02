@@ -78,7 +78,7 @@ pub fn sync_lanes(
 ) -> Result<Vec<(Utf8PathBuf, Outcome)>> {
     repo.main_git().run(&["fetch", "--quiet", REMOTE])?;
     let base = format!("{REMOTE}/{DEFAULT_BRANCH}");
-    let pause = crate::free::test_step().unwrap_or(LOCK_PAUSE);
+    let pause = crate::machine::test_step().unwrap_or(LOCK_PAUSE);
     let mut outcomes = Vec::new();
     for lane in lanes {
         let git = lane.git();

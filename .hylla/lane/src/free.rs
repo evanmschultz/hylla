@@ -17,7 +17,7 @@ use crate::git::{Git, failure};
 use crate::lanes::{canonical, parse_porcelain};
 use crate::machine::{
     BUILD_PREFIX, BUILD_SIBLINGS, BUILD_VOLUME_VAR, BUILD_VOLUMES, CARGO, CARGO_LOCKS, MAIN_BUILD,
-    STABLE_PREFIX, TEST_POLL_VAR,
+    STABLE_PREFIX, test_step,
 };
 
 /// What freeing does to one build folder.
@@ -641,6 +641,7 @@ impl RealEdge<'_> {
         };
         let out_reader = read(child.stdout.take().map(|p| Box::new(p) as _));
         let err_reader = read(child.stderr.take().map(|p| Box::new(p) as _));
+        // Under the test key only the step shortens; the limit counts real time either way.
         let step = test_step().unwrap_or(TRIM_STEP);
         let start = Instant::now();
         let ended = wait_bounded(
@@ -671,18 +672,6 @@ fn unfinished(what: &str) -> String {
         "the {what} did not finish in {} minutes; its cargo was ended, but its removal may still be running: run lane free again later",
         TRIM_LIMIT.as_secs() / 60
     )
-}
-
-/// The time between two looks under [`TEST_POLL_VAR`], when it names whole milliseconds, so a
-/// test's trim is seen to end at once and a sync's pause for a held lock takes no time. A trim's
-/// limit counts real time either way.
-pub(crate) fn test_step() -> Option<Duration> {
-    std::env::var(TEST_POLL_VAR)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-        .map(Duration::from_millis)
 }
 
 /// A process freeing waits on: whether it ended, and a way to end it.
