@@ -72,9 +72,11 @@ export interface GraphState {
   status: GraphStatus;
   /** Human-readable failure message when `status === "error"`, else `null`. */
   error: string | null;
-  /** True while `error` is a graph read that failed: no read starts again
-   * until the person presses Retry or the head moves, so a failing read
-   * never runs in a loop. */
+  /** True while `error` is a graph read that failed, or a view the page
+   * could not build or draw: no read starts again until the person presses
+   * Retry or the head moves, so a failing read or renderer never runs in a
+   * loop. A read that failed because the core could not be reached is not
+   * marked: the next healthy head reads it again. */
   failedRead: boolean;
   /** False while `error` is one Retry cannot mend (a broken scope link). */
   retryable: boolean;
@@ -121,7 +123,8 @@ export interface GraphState {
   /** Record the graph read running now, or `null` when none runs. */
   setRead: (read: GraphRead | null) => void;
   /** Enter the error phase with a surfaced message. `failedRead` marks the
-   * failure of a graph read (or of building its view), which waits for Retry. */
+   * failure of a graph read, or of building or drawing its view, which waits
+   * for Retry. */
   setError: (message: string, failedRead?: boolean) => void;
   /** The read that runs now is slow, and still runs: its view is used when it
    * ends. Over a shown view the words go on the read, and the view stays;
