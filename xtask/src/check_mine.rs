@@ -288,11 +288,26 @@ pub fn derive(
             if first_labels.contains(&label) {
                 continue;
             }
-            if let StepView::Task(f) = view {
-                checks.push(Check {
+            match view {
+                StepView::Task(f) => checks.push(Check {
                     name: format!("lint-{}", slug(&label)),
                     how: How::Task(label, f),
-                });
+                }),
+                // The phone suite's team-id test: one vitest file, light enough to run here.
+                StepView::Cmd { program, args, cwd }
+                    if program.file_name().is_some_and(|f| f == "vitest") =>
+                {
+                    checks.push(Check {
+                        name: "lint-team-id".to_owned(),
+                        how: How::Light(Cmd {
+                            program,
+                            args,
+                            cwd,
+                            probe: None,
+                        }),
+                    });
+                }
+                StepView::Cmd { .. } => {}
             }
         }
         // Unused dependencies follow the sources; duplicates follow only the manifests and locks.
@@ -645,7 +660,6 @@ fn lint_rest(parts: &mut Vec<&str>, rust_changed: bool, cargo_changed: bool) -> 
         parts.push("the duplicate scans");
     }
     parts.push("the hook suites when their inputs changed");
-    parts.push("the phone's team-id test");
     parts.join(", ")
 }
 
@@ -1382,6 +1396,7 @@ mod tests {
             has: &[
                 "lint-constitution-check",
                 "lint-env-guard",
+                "lint-team-id",
                 "unused-deps-workspace",
             ],
             lacks: &[
@@ -1429,7 +1444,14 @@ mod tests {
                     ],
                 ),
             ],
-            light: &[],
+            light: &[(
+                "lint-team-id",
+                &[
+                    "run",
+                    "--allowOnly=false",
+                    "scripts/team-id-not-tracked.test.ts",
+                ],
+            )],
             left: &["lint", "frontend-unit", "workspace-features"],
         },
         Case {
@@ -1494,6 +1516,7 @@ mod tests {
                 "tests",
                 "licences",
                 "lint-env-guard",
+                "lint-team-id",
                 "vitest-mobile",
             ],
             heavy: &[],

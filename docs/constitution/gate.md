@@ -1035,8 +1035,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   merge-base of `--base` (`origin/main` by default) and HEAD to the working tree, untracked files
   included, with the same gate map functions the hosted gate's `changes` job calls, and takes each
   check out of the jobs' own steps. It runs the format checks and locked reads of `quick`, lint's
-  in-process guards, cargo-shear and the duplicate scans when Rust or a manifest changed, clippy
-  with warnings denied over the reached packages, one nextest run of the reached packages under the
+  in-process guards and its team-id test (one vitest file in `mobile`), cargo-shear and the
+  duplicate scans when Rust or a manifest changed, clippy with warnings denied over the reached
+  packages, one nextest run of the reached packages under the
   gate's filter (a selection with no tests is a PASS, as the hosted `--no-tests=warn` makes it),
   the doc checks after a docs change, the licence check after a lockfile change, the dependency
   scans when selected (a SKIP when offline), and for the front end the type check, biome on the
@@ -1044,8 +1045,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   changed) and vitest of the changed folders. Every heavy command goes through the run service,
   one at a time, each under a new key; a denial is a FAIL named "refused: run it by route 2". The
   last line counts passed, failed, skipped and left. A check skipped because its tool is missing
-  here (no `app/node_modules`, no cargo-shear) makes the run exit non-zero and says how to get the
-  tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
+  here (no `app/node_modules` or `mobile/node_modules`, no cargo-shear) makes the run exit
+  non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
   each with why: the Tauri suites, a whole-workspace round when the plan selects every job, the
   whole vitest suites, the vite builds, the workspace rustdoc check, the hook suites, e2e, the
   macOS job, code under a cfg that only Linux compiles, and the whole-workspace feature set.
