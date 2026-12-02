@@ -993,15 +993,16 @@ mod tests {
         let grace = Duration::from_millis(150);
         // The child is reaped only below, so its reap reads as not reaped.
         let reaping = Arc::new(Reaping::default());
-        reaping
-            .capture(sid)
-            .end_after("declared-grace", grace)
-            .unwrap();
-        std::thread::sleep(grace / 3);
-        let before_grace = child.try_wait().unwrap();
+        let closing = reaping.capture(sid);
+        // Taken before the call, the kill can come no sooner than grace after
+        // it, and the exit can only be seen later: a slow test only widens it.
+        let started = Instant::now();
+        closing.end_after("declared-grace", grace).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = None;
         let after_grace = loop {
             if let Some(status) = child.try_wait().unwrap() {
+                seen = Some(Instant::now());
                 break Some(status);
             }
             if Instant::now() >= deadline {
@@ -1015,7 +1016,13 @@ mod tests {
             child.wait().unwrap();
         }
         assert!(without_anchor.is_none(), "an unpinned session was killed");
-        assert!(before_grace.is_none(), "the declared grace was not kept");
+        if let Some(seen) = seen {
+            let waited = seen - started;
+            assert!(
+                waited >= grace,
+                "the declared grace was not kept: exit seen {waited:?} after the close began, grace {grace:?}"
+            );
+        }
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(after_grace.and_then(|s| s.signal()), Some(libc::SIGKILL));
     }
