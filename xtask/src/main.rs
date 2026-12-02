@@ -75,10 +75,13 @@
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
 //!              data and backups folders (board_db_report.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
-//!              [--event <e>]]: the one change map — which gate tiers and ci-job
-//!              jobs the change set since the merge-base can affect, every skip named;
-//!              `--path` asks about named paths instead; `--shell` prints the assignments the
-//!              gate recipe evaluates; `--github-output` prints the job selection as key=value;
+//!              [--event <e>] [--carry <pull request head> | --since-green]]: the one change
+//!              map — which gate tiers and ci-job jobs the change set since the merge-base can
+//!              affect, every skip named; `--path` asks about named paths instead; `--shell`
+//!              prints the assignments the gate recipe evaluates; `--github-output` prints the
+//!              job selection as key=value; `--carry` leaves out what an earlier run of the same
+//!              pull request passed (gate_map/carry.rs); `--since-green` plans a push to main
+//!              from its newest green run (gate_map/push_base.rs);
 //!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
 //!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
@@ -283,7 +286,7 @@ fn main() -> Result<()> {
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
                  |build-trim <build folder> [--delete]|build-empty <folder>... [--delete] [--skip-busy]\
                  |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
-                 | --github-output [--event <e>]] | --backend [--path <p>...]\
+                 | --github-output [--event <e>] [--carry <pull request head> | --since-green]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
                  | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
                  -- <nextest command> | gate-flakes load <label>\
