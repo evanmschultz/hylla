@@ -4,7 +4,7 @@ import path from "node:path";
 import { WebDriver } from "./webdriver";
 
 /**
- * A DRAFT WITH A PICKED LINK SURVIVES AN APP RELAUNCH (DL-576), on the real
+ * A DRAFT WITH A PICKED LINK SURVIVES AN APP RELAUNCH, on the real
  * desktop app: its text and its link come back, and a new pick takes a new
  * key, never the kept link's. Two specs on one data dir, home and bundle id:
  *
@@ -15,7 +15,7 @@ import { WebDriver } from "./webdriver";
  *                                  whole, a new pick is r2, and Send carries
  *                                  both links
  *
- * `real_app_links_draft_survives_a_relaunch` (`src-tauri/tests/
+ * `real_app_links_draft_survives_a_relaunch` (`src-tauri/tests/it/
  * real_app_board_specs.rs`) runs both, relaunching between them. By hand:
  * run `lanes.py app <job> --wdio` again between them, never `release`, which
  * deletes the data the relaunch is to keep.

@@ -45,8 +45,9 @@ success-output = "immediate"
 # One painting real-app test at a time. Test apps share one parked place on
 # screen, out of the person's way, so two at once can stack: a window under
 # another is occluded, WebKit stops painting it, and its screenshot guard
-# refuses. Every binary here takes a screenshot or runs
-# vitest specs on the window; a real-app binary that never paints stays out.
+# refuses. Every suite here (a module of the one test program `it`) takes a
+# screenshot or runs vitest specs on the window; a real-app suite that never
+# paints stays out.
 [test-groups]
 real-app-window = { max-threads = 1 }
 # TIMING: tests that time out when the machine is busy run one at a time, as
@@ -76,18 +77,18 @@ test-group = "timing"
 threads-required = 2
 
 [[profile.default.overrides]]
-filter = 'binary(=real_app_board_specs) | binary(/^real_app_(board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)$/)'
+filter = 'package(=hylla-app) & binary(=it) & test(/^real_app_(board_specs|board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)::/)'
 test-group = "real-app-window"
 
 [[profile.ci.overrides]]
-filter = 'binary(=real_app_board_specs) | binary(/^real_app_(board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)$/)'
+filter = 'package(=hylla-app) & binary(=it) & test(/^real_app_(board_specs|board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)::/)'
 test-group = "real-app-window"
 
 # The gate's real-app step (`cargo xtask gate-flakes real-app`) reads which
 # tests failed, and how, from this report: console text is no contract. The
 # profile inherits `default`, its overrides and its 6-test cap included: the
-# tier's painting tests run one at a time in `real-app-window` and the rest of
-# its filter is two binaries of one test each, so the cap never binds and the gate needs no
+# tier's painting tests run one at a time in `real-app-window`, and `board_search_setup`
+# and `private_webkit_call` are each a suite of one test, so the cap never binds and the gate needs no
 # whole-machine copy of this profile. nextest writes the report in its store
 # under this crate, `target/nextest/gate-flakes/junit.xml`, whatever the cargo
 # target dir.
