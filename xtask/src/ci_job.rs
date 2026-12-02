@@ -206,7 +206,7 @@ fn locked_read(root: &Path, manifest: &str) -> Result<()> {
 }
 
 /// The name the first steps carry in a run's summary and gate log.
-const FIRST_STEPS: &str = "format-and-locks";
+pub(crate) const FIRST_STEPS: &str = "format-and-locks";
 
 /// The formatting check and the locked read of every cargo workspace. Each takes seconds and
 /// nothing that builds is worth starting while one is red, so `lint` runs them first and every
@@ -1491,6 +1491,41 @@ pub(crate) fn frontend_static_commands() -> serde_json::Value {
         })
         .collect();
     serde_json::json!(commands)
+}
+
+/// One step of a job as another command reads it ([`job_steps`]).
+pub(crate) enum StepView {
+    /// A check xtask runs in its own process.
+    Task(fn(&Path) -> Result<()>),
+    /// A program, its arguments and the folder it runs in.
+    Cmd {
+        program: PathBuf,
+        args: Vec<String>,
+        cwd: PathBuf,
+    },
+}
+
+/// Each step of the job `name` in `root`, with its label, as a plain run of that job has them;
+/// [`FIRST_STEPS`] names the first steps. Empty for a name no job has. `cargo xtask check-mine`
+/// picks single checks out of these, so it runs the same ones the jobs do.
+pub(crate) fn job_steps(name: &str, root: &Path) -> Vec<(String, StepView)> {
+    let steps = if name == FIRST_STEPS {
+        first_steps()
+    } else {
+        job(name).map(|j| steps(j, root)).unwrap_or_default()
+    };
+    steps
+        .into_iter()
+        .map(|s| {
+            let view = match s.action {
+                Action::Task(f) => StepView::Task(f),
+                Action::Cmd {
+                    program, args, cwd, ..
+                } => StepView::Cmd { program, args, cwd },
+            };
+            (s.label, view)
+        })
+        .collect()
 }
 
 /// What the gate map narrows a merge run to: the test job's packages, the e2e job's specs, each

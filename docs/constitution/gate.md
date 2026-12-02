@@ -1006,6 +1006,21 @@ Local properties that need care:
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP. In `nightly` a missing tool fails only the jobs that need it: a night
 without the pinned CPython fails `hook-suites` and still runs every other nightly job.
+- **`cargo xtask check-mine [--base <rev>] [--list] [--only <check>...] [--fail-fast]` runs here
+  what the hosted gate will check on this change.** It plans the change from the merge-base of
+  `--base` (`origin/main` by default) and HEAD to the working tree, untracked files included,
+  with the same gate map functions the hosted gate's `changes` job calls, and takes each check
+  out of the jobs' own steps. It runs the format checks and locked reads of `quick`, lint's
+  in-process guards, cargo-shear and the duplicate scans when Rust or a manifest changed,
+  clippy with warnings denied over the reached packages, one nextest run of the reached packages
+  under the gate's filter, the doc checks after a docs change, the licence check after a
+  lockfile change, the dependency scans when selected (a SKIP when offline), and for the front
+  end the type check, biome on the changed files and vitest of the changed folders. Every heavy
+  command goes through the run service, one at a time, each under a new key; a denial is a
+  FAIL named "refused: run it by route 2". `--list` runs nothing. What it does not run (the
+  Tauri suites, a whole-workspace round when the plan selects every job, the vite builds, the
+  workspace rustdoc check, the hook suites, e2e and the macOS job) it prints as `LEFT` lines,
+  "left to GitHub", each with why.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
   `real-app` (the whole `REAL_APP_FILTER`), `timing`, `hook-suites` (every hook suite),
   `docs` (lint's whole-workspace rustdoc check and each Tauri crate's) and `e2e`, by name, with `--keep-going`. It runs no first steps. It
