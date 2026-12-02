@@ -877,6 +877,11 @@ pub const READS: &[(&str, &str)] = &[
         ".hylla/launcher/",
         "crates/hylla-settings/seed/lagom_policies.json",
     ),
+    // The sessions tests hold the client-write bound to the product's seeded value.
+    (
+        "crates/hylla-sessions/",
+        "crates/hylla-settings/seed/terminal_sessions.json",
+    ),
     // The reasoning-effort domain test reads the surfaces that spell the domain out.
     ("crates/hylla-config/", "README.md"),
     (
@@ -4084,6 +4089,23 @@ mod tests {
             ws_names(&pkgs, &p),
             BTreeSet::from(["hylla-config".to_owned()])
         );
+    }
+
+    /// The sessions tests read their client-write bound from the seed: a change to that seed file
+    /// selects them beside the file's owner, and a change to another seed file does not.
+    #[test]
+    fn the_terminal_sessions_seed_selects_hylla_sessions_tests() {
+        let pkgs = real();
+        for (path, reaches) in [
+            ("crates/hylla-settings/seed/terminal_sessions.json", true),
+            ("crates/hylla-settings/seed/lsp_servers.json", false),
+        ] {
+            let p = of(&pkgs, &[path]);
+            assert!(p.everything.is_none(), "{path}: {:?}", p.everything);
+            let got = ws_names(&pkgs, &p);
+            assert!(got.contains("hylla-settings"), "{path}: {got:?}");
+            assert_eq!(got.contains("hylla-sessions"), reaches, "{path}: {got:?}");
+        }
     }
 
     #[test]
