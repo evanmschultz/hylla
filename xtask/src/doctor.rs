@@ -389,4 +389,83 @@ mod tests {
             "rustc 1.95.0 (abc 2026-01-01)"
         );
     }
+
+    /// Every hosted pnpm install lets the action's own switch fail and finishes it in the next
+    /// step: a registry that could not be read is tried again, while a release that does not match
+    /// its signature or checksum stops the job before any retry. That step reads the version from
+    /// the same package.json the action reads, as `pinned_pnpm` does.
+    #[test]
+    fn every_hosted_pnpm_install_retries_an_unread_registry_only() {
+        let root = crate::workspace_root().unwrap();
+        for workflow in [
+            ".github/workflows/hosted-gate.yml",
+            ".github/workflows/nightly.yml",
+            ".github/workflows/app-update.yml",
+        ] {
+            let yml = std::fs::read_to_string(root.join(workflow)).unwrap();
+            let steps: Vec<&str> = yml.split("\n            - name: ").collect();
+            let mut installs = 0;
+            for (i, step) in steps.iter().enumerate() {
+                if !step.contains("uses: pnpm/action-setup@") {
+                    continue;
+                }
+                installs += 1;
+                for line in ["id: pnpm\n", "continue-on-error: true\n"] {
+                    assert!(
+                        step.contains(line),
+                        "{workflow}: Install pnpm lacks {line:?}"
+                    );
+                }
+                let pkg = step
+                    .split_once("package_json_file: ")
+                    .and_then(|(_, rest)| rest.lines().next())
+                    .unwrap_or_else(|| {
+                        panic!("{workflow}: Install pnpm names no package_json_file")
+                    });
+                let next = steps.get(i + 1).copied().unwrap_or("");
+                assert!(
+                    next.starts_with("Switch pnpm to its pin\n"),
+                    "{workflow}: the step after Install pnpm is not the switch"
+                );
+                let read = format!(
+                    "want=$(sed -n 's/.*\"packageManager\": *\"pnpm@\\([^+\"]*\\).*/\\1/p' {pkg})"
+                );
+                let at = |text: &str| {
+                    next.find(text)
+                        .unwrap_or_else(|| panic!("{workflow}: the switch lacks {text:?}"))
+                };
+                let order = [
+                    at(&read),
+                    at("cd ~/setup-pnpm\n"),
+                    at("for try in 1 2 3 4 5; do\n"),
+                    at("*ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)"),
+                    at("*ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;"),
+                    at("could not be installed after 5 tries"),
+                    at("sleep $((try * 10))"),
+                    at("test \"$(pnpm --version)\" = \"$want\""),
+                ];
+                assert!(
+                    order.is_sorted(),
+                    "{workflow}: the switch's lines are out of order"
+                );
+
+                let sed = Command::new("sed")
+                    .args([
+                        "-n",
+                        r#"s/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p"#,
+                        pkg,
+                    ])
+                    .current_dir(&root)
+                    .output()
+                    .expect("sed runs");
+                let text = std::fs::read_to_string(root.join(pkg)).unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&sed.stdout).trim(),
+                    pinned_pnpm(&text).expect("a pnpm pin"),
+                    "{workflow}: the switch reads another version than {pkg} pins"
+                );
+            }
+            assert!(installs > 0, "{workflow} installs no pnpm");
+        }
+    }
 }
