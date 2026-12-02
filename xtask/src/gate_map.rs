@@ -2832,7 +2832,9 @@ pub fn gate_filterset<S: AsRef<str>>(names: &[S]) -> String {
 pub const REAL_APP_FILTER: &str = "package(=hylla-app) & binary(=it) & test(/^real_app_(files|card_text|terminals|type_look|terminal_drop|terminal_paste|card_drop|card_drop_entropy|board_control|board_search_setup|settings_request|update_keeps_shells|every_quit_asks|exit_failure_visual|private_webkit_call|parked_frames)::/) | package(=hylla-app) & binary(=it) & test(/^real_app_board_specs::/) & not test(=real_app_board_specs::real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_board_specs::real_app_links_pass_against_the_real_desktop) & not test(=real_app_board_specs::real_app_links_show_more_passes_against_the_real_desktop) & not test(=real_app_board_specs::real_app_quit_at_once_keeps_a_burst_of_stored_writes)";
 
 /// How many nextest partitions a whole-workspace test run is split into: the gate recipe's
-/// `GATE_PARTITIONS`, and the runs `ci-job changed` makes of its test job one after another.
+/// `GATE_PARTITIONS`, the runs `ci-job changed` makes of its test job one after another, and
+/// the runs of the hosted `mac-crates` job's test step (its `PARTITIONS`, in hosted-gate.yml and
+/// nightly.yml).
 /// nextest's run ceiling (`global-timeout`, 20 m) is per run, and two keep each run far inside
 /// it. Each partition lists every test binary again, so each one more costs time.
 pub const TEST_PARTITIONS: u32 = 2;
@@ -5910,6 +5912,47 @@ GATE_FLAKES=/owned/flakes
                 1,
                 "{} has {carried} job and {local} local places",
                 t.name()
+            );
+        }
+    }
+
+    /// The `mac-crates` test step, in the hosted gate and in the nightly, runs every package it
+    /// names as [`TEST_PARTITIONS`] hashed partitions one after another: nextest's run ceiling is
+    /// per run, and one run of every macOS package outlasts it. A red partition stops none after it.
+    #[test]
+    fn the_mac_test_step_runs_every_partition_of_test_partitions() {
+        for workflow in [HOSTED_GATE_WORKFLOW, ".github/workflows/nightly.yml"] {
+            let yml = std::fs::read_to_string(root().join(workflow)).unwrap();
+            let (_, job) = yml
+                .split_once("\n    mac-crates:\n")
+                .unwrap_or_else(|| panic!("{workflow} has a mac-crates job"));
+            let end = job
+                .match_indices("\n    ")
+                .map(|(at, _)| at)
+                .find(|at| !job[at + 5..].starts_with([' ', '#']))
+                .unwrap_or(job.len());
+            let job = &job[..end];
+            let (_, step) = job
+                .split_once("- name: Tests\n")
+                .unwrap_or_else(|| panic!("{workflow}'s mac-crates job has a Tests step"));
+            let step = step.split("\n            - name: ").next().unwrap();
+            let count = format!("PARTITIONS: {TEST_PARTITIONS}\n");
+            for want in [
+                count.as_str(),
+                r#"for part in $(seq 1 "$PARTITIONS"); do"#,
+                r#"--partition "hash:$part/$PARTITIONS""#,
+                "--no-fail-fast || failed=1",
+                r#"exit "$failed""#,
+            ] {
+                assert!(
+                    step.contains(want),
+                    "{workflow}'s mac Tests step lacks {want:?}"
+                );
+            }
+            assert_eq!(
+                step.matches("cargo nextest run").count(),
+                1,
+                "{workflow}'s mac Tests step runs nextest only inside its partition loop"
             );
         }
     }

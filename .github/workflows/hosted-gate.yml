@@ -24,7 +24,9 @@
 #   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
 #   mac-crates  The tests of the workspace crates whose code, tests or manifest hold a gate that
 #               sets macOS apart from Linux (`gate_map::MAC_PACKAGES`, which an xtask test keeps
-#               whole), on the one runner that has it. On a pull request and on a push to main
+#               whole), on the one runner that has it, as `gate_map::TEST_PARTITIONS` hashed
+#               partitions one after another, each with nextest's whole 20-minute run ceiling.
+#               On a pull request and on a push to main
 #               it runs only when the change reaches one of them and a changed file holds
 #               macOS-specific code (`gate_map::mac_specific_change`): a platform gate in the
 #               file now or at the base, so a removed gate counts; rust-toolchain.toml or
@@ -1213,11 +1215,12 @@ jobs:
               run: /usr/bin/python3 --version
 
             # The packages of `gate_map::MAC_PACKAGES` the change reached; all of them on a run by
-            # hand. The job runs only when there is one.
+            # hand. The job runs only when there is one. PARTITIONS is `gate_map::TEST_PARTITIONS`.
             - name: Tests
               id: tests
               env:
                   PACKAGES: ${{ needs.changes.outputs.mac_packages }}
+                  PARTITIONS: 2
               run: |
                   set -euo pipefail
                   if [ -z "$PACKAGES" ]; then
@@ -1225,9 +1228,18 @@ jobs:
                       exit 1
                   fi
                   echo "packages: $PACKAGES"
-                  # shellcheck disable=SC2046,SC2086
-                  cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
-                      -E 'not group(=timing)' --no-tests=warn --no-fail-fast
+                  # nextest's run ceiling (`global-timeout`) is per run, so each hashed partition has the
+                  # whole of it. The first run builds; the later ones reuse its build. A red partition
+                  # stops none after it, as in `ci-job changed`, and fails the step at the end.
+                  failed=0
+                  for part in $(seq 1 "$PARTITIONS"); do
+                      echo "partition $part of $PARTITIONS"
+                      # shellcheck disable=SC2046,SC2086
+                      cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
+                          -E 'not group(=timing)' --partition "hash:$part/$PARTITIONS" \
+                          --no-tests=warn --no-fail-fast || failed=1
+                  done
+                  exit "$failed"
 
             # No save: this job tests only the packages the change reached (THE BUILD CACHE).
 
