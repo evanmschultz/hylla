@@ -2340,7 +2340,10 @@ mod tests {
         assert!(matches!(error, FeError::Unparseable(_)), "{error:?}");
         // The IPC error the form reads: the refusal as data, `.env` named.
         let body = error.wire_body();
-        assert_eq!(body["unparseable"]["formats"][0]["format"], "epub", "{body}");
+        assert_eq!(
+            body["unparseable"]["formats"][0]["format"], "epub",
+            "{body}"
+        );
         assert_eq!(
             body["unparseable"]["not_read"]["groups"][0]["files"][0], ".env",
             "{body}"
