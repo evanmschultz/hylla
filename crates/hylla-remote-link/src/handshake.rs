@@ -7,6 +7,7 @@
 
 use snow::resolvers::{BoxedCryptoResolver, CryptoResolver, DefaultResolver};
 use snow::{Builder, HandshakeState, TransportState};
+use zeroize::{Zeroize, Zeroizing};
 
 /// Wire version byte. v1 was the plaintext AUTH frame; v2 carried no mac1. Neither is accepted.
 pub const WIRE_VERSION: u8 = 0x03;
@@ -92,7 +93,8 @@ impl Mode {
     }
 }
 
-/// X25519 static keypair. Debug never prints the private half.
+/// X25519 static keypair. Debug never prints the private half, and drop wipes it; a clone is
+/// a second owner that wipes its own copy.
 #[derive(Clone)]
 pub struct StaticKeypair {
     private: [u8; KEY_LEN],
@@ -107,15 +109,30 @@ impl std::fmt::Debug for StaticKeypair {
     }
 }
 
+impl Drop for StaticKeypair {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for StaticKeypair {}
+
 impl StaticKeypair {
     pub fn generate() -> Result<Self, LinkError> {
-        let kp = Builder::new(params(RESUME_PATTERN)?)
+        let snow::Keypair { private, public } = Builder::new(params(RESUME_PATTERN)?)
             .generate_keypair()
             .map_err(LinkError::Handshake)?;
+        // snow's Keypair never wipes itself; this copy is wiped on every path out.
+        let private = Zeroizing::new(private);
         Ok(Self {
-            private: fixed(&kp.private, "private key")?,
-            public: fixed(&kp.public, "public key")?,
+            private: fixed(&private, "private key")?,
+            public: fixed(&public, "public key")?,
         })
+    }
+
+    /// The private half is the secret; the public half stays readable.
+    fn wipe(&mut self) {
+        self.private.zeroize();
     }
 
     /// Rebuilds a keypair from a stored private key alone, so storage never holds a public half
@@ -780,5 +797,24 @@ mod tests {
             alice.public(),
             &unhex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
         );
+    }
+
+    fn wipes_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
+    #[test]
+    fn wipe_zeroes_the_private_half_and_keeps_the_public_one() {
+        wipes_on_drop::<StaticKeypair>();
+        let mut kp = StaticKeypair::from_parts([7u8; KEY_LEN], [8u8; KEY_LEN]);
+        let mut clone = kp.clone();
+        kp.wipe();
+        assert_eq!(kp.private(), &[0u8; KEY_LEN]);
+        assert_eq!(kp.public(), &[8u8; KEY_LEN]);
+        assert_eq!(
+            clone.private(),
+            &[7u8; KEY_LEN],
+            "a clone owns its own copy"
+        );
+        clone.wipe();
+        assert_eq!(clone.private(), &[0u8; KEY_LEN]);
     }
 }
