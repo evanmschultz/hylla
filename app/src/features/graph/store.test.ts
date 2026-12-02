@@ -304,3 +304,53 @@ describe("useGraphStore read, pick and retry", () => {
     });
   });
 });
+
+describe("useGraphStore while the flow layout is shown", () => {
+  beforeEach(() => {
+    useGraphStore.setState(useGraphStore.getInitialState(), true);
+  });
+
+  it("keeps a selection a new view lacks while the flow is shown, and clears it back on the map", () => {
+    const s = useGraphStore.getState();
+    s.setView(view([node("x")]));
+    s.setFlowShown(true);
+    s.select("deep");
+    s.setView(view([node("x"), node("z")]));
+    expect(useGraphStore.getState().selection).toBe("deep");
+    expect(useGraphStore.getState().pinned).toBe(false);
+    s.setFlowShown(false);
+    expect(useGraphStore.getState().selection).toBeNull();
+  });
+
+  it("keeps a selection the map's view holds when the map is shown again", () => {
+    const s = useGraphStore.getState();
+    s.setView(view([node("x")]));
+    s.setFlowShown(true);
+    s.select("x");
+    s.setFlowShown(false);
+    expect(useGraphStore.getState().selection).toBe("x");
+  });
+
+  it("clears the selection when another scope is picked while the flow is shown", () => {
+    const a = { Artifact: { artifact_id: "a", branch: "main" } } as const;
+    const b = { Artifact: { artifact_id: "b", branch: "main" } } as const;
+    const s = useGraphStore.getState();
+    s.setScope(a);
+    s.setFlowShown(true);
+    s.select("deep");
+    s.pick(a);
+    expect(useGraphStore.getState().selection).toBe("deep");
+    s.pick(b);
+    expect(useGraphStore.getState().selection).toBeNull();
+  });
+
+  it("drops the map's open list of next steps when the flow is shown", () => {
+    useGraphStore.setState({
+      selection: "x",
+      list: { dir: "down", items: [], active: 0 } as never,
+    });
+    useGraphStore.getState().setFlowShown(true);
+    expect(useGraphStore.getState().list).toBeNull();
+    expect(useGraphStore.getState().selection).toBe("x");
+  });
+});

@@ -315,6 +315,28 @@ describe("a search pick", () => {
     );
   });
 
+  it("with no canvas to show it on, selects the hit itself and says nothing", async () => {
+    await searchWith(() => true);
+    cleanup();
+    render(<SearchPane />);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Search query"), {
+        target: { value: "anchor" },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+    const row = screen
+      .getAllByTestId("search-hit")
+      .find((el) => el.dataset.nodeId === UNDRAWN);
+    if (row === undefined) throw new Error("no undrawn hit");
+    fireEvent.click(row);
+    expect(useGraphStore.getState().selection).toBe(UNDRAWN);
+    expect(screen.queryByTestId("search-results")).toBeNull();
+    expect(screen.queryByTestId("search-pick-note")).toBeNull();
+  });
+
   it("list closes when a press lands outside the box", async () => {
     await searchWith(() => true);
     expect(screen.getByTestId("search-results")).toBeTruthy();

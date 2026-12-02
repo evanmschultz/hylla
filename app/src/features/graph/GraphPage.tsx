@@ -1,23 +1,40 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import {
+  GraphLayoutChoice,
+  type GraphPaneLayout,
+} from "@/features/flow/GraphLayoutChoice";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import * as React from "react";
 import ArtifactPane from "./ArtifactPane";
+import { CodeFlowPane } from "./CodeFlowPane";
 import { GraphShell } from "./GraphBar";
 import { GraphCanvas } from "./GraphCanvas";
 import {
+  InHost,
   useContainerLayout,
   useGraphBar,
+  useGraphHosts,
   useGraphLayout,
   useGraphPresent,
 } from "./graphLayout";
 import { IngestLauncher } from "./IngestLauncher";
 import { NodeDetailPanel } from "./NodeDetailPanel";
+import { SearchPane } from "./SearchPane";
 import { type GraphRead, useGraphStore } from "./store";
 import { buildGraphChunked, type HyllaGraph } from "./toGraphology";
 import { type SelectedFoldControl, useFold } from "./useFold";
 import { useGraphData } from "./useGraphData";
+import { useGraphPaneLayout } from "./useGraphPaneLayout";
+
+/** The fold acts on the map, which the flow layout does not draw. */
+const NO_FOLD: SelectedFoldControl = {
+  canFold: false,
+  isFolded: false,
+  toggle: () => {},
+};
 
 export { IngestLauncher };
 
@@ -153,8 +170,15 @@ function ReadAnnouncer(): React.ReactElement {
  * `error` → a `[role="alert"]`/`[data-tone="error"]` surface, `loading` → a
  * spinner. The ready state shows the drained totals + the built graph's order/
  * size so the live-growth acceptance is observable in the DOM.
+ *
+ * The flow layout shows the flow and the info box whatever the map's status
+ * is: the flow reads one node's calls and needs no map.
  */
-function GraphBody(): React.ReactElement {
+function GraphBody({
+  paneLayout,
+}: {
+  paneLayout: GraphPaneLayout;
+}): React.ReactElement {
   useGraphData();
   const layout = useGraphLayout();
   const bar = useGraphBar();
@@ -175,10 +199,23 @@ function GraphBody(): React.ReactElement {
   useGraphPresent(view !== null && status !== "empty" && status !== "error");
   const [rendererReady, setRendererReady] = React.useState(false);
   const markRendererReady = React.useCallback(() => setRendererReady(true), []);
+  // Back on the map a new canvas mounts, and it says when it is ready.
+  React.useEffect(() => {
+    if (paneLayout === "flow") setRendererReady(false);
+  }, [paneLayout]);
+  const framed = useGraphHosts() !== null;
   /** The node's info box, set while it is mounted. The canvas reads it as a
    * ref, so it measures a box mounted in the same commit as its selection. */
   const sheetRef = React.useRef<HTMLElement | null>(null);
   const canvasRootRef = React.useRef<HTMLDivElement | null>(null);
+  const flowRootRef = React.useRef<HTMLDivElement | null>(null);
+  /** Where focus goes when the info box closes over the flow. */
+  const flowElement = React.useCallback(
+    (): HTMLElement | null =>
+      flowRootRef.current?.querySelector<HTMLElement>('[role="region"]') ??
+      null,
+    [],
+  );
   /** Where focus goes when the info box closes with focus inside it. */
   const canvasElement = React.useCallback(
     (): HTMLElement | null =>
@@ -245,6 +282,30 @@ function GraphBody(): React.ReactElement {
   // kind-filtered out of the view are dropped + COUNTED (never silent).
   // Surface both so the summary can't overstate what the model actually holds.
   const droppedEdges = graph?.getAttribute("droppedEdges") ?? 0;
+
+  if (paneLayout === "flow") {
+    return (
+      <div className="relative flex h-full w-full overflow-hidden">
+        <div
+          ref={flowRootRef}
+          className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden"
+          data-testid="graph-flow-root"
+        >
+          <CodeFlowPane />
+        </div>
+        {/* The map's search sits in the canvas; with no canvas the flow
+            draws it, so a node can be picked here. */}
+        <InHost part="search">
+          <SearchPane inBar={framed} />
+        </InHost>
+        <NodeDetailPanel
+          selectedFold={NO_FOLD}
+          returnFocusTo={flowElement}
+          flow
+        />
+      </div>
+    );
+  }
 
   if (status === "error") {
     return (
@@ -407,9 +468,24 @@ function GraphBody(): React.ReactElement {
 function GraphFrame(): React.ReactElement {
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const layout = useContainerLayout(rootRef);
+  const [paneLayout, setPaneLayout] = useGraphPaneLayout();
+  React.useEffect(() => {
+    useGraphStore.getState().setFlowShown(paneLayout === "flow");
+    return () => useGraphStore.getState().setFlowShown(false);
+  }, [paneLayout]);
   return (
-    <GraphShell layout={layout} rootRef={rootRef}>
-      <GraphBody />
+    <GraphShell
+      layout={layout}
+      rootRef={rootRef}
+      layoutChoice={
+        <GraphLayoutChoice
+          value={paneLayout}
+          onChange={setPaneLayout}
+          touch={layout.band === "phone" || isPhoneBuild()}
+        />
+      }
+    >
+      <GraphBody paneLayout={paneLayout} />
       <ReadAnnouncer />
       <ArtifactPane />
       <IngestLauncher />
