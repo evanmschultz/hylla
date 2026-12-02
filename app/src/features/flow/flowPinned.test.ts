@@ -6,6 +6,7 @@ import {
   type FlowInput,
   fromBoard,
   pinnedWords,
+  shownWords,
 } from "./fromBoard";
 import { CODE_NOUNS } from "./fromCodeFlow";
 import { EdgeKind, NO_LEVEL } from "./layout/levelLayout";
@@ -99,11 +100,45 @@ describe("subFlowInput", () => {
     expect(input.width).toBe(input.graph.width);
     expect(input.height).toBe(input.graph.height);
     expect(input.graph.kind).toHaveLength(3);
-    // What the read could not draw stays said, as the read's.
-    expect(input.dropped).toBe(full.dropped);
-    expect(input.dropped).toBe(1);
-    expect(input.whole).toBe(true);
     expect(input.focus).toBeNull();
+  });
+
+  it("is not the whole read once it hides a box, and counts no tie the read could not draw", () => {
+    const full = fromBoard(BOARD);
+    expect(full.dropped).toBe(1);
+    expect(full.whole).toBe(true);
+    const links = flowLinks(full);
+    const cases: [string, string, boolean, number, string[]][] = [
+      [
+        "a lone box, while other cards have ties",
+        "g",
+        false,
+        0,
+        ["1 card · 0 ties", "This card has no ties."],
+      ],
+      [
+        "a chain that holds the tie's end the read lacks",
+        "b",
+        false,
+        0,
+        ["3 cards · 3 ties"],
+      ],
+    ];
+    for (const [name, id, whole, dropped, words] of cases) {
+      const { input } = subFlowInput(full, chainNodes(links, id) ?? new Set());
+      expect(input.whole, name).toBe(whole);
+      expect(input.dropped, name).toBe(dropped);
+      expect(shownWords(input), name).toEqual(words);
+    }
+    // A cut that hides nothing is the read as it was, and says what it dropped.
+    const all = subFlowInput(full, new Set(full.nodes.map((n) => n.id)));
+    expect(all.hidden).toBe(0);
+    expect(all.input.whole).toBe(true);
+    expect(all.input.dropped).toBe(1);
+    expect(shownWords(all.input)).toEqual([
+      "7 cards · 6 ties",
+      "1 tie not drawn: an end is not a card here, or it repeats a tie.",
+    ]);
   });
 
   it("keeps each box's group, order and block key with the box", () => {

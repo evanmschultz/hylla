@@ -22,7 +22,7 @@
  * once its drawing is on screen, and gives it the keys when they were in the
  * pane at the pin and still are; going in brings nothing into view. Unpin
  * draws the last whole layout again, when it is still current, without a
- * new one.
+ * new one; so does a pin back to one of the last few chains.
  *
  * The header holds the caller's own choices, then the direction choice; a new
  * direction lays the same graph out again and keeps what is picked. A newer graph keeps the last drawing on
@@ -104,6 +104,9 @@ function shownOf(
   const keep = pinned === null ? null : chainNodes(links, pinned);
   return keep === null ? { input, hidden: 0 } : subFlowInput(input, keep);
 }
+
+/** How many chains keep their drawn input and layout, past the one on screen. */
+const KEPT_CHAINS = 3;
 
 /** Whether two id sets hold the same ids. */
 const sameIds = (p: ReadonlySet<string>, q: ReadonlySet<string>) =>
@@ -230,26 +233,36 @@ export function FlowPane({
     [input],
   );
   linksRef.current = links;
-  // The drawn input: a pin that keeps the same boxes keeps the same input,
-  // so it lays nothing out again.
+  // The drawn input of each of the last few pins of this graph: a pin that
+  // keeps the same boxes as one of them keeps its input, so it lays nothing
+  // out again. A double click's first click may pin its box for a moment
+  // before going in puts the old pin back.
   const shownMemo = useRef<{
     input: FlowInput;
-    keep: ReadonlySet<string> | null;
-    sub: SubFlow;
+    subs: readonly {
+      keep: ReadonlySet<string> | null;
+      sub: SubFlow;
+    }[];
   } | null>(null);
   const shownSub = useMemo(() => {
     if (input === null || links === null) return null;
     const keep = pick.pinned === null ? null : chainNodes(links, pick.pinned);
-    const last = shownMemo.current;
-    if (
-      last !== null &&
-      last.input === input &&
-      (last.keep === keep ||
-        (last.keep !== null && keep !== null && sameIds(last.keep, keep)))
-    )
-      return last.sub;
-    const sub = shownOf(input, links, pick.pinned);
-    shownMemo.current = { input, keep, sub };
+    const subs =
+      shownMemo.current?.input === input ? shownMemo.current.subs : [];
+    const hit = subs.find(
+      (s) =>
+        s.keep === keep ||
+        (s.keep !== null && keep !== null && sameIds(s.keep, keep)),
+    );
+    const sub = hit?.sub ?? shownOf(input, links, pick.pinned);
+    shownMemo.current = {
+      input,
+      // The whole graph's and each chain's whose layout is kept.
+      subs: [{ keep, sub }, ...subs.filter((s) => s !== hit)].slice(
+        0,
+        KEPT_CHAINS + 2,
+      ),
+    };
     return sub;
   }, [input, links, pick.pinned]);
   const shown = shownSub?.input ?? null;
@@ -296,21 +309,28 @@ export function FlowPane({
       chainNodes(links, was.pinned)?.has(selected) === true;
     setPick({ selected, pinned: onChain ? was.pinned : null, undo: null });
   }, [selected, links, setPick]);
-  // The last layout of the whole graph, so an unpin draws it again at once.
-  const wholeDrawn = useRef<{
-    drawn: Drawn;
+  // The layouts done for this graph and direction: the whole graph's, so an
+  // unpin draws it again at once, and the last few chains', so a pin back to
+  // one draws it again with no new layout and leaves the camera where it is.
+  const laid = useRef<{
+    input: FlowInput;
     direction: FlowDirection;
+    whole: Drawn | null;
+    chains: readonly Drawn[];
   } | null>(null);
   useEffect(() => {
-    if (shown === null) return;
-    if (wholeDrawn.current?.drawn.input !== input) wholeDrawn.current = null;
-    const whole = wholeDrawn.current;
-    if (whole !== null && whole.drawn.input === shown) {
-      if (whole.direction === direction) {
-        setDrawn(whole.drawn);
-        setFailed(null);
-        return;
-      }
+    if (shown === null || input === null) return;
+    if (laid.current?.input !== input || laid.current.direction !== direction)
+      laid.current = { input, direction, whole: null, chains: [] };
+    const cache = laid.current;
+    const done =
+      shown === input
+        ? cache.whole
+        : cache.chains.find((d) => d.input === shown);
+    if (done != null) {
+      setDrawn(done);
+      setFailed(null);
+      return;
     }
     let current = true;
     layouter
@@ -318,7 +338,8 @@ export function FlowPane({
       .then(({ result }) => {
         if (!current) return;
         const next = { input: shown, layout: result, cut: shown !== input };
-        if (shown === input) wholeDrawn.current = { drawn: next, direction };
+        if (shown === input) cache.whole = next;
+        else cache.chains = [next, ...cache.chains].slice(0, KEPT_CHAINS + 1);
         setDrawn(next);
         setFailed(null);
       })

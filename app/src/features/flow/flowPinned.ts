@@ -55,8 +55,9 @@ export interface SubFlow {
  * The input with only the boxes `keep` names, in their order, and the edges
  * whose two ends both stay, each with its kind. Given levels are made dense,
  * so a chain that skips a column lays out with no empty band; tie ranks are
- * ranked again among the boxes kept. What the read could not draw (`dropped`)
- * stays as the read said it.
+ * ranked again among the boxes kept. A cut that hides a box is not the whole
+ * read, and counts none of the edges the read could not draw: an end of such
+ * an edge is no box of the read, so no chain can be said to hold it.
  */
 export function subFlowInput(
   input: FlowInput,
@@ -124,6 +125,7 @@ export function subFlowInput(
   };
   const focus =
     input.focus !== null && keep.has(input.focus) ? input.focus : null;
+  const cuts = from.length < n;
   return {
     input: {
       graph,
@@ -132,8 +134,8 @@ export function subFlowInput(
       nodes: from.map((i) => input.nodes[i]),
       edges,
       focus,
-      whole: input.whole,
-      dropped: input.dropped,
+      whole: cuts ? false : input.whole,
+      dropped: cuts ? 0 : input.dropped,
     },
     hidden: n - from.length,
   };

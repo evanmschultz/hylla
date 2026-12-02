@@ -452,11 +452,13 @@ describe("FlowPane's pin", () => {
     told,
     given,
     touch,
+    opened,
   }: {
     flow: FlowState;
     told?: (string | null)[];
     given?: string | null;
     touch?: boolean;
+    opened?: string[];
   }) {
     return (
       <div style={{ width: 1200, height: 800 }}>
@@ -466,7 +468,7 @@ describe("FlowPane's pin", () => {
           label="Board flow"
           direction={DEFAULT_FLOW_DIRECTION}
           onDirectionChange={() => {}}
-          onOpen={() => {}}
+          onOpen={(id) => opened?.push(id)}
           touch={touch}
           {...(told === undefined
             ? {}
@@ -785,6 +787,68 @@ describe("FlowPane's pin", () => {
     expect(marksOf(ids)).toBe("a:dim b:dim c:dim d:lit,selected");
     expect(strip()).toBeNull();
     expect(status().textContent).toBe("4 cards · 2 ties");
+  });
+
+  it("goes in by a double click while pinned with no new layout, and keeps the camera where the person moved it", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    const opened: string[] = [];
+    const { container } = render(
+      <Pinning flow={boardFlowState(BRANCH)} opened={opened} />,
+    );
+    await screen.findAllByRole("button", { name: "Card a" });
+    await pinByClicks("c");
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const world = () =>
+      container.querySelector<HTMLElement>(".flow-world")?.style.transform ??
+      "";
+    fireEvent.click(boxOf("a") as HTMLElement, { detail: 1 });
+    const home = world();
+    fireEvent.keyDown(surface, { key: "ArrowLeft", shiftKey: true });
+    const panned = world();
+    expect(panned).not.toBe(home);
+    const asked = laidOut.length;
+    // The double click: its first click pins a for a moment, then it goes in
+    // and puts the pin on c back.
+    fireEvent.click(boxOf("a") as HTMLElement, { detail: 1 });
+    fireEvent.click(boxOf("a") as HTMLElement, { detail: 2 });
+    fireEvent.doubleClick(boxOf("a") as HTMLElement, { detail: 2 });
+    await act(async () => {});
+    expect(opened).toEqual(["a"]);
+    // a's chain was asked for, and never drawn; c's chain is not laid out again.
+    expect(laidOut).toHaveLength(asked + 1);
+    expect(boxOf("e")).toBeNull();
+    expect(world()).toBe(panned);
+    expect(marksOf(["a", "b", "c", "d", "e"])).toBe(
+      "a:lit,selected b:lit c:lit,pinned d:hidden e:hidden",
+    );
+    expect(strip()?.textContent).toContain("Pinned: Card c");
+    expect(status().textContent).toBe(
+      "3 cards · 2 ties 2 cards are outside the pinned chain and hidden.",
+    );
+  });
+
+  it("draws a chain pinned again with no new layout", async () => {
+    await start(boardFlowState(BRANCH));
+    await pinByClicks("b");
+    await pinByClicks("a");
+    expect(boxOf("e")).not.toBeNull();
+    const asked = laidOut.length;
+    fireEvent.click(boxOf("b") as HTMLElement, { detail: 1 });
+    fireEvent.click(boxOf("b") as HTMLElement, { detail: 1 });
+    await act(async () => {});
+    expect(boxOf("e")).toBeNull();
+    expect(marksOf(["a", "b", "c", "d", "e"])).toBe(
+      "a:lit b:lit,selected,pinned c:lit d:hidden e:hidden",
+    );
+    expect(laidOut).toHaveLength(asked);
+  });
+
+  it("says a pinned box with no ties has none, while other cards have ties", async () => {
+    await start();
+    await pinByClicks("d");
+    expect(status().textContent).toBe(
+      "1 card · 0 ties This card has no ties. 3 cards are outside the pinned chain and hidden.",
+    );
   });
 
   it("says in the surface's help that a pin shows only its chain", async () => {
