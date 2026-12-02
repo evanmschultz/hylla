@@ -2369,7 +2369,17 @@ where
                 &nodes,
                 &evict_file_paths,
             ));
-            evict_file_paths.extend(vanished_packages(&artifact, &reader.nodes, &nodes));
+            let unread_ecosystems: BTreeSet<&str> = lockfile_dependencies
+                .iter()
+                .filter(|lock| lock.not_read.as_ref().is_some_and(|why| !why.shadowed))
+                .map(|lock| lock.ecosystem.as_str())
+                .collect();
+            evict_file_paths.extend(vanished_packages(
+                &artifact,
+                &reader.nodes,
+                &nodes,
+                &unread_ecosystems,
+            ));
         }
         let mut cs = ChangeSet {
             scope,
@@ -3747,8 +3757,8 @@ fn vanished_paths(
     .expect("the whole-artifact scope names no subtree root to refuse")
 }
 
-/// The id path under the artifact of every `prior` `deps.Package` row this
-/// branch ingest does not state again, in id order.
+/// The id path under the artifact of every open `prior` `deps.Package` row
+/// this branch ingest does not state again, in id order.
 ///
 /// A package row has no locator and its id holds its version, so no file's
 /// eviction reaches it: a version bump or a removed package would keep its
@@ -3758,18 +3768,33 @@ fn vanished_paths(
 /// exactly that row, and every edge incident to it, a finding's `flags` edge
 /// too. A package some lock file still states is not named, so two lock files
 /// never close each other's packages and an unchanged package keeps its row.
+///
+/// A row is a package by its kind, so a tracked file under a folder named as
+/// the package id segment is never taken for one.
+///
+/// A lock file the reader refused stated nothing we could read, not nothing.
+/// No package row names the lock file it came from, only its ecosystem, so
+/// no package of an ecosystem in `unread_ecosystems` is named: a package
+/// another lock file of that ecosystem dropped stays open until the refused
+/// one reads again.
 fn vanished_packages(
     artifact: &ArtifactRef,
     prior: &HashMap<NodeId, Node>,
     nodes: &[Node],
+    unread_ecosystems: &BTreeSet<&str>,
 ) -> Vec<Utf8PathBuf> {
     let under_artifact = format!("{}/", hylla_model::NodeIdBuilder::new(artifact).build());
-    let packages = format!("{under_artifact}{}/", hylla_deps::DEP_PACKAGE_SEGMENT);
     let stated: HashSet<&NodeId> = nodes.iter().map(|node| &node.core.id).collect();
+    let read_package = |kind: &str| {
+        kind.strip_prefix(hylla_deps::DEP_PACKAGE_KIND)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|ecosystem| !unread_ecosystems.contains(ecosystem))
+    };
     let mut gone: Vec<Utf8PathBuf> = prior
-        .keys()
-        .filter(|id| id.as_str().starts_with(&packages) && !stated.contains(id))
-        .filter_map(|id| id.as_str().strip_prefix(&under_artifact))
+        .values()
+        .filter(|row| row.version.is_open() && read_package(&row.core.kind))
+        .filter(|row| !stated.contains(&row.core.id))
+        .filter_map(|row| row.core.id.as_str().strip_prefix(&under_artifact))
         .map(Utf8PathBuf::from)
         .collect();
     gone.sort();
@@ -13129,5 +13154,123 @@ while True:
             "{result:?}"
         );
         assert!(artifact_nodes(&observer, &artifact).await.is_empty());
+    }
+
+    /// Which prior rows a branch ingest closes as packages no lock file
+    /// states: open `deps.Package` rows only, matched by kind, less the
+    /// packages any lock file states now and every package of an ecosystem
+    /// whose lock file the reader refused.
+    #[test]
+    fn vanished_packages_names_open_unstated_packages_of_read_ecosystems() {
+        let art = ArtifactRef::new("example/pkgs", "main").expect("artifact");
+        let row = |id: NodeId, kind: String, open: bool| {
+            let window = hylla_model::SnapshotWindow::open(Snapshot::new(1));
+            Node {
+                core: hylla_model::NodeCore {
+                    id,
+                    scope: Scope::Artifact(art.clone()),
+                    kind: kind.into(),
+                    name: "row".into(),
+                    locator: None,
+                    content: None,
+                    veracity: None,
+                    embedding_rejected: false,
+                    external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
+                },
+                version: if open {
+                    window
+                } else {
+                    window.close(Snapshot::new(2)).expect("close")
+                },
+                enrichment: None,
+            }
+        };
+        let package = |eco: &str, name: &str, version: &str, open: bool| {
+            row(
+                hylla_deps::dep_package_id(&art, eco, name, version),
+                format!("{}.{eco}", hylla_deps::DEP_PACKAGE_KIND),
+                open,
+            )
+        };
+        let serde = || package("cargo", "serde", "1.0.1", true);
+        let itoa = || package("cargo", "itoa", "1.0.0", true);
+        let tokio = || package("cargo", "tokio", "1.0.0", true);
+        let left_pad = || package("npm", "left-pad", "1.3.0", true);
+        let tracked_file = || {
+            row(
+                hylla_model::NodeIdBuilder::new(&art)
+                    .segment("deps-package/README.md")
+                    .build(),
+                "doc.Markdown".to_owned(),
+                true,
+            )
+        };
+        /// A case: its name, the prior rows, the rows this ingest states, the
+        /// unread ecosystems and the id paths named.
+        type Case = (
+            &'static str,
+            Vec<Node>,
+            Vec<Node>,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let cases: [Case; 6] = [
+            (
+                "a package stated again",
+                vec![serde()],
+                vec![serde()],
+                &[],
+                &[],
+            ),
+            (
+                "a package no lock states",
+                vec![itoa()],
+                vec![],
+                &[],
+                &["deps-package/cargo/itoa/1.0.0"],
+            ),
+            (
+                "a closed prior row",
+                vec![package("cargo", "itoa", "1.0.0", false)],
+                vec![],
+                &[],
+                &[],
+            ),
+            (
+                "another kind under the package segment",
+                vec![tracked_file()],
+                vec![],
+                &[],
+                &[],
+            ),
+            (
+                "two lock files state the union",
+                vec![serde(), tokio(), left_pad()],
+                vec![serde(), left_pad()],
+                &[],
+                &["deps-package/cargo/tokio/1.0.0"],
+            ),
+            (
+                "an ecosystem whose lock file the reader refused",
+                vec![itoa(), left_pad()],
+                vec![],
+                &["cargo"],
+                &["deps-package/npm/left-pad/1.3.0"],
+            ),
+        ];
+        let mut got = Vec::new();
+        let mut want = Vec::new();
+        for (case, prior, now, unread, expected) in cases {
+            let prior: HashMap<NodeId, Node> = prior
+                .into_iter()
+                .map(|node| (node.core.id.clone(), node))
+                .collect();
+            let unread: BTreeSet<&str> = unread.iter().copied().collect();
+            got.push((case, vanished_packages(&art, &prior, &now, &unread)));
+            want.push((case, expected.iter().map(Utf8PathBuf::from).collect()));
+        }
+        assert_eq!(got, want);
     }
 }

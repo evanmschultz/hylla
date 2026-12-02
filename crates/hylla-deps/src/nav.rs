@@ -37,8 +37,10 @@ pub const DEPENDS_ON_KIND: &str = "depends_on";
 /// provenance from an older run.
 const NAV_PROVENANCE: &str = concat!("hylla-deps@", env!("CARGO_PKG_VERSION"));
 
-/// The id segment under the artifact that every `deps.Package` id starts with.
-pub const DEP_PACKAGE_SEGMENT: &str = "deps-package";
+pub use hylla_model::DEP_PACKAGE_SEGMENT;
+
+/// The kind every locked package carries, as `deps.Package.<ecosystem>`.
+pub const DEP_PACKAGE_KIND: &str = "deps.Package";
 
 /// The stable [`NodeId`] a locked `(ecosystem, package, version)` resolves to.
 ///
@@ -135,7 +137,7 @@ pub fn build_dependency_graph(
             core: NodeCore {
                 id: dep_package_id(artifact, ecosystem, &p.package, &p.version),
                 scope: scope.clone(),
-                kind: format!("deps.Package.{ecosystem}").into(),
+                kind: format!("{DEP_PACKAGE_KIND}.{ecosystem}").into(),
                 name: format!("{} {}", p.package, p.version).into(),
                 locator: None,
                 content: None,

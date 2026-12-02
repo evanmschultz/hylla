@@ -13,6 +13,7 @@ use futures::TryStreamExt;
 use hylla_blob_fs::FsBlobStore;
 use hylla_deps::{DepDrift, DriftKind, dep_package_id, land_drift_findings};
 use hylla_doc::PdfiumDocLoader;
+use hylla_ingest::IngestReport;
 use hylla_ingest::pipeline::IngestPipeline;
 use hylla_ingest::testing;
 use hylla_model::{ArtifactRef, EdgeQuery, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate};
@@ -88,7 +89,7 @@ impl Repo {
     }
 
     /// Commits the tree and ingests it at snapshot `n`.
-    async fn commit_and_ingest(&self, n: i64) {
+    async fn commit_and_ingest(&self, n: i64) -> IngestReport {
         git(&self.root, &["add", "-A"]);
         git(
             &self.root,
@@ -113,7 +114,7 @@ impl Repo {
                 Snapshot::committed(n).expect("snapshot"),
             )
             .await
-            .expect("ingest");
+            .expect("ingest")
     }
 
     fn scope(&self) -> Scope {
@@ -424,5 +425,85 @@ async fn two_lock_files_never_close_each_others_packages_and_an_unchanged_packag
         (starts["core 1.0.0"], starts["shared 2.0.0"]),
         (first, first),
         "a package both ingests state unchanged keeps its first open row"
+    );
+}
+
+/// The lock of `LOCK_V1` as an unfinished merge leaves it: the reader refuses it.
+const LOCK_CONFLICTED: &str = r#"
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["itoa", "serde"]
+
+<<<<<<< HEAD
+[[package]]
+name = "itoa"
+version = "1.0.0"
+=======
+[[package]]
+name = "itoa"
+version = "1.0.1"
+>>>>>>> other
+
+[[package]]
+name = "serde"
+version = "1.0.1"
+"#;
+
+/// `LOCK_V1` less `itoa`.
+const LOCK_V1_LESS_ITOA: &str = r#"
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["serde"]
+
+[[package]]
+name = "serde"
+version = "1.0.1"
+"#;
+
+#[tokio::test]
+async fn a_lock_file_the_reader_refuses_closes_none_of_its_packages() {
+    let repo = Repo::new("lock-refused").await;
+    repo.write("Cargo.lock", LOCK_V1);
+    repo.commit_and_ingest(1).await;
+    let stated = (
+        names(&["app 0.1.0", "itoa 1.0.0", "serde 1.0.1"]),
+        edges(&[("app 0.1.0", "itoa 1.0.0"), ("app 0.1.0", "serde 1.0.1")]),
+    );
+
+    repo.write("Cargo.lock", LOCK_CONFLICTED);
+    let report = repo.commit_and_ingest(2).await;
+    let refused: Vec<(&str, bool)> = report
+        .lockfile_dependencies
+        .iter()
+        .filter_map(|r| Some((r.path.as_str(), r.not_read.as_ref()?.shadowed)))
+        .collect();
+    assert_eq!(
+        refused,
+        [("Cargo.lock", false)],
+        "the report names the refused lock"
+    );
+    assert_eq!(
+        (
+            repo.package_names(None).await,
+            repo.package_edges(None).await
+        ),
+        stated,
+        "a lock the reader refused keeps every package and edge it stated open"
+    );
+
+    repo.write("Cargo.lock", LOCK_V1_LESS_ITOA);
+    repo.commit_and_ingest(3).await;
+    assert_eq!(
+        (
+            repo.package_names(None).await,
+            repo.package_edges(None).await
+        ),
+        (
+            names(&["app 0.1.0", "serde 1.0.1"]),
+            edges(&[("app 0.1.0", "serde 1.0.1")]),
+        ),
+        "a readable lock again closes exactly the package it dropped"
     );
 }

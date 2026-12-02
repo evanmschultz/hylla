@@ -41,7 +41,8 @@ pub use manifest::{
     YarnManifestParser,
 };
 pub use nav::{
-    DEP_PACKAGE_SEGMENT, DepGraphReport, DependencyGraph, build_dependency_graph, dep_package_id,
+    DEP_PACKAGE_KIND, DEP_PACKAGE_SEGMENT, DepGraphReport, DependencyGraph, build_dependency_graph,
+    dep_package_id,
 };
 pub use pdm::PdmManifestParser;
 pub use pipfile::PipenvManifestParser;
