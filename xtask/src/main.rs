@@ -64,6 +64,13 @@
 //!              output by write time, with the units those were built on; a dry run unless
 //!              `--delete`; every `ci-job` run applies both for real at its end, and all but
 //!              the saved-state size limit at its start (build_trim.rs)
+//!   build-empty <folder>... [--delete] [--skip-busy] [--main-build]
+//!              free whole build folders on the two build volumes, or one top-level folder of
+//!              one: a lane's is emptied and keeps its owner marker, a stray one is removed;
+//!              refuses the tools', the stable build's and sccache's folders, open files and a
+//!              held cargo lock; a dry run unless `--delete`; exit 77 when any is refused;
+//!              `--skip-busy` skips a folder a cargo lock or an open file holds; the main
+//!              checkout's warm build only with `--main-build` (build_empty.rs)
 //!   board-db-report <path>
 //!              read-only report on a COPY of work.db: pages, dbstat by table and index, nodes
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
@@ -112,6 +119,7 @@
 
 mod advisory_ignores;
 mod board_db_report;
+mod build_empty;
 mod build_trim;
 mod cargo_delta;
 mod case_guard;
@@ -238,6 +246,10 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        // The verdict is the exit code (77 a refusal), so it leaves through `exit`, not `Result`.
+        Some("build-empty") => std::process::exit(build_empty::run(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )?),
         Some("board-db-report") => {
             board_db_report::run(&std::env::args().skip(2).collect::<Vec<_>>())
         }
@@ -281,7 +293,7 @@ fn main() -> Result<()> {
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |ci-job <job|all|changed|release-check|list>\
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
-                 |build-trim <build folder> [--delete]\
+                 |build-trim <build folder> [--delete]|build-empty <folder>... [--delete] [--skip-busy] [--main-build]\
                  |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>] [--carry <pull request head> | --since-green]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
