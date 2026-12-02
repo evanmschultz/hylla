@@ -34,6 +34,7 @@ mod embedding_rows;
 mod entry_search;
 pub mod external_facts;
 pub mod ingest_checkpoint;
+mod journal_mode;
 pub mod mapping;
 mod node_rows;
 pub mod page;
@@ -96,6 +97,7 @@ pub use contention::WriteContention;
 pub use distance::vector_score;
 pub use hylla_sqlite::contention::RetrySnapshot;
 pub use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
+pub use journal_mode::JournalModeKept;
 pub use vector::{EmbeddingSweepWarning, RefusedEmbeddingRow};
 
 /// What kind of fault the database file itself has, read from SQLite's
@@ -1584,6 +1586,47 @@ impl SqliteStorage {
         Ok(Self::over(Conn::open_local(path).await?, role))
     }
 
+    /// Opens the corpus file at `path` (creating it if absent) for a program
+    /// that writes it: the [`StoreRole::Corpus`] role, write-ahead-log mode,
+    /// and `policy` as its declared write contention. The caller's schema
+    /// work comes after.
+    ///
+    /// The desktop app, every agent's server and an ingest hold this file
+    /// read-write at once, and under the rollback journal one long read stalls
+    /// every write. The switch needs the file to itself for a moment, so it is
+    /// tried before `policy` is declared: a rival holding a lock refuses it at
+    /// once instead of stalling the open for the whole declared wait. A rival
+    /// that only has the file open does not stop the switch: its next
+    /// transaction follows the file into the new mode.
+    ///
+    /// The switch never fails an open that works without it. A rival's lock,
+    /// a file or folder this process may not write, or SQLite keeping another
+    /// mode leaves the file in its old mode, which is safe; the second value
+    /// says why, and the next open tries again. It is read from the mode the
+    /// file is in after the attempt, so a file in write-ahead-log mode is
+    /// never reported kept. The page mapping that follows a switch runs under
+    /// `policy`, so a lock there waits as any write does.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, before
+    /// anything writes it; as [`open_local`](Self::open_local) and
+    /// [`configure_write_contention`](Self::configure_write_contention);
+    /// contention errors under `policy` while the mode is read back.
+    pub async fn open_corpus_file(
+        path: impl AsRef<Path>,
+        policy: WriteContention,
+    ) -> Result<(Self, Option<JournalModeKept>), SqliteError> {
+        let storage = Self::open_local_as(path, StoreRole::Corpus).await?;
+        let missed = journal_mode::sort_switch(storage.switch_to_write_ahead_log().await)?;
+        storage.configure_write_contention(policy).await?;
+        let mode = storage.conn.journal_mode().await?;
+        let kept = journal_mode::kept(missed, storage.conn.database(), mode);
+        if kept.is_none() {
+            storage.conn.map_pages().await?;
+        }
+        Ok((storage, kept))
+    }
+
     /// Opens an existing database without write or create authority.
     /// Schema validation and migration remain the owning writer's responsibility.
     ///
@@ -1654,13 +1697,21 @@ impl SqliteStorage {
     /// [`SqliteError::WriteAheadLogRefused`] when SQLite keeps another mode;
     /// contention errors under the declared policy.
     pub async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
+        self.switch_to_write_ahead_log().await?;
+        self.conn.map_pages().await
+    }
+
+    /// The stamp check and the switch of
+    /// [`use_write_ahead_log`](Self::use_write_ahead_log), without the page
+    /// mapping.
+    async fn switch_to_write_ahead_log(&self) -> Result<(), SqliteError> {
         let role = self.role;
         // On the writer, the connection the switch then runs on. The stamp
         // read loads no schema, so it adds no early schema load.
         self.conn
             .with_conn(move |conn| crate::schema::read_board_format(conn, role).map(|_format| ()))
             .await?;
-        self.conn.use_write_ahead_log().await
+        self.conn.switch_to_write_ahead_log().await
     }
 
     /// Cumulative whole-operation retry observations for reads and writes.
@@ -2713,6 +2764,23 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// Only a file has a journal to switch; an in-memory store keeps SQLite's
+    /// memory journal.
+    #[tokio::test]
+    async fn an_in_memory_store_keeps_its_memory_journal() {
+        let store = SqliteStorage::open_in_memory().await.unwrap();
+        let mode: String = store
+            .conn
+            .with_conn(|conn| {
+                Ok::<String, SqliteError>(
+                    conn.query_row("PRAGMA journal_mode", (), |row| row.get(0))?,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(mode, "memory");
     }
 
     #[tokio::test]
