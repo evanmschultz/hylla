@@ -130,7 +130,7 @@ fn dir_size(root: &Path) -> u64 {
 }
 
 /// Whether a scratch-root entry named `name` is a gate dir this report owns: the gate prefix,
-/// and not a lane's or a reviewer's build dir. Pure so the classification is unit-tested.
+/// and not a lane's build dir. Pure so the classification is unit-tested.
 fn is_gate_dir(name: &str) -> bool {
     name.starts_with(GATE_PREFIX) && !name.starts_with(LANE_DIR_PREFIX)
 }
