@@ -4,6 +4,28 @@ use std::io::{BufRead, BufReader};
 use std::process::Child;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
+
+/// A hang guard, not a performance claim: every wait it bounds ends on its own
+/// event (a reply, the bytes looked for, an exit), and only a hang lasts this
+/// long. It stays under nextest's slow-timeout, so a hang fails with the
+/// test's own words.
+pub const HANG: Duration = Duration::from_secs(60);
+
+/// The daemon's three client bounds, each at [`HANG`], for a test that is
+/// about none of them: the daemon never drops a client because the machine ran
+/// the test slowly.
+pub fn hang_bounds() -> [String; 6] {
+    let ms = HANG.as_millis().to_string();
+    [
+        "--client-write-timeout-ms".into(),
+        ms.clone(),
+        "--open-timeout-ms".into(),
+        ms.clone(),
+        "--input-timeout-ms".into(),
+        ms,
+    ]
+}
 
 /// Reports once a daemon has settled: `true` with its stderr once it says it
 /// is serving, `false` once it has exited without saying so. Both are final,

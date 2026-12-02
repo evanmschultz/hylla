@@ -20,8 +20,9 @@ use hylla_sessions::launch::responsible_for;
 use hylla_sessions::serve::{APP_ARG, PROGRAM};
 use hylla_sessions::{Client, ClientError, Handover, Open, identify, list};
 
+use crate::common::{HANG, hang_bounds};
+
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
-const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A folder laid out as a bundle's `Contents/MacOS`: the app's executable,
 /// and the daemon's own program beside it unless `with_program` is false.
@@ -191,9 +192,9 @@ impl Drop for Moved {
 /// The daemon serving `socket` once it is no longer `old`, reaped with the
 /// test.
 fn moved_from(socket: &Path, old: u32) -> Moved {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + HANG;
     loop {
-        if let Ok(identity) = identify(socket, Duration::from_millis(500))
+        if let Ok(identity) = identify(socket, HANG)
             && identity.pid != old
         {
             return Moved(identity.pid);
@@ -210,18 +211,11 @@ fn serve_as_the_app(install: &Install) -> Started {
         .arg(APP_ARG)
         .args(["serve", "--socket"])
         .arg(&socket)
-        .args([
-            "--client-write-timeout-ms",
-            "2000",
-            "--open-timeout-ms",
-            "2000",
-            "--input-timeout-ms",
-            "2000",
-        ])
+        .args(hang_bounds())
         .stdin(Stdio::null())
         .spawn()
         .expect("start the daemon from the app's executable");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     while UnixStream::connect(&socket).is_err() {
         assert!(Instant::now() < deadline, "never listened on {socket:?}");
         thread::sleep(Duration::from_millis(10));
@@ -284,7 +278,7 @@ fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
     let install = Install::new(true);
     let socket = install.socket();
     let mut old = serve_as_the_app(&install);
-    let before = identify(&socket, TIMEOUT).expect("identify the old daemon");
+    let before = identify(&socket, HANG).expect("identify the old daemon");
     assert_eq!(
         before.exe.as_deref().map(|e| canonical(Path::new(e))),
         Some(canonical(&install.app)),
@@ -295,7 +289,7 @@ fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
         "listed as {:?}",
         listed_name(before.pid)
     );
-    let client = Client::open(&socket, &shell("kept"), TIMEOUT).expect("open a shell");
+    let client = Client::open(&socket, &shell("kept"), HANG).expect("open a shell");
     let shell_pid = client.attached().pid;
     drop(client);
 
@@ -304,7 +298,7 @@ fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
     let new_pid = asked.expect("the move");
     assert_eq!(moved.0, new_pid);
 
-    let after = identify(&socket, TIMEOUT).expect("identify the new daemon");
+    let after = identify(&socket, HANG).expect("identify the new daemon");
     assert_eq!(after.pid, new_pid);
     assert_ne!(after.pid, before.pid);
     assert_eq!(
@@ -317,7 +311,7 @@ fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
         name.ends_with(&format!("/{PROGRAM}")),
         "the new daemon is listed as {name:?}"
     );
-    let listed = list(&socket, TIMEOUT).expect("list");
+    let listed = list(&socket, HANG).expect("list");
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(
         (listed[0].session.as_str(), listed[0].pid),
@@ -328,14 +322,14 @@ fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
     // The old daemon started the new one disclaimed and the new one then
     // became its own program by exec, so it answers for itself, and a shell
     // it opens answers to it.
-    let opened = Client::open(&socket, &shell("after"), TIMEOUT).expect("open a shell");
+    let opened = Client::open(&socket, &shell("after"), HANG).expect("open a shell");
     let opened_pid = opened.attached().pid;
     drop(opened);
     assert_eq!(
         (responsible_for(after.pid), responsible_for(opened_pid)),
         (Some(after.pid), Some(after.pid))
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     while old.0.try_wait().expect("try_wait").is_none() {
         assert!(Instant::now() < deadline, "the old daemon never left");
         thread::sleep(Duration::from_millis(10));
@@ -350,14 +344,14 @@ fn without_its_own_program_the_move_fails_loudly_and_the_old_daemon_keeps_every_
     let install = Install::new(false);
     let socket = install.socket();
     let _old = serve_as_the_app(&install);
-    let before = identify(&socket, TIMEOUT).expect("identify");
-    let client = Client::open(&socket, &shell("kept"), TIMEOUT).expect("open a shell");
+    let before = identify(&socket, HANG).expect("identify");
+    let client = Client::open(&socket, &shell("kept"), HANG).expect("open a shell");
     let shell_pid = client.attached().pid;
     drop(client);
 
     let asked = move_from(&socket, &install.app);
     // A move that wrongly worked leaves a daemon no child of this test.
-    let _stray = identify(&socket, TIMEOUT)
+    let _stray = identify(&socket, HANG)
         .ok()
         .filter(|i| i.pid != before.pid)
         .map(|i| Moved(i.pid));
@@ -372,9 +366,9 @@ fn without_its_own_program_the_move_fails_loudly_and_the_old_daemon_keeps_every_
         }
         other => panic!("the move was meant to fail: {other:?}"),
     }
-    let after = identify(&socket, TIMEOUT).expect("identify");
+    let after = identify(&socket, HANG).expect("identify");
     assert_eq!(after.pid, before.pid, "the old daemon still serves");
-    let listed = list(&socket, TIMEOUT).expect("list");
+    let listed = list(&socket, HANG).expect("list");
     assert_eq!(
         listed
             .iter()
@@ -395,7 +389,8 @@ fn identify_and_list_print_json_and_start_nothing() {
         Command::new(&install.program)
             .args([what, "--socket"])
             .arg(&socket)
-            .args(["--timeout-ms", "2000"])
+            .arg("--timeout-ms")
+            .arg(HANG.as_millis().to_string())
             .output()
             .expect("run")
     };
@@ -411,7 +406,7 @@ fn identify_and_list_print_json_and_start_nothing() {
         "identify started a daemon"
     );
     let _old = serve_as_the_app(&install);
-    let client = Client::open(&socket, &shell("kept"), TIMEOUT).expect("open a shell");
+    let client = Client::open(&socket, &shell("kept"), HANG).expect("open a shell");
     let shell_pid = client.attached().pid;
     drop(client);
     let out = run("identify");
@@ -420,7 +415,7 @@ fn identify_and_list_print_json_and_start_nothing() {
         serde_json::from_slice(&out.stdout).expect("identity json");
     assert_eq!(
         identity,
-        identify(&socket, TIMEOUT).expect("identify"),
+        identify(&socket, HANG).expect("identify"),
         "the same answer the client reads"
     );
     let out = run("list");

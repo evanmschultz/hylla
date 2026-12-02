@@ -15,19 +15,9 @@ use std::time::{Duration, Instant};
 use hylla_sessions::proto::{self, Tag};
 use hylla_sessions::{Client, ClientError, Event, Open};
 
+use crate::common::{HANG, hang_bounds};
+
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
-/// A hang guard, not a performance claim: every wait here ends on its own
-/// event (a reply, the bytes looked for, an exit), and only a hang lasts this
-/// long. It stays under nextest's slow-timeout, so a hang fails with this
-/// file's own words.
-const HANG: Duration = Duration::from_secs(60);
-/// The daemon's bounds, each at the hang guard: no test here is about them, so
-/// the daemon never drops a client because the machine ran the test slowly.
-const BOUNDS: [&str; 3] = [
-    "--client-write-timeout-ms",
-    "--open-timeout-ms",
-    "--input-timeout-ms",
-];
 const CHILD_SOCKET: &str = "HYLLA_SESSIONS_TEST_CHILD_SOCKET";
 const CHILD_READY: &str = "HYLLA_SESSIONS_TEST_CHILD_READY";
 
@@ -42,10 +32,9 @@ impl Daemon {
     }
 
     fn start_with(socket: &Path, mut cmd: Command) -> Self {
-        cmd.args(["serve", "--socket"]).arg(socket);
-        for bound in BOUNDS {
-            cmd.arg(bound).arg(HANG.as_millis().to_string());
-        }
+        cmd.args(["serve", "--socket"])
+            .arg(socket)
+            .args(hang_bounds());
         let child = cmd
             .stdin(Stdio::null())
             .spawn()

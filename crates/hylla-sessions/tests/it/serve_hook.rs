@@ -31,9 +31,16 @@ use hylla_sessions::{Config, Daemon, identify};
 #[cfg(target_os = "macos")]
 use hylla_sessions::{Handover, handover};
 
-const TIMEOUT: Duration = Duration::from_secs(5);
-/// The bound on a daemon's start, up to the line a check waits for.
-const STARTED: Duration = Duration::from_secs(10);
+use crate::common::{HANG, hang_bounds};
+
+/// The asker's wait on a take-over, past the handover's own bound, so the
+/// old daemon's answer arrives.
+#[cfg(target_os = "macos")]
+const ASKING: Duration = Duration::from_secs(10);
+/// How long past the kept value's drop bound the old daemon has to exit: part
+/// of what its check is about, so not the hang guard.
+#[cfg(target_os = "macos")]
+const EXIT_MARGIN: Duration = Duration::from_secs(5);
 /// How long the hook's own client waits on the bound daemon, where no answer
 /// may come before the hook returns.
 const UNANSWERED: Duration = Duration::from_millis(300);
@@ -71,16 +78,6 @@ const STILL_DROPPING_LINE: &str =
 const TAKEN: &str = "taken";
 /// The start of the line the old daemon writes once it is bound.
 const OLD_LINE: &str = "old daemon bound:";
-/// The old daemon's bound on each client, as [`BOUNDS`] gives the others.
-const BOUND: Duration = Duration::from_millis(2000);
-const BOUNDS: [&str; 6] = [
-    "--client-write-timeout-ms",
-    "2000",
-    "--open-timeout-ms",
-    "2000",
-    "--input-timeout-ms",
-    "2000",
-];
 
 /// Not a check of its own: a copy of this binary that a check below starts,
 /// with [`ROLE`] among its arguments, runs a daemon here. Run plainly, it
@@ -139,9 +136,9 @@ fn old_daemon(socket: &Path, stuck: Option<bool>) -> ! {
     relaunch.extend(harness_args(TAKEN).map(OsString::from));
     let daemon = Daemon::bind(Config {
         socket: socket.to_owned(),
-        client_write_timeout: BOUND,
-        open_timeout: BOUND,
-        input_timeout: BOUND,
+        client_write_timeout: HANG,
+        open_timeout: HANG,
+        input_timeout: HANG,
         relaunch: Some(relaunch),
     })
     .unwrap_or_else(|e| panic!("bind the old daemon: {e}"));
@@ -194,7 +191,7 @@ fn command_line(entry: &str, socket: &Path) -> Vec<OsString> {
         line.extend(["serve", "--socket"].map(OsString::from));
         line.push(socket.into());
     }
-    line.extend(BOUNDS.map(OsString::from));
+    line.extend(hang_bounds().map(OsString::from));
     line
 }
 
@@ -257,7 +254,7 @@ impl Started {
 
     /// The log up to and with the first line holding `wanted`.
     fn log_until(&self, wanted: &str) -> Vec<String> {
-        let deadline = Instant::now() + STARTED;
+        let deadline = Instant::now() + HANG;
         let mut seen = Vec::new();
         loop {
             match self
@@ -280,11 +277,11 @@ impl Started {
     fn rest(&self) -> Vec<String> {
         let mut seen = Vec::new();
         loop {
-            match self.lines.recv_timeout(TIMEOUT) {
+            match self.lines.recv_timeout(HANG) {
                 Ok(line) => seen.push(line),
                 Err(RecvTimeoutError::Disconnected) => return seen,
                 Err(RecvTimeoutError::Timeout) => {
-                    panic!("the daemon's log stayed open {TIMEOUT:?} on: {seen:#?}")
+                    panic!("the daemon's log stayed open {HANG:?} on: {seen:#?}")
                 }
             }
         }
@@ -351,7 +348,7 @@ fn the_hook_runs_once_on_each_entry_after_the_bind_and_before_any_answer() {
         let socket = socket_at(&dir);
         let mut daemon = Started::new(entry, &socket);
         let first = daemon.log_until(HOOK_LINE);
-        let identity = identify(&socket, TIMEOUT)
+        let identity = identify(&socket, HANG)
             .unwrap_or_else(|e| panic!("{entry}: not serving after the hook: {e}"));
         assert_eq!(identity.pid, daemon.child.id(), "{entry}");
         let rest = daemon.end();
@@ -380,7 +377,7 @@ fn a_hook_that_panics_is_logged_once_and_the_daemon_still_serves() {
     let socket = socket_at(&dir);
     let mut daemon = Started::new("panic", &socket);
     let first = daemon.log_until(PANIC_LINE);
-    let identity = identify(&socket, TIMEOUT).expect("serving after the hook panicked");
+    let identity = identify(&socket, HANG).expect("serving after the hook panicked");
     assert_eq!(identity.pid, daemon.child.id());
     let rest = daemon.end();
     let logged: Vec<&String> = first
@@ -573,7 +570,7 @@ fn take_over(old: &Started, exe: &Path, socket: &Path, log: &mut Vec<String>) ->
         open_timeout_ms: None,
         input_timeout_ms: None,
     };
-    let handed = handover(socket, &request, STARTED);
+    let handed = handover(socket, &request, ASKING);
     log.extend(old.log_until(HANDING_LINE));
     let named: u32 = log
         .last()
@@ -605,11 +602,11 @@ fn the_new_daemon_of_a_take_over_runs_the_hook_once_after_the_take() {
     let mut old_exit = Watch::new(old.child.id());
     let (pid, successor) = take_over(&old, &exe, &socket, &mut log);
     log.extend(old.log_until(HOOK_LINE));
-    let identity = identify(&socket, TIMEOUT).expect("served after the take-over");
+    let identity = identify(&socket, HANG).expect("served after the take-over");
     assert_eq!(identity.pid, pid);
     let status = old_exit
-        .exited_within(STARTED)
-        .unwrap_or_else(|| panic!("the old daemon still ran {STARTED:?} after handing over"));
+        .exited_within(HANG)
+        .unwrap_or_else(|| panic!("the old daemon still ran {HANG:?} after handing over"));
     assert!(status.success(), "{status}: {log:#?}");
     drop(successor);
     log.extend(old.rest());
@@ -654,10 +651,10 @@ fn an_old_daemon_drops_its_kept_value_before_it_hands_over_and_exits_within_the_
         let mut old_exit = Watch::new(old.child.id());
         let (pid, successor) = take_over(&old, &exe, &socket, &mut log);
         let status = old_exit
-            .exited_within(hylla_sessions::serve::KEPT_DROP_BOUND + TIMEOUT)
+            .exited_within(hylla_sessions::serve::KEPT_DROP_BOUND + EXIT_MARGIN)
             .unwrap_or_else(|| panic!("{entry}: the old daemon still ran after handing over"));
         assert!(status.success(), "{entry}: {status}: {log:#?}");
-        let identity = identify(&socket, TIMEOUT).expect("served after the take-over");
+        let identity = identify(&socket, HANG).expect("served after the take-over");
         assert_eq!(identity.pid, pid, "{entry}");
         drop(successor);
         log.extend(old.rest());

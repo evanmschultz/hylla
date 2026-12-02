@@ -29,6 +29,8 @@ use hylla_sessions::{
     Client, ClientError, Event, Handover, Listed, Open, PROTOCOL, dismiss, identify, list,
 };
 
+use crate::common::HANG;
+
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
 const FAULT_ENV: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
@@ -463,7 +465,7 @@ fn hand_over(socket: &Path, timeout_ms: u64) -> Result<u32, ClientError> {
 fn served_by_other_than(socket: &Path, old: u32) -> u32 {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if let Ok(identity) = identify(socket, Duration::from_millis(500))
+        if let Ok(identity) = identify(socket, HANG)
             && identity.pid != old
         {
             return identity.pid;
