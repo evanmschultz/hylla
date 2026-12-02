@@ -129,7 +129,7 @@ pub fn write_for(
     EmbeddingWrite {
         node_id: node_id(key),
         facet: EmbeddingFacet::Content,
-        expected_version_start: at(write),
+        expected_snapshot_start: at(write),
         expected_content_fingerprint: hylla_model::content_fingerprint(
             kind,
             key,
@@ -269,7 +269,7 @@ pub fn failure(
 ) -> BoardEmbedPieceFailure {
     BoardEmbedPieceFailure {
         node_id: node_id(key),
-        version_start: at(write),
+        snapshot_start: at(write),
         content_fingerprint: hylla_model::content_fingerprint(kind, key, Some(content), None),
         error: error.to_owned(),
         retry_in_ms: 10,

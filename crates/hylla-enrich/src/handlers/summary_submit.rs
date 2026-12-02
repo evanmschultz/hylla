@@ -221,7 +221,7 @@ where
         // band past the pin is a per-item authority refusal (observable
         // alongside the kind gate below), so a future per-item version arg
         // cannot silently reopen it.
-        if let Err(err) = binding.check_write_band(target.version.version_start, ceiling) {
+        if let Err(err) = binding.check_write_band(target.version.snapshot_start, ceiling) {
             outcomes.push(SummaryItemOutcome::WriteBandRefused(err));
             continue;
         }

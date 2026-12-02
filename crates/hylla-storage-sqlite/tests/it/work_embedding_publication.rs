@@ -89,7 +89,7 @@ async fn accepted(store: &SqliteStorage) -> (WorkEmbeddingJobFence, String) {
             .map(|node| EmbeddingWrite {
                 node_id: node.core.id.clone(),
                 facet: EmbeddingFacet::Content,
-                expected_version_start: node.version.version_start,
+                expected_snapshot_start: node.version.snapshot_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
             })
@@ -268,8 +268,8 @@ async fn same_version_content_reapply_refuses_accepted_fingerprint_without_publi
         .await
         .unwrap();
     assert_eq!(
-        current.version.version_start,
-        original.version.version_start
+        current.version.snapshot_start,
+        original.version.snapshot_start
     );
     assert_eq!(current.core.content, changed.core.content);
     assert_ne!(
@@ -302,8 +302,8 @@ async fn content_aba_at_later_snapshot_refuses_accepted_version_without_publicat
         .await
         .unwrap();
     assert_eq!(
-        observed_middle.version.version_start,
-        middle.version.version_start
+        observed_middle.version.snapshot_start,
+        middle.version.snapshot_start
     );
     assert_ne!(
         observed_middle.core.content_fingerprint(),
@@ -322,12 +322,12 @@ async fn content_aba_at_later_snapshot_refuses_accepted_version_without_publicat
         original.core.content_fingerprint()
     );
     assert_eq!(
-        current.version.version_start,
-        restored.version.version_start
+        current.version.snapshot_start,
+        restored.version.snapshot_start
     );
     assert_ne!(
-        current.version.version_start,
-        original.version.version_start
+        current.version.snapshot_start,
+        original.version.snapshot_start
     );
     let before = publication_rows(&path);
     let refused = publish(&store, &fence).await;

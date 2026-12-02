@@ -142,7 +142,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
         edit_result.new_region_hash
     );
     assert!(updated.version.is_open());
-    assert_eq!(updated.version.version_start, Snapshot::new(2));
+    assert_eq!(updated.version.snapshot_start, Snapshot::new(2));
 
     // The OLD (v1) row is still queryable historically — real time-travel,
     // not an overwrite.
@@ -412,7 +412,7 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
         live_raw,
         "sibling file_raw_hash must match live bytes post-edit"
     );
-    assert_eq!(b_after.version.version_start, Snapshot::new(2));
+    assert_eq!(b_after.version.snapshot_start, Snapshot::new(2));
 
     // (2) A second edit on b resolves Exact — it lands at b's STORED offset
     // (Shifted resolution would land at a different offset than stored).
@@ -574,7 +574,7 @@ async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
         .find(|n| n.core.id == st_id)
         .expect("struct row visible as_of v1");
     assert_eq!(
-        closed.version.version_end,
+        closed.version.snapshot_end,
         Some(Snapshot::new(2)),
         "struct window CLOSED at next_version"
     );
@@ -761,7 +761,7 @@ async fn qa_cross_scope_deletion_must_not_refresh_onto_the_other_scopes_decl() {
         !out_method.version.is_open(),
         "deleted method must CLOSE, not refresh onto the free fn's span"
     );
-    assert_eq!(out_method.version.version_end, Some(Snapshot::new(2)));
+    assert_eq!(out_method.version.snapshot_end, Some(Snapshot::new(2)));
     let out_free = cs.nodes.iter().find(|n| n.core.id == free_id).unwrap();
     assert!(out_free.version.is_open(), "free fn survives");
     let lf = out_free.core.locator.as_ref().unwrap();

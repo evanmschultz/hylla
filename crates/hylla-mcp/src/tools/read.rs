@@ -72,11 +72,14 @@ pub struct NodeFullOutput {
     /// for `code.*`/`doc.Section` nodes, whose text is reconstructible from
     /// the source file at `locator`'s range instead.
     pub content: Option<String>,
-    /// The version this row became current at.
-    pub version_start: i64,
+    /// The version this row became current at. The wire key stays
+    /// `version_start`: clients read that name.
+    #[serde(rename = "version_start")]
+    pub snapshot_start: i64,
     /// The version this row stopped being current at, or `None` if it is
-    /// still HEAD.
-    pub version_end: Option<i64>,
+    /// still HEAD. The wire key stays `version_end`.
+    #[serde(rename = "version_end")]
+    pub snapshot_end: Option<i64>,
     /// `enrichment_status` if this node has been enriched or marked
     /// ineligible, `None` if it hasn't reached the enrichment pipeline yet.
     pub enrichment_status: Option<String>,
@@ -153,8 +156,8 @@ impl HyllaServer {
                 end_line: l.end_line,
             }),
             content: node.core.content,
-            version_start: node.version.version_start.value(),
-            version_end: node.version.version_end.map(|v| v.value()),
+            snapshot_start: node.version.snapshot_start.value(),
+            snapshot_end: node.version.snapshot_end.map(|v| v.value()),
             structural_only: node.core.structural_only,
             summary: node
                 .enrichment
@@ -187,6 +190,37 @@ mod tests {
     use super::*;
     use crate::ScopeBinding;
     use crate::authority::{AuthorityBinding, VersionPin};
+
+    /// The wire keys of `NodeFullOutput` stay `version_start` / `version_end`
+    /// in the serialized value and in the published schema.
+    #[test]
+    fn node_full_output_keeps_its_wire_keys() {
+        let out = NodeFullOutput {
+            id: "n".to_owned(),
+            kind: "code.Function".to_owned(),
+            name: "f".to_owned(),
+            locator: None,
+            content: None,
+            snapshot_start: 3,
+            snapshot_end: Some(5),
+            enrichment_status: None,
+            summary: None,
+            structural_only: false,
+        };
+        let value = serde_json::to_value(&out).expect("serialize");
+        let object = value.as_object().expect("object");
+        assert_eq!(object["version_start"], 3);
+        assert_eq!(object["version_end"], 5);
+        assert!(!object.contains_key("snapshot_start"));
+        assert!(!object.contains_key("snapshot_end"));
+
+        let schema = serde_json::to_value(schemars::schema_for!(NodeFullOutput)).expect("schema");
+        let properties = schema["properties"].as_object().expect("properties");
+        assert!(properties.contains_key("version_start"));
+        assert!(properties.contains_key("version_end"));
+        assert!(!properties.contains_key("snapshot_start"));
+        assert!(!properties.contains_key("snapshot_end"));
+    }
 
     /// xxHash64-shaped `region_hash` a first-edit working advance anchors on.
     const REGION_HEX: &str = "ef46db3751d8e999";
@@ -281,8 +315,8 @@ mod tests {
         assert_eq!(out.id, target_id.to_string());
         assert_eq!(out.kind, "code.Function");
         assert_eq!(out.name, "DoThing");
-        assert_eq!(out.version_start, Snapshot::committed(1).unwrap().value());
-        assert_eq!(out.version_end, None);
+        assert_eq!(out.snapshot_start, Snapshot::committed(1).unwrap().value());
+        assert_eq!(out.snapshot_end, None);
     }
 
     #[tokio::test]
@@ -413,14 +447,14 @@ mod tests {
         assert_eq!(params.version_pin, None);
         let latest = server.run_node_full(params).await.expect("unpinned read");
         assert_eq!(latest.name, "New");
-        assert_eq!(latest.version_end, None, "only an open window answers");
+        assert_eq!(latest.snapshot_end, None, "only an open window answers");
 
         let explicit = server
             .run_node_full(params_at(&id.to_string(), &artifact, "@LATEST"))
             .await
             .expect("explicit @LATEST");
         assert_eq!(explicit.name, latest.name);
-        assert_eq!(explicit.version_start, latest.version_start);
+        assert_eq!(explicit.snapshot_start, latest.snapshot_start);
 
         let pinned = server
             .run_node_full(params_at(&id.to_string(), &artifact, "snapshot:1000000"))

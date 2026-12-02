@@ -197,7 +197,7 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
     assert_eq!(head.len(), 1, "only the promoted edge survives at HEAD");
     assert_eq!(head[0].to, id_of(&a, "keep"));
     assert_eq!(
-        head[0].version.version_start,
+        head[0].version.snapshot_start,
         Snapshot::committed(3).unwrap(),
         "re-stamped to committed(N+1)"
     );
@@ -400,7 +400,7 @@ async fn abandon_discards_working_nodes_and_edges_and_restores_head() {
         .await
         .expect("committed HEAD restored");
     assert_eq!(head.core.name.as_str(), "v0", "pre-edit content is HEAD");
-    assert_eq!(head.version.version_start, Snapshot::committed(2).unwrap());
+    assert_eq!(head.version.snapshot_start, Snapshot::committed(2).unwrap());
     assert!(
         head_edges(&store, &a).await.is_empty(),
         "no working edge left"
@@ -557,11 +557,11 @@ async fn clean_promote_then_abandon_resurrects_nothing() {
         .await
         .expect("HEAD");
     assert_eq!(head.core.name.as_str(), "v1", "edited content stays HEAD");
-    assert_eq!(head.version.version_start, Snapshot::committed(3).unwrap());
+    assert_eq!(head.version.snapshot_start, Snapshot::committed(3).unwrap());
     let head_e = head_edges(&store, &a).await;
     assert_eq!(head_e.len(), 1, "promoted edge remains at HEAD");
     assert_eq!(
-        head_e[0].version.version_start,
+        head_e[0].version.snapshot_start,
         Snapshot::committed(3).unwrap()
     );
 }

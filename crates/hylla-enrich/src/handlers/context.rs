@@ -33,7 +33,7 @@ use crate::plan::PlanError;
 use crate::policy::{Eligibility, EligibilityError, EligibilityPolicy, IneligibleReason};
 
 /// The minimal store port every `hylla-enrich::handlers` function needs:
-/// read one node, cursor-drain nodes/edges (SPEC §1.1.22 NO SILENT CAPS —
+/// read one node, cursor-drain nodes/edges (no silent caps —
 /// these mirror `hylla_storage::Storage`'s own unbounded stream shape), and
 /// the sole atomic write primitive.
 ///
@@ -102,7 +102,7 @@ where
         /// The id that resolved to nothing at the pin.
         id: NodeId,
     },
-    /// The TARGET node itself is not a valid enrichment target (DL-124) —
+    /// The TARGET node itself is not a valid enrichment target —
     /// distinct from [`HandlerError::Gate`], which is about the target's
     /// CHILDREN. Fail-loud on the write path for every ineligible reason (a
     /// summary on a bookkeeping/stub/substrate row is ungroundable noise); on
@@ -126,7 +126,7 @@ where
 }
 
 /// Whether `edge` is a structural containment edge — the sole
-/// [`EdgeFamily::Contains`] family (§4.1:672). Family-typed, so no string
+/// [`EdgeFamily::Contains`] family. Family-typed, so no string
 /// match: a `depends_on` verb can never be mistaken for containment.
 pub(crate) fn is_containment_edge(edge: &Edge) -> bool {
     edge.edge_family == EdgeFamily::Contains
@@ -227,7 +227,7 @@ async fn frontier_deps_bounded<S: EnrichmentStore>(
 /// Snapshot-bounded point read of ONE node — the `hylla-enrich` analogue of the
 /// MCP `read_node_at` (`hylla_mcp::tools::search::read_node_at`): drains the
 /// port's snapshot-honoring `nodes` stream under `at` + bound `scope`, matches
-/// `id`, and SKIPS working-band rows (`version_start.is_working()`), so a
+/// `id`, and SKIPS working-band rows (`snapshot_start.is_working()`), so a
 /// bounded read never surfaces another session's in-flight keystrokes even
 /// where an open working window straddles the pin. Why a stream+filter, not an
 /// indexed point read: the port exposes NO id filter on the snapshot-honoring
@@ -247,7 +247,7 @@ pub async fn read_node_at<S: EnrichmentStore>(
     });
     while let Some(node) = stream.next().await {
         let node = node.map_err(HandlerError::Store)?;
-        if &node.core.id == id && !node.version.version_start.is_working() {
+        if &node.core.id == id && !node.version.snapshot_start.is_working() {
             return Ok(node);
         }
     }
@@ -265,13 +265,13 @@ pub struct ChildStatus {
     pub name: SmolStr,
     /// The child's structural kind.
     pub kind: SmolStr,
-    /// The exact pinned row's `version_start`, retained for a subsequent
+    /// The exact pinned row's `snapshot_start`, retained for a subsequent
     /// [`hylla_storage::traits::EnrichmentChildAnchor`] without rereading HEAD.
-    pub version_start: Snapshot,
+    pub snapshot_start: Snapshot,
     /// The exact pinned row's content anchor, retained for a subsequent
     /// [`hylla_storage::traits::EnrichmentChildAnchor`] without rereading HEAD.
     pub content_fingerprint: HashHex,
-    /// Whether the child is a valid enrichment target at all (SPEC §4.14).
+    /// Whether the child is a valid enrichment target at all.
     pub eligibility: Eligibility,
     /// The child's current enrichment state, if any.
     pub enrichment: Option<Enrichment>,
@@ -289,7 +289,7 @@ fn child_status(
         id: node.core.id.clone(),
         name: node.core.name.clone(),
         kind: node.core.kind.clone(),
-        version_start: node.version.version_start,
+        snapshot_start: node.version.snapshot_start,
         content_fingerprint: node.core.content_fingerprint(),
         eligibility: policy.classify(&node.core)?,
         enrichment: node.enrichment,
@@ -401,8 +401,8 @@ fn piece_text<'a, S: EnrichmentStore>(
 /// (`children`, `summaries`, `ineligible`) from resolved [`ChildStatus`]es:
 /// a child counts as summarized only once it is BOTH eligible AND actually
 /// stamped `Enriched`; a child ineligible by policy, or explicitly stamped
-/// `EnrichmentIneligible`, goes into the ineligible set instead (SPEC §4.14
-/// "ineligible counts as satisfied" — see [`Eligibility::satisfies_containment`]).
+/// `EnrichmentIneligible`, goes into the ineligible set instead ("ineligible
+/// counts as satisfied" — see [`Eligibility::satisfies_containment`]).
 pub fn gate_inputs(
     children: &[ChildStatus],
 ) -> (Vec<NodeId>, HashMap<NodeId, &str>, HashSet<NodeId>) {
@@ -445,7 +445,7 @@ pub struct EnrichmentContext {
     /// The node being asked about.
     pub node: Node,
     /// The TARGET's own classification — so an agent sees "may I summarize
-    /// THIS node at all", not only its children's state (DL-124). A
+    /// THIS node at all", not only its children's state. A
     /// `Bookkeeping` target never reaches here (it is a fail-loud
     /// [`HandlerError::TargetIneligible`]); other ineligible kinds do, with
     /// their reason, keeping the view informative.
@@ -473,7 +473,7 @@ pub struct EnrichmentContext {
 /// the whole scope. The target node, its containment edges, AND each child are
 /// ALL read at the same pin (`at`), so the whole context view is a single
 /// consistent snapshot — a later-band node/edge/child never leaks into a
-/// bounded read (INV-201: a policy pins the bounds as fixed tool arguments the
+/// bounded read (a policy pins the bounds as fixed tool arguments the
 /// spawn cannot vary, so a pinned spawn reads only its pin).
 ///
 /// # Errors
@@ -769,7 +769,7 @@ mod tests {
     }
 
     /// What a type implements and what a barrel re-exports are waited on, so
-    /// their summaries are handed over as grounding (DL-398).
+    /// their summaries are handed over as grounding.
     #[tokio::test]
     async fn enrichment_context_carries_what_is_implemented_and_re_exported() {
         let storage = store().await;
@@ -865,8 +865,8 @@ mod tests {
         assert!(by_id[&summarized_child.core.id].enrichment.is_some());
         assert!(by_id[&unsummarized_child.core.id].enrichment.is_none());
         assert_eq!(
-            by_id[&summarized_child.core.id].version_start,
-            summarized_child.version.version_start
+            by_id[&summarized_child.core.id].snapshot_start,
+            summarized_child.version.snapshot_start
         );
         assert_eq!(
             by_id[&summarized_child.core.id].content_fingerprint,
@@ -1034,7 +1034,7 @@ mod tests {
         assert!(matches!(err, HandlerError::NotFound { .. }));
     }
 
-    /// DL-124: a `registry.SlotAnchor` TARGET is a fail-loud typed refusal
+    /// A `registry.SlotAnchor` TARGET is a fail-loud typed refusal
     /// (never an empty-looking context view), while a legitimate contentless
     /// `doc.Doc` root at the same pin still resolves and reports itself
     /// `Summarizable`.

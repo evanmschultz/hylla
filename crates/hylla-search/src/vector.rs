@@ -231,7 +231,7 @@ mod tests {
         node.core.veracity = veracity;
         let id = node.core.id.clone();
         let fingerprint = node.core.content_fingerprint();
-        let version_start = node.version.version_start;
+        let snapshot_start = node.version.snapshot_start;
         storage
             .apply(make_changeset(scope.clone(), vec![node]))
             .await
@@ -242,7 +242,7 @@ mod tests {
             vec![EmbeddingWrite {
                 node_id: id.clone(),
                 facet: EmbeddingFacet::Content,
-                expected_version_start: version_start,
+                expected_snapshot_start: snapshot_start,
                 expected_content_fingerprint: fingerprint,
                 outcome: EmbeddingOutcome::Embedded(vector),
             }],
@@ -771,7 +771,7 @@ mod tests {
             "fixture id == upsert target"
         );
         let fingerprint = node.core.content_fingerprint();
-        let snapshot = node.version.version_start;
+        let snapshot = node.version.snapshot_start;
         dyn_storage
             .apply(make_changeset(scope.clone(), vec![node]))
             .await
@@ -785,7 +785,7 @@ mod tests {
             vec![EmbeddingWrite {
                 node_id: id.clone(),
                 facet: EmbeddingFacet::Content,
-                expected_version_start: snapshot,
+                expected_snapshot_start: snapshot,
                 expected_content_fingerprint: fingerprint,
                 outcome: EmbeddingOutcome::Embedded(embedding.clone()),
             }],
@@ -836,7 +836,7 @@ mod tests {
         let mut node_v2 = make_node(&artifact, "thing", 2);
         node_v2.core.content = Some("eligible search embedding content v2".to_string());
         let fingerprint_v2 = node_v2.core.content_fingerprint();
-        let snapshot_v2 = node_v2.version.version_start;
+        let snapshot_v2 = node_v2.version.snapshot_start;
         dyn_storage
             .apply(make_changeset(scope.clone(), vec![node_v2]))
             .await
@@ -847,7 +847,7 @@ mod tests {
             vec![EmbeddingWrite {
                 node_id: id.clone(),
                 facet: EmbeddingFacet::Content,
-                expected_version_start: snapshot_v2,
+                expected_snapshot_start: snapshot_v2,
                 expected_content_fingerprint: fingerprint_v2,
                 outcome: EmbeddingOutcome::Embedded(superseding),
             }],

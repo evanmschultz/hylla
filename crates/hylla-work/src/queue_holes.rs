@@ -272,13 +272,13 @@ fn first_and_latest(history: &[Node]) -> CardRows<'_> {
         let id = &row.core.id;
         if first
             .get(id)
-            .is_none_or(|old| old.version.version_start > row.version.version_start)
+            .is_none_or(|old| old.version.snapshot_start > row.version.snapshot_start)
         {
             first.insert(id.clone(), row);
         }
         if last
             .get(id)
-            .is_none_or(|old| old.version.version_start < row.version.version_start)
+            .is_none_or(|old| old.version.snapshot_start < row.version.snapshot_start)
         {
             last.insert(id.clone(), row);
         }
@@ -400,7 +400,7 @@ impl WorkGraph {
             if row.core.kind.as_str() == WorkNodeKind::Card.as_str()
                 && latest
                     .get(&row.core.id)
-                    .is_none_or(|old| old.version.version_start < row.version.version_start)
+                    .is_none_or(|old| old.version.snapshot_start < row.version.snapshot_start)
             {
                 latest.insert(row.core.id.clone(), row);
             }

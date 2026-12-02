@@ -312,8 +312,8 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
         for pair in history.windows(2) {
             let (old, new) = (&pair[0], &pair[1]);
             assert_eq!(
-                old.window.version_end,
-                Some(new.window.version_start),
+                old.window.snapshot_end,
+                Some(new.window.snapshot_start),
                 "move {} -> {} on {card}: old window must close where the new opens",
                 old.column,
                 new.column

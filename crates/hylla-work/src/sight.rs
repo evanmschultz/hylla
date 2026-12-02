@@ -366,13 +366,13 @@ impl WorkGraph {
                 a.from.as_str(),
                 a.to.as_str(),
                 &a.relation_kind,
-                a.version.version_start,
+                a.version.snapshot_start,
             )
                 .cmp(&(
                     b.from.as_str(),
                     b.to.as_str(),
                     &b.relation_kind,
-                    b.version.version_start,
+                    b.version.snapshot_start,
                 ))
         });
         edges.dedup_by(|a, b| a == b);

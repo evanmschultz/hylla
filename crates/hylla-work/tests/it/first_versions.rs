@@ -96,7 +96,7 @@ async fn first_versions_are_the_created_ones_including_deleted_nodes() {
     assert_eq!(kept_first.node.column.as_deref(), Some("todo"));
     assert_eq!(first[&gone.id].node.author.as_str(), "orch");
     assert!(
-        first[&gone.id].window.version_start > kept_first.window.version_start,
+        first[&gone.id].window.snapshot_start > kept_first.window.snapshot_start,
         "created after"
     );
 }

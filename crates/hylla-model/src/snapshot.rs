@@ -1,8 +1,8 @@
 //! Real time-travel snapshots: a monotonic [`Snapshot`] number and the
-//! [`SnapshotWindow`] that models the `(version_start, version_end)` lineage
+//! [`SnapshotWindow`] that models the `(snapshot_start, snapshot_end)` lineage
 //! spine.
 //!
-//! The Go MVP carried a `version_end`/open-end column on every row and
+//! The Go MVP carried a `snapshot_end`/open-end column on every row and
 //! filtered every query by it, but no write path ever closed a window —
 //! history rows never physically existed. The locked ruling for this rebuild is REAL
 //! time-travel: window-closing happens inside the atomic `apply()` (owned by
@@ -19,9 +19,9 @@
 //! sorts strictly after committed band `N` and strictly before band `N+1`
 //! without minting a new committed integer per keystroke (the bug that caused
 //! the Go G3/G5 tar pit). [`Snapshot::promote`] collapses a working snapshot to
-//! committed band `N+1` at commit time. DB column names stay `version_start`/
-//! `version_end` (byte-identical schema) — the encoding lives in the value, not
-//! the column name. Constructors are ADDITIVE: [`Snapshot::new`] stays a raw
+//! committed band `N+1` at commit time. The DB columns are `snapshot_start`/
+//! `snapshot_end`, the same names as the window fields — the encoding lives in
+//! the value, not the column name. Constructors are ADDITIVE: [`Snapshot::new`] stays a raw
 //! passthrough so existing unscaled call sites keep their semantics until
 //! scaling is adopted per-subsystem in later units.
 
@@ -207,10 +207,10 @@ impl Snapshot {
     }
 }
 
-/// A half-open snapshot window `[version_start, version_end)` — the unit of
-/// real bi-temporal history. Field names mirror the byte-identical DB columns.
+/// A half-open snapshot window `[snapshot_start, snapshot_end)` — the unit of
+/// real bi-temporal history. Field names mirror the DB columns.
 ///
-/// `version_end = None` means the window is currently open (this is the HEAD
+/// `snapshot_end = None` means the window is currently open (this is the HEAD
 /// state for its key); closing a window records the snapshot at which it
 /// stopped being current, so a later `as_of` read can select the row
 /// whose window contained the requested snapshot instead of only ever seeing
@@ -218,49 +218,53 @@ impl Snapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotWindow {
     /// The snapshot at which this row became current.
-    pub version_start: Snapshot,
+    // The serialized keys stay `version_start` / `version_end`: the names
+    // clients and saved rows read.
+    #[serde(rename = "version_start")]
+    pub snapshot_start: Snapshot,
     /// The snapshot at which this row stopped being current, or `None` if it
     /// is still open (HEAD).
-    pub version_end: Option<Snapshot>,
+    #[serde(rename = "version_end")]
+    pub snapshot_end: Option<Snapshot>,
 }
 
 impl SnapshotWindow {
-    /// Opens a new window starting at `version_start` with no end (HEAD).
-    pub fn open(version_start: Snapshot) -> Self {
+    /// Opens a new window starting at `snapshot_start` with no end (HEAD).
+    pub fn open(snapshot_start: Snapshot) -> Self {
         Self {
-            version_start,
-            version_end: None,
+            snapshot_start,
+            snapshot_end: None,
         }
     }
 
-    /// True when this window has no `version_end` yet (it is HEAD).
+    /// True when this window has no `snapshot_end` yet (it is HEAD).
     pub fn is_open(&self) -> bool {
-        self.version_end.is_none()
+        self.snapshot_end.is_none()
     }
 
-    /// Closes an open window at `version_end`, enforcing the forward-only
+    /// Closes an open window at `snapshot_end`, enforcing the forward-only
     /// invariant: a window may only close at a snapshot strictly after the
     /// one it started at. Returns a new closed window rather than mutating
     /// in place — window-closing is a state transition, not a field tweak.
     ///
     /// # Errors
-    /// Returns [`ModelError::NonForwardVersion`] if `version_end` is not
-    /// strictly forward of `version_start`.
-    pub fn close(self, version_end: Snapshot) -> Result<Self, ModelError> {
-        if !version_end.is_forward_from(self.version_start) {
+    /// Returns [`ModelError::NonForwardVersion`] if `snapshot_end` is not
+    /// strictly forward of `snapshot_start`.
+    pub fn close(self, snapshot_end: Snapshot) -> Result<Self, ModelError> {
+        if !snapshot_end.is_forward_from(self.snapshot_start) {
             return Err(ModelError::NonForwardVersion {
-                start: self.version_start.value(),
-                end: version_end.value(),
+                start: self.snapshot_start.value(),
+                end: snapshot_end.value(),
             });
         }
         Ok(Self {
-            version_start: self.version_start,
-            version_end: Some(version_end),
+            snapshot_start: self.snapshot_start,
+            snapshot_end: Some(snapshot_end),
         })
     }
 
-    /// Validates a window at the WRITE boundary: `version_start` must be
-    /// non-negative, and a closed window's `version_end` must be strictly
+    /// Validates a window at the WRITE boundary: `snapshot_start` must be
+    /// non-negative, and a closed window's `snapshot_end` must be strictly
     /// forward of its start. The pub-field/struct-literal/serde-deserialize
     /// construction paths bypass [`SnapshotWindow::open`]/[`SnapshotWindow::close`]
     /// entirely — this is the single check that rides [`crate::ChangeSet::validate`]
@@ -274,43 +278,43 @@ impl SnapshotWindow {
     /// rows and must tolerate legacy raw/band-0 shapes — fail-loud
     /// belongs at the write boundary, read tolerance of history is ratified.
     ///
-    /// `end > start >= 0` transitively bans a negative `version_end`, so no
+    /// `end > start >= 0` transitively bans a negative `snapshot_end`, so no
     /// separate below-zero-end arm is needed.
     ///
     /// # Errors
-    /// [`ModelError::NegativeSnapshot`] if `version_start < 0` (covers
-    /// `i64::MIN`); [`ModelError::NonForwardVersion`] if `version_end` is
-    /// `Some` and not strictly forward of `version_start`.
+    /// [`ModelError::NegativeSnapshot`] if `snapshot_start < 0` (covers
+    /// `i64::MIN`); [`ModelError::NonForwardVersion`] if `snapshot_end` is
+    /// `Some` and not strictly forward of `snapshot_start`.
     pub fn validate(&self) -> Result<(), ModelError> {
-        if self.version_start.value() < 0 {
+        if self.snapshot_start.value() < 0 {
             return Err(ModelError::NegativeSnapshot {
-                value: self.version_start.value(),
+                value: self.snapshot_start.value(),
             });
         }
-        if let Some(end) = self.version_end
-            && !end.is_forward_from(self.version_start)
+        if let Some(end) = self.snapshot_end
+            && !end.is_forward_from(self.snapshot_start)
         {
             return Err(ModelError::NonForwardVersion {
-                start: self.version_start.value(),
+                start: self.snapshot_start.value(),
                 end: end.value(),
             });
         }
         Ok(())
     }
 
-    /// Whether `v` falls inside this window: `version_start <= v` and, if
-    /// closed, `v < version_end`. This is the predicate an `as_of`
+    /// Whether `v` falls inside this window: `snapshot_start <= v` and, if
+    /// closed, `v < snapshot_end`. This is the predicate an `as_of`
     /// (`crate::SnapshotPredicate::At`) read applies to select the
     /// historically-correct row.
     pub fn contains(&self, v: Snapshot) -> bool {
-        v >= self.version_start && self.version_end.is_none_or(|end| v < end)
+        v >= self.snapshot_start && self.snapshot_end.is_none_or(|end| v < end)
     }
 
-    /// True when this window has a `version_end`: the exact opposite of
+    /// True when this window has a `snapshot_end`: the exact opposite of
     /// [`SnapshotWindow::is_open`]. It reads the end only, so it says nothing
     /// about where the end stands against the start.
     pub fn is_closed(&self) -> bool {
-        self.version_end.is_some()
+        self.snapshot_end.is_some()
     }
 
     /// The last snapshot this window was stamped at: its end when it is
@@ -319,30 +323,30 @@ impl SnapshotWindow {
     /// It is the end, not the later of the two bounds: a stored window whose
     /// end stands below its start still gives its end.
     pub fn last_stamp(&self) -> Snapshot {
-        self.version_end.unwrap_or(self.version_start)
+        self.snapshot_end.unwrap_or(self.snapshot_start)
     }
 
     /// True when this window is open and started exactly at `at`. A closed
     /// window gives `false` whatever its start.
     pub fn opened_at(&self, at: Snapshot) -> bool {
-        self.version_start == at && self.version_end.is_none()
+        self.snapshot_start == at && self.snapshot_end.is_none()
     }
 
     /// True when this window is closed and its end is exactly `at`. It reads
     /// the end only.
     pub fn ends_at(&self, at: Snapshot) -> bool {
-        self.version_end == Some(at)
+        self.snapshot_end == Some(at)
     }
 
     /// True when this window started at or before `at`: the start half of
     /// [`SnapshotWindow::contains`], with no test of the end.
     pub fn started_by(&self, at: Snapshot) -> bool {
-        self.version_start <= at
+        self.snapshot_start <= at
     }
 
     /// True when this window started strictly before `at`.
     pub fn started_before(&self, at: Snapshot) -> bool {
-        self.version_start < at
+        self.snapshot_start < at
     }
 
     /// The end of this window when it closed at or before `at`, else `None`.
@@ -351,7 +355,7 @@ impl SnapshotWindow {
     /// already `false`: a window that ends at `at` is closed by `at` and does
     /// not contain it. It reads the end only, with no test of the start.
     pub fn closed_by(&self, at: Snapshot) -> Option<Snapshot> {
-        self.version_end.filter(|end| *end <= at)
+        self.snapshot_end.filter(|end| *end <= at)
     }
 }
 
@@ -372,7 +376,7 @@ mod tests {
     fn open_window_has_no_end_and_is_open() {
         let w = SnapshotWindow::open(Snapshot::new(1));
         assert!(w.is_open());
-        assert_eq!(w.version_end, None);
+        assert_eq!(w.snapshot_end, None);
     }
 
     #[test]
@@ -381,7 +385,7 @@ mod tests {
             .close(Snapshot::new(2))
             .expect("forward close");
         assert!(!w.is_open());
-        assert_eq!(w.version_end, Some(Snapshot::new(2)));
+        assert_eq!(w.snapshot_end, Some(Snapshot::new(2)));
     }
 
     #[test]
@@ -469,8 +473,8 @@ mod tests {
     /// one whose end stands at or below its start, as a stored row may.
     fn raw_window(start: i64, end: Option<i64>) -> SnapshotWindow {
         SnapshotWindow {
-            version_start: Snapshot::new(start),
-            version_end: end.map(Snapshot::new),
+            snapshot_start: Snapshot::new(start),
+            snapshot_end: end.map(Snapshot::new),
         }
     }
 
@@ -771,8 +775,8 @@ mod tests {
     fn window_validate_rejects_end_equal_start() {
         // Struct-literal bypasses close()'s guard; validate() must still reject.
         let w = SnapshotWindow {
-            version_start: Snapshot::new(5),
-            version_end: Some(Snapshot::new(5)),
+            snapshot_start: Snapshot::new(5),
+            snapshot_end: Some(Snapshot::new(5)),
         };
         assert_eq!(
             w.validate().unwrap_err(),
@@ -783,8 +787,8 @@ mod tests {
     #[test]
     fn window_validate_rejects_end_before_start() {
         let w = SnapshotWindow {
-            version_start: Snapshot::new(5),
-            version_end: Some(Snapshot::new(3)),
+            snapshot_start: Snapshot::new(5),
+            snapshot_end: Some(Snapshot::new(3)),
         };
         assert_eq!(
             w.validate().unwrap_err(),
@@ -795,8 +799,8 @@ mod tests {
     #[test]
     fn window_validate_rejects_negative_start() {
         let w = SnapshotWindow {
-            version_start: Snapshot::new(-1),
-            version_end: None,
+            snapshot_start: Snapshot::new(-1),
+            snapshot_end: None,
         };
         assert_eq!(
             w.validate().unwrap_err(),
@@ -809,8 +813,8 @@ mod tests {
         // i64::MIN is the extreme negative — the sign guard, not any arithmetic,
         // catches it (no `-start` that would overflow).
         let w = SnapshotWindow {
-            version_start: Snapshot::new(i64::MIN),
-            version_end: None,
+            snapshot_start: Snapshot::new(i64::MIN),
+            snapshot_end: None,
         };
         assert_eq!(
             w.validate().unwrap_err(),
@@ -828,12 +832,42 @@ mod tests {
         let back: Snapshot = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, s);
 
-        // Window is a struct keyed by the byte-identical DB column names.
+        // The window serializes under its wire names, not its field names.
         let w = SnapshotWindow {
-            version_start: Snapshot(1),
-            version_end: Some(Snapshot(3)),
+            snapshot_start: Snapshot(1),
+            snapshot_end: Some(Snapshot(3)),
         };
         let wj = serde_json::to_string(&w).expect("serialize window");
         assert_eq!(wj, r#"{"version_start":1,"version_end":3}"#);
+    }
+
+    #[test]
+    fn window_wire_keeps_the_version_names_and_reads_them_back() {
+        let cases = [
+            (
+                "open",
+                raw_window(1, None),
+                r#"{"version_start":1,"version_end":null}"#,
+            ),
+            (
+                "closed",
+                raw_window(1, Some(3)),
+                r#"{"version_start":1,"version_end":3}"#,
+            ),
+        ];
+        for (name, window, wire) in cases {
+            assert_eq!(
+                serde_json::to_string(&window).expect("serialize"),
+                wire,
+                "{name}"
+            );
+            let back: SnapshotWindow = serde_json::from_str(wire).expect("deserialize");
+            assert_eq!(back, window, "{name}");
+        }
+        // The field names are not accepted on the wire yet.
+        assert!(
+            serde_json::from_str::<SnapshotWindow>(r#"{"snapshot_start":1,"snapshot_end":3}"#)
+                .is_err()
+        );
     }
 }

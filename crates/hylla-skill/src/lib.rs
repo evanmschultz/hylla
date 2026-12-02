@@ -1,4 +1,4 @@
-//! Skill graph-pull primitive for Hylla (SPEC §1.1.20).
+//! Skill graph-pull primitive for Hylla.
 //!
 //! Hylla is a deterministic PROVIDER, never an agent harness: a skill
 //! returns a bounded [`group::GraphGroup`], any [`Finding`]s observed while
@@ -27,8 +27,8 @@ pub use scope::{ScopeError, ScopeProvider, ScopeRegistry};
 pub use skilldef::{SkillDef, SkillDefError};
 pub use suggest::{SuggestedNext, suggest_next};
 
-/// The cap on how many [`Finding`]s a single skill run may return (DL-56
-/// token-bounded output, SPEC §1.1.22 NO SILENT CAPS).
+/// The cap on how many [`Finding`]s a single skill run may return
+/// (token-bounded output, no silent caps).
 ///
 /// A check-pack over a large corpus can emit thousands of findings; an
 /// unbounded list would blow the MCP response token budget. When the collected
@@ -54,11 +54,11 @@ pub struct SourceLocation {
 }
 
 /// One observation surfaced during a skill run — either a walk-time note or a
-/// located, reason-carrying result from a composed graph-check (DL-56).
+/// located, reason-carrying result from a composed graph-check.
 ///
 /// `reasons` + `source_location` make a check finding FALSIFIABLE (why it fired
 /// and where to look), never a verdict — the consuming harness decides what it
-/// means (provider-not-decider, §1.1.20). `message` is the one-line headline
+/// means (provider-not-decider). `message` is the one-line headline
 /// (a check's rule id, or a plain walk observation); `check` names the check
 /// that produced it (empty for a non-check observation) so a multi-check pack's
 /// findings stay attributable.
@@ -89,7 +89,7 @@ pub struct Finding {
 #[derive(Debug, Error)]
 pub enum CheckRunError {
     /// The skill def named a check no registry entry provides. Fail-loud at
-    /// the RUN boundary (DL-56 FORK-B) — never a silent skip, so a typo'd or
+    /// the RUN boundary — never a silent skip, so a typo'd or
     /// out-of-spawn check name is caught the moment it would have run.
     #[error("no registered check named `{name}`")]
     UnknownCheck {
@@ -109,7 +109,7 @@ pub enum CheckRunError {
 }
 
 /// The name→check lookup + run seam a skill's check-pack resolves against
-/// (DL-56 FORK-A). A PORT trait: `hylla-skill` declares it provider-pure (no
+/// A PORT trait: `hylla-skill` declares it provider-pure (no
 /// dependency on `hylla-checks`), and a concrete registry (the MCP wiring's
 /// `Tier2CheckRegistry`) supplies the actual `GraphCheck` impls. A real seam —
 /// the tier-2 pack today, further packs planned.
@@ -125,7 +125,7 @@ pub trait CheckRegistry: Send + Sync {
     /// loud [`CheckRunError::UnknownCheck`] up front, so the
     /// [`MAX_SKILL_FINDINGS`] cap can never MASK a later unknown check by
     /// short-circuiting the collection loop before that check would have run
-    /// (DL-56 FORK-B hole). Cheap + side-effect-free (no graph read), unlike
+    /// (a typo'd name must not slip past the run boundary). Cheap + side-effect-free (no graph read), unlike
     /// [`Self::run_check`].
     fn contains(&self, name: &str) -> bool;
 
@@ -213,14 +213,14 @@ pub enum SkillError<E: std::error::Error + Send + Sync + 'static> {
 /// rather than the skill def itself — see [`SkillDef`]'s doc for why a skill
 /// def carries policy, not identity.
 ///
-/// `at` is the resolved authority pin (INV-201): the MCP tool passes the
+/// `at` is the resolved authority pin: the MCP tool passes the
 /// snapshot its call-authority resolves to, so EVERY edge the walk traverses
 /// is bounded to that snapshot — a pin-N skill cannot reach a node an N+1
 /// edge would add. `None` = HEAD (the unbounded/manual CLI path).
 ///
 /// This is the no-checks convenience: it delegates to
 /// [`run_skill_with_checks`] with a [`NoChecks`] registry. A skill def with an
-/// empty `checks` list is therefore byte-identical to the pre-DL-56 behavior;
+/// empty `checks` list is therefore byte-identical to the behavior without a check-pack;
 /// a skill def that DOES name a check but is run through this (registry-less)
 /// path fails loud with [`CheckRunError::UnknownCheck`] rather than silently
 /// skipping it (FORK-B) — the manual CLI path that wants checks calls
@@ -238,13 +238,13 @@ pub async fn run_skill<S: GraphSource>(
     run_skill_with_checks(source, scopes, skill_def, seeds, at, &NoChecks).await
 }
 
-/// Runs `skill_def` AND its composed check-pack (`skill_def.checks`, DL-56),
+/// Runs `skill_def` AND its composed check-pack (`skill_def.checks`),
 /// resolving check names against `checks`.
 ///
 /// The bounded pull is unchanged from [`run_skill`]; after it, each named check
 /// runs against `checks` over the resolved scope and its findings are collected
 /// into [`SkillResult::findings`] — ALONGSIDE the group + suggested_next, never
-/// a verdict (§1.1.20). Fail-loud on an unknown/failed check (FORK-B). Findings
+/// a verdict. Fail-loud on an unknown/failed check. Findings
 /// are token-bounded at [`MAX_SKILL_FINDINGS`]; hitting the cap truncates and is
 /// REPORTED in `unknowns` (NO SILENT CAPS).
 ///
@@ -447,7 +447,7 @@ mod tests {
         artifact: &ArtifactRef,
         from: &hylla_model::Node,
         to: &hylla_model::Node,
-        version_start: Snapshot,
+        snapshot_start: Snapshot,
     ) -> Edge {
         Edge {
             from: from.core.id.clone(),
@@ -460,7 +460,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
-            version: SnapshotWindow::open(version_start),
+            version: SnapshotWindow::open(snapshot_start),
         }
     }
 

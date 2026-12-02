@@ -20,7 +20,7 @@
 //! a non-member drops with it.
 //!
 //! The pin is ONE instant. A range comparator selects every historical row by
-//! `version_start`, so it would resurrect retired nodes and sum one weight per
+//! `snapshot_start`, so it would resurrect retired nodes and sum one weight per
 //! re-stated edge; it is refused, never answered.
 //!
 //! A self-edge (a recursive `calls`) is always dropped and counted, whatever

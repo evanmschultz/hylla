@@ -135,7 +135,7 @@ pub(crate) fn upsert(
 pub(crate) fn concept_sense_node(
     sense_id: &ConceptSenseId,
     concept: &Concept,
-    version_start: Snapshot,
+    snapshot_start: Snapshot,
 ) -> Node {
     Node {
         core: NodeCore {
@@ -151,7 +151,7 @@ pub(crate) fn concept_sense_node(
             split_label: None,
             structural_only: false,
         },
-        version: SnapshotWindow::open(version_start),
+        version: SnapshotWindow::open(snapshot_start),
         enrichment: None,
     }
 }
@@ -534,7 +534,7 @@ mod tests {
         assert_eq!(node.core.scope, Scope::Corpus);
         assert_eq!(node.core.name.as_str(), "binary-search");
         assert_eq!(node.core.content.as_deref(), Some(canonical_id.as_str()));
-        assert_eq!(node.version.version_start, REFINE_VERSION);
+        assert_eq!(node.version.snapshot_start, REFINE_VERSION);
         assert!(node.version.is_open());
         node.validate().expect("alias node validates");
     }
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(edge.to, canonical_id.into_node_id());
         assert_eq!(edge.edge_family, EdgeFamily::DependsOn);
         assert_eq!(edge.relation_kind.as_deref(), Some("alias-of"));
-        assert_eq!(edge.version.version_start, REFINE_VERSION);
+        assert_eq!(edge.version.snapshot_start, REFINE_VERSION);
         // Refine provenance is an <algo>@<semver>, never the human ceiling.
         assert_ne!(edge.algo_provenance.as_str(), HUMAN_CURATED_PROVENANCE);
         edge.validate().expect("alias-of edge validates");

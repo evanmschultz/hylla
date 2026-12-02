@@ -92,9 +92,9 @@ async fn a_free_standing_card_moves_links_and_is_answered_and_history_shows_it()
     let uuids: std::collections::BTreeSet<_> = history.iter().map(|v| v.node.uuid).collect();
     assert_eq!(uuids.len(), 4, "every version carries its own uuid");
     assert_eq!(history[3].node.uuid, linked.uuid);
-    assert!(history[..3].iter().all(|v| v.window.version_end.is_some()));
+    assert!(history[..3].iter().all(|v| v.window.snapshot_end.is_some()));
     assert!(
-        history[3].window.version_end.is_none(),
+        history[3].window.snapshot_end.is_none(),
         "last version is HEAD"
     );
 

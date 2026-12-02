@@ -72,7 +72,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
     EmbeddingWrite {
         node_id: node.core.id.clone(),
         facet: EmbeddingFacet::Content,
-        expected_version_start: node.version.version_start,
+        expected_snapshot_start: node.version.snapshot_start,
         expected_content_fingerprint: node.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(probe_vec()),
     }
@@ -82,7 +82,7 @@ fn second_conn(path: &std::path::Path) -> rusqlite::Connection {
     rusqlite::Connection::open(path).expect("second connection")
 }
 
-/// Every `(version_start, version_end)` embedding window stored for `id`,
+/// Every `(snapshot_start, snapshot_end)` embedding window stored for `id`,
 /// oldest first — the shape the leak is visible in: an OPEN window carrying
 /// `None` where the committing snapshot was required.
 async fn embedding_windows(path: &std::path::Path, id: &NodeId) -> Vec<(i64, Option<i64>)> {
@@ -165,7 +165,7 @@ async fn committed_structural_cas_close_retires_the_embedding_window() {
             changeset(&a, vec![closed, replacement]),
             CasExpectation {
                 node_id: doomed.core.id.clone(),
-                expected_version_start: c1,
+                expected_snapshot_start: c1,
                 intent: CasIntent::Structural {
                     expected_region_hash: HashHex::parse(REGION_A).expect("region hash"),
                 },

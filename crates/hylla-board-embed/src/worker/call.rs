@@ -646,7 +646,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     ) -> Step<()> {
         let failure = PieceFailure {
             node_id: piece.waiting.node_id.clone(),
-            version_start: piece.waiting.version_start,
+            snapshot_start: piece.waiting.snapshot_start,
             fingerprint: piece.fingerprint.clone(),
             error,
             retry_in_ms,

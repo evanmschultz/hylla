@@ -110,7 +110,7 @@ async fn fixture_on_declaration(
                 writes: vec![hylla_storage::EmbeddingWrite {
                     node_id: node.core.id.clone(),
                     facet: hylla_model::EmbeddingFacet::Content,
-                    expected_version_start: Snapshot::committed(1).unwrap(),
+                    expected_snapshot_start: Snapshot::committed(1).unwrap(),
                     expected_content_fingerprint: node.core.content_fingerprint(),
                     outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
                 }],

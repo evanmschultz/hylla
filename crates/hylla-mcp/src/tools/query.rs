@@ -679,7 +679,7 @@ mod tests {
             vec![EmbeddingWrite {
                 node_id: meaning.core.id.clone(),
                 facet: EmbeddingFacet::Content,
-                expected_version_start: meaning.version.version_start,
+                expected_snapshot_start: meaning.version.snapshot_start,
                 expected_content_fingerprint: meaning.core.content_fingerprint(),
                 outcome: EmbeddingOutcome::Embedded(crate::testing::expected_vector()),
             }],

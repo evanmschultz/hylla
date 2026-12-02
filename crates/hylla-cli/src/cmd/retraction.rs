@@ -91,7 +91,7 @@ pub struct RetractionForwardConflictReport {
     pub doi: String,
     /// The paper root node whose HEAD blocked the write.
     pub node_id: String,
-    /// The paper root's current open-row `version_start` (packed `i64`).
+    /// The paper root's current open-row `snapshot_start` (packed `i64`).
     pub head_snapshot: i64,
     /// The run's target veracity-write snapshot (packed `i64`).
     pub target_snapshot: i64,
@@ -118,7 +118,7 @@ pub struct RetractionWorkingBandConflictReport {
     pub doi: String,
     /// The working-band paper root node.
     pub node_id: String,
-    /// The paper root's working-band open-row `version_start` (packed `i64`).
+    /// The paper root's working-band open-row `snapshot_start` (packed `i64`).
     pub head_snapshot: i64,
 }
 
@@ -132,7 +132,7 @@ pub struct RetractionWorkingBandConflictReport {
 /// # Secrets
 /// `detail` is safe to echo because no caller text reaches it. `reject_working_clobber`
 /// (hylla-storage-sqlite `apply.rs`) builds it from a COMPILED `kind` literal, the
-/// stored node-id column, the `version_start` `i64`, and a `ClobberRemedy` Display
+/// stored node-id column, the `snapshot_start` `i64`, and a `ClobberRemedy` Display
 /// literal; the ingest side copies that string unchanged. A secret would have to be
 /// a node id or a snapshot integer to ride here.
 #[derive(Debug, Serialize, PartialEq, Eq)]

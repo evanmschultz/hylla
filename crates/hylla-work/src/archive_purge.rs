@@ -578,12 +578,12 @@ impl WorkGraph {
                     },
                     CasExpectation {
                         node_id: id.clone(),
-                        expected_version_start: row.version.version_start,
+                        expected_snapshot_start: row.version.snapshot_start,
                         intent: CasIntent::Retire {
                             anchors: BTreeMap::from([(
                                 id.clone(),
                                 RetireAnchor {
-                                    expected_version_start: row.version.version_start,
+                                    expected_snapshot_start: row.version.snapshot_start,
                                     expected_content_hash: row.core.content_fingerprint(),
                                 },
                             )]),
@@ -728,7 +728,7 @@ impl WorkGraph {
                 (
                     row.core.id.clone(),
                     RetireAnchor {
-                        expected_version_start: row.version.version_start,
+                        expected_snapshot_start: row.version.snapshot_start,
                         expected_content_hash: row.core.content_fingerprint(),
                     },
                 )
@@ -780,7 +780,7 @@ impl WorkGraph {
                     },
                     CasExpectation {
                         node_id: first.core.id.clone(),
-                        expected_version_start: first.version.version_start,
+                        expected_snapshot_start: first.version.snapshot_start,
                         intent: CasIntent::Retire {
                             anchors: anchors.clone(),
                             absent: plan.draft_absent.clone(),

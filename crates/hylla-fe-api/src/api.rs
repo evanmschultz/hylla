@@ -1357,7 +1357,7 @@ impl FeApi for LiveFeApi {
         // Whole-store dashboard = current HEAD, all open rows (incl any open
         // working-band). `graph_stats` is snapshot-bounded; `At(i64::MAX)`
         // selects exactly the open-window rows, since a closed row's
-        // `version_end` is never past `i64::MAX`. A per-artifact pinned
+        // `snapshot_end` is never past `i64::MAX`. A per-artifact pinned
         // dashboard is a separate FE surface, not this whole-store one.
         if let Some(scope) = &scope {
             checked_scope(scope)?;
@@ -2159,8 +2159,8 @@ mod tests {
             let node = node.expect("history row");
             rows.push((
                 node.core.id.to_string(),
-                node.version.version_start.value(),
-                node.version.version_end.map(Snapshot::value),
+                node.version.snapshot_start.value(),
+                node.version.snapshot_end.map(Snapshot::value),
             ));
         }
         rows.sort();
@@ -2581,7 +2581,7 @@ mod tests {
             let artifact = artifact();
             let scope = Scope::Artifact(artifact.clone());
             // Committed band + open windows: the inequality arms read
-            // committed-only and select on `version_start`.
+            // committed-only and select on `snapshot_start`.
             let mut hot = node(&artifact, "hot.rs", "code.Function", "fearmterm");
             hot.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
             let mut cold = node(&artifact, "cold.rs", "code.Function", "fearmterm");
@@ -3091,7 +3091,7 @@ mod tests {
         let mut saw_node = false;
         while let Some(node) = node_stream.next().await {
             saw_node = true;
-            let vs = node.unwrap().version.version_start.value();
+            let vs = node.unwrap().version.snapshot_start.value();
             assert!(
                 Snapshot::new(vs).is_committed(),
                 "node {vs} on a committed boundary"
@@ -3559,7 +3559,7 @@ mod tests {
         storage
             .advance_working(WorkingAdvance {
                 node: edited,
-                expected_snapshot: original.version.version_start,
+                expected_snapshot: original.version.snapshot_start,
                 expected_region_hash: original.core.locator.clone().unwrap().region_hash,
             })
             .await
@@ -5455,7 +5455,7 @@ mod tests {
             .map(|n| hylla_storage::EmbeddingWrite {
                 node_id: n.core.id.clone(),
                 facet: hylla_storage::EmbeddingFacet::Content,
-                expected_version_start: n.version.version_start,
+                expected_snapshot_start: n.version.snapshot_start,
                 expected_content_fingerprint: n.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(
                     hylla_ingest::testing::expected_vector(),
@@ -5531,7 +5531,7 @@ mod tests {
             vec![hylla_storage::EmbeddingWrite {
                 node_id: node.core.id.clone(),
                 facet: hylla_storage::EmbeddingFacet::Content,
-                expected_version_start: node.version.version_start,
+                expected_snapshot_start: node.version.snapshot_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(
                     hylla_ingest::testing::expected_vector(),
@@ -5627,7 +5627,7 @@ mod tests {
             vec![hylla_storage::EmbeddingWrite {
                 node_id: node.core.id.clone(),
                 facet: hylla_storage::EmbeddingFacet::Content,
-                expected_version_start: node.version.version_start,
+                expected_snapshot_start: node.version.snapshot_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(
                     hylla_ingest::testing::expected_vector(),

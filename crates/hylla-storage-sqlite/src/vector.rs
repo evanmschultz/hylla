@@ -211,18 +211,18 @@ fn parse_embedding_dim(create_sql: &str) -> Option<usize> {
 /// classified from its `pragma_table_info` columns.
 ///
 /// The migration completeness probe MUST distinguish the FULL WG6 shape from a
-/// merely-`version_start`-present one: accepting a partial table (the old probe)
-/// let `top_k` / the superseding upsert reference a missing `version_end` at
+/// merely-`snapshot_start`-present one: accepting a partial table (the old probe)
+/// let `top_k` / the superseding upsert reference a missing `snapshot_end` at
 /// RUNTIME. Every non-fresh, non-fully-versioned table is either migratable
 /// (clean pre-WG6) or a fail-loud drift.
 #[derive(Debug, PartialEq, Eq)]
 enum Wg6Shape {
     /// No `node_embeddings` table (empty `pragma_table_info`).
     Absent,
-    /// Clean pre-WG6: neither `version_start` nor `version_end` present — a
+    /// Clean pre-WG6: neither `snapshot_start` nor `snapshot_end` present — a
     /// well-formed identity-only-PK table the migration rebuilds.
     PreWg6,
-    /// Full WG6 shape: `version_start` present AND IN the PK, `version_end`
+    /// Full WG6 shape: `snapshot_start` present AND IN the PK, `snapshot_end`
     /// present — reusable as-is.
     Versioned,
     /// SOME but not ALL of the WG6 shape — a drifted/partial migration that
@@ -237,9 +237,9 @@ enum Wg6Shape {
 /// (`pragma_table_info`'s `name` + `pk`; `pk > 0` = the column's 1-based
 /// position in the PRIMARY KEY, `0` = not in the PK).
 ///
-/// Full WG6 requires `version_start` present AND in the PK (so a re-embed opens
+/// Full WG6 requires `snapshot_start` present AND in the PK (so a re-embed opens
 /// a SECOND row for one identity without a clobber — the composite-PK time-travel
-/// idiom) AND a nullable `version_end`. Any strict subset = `Partial`, naming
+/// idiom) AND a nullable `snapshot_end`. Any strict subset = `Partial`, naming
 /// exactly what is missing. No WG6 columns at all = `PreWg6` (migratable). No
 /// columns at all = `Absent`.
 fn classify_wg6(columns: &[(String, i64)]) -> Wg6Shape {
@@ -547,7 +547,7 @@ impl SqliteStorage {
     /// to `top_k` — zero loss, never a silent drop.
     ///
     /// IDEMPOTENT: a no-op when the table is absent (fresh store) or already
-    /// carries `version_start` (already migrated). FAIL-LOUD on an impossible
+    /// carries `snapshot_start` (already migrated). FAIL-LOUD on an impossible
     /// backfill (drifted duplicate identities, see
     /// [`SqliteError::VectorMigrationBackfillConflict`]).
     ///
@@ -950,7 +950,7 @@ fn node_embeddings_table_present(tx: &Connection) -> Result<bool, SqliteError> {
 struct BoundedEmbeddingWindow {
     node_id: String,
     facet: String,
-    version_start: i64,
+    snapshot_start: i64,
     /// `false` when NO node window contains this row's start snapshot. The
     /// vector schema carries no foreign key, so an unparented row is reachable
     /// — and dropping it silently leaves it open at HEAD forever.
@@ -965,7 +965,11 @@ struct BoundedEmbeddingWindow {
 
 impl BoundedEmbeddingWindow {
     fn key(&self) -> EmbeddingRowKey {
-        (self.node_id.clone(), self.facet.clone(), self.version_start)
+        (
+            self.node_id.clone(),
+            self.facet.clone(),
+            self.snapshot_start,
+        )
     }
 }
 
@@ -982,7 +986,7 @@ pub struct RefusedEmbeddingRow {
     /// The node id as stored, which may not parse.
     pub node_id: String,
     pub facet: String,
-    pub version_start: i64,
+    pub snapshot_start: i64,
     /// Why the sweep could not retire or keep it.
     pub reason: String,
 }
@@ -997,7 +1001,7 @@ impl std::fmt::Display for RefusedEmbeddingRow {
             self.branch,
             self.node_id,
             self.facet,
-            self.version_start,
+            self.snapshot_start,
             self.reason
         )
     }
@@ -1113,7 +1117,7 @@ pub(crate) const OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL: &str =
 /// result silently, and no selection rule can be right when the windows
 /// themselves are corrupt. The caller refuses it.
 ///
-/// A NEGATIVE `version_end` does not terminate a window, because it is not a
+/// A NEGATIVE `snapshot_end` does not terminate a window, because it is not a
 /// valid endpoint; it is corruption, surfaced to the caller instead of making
 /// the embedding look unparented.
 ///
@@ -1162,7 +1166,7 @@ fn classify_bounded_rows(
         let candidate = BoundedEmbeddingWindow {
             node_id: row.get::<_, String>(0)?,
             facet: row.get::<_, String>(5)?,
-            version_start: row.get::<_, i64>(1)?,
+            snapshot_start: row.get::<_, i64>(1)?,
             bounded: row.get::<_, i64>(2)? != 0,
             node_open: row.get::<_, Option<i64>>(3)?,
             node_close: row.get::<_, Option<i64>>(4)?,
@@ -1171,7 +1175,7 @@ fn classify_bounded_rows(
         if let Some(prior) = seen.get(&key).map(|index| &bounded[*index]) {
             let detail = format!(
                 "open embedding row at {} lies inside more than one node window: {} and {}",
-                candidate.version_start,
+                candidate.snapshot_start,
                 describe_node_window(prior),
                 describe_node_window(&candidate)
             );
@@ -1241,7 +1245,7 @@ pub(crate) const OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_OF_NODE_SQL: &str =
 ///
 /// A different SHAPE, not the sweep's query renamed: an anti-join over OPEN
 /// node windows rather than a correlation to the bounding one, so it can
-/// observe a row that query never returned. It DOES reuse the `version_start`
+/// observe a row that query never returned. It DOES reuse the `snapshot_start`
 /// comparison, deliberately — that comparison is what makes the check
 /// generation-aware, and dropping it would pass any row whose identity is live
 /// at HEAD however stale the embedding's own generation.
@@ -1550,7 +1554,7 @@ fn refuse_row(
                 branch: scope.2.to_owned(),
                 node_id: key.0.clone(),
                 facet: key.1.clone(),
-                version_start: key.2,
+                snapshot_start: key.2,
                 reason: detail,
             });
             Ok(())
@@ -1638,7 +1642,7 @@ fn sweep_embedding_windows(
                 cause: CasDriftCause::CorruptHistory,
                 detail: format!(
                     "open embedding row at {}, with no node window containing that snapshot",
-                    candidate.version_start
+                    candidate.snapshot_start
                 ),
             });
         }
@@ -1680,7 +1684,7 @@ fn sweep_embedding_windows(
                 branch,
                 candidate.node_id.as_str(),
                 candidate.facet.as_str(),
-                candidate.version_start,
+                candidate.snapshot_start,
                 close_value,
             ),
         )?;
@@ -2121,7 +2125,7 @@ impl SqliteStorage {
                     detail: "embedding target has no open node row".to_string(),
                 });
             };
-            let version_start: i64 = row.get(0)?;
+            let snapshot_start: i64 = row.get(0)?;
             let locator = row
                 .get::<_, Option<String>>(1)?
                 .as_deref()
@@ -2144,7 +2148,7 @@ impl SqliteStorage {
                 });
             }
 
-            let open_snapshot = Snapshot::new(version_start);
+            let open_snapshot = Snapshot::new(snapshot_start);
             if !is_embedding_committed_snapshot(open_snapshot) {
                 return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
@@ -2152,7 +2156,7 @@ impl SqliteStorage {
                     detail: "embedding target is negative or a live working-band row".to_string(),
                 });
             }
-            if open_snapshot != write.expected_version_start {
+            if open_snapshot != write.expected_snapshot_start {
                 return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
@@ -2244,7 +2248,7 @@ impl SqliteStorage {
                         .to_string(),
                 });
             }
-            if vector_head.is_some_and(|head| head > write.expected_version_start.value()) {
+            if vector_head.is_some_and(|head| head > write.expected_snapshot_start.value()) {
                 return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
@@ -2272,7 +2276,7 @@ impl SqliteStorage {
                 EmbeddingOutcome::Embedded(embedding) => {
                     let stored = embedding_bytes(embedding);
                     match vector_head {
-                        Some(prior) if prior < write.expected_version_start.value() => {
+                        Some(prior) if prior < write.expected_snapshot_start.value() => {
                             tx.execute(
                                 crate::embedding_rows::CLOSE_OPEN_FACET_SQL,
                                 (
@@ -2281,7 +2285,7 @@ impl SqliteStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    write.expected_version_start.value(),
+                                    write.expected_snapshot_start.value(),
                                 ),
                             )?;
                             tx.execute(
@@ -2293,7 +2297,7 @@ impl SqliteStorage {
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
                                     stored.as_slice(),
-                                    write.expected_version_start.value(),
+                                    write.expected_snapshot_start.value(),
                                 ),
                             )?;
                         }
@@ -2325,7 +2329,7 @@ impl SqliteStorage {
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
                                     stored.as_slice(),
-                                    write.expected_version_start.value(),
+                                    write.expected_snapshot_start.value(),
                                 ),
                             )?;
                         }
@@ -2349,7 +2353,7 @@ impl SqliteStorage {
                                 artifact_id,
                                 branch,
                                 write.node_id.as_str(),
-                                write.expected_version_start.value(),
+                                write.expected_snapshot_start.value(),
                             ),
                         )?;
                         if changed != 1 {
@@ -2364,7 +2368,7 @@ impl SqliteStorage {
                 }
                 EmbeddingOutcome::RejectedOverCap => {
                     match vector_head {
-                        Some(prior) if prior < write.expected_version_start.value() => {
+                        Some(prior) if prior < write.expected_snapshot_start.value() => {
                             tx.execute(
                                 crate::embedding_rows::CLOSE_OPEN_FACET_SQL,
                                 (
@@ -2373,7 +2377,7 @@ impl SqliteStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    write.expected_version_start.value(),
+                                    write.expected_snapshot_start.value(),
                                 ),
                             )?;
                         }
@@ -2386,7 +2390,7 @@ impl SqliteStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    write.expected_version_start.value(),
+                                    write.expected_snapshot_start.value(),
                                 ),
                             )?;
                         }
@@ -2407,7 +2411,7 @@ impl SqliteStorage {
                             artifact_id,
                             branch,
                             write.node_id.as_str(),
-                            write.expected_version_start.value(),
+                            write.expected_snapshot_start.value(),
                         ),
                     )?;
                     if changed != 1 {
@@ -2436,7 +2440,7 @@ impl SqliteStorage {
     /// WINDOW SEMANTICS (mirrors the `nodes`-table time-travel idiom):
     /// - First embedding for the identity ⇒ INSERT one open row at `snapshot`.
     /// - Re-embed at a LATER `snapshot` than the open row ⇒ CLOSE the prior row
-    ///   (`version_end = snapshot`) and OPEN a fresh one — both rows stay
+    ///   (`snapshot_end = snapshot`) and OPEN a fresh one — both rows stay
     ///   physically present, so a superseded vector is time-travellable, never
     ///   lost, and `top_k` (HEAD-only) returns just the new one.
     /// - Re-embed at the SAME `snapshot` as the open row ⇒ overwrite its
@@ -2542,7 +2546,7 @@ impl SqliteStorage {
                     });
                 }
 
-                // The identity's currently-open (HEAD) row's `version_start`, if any.
+                // The identity's currently-open (HEAD) row's `snapshot_start`, if any.
                 let open_start: Option<i64> = {
                     let mut stmt = tx.prepare(
                         "SELECT snapshot_start FROM node_embeddings
@@ -4338,8 +4342,8 @@ mod tests {
         );
     }
 
-    /// Reads the raw `(version_start, version_end)` rows for one identity,
-    /// ordered by `version_start` — the WG6 window surface the time-travel test
+    /// Reads the raw `(snapshot_start, snapshot_end)` rows for one identity,
+    /// ordered by `snapshot_start` — the WG6 window surface the time-travel test
     /// asserts on (the port `top_k`/`get_node` only expose HEAD).
     async fn embedding_windows(
         storage: &SqliteStorage,
@@ -4651,9 +4655,9 @@ mod tests {
         );
     }
 
-    /// V1 unit: `classify_wg6` reads the FULL WG6 shape, not just `version_start`
-    /// presence. A table with `version_start` but no `version_end`, or with
-    /// `version_start` OUTSIDE the PK, is `Partial` (named), never `Versioned`.
+    /// V1 unit: `classify_wg6` reads the FULL WG6 shape, not just `snapshot_start`
+    /// presence. A table with `snapshot_start` but no `snapshot_end`, or with
+    /// `snapshot_start` OUTSIDE the PK, is `Partial` (named), never `Versioned`.
     #[test]
     fn classify_wg6_flags_partial_shapes_by_full_shape() {
         assert_eq!(classify_wg6(&[]), Wg6Shape::Absent);
@@ -4662,7 +4666,7 @@ mod tests {
             classify_wg6(&[("node_id".into(), 4), ("embedding".into(), 0),]),
             Wg6Shape::PreWg6
         );
-        // Full WG6: version_start in PK + version_end present.
+        // Full WG6: snapshot_start in PK + snapshot_end present.
         assert_eq!(
             classify_wg6(&[
                 ("node_id".into(), 4),
@@ -4671,14 +4675,14 @@ mod tests {
             ]),
             Wg6Shape::Versioned
         );
-        // Partial: version_start present but version_end missing.
+        // Partial: snapshot_start present but snapshot_end missing.
         assert_eq!(
             classify_wg6(&[("snapshot_start".into(), 5)]),
             Wg6Shape::Partial {
                 missing: "snapshot_end column".into()
             }
         );
-        // Partial: both columns present but version_start NOT in the PK.
+        // Partial: both columns present but snapshot_start NOT in the PK.
         assert_eq!(
             classify_wg6(&[("snapshot_start".into(), 0), ("snapshot_end".into(), 0),]),
             Wg6Shape::Partial {
@@ -4687,16 +4691,16 @@ mod tests {
         );
     }
 
-    /// V1 end-to-end: a PARTIAL WG6 `node_embeddings` (carries `version_start` but
-    /// NO `version_end`) is REJECTED LOUD on `ensure_vector_schema` — the old
-    /// `version_start`-only completeness probe accepted it, then `top_k` / the
-    /// superseding upsert referenced the absent `version_end` and failed at
+    /// V1 end-to-end: a PARTIAL WG6 `node_embeddings` (carries `snapshot_start` but
+    /// NO `snapshot_end`) is REJECTED LOUD on `ensure_vector_schema` — the old
+    /// `snapshot_start`-only completeness probe accepted it, then `top_k` / the
+    /// superseding upsert referenced the absent `snapshot_end` and failed at
     /// RUNTIME. The full-shape probe fails typed BEFORE any such op, naming the
     /// missing piece.
     #[tokio::test]
     async fn partial_wg6_table_missing_version_end_fails_loud_on_ensure() {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
-        // version_start IN the PK, but NO version_end column — a drifted/partial
+        // snapshot_start IN the PK, but NO snapshot_end column — a drifted/partial
         // migration.
         storage
             .conn
@@ -4722,7 +4726,7 @@ mod tests {
         );
     }
 
-    /// V1 end-to-end: `version_start` present as a plain column but OUTSIDE the
+    /// V1 end-to-end: `snapshot_start` present as a plain column but OUTSIDE the
     /// PK is ALSO partial — a re-embed would clobber history (the PK can't hold a
     /// second row per identity). Rejected loud, never accepted as versioned.
     #[tokio::test]
@@ -4936,7 +4940,7 @@ mod tests {
         EmbeddingWrite {
             node_id: node.core.id.clone(),
             facet: EmbeddingFacet::Content,
-            expected_version_start: node.version.version_start,
+            expected_snapshot_start: node.version.snapshot_start,
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(embedding),
         }
@@ -4973,7 +4977,7 @@ mod tests {
                 },
                 hylla_storage::CasExpectation {
                     node_id: a.core.id,
-                    expected_version_start: three,
+                    expected_snapshot_start: three,
                     intent: hylla_storage::CasIntent::Structural {
                         expected_region_hash: a.core.locator.unwrap().region_hash,
                     },
@@ -5016,7 +5020,7 @@ mod tests {
         EmbeddingWrite {
             node_id: node.core.id.clone(),
             facet: EmbeddingFacet::Content,
-            expected_version_start: node.version.version_start,
+            expected_snapshot_start: node.version.snapshot_start,
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: EmbeddingOutcome::RejectedOverCap,
         }
@@ -5064,7 +5068,7 @@ mod tests {
         storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
-        version_start: i64,
+        snapshot_start: i64,
     ) {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let changed = storage
@@ -5074,7 +5078,7 @@ mod tests {
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND node_id = ?4 AND snapshot_end IS NULL
                  RETURNING 1",
-                (scope_kind, artifact_id, branch, id.as_str(), version_start),
+                (scope_kind, artifact_id, branch, id.as_str(), snapshot_start),
             )
             .await
             .expect("rewrite raw node head");
@@ -5085,7 +5089,7 @@ mod tests {
         storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
-        version_start: i64,
+        snapshot_start: i64,
     ) {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let row = EmbeddingRow::new(
@@ -5093,7 +5097,7 @@ mod tests {
             id.as_str(),
             "content",
             blob_literal_bytes(AXIS_0_BLOB),
-            Window::open(version_start),
+            Window::open(snapshot_start),
         );
         storage
             .conn
@@ -5109,10 +5113,10 @@ mod tests {
         storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
-        version_start: i64,
+        snapshot_start: i64,
     ) {
         assert!(
-            is_embedding_committed_snapshot(Snapshot::new(version_start)),
+            is_embedding_committed_snapshot(Snapshot::new(snapshot_start)),
             "raw duplicate node start stays in the committed band"
         );
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -5132,7 +5136,7 @@ mod tests {
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                    AND snapshot_end IS NULL
                  RETURNING 1",
-                (scope_kind, artifact_id, branch, id.as_str(), version_start),
+                (scope_kind, artifact_id, branch, id.as_str(), snapshot_start),
             )
             .await
             .expect("insert raw duplicate open node");
@@ -5221,7 +5225,7 @@ mod tests {
             rewrite_open_node_start(&storage, &scope, &target.core.id, corrupt_start).await;
 
             let mut corrupt = rejected_write(&target);
-            corrupt.expected_version_start = Snapshot::new(corrupt_start);
+            corrupt.expected_snapshot_start = Snapshot::new(corrupt_start);
             let err = storage
                 .apply_embedding_outcomes(&scope, vec![embedded_write(&sibling, 0), corrupt])
                 .await
@@ -5929,7 +5933,7 @@ mod tests {
         let b = eligible_node(&artifact, "b", s1());
         apply_nodes(&storage, scope.clone(), vec![a.clone(), b.clone()]).await;
         let mut stale = rejected_write(&b);
-        stale.expected_version_start = Snapshot::committed(2).expect("v2");
+        stale.expected_snapshot_start = Snapshot::committed(2).expect("v2");
 
         assert!(matches!(
             storage
@@ -6422,7 +6426,7 @@ mod tests {
         insert_open_node_raw(tx, scope, id, s1().value());
     }
 
-    /// Every stored `(version_start, version_end)` embedding window for `id`,
+    /// Every stored `(snapshot_start, snapshot_end)` embedding window for `id`,
     /// read INSIDE `tx` so an uncommitted sweep's effect is observable.
     fn embedding_windows_in_tx(
         tx: &Connection,
@@ -6452,7 +6456,7 @@ mod tests {
     /// Closes the sole `nodes` row for `id` at a RAW endpoint no committed
     /// write path can mint, leaving its embedding row open. Direct SQL because
     /// the point is an endpoint the domain types refuse.
-    fn close_node_raw(tx: &Connection, scope: &Scope, id: &NodeId, version_end: i64) {
+    fn close_node_raw(tx: &Connection, scope: &Scope, id: &NodeId, snapshot_end: i64) {
         let (sk, aid, br) = scope_columns(scope);
         let changed = returned_rows(
             tx,
@@ -6460,7 +6464,7 @@ mod tests {
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND node_id = ?4 AND snapshot_end IS NULL
                  RETURNING 1",
-            (sk, aid, br, id.as_str(), version_end),
+            (sk, aid, br, id.as_str(), snapshot_end),
         )
         .expect("raw node close");
         assert_eq!(changed, 1, "exactly one open node row closed");
@@ -6596,7 +6600,7 @@ mod tests {
     }
 
     /// A NEGATIVE bounding close is corruption this crate refuses to propagate:
-    /// it fails loud instead of becoming a durable `version_end`.
+    /// it fails loud instead of becoming a durable `snapshot_end`.
     #[tokio::test]
     async fn a_negative_bounding_close_fails_loud_rather_than_becoming_a_version_end() {
         let artifact =
@@ -7177,7 +7181,7 @@ mod tests {
         );
         assert_eq!(row.node_id, id.as_str());
         assert_eq!(row.facet, "content");
-        assert_eq!(row.version_start, s1().value());
+        assert_eq!(row.snapshot_start, s1().value());
         assert!(row.reason.contains("corrupt close -1"), "{row:?}");
         assert!(
             warning.to_string().contains(id.as_str()),
@@ -7550,7 +7554,7 @@ mod tests {
         EmbeddingWrite {
             node_id: node.core.id.clone(),
             facet,
-            expected_version_start: node.version.version_start,
+            expected_snapshot_start: node.version.snapshot_start,
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(embedding),
         }
@@ -8058,7 +8062,7 @@ mod tests {
         );
     }
 
-    /// `(rowid, version_start, version_end, uuid)` of every embedding row, by
+    /// `(rowid, snapshot_start, snapshot_end, uuid)` of every embedding row, by
     /// rowid; `uuid` is `None` while the table has no such column.
     async fn embedding_rows(
         storage: &SqliteStorage,
