@@ -15,6 +15,7 @@ pub enum Cmd {
     Release,
     Land,
     Free,
+    Prepare,
     /// `commit --conclude-merge`: finishing a merge is orch work, unlike a builder's commit.
     ConcludeMerge,
 }
@@ -30,6 +31,7 @@ impl Cmd {
             Self::Release => "release",
             Self::Land => "land",
             Self::Free => "free",
+            Self::Prepare => "prepare",
             Self::ConcludeMerge => "commit --conclude-merge",
         }
     }
@@ -58,6 +60,7 @@ pub fn decide(name: &SessionName, cmd: Cmd, owner: Option<&str>) -> Result<(), R
         | Cmd::Release
         | Cmd::Land
         | Cmd::Free
+        | Cmd::Prepare
         | Cmd::ConcludeMerge => Err(Refusal::OrchOnly { cmd: cmd.word() }),
     }
 }
@@ -141,6 +144,14 @@ pub enum Refusal {
         "lane never frees the main checkout's or the gate checkout's build output; name another lane."
     )]
     FreeGateOrMain,
+    #[error(
+        "lane prepare never writes the main checkout's or the gate checkout's build settings, which are kept by hand; name another worktree."
+    )]
+    PrepareGateOrMain,
+    #[error(
+        "{path}/.config/wt.toml differs from the main checkout's, so its hooks are not the approved ones; make it match main's, then run lane prepare again."
+    )]
+    HooksDiffer { path: Utf8PathBuf },
     #[error(
         "{head} has no gate proof ({reason}); prove this exact commit, then run lane land again."
     )]
@@ -269,6 +280,8 @@ impl Refusal {
             Self::Unreachable { .. } => "Unreachable",
             Self::NotLanded { .. } => "NotLanded",
             Self::FreeGateOrMain => "FreeGateOrMain",
+            Self::PrepareGateOrMain => "PrepareGateOrMain",
+            Self::HooksDiffer { .. } => "HooksDiffer",
             Self::NoGateProof { .. } => "NoGateProof",
             Self::NotDocsOnly { .. } => "NotDocsOnly",
             Self::NotInstallScript { .. } => "NotInstallScript",
@@ -301,16 +314,17 @@ mod tests {
         SessionName::parse(s).expect("name")
     }
 
-    const ORCH_ONLY: [Cmd; 7] = [
+    const ORCH_ONLY: [Cmd; 8] = [
         Cmd::Cut,
         Cmd::Own,
         Cmd::Sync,
         Cmd::Release,
         Cmd::Land,
         Cmd::Free,
+        Cmd::Prepare,
         Cmd::ConcludeMerge,
     ];
-    const ALL: [Cmd; 9] = [
+    const ALL: [Cmd; 10] = [
         Cmd::Status,
         Cmd::Commit,
         Cmd::Cut,
@@ -319,6 +333,7 @@ mod tests {
         Cmd::Release,
         Cmd::Land,
         Cmd::Free,
+        Cmd::Prepare,
         Cmd::ConcludeMerge,
     ];
 
@@ -412,6 +427,8 @@ mod tests {
             Refusal::Unreachable { path: "/a".into() },
             Refusal::NotLanded { path: "/a".into() },
             Refusal::FreeGateOrMain,
+            Refusal::PrepareGateOrMain,
+            Refusal::HooksDiffer { path: "/a".into() },
             Refusal::NoGateProof {
                 head: "h".into(),
                 reason: "r".into(),

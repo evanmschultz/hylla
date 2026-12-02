@@ -17,7 +17,7 @@ boundary. The tool cannot see whether a helper (subagent) calls it. A helper nev
 
 ## Who may run what
 
-| Name | status | commit | cut, own, sync, release, land, free, commit --conclude-merge |
+| Name | status | commit | cut, own, sync, release, land, free, prepare, commit --conclude-merge |
 |---|---|---|---|
 | an orch: `orch`, or `orch` followed by digits | yes | yes, in any lane | yes, on any worktree |
 | anyone else | yes | only in the lane recorded as theirs | no |
@@ -91,6 +91,21 @@ Nobody commits on `main` or in the main checkout.
   checkout, the gate's checkout, a lane with any change (untracked files too), a HEAD no branch
   reaches, and a lane where `lsof` finds a file open in it or in its build folders. Worktrunk
   keeps an unmerged branch; its owner record stays with it.
+- `lane prepare --as <orch> <absolute path>`: gives an existing worktree that worktrunk did not
+  make, such as the stable app's checkout, the build settings a new lane gets, so a plain `cargo`
+  there never builds into `target/` on the boot disk. It runs the one pre-start hook
+  `hylla-build` of `.config/wt.toml` for that worktree, with
+  `wt -C <path> hook pre-start project:hylla-build --yes`, as `wt switch --create` runs it for a
+  new lane: `hylla-build claim` makes and marks `hylla-build-<folder name, lower case>` in
+  `$CASCADE_SCRATCH_ROOT`, and the hook writes `.hylla/cargo-build.toml` with that folder and the
+  `jobs` cap. Then it writes `.hylla/cargo-tauri.toml`, naming the folder's `-tauri` sibling, which
+  `app/src-tauri/.cargo/config.toml` includes; a file that named another folder is replaced and
+  the old folder named. A worktree whose build file already names its own folder directly in a
+  build volume keeps it and runs no hook. It refuses (77) the main and the gate checkout (their
+  files are kept by hand), a path git does not list, hooks that are not approved, and a worktree
+  whose `.config/wt.toml` differs from the main checkout's, since `--yes` would run a hook text
+  nobody approved. A build file that names a folder outside the build volumes after the hook
+  fails. It never makes, moves or removes a worktree, and deletes nothing.
 - `lane free --as <orch> <absolute path>`: frees the build output of a lane whose branch landed,
   as step 8 of `lane land` does, for a lane an orch names by hand. It fetches `origin` and
   refuses (77) a lane whose HEAD holds a commit `origin/main` lacks, unless every such commit is
