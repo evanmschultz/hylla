@@ -528,7 +528,7 @@ impl Storage for CommittedOnlyReads<'_> {
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
-        // The adapter's aggregate is a `version_end IS NULL` COUNT/MAX with no
+        // The adapter's aggregate is a `snapshot_end IS NULL` COUNT/MAX with no
         // band or snapshot predicate, so delegating returns a HEAD marker inside
         // a committed-pinned result: counts that include another session's
         // overlay and a `max_snapshot` that surfaces a foreign scaled working

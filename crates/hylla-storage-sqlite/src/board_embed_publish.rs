@@ -78,7 +78,7 @@ pub struct BoardEmbedSetAsideCounts {
 pub const BOARD_EMBED_PARKED_MS: i64 = i64::MAX;
 
 const QUEUE_KEY: &str =
-    "scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4 AND version_start = ?5";
+    "scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4 AND snapshot_start = ?5";
 
 /// Written in the due index's terms and held to it, so a seek on that index
 /// answers it: with no statistics the planner would walk the scope's whole
@@ -127,10 +127,10 @@ fn still_current(
     fingerprint: &HashHex,
 ) -> Result<Current, SqliteError> {
     let mut stmt = tx.prepare_cached(
-        "SELECT version_start, locator_json, CAST(kind AS BLOB), CAST(name AS BLOB), CAST(content AS BLOB)
+        "SELECT snapshot_start, locator_json, CAST(kind AS BLOB), CAST(name AS BLOB), CAST(content AS BLOB)
          FROM nodes
          WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-           AND version_end IS NULL",
+           AND snapshot_end IS NULL",
     )?;
     let mut rows = stmt.query((key.kind, &key.artifact, &key.branch, node.as_str()))?;
     let Some(row) = rows.next()? else {
@@ -546,7 +546,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().expect("open");
         conn.execute_batch(
             "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
-                 kind TEXT, name TEXT, version_start INTEGER, version_end INTEGER, content TEXT);",
+                 kind TEXT, name TEXT, snapshot_start INTEGER, snapshot_end INTEGER, content TEXT);",
         )
         .expect("nodes");
         crate::board_embed_queue::ensure_board_embed_queue(&mut conn).expect("queue");

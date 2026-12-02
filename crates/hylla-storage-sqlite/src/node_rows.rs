@@ -17,7 +17,7 @@ use crate::window::{window_closed, window_open};
 /// `insert_working_row` runs it uncached and maps a unique violation.
 pub(crate) const INSERT_WORKING_SQL: &str = "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-             locator_json, version_start, version_end, enrichment_json,
+             locator_json, snapshot_start, snapshot_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
              split_label_json, structural_only)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
@@ -30,16 +30,16 @@ pub(crate) const INSERT_WORKING_SQL: &str = "INSERT INTO nodes
 /// statement the connection's cache holds for it.
 pub(crate) const NODE_UPSERT_SQL: &str = "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-             locator_json, version_start, version_end, enrichment_json,
+             locator_json, snapshot_start, snapshot_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
              embedding_rejected, external_calls_json, split_label_json, structural_only)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
-         ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
+         ON CONFLICT (scope_kind, artifact_id, branch, node_id, snapshot_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
             file_path = excluded.file_path,
             locator_json = excluded.locator_json,
-            version_end = excluded.version_end,
+            snapshot_end = excluded.snapshot_end,
             enrichment_json = excluded.enrichment_json,
             enrichment_status = excluded.enrichment_status,
             review_due = excluded.review_due,
@@ -80,18 +80,18 @@ pub(crate) static FULL_FRESH_NODE_SQL: std::sync::LazyLock<String> =
 /// close point. `apply`'s `evict_paths` runs it cached and counts the close
 /// itself.
 pub(crate) const CLOSE_AT_EVICT_SQL: &str = concat!(
-    "UPDATE nodes SET version_end = ?1
+    "UPDATE nodes SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND node_id = ?5 AND version_start = ?6 AND ",
+                   AND node_id = ?5 AND snapshot_start = ?6 AND ",
     window_open!()
 );
 
 /// Closes a node's open prior window at the incoming row's start.
 /// `apply`'s `close_open_node_window` runs it cached and reports one close.
 pub(crate) const CLOSE_AT_APPLY_SQL: &str = concat!(
-    "UPDATE nodes SET version_end = ?1
+    "UPDATE nodes SET snapshot_end = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-           AND version_start = ?6 AND ",
+           AND snapshot_start = ?6 AND ",
     window_open!()
 );
 
@@ -99,9 +99,9 @@ pub(crate) const CLOSE_AT_APPLY_SQL: &str = concat!(
 /// `execute_plan` runs it uncached for a close and for a first edit, and
 /// reports one close for each.
 pub(crate) const CLOSE_AT_ADVANCE_SQL: &str = concat!(
-    "UPDATE nodes SET version_end = ?1
+    "UPDATE nodes SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-                   AND version_start = ?6 AND ",
+                   AND snapshot_start = ?6 AND ",
     window_open!()
 );
 
@@ -110,10 +110,10 @@ pub(crate) const CLOSE_AT_ADVANCE_SQL: &str = concat!(
 /// `execute_plan` runs it uncached and reports no close.
 pub(crate) const ADVANCE_IN_PLACE_SQL: &str = concat!(
     "UPDATE nodes
-                    SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
+                    SET snapshot_start = ?1, kind = ?2, name = ?3, file_path = ?4,
                         locator_json = ?5, content = ?6
                  WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
-                   AND version_start = ?11 AND ",
+                   AND snapshot_start = ?11 AND ",
     window_open!()
 );
 
@@ -121,9 +121,9 @@ pub(crate) const ADVANCE_IN_PLACE_SQL: &str = concat!(
 /// committed point. `promote`'s `promote_working` runs it uncached through
 /// `returned_node_ids` and counts the returned ids.
 pub(crate) const PROMOTE_OPEN_SQL: &str = concat!(
-    "UPDATE nodes SET version_start = ?1
+    "UPDATE nodes SET snapshot_start = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND version_start > ?5 AND version_start < ?6
+                   AND snapshot_start > ?5 AND snapshot_start < ?6
                    AND ",
     window_open!(),
     "
@@ -133,10 +133,10 @@ pub(crate) const PROMOTE_OPEN_SQL: &str = concat!(
 /// Re-stamps a working close of a pre-session committed row forward to the
 /// next committed point. `promote`'s `promote_working` runs it uncached
 /// through `returned_node_ids` and counts the returned ids.
-pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = "UPDATE nodes SET version_end = ?1
+pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = "UPDATE nodes SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND (version_start % ?6 = 0 OR version_start < ?6)
-                   AND version_end > ?5 AND version_end < ?1
+                   AND (snapshot_start % ?6 = 0 OR snapshot_start < ?6)
+                   AND snapshot_end > ?5 AND snapshot_end < ?1
                  RETURNING node_id";
 
 /// Deletes the closed working rows of one band. `promote`'s `promote_working`
@@ -144,7 +144,7 @@ pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = "UPDATE nodes SET version
 pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
     "DELETE FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_start > ?4 AND version_start < ?5
+                   AND snapshot_start > ?4 AND snapshot_start < ?5
                    AND ",
     window_closed!(),
     "
@@ -159,12 +159,12 @@ pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
 /// subquery references the outer row by the bare table name `nodes`, matching
 /// the `c`-aliased predicate of `reconcile`'s `REOPEN_ANOMALY_SQL` arm-for-arm.
 pub(crate) const REOPEN_GUARDED_SQL: &str = concat!(
-    "UPDATE nodes SET version_end = NULL
+    "UPDATE nodes SET snapshot_end = NULL
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND (version_start % ?4 = 0 OR version_start < ?4)
+       AND (snapshot_start % ?4 = 0 OR snapshot_start < ?4)
        AND ",
     window_closed!(),
-    " AND version_end >= ?4 AND version_end % ?4 != 0
+    " AND snapshot_end >= ?4 AND snapshot_end % ?4 != 0
        AND NOT EXISTS (
            SELECT 1 FROM nodes AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
@@ -172,11 +172,11 @@ pub(crate) const REOPEN_GUARDED_SQL: &str = concat!(
               AND (
                   (",
     window_open!("later."),
-    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > nodes.version_start)
+    " AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
+                  OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > nodes.snapshot_start)
                   OR (",
     window_closed!("later."),
-    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > nodes.version_start)
+    " AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > nodes.snapshot_start)
               )
        )
      RETURNING 1"
@@ -186,7 +186,7 @@ pub(crate) const REOPEN_GUARDED_SQL: &str = concat!(
 /// `(scope_kind, artifact_id, branch, SCALE)`.
 pub(crate) const DELETE_WORKING_NODES_SQL: &str = "DELETE FROM nodes
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND version_start >= ?4 AND version_start % ?4 != 0
+       AND snapshot_start >= ?4 AND snapshot_start % ?4 != 0
      RETURNING 1";
 
 /// Deletes every node row of one artifact scope that starts at `?3`.
@@ -194,11 +194,11 @@ pub(crate) const DELETE_WORKING_NODES_SQL: &str = "DELETE FROM nodes
 /// the rows an unpublished candidate opened; the count is unused.
 pub(crate) const DELETE_STARTED_AT_SQL: &str = "DELETE FROM nodes
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3";
+               AND snapshot_start = ?3";
 
 /// Reopens every node row of one artifact scope whose window ends at `?3`.
 /// `ingest_checkpoint`'s `invert_applied_candidate` runs it uncached to undo
 /// the closes of an unpublished candidate; the count is unused.
-pub(crate) const REOPEN_ENDED_AT_SQL: &str = "UPDATE nodes SET version_end = NULL
+pub(crate) const REOPEN_ENDED_AT_SQL: &str = "UPDATE nodes SET snapshot_end = NULL
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3";
+               AND snapshot_end = ?3";
