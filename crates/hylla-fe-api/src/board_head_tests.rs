@@ -720,6 +720,15 @@ impl Storage for Swappable {
         let (scope, ids) = (scope.clone(), ids.to_vec());
         self.drained(move |store| store.nodes_by_ids_at(&scope, &ids, at))
     }
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        let (scope, ids) = (scope.clone(), ids.to_vec());
+        self.drained(move |store| store.node_versions_by_ids_at(&scope, &ids, at))
+    }
     fn edges_by_ids_at(
         &self,
         scope: &Scope,
