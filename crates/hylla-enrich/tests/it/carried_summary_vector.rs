@@ -1,7 +1,7 @@
 //! A summary that survives a re-ingest stays searchable by its summary: a
 //! carried node holds an OPEN summary vector at HEAD, bound to its new
 //! generation, and a kept row keeps the vector it already had. A summary is
-//! always embedded (DL-320 item 3), so a surviving text with no live vector is
+//! always embedded, so a surviving text with no live vector is
 //! a node nobody can find by what it means.
 //!
 //! Real ingest (`code_only_pipeline`), real enrichment submits, real on-disk

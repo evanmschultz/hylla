@@ -1,5 +1,5 @@
 //! The summary half of the embedding rule: a summary is ALWAYS embedded
-//! whenever one exists (DL-320 item 3), so the gated submit path takes a route
+//! whenever one exists, so the gated submit path takes a route
 //! that produces the vector and every failure of that route STOPS the submit.
 //!
 //! Nothing here chooses a provider, a model or a width — all three arrive

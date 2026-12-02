@@ -38,7 +38,7 @@ pub enum GateError {
 
 /// Checks whether every containment child of `node` is ready to ground a
 /// summary of `node` itself: each child must either already have a summary
-/// in `summaries`, or be in the `ineligible` set (SPEC §4.14's
+/// in `summaries`, or be in the `ineligible` set (the
 /// "ineligible counts as satisfied" rule — see
 /// [`crate::policy::Eligibility::satisfies_containment`]).
 ///
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn parent_function_with_only_tier2_children_is_complete_with_zero_summaries() {
-        // §1.2.4.4: a Function whose only containment children are tier-2
+        // A Function whose only containment children are tier-2
         // substrate sites is containment-complete with NO summaries — mirrors
         // `all_children_ineligible_is_complete_with_zero_summaries` but the
         // ineligible set is produced by the real policy over tier-2 kinds.

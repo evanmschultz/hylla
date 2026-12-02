@@ -23,8 +23,8 @@
 //!
 //! # The ranking pipeline, in order
 //!
-//! Each stage is a separate function because the ORDER is the contract
-//! (DL-374 item 3), and a stage folded into its neighbour is a stage nobody
+//! Each stage is a separate function because the ORDER is the contract,
+//! and a stage folded into its neighbour is a stage nobody
 //! can test alone:
 //!
 //! 1. each leg retrieves at its own declared depth (`vector`, `keyword`);
@@ -143,7 +143,7 @@ pub fn rerank(mut hits: Vec<SearchHit>, query: &str) -> Vec<SearchHit> {
 /// **Every field is a DOMAIN TYPE, not an `f64`.** A stage's precondition then
 /// holds because the value could not have been made otherwise, and the
 /// resolver's check is the same check: both sides call `hylla_model::weights`.
-/// Holds ZERO in-code constants (§14.4 "no universal constants"): every value
+/// Holds ZERO in-code constants: every value
 /// originates from `WeightsConfig`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlendWeights {
@@ -269,10 +269,10 @@ pub fn normalize_relevance(
 /// Veracity blend factor `g` for one hit.
 ///
 /// `None` (no external fact asserted) → neutral `1.0`: the blend NEVER
-/// penalizes an unasserted node (OQ1/DL-10). Otherwise
+/// penalizes an unasserted node. Otherwise
 /// `g = (1 - w) + w·veracity`: at `w = 1` veracity fully gates the score (a
 /// retracted paper, `veracity = 0`, collapses `g` to `0` → suppressed, the
-/// §14.4 acceptance); at `w = 0` veracity is ignored (`g ≡ 1`). Monotone
+/// acceptance case); at `w = 0` veracity is ignored (`g ≡ 1`). Monotone
 /// increasing in `veracity`, so a lower veracity never OUT-ranks a higher one.
 ///
 /// `g ∈ [0, 1]`, so multiplying by it can only DEMOTE — the whole point of the
@@ -601,7 +601,7 @@ impl Ranked {
 /// an EDGE-only provenance-trust weight (`hylla_model::edge.rs`); a
 /// [`SearchHit`] is a NODE projection with no single confidence to blend, so
 /// the multiplicative blend is `veracity · activation` only — the `h(trust)`
-/// factor of the full §14.4 formula stays edge-scoped and out of the node-rank
+/// factor of the full formula stays edge-scoped and out of the node-rank
 /// blend until edge-aware rerank lands (TrustRank = EG1-deferred).
 ///
 /// An un-normalised list cannot be handed to this stage:
@@ -1033,7 +1033,7 @@ mod tests {
 
     #[test]
     fn veracity_factor_none_is_neutral_never_penalized() {
-        // None = no external fact → 1.0 at every weight (OQ1/DL-10).
+        // None = no external fact → 1.0 at every weight.
         assert_eq!(veracity_factor(None, uw(1.0)), 1.0);
         assert_eq!(veracity_factor(None, uw(0.5)), 1.0);
         assert_eq!(veracity_factor(None, uw(0.0)), 1.0);
