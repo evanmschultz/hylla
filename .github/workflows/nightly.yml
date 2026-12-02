@@ -382,6 +382,7 @@ jobs:
                   cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
 
             - name: Tests
+              id: tests
               env:
                   PACKAGES: ${{ steps.plan.outputs.mac_packages }}
               run: |
@@ -397,15 +398,15 @@ jobs:
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: cargo xtask build-trim target --delete
 
             - name: Record the built commit
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |

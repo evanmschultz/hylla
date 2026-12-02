@@ -348,4 +348,79 @@ mod tests {
             assert!(yml.contains(line), "hosted-gate.yml lacks: {line}");
         }
     }
+
+    /// A job saves its build cache, and records the commit it was built on, only when its own
+    /// build or test step passed: a half build recorded as built on its commit makes "Source
+    /// times" give old times to sources the run never rebuilt, and cargo then tests stale code.
+    #[test]
+    fn a_build_cache_is_saved_only_when_its_jobs_main_step_passed() {
+        let root = crate::workspace_root().unwrap();
+        let cases: &[(&str, &[(&str, &str)])] = &[
+            (
+                super::super::HOSTED_GATE_WORKFLOW,
+                &[
+                    ("changes", "plan"),
+                    ("lint", "lint"),
+                    ("rust-build", "build"),
+                    ("mac-crates", "tests"),
+                    ("mac-tauri", "suites"),
+                ],
+            ),
+            (".github/workflows/nightly.yml", &[("mac-crates", "tests")]),
+        ];
+        for (workflow, expected) in cases {
+            let yml = std::fs::read_to_string(root.join(workflow)).unwrap();
+            let (_, jobs) = yml
+                .split_once("\njobs:\n")
+                .unwrap_or_else(|| panic!("{workflow} has a jobs: block"));
+            let mut saving = Vec::new();
+            let mut job = "";
+            let mut steps: Vec<Vec<&str>> = Vec::new();
+            let mut blocks = Vec::new();
+            for line in jobs.lines() {
+                if line.starts_with("    ") && !line.starts_with("     ") && line.ends_with(':') {
+                    blocks.push((job, std::mem::take(&mut steps)));
+                    job = line.trim().trim_end_matches(':');
+                } else if line.trim_start().starts_with("- name: ") {
+                    steps.push(vec![line]);
+                } else if let Some(step) = steps.last_mut() {
+                    step.push(line);
+                }
+            }
+            blocks.push((job, steps));
+            for (job, steps) in &blocks {
+                let has = |step: &Vec<&str>, text: &str| step.iter().any(|l| l.contains(text));
+                if !steps.iter().any(|s| has(s, "uses: actions/cache/save@")) {
+                    continue;
+                }
+                saving.push(*job);
+                let Some((_, id)) = expected.iter().find(|(j, _)| j == job) else {
+                    panic!("{workflow}: job {job} saves a cache and names no main step here");
+                };
+                assert!(
+                    steps.iter().any(|s| has(s, &format!("id: {id}"))),
+                    "{workflow}: job {job} has no step with id {id}"
+                );
+                let guard = format!(
+                    "if: ${{{{ steps.{id}.outcome == 'success' && env.SAVE_CACHE == 'true' }}}}"
+                );
+                for step in steps {
+                    if has(step, "uses: actions/cache/save@")
+                        || has(step, "> target/.ci-cache-marker")
+                    {
+                        assert!(
+                            has(step, &guard),
+                            "{workflow}: job {job}, step {:?}, lacks: {guard}",
+                            step[0].trim()
+                        );
+                    }
+                }
+            }
+            let named: Vec<&str> = expected.iter().map(|(j, _)| *j).collect();
+            assert_eq!(
+                saving, named,
+                "{workflow}: the jobs that save a build cache"
+            );
+        }
+    }
 }

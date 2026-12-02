@@ -77,9 +77,11 @@
 # then of any. Only a push to main saves one (`SAVE_CACHE`), and nightly.yml's mac-crates job saves
 # mac-crates' under the same key, so a pull request always starts from main's newest build and
 # never writes. A push run saves only for the jobs it runs; a job it skips keeps its newest entry,
-# which the fallback key finds. A cancelled run saves nothing: a cancel can stop a build half done,
-# and a half-built target/ recorded as built on its commit would test stale code. The newer run
-# that cancelled it saves instead, so the cache follows main whenever merges pause for one run. "Source times": a checkout gives every file a new modified
+# which the fallback key finds. A job saves only when its own build or test step succeeded (the
+# step its save names): a failed or cancelled step can stop a build half done, and a half-built
+# target/ recorded as built on its commit would test stale code, since "Source times" then gives an
+# old time to the sources of a crate that run never rebuilt. A cancelled run's newer run saves
+# instead, so the cache follows main whenever merges pause for one run. "Source times": a checkout gives every file a new modified
 # time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
 # one old time, and only the files that differ from the commit the cache was built on (kept in
 # target/.ci-cache-marker) get the current one. With no marker every file counts as changed: a wrong
@@ -225,11 +227,11 @@ jobs:
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.plan.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.plan.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -419,20 +421,21 @@ jobs:
                   fi
 
             - name: Lint
+              id: lint
               run: cargo xtask ci-job lint
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: cargo xtask build-trim target --delete
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -959,6 +962,7 @@ jobs:
             # The packages of `gate_map::MAC_PACKAGES` the change reached; all of them on a run by
             # hand. The job runs only when there is one.
             - name: Tests
+              id: tests
               env:
                   PACKAGES: ${{ needs.changes.outputs.mac_packages }}
               run: |
@@ -974,16 +978,16 @@ jobs:
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: cargo xtask build-trim target --delete
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -1089,12 +1093,13 @@ jobs:
                   fi
 
             - name: Tauri suites
+              id: suites
               run: cargo xtask ci-job tauri-suites
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output,
             # in each of the three build folders.
             - name: Trim before the save
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.suites.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: |
                   cargo xtask build-trim target --delete
                   cargo xtask build-trim app/src-tauri/target --delete
@@ -1102,11 +1107,11 @@ jobs:
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.suites.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.suites.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |

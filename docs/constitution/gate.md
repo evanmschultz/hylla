@@ -1069,8 +1069,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   every job; `gate` names the base in the run's summary. A newer run of a pull request, or of a
   push to main, cancels the older one; a run by hand is never cancelled by a push. Build caches
   are restored in every run and saved only by a push to main, for the jobs it runs, and by the
-  nightly's `mac-crates` for that job; a cancelled run saves none, and the run that cancelled it
-  saves instead. It leaves out the tests of `hylla-lane` and `hylla-build-clean`, the developer's
+  nightly's `mac-crates` for that job, and only when that job's own build or test step passed:
+  a red or cancelled job saves none, since its half-built cache recorded as built on its commit
+  would test stale code. The run that cancelled a run saves instead. It leaves out the tests of `hylla-lane` and `hylla-build-clean`, the developer's
   own machine tools, which name programs at his Mac's paths. Its `gate` check, green on a pull
   request's exact head commit, is the merge gate (AGENTS.md, "Git and worktrees").
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
