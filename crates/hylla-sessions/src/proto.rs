@@ -702,6 +702,19 @@ pub fn write_json<T: Serialize>(w: &mut impl Write, tag: Tag, value: &T) -> Resu
     write_frame(w, tag, &body)
 }
 
+/// A socket timeout's setting, with the refusal of a socket whose peer has
+/// already closed taken as done. macOS refuses to configure such a socket
+/// with EINVAL; Linux does not. No call on it can block: a read returns what
+/// the peer sent before closing, then the end, and a write fails at once with
+/// the close. So that refusal leaves nothing to bound, and the work the
+/// timeout was for still runs. Any other error stays an error.
+pub(crate) fn unless_peer_closed(set: io::Result<()>) -> io::Result<()> {
+    match set {
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        other => other,
+    }
+}
+
 /// `Ok(None)` is a clean close between frames; a close inside one is
 /// [`ProtoError::Truncated`].
 pub fn read_frame(r: &mut impl Read) -> Result<Option<(Tag, Vec<u8>)>, ProtoError> {
