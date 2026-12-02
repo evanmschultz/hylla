@@ -3,8 +3,10 @@
  * of their names, in the order the step found them. It takes the keys as it
  * opens. Up and Down move through it, Home and End go to its ends, Enter or
  * a press on a name picks it, and Escape closes it; the surface gives the
- * keys back to the box it opened from. When the keys leave it, it closes.
- * Nothing happens on hover, and every colour is the theme's (flow.css).
+ * keys back to the box it opened from. Left and Right do nothing while it is
+ * open; with Cmd, Ctrl or Alt they are the app's. A press anywhere in it keeps the keys in the list; when the keys
+ * leave it, it closes. The wheel scrolls it while it can scroll that way. Nothing happens on hover, and
+ * every colour is the theme's (flow.css).
  */
 import {
   type CSSProperties,
@@ -45,15 +47,30 @@ export function FlowStepList({
   useLayoutEffect(() => {
     listRef.current?.focus({ preventScroll: true });
   }, []);
-  // The name that has the keys stays in view in a list longer than its room.
+  // The name that has the keys comes into view in a list longer than its
+  // room when it gets the keys, and only then: the wheel scrolls it freely.
+  const activeId = optionId(active);
   useLayoutEffect(() => {
-    document.getElementById(optionId(active))?.scrollIntoView?.({
+    document.getElementById(activeId)?.scrollIntoView?.({
       block: "nearest",
     });
-  });
+  }, [activeId]);
   const last = names.length - 1;
   return (
-    <div ref={rootRef} className="flow-step" style={style}>
+    // biome-ignore lint/a11y/noStaticElementInteractions: a press here only keeps the keys in the listbox, which takes them.
+    <div
+      ref={rootRef}
+      className="flow-step"
+      style={style}
+      onMouseDown={(e) => {
+        e.preventDefault();
+      }}
+      onBlur={(e) => {
+        const next = e.relatedTarget;
+        if (next instanceof Node && e.currentTarget.contains(next)) return;
+        onClose(false);
+      }}
+    >
       <p id={labelId} className="flow-step-label">
         {label}
       </p>
@@ -82,6 +99,11 @@ export function FlowStepList({
             case " ":
               onPick(active);
               break;
+            case "ArrowLeft":
+            case "ArrowRight":
+              // A chord belongs to the app or the system.
+              if (e.ctrlKey || e.altKey || e.metaKey) return;
+              break;
             case "Escape":
               onClose(true);
               break;
@@ -90,11 +112,6 @@ export function FlowStepList({
           }
           e.preventDefault();
           e.stopPropagation();
-        }}
-        onBlur={(e) => {
-          const next = e.relatedTarget;
-          if (next instanceof Node && e.currentTarget.contains(next)) return;
-          onClose(false);
         }}
       >
         {names.map((name, place) => (
