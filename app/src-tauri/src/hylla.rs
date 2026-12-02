@@ -2314,7 +2314,7 @@ mod tests {
         );
     }
 
-    /// A file Hylla cannot parse refuses the desktop ingest whole, and the IPC
+    /// A paged document no reader takes refuses the desktop ingest whole, and the IPC
     /// text names the file, its format and the ignore fix; the same call with
     /// the file ignored ingests.
     #[tokio::test]
@@ -2323,12 +2323,12 @@ mod tests {
         let repo_dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(repo_dir.path().join("README.md"), "# Notes\n\nIntro.\n")
             .expect("write markdown");
-        std::fs::write(repo_dir.path().join("solver.jl"), "solve(x) = x\n").expect("write jl");
+        std::fs::write(repo_dir.path().join("book.epub"), "").expect("write epub");
         std::fs::write(repo_dir.path().join(".env"), "KEY=secret\n").expect("write env");
         let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8");
         let request = |ignore: Vec<String>| IngestRequest {
             repo: repo.clone(),
-            artifact: ArtifactRef::new("github.com/hylla-io/desktop-julia", "main").unwrap(),
+            artifact: ArtifactRef::new("github.com/hylla-io/desktop-book", "main").unwrap(),
             version: "0.0.1".into(),
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
@@ -2336,17 +2336,17 @@ mod tests {
         };
         let error = ingest_start_impl(&state, request(Vec::new()))
             .await
-            .expect_err("a .jl file has no parse route");
+            .expect_err("an .epub file has no reader");
         assert!(matches!(error, FeError::Unparseable(_)), "{error:?}");
         // The IPC error the form reads: the refusal as data, `.env` named.
         let body = error.wire_body();
-        assert_eq!(body["unparseable"]["formats"][0]["format"], "jl", "{body}");
+        assert_eq!(body["unparseable"]["formats"][0]["format"], "epub", "{body}");
         assert_eq!(
             body["unparseable"]["not_read"]["groups"][0]["files"][0], ".env",
             "{body}"
         );
         let wire = body["error"].as_str().expect("message").to_owned();
-        for part in ["solver.jl", ".jl", "Not supported", "*.jl", "`.env`"] {
+        for part in ["book.epub", ".epub", "Not supported", "*.epub", "`.env`"] {
             assert!(wire.contains(part), "{part:?} unnamed in {wire}");
         }
         assert!(
@@ -2354,7 +2354,7 @@ mod tests {
             "a refused ingest wrote an artifact"
         );
 
-        let summary = ingest_start_impl(&state, request(vec!["*.jl".into()]))
+        let summary = ingest_start_impl(&state, request(vec!["*.epub".into()]))
             .await
             .expect("the same call with the file ignored ingests");
         assert_eq!(summary.files_ignored_by_call, 1);
