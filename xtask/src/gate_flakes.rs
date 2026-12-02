@@ -92,7 +92,8 @@ pub enum TestId {
         file: String,
         titles: Vec<String>,
     },
-    /// A nextest test: its binary id (`hylla-app::real_app_board_specs`) and its name.
+    /// A nextest test: its binary id (`hylla-app::it`) and its name
+    /// (`real_app_board_specs::real_app_board_specs_pass_against_the_real_desktop`).
     Nextest { binary: String, test: String },
 }
 
@@ -2744,15 +2745,26 @@ mod tests {
     /// cannot be named alone.
     #[test]
     fn a_nextest_test_is_named_alone_by_its_binary_and_name() {
-        let id = TestId::Nextest {
-            binary: "hylla-app::real_app_card_drop".to_owned(),
-            test: "real_app_adds_files_dropped_on_a_card".to_owned(),
-        };
-        assert_eq!(
-            nextest_alone_filter(&id).unwrap(),
-            "binary_id(=hylla-app::real_app_card_drop) & test(=real_app_adds_files_dropped_on_a_card)"
-        );
-        assert_eq!(id.unnameable(), None);
+        for (binary, test) in [
+            (
+                "hylla-app::it",
+                "real_app_card_drop::real_app_adds_files_dropped_on_a_card",
+            ),
+            (
+                "hylla-app::real_app_card_drop",
+                "real_app_adds_files_dropped_on_a_card",
+            ),
+        ] {
+            let id = TestId::Nextest {
+                binary: binary.to_owned(),
+                test: test.to_owned(),
+            };
+            assert_eq!(
+                nextest_alone_filter(&id).unwrap(),
+                format!("binary_id(={binary}) & test(={test})")
+            );
+            assert_eq!(id.unnameable(), None);
+        }
         for (binary, test) in [("a::b", "x)|test(y"), ("a b", "t"), ("a", "")] {
             let id = TestId::Nextest {
                 binary: binary.to_owned(),
@@ -4712,14 +4724,17 @@ exit "$CODE"
         assert_eq!(fake.calls(), vec!["tsc -p x".to_owned()]);
     }
 
+    /// Real-app tests as nextest names them: modules of the app's one test program `it`.
     const CARD_DROP: (&str, &str) = (
-        "hylla-app::real_app_card_drop",
-        "real_app_adds_files_dropped_on_a_card",
+        "hylla-app::it",
+        "real_app_card_drop::real_app_adds_files_dropped_on_a_card",
     );
     const BOARD_SPECS: (&str, &str) = (
-        "hylla-app::real_app_board_specs",
-        "real_app_board_specs_pass_against_the_real_desktop",
+        "hylla-app::it",
+        "real_app_board_specs::real_app_board_specs_pass_against_the_real_desktop",
     );
+    /// The board specs test's own name, under which the harness keeps its inner vitest run.
+    const BOARD_SPECS_OWN: &str = "real_app_board_specs_pass_against_the_real_desktop";
 
     fn xml_escape(s: &str) -> String {
         s.replace('&', "&amp;")
@@ -4743,10 +4758,15 @@ exit "$CODE"
              timestamp=\"2026-10-23T10:16:50.082-07:00\" time=\"1.0\">\n",
             cases.len()
         );
-        let mut binaries: Vec<&str> = cases.iter().map(|((b, _), _)| *b).collect();
-        binaries.dedup();
+        let mut binaries: Vec<&str> = Vec::new();
+        for ((b, _), _) in cases {
+            if !binaries.contains(b) {
+                binaries.push(b);
+            }
+        }
         for b in binaries {
-            out.push_str(&format!("    <testsuite name=\"{b}\" tests=\"1\">\n"));
+            let n = cases.iter().filter(|((x, _), _)| *x == b).count();
+            out.push_str(&format!("    <testsuite name=\"{b}\" tests=\"{n}\">\n"));
             for ((_, t), f) in cases.iter().filter(|((x, _), _)| *x == b) {
                 let at = "timestamp=\"2026-10-23T10:16:50.082-07:00\" time=\"0.008\"";
                 match f {
@@ -4917,8 +4937,8 @@ exit "$CODE"
             assert!(
                 c.ends_with(
                     "run --run-ignored only --profile gate-flakes -E \
-                     binary_id(=hylla-app::real_app_card_drop) & \
-                     test(=real_app_adds_files_dropped_on_a_card)"
+                     binary_id(=hylla-app::it) & \
+                     test(=real_app_card_drop::real_app_adds_files_dropped_on_a_card)"
                 ),
                 "{c}"
             );
@@ -4926,7 +4946,7 @@ exit "$CODE"
         let flakes = read_ledger(&fake.run_dir()).unwrap();
         assert_eq!(
             flakes.iter().map(Flake::label).collect::<Vec<_>>(),
-            ["real-app: hylla-app::real_app_card_drop real_app_adds_files_dropped_on_a_card"]
+            ["real-app: hylla-app::it real_app_card_drop::real_app_adds_files_dropped_on_a_card"]
         );
         let (dir, names) = fake.kept();
         assert!(names.contains(&"first.xml".to_owned()), "{names:?}");
@@ -4962,8 +4982,8 @@ exit "$CODE"
         let inner = probe(VITEST_PROBES, "timeout-once-first");
         let extra = probe(VITEST_PROBES, "timeout-once-first-extra");
         let (json, gate) = (
-            format!("{}.json", BOARD_SPECS.1),
-            format!("{}.gate.json", BOARD_SPECS.1),
+            format!("{BOARD_SPECS_OWN}.json"),
+            format!("{BOARD_SPECS_OWN}.gate.json"),
         );
         let kept = [(json.as_str(), &inner), (gate.as_str(), &extra)];
         fake.plan_nextest(1, &first, &kept, 100);
@@ -4986,8 +5006,8 @@ exit "$CODE"
     /// when no other test ends in it.
     #[test]
     fn a_kept_inner_run_is_found_under_a_module_tests_own_name() {
-        let lead = panicked(BOARD_SPECS.1, "vitest exited exit status: 1");
-        let full = format!("real_app_board_specs::{}", BOARD_SPECS.1);
+        let lead = panicked(BOARD_SPECS_OWN, "vitest exited exit status: 1");
+        let full = BOARD_SPECS.1.to_owned();
         let one = junit(&[(("hylla-app::it", &full), Some((FAILED, &lead)))]);
         let keep = |dir: &Path, name: &str| {
             for (file, key) in [
@@ -5011,7 +5031,7 @@ exit "$CODE"
                 .unwrap()
                 .cause
         };
-        for name in [full.as_str(), BOARD_SPECS.1] {
+        for name in [full.as_str(), BOARD_SPECS_OWN] {
             let dir = tempfile::tempdir().unwrap();
             keep(dir.path(), name);
             assert!(
@@ -5021,8 +5041,8 @@ exit "$CODE"
         }
         // Another module's test of the same own name: the short file is no longer this test's.
         let dir = tempfile::tempdir().unwrap();
-        keep(dir.path(), BOARD_SPECS.1);
-        let other = format!("real_app_board::{}", BOARD_SPECS.1);
+        keep(dir.path(), BOARD_SPECS_OWN);
+        let other = format!("real_app_board::{BOARD_SPECS_OWN}");
         let two = junit(&[
             (("hylla-app::it", &full), Some((FAILED, &lead))),
             (("hylla-app::it", &other), None),
@@ -5034,13 +5054,13 @@ exit "$CODE"
     /// own short name: that file can be another program's.
     #[test]
     fn a_short_kept_run_is_read_only_for_the_one_program() {
-        let lead = panicked(BOARD_SPECS.1, "vitest exited exit status: 1");
-        let full = format!("tests::{}", BOARD_SPECS.1);
+        let lead = panicked(BOARD_SPECS_OWN, "vitest exited exit status: 1");
+        let full = format!("tests::{BOARD_SPECS_OWN}");
         let dir = tempfile::tempdir().unwrap();
         for (file, key) in [
-            (format!("{}.json", BOARD_SPECS.1), "timeout-once-first"),
+            (format!("{BOARD_SPECS_OWN}.json"), "timeout-once-first"),
             (
-                format!("{}.gate.json", BOARD_SPECS.1),
+                format!("{BOARD_SPECS_OWN}.gate.json"),
                 "timeout-once-first-extra",
             ),
         ] {
@@ -5066,20 +5086,20 @@ exit "$CODE"
     /// the one program ends in the same name: that file can be the module test's.
     #[test]
     fn a_test_without_a_module_reads_its_name_only_when_no_module_test_ends_in_it() {
-        let lead = panicked(BOARD_SPECS.1, "vitest exited exit status: 1");
+        let lead = panicked(BOARD_SPECS_OWN, "vitest exited exit status: 1");
         let dir = tempfile::tempdir().unwrap();
         for (file, key) in [
-            (format!("{}.json", BOARD_SPECS.1), "timeout-once-first"),
+            (format!("{BOARD_SPECS_OWN}.json"), "timeout-once-first"),
             (
-                format!("{}.gate.json", BOARD_SPECS.1),
+                format!("{BOARD_SPECS_OWN}.gate.json"),
                 "timeout-once-first-extra",
             ),
         ] {
             let v = probe(VITEST_PROBES, key);
             std::fs::write(dir.path().join(file), serde_json::to_string(&v).unwrap()).unwrap();
         }
-        let program = ("hylla-app::real_app_board_specs", BOARD_SPECS.1);
-        let full = format!("real_app_board_specs::{}", BOARD_SPECS.1);
+        let program = ("hylla-app::real_app_board_specs", BOARD_SPECS_OWN);
+        let full = format!("real_app_board_specs::{BOARD_SPECS_OWN}");
         let alone = junit(&[(program, Some((FAILED, &lead)))]);
         let beside = junit(&[
             (program, Some((FAILED, &lead))),

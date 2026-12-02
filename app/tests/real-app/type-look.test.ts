@@ -14,8 +14,8 @@ import { decodePng, inkRuns, type Pixels } from "./png";
 import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
- * WHAT A PERSON SEES OF EACH TEXT ROLE, ON THE REAL DESKTOP APP (DL-608 item
- * 4): each role's glyphs and lines are measured off a screenshot of the real
+ * WHAT A PERSON SEES OF EACH TEXT ROLE, ON THE REAL DESKTOP APP: each role's
+ * glyphs and lines are measured off a screenshot of the real
  * window, not only read from computed styles. A capital H is drawn twice per
  * role, at the normal and the bold weight; its ink gives the glyph height and
  * the step between its two lines gives the line height. The board's own texts
@@ -24,7 +24,7 @@ import { OPEN_PALETTE, WebDriver } from "./webdriver";
  * Opt-in like every test that opens a window: it needs a desktop built with
  * the `wdio` feature, running in the background, its board seeded with the
  * cards `CARDS` names. Without it this reports SKIP. The gate runs it through
- * `src-tauri/tests/real_app_type_look.rs`, which seeds them; by hand on a lane
+ * `src-tauri/tests/it/real_app_type_look.rs`, which seeds them; by hand on a lane
  * app, `lanes.py board-seed` does.
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
@@ -289,7 +289,7 @@ describe.skipIf(WEBDRIVER === undefined)(
             Math.abs(r.cap - share * r.px),
             `${name}: glyph ${r.cap}, size ${r.px}`,
           ).toBeLessThanOrEqual(1);
-          // Bold is thicker, never taller (DL-598 item 3).
+          // Bold is thicker, never taller.
           if (r.bold) {
             expect(
               Math.abs(r.cap - normal(r.role).cap),
@@ -472,8 +472,8 @@ describe.skipIf(WEBDRIVER === undefined)(
     }, 120_000);
 
     /**
-     * The pictures the developer picks the shipped bold step from (DL-609 item
-     * 2): his own look, 11 px at weight 300 in his fonts, with bold at 400, 500
+     * The pictures the developer picks the shipped bold step from: his own
+     * look, 11 px at weight 300 in his fonts, with bold at 400, 500
      * and 600, each showing the same views.
      */
     it.skipIf(PICTURES === undefined)(
@@ -526,7 +526,7 @@ describe.skipIf(WEBDRIVER === undefined)(
             wd.find('[data-testid="kanban-card-detail"]'),
           );
           // Its text shows once Details is open: open as a card with no
-          // comment opens (DL-613), else opened here.
+          // comment opens, else opened here.
           const detailsState = await wd.until("the card's Details bar", () =>
             wd.run<string | null>(
               `const b = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [aria-expanded]')]

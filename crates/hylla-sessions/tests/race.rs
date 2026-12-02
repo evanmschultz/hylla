@@ -5,6 +5,7 @@
 
 #![cfg(unix)]
 
+#[path = "it/common.rs"]
 mod common;
 
 use std::os::unix::net::{UnixListener, UnixStream};
