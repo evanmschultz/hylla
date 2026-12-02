@@ -38,7 +38,8 @@ const LARGEST: usize = 10;
 pub const FOLDERS: [&str; 3] = [".fingerprint", "build", "deps"];
 
 /// Cargo's lock files in a profile folder. A build holds one of them for as long as it runs.
-const LOCK_FILES: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+pub(crate) const LOCK_FILES: [&str; 3] =
+    [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
 
 pub const USAGE: &str =
     "usage: cargo xtask object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]";
@@ -481,6 +482,23 @@ fn parse_args(args: &[String]) -> Result<Args> {
     })
 }
 
+/// The error of [`hold_cargo_locks`] when a cargo build holds a lock, so a caller can tell "busy"
+/// from "could not take the locks".
+#[derive(Debug)]
+pub(crate) struct LockHeld(pub(crate) PathBuf);
+
+impl std::fmt::Display for LockHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is locked: a cargo build is using this folder; run again when it ends",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for LockHeld {}
+
 /// Takes every cargo lock file in `profile`. With `create`, the ones that do not exist yet are
 /// made, so no build starts while units go, even one that would make its lock file first; a dry
 /// run, which removes nothing, passes `false` and holds only the lock files that exist, so it
@@ -511,10 +529,7 @@ pub(crate) fn hold_cargo_locks(profile: &Path, create: bool) -> Result<Vec<fs::F
         };
         match file.try_lock() {
             Ok(()) => held.push(file),
-            Err(fs::TryLockError::WouldBlock) => bail!(
-                "{} is locked: a cargo build is using this folder; run again when it ends",
-                path.display()
-            ),
+            Err(fs::TryLockError::WouldBlock) => return Err(LockHeld(path).into()),
             Err(fs::TryLockError::Error(e)) => bail!("{}", failed("lock", &path, e)),
         }
     }
