@@ -32,6 +32,8 @@ pub(crate) struct CountingNodeRows {
     pub(crate) node_rows: AtomicUsize,
     /// Edge rows streamed.
     pub(crate) edge_rows: AtomicUsize,
+    /// One-node reads by id ([`Storage::get_node`]).
+    pub(crate) point_reads: AtomicUsize,
 }
 
 type Fut<'f, T> = Pin<Box<dyn Future<Output = Result<T, StorageError>> + Send + 'f>>;
@@ -42,6 +44,7 @@ impl CountingNodeRows {
             inner,
             node_rows: AtomicUsize::new(0),
             edge_rows: AtomicUsize::new(0),
+            point_reads: AtomicUsize::new(0),
         }
     }
 
@@ -150,6 +153,7 @@ impl Storage for CountingNodeRows {
         'i: 'f,
         Self: 'f,
     {
+        self.point_reads.fetch_add(1, Ordering::SeqCst);
         Storage::get_node(&self.inner, scope, id)
     }
 
