@@ -132,16 +132,6 @@ fn gone(e: &io::Error) -> bool {
     )
 }
 
-/// A socket timeout, set. macOS refuses to configure a socket whose peer has
-/// closed; the call that follows then cannot block and reports the close
-/// itself, which is what the caller must hear.
-fn bounded(set: io::Result<()>) -> io::Result<()> {
-    match set {
-        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
-        other => other,
-    }
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 enum Step {
@@ -829,7 +819,7 @@ fn write(
         return Err(ChannelError::Failed("the handover ran out of time".into()));
     }
     let mut stream = channel;
-    bounded(stream.set_write_timeout(Some(left)))
+    proto::unless_peer_closed(stream.set_write_timeout(Some(left)))
         .map_err(|e| ChannelError::Failed(format!("the handover channel: {e}")))?;
     proto::write_frame(&mut stream, tag, payload).map_err(|e| {
         let why = format!("writing to the other terminal service: {e}");
@@ -911,7 +901,7 @@ fn send_fds(channel: &UnixStream, fds: &[RawFd], deadline: Instant) -> io::Resul
     if left.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
     }
-    bounded(channel.set_write_timeout(Some(left)))?;
+    proto::unless_peer_closed(channel.set_write_timeout(Some(left)))?;
     let bytes = std::mem::size_of_val(fds);
     // SAFETY: CMSG_SPACE and CMSG_LEN only compute sizes.
     let (space, len) = unsafe {
@@ -973,7 +963,7 @@ fn recv_fds(channel: &UnixStream, count: usize, deadline: Instant) -> io::Result
     }
     // The descriptors are read even from a channel whose sender has since
     // closed it: they arrived before the close.
-    bounded(channel.set_read_timeout(Some(left)))?;
+    proto::unless_peer_closed(channel.set_read_timeout(Some(left)))?;
     let bytes = count * std::mem::size_of::<RawFd>();
     // SAFETY: CMSG_SPACE only computes a size.
     let space = unsafe { libc::CMSG_SPACE(bytes as libc::c_uint) } as usize;
