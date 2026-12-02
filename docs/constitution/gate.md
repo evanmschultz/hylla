@@ -1110,7 +1110,12 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   job runs, on `before..HEAD` itself; a `before` that names no commit runs every package. Otherwise the nightly runs them, and `gate` prints a notice that says so
   (the developer's ruling on card 8ea1e833). What no file check can see goes to the nightly too:
   a change outside a gated file that breaks code inside a gate elsewhere, and the platform's
-  run-time checks. On demand they run for every package. Its job `gate` is the one check to
+  run-time checks. On demand they run for every package. The job leaves out the session
+  hand-over's tests unless a changed file is one of the hand-over's own (its module, its tests,
+  and the client side of its call in `client.rs` and `proto.rs`) or the plan runs every job
+  (`gate_map::mac_scope`), and its summary then says "hand-over tests left out"; the nightly runs
+  them every night. The filter names the tests' own program only while
+  `crates/hylla-sessions/tests/handover.rs` exists in the checkout. Its job `gate` is the one check to
   require. On a pull request a job, the test build with its six partitions as one group, or one
   of the frontend job's two steps, that an earlier run of the same pull request passed on an
   ancestor head does not run again when the map's plan of the change from that head to the tree
@@ -1123,7 +1128,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   file and changed it back (every commit of main's first-parent chain counted, a merge's own
   resolution included) carries nothing (`xtask/src/gate_map/carry.rs`). The packages a carried
   test or mac-crates run covered are not read back from its run: a package in today's scope that
-  it did not cover was reached by a path changed since, and that change selects the job. `gate`
+  it did not cover was reached by a path changed since, and that change selects the job; a
+  hand-over file changed since, macOS code or not, stops the carry of mac-crates. `gate`
   names each carried job, or step, the commit it passed on and the run in the run's summary. Never carried: `quick` with its dependency scans, a push to main, a
   run by hand, and every job after a change to the workflow, to the gate's own code in xtask or to
   a path the map cannot place. The plan is the pull request's own code, so the map is not the only guard: before the

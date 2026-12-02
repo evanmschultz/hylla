@@ -171,6 +171,8 @@ jobs:
             mac_crates: ${{ steps.plan.outputs.mac_crates }}
             mac_packages: ${{ steps.plan.outputs.mac_packages }}
             mac_in_nightly: ${{ steps.plan.outputs.mac_in_nightly }}
+            mac_handover: ${{ steps.plan.outputs.mac_handover }}
+            mac_handover_filter: ${{ steps.plan.outputs.mac_handover_filter }}
             tauri_suites: ${{ steps.plan.outputs.tauri_suites }}
             frontend_static: ${{ steps.plan.outputs.frontend_static }}
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
@@ -231,7 +233,10 @@ jobs:
             #   every other file below            each non-test file a hosted `cargo xtask` command
             #                                     reaches, the map, the carry and the push base among
             #                                     them. xtask's test `the_plan_guard_names_every_reached_file`
-            #                                     holds this list to that reach.
+            #                                     holds this list to that reach. The four run-service
+            #                                     files the gate's code names (heavy_queue/config,
+            #                                     operator_job, service, fixture_runner) are not listed:
+            #                                     the map runs every job for a change to them.
             - name: Plan
               id: plan
               env:
@@ -260,6 +265,7 @@ jobs:
                   plan_code+='|xtask/src/fmt_gate\.rs$|xtask/src/foundation\.rs$'
                   plan_code+='|xtask/src/gate_checkout\.rs$|xtask/src/gate_flakes\.rs$'
                   plan_code+='|xtask/src/gate_map\.rs$|xtask/src/gate_map/carry\.rs$'
+                  plan_code+='|xtask/src/gate_map/mac_scope\.rs$'
                   plan_code+='|xtask/src/gate_map/push_base\.rs$|xtask/src/gate_run\.rs$'
                   plan_code+='|xtask/src/gate_stamp\.rs$|xtask/src/incremental_cap\.rs$'
                   plan_code+='|xtask/src/job_log\.rs$|xtask/src/job_times\.rs$'
@@ -1216,10 +1222,14 @@ jobs:
 
             # The packages of `gate_map::MAC_PACKAGES` the change reached; all of them on a run by
             # hand. The job runs only when there is one. PARTITIONS is `gate_map::TEST_PARTITIONS`.
+            # The session hand-over's tests run only when the plan says the change touches the
+            # hand-over (`gate_map::mac_scope`); the nightly runs them every night.
             - name: Tests
               id: tests
               env:
                   PACKAGES: ${{ needs.changes.outputs.mac_packages }}
+                  HANDOVER: ${{ needs.changes.outputs.mac_handover }}
+                  HANDOVER_FILTER: ${{ needs.changes.outputs.mac_handover_filter }}
                   PARTITIONS: 2
               run: |
                   set -euo pipefail
@@ -1228,6 +1238,12 @@ jobs:
                       exit 1
                   fi
                   echo "packages: $PACKAGES"
+                  filter='not group(=timing)'
+                  if [ "$HANDOVER" = false ]; then
+                      filter="$filter & $HANDOVER_FILTER"
+                      echo "hand-over tests left out: this change does not touch the hand-over" | tee -a "$GITHUB_STEP_SUMMARY"
+                  fi
+                  echo "filter: $filter"
                   # nextest's run ceiling (`global-timeout`) is per run, so each hashed partition has the
                   # whole of it. The first run builds; the later ones reuse its build. A red partition
                   # stops none after it, as in `ci-job changed`, and fails the step at the end.
@@ -1236,7 +1252,7 @@ jobs:
                       echo "partition $part of $PARTITIONS"
                       # shellcheck disable=SC2046,SC2086
                       cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
-                          -E 'not group(=timing)' --partition "hash:$part/$PARTITIONS" \
+                          -E "$filter" --partition "hash:$part/$PARTITIONS" \
                           --no-tests=warn --no-fail-fast || failed=1
                   done
                   exit "$failed"

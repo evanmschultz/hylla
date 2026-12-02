@@ -880,7 +880,7 @@ enum Want {
     SameAs(&'static [&'static str]),
     /// The hosted output equals the local plan's: nothing is left out.
     AsLocal,
-    /// The local plan's test packages, as before local tools were marked.
+    /// The local plan's test packages.
     LocalTests(&'static str),
 }
 
@@ -901,7 +901,7 @@ fn the_hosted_plan_leaves_out_local_tools() {
             target,
         )
     };
-    let out = |p: &super::Plan| github_output(&pkgs, p, &MacRule::Every);
+    let out = |p: &super::Plan| github_output(&root(), &pkgs, p, &MacRule::Every);
     let local_checks = [
         "lint=true",
         "test=true",
