@@ -22,7 +22,7 @@ const URL: &str = "https://github.invalid/o/r.git";
 
 /// The stub gh. `__ORIGIN__` and `__SEED__` are filled in by the fixture. Knobs, as files in
 /// `$STUB_DIR`: `merge-fails` (its text, or `merge refused` when empty, is the merge's error), `base-oid` (the base every read shows), `view-head` (the head
-/// `pr view` shows), `main-moves` (main gets a commit just before the merge), `merge-swapped`
+/// `pr view` shows), `view-head.<n>` (the head the n-th `pr view` shows), `main-moves` (main gets a commit just before the merge), `merge-swapped`
 /// (the merge has H as first parent), `merge-arms-auto` (the merge only arms auto-merge),
 /// `mergeable` (what `pr view --json=mergeable` says, `MERGEABLE` when absent); and
 /// `prs/<n>/pinned` keeps a pull request's head from following its branch.
@@ -48,7 +48,11 @@ json() {
   b=$("$G" --git-dir="$ORIGIN" rev-parse -q --verify "refs/heads/$(field "$1" base)")
   [ -f "$STUB_DIR/base-oid" ] && b=$(cat "$STUB_DIR/base-oid")
   h=$(live_head "$1")
-  [ -n "$2" ] && [ -f "$STUB_DIR/view-head" ] && h=$(cat "$STUB_DIR/view-head")
+  if [ -n "$2" ]; then
+    v=$(( $(cat "$STUB_DIR/view.count" 2>/dev/null || echo 0) + 1 )); echo "$v" > "$STUB_DIR/view.count"
+    [ -f "$STUB_DIR/view-head" ] && h=$(cat "$STUB_DIR/view-head")
+    [ -f "$STUB_DIR/view-head.$v" ] && h=$(cat "$STUB_DIR/view-head.$v")
+  fi
   printf '{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","baseRefOid":"%s","isCrossRepository":%s,"mergeCommit":%s}' \
     "$1" "$(field "$1" state)" "$(field "$1" branch)" "$h" "$(field "$1" base)" "$b" "$(field "$1" cross)" "$mc"
 }
@@ -493,26 +497,25 @@ fn build_folder(folder: &Utf8PathBuf) {
     fs::write(folder.join(".rustc_info.json"), "{}").expect("mark");
 }
 
-/// The build-trim call freeing `folder` makes under the policy the tool ships with; the empty
-/// policy runs no cargo and leaves the profile folders empty.
+/// The xtask call freeing `folder` makes under the policy the tool ships with.
 fn want_trims(l: &Land, folder: &Utf8PathBuf) -> Vec<String> {
     match POLICY {
         Policy::KeepNewest => vec![format!(
             "{}|run --locked --quiet --package xtask -- build-trim {folder} --delete",
             l.fx.main
         )],
-        Policy::Empty => {
-            assert!(!folder.join("debug/deps").exists(), "{folder} emptied");
-            Vec::new()
-        }
+        Policy::Empty => vec![format!(
+            "{}|run --locked --quiet --package xtask -- build-empty {folder} --delete --skip-busy",
+            l.fx.main
+        )],
     }
 }
 
-/// The cargo calls that ran xtask's build-trim.
+/// The cargo calls that ran xtask's build-trim or build-empty.
 fn trims(l: &Land) -> Vec<String> {
     l.cargo_calls()
         .into_iter()
-        .filter(|c| c.contains("build-trim"))
+        .filter(|c| c.contains("build-trim") || c.contains("build-empty"))
         .collect()
 }
 
@@ -986,10 +989,45 @@ fn an_open_pull_request_from_the_branch_with_another_head_refuses() {
 fn a_pull_request_that_reads_another_head_before_the_merge_refuses() {
     let l = Land::new();
     let other = "e".repeat(40);
-    l.knob("view-head", &other);
-    assert_refused(&l.land(&["--as", "orch"]), &format!("shows head {other}"));
+    // The first view, after the push, shows H; the second, read again after the second proof,
+    // shows another head.
+    l.knob("view-head.2", &other);
+    let out = l.land(&["--as", "orch"]);
+    assert_refused(&out, &format!("shows head {other}"));
+    assert!(
+        !stdout(&out).contains("still shows head"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        l.cargo_calls().len(),
+        2,
+        "the proof was asked again before the read"
+    );
+    let views = l
+        .gh_calls()
+        .iter()
+        .filter(|c| c.starts_with("pr view") && !c.contains("--json=mergeable"))
+        .count();
+    assert_eq!(views, 2, "{:?}", l.gh_calls());
     assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge")));
     assert!(!l.in_origin_main(&l.head));
+}
+
+#[test]
+fn a_pull_request_that_shows_another_head_with_no_push_of_this_run_refuses_at_once() {
+    let l = Land::new();
+    l.push_by_hand(&l.head);
+    let other = "e".repeat(40);
+    l.knob("view-head", &other);
+    let out = l.land(&["--as", "orch"]);
+    assert_refused(&out, &format!("shows head {other}"));
+    assert!(
+        !stdout(&out).contains("still shows head"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge")));
 }
 
 #[test]
@@ -2039,10 +2077,13 @@ fn a_pull_request_that_still_shows_the_old_head_after_a_push_refuses_once_and_th
     let local = l.merge_main_on_top();
     l.proof_at(1, &format!("gate-proof: not-hosted {r}: {}", failed(&r)), 1);
     l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
-    // GitHub shows R on the pull request for a while after the push of the lane's head.
+    // GitHub shows R on the pull request for longer than the run looks after its push of the
+    // lane's head: four more looks, then the refusal.
     l.knob("view-head", &r);
     let out = l.land(&["--as", "orch", "--hosted", "--push-head"]);
     assert_refused(&out, &format!("Pull request #1 shows head {r}"));
+    let again = format!("pull request #1 still shows head {r} after this run's push");
+    assert_eq!(stdout(&out).matches(&again).count(), 4, "{}", stdout(&out));
     assert_eq!(l.origin_ref("feat-l").as_deref(), Some(local.as_str()));
     fs::remove_file(l.fx.stub.join("view-head")).expect("knob");
     let out = l.land(&["--as", "orch", "--hosted"]);
