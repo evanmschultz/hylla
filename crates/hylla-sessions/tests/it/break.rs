@@ -16,13 +16,17 @@ use hylla_sessions::proto::{self, Tag};
 use hylla_sessions::{Client, ClientError, Event, Open};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
-const TIMEOUTS: [&str; 6] = [
+/// A hang guard, not a performance claim: every wait here ends on its own
+/// event (a reply, the bytes looked for, an exit), and only a hang lasts this
+/// long. It stays under nextest's slow-timeout, so a hang fails with this
+/// file's own words.
+const HANG: Duration = Duration::from_secs(60);
+/// The daemon's bounds, each at the hang guard: no test here is about them, so
+/// the daemon never drops a client because the machine ran the test slowly.
+const BOUNDS: [&str; 3] = [
     "--client-write-timeout-ms",
-    "2000",
     "--open-timeout-ms",
-    "2000",
     "--input-timeout-ms",
-    "2000",
 ];
 const CHILD_SOCKET: &str = "HYLLA_SESSIONS_TEST_CHILD_SOCKET";
 const CHILD_READY: &str = "HYLLA_SESSIONS_TEST_CHILD_READY";
@@ -38,14 +42,15 @@ impl Daemon {
     }
 
     fn start_with(socket: &Path, mut cmd: Command) -> Self {
+        cmd.args(["serve", "--socket"]).arg(socket);
+        for bound in BOUNDS {
+            cmd.arg(bound).arg(HANG.as_millis().to_string());
+        }
         let child = cmd
-            .args(["serve", "--socket"])
-            .arg(socket)
-            .args(TIMEOUTS)
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn hylla-sessions");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         while UnixStream::connect(socket).is_err() {
             assert!(
                 Instant::now() < deadline,
@@ -101,7 +106,7 @@ fn alive(pid: u32) -> bool {
 }
 
 fn read_until(client: &mut Client, needle: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     let mut seen = Vec::new();
     loop {
         let text = String::from_utf8_lossy(&seen).into_owned();
@@ -130,8 +135,8 @@ fn wait_prompt(client: &mut Client) {
     }
 }
 
-fn wait_exit(client: &mut Client, limit: Duration) -> Option<hylla_sessions::Exited> {
-    let deadline = Instant::now() + limit;
+fn wait_exit(client: &mut Client) -> Option<hylla_sessions::Exited> {
+    let deadline = Instant::now() + HANG;
     while Instant::now() < deadline {
         match client.next_event() {
             Ok(Event::Exit(exit)) => return Some(exit),
@@ -143,6 +148,41 @@ fn wait_exit(client: &mut Client, limit: Duration) -> Option<hylla_sessions::Exi
     None
 }
 
+/// A background job a test's shell printed as `job-<pid> bg-7`. It is killed
+/// when this goes out of scope, so no job outlives its test.
+struct Job {
+    pid: libc::pid_t,
+    /// The test shell's session, which only this test's job is in.
+    sid: libc::pid_t,
+}
+
+impl Job {
+    fn printed(text: &str, shell: u32) -> Self {
+        let pid = text
+            .rsplit("job-")
+            .next()
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no job pid in {text:?}"));
+        Self {
+            pid,
+            sid: shell as libc::pid_t,
+        }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: getsid and kill take a pid and no pointers. A pid reused
+        // since is in another session, so it is never signalled.
+        unsafe {
+            if libc::getsid(self.pid) == self.sid {
+                libc::kill(self.pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 /// The client half of `a_shell_outlives_a_client_killed_mid_frame`, run in its
 /// own process so the parent can SIGKILL it. Without the env var it is a no-op.
 #[test]
@@ -151,9 +191,7 @@ fn child_client_role() {
         return;
     };
     let mut stream = UnixStream::connect(socket).expect("connect");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("timeout");
+    stream.set_read_timeout(Some(HANG)).expect("timeout");
     proto::write_json(
         &mut stream,
         Tag::Hello,
@@ -211,7 +249,7 @@ fn a_shell_outlives_a_client_killed_mid_frame() {
         .stdout(Stdio::null())
         .spawn()
         .expect("spawn the child client");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + HANG;
     let pid: u32 = loop {
         if let Ok(text) = std::fs::read_to_string(&ready) {
             break text.parse().expect("pid");
@@ -230,8 +268,7 @@ fn a_shell_outlives_a_client_killed_mid_frame() {
     thread::sleep(Duration::from_millis(300));
     assert!(alive(pid), "shell {pid} died with its SIGKILLed client");
 
-    let mut next =
-        Client::open(&daemon.socket, &shell("main"), Duration::from_millis(500)).expect("reopen");
+    let mut next = Client::open(&daemon.socket, &shell("main"), HANG).expect("reopen");
     let replay = String::from_utf8_lossy(next.replay()).into_owned();
     assert_eq!(
         (next.attached().pid, next.attached().created),
@@ -248,13 +285,12 @@ fn a_shell_outlives_a_client_killed_mid_frame() {
 fn a_second_client_takes_the_session_over_and_the_first_is_told() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let timeout = Duration::from_millis(500);
 
-    let mut first = Client::open(&daemon.socket, &shell("main"), timeout).expect("first");
+    let mut first = Client::open(&daemon.socket, &shell("main"), HANG).expect("first");
     first.send(b"echo one-$((0+1))\n").expect("send");
     read_until(&mut first, "one-1");
 
-    let mut second = Client::open(&daemon.socket, &shell("main"), timeout).expect("second");
+    let mut second = Client::open(&daemon.socket, &shell("main"), HANG).expect("second");
     assert_eq!(
         (second.attached().pid, second.attached().created),
         (first.attached().pid, false)
@@ -262,7 +298,7 @@ fn a_second_client_takes_the_session_over_and_the_first_is_told() {
 
     // The first client's connection ends with its own reason: a takeover
     // read as a dead daemon would have the app restart a healthy one.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     loop {
         assert!(
             Instant::now() < deadline,
@@ -288,18 +324,14 @@ fn a_second_client_takes_the_session_over_and_the_first_is_told() {
 fn reopening_a_name_after_its_shell_exits_starts_a_new_shell() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let timeout = Duration::from_millis(500);
 
-    let mut client = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    let mut client = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
     let old = client.attached().pid;
     client.send(b"exit 0\n").expect("send");
-    assert_eq!(
-        wait_exit(&mut client, Duration::from_secs(10)).map(|e| e.code),
-        Some(Some(0))
-    );
+    assert_eq!(wait_exit(&mut client).map(|e| e.code), Some(Some(0)));
     drop(client);
     // Heard, and still kept until the user is done with it.
-    let listed = hylla_sessions::list(&daemon.socket, timeout).expect("list");
+    let listed = hylla_sessions::list(&daemon.socket, HANG).expect("list");
     assert_eq!(
         listed
             .iter()
@@ -309,11 +341,11 @@ fn reopening_a_name_after_its_shell_exits_starts_a_new_shell() {
         "{listed:?}"
     );
     assert!(
-        hylla_sessions::dismiss(&daemon.socket, "main", Duration::from_secs(1), timeout)
+        hylla_sessions::dismiss(&daemon.socket, "main", Duration::from_secs(1), HANG)
             .expect("dismiss")
     );
 
-    let mut again = Client::open(&daemon.socket, &shell("main"), timeout).expect("reopen");
+    let mut again = Client::open(&daemon.socket, &shell("main"), HANG).expect("reopen");
     assert!(
         again.attached().created && again.attached().pid != old,
         "reopen attached the dead shell: {:?}",
@@ -341,20 +373,30 @@ fn counters(bytes: &[u8]) -> Vec<u64> {
 fn replay_then_live_output_has_no_gap_and_no_overlap() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let timeout = Duration::from_millis(500);
+    // The ring holds the whole flood, so no attach finds its start overwritten,
+    // however far the flood runs ahead of the attaches.
+    let open = Open {
+        ring_bytes: 8 * 1024 * 1024,
+        ..shell("main")
+    };
 
-    let mut writer = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    let mut writer = Client::open(&daemon.socket, &open, HANG).expect("open");
     // The terminal echoes input the moment it arrives, so a loop sent before
     // the first prompt puts that prompt on the first counter's line (`$ n1`),
     // and the check below would read that as a lost start.
     wait_prompt(&mut writer);
+    // The shell ends with the flood: an attach that outlasts it hears the exit
+    // and fails, rather than waiting on output that never comes.
     writer
-        .send(b"i=0; while [ $i -lt 400000 ]; do i=$((i+1)); echo n$i; done\n")
+        .send(b"i=0; while [ $i -lt 400000 ]; do i=$((i+1)); echo n$i; done; exit 0\n")
         .expect("send");
     read_until(&mut writer, "n100\r");
+    // A client that stops reading holds the session's output, and each attach
+    // behind it, until the daemon drops it; this one has done its part.
+    drop(writer);
 
     for attempt in 0..40 {
-        let mut client = Client::open(&daemon.socket, &shell("main"), timeout).expect("attach");
+        let mut client = Client::open(&daemon.socket, &open, HANG).expect("attach");
         assert!(!client.attached().truncated, "ring too small for the check");
         let mut stream = client.replay().to_vec();
         let mut live = 0;
@@ -387,14 +429,13 @@ fn replay_then_live_output_has_no_gap_and_no_overlap() {
 fn a_session_stays_attachable_after_more_output_than_one_frame_holds() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let timeout = Duration::from_secs(2);
     let big = proto::MAX_FRAME as usize + 1024 * 1024;
     let open = Open {
         ring_bytes: big,
         ..shell("big")
     };
 
-    let mut client = match Client::open(&daemon.socket, &open, timeout) {
+    let mut client = match Client::open(&daemon.socket, &open, HANG) {
         // Refusing the declaration up front is a correct answer.
         Err(ClientError::Refused(_)) => return,
         other => other.expect("open"),
@@ -408,7 +449,7 @@ fn a_session_stays_attachable_after_more_output_than_one_frame_holds() {
             .as_bytes(),
         )
         .expect("send");
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + HANG;
     let mut tail = Vec::new();
     loop {
         assert!(Instant::now() < deadline, "the flood never finished");
@@ -427,7 +468,7 @@ fn a_session_stays_attachable_after_more_output_than_one_frame_holds() {
         }
     }
     drop(client);
-    let again = Client::open(&daemon.socket, &open, timeout);
+    let again = Client::open(&daemon.socket, &open, HANG);
     assert!(
         again.is_ok(),
         "session became unattachable: {:?}",
@@ -455,8 +496,7 @@ fn running_out_of_descriptors_does_not_kill_the_daemon_or_its_shells() {
         });
     }
     let mut daemon = Daemon::start_with(&dir.path().join("s.sock"), cmd);
-    let timeout = Duration::from_millis(500);
-    let mut keep = Client::open(&daemon.socket, &shell("keep"), timeout).expect("open");
+    let mut keep = Client::open(&daemon.socket, &shell("keep"), HANG).expect("open");
     let pid = keep.attached().pid;
 
     let mut idle = Vec::new();
@@ -484,16 +524,19 @@ fn running_out_of_descriptors_does_not_kill_the_daemon_or_its_shells() {
 fn the_exit_reaches_the_client_while_a_background_job_holds_the_pty() {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut client =
-        Client::open(&daemon.socket, &shell("main"), Duration::from_millis(500)).expect("open");
-    client.send(b"sleep 30 &\n").expect("send");
-    client.send(b"echo bg-$((6+1))\n").expect("send");
-    read_until(&mut client, "bg-7");
+    let mut client = Client::open(&daemon.socket, &shell("main"), HANG).expect("open");
+    let shell_pid = client.attached().pid;
+    // The job outlives the hang guard many times over, so an exit heard within
+    // the guard came while the job still held the PTY.
+    client
+        .send(b"sleep 600 & echo job-$! bg-$((6+1))\n")
+        .expect("send");
+    let _job = Job::printed(&read_until(&mut client, "bg-7"), shell_pid);
     client.send(b"exit 0\n").expect("send");
-    let exit = wait_exit(&mut client, Duration::from_secs(5));
+    let exit = wait_exit(&mut client);
     assert!(
         exit.is_some(),
-        "no exit within 5s while `sleep 30 &` holds the PTY"
+        "no exit within the hang guard while `sleep 600 &` holds the PTY"
     );
 }
 
@@ -505,31 +548,39 @@ fn the_shells_last_output_arrives_before_its_exit_while_a_background_job_holds_t
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     for attempt in 0..20 {
-        let mut client = Client::open(
-            &daemon.socket,
-            &shell(&format!("s{attempt}")),
-            Duration::from_millis(500),
-        )
-        .expect("open");
+        let mut client =
+            Client::open(&daemon.socket, &shell(&format!("s{attempt}")), HANG).expect("open");
+        let shell_pid = client.attached().pid;
         wait_prompt(&mut client);
         // More output than a PTY queues, so the last of it is still in the
         // kernel when the shell exits; the arithmetic keeps the terminal's
-        // echo of this line from matching.
+        // echo of this line from matching. The job outlives the hang guard many
+        // times over, so the exit comes while it still holds the PTY.
         client
             .send(
-                b"sleep 30 & i=0; while [ $i -lt 2000 ]; do i=$((i+1)); echo line-$i; done; \
+                b"sleep 600 & echo job-$! bg-$((6+1)); \
+                  i=0; while [ $i -lt 2000 ]; do i=$((i+1)); echo line-$i; done; \
                   echo last-$((40+2)); exit 0\n",
             )
             .expect("send");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         let mut seen = Vec::new();
+        let mut job = None;
         loop {
             assert!(
                 Instant::now() < deadline,
-                "attempt {attempt}: no exit within 10s"
+                "attempt {attempt}: no exit within the hang guard"
             );
             match client.next_event() {
-                Ok(Event::Output(bytes)) => seen.extend(bytes),
+                Ok(Event::Output(bytes)) => {
+                    seen.extend(bytes);
+                    if job.is_none() {
+                        let text = String::from_utf8_lossy(&seen);
+                        if text.contains("bg-7") {
+                            job = Some(Job::printed(&text, shell_pid));
+                        }
+                    }
+                }
                 Ok(Event::Exit(_)) => break,
                 Ok(dropped @ Event::InputDropped { .. }) => {
                     panic!("attempt {attempt}: {dropped:?}")
