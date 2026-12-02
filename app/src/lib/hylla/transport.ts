@@ -56,6 +56,12 @@ export class HyllaClientError extends Error {
    * backend may still be working: giving up stops the wait, not the call.
    */
   readonly timeoutMs?: number;
+  /**
+   * True when the backend's answer had begun (its headers came) before the
+   * call failed: the backend was reached, and a stalled or broken body is no
+   * sign that it is away.
+   */
+  readonly responded?: boolean;
   /** Explicit evidence that a write was not attempted because its preflight failed. */
   readonly beforeSend?: boolean;
 
@@ -64,7 +70,7 @@ export class HyllaClientError extends Error {
    * @param message human-facing text (surfaced in `[role="alert"]`)
    * @param opts `status` for http failures, `cause` for chaining, `body` for
    *   the backend's error object, `detail` for its answer's text, `timeoutMs`
-   *   for a deadline that fired
+   *   for a deadline that fired, `responded` for an answer that had begun
    */
   constructor(
     kind: HyllaClientErrorKind,
@@ -75,6 +81,7 @@ export class HyllaClientError extends Error {
       body?: WireErrorBody;
       detail?: string;
       timeoutMs?: number;
+      responded?: boolean;
       beforeSend?: boolean;
     },
   ) {
@@ -86,6 +93,7 @@ export class HyllaClientError extends Error {
     this.body = opts?.body;
     this.detail = opts?.detail;
     this.timeoutMs = opts?.timeoutMs;
+    this.responded = opts?.responded;
     this.beforeSend = opts?.beforeSend;
   }
 }
@@ -299,7 +307,7 @@ export async function httpRequest<T>(
       throw new HyllaClientError(
         "network",
         `body read from ${url.pathname} ${reason}`,
-        { cause },
+        { cause, responded: true },
       );
     }
     // Empty body (204 / harness routes) is a success signal, not JSON.
@@ -366,7 +374,7 @@ export async function httpBytes(
       throw new HyllaClientError(
         "network",
         `body read from ${url.pathname} failed`,
-        { cause },
+        { cause, responded: true },
       );
     }
   } finally {
@@ -418,7 +426,7 @@ export async function httpPostBytes<T>(
       throw new HyllaClientError(
         "network",
         `body read from ${url.pathname} failed`,
-        { cause },
+        { cause, responded: true },
       );
     });
     if (!res.ok) {
