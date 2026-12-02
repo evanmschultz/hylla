@@ -5,8 +5,8 @@
  * `words` prop holds the nouns and the lines that name what the graph is of.
  *
  * Clicks and keys pick nodes by {@link flowPickStep}: a click selects a node
- * and lights its chain, a second click pins it, Enter or a double click goes
- * in by `onOpen`. The surface's key shows the selected node's whole title.
+ * and lights its chain, a second click pins it, an arrow key steps to the
+ * next node, Enter or a double click goes in by `onOpen`. The surface's key shows the selected node's whole title.
  *
  * The header holds the direction choice; a new direction lays the same graph
  * out again and keeps what is picked. A newer graph keeps the last drawing on
@@ -193,6 +193,7 @@ export function FlowPane({
               boxHeight={drawn.input.height}
               nodes={drawn.input.nodes}
               edges={drawn.input.edges}
+              edgeEnds={drawn.input.graph}
               lit={chain?.nodes ?? null}
               litEdges={chain?.edges ?? null}
               dimmed={chain !== null}
@@ -205,6 +206,7 @@ export function FlowPane({
               onNodeDoubleClick={(id) => act({ kind: "double", id })}
               onNodeEnter={(id) => act({ kind: "enter", id })}
               onNodePin={(id) => act({ kind: "pin", id })}
+              onNodeStep={(id) => act({ kind: "step", id })}
               onUnpin={() => act({ kind: "unpin" })}
               onClearSelection={() => act({ kind: "escape" })}
               onBackgroundClick={() => act({ kind: "background" })}
