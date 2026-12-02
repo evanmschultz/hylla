@@ -7,6 +7,8 @@
  * Clicks and keys pick nodes by {@link flowPickStep}: a click selects a node
  * and lights its chain, a second click pins it, an arrow key steps to the
  * next node, Enter or a double click goes in by `onOpen`. The surface's key shows the selected node's whole title.
+ * A caller that keeps a selection of its own is told each change by
+ * `onSelect`, and passes it back as `selected`; the pin stays the pane's.
  *
  * The header holds the direction choice; a new direction lays the same graph
  * out again and keeps what is picked. A newer graph keeps the last drawing on
@@ -71,6 +73,8 @@ export function FlowPane({
   direction,
   onDirectionChange,
   onOpen,
+  onSelect,
+  selected,
 }: {
   readonly flow: FlowState;
   readonly words: FlowPaneWords;
@@ -80,6 +84,12 @@ export function FlowPane({
   readonly onDirectionChange: (next: FlowDirection) => void;
   /** Goes in to a node, by its id: Enter on it, or a double click. */
   readonly onOpen: (id: string) => void;
+  /** Told the node a click or a key selects, by its id, or null when the
+   * selection is cleared. */
+  readonly onSelect?: (id: string | null) => void;
+  /** The caller's selection: the pane selects it while its graph holds it,
+   * and tells nothing back. Left out, the selection is the pane's alone. */
+  readonly selected?: string | null;
 }): ReactElement {
   const [layouter] = useState(() => createLevelLayoutClient());
   useEffect(() => () => layouter.dispose(), [layouter]);
@@ -100,6 +110,15 @@ export function FlowPane({
     const ids = new Set(input.nodes.map((node) => node.id));
     setPick(keepFlowPick(pickRef.current, (id) => ids.has(id), input.focus));
   }, [input, setPick]);
+  // After the pick kept above, so a new graph takes the caller's selection.
+  useEffect(() => {
+    if (selected === undefined || input === null) return;
+    const was = pickRef.current;
+    if (was.selected === selected) return;
+    if (selected !== null && !input.nodes.some((node) => node.id === selected))
+      return;
+    setPick({ selected, pinned: was.pinned, undo: null });
+  }, [selected, input, setPick]);
   useEffect(() => {
     if (input === null) return;
     let current = true;
@@ -143,8 +162,10 @@ export function FlowPane({
       : chainOf(links.graph, links.down, links.up, start);
   }, [links, focus]);
   const act = (event: FlowPickEvent) => {
+    const was = pickRef.current.selected;
     const step = flowPickStep(pickRef.current, event);
     setPick(step.pick);
+    if (step.pick.selected !== was) onSelect?.(step.pick.selected);
     if (step.open !== null) onOpen(step.open);
   };
   // The failure line is built here, so new words for it lay nothing out again.

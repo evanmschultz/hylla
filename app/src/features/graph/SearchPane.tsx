@@ -122,7 +122,9 @@ function HitName({
  * language column (the `SearchParams.language` seam stays wired, always `null`).
  */
 export interface SearchPaneProps {
-  focusNode: (id: NodeId) => boolean;
+  /** Shows a node on the canvas. With no canvas (the flow layout) a hit
+   * selects its own node, as the flow reads any node by id. */
+  focusNode?: (id: NodeId) => boolean;
   /** Drawn in a row of the frame: the bar or the wide band's search row,
    * with its list under the row. */
   inBar?: boolean;
@@ -278,6 +280,12 @@ export function SearchPane({
    * shows instead, never silently nothing.
    */
   function focusHit(id: NodeId): void {
+    if (focusNode === undefined) {
+      select(id);
+      setListOpen(false);
+      setPickNote(null);
+      return;
+    }
     const container = nearestInView(id, (at) => viewIds.has(at));
     const target = container ?? id;
     select(target);

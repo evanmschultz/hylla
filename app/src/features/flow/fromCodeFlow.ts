@@ -32,7 +32,7 @@ export const CODE_NOUNS: FlowNouns = {
   edges: "edges",
 };
 
-/** A kind's chip and colour, found by a word in its name. */
+/** A kind's chip and colour, found by a whole word of its name. */
 const KIND_LOOKS: readonly {
   readonly words: readonly string[];
   readonly mark: string;
@@ -49,12 +49,12 @@ const KIND_LOOKS: readonly {
     tone: "magenta",
   },
   {
-    words: ["mod", "namespace", "package", "file"],
+    words: ["mod", "module", "namespace", "package", "file"],
     mark: "mod",
     tone: "green",
   },
   {
-    words: ["const", "static", "variable", "field"],
+    words: ["const", "constant", "static", "variable", "field"],
     mark: "val",
     tone: "yellow",
   },
@@ -64,11 +64,15 @@ const KIND_LOOKS: readonly {
 const kindWords = (kind: string) =>
   kind.slice(kind.lastIndexOf(".") + 1).replace(/_/g, " ");
 
-/** A kind no word names takes its first three letters and the cyan tone. */
+/**
+ * A kind no word names takes its first three letters and the cyan tone. A
+ * word matches only whole: `modifier` is not a `mod`.
+ */
 function kindLook(kind: string): { mark: string; tone: FlowTone } {
   const words = kindWords(kind).toLowerCase();
+  const parts = words.split(" ");
   for (const look of KIND_LOOKS) {
-    if (look.words.some((word) => words.includes(word))) return look;
+    if (look.words.some((word) => parts.includes(word))) return look;
   }
   return { mark: words.replace(/ /g, "").slice(0, 3), tone: "cyan" };
 }
@@ -112,7 +116,9 @@ export function fromCodeFlow(flow: CodeFlow): FlowInput {
   for (const edge of flow.edges) {
     const from = index.get(edge.from);
     const to = index.get(edge.to);
-    const id = `${edge.from}->${edge.to}`;
+    // A node id may hold any text, so the pair is joined as JSON: no two
+    // pairs share an id.
+    const id = JSON.stringify([edge.from, edge.to]);
     if (from === undefined || to === undefined || seen.has(id)) {
       dropped += 1;
       continue;
@@ -156,10 +162,9 @@ export function codeFlowLeftOut(flow: CodeFlow): string[] {
   const cut = flow.truncation;
   if (flow.missing_focus)
     words.push("The focus node is not in the graph at this time.");
-  if (cut.depth_limited_up)
-    words.push("More nodes lie past the hops shown on the up side.");
+  if (cut.depth_limited_up) words.push("More callers lie past the hops shown.");
   if (cut.depth_limited_down)
-    words.push("More nodes lie past the hops shown on the down side.");
+    words.push("More callees lie past the hops shown.");
   if (cut.nodes_cut > 0)
     words.push(
       `At least ${count(cut.nodes_cut, "more node", "more nodes")} past the node limit.`,

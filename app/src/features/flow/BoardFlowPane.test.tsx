@@ -358,3 +358,61 @@ describe("BoardFlowPane", () => {
     }
   });
 });
+
+describe("FlowPane's selection", () => {
+  /** The pane with a selection the test holds, as a page that keeps one. */
+  function Selecting({
+    told,
+    given,
+  }: {
+    told: (string | null)[];
+    given?: string | null;
+  }) {
+    return (
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowPane
+          flow={boardFlowState(BOARD)}
+          words={BOARD_WORDS}
+          label="Board flow"
+          direction={DEFAULT_FLOW_DIRECTION}
+          onDirectionChange={() => {}}
+          onOpen={() => {}}
+          onSelect={(id) => told.push(id)}
+          selected={given}
+        />
+      </div>
+    );
+  }
+  const box = (id: string) =>
+    document.querySelector(
+      `[data-flow-node="${"abcd".indexOf(id)}"]`,
+    ) as HTMLElement;
+
+  it("tells onSelect each node a click or a key selects, and null when it is cleared", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    const told: (string | null)[] = [];
+    render(<Selecting told={told} />);
+    await screen.findAllByRole("button", { name: "Card a" });
+    fireEvent.click(box("b"), { detail: 1 });
+    // A second click pins: the selection stays, so nothing new is told.
+    fireEvent.click(box("b"), { detail: 1 });
+    fireEvent.keyDown(box("b"), { key: "p" });
+    fireEvent.click(box("d"), { detail: 1 });
+    fireEvent.click(screen.getByRole("region", { name: "Board flow" }));
+    expect(told).toEqual(["b", "d", null]);
+  });
+
+  it("selects the caller's selection while its graph holds it, and tells nothing back", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    const told: (string | null)[] = [];
+    const { rerender } = render(<Selecting told={told} given="c" />);
+    await screen.findAllByRole("button", { name: "Card a" });
+    await act(async () => {});
+    expect(box("c").hasAttribute("data-selected")).toBe(true);
+    rerender(<Selecting told={told} given="gone" />);
+    expect(box("c").hasAttribute("data-selected")).toBe(true);
+    rerender(<Selecting told={told} given="a" />);
+    expect(box("a").hasAttribute("data-selected")).toBe(true);
+    expect(told).toEqual([]);
+  });
+});

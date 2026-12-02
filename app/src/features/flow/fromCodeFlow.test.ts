@@ -228,7 +228,10 @@ describe("fromCodeFlow", () => {
     const input = fromCodeFlow(
       answer([node("f", 0), node("g", 1)], [calls("f", "f"), calls("f", "g")]),
     );
-    expect(input.edges.map((e) => e.id)).toEqual(["f->f", "f->g"]);
+    expect(input.edges.map((e) => e.id)).toEqual([
+      JSON.stringify(["f", "f"]),
+      JSON.stringify(["f", "g"]),
+    ]);
     expect([...input.graph.upper]).toEqual([0, 0]);
     expect([...input.graph.lower]).toEqual([0, 1]);
     expect(input.dropped).toBe(0);
@@ -290,6 +293,40 @@ describe("fromCodeFlow", () => {
     expect(input.whole).toBe(false);
   });
 
+  it("keeps two edges apart when a node id holds the arrow an id could be joined by", () => {
+    const input = fromCodeFlow(
+      answer(
+        [node("a->b", 0), node("c", 1), node("a", -1), node("b->c", 0)],
+        [calls("a->b", "c"), calls("a", "b->c")],
+        "a->b",
+      ),
+    );
+    expect(input.edges).toHaveLength(2);
+    expect(new Set(input.edges.map((e) => e.id)).size).toBe(2);
+    expect(input.dropped).toBe(0);
+  });
+
+  it("finds a kind's chip by a whole word of its name, never by a part of a word", () => {
+    const cases: { kind: string; look: string }[] = [
+      { kind: "code.module", look: "mod green" },
+      { kind: "code.mod_item", look: "mod green" },
+      { kind: "code.modifier", look: "mod cyan" },
+      { kind: "code.enumerator", look: "enu cyan" },
+      { kind: "code.enum_item", look: "type magenta" },
+      { kind: "code.prototype", look: "pro cyan" },
+      { kind: "code.type_alias", look: "type magenta" },
+      { kind: "code.profile", look: "pro cyan" },
+      { kind: "code.constant", look: "val yellow" },
+      { kind: "code.arrow_function", look: "fn blue" },
+    ];
+    for (const c of cases) {
+      const [box] = fromCodeFlow(
+        answer([node("f", 0, { kind: c.kind })], []),
+      ).nodes;
+      expect(`${box.mark} ${box.tone}`, c.kind).toBe(c.look);
+    }
+  });
+
   it("says in the code flow's own nouns what it draws", () => {
     const input = fromCodeFlow(
       answer([node("f", 0), node("g", 1)], [calls("f", "g")]),
@@ -298,6 +335,22 @@ describe("fromCodeFlow", () => {
     expect(
       shownWords(fromCodeFlow(answer([node("f", 0)], [])), CODE_NOUNS),
     ).toEqual(["1 node · 0 edges", "This node has no edges."]);
+    expect(
+      shownWords(
+        fromCodeFlow(answer([node("f", 0)], [calls("f", "gone")])),
+        CODE_NOUNS,
+      ),
+    ).toEqual([
+      "1 node · 0 edges",
+      "This node has no edges.",
+      "1 edge not drawn: an end is not a node here, or it repeats an edge.",
+    ]);
+    expect(
+      shownWords(
+        { ...fromCodeFlow(answer([node("f", 0)], [])), whole: true },
+        CODE_NOUNS,
+      ),
+    ).toContain("No node has an edge.");
   });
 
   it("lays out an edge to a node reached through a box on the other side", () => {
@@ -354,7 +407,7 @@ describe("codeFlowLeftOut", () => {
           ...answer([], []),
           truncation: { ...COMPLETE, depth_limited_up: true },
         },
-        words: ["More nodes lie past the hops shown on the up side."],
+        words: ["More callers lie past the hops shown."],
       },
       {
         name: "the hop limit down",
@@ -362,7 +415,7 @@ describe("codeFlowLeftOut", () => {
           ...answer([], []),
           truncation: { ...COMPLETE, depth_limited_down: true },
         },
-        words: ["More nodes lie past the hops shown on the down side."],
+        words: ["More callees lie past the hops shown."],
       },
       {
         name: "one node and one edge cut",
@@ -388,8 +441,8 @@ describe("codeFlowLeftOut", () => {
           },
         },
         words: [
-          "More nodes lie past the hops shown on the up side.",
-          "More nodes lie past the hops shown on the down side.",
+          "More callers lie past the hops shown.",
+          "More callees lie past the hops shown.",
           "At least 4 more nodes past the node limit.",
           "At least 7 more edges to those nodes are not drawn.",
         ],
