@@ -828,11 +828,17 @@ pub fn tidy_log(old: &[u8], limit: usize) -> Tidy<'_> {
 }
 
 /// The options that open the log, never through a symlink on macOS.
+#[cfg(target_os = "macos")]
 fn log_options() -> fs::OpenOptions {
     let mut options = fs::OpenOptions::new();
-    #[cfg(target_os = "macos")]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
     options
+}
+
+/// The options that open the log, never through a symlink on macOS.
+#[cfg(not(target_os = "macos"))]
+fn log_options() -> fs::OpenOptions {
+    fs::OpenOptions::new()
 }
 
 /// Fails with [`Reopen::Changed`] unless the target's build folder and the folder itself are, by
