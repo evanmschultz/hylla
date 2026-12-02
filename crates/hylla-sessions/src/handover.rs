@@ -1,7 +1,8 @@
 //! Handing every session to a newer daemon, so updating the daemon never
-//! ends a shell. The old daemon starts the new one from its own executable,
-//! passes it every PTY master, the listening socket and the lock over a
-//! private socket pair, and exits only once the new one says it owns them.
+//! ends a shell. The old daemon starts the new one from its own executable
+//! with a copy of the listening socket placed in it, passes it every PTY
+//! master and the lock over a private socket pair, and exits only once the
+//! new one says it owns them.
 //! The new daemon reads no terminal until the old one has let go, so the old
 //! daemon can take everything back up to that point without losing a byte.
 //! Once the new daemon holds the terminals, the old one's death leaves it
@@ -32,25 +33,42 @@ use crate::launch::{DaemonChild, DaemonCommand};
 use crate::modes::Modes;
 use crate::proto::{self, Exited, Handover, HandoverResult, PROTOCOL, ProtoError, Tag};
 use crate::ring::Ring;
+use crate::socket_state::{self, SocketState};
 
 /// The layout of what the old daemon sends. The new daemon names every
 /// version it can read and the old one writes only this one, so a pair that
-/// share none roll back rather than half-read each other. Version 2 carries
-/// each session's project and places, and, where the old daemon could show
-/// it, its shell's kernel token, a field a reader without it ignores; version
-/// 1 carries none of them. A daemon
-/// that reads only version 1 is therefore never sent a record: the handover
-/// rolls back and every session stays with the daemon that has it.
-pub const HANDOVER_VERSION: u32 = 2;
+/// share none roll back rather than half-read each other. Version 3 places
+/// the listening socket on [`LISTENER_FD`] when the new daemon starts and
+/// sends no socket in a message; versions 2 and 1 send it first in the first
+/// descriptor message. Versions 3 and 2 carry each session's project and
+/// places, and, where the old daemon could show it, its shell's kernel token,
+/// a field a reader without it ignores; version 1 carries none of them. A
+/// daemon that reads only versions 2 and 1 is therefore never sent a record:
+/// the handover rolls back and every session stays with the daemon that has
+/// it.
+pub const HANDOVER_VERSION: u32 = 3;
 
 /// Every version this daemon reads. A version 1 record, from the build before
 /// places, carries none: its sessions are placed as they arrive, each a tab of
 /// its own, by the number each session id ends in.
-pub const HANDOVER_READS: [u32; 2] = [HANDOVER_VERSION, 1];
+pub const HANDOVER_READS: [u32; 3] = [HANDOVER_VERSION, 2, 1];
+
+/// The first version whose listener is inherited on [`LISTENER_FD`], never
+/// sent in a message. The kernel's collector of descriptors in flight marks a
+/// listening socket whose only reference is a message not yet received
+/// "cannot receive more", for good, and every connection made to it after
+/// that reads the end of the file: an old daemon that dies after sending
+/// leaves exactly that.
+const LISTENER_INHERITED_FROM: u32 = 3;
 
 /// A test fault: the old daemon writes version 1, as the build before places
 /// did, so the new daemon's reading of it is tested on the real binary.
 const WRITES_VERSION_1: &str = "old-writes-version-1";
+
+/// A test fault: the new daemon receives no descriptor until the old daemon
+/// has died and the kernel's collector of descriptors in flight has run, the
+/// race a dead sender's message otherwise only sometimes loses.
+const GC_BEFORE_FDS_RECV: &str = "gc-before-fds-recv";
 
 /// Descriptors per message: well under the kernel's per-message cap (about
 /// 250 on macOS and Linux), so no batch is ever cut short.
@@ -63,6 +81,30 @@ const EXIT_AFTER_CLOSE: Duration = Duration::from_millis(500);
 
 /// The descriptor the new daemon finds its channel on.
 pub const CHANNEL_FD: RawFd = 3;
+
+/// The descriptor the new daemon finds the listening socket on, from handover
+/// version 3. Above the test fixture's lifetime channel.
+pub const LISTENER_FD: RawFd = 5;
+
+/// The version this daemon writes: [`HANDOVER_VERSION`], or 1 under the
+/// test fault that stands for the build before places.
+fn written_version() -> u32 {
+    if fault(WRITES_VERSION_1) {
+        1
+    } else {
+        HANDOVER_VERSION
+    }
+}
+
+/// How many descriptors of the daemon itself, the listener and the lock or
+/// the lock alone, come before the terminals in the first message.
+fn host_fds(version: u32) -> usize {
+    if version >= LISTENER_INHERITED_FROM {
+        1
+    } else {
+        2
+    }
+}
 
 /// Makes the new daemon fail at a named point, so tests can watch every
 /// rollback happen on the real binary. Passed from the old daemon's
@@ -387,7 +429,8 @@ fn give_to_new(core: &Arc<Core>, request: &Handover) -> Result<u32, String> {
         request.open_timeout_ms.unwrap_or(ms(core.timeouts.open)),
         request.input_timeout_ms.unwrap_or(ms(core.timeouts.input)),
     ];
-    let (channel, child) = spawn_new(relaunch, request.timeout_ms, bounds)
+    let placed = (written_version() >= LISTENER_INHERITED_FROM).then_some(&host.listener);
+    let (channel, child) = spawn_new(relaunch, request.timeout_ms, bounds, placed)
         .map_err(|e| format!("the new terminal service did not start: {e}"))?;
     log!("hylla-sessions: handing over to pid {}", child.id());
     let mut handing = Handing {
@@ -502,12 +545,8 @@ fn run_give(
     let Step::Ready { versions, pid, .. } = ready else {
         return Err(unexpected("ready", &ready));
     };
-    let writes_version_1 = fault(WRITES_VERSION_1);
-    let version = if writes_version_1 {
-        1
-    } else {
-        HANDOVER_VERSION
-    };
+    let version = written_version();
+    let writes_version_1 = version == 1;
     if !versions.contains(&version) {
         let reason = format!(
             "the new terminal service reads handover versions {versions:?}; this one writes \
@@ -665,7 +704,14 @@ fn run_give(
     if fault("old-dies-before-fds") {
         die();
     }
-    let mut fds = vec![host.listener.as_raw_fd(), host.lock.as_raw_fd()];
+    // From version 3 the listener is already in the new daemon: a socket in
+    // a message this daemon may die before it is received is one the kernel
+    // can mark unable to receive.
+    let mut fds = if version >= LISTENER_INHERITED_FROM {
+        vec![host.lock.as_raw_fd()]
+    } else {
+        vec![host.listener.as_raw_fd(), host.lock.as_raw_fd()]
+    };
     fds.extend(sessions.iter().map(|(_, s)| s.control.as_raw_fd()));
     for (i, batch) in fds.chunks(FDS_PER_MESSAGE).enumerate() {
         if i == 1 && fault("old-dies-between-fd-batches") {
@@ -751,12 +797,14 @@ fn unexpected(wanted: &str, got: &Step) -> String {
 }
 
 /// Starts `relaunch import` with the child end of a fresh socket pair on
-/// [`CHANNEL_FD`], an empty environment, and this daemon's stderr, through
-/// the one daemon start, so on macOS it answers for itself.
+/// [`CHANNEL_FD`], a copy of `listener` on [`LISTENER_FD`] when given, an
+/// empty environment, and this daemon's stderr, through the one daemon start,
+/// so on macOS it answers for itself.
 fn spawn_new(
     relaunch: &[std::ffi::OsString],
     timeout_ms: u64,
     [client_write, open, input]: [u64; 3],
+    listener: Option<&UnixListener>,
 ) -> io::Result<(UnixStream, DaemonChild)> {
     let (program, prefix) = relaunch
         .split_first()
@@ -778,6 +826,11 @@ fn spawn_new(
         .args(["--input-timeout-ms", &input.to_string()])
         .env_clear()
         .place(theirs, CHANNEL_FD);
+    if let Some(listener) = listener {
+        // A close-on-exec copy, so no other child of this daemon gets it; the
+        // start places it open across the new daemon's exec.
+        cmd = cmd.place(listener.try_clone()?, LISTENER_FD);
+    }
     // An instrumented build's successor writes its coverage where this one
     // does, never into its working directory.
     if let Some(profile) = hylla_config::sessions_env::llvm_profile_file() {
@@ -896,7 +949,7 @@ fn read_step_raw(channel: &UnixStream, deadline: Instant) -> Result<Step, Channe
 }
 
 /// One message carrying `fds`, with a single byte of payload.
-fn send_fds(channel: &UnixStream, fds: &[RawFd], deadline: Instant) -> io::Result<()> {
+pub(crate) fn send_fds(channel: &UnixStream, fds: &[RawFd], deadline: Instant) -> io::Result<()> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
@@ -956,7 +1009,11 @@ fn send_fds(channel: &UnixStream, fds: &[RawFd], deadline: Instant) -> io::Resul
 /// once. A message the kernel had to cut short (`MSG_CTRUNC`) is refused
 /// whole: its missing descriptors were closed, and a short set would carry
 /// terminals with nothing behind them.
-fn recv_fds(channel: &UnixStream, count: usize, deadline: Instant) -> io::Result<Vec<OwnedFd>> {
+pub(crate) fn recv_fds(
+    channel: &UnixStream,
+    count: usize,
+    deadline: Instant,
+) -> io::Result<Vec<OwnedFd>> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
@@ -1064,11 +1121,16 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     if fault("exit-at-start") {
         std::process::exit(3);
     }
+    // SAFETY: getppid takes no arguments and cannot fail.
+    let parent = unsafe { libc::getppid() };
     let versions = if fault("unknown-version") {
         vec![HANDOVER_VERSION + 1000]
     } else if fault("reads-only-version-1") {
         // Stands in for the build before places, which reads nothing newer.
         vec![1]
+    } else if fault("reads-up-to-version-2") {
+        // Stands in for the build before the inherited listener.
+        vec![2, 1]
     } else {
         HANDOVER_READS.to_vec()
     };
@@ -1109,6 +1171,17 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     if !HANDOVER_READS.contains(&version) {
         return Err(fail(format!("asked to read handover version {version}")));
     }
+    // Taken before anything in this process can fork, so no shell inherits it.
+    let inherited = if version >= LISTENER_INHERITED_FROM {
+        Some(inherited_listener().map_err(|e| {
+            fail(format!(
+                "the listening socket the old daemon placed on descriptor {LISTENER_FD}: {e}"
+            ))
+        })?)
+    } else {
+        None
+    };
+    let host_count = host_fds(version);
     if fault("slow-watch") {
         // Room for a shell to exit between the old daemon's count and the
         // watch, the window its status must still cross.
@@ -1156,20 +1229,23 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     // back, and it kills this daemon, and reaps it, before a rollback closes
     // anything. So a channel that closes while this daemon lives means the
     // old daemon is dead and can serve nothing again. From the first batch,
-    // this daemon holds the socket, its lock and terminals; exiting then
+    // this daemon holds the socket's lock and terminals; exiting then
     // would hang up every shell whose master arrived, with nobody left to
     // hold them. Before it, it holds no terminal and no socket: the old
     // daemon's death ends its shells exactly as it would with no handover
     // under way, and this daemon exits. A death between batches leaves the
     // shells whose masters had not arrived already hung up, so only the
     // arrived ones are kept.
+    if fault(GC_BEFORE_FDS_RECV) {
+        collect_once_parent_died(parent, deadline);
+    }
     let mut old_gone: Option<String> = None;
-    let want = 2 + sessions.len();
+    let want = host_count + sessions.len();
     let mut fds: Vec<OwnedFd> = Vec::with_capacity(want);
     while fds.len() < want {
         let step = match read_step_raw(&channel, deadline) {
             Ok(step) => step,
-            Err(ChannelError::Gone(why)) if fds.len() >= 2 => {
+            Err(ChannelError::Gone(why)) if fds.len() >= host_count => {
                 old_gone = Some(why);
                 break;
             }
@@ -1185,7 +1261,7 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         let room = if fault("cut-fds") { count - 1 } else { count };
         match recv_fds(&channel, room, deadline) {
             Ok(batch) => fds.extend(batch),
-            Err(e) if gone(&e) && fds.len() >= 2 => {
+            Err(e) if gone(&e) && fds.len() >= host_count => {
                 old_gone = Some(e.to_string());
                 break;
             }
@@ -1193,12 +1269,31 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         }
     }
     let mut fds = fds.into_iter();
-    let (Some(listener), Some(lock_fd)) = (fds.next(), fds.next()) else {
+    let listener = inherited.or_else(|| fds.next());
+    let (Some(listener), Some(lock_fd)) = (listener, fds.next()) else {
         return Err(fail("the socket and its lock did not arrive"));
     };
+    let mut listener = UnixListener::from(listener);
+    // SAFETY: getppid takes no arguments and cannot fail.
+    let old_alive = old_gone.is_none() && unsafe { libc::getppid() } == parent;
+    match judge_listener(listener.as_raw_fd(), old_alive, &socket_state::read) {
+        Listening::Serve => {}
+        Listening::Refuse(why) => return Err(fail(why)),
+        Listening::BindAnew(why) => {
+            log!("hylla-sessions: {why}; binding {} anew", socket.display());
+            match bind_anew(&socket) {
+                Ok(fresh) => listener = fresh,
+                Err(e) => log!(
+                    "hylla-sessions: binding {} anew failed ({e}); no new client can be \
+                     served, while every session handed over is kept",
+                    socket.display()
+                ),
+            }
+        }
+    }
     let host = Host::new(
         socket.clone(),
-        UnixListener::from(listener),
+        listener,
         File::from(lock_fd),
         Some(relaunch),
     )
@@ -1344,6 +1439,93 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     Ok((Daemon::from_core(core), socket))
 }
 
+/// The listening socket the old daemon placed on [`LISTENER_FD`], made
+/// close-on-exec at once. Refused, and left alone, when that descriptor is
+/// not an open socket.
+fn inherited_listener() -> io::Result<OwnedFd> {
+    // SAFETY: an all-zero stat is a valid value of a plain C struct.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: fstat writes only into the live local it is given.
+    if unsafe { libc::fstat(LISTENER_FD, &mut stat) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    if stat.st_mode & libc::S_IFMT != libc::S_IFSOCK {
+        return Err(io::Error::other("it is not a socket"));
+    }
+    // SAFETY: the old daemon placed this socket on this descriptor for this
+    // process alone, and nothing here opened or owns it.
+    let fd = unsafe { OwnedFd::from_raw_fd(LISTENER_FD) };
+    crate::pty::close_on_exec(&fd)?;
+    Ok(fd)
+}
+
+/// What a take-over does with the listener it holds.
+#[derive(Debug, PartialEq, Eq)]
+enum Listening {
+    Serve,
+    /// Unable to receive, while the old daemon lives: it rolls back and
+    /// serves on with its own listener.
+    Refuse(String),
+    /// Unable to receive, with the old daemon gone: nothing can roll back,
+    /// and this daemon, holding the socket's lock, binds the socket again.
+    BindAnew(String),
+}
+
+/// Judges the listener on `fd` by its kernel state, as `read` gives it. A
+/// listener marked "cannot receive more" passes that mark to every
+/// connection made to it, which then reads the end of the file at once. A
+/// state the system does not give, or cannot read, is served as before.
+fn judge_listener(
+    fd: RawFd,
+    old_alive: bool,
+    read: &dyn Fn(RawFd) -> Option<Result<SocketState, i32>>,
+) -> Listening {
+    const CANT_RECEIVE: u16 = 0x0020;
+    let Some(Ok(state)) = read(fd) else {
+        return Listening::Serve;
+    };
+    if state.state & CANT_RECEIVE == 0 {
+        return Listening::Serve;
+    }
+    let why = format!(
+        "the listening socket arrived unable to receive (state {})",
+        state.words()
+    );
+    if old_alive {
+        Listening::Refuse(why)
+    } else {
+        Listening::BindAnew(why)
+    }
+}
+
+/// A fresh listener on `socket` in place of the file there, readable and
+/// writable by this user alone, as [`Daemon::bind`] makes one. Only the
+/// holder of the socket's lock may call it.
+fn bind_anew(socket: &Path) -> io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::remove_file(socket) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(socket)?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// For [`GC_BEFORE_FDS_RECV`]: waits until `parent`, the old daemon, has
+/// died, then makes the kernel queue its collector of descriptors in flight
+/// and gives it time to run, before any descriptor is received.
+fn collect_once_parent_died(parent: libc::pid_t, deadline: Instant) {
+    // SAFETY: getppid takes no arguments and cannot fail.
+    while unsafe { libc::getppid() } == parent && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Closing a unix socket queues the collector.
+    drop(UnixStream::pair());
+    thread::sleep(Duration::from_millis(200));
+}
+
 /// Returns once the old daemon can no longer roll back: it said `Released`,
 /// or its end of the channel closed, which it does only once it has decided,
 /// having killed this daemon first if it rolls back. Past `deadline` it keeps
@@ -1425,12 +1607,68 @@ mod tests {
         assert_eq!(read.about.name.as_deref(), Some("main"));
     }
 
-    /// It fails when this daemon stops reading version 1, the record the build before places
-    /// writes, or writes a version a daemon reading only version 1 would take.
+    /// It fails when this daemon stops reading version 2 or 1, the records the builds before
+    /// write, or writes a version a daemon reading only those would take: such a daemon would
+    /// look for the listener in a message that no longer carries it.
     #[test]
-    fn this_daemon_writes_version_2_and_reads_2_and_1() {
-        assert_eq!(HANDOVER_VERSION, 2);
-        assert_eq!(HANDOVER_READS, [2, 1]);
+    fn this_daemon_writes_version_3_and_reads_3_2_and_1() {
+        assert_eq!(HANDOVER_VERSION, 3);
+        assert_eq!(HANDOVER_READS, [3, 2, 1]);
+        let layouts: Vec<(u32, usize)> = HANDOVER_READS.iter().map(|&v| (v, host_fds(v))).collect();
+        assert_eq!(
+            layouts,
+            [(3, 1), (2, 2), (1, 2)],
+            "the descriptors before the terminals"
+        );
+    }
+
+    /// A listener the kernel marked unable to receive is never served as it is: the take-over
+    /// is refused while the old daemon lives, and the socket is bound anew once it is gone. Any
+    /// other state, or none the system gives, is served. Catches: a take-over that serves a
+    /// listener whose every new connection reads the end of the file at once.
+    #[test]
+    fn a_listener_unable_to_receive_is_refused_or_bound_anew() {
+        let state = |state| {
+            Some(Ok(SocketState {
+                state,
+                options: 0x0002,
+            }))
+        };
+        type Read = Option<Result<SocketState, i32>>;
+        let cases: [(&str, Read, bool, &str); 7] = [
+            ("fresh, old alive", state(0x0100), true, "serve"),
+            ("fresh, old gone", state(0x0100), false, "serve"),
+            ("marked, old alive", state(0x0120), true, "refuse"),
+            ("marked, old gone", state(0x0120), false, "bind anew"),
+            ("only cannot send", state(0x0110), false, "serve"),
+            ("no state on this system", None, false, "serve"),
+            ("unreadable", Some(Err(libc::EBADF)), false, "serve"),
+        ];
+        for (case, read, old_alive, want) in cases {
+            let asked = std::cell::Cell::new(None);
+            let fake = |fd: RawFd| {
+                asked.set(Some(fd));
+                read
+            };
+            let got = judge_listener(7, old_alive, &fake);
+            assert_eq!(
+                asked.get(),
+                Some(7),
+                "{case}: the listener's descriptor is read"
+            );
+            let (name, why) = match &got {
+                Listening::Serve => ("serve", None),
+                Listening::Refuse(why) => ("refuse", Some(why)),
+                Listening::BindAnew(why) => ("bind anew", Some(why)),
+            };
+            assert_eq!(name, want, "{case}: {got:?}");
+            if let Some(why) = why {
+                assert!(
+                    why.contains("0x0120 (cannot receive more, non-blocking)"),
+                    "{case}: {why}"
+                );
+            }
+        }
     }
 
     /// It fails when a version 1 record, which carries no places, no longer reads, or when its

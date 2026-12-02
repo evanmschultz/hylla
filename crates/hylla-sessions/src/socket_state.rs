@@ -222,4 +222,42 @@ mod tests {
             "after shutdown"
         );
     }
+
+    /// The kernel's collector of descriptors in flight marks a listener whose
+    /// only reference is a message not yet received "cannot receive more", for
+    /// good; a listener this process still holds a copy of stays unmarked.
+    /// Catches: a macOS that no longer does this, when the hand-over's choice
+    /// to never send its listener in a message could be looked at again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_collector_marks_a_listener_whose_only_reference_is_in_flight() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::time::{Duration, Instant};
+
+        const CANT_RECEIVE: u16 = 0x0020;
+        let dir = tempfile::tempdir().unwrap();
+        for (case, keep_a_copy, marked) in [("in-flight-only", false, true), ("held", true, false)]
+        {
+            let listener = UnixListener::bind(dir.path().join(case)).unwrap();
+            let (sender, receiver) = UnixStream::pair().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            crate::handover::send_fds(&sender, &[listener.as_raw_fd()], deadline).unwrap();
+            let held = keep_a_copy.then(|| listener.try_clone().unwrap());
+            drop(listener);
+            drop(sender);
+            // Closing a unix socket queues the collector.
+            drop(UnixStream::pair().unwrap());
+            std::thread::sleep(Duration::from_millis(200));
+            let got = crate::handover::recv_fds(&receiver, 1, deadline).unwrap();
+            let state = read(got[0].as_raw_fd()).unwrap().unwrap();
+            assert_eq!(
+                state.state & CANT_RECEIVE != 0,
+                marked,
+                "{case}: {}",
+                state.words()
+            );
+            drop(held);
+        }
+    }
 }
