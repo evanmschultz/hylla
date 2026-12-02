@@ -4544,7 +4544,8 @@ mod tests {
         };
         let marked = tempfile::tempdir().unwrap();
         let real = marked.path().canonicalize().unwrap();
-        let marker = crate::scratch::MARKER;
+        // The scratch root's marker, as gate.md names it: the gate's tests name no local tool.
+        let marker = ".hylla-scratch-root";
         std::fs::write(real.join(marker), format!("{}\n", real.display())).unwrap();
         let (ok, out) = run(Some(marked.path().to_str().unwrap()));
         assert!(ok, "{out}");

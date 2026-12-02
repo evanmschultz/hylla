@@ -5379,7 +5379,7 @@ pub(crate) mod tests {
 
     /// A repository whose origin/main is its first commit, with a branch `batch` one code commit
     /// past it checked out; returns the base and the branch's head.
-    fn batch_repo() -> (tempfile::TempDir, String, String) {
+    pub(crate) fn batch_repo() -> (tempfile::TempDir, String, String) {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         repo_git(root, &["init", "-q", "-b", "main"]);
@@ -5407,7 +5407,7 @@ pub(crate) mod tests {
     }
 
     /// Commits `files` on the current branch and returns the commit.
-    fn repo_commit(root: &Path, files: &[(&str, &str)]) -> String {
+    pub(crate) fn repo_commit(root: &Path, files: &[(&str, &str)]) -> String {
         for (path, text) in files {
             let at = root.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -5420,7 +5420,7 @@ pub(crate) mod tests {
 
     /// Lands `files` on main as one commit while `batch` stays checked out, and moves
     /// origin/main to it.
-    fn land_on_main(root: &Path, files: &[(&str, &str)]) -> String {
+    pub(crate) fn land_on_main(root: &Path, files: &[(&str, &str)]) -> String {
         repo_git(root, &["switch", "-q", "main"]);
         let landed = repo_commit(root, files);
         repo_git(root, &["switch", "-q", "batch"]);
@@ -5428,59 +5428,14 @@ pub(crate) mod tests {
         landed
     }
 
-    /// The scope a ledger in these tests is keyed by.
-    fn ledger_scope() -> serde_json::Value {
-        serde_json::json!({"recipe_producer": {"toolchain": {"rustc": "fixture"}}})
+    /// A pass for a test of another module that records a job ledger.
+    pub(crate) fn real_pass() -> RealPass {
+        RealPass(())
     }
 
-    /// A rules change that lands in main while a round runs keeps the round's passes: each pass is
-    /// recorded, the receipt names the tested base, `gate-proof` (what `lane land` asks) lands
-    /// it, and a rerun on the same tree tests the same base and reuses the passes.
-    #[test]
-    fn a_docs_only_move_of_main_keeps_a_rounds_passes_and_its_receipt_lands() {
-        let (d, base, head) = batch_repo();
-        let root = d.path();
-        let start = crate::gate_stamp::completion_identity(root).unwrap();
-        let before = crate::gate_stamp::pin_tested_base(root, start.clone()).unwrap();
-        assert_eq!(before, start, "nothing moved yet");
-        let mut ledger =
-            crate::gate_stamp::job_ledger(root, &before, &ledger_scope(), true).unwrap();
-        let landed = land_on_main(
-            root,
-            &[
-                ("AGENTS.md", "rules\n"),
-                (".hylla/constitutions.json", "{}\n"),
-            ],
-        );
-        assert!(
-            ledger.record("lint", RealPass(()), &[]).unwrap().is_some(),
-            "a docs-only move of main voided the pass"
-        );
-        let receipt = crate::gate_stamp::record_changed(
-            root,
-            &before,
-            &serde_json::json!({"mode": "t"}),
-            &["lint"],
-        )
-        .unwrap();
-        let doc: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
-        assert_eq!(doc["base"], base);
-        let verdict = crate::gate_proof::judge(root, crate::gate_proof::Mode::Gate, &head).unwrap();
-        assert!(verdict.landable, "{}", verdict.line);
-
-        let rerun = crate::gate_stamp::pin_tested_base(
-            root,
-            crate::gate_stamp::completion_identity(root).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            rerun["base"], base,
-            "the rerun tests main {landed}, not the round's base"
-        );
-        assert_eq!(rerun["tree"], before["tree"]);
-        let mut again = crate::gate_stamp::job_ledger(root, &rerun, &ledger_scope(), true).unwrap();
-        assert!(again.reuse("lint").is_some(), "the rerun reused nothing");
+    /// The scope a ledger in these tests is keyed by.
+    pub(crate) fn ledger_scope() -> serde_json::Value {
+        serde_json::json!({"recipe_producer": {"toolchain": {"rustc": "fixture"}}})
     }
 
     /// A round's lint leaves the docs out, so its pass is keyed apart from a lane's full lint pass
@@ -5547,62 +5502,6 @@ pub(crate) mod tests {
                 .unwrap()
                 .remove("lint_workspace_doc");
             assert_eq!(stripped, recipe, "the key is the only difference");
-        }
-    }
-
-    /// A rules move of main keeps a round's passes only beside a batch that changes no rules file,
-    /// nothing under `.claude/`, `xtask/` or `.hylla/launcher/`, which hold lint's constitution check:
-    /// the merge then holds main's rules beside the checker main has. Beside any of those the pass
-    /// is void, the receipt does not land and a rerun tests origin/main. A prose move of main keeps
-    /// the passes beside them all.
-    #[test]
-    fn a_rules_move_of_main_beside_a_change_to_rules_or_their_checker_voids_the_pass() {
-        for path in [
-            "AGENTS.md",
-            ".hylla/constitutions.json",
-            ".claude/skills/build/SKILL.md",
-            ".claude/settings.json",
-            "xtask/src/constitution.rs",
-            "xtask/src/ci_job.rs",
-            ".hylla/launcher/src/constitution.rs",
-        ] {
-            let (d, base, _) = batch_repo();
-            let root = d.path();
-            let head = repo_commit(root, &[(path, "batch\n")]);
-            let before = crate::gate_stamp::completion_identity(root).unwrap();
-            crate::gate_stamp::record_changed(root, &before, &serde_json::json!({}), &["lint"])
-                .unwrap();
-            let mut ledger =
-                crate::gate_stamp::job_ledger(root, &before, &ledger_scope(), true).unwrap();
-            land_on_main(root, &[("AGENTS.md", "main rules\n")]);
-            assert_eq!(
-                ledger.record("lint", RealPass(()), &[]).unwrap(),
-                None,
-                "{path}: the pass was recorded"
-            );
-            let verdict =
-                crate::gate_proof::judge(root, crate::gate_proof::Mode::Gate, &head).unwrap();
-            assert!(!verdict.landable, "{path}: {}", verdict.line);
-            assert!(verdict.line.contains("rules beside"), "{}", verdict.line);
-            let now = crate::gate_stamp::completion_identity(root).unwrap();
-            let rerun = crate::gate_stamp::pin_tested_base(root, now.clone()).unwrap();
-            assert_eq!(rerun, now, "{path}: the rerun pinned a base");
-            assert_ne!(rerun["base"], base);
-
-            let (d, base, _) = batch_repo();
-            let root = d.path();
-            repo_commit(root, &[(path, "batch\n")]);
-            let before = crate::gate_stamp::completion_identity(root).unwrap();
-            let mut ledger =
-                crate::gate_stamp::job_ledger(root, &before, &ledger_scope(), true).unwrap();
-            land_on_main(root, &[("docs/notes.md", "prose\n")]);
-            assert!(
-                ledger.record("lint", RealPass(()), &[]).unwrap().is_some(),
-                "{path}: a prose move of main voided the pass"
-            );
-            let now = crate::gate_stamp::completion_identity(root).unwrap();
-            let rerun = crate::gate_stamp::pin_tested_base(root, now).unwrap();
-            assert_eq!(rerun["base"], base, "{path}");
         }
     }
 
