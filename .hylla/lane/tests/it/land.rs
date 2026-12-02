@@ -22,7 +22,7 @@ const URL: &str = "https://github.invalid/o/r.git";
 
 /// The stub gh. `__ORIGIN__` and `__SEED__` are filled in by the fixture. Knobs, as files in
 /// `$STUB_DIR`: `merge-fails` (its text, or `merge refused` when empty, is the merge's error), `base-oid` (the base every read shows), `view-head` (the head
-/// `pr view` shows), `main-moves` (main gets a commit just before the merge), `merge-swapped`
+/// `pr view` shows), `view-head.<n>` (the head the n-th `pr view` shows), `main-moves` (main gets a commit just before the merge), `merge-swapped`
 /// (the merge has H as first parent), `merge-arms-auto` (the merge only arms auto-merge),
 /// `mergeable` (what `pr view --json=mergeable` says, `MERGEABLE` when absent); and
 /// `prs/<n>/pinned` keeps a pull request's head from following its branch.
@@ -48,7 +48,11 @@ json() {
   b=$("$G" --git-dir="$ORIGIN" rev-parse -q --verify "refs/heads/$(field "$1" base)")
   [ -f "$STUB_DIR/base-oid" ] && b=$(cat "$STUB_DIR/base-oid")
   h=$(live_head "$1")
-  [ -n "$2" ] && [ -f "$STUB_DIR/view-head" ] && h=$(cat "$STUB_DIR/view-head")
+  if [ -n "$2" ]; then
+    v=$(( $(cat "$STUB_DIR/view.count" 2>/dev/null || echo 0) + 1 )); echo "$v" > "$STUB_DIR/view.count"
+    [ -f "$STUB_DIR/view-head" ] && h=$(cat "$STUB_DIR/view-head")
+    [ -f "$STUB_DIR/view-head.$v" ] && h=$(cat "$STUB_DIR/view-head.$v")
+  fi
   printf '{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","baseRefOid":"%s","isCrossRepository":%s,"mergeCommit":%s}' \
     "$1" "$(field "$1" state)" "$(field "$1" branch)" "$h" "$(field "$1" base)" "$b" "$(field "$1" cross)" "$mc"
 }
@@ -985,8 +989,27 @@ fn an_open_pull_request_from_the_branch_with_another_head_refuses() {
 fn a_pull_request_that_reads_another_head_before_the_merge_refuses() {
     let l = Land::new();
     let other = "e".repeat(40);
-    l.knob("view-head", &other);
-    assert_refused(&l.land(&["--as", "orch"]), &format!("shows head {other}"));
+    // The first view, after the push, shows H; the second, read again after the second proof,
+    // shows another head.
+    l.knob("view-head.2", &other);
+    let out = l.land(&["--as", "orch"]);
+    assert_refused(&out, &format!("shows head {other}"));
+    assert!(
+        !stdout(&out).contains("still shows head"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        l.cargo_calls().len(),
+        2,
+        "the proof was asked again before the read"
+    );
+    let views = l
+        .gh_calls()
+        .iter()
+        .filter(|c| c.starts_with("pr view") && !c.contains("--json=mergeable"))
+        .count();
+    assert_eq!(views, 2, "{:?}", l.gh_calls());
     assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge")));
     assert!(!l.in_origin_main(&l.head));
 }

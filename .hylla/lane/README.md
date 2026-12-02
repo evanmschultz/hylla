@@ -151,6 +151,10 @@ Nobody commits on `main` or in the main checkout.
      open pull request from the branch into another base than `main` refuses before the push of
      step 3, since a push would move its head too: `Pull request #N from this lane's branch
      targets <base>, not main, ...`. A merged or closed one into another base is not counted.
+     When step 3 pushed, an open pull request that still shows another head is read again up to
+     4 more times, 30 s apart, before that refusal (see "Right after a push" below); every other
+     refusal of this step (closed, another base or repository, several pull requests) is given at
+     once, with no look again.
   5. Check the pull request targets `main` and shows H, fetch, check the main checkout again, read
      `origin/main` (P), ask for the proof again, and read `origin/main` again: if it moved during
      the proof, as another session's fetch can move it, it refuses. Then read the pull request again: it must still show H, and its
@@ -201,7 +205,10 @@ Nobody commits on `main` or in the main checkout.
      `.rustc_info.json` file (build-empty removes it, and cargo writes it at its first build there)
      holds no build to trim, and build-trim would refuse it as no cargo build folder: build-trim
      does not run, and the line is `build output: <folder> holds no cargo build (no
-     .rustc_info.json), so there is nothing to trim; N MiB`, never `left`. A build-trim that
+     .rustc_info.json), so there is nothing to trim; N MiB`, never `left`. That holds only while
+     the folder also holds no profile folder (as `profile_dirs` finds them): one that does, as a
+     build stopped before cargo wrote the file leaves it, is `left: no .rustc_info.json but build
+     output present, which build-trim refuses; cargo xtask build-empty empties it`. A build-trim that
      fails on a folder that holds the file is still `left: <its failure>`. `LANE_BUILD_VOLUME` names one folder to look in, in place of both
      volumes; only the tests set it, and a value that is not an absolute path to an existing
      folder frees nothing.
@@ -215,16 +222,21 @@ Nobody commits on `main` or in the main checkout.
        from, and loses the older ones. That cargo call may build xtask first, outside the run
        service, as the proof does. The freed size is the sum of the GiB its removal lines name.
        A trim that runs longer than 5 minutes (`TRIM_LIMIT`) is ended through its own process
-       handle and the folder is left: `left: the trim did not finish in 5 minutes`. The wait
+       handle and the folder is left: `left: the trim did not finish in 5 minutes; its cargo was
+       ended, but its removal may still be running: run lane free again later`. Only cargo is
+       ended, so the xtask it started may still be removing. The wait
        looks every half second, counting real time; under `LANE_TEST_POLL_MS` it looks after
        the milliseconds the key names.
      - `Empty`: removes nothing itself. It runs `cargo run --locked --quiet --package xtask --
        build-empty <folder>... --delete --skip-busy` once, over every folder that passed the
        checks above, in the main checkout with the proof's environment and the same 5 minute
-       limit (`left: the emptying did not finish in 5 minutes`). build-empty is the one reviewed
+       limit (`left: the emptying did not finish in 5 minutes; its cargo was ended, but its removal
+       may still be running: run lane free again later`). build-empty is the one reviewed
        tool that empties a build folder; its own rules decide: it empties a lane's build folder
        and keeps its owner marker `.hylla-build-owner`, `CACHEDIR.TAG` and cargo's lock files,
-       removes a stray one whole, refuses `--delete` off macOS, a folder that holds another volume
+       removes a stray one whole (a `-tauri` or `-mobile` sibling with no owner marker of its own,
+       whose base folder is missing or carries no owner marker, is stray and is removed whole,
+       while a claimed folder is emptied and kept), refuses `--delete` off macOS, a folder that holds another volume
        and the main checkout's build, and skips a busy folder (a cargo lock held, or a file open
        by `lsof +D`). Its verdict line for each folder becomes that folder's line:
        `emptied` gives `freed N GiB (emptied by xtask build-empty)`, `removed` gives
@@ -340,8 +352,9 @@ Nobody commits on `main` or in the main checkout.
   allows`.
 
   In every other case (no remote branch, a diverged remote branch) H is HEAD, as above. Right after a push GitHub may still show the old head on the pull request. After a push of
-  its own, the run reads the pull request again up to 4 more times, 30 s apart (about 2 minutes,
-  on the `--wait` clock's sleep but outside its budget), each time printing `pull request #N still
+  its own, the run reads the pull request again up to 4 more times, 30 s apart (at most 4 x 30 s,
+  about 2 minutes; these looks spend none of the `--wait-minutes` budget, so a run waits at most
+  its budget plus these 2 minutes), each time printing `pull request #N still
   shows head <old> after this run's push; looking again in 30 s`; then it refuses (77, the pull
   request shows another head) and the next run goes on. With no push in this run (origin already
   holds the head), that refusal is at once. After
@@ -436,7 +449,8 @@ keeps pull requests as files and merges through a seed clone into the bare `orig
 invalid host. `LANE_GATE_VOLUME` names an empty folder of the test's own, so the tool sees no
 gate round unless the test holds the gate lock there. `LANE_BUILD_VOLUME` names another empty folder of
 the test's own, so no test frees a real build folder. `LANE_TEST_POLL_MS` is 0, so each 30 s step
-of a hosted wait, and each look of the wait on a trim, sleeps no time. Under the key a hosted wait's budget counts steps, not real time: each step
+of a hosted wait, each 30 s look again for a head this run just pushed, and each look of the wait
+on a trim, sleeps no time. A look again for a pushed head spends none of the budget. Under the key a hosted wait's budget counts steps, not real time: each step
 spends 30 s of it whatever it slept, so a wait looks no more often than with real 30 s steps.
 Only the tests set it; unset, a step sleeps 30 s and the budget runs on the real clock. The test repositories set
 `commit.gpgsign` false. Nothing reaches the real lanes, the real repository, the real gate, the

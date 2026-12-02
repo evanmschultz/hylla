@@ -119,6 +119,9 @@ pub trait Edge {
     /// Whether the folder holds cargo's [`BUILD_FOLDER_MARK`] as a file: xtask's build-trim
     /// refuses a folder without it, as one that is no cargo build folder.
     fn built_in(&self, folder: &Path) -> bool;
+    /// Whether the folder holds a profile folder, as [`profile_dirs`] finds them: build output
+    /// that a build stopped before cargo wrote its mark can leave.
+    fn holds_output(&self, folder: &Path) -> bool;
     /// Runs the keep-newest policy on the folder.
     fn keep_newest(&self, folder: &Path) -> Result<Freed, String>;
     /// Runs cargo with `args` in the main checkout: xtask's build-empty, as
@@ -445,9 +448,18 @@ fn free_folder(edge: &dyn Edge, folder: &Path) -> Line {
         Ok(true) => return Line::left(folder, "a process has a file open in it"),
         Err(e) => return Line::left(folder, &format!("lsof could not tell: {e}")),
     }
-    // An emptied folder (build-empty removes the mark) or one cargo never built in holds no build
-    // output to trim, and build-trim would refuse it as no cargo build folder.
+    // build-trim refuses a folder with no mark as no cargo build folder. An emptied one (build-empty
+    // removes the mark) holds nothing to trim; one with profile folders still holds output, which
+    // only build-empty removes.
     if !edge.built_in(folder) {
+        if edge.holds_output(folder) {
+            return Line::left(
+                folder,
+                &format!(
+                    "no {BUILD_FOLDER_MARK} but build output present, which build-trim refuses; cargo xtask build-empty empties it"
+                ),
+            );
+        }
         return Line {
             text: format!(
                 "build output: {} holds no cargo build (no {BUILD_FOLDER_MARK}), so there is nothing to trim; {} MiB",
@@ -554,6 +566,10 @@ impl Edge for RealEdge<'_> {
         fs::symlink_metadata(folder.join(BUILD_FOLDER_MARK)).is_ok_and(|m| m.file_type().is_file())
     }
 
+    fn holds_output(&self, folder: &Path) -> bool {
+        !profile_dirs(folder).is_empty()
+    }
+
     fn keep_newest(&self, folder: &Path) -> Result<Freed, String> {
         let folder = folder
             .to_str()
@@ -635,10 +651,7 @@ impl RealEdge<'_> {
         )?;
         if !ended {
             // A reader may wait on a pipe a grandchild still holds, so neither is joined here.
-            return Err(format!(
-                "the {what} did not finish in {} minutes",
-                TRIM_LIMIT.as_secs() / 60
-            ));
+            return Err(unfinished(what));
         }
         let status = child
             .wait()
@@ -649,6 +662,15 @@ impl RealEdge<'_> {
             stderr: err_reader.join().unwrap_or_default(),
         })
     }
+}
+
+/// Why a run that [`TRIM_LIMIT`] ended left its folders. Only cargo is ended: the xtask it started
+/// may still be removing.
+fn unfinished(what: &str) -> String {
+    format!(
+        "the {what} did not finish in {} minutes; its cargo was ended, but its removal may still be running: run lane free again later",
+        TRIM_LIMIT.as_secs() / 60
+    )
 }
 
 /// The time between two looks at a trim under [`TEST_POLL_VAR`], when it names whole
@@ -826,6 +848,8 @@ mod tests {
         fails: bool,
         /// Folders that hold no cargo build.
         unbuilt: Vec<PathBuf>,
+        /// Folders that hold profile folders.
+        output: Vec<PathBuf>,
         /// What the policy run reports.
         report: Freed,
         /// How xtask's build-empty ends and what it prints.
@@ -872,6 +896,9 @@ mod tests {
         }
         fn built_in(&self, folder: &Path) -> bool {
             !self.unbuilt.iter().any(|p| p == folder)
+        }
+        fn holds_output(&self, folder: &Path) -> bool {
+            self.output.iter().any(|p| p == folder)
         }
         fn keep_newest(&self, folder: &Path) -> Result<Freed, String> {
             self.act("keep-newest", folder)
@@ -1571,6 +1598,86 @@ mod tests {
             make(tmp.path());
             assert_eq!(edge.built_in(tmp.path()), built, "{case}");
         }
+    }
+
+    #[test]
+    fn keep_newest_leaves_a_folder_with_no_mark_but_build_output_and_names_build_empty() {
+        let own = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x");
+        // (case, holds profile folders, the line, left)
+        let cases = [
+            (
+                "emptied: nothing to trim",
+                false,
+                format!(
+                    "build output: {} holds no cargo build (no .rustc_info.json), so there is nothing to trim; 3 MiB",
+                    own.display()
+                ),
+                false,
+            ),
+            (
+                "partly filled after an emptying: left",
+                true,
+                format!(
+                    "build output: {} left: no .rustc_info.json but build output present, which build-trim refuses; cargo xtask build-empty empties it",
+                    own.display()
+                ),
+                true,
+            ),
+        ];
+        for (case, output, text, left) in cases {
+            let fake = Fake {
+                present: vec![own.clone()],
+                unbuilt: vec![own.clone()],
+                output: if output {
+                    vec![own.clone()]
+                } else {
+                    Vec::new()
+                },
+                ..Fake::default()
+            };
+            let lines = free_lane(&fake, Policy::KeepNewest, &scope());
+            assert_eq!(lines, vec![Line { text, left }], "{case}");
+            assert!(
+                fake.ran.borrow().is_empty(),
+                "{case}: build-trim never runs"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_profile_folder_reads_as_build_output() {
+        let edge = RealEdge {
+            main: Utf8Path::new("/nowhere"),
+        };
+        // (case, the files made, holds output)
+        let cases: [(&str, &[&str], bool); 4] = [
+            ("emptied", &["CACHEDIR.TAG", ".hylla-build-owner"], false),
+            ("a debug profile", &["debug/deps/libx.rlib"], true),
+            (
+                "a target triple's profile",
+                &[
+                    "aarch64-apple-darwin/debug/deps/x",
+                    "aarch64-apple-darwin/debug/.fingerprint/x",
+                ],
+                true,
+            ),
+            ("a loose folder", &["notes/x"], false),
+        ];
+        for (case, files, output) in cases {
+            let tmp = tempfile::tempdir().expect("tmp");
+            for f in files {
+                touch(&tmp.path().join(f));
+            }
+            assert_eq!(edge.holds_output(tmp.path()), output, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_run_past_the_limit_says_its_removal_may_still_run() {
+        assert_eq!(
+            unfinished("emptying"),
+            "the emptying did not finish in 5 minutes; its cargo was ended, but its removal may still be running: run lane free again later"
+        );
     }
 
     fn touch(path: &Path) {
