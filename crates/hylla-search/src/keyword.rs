@@ -805,7 +805,7 @@ mod tests {
             .expect("apply");
     }
 
-    /// DL-372 item 4's regression bar, executable rather than argued: with no
+    /// The regression bar, executable rather than argued: with no
     /// exact match and no activations, the weighted order must equal the
     /// unweighted adapter order.
     ///
@@ -932,7 +932,7 @@ mod tests {
     /// alone: the same node returned by two queries carries the same number.
     ///
     /// A bound taken from the returned page — its max, its min, its spread — is
-    /// the published failure DL-373 item 4 names, and it is invisible to any
+    /// the published failure, and it is invisible to any
     /// test whose corpus is uniform, because a page-relative rescale preserves
     /// order there. Two pages of DIFFERENT composition are what expose it.
     #[tokio::test]
@@ -1008,7 +1008,7 @@ mod tests {
         );
     }
 
-    /// DL-372 item 2 over real SQLite: an exact name match wins on TIER.
+    /// Over real SQLite: an exact name match wins on TIER.
     ///
     /// The proof that no number did it is that the exact hit's own blended
     /// score is STRICTLY LOWER than the decoy it beats. A `+100` bonus could

@@ -152,7 +152,7 @@ impl Condensation {
     /// summary accumulation, and nothing accumulates across a node that
     /// produces no summary: a graph-only statement inside a function, a
     /// bookkeeping row, or a stub standing for the standard library, none of
-    /// which count against level 0 (DL-348 item 2). Such a component stays in
+    /// which count against level 0. Such a component stays in
     /// the relation so the frontier's own derivation is untouched.
     ///
     /// `depends_on` is normally [`Condensation::depends_on`]'s own output

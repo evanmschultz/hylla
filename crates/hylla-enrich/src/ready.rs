@@ -18,8 +18,8 @@ use crate::plan::EnrichmentPlan;
 
 /// A live snapshot of which nodes already satisfy a dependent's readiness
 /// check: enriched, or classified enrichment-ineligible. Both count
-/// identically for dispatch purposes (SPEC §7.1;
-/// [`crate::policy::Eligibility::satisfies_containment`] is the same rule
+/// identically for dispatch purposes
+/// ([`crate::policy::Eligibility::satisfies_containment`] is the same rule
 /// applied to the containment gate) — this type doesn't distinguish which of
 /// the two applies because no caller of `ready()` needs to.
 ///

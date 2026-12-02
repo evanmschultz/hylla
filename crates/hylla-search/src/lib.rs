@@ -24,7 +24,7 @@
 //! - [`keyword`] — the top-level [`keyword::search`] entry point that wires
 //!   the above together over [`hylla_storage::Storage::search`].
 //! - [`query`] — ONE composable query mixing keyword, vector and graph
-//!   neighbourhood legs under declared weights (DL-359).
+//!   neighbourhood legs under declared weights.
 //! - [`analytics`] — graphify-parity read-side analytics (`god_nodes`,
 //!   `shortest_path`, `graph_stats`, `get_concept_group`).
 //! - [`activation`] — the pure recency/usage decay curve over the NON-VERSIONED
