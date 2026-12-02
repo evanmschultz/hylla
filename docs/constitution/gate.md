@@ -446,7 +446,17 @@ and runs only what it selects.
   rewrites those edges and an ingest checkpoint's digest moves; `hylla-mcp`, `lane` and the
   launcher report it. No clippy or doc runs; the summary names every other job NOT SELECTED with
   the bump.
-- **Unknown runs everything:** a path no rule names, `xtask/` and `.github/` run every tier.
+- **Unknown runs everything:** a path no rule names, `.github/` and the gate's own code under
+  `xtask/` run every tier. The gate's own code is what a hosted job runs or plans with: the module of
+  each `cargo xtask` command a hosted workflow starts (`ci-job`, `gate-plan`, `build-trim`), every
+  module that code names, `main.rs`, `lib.rs` and `Cargo.toml`. Every other xtask file reaches
+  xtask alone, as a leaf package's file does: the run service (except `config.rs`,
+  `operator_job.rs`, `service.rs` and `fixture_runner.rs`, which define what the gate checkout
+  takes from it), `heavy-run`, the programs under `xtask/src/bin/`, `gate-proof` and the other
+  commands no hosted job starts, and `xtask/tests/`. Each is a rule in `RULES`.
+  `xtask/src/gate_map/hosted_reach.rs` fails when a hosted job's code reaches a narrowed file or
+  a workflow starts an xtask command it does not trace. A new xtask file runs every tier until a
+  rule narrows it; a new file under the run service's folder reaches xtask alone.
 - **It says why:** each changed path, what it selected, every tier as RUN or SKIP with a reason,
   and which jobs the distinct local checkpoint selects.
 - **Guards that read every tracked file** (`lint`, the phone suite's team-id search) run for any

@@ -349,7 +349,120 @@ pub const RULES: &[Rule] = &[
         effects: &[RootManifest],
         why: "the workspace manifest",
     },
-    // The gate and hosted CI are defined here; a change to either is judged by everything.
+    // xtask's code that no hosted job runs or plans with reaches xtask alone, as a leaf package's
+    // would: the commands only a person or the run service starts, and xtask's own tests. Every
+    // other xtask file is the gate's own code and runs every job. The gate's code takes a few items
+    // from the run service, so the files that define them stay with the gate.
+    // `hosted_reach` (a test module of this file) fails when a hosted job's code reaches a
+    // narrowed file, or a hosted workflow starts an xtask command it does not trace.
+    Rule {
+        pat: Pat::File("xtask/src/heavy_queue/config.rs"),
+        effects: &[Everything],
+        why: "the run service's configuration; the gate checkout's marker limit is defined here",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/heavy_queue/operator_job.rs"),
+        effects: &[Everything],
+        why: "the run service's jobs; the gate checkout's marker variable and limits are defined \
+              here",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/heavy_queue/service.rs"),
+        effects: &[Everything],
+        why: "the run service; the gate checkout reads the process table through it",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/heavy_queue/fixture_runner.rs"),
+        effects: &[Everything],
+        why: "the process-table read the gate checkout reaches through the run service",
+    },
+    Rule {
+        pat: Pat::Under("xtask/src/heavy_queue/"),
+        effects: &[PackageAt("xtask/")],
+        why: "the local run service, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/heavy_run.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask heavy-run`, the builders' turn locks on this Mac",
+    },
+    Rule {
+        pat: Pat::Under("xtask/src/heavy_run/"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask heavy-run`, the builders' turn locks on this Mac",
+    },
+    Rule {
+        pat: Pat::Under("xtask/src/bin/"),
+        effects: &[PackageAt("xtask/")],
+        why: "the run service's client and the mutant watchdog's programs, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/mutant_watch.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "the mutant watchdog, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/gate_proof.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask gate-proof`, the landing check orch runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/board_db_report.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask board-db-report`, a report a person runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/coverage.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "the coverage floor's judge, which only `cargo xtask ci` runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/doc_counts.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask doc-counts`, which only `cargo xtask ci` and a person run",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/doc_foundation.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask doc-foundation`, which only `cargo xtask ci` and a person run",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/doctor.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask doctor`, this machine's tool check",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/feature_checks.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask feature-checks`, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/reclaim.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask reclaim`, a local disk report",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/scratch.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "the local scratch root's check, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/size.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "`cargo xtask size`, the release-time size report",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/test_programs.rs"),
+        effects: &[PackageAt("xtask/")],
+        why: "a check that only xtask's own tests run",
+    },
+    Rule {
+        pat: Pat::Under("xtask/tests/"),
+        effects: &[PackageAt("xtask/")],
+        why: "xtask's integration tests, which run only in xtask's own suite",
+    },
+    // The rest of xtask is the gate's own code, and hosted CI is defined under .github/; a change
+    // to either is judged by everything.
     Rule {
         pat: Pat::Under("xtask/"),
         effects: &[Everything],
@@ -2893,6 +3006,9 @@ fn honoured_stamp(stamp: Option<gate_stamp::Stamp>, no_stamps: bool) -> Option<g
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
+
+#[cfg(test)]
+mod hosted_reach;
 
 #[cfg(test)]
 mod tests {
