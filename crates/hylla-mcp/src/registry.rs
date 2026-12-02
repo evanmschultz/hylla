@@ -174,7 +174,8 @@ pub const REGISTRY: &[ToolSpec] = &[
                   between them, out to max_hops. direction: out (default), in or both. \
                   edge_kinds filters edges. No version_pin = latest. Every cut is reported in \
                   truncation: the hop limit, max_nodes (default from settings), and nodes the \
-                  scope hides; visible nodes reached through hidden ones appear with a tunnel \
+                  scope hides; capped_hubs lists nodes whose edges were not all read, because \
+                  they have more than the edge cap on one side; visible nodes reached through hidden ones appear with a tunnel \
                   entry.",
         category: ToolCategory::Read,
         mutating: false,
