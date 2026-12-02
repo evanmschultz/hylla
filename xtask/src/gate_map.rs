@@ -1673,8 +1673,9 @@ pub const MAC_BUILD_INPUTS: [&str; 2] = ["rust-toolchain.toml", ".cargo/config.t
 
 /// The first of `changed` that holds macOS-specific code: the hosted gate's workflow; one of
 /// [`MAC_BUILD_INPUTS`]; a file whose text in `root`'s working tree, or at `base`, holds a
-/// platform gate ([`holds_mac_gate`]), so an edit that removes a gate counts too; a file gone from
-/// the tree inside a [`MAC_PACKAGES`] package. In doubt a path counts: a name git quoted (it
+/// platform gate ([`holds_mac_gate`]), so an edit that removes a gate counts too; a file whose
+/// module a module file above it declares behind such a gate ([`under_mac_gated_module`]); a file
+/// gone from the tree inside a [`MAC_PACKAGES`] package. In doubt a path counts: a name git quoted (it
 /// starts with `"`), a file that cannot be read for a reason other than its absence, or a base
 /// version that cannot be read for a reason other than the path's absence at `base`. `None` when
 /// no changed file does.
@@ -1694,7 +1695,10 @@ pub fn mac_specific_change(
                 return true;
             }
             let now = match std::fs::read(root.join(path)) {
-                Ok(bytes) => holds_mac_gate(&String::from_utf8_lossy(&bytes)),
+                Ok(bytes) => {
+                    holds_mac_gate(&String::from_utf8_lossy(&bytes))
+                        || under_mac_gated_module(root, path)
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => pkgs
                     .owner(path)
                     .is_some_and(|i| MAC_PACKAGES.contains(&pkgs.0[i].name.as_str())),
@@ -1703,6 +1707,166 @@ pub fn mac_specific_change(
             now || base.is_some_and(|base| gated_at(root, base, path))
         })
         .cloned()
+}
+
+/// Whether a module file above the Rust file `path`, up to its crate root, declares the module
+/// `path` belongs to behind a platform gate ([`holds_mac_gate`] on the declaration's
+/// attributes): the Linux jobs never compile such a file, though its own text may hold no gate.
+/// The declaring file is `<parent>/mod.rs`, `<parent>.rs`, `lib.rs` or `main.rs`, or a sibling
+/// that names the file in a `#[path]` attribute. A file with none of those beside it is a crate
+/// root of its own (`src/bin/`, `tests/`, `build.rs`). In doubt it counts: a module file above it
+/// that cannot be read, or one that declares it nowhere (an `include!`).
+fn under_mac_gated_module(root: &Path, path: &str) -> bool {
+    let mut path = path.to_owned();
+    // A bound on the walk, so a cycle of `#[path]` declarations counts instead of looping.
+    for _ in 0..64 {
+        let Some((dir, file)) = path.rsplit_once('/') else {
+            return false;
+        };
+        let Some(stem) = file.strip_suffix(".rs") else {
+            return false;
+        };
+        if matches!(stem, "lib" | "main") {
+            return false;
+        }
+        let (name, parent) = match (stem, dir.rsplit_once('/')) {
+            ("mod", Some((parent, name))) => (name, parent),
+            ("mod", None) => return false,
+            _ => (stem, dir),
+        };
+        let mut any_parent = false;
+        let mut declared = None;
+        for at in ["/mod.rs", ".rs", "/lib.rs", "/main.rs"].map(|end| format!("{parent}{end}")) {
+            let text = match std::fs::read(root.join(&at)) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return true,
+            };
+            any_parent = true;
+            if let Some(attrs) = mod_declaration(&text, |n, _| n == name) {
+                if holds_mac_gate(&attrs) {
+                    return true;
+                }
+                declared.get_or_insert(at);
+            }
+        }
+        if !any_parent {
+            return false;
+        }
+        if declared.is_none() {
+            let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+                return true;
+            };
+            let mut siblings: Vec<String> = entries
+                .filter_map(|e| {
+                    let e = e.ok()?;
+                    e.file_type().ok()?.is_file().then_some(())?;
+                    e.file_name().into_string().ok()
+                })
+                .filter(|n| n.ends_with(".rs") && n != file)
+                .collect();
+            siblings.sort();
+            let named = format!("path=\"{file}\"");
+            for sibling in siblings {
+                let at = format!("{dir}/{sibling}");
+                let Ok(bytes) = std::fs::read(root.join(&at)) else {
+                    return true;
+                };
+                let by_path = |_: &str, attrs: &str| {
+                    let flat: String = attrs.chars().filter(|c| !c.is_whitespace()).collect();
+                    flat.contains(&named)
+                };
+                if let Some(attrs) = mod_declaration(&String::from_utf8_lossy(&bytes), by_path) {
+                    if holds_mac_gate(&attrs) {
+                        return true;
+                    }
+                    declared = Some(at);
+                    break;
+                }
+            }
+        }
+        match declared {
+            Some(at) => path = at,
+            None => return true,
+        }
+    }
+    true
+}
+
+/// The attributes, joined, of the first `mod <name>;` line in `text` that `wanted` accepts by its
+/// name and attributes. Only the attributes directly above the line count, with comment lines
+/// between them skipped.
+fn mod_declaration(text: &str, wanted: impl Fn(&str, &str) -> bool) -> Option<String> {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let at = start;
+        start += line.len();
+        let mut rest = line.trim_start();
+        if let Some(after) = rest.strip_prefix("pub") {
+            rest = match after.strip_prefix('(') {
+                Some(scope) => scope.split_once(')').map_or("", |(_, r)| r),
+                None => after,
+            };
+            if !rest.starts_with(char::is_whitespace) {
+                continue;
+            }
+            rest = rest.trim_start();
+        }
+        let Some(rest) = rest.strip_prefix("mod") else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("r#").unwrap_or(rest);
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let (name, tail) = rest.split_at(end);
+        if name.is_empty() || !tail.trim_start().starts_with(';') {
+            continue;
+        }
+        let attrs = attributes_above(&text[..at]);
+        if wanted(name, &attrs) {
+            return Some(attrs);
+        }
+    }
+    None
+}
+
+/// The outer attributes at the end of `before`, joined, skipping comment lines between them.
+fn attributes_above(before: &str) -> String {
+    let mut rest = before;
+    let mut attrs = String::new();
+    loop {
+        rest = rest.trim_end();
+        let line = rest.rfind('\n').map_or(0, |i| i + 1);
+        if rest[line..].trim_start().starts_with("//") {
+            rest = &rest[..line];
+            continue;
+        }
+        if !rest.ends_with(']') {
+            return attrs;
+        }
+        let mut depth = 0usize;
+        let open = rest.char_indices().rev().find(|&(_, c)| {
+            match c {
+                ']' => depth += 1,
+                '[' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let Some(start) = open
+            .and_then(|(i, _)| rest[..i].strip_suffix('#'))
+            .map(str::len)
+        else {
+            return attrs;
+        };
+        attrs.push_str(&rest[start..]);
+        rest = &rest[..start];
+    }
 }
 
 /// Whether `path` at the revision `base` holds a platform gate. A path absent at `base` does
@@ -5587,6 +5751,126 @@ GATE_FLAKES=/owned/flakes
             "{by_hand:?}"
         );
         assert_eq!(by_hand["mac_in_nightly"], "false", "{by_hand:?}");
+    }
+
+    /// A file with no gate text of its own counts when a module file above it declares its module
+    /// behind a gate, by `x.rs`, `x/mod.rs` or a sibling's `#[path]`, at any depth; the gate is
+    /// the one [`holds_mac_gate`] reads in a file's text. A module file that cannot be read, or
+    /// that declares the file nowhere, counts; a crate root of its own stops the walk.
+    #[test]
+    fn a_file_under_a_module_declared_only_for_macos_counts() {
+        let d = tempfile::tempdir().unwrap();
+        let tree = d.path();
+        let files: &[(&str, &str)] = &[
+            (
+                "k/src/lib.rs",
+                "pub mod plain;\n\
+                 #[cfg(target_os = \"macos\")]\n\
+                 pub mod mac;\n\
+                 #[cfg(target_os = \"macos\")]\n\
+                 mod dirmac;\n\
+                 /// A doc line.\n\
+                 #[cfg(any(\n    test,\n    target_os = \"macos\"\n))]\n\
+                 // A comment line.\n\
+                 #[allow(dead_code)]\n\
+                 pub(crate) mod multi;\n\
+                 #[cfg(not(target_os = \"macos\"))]\n\
+                 mod notmac;\n\
+                 #[cfg(unix)]\n\
+                 mod unixy;\n\
+                 mod broken;\n",
+            ),
+            ("k/src/mac.rs", "pub mod child;\n"),
+            ("k/src/mac/child.rs", "pub mod grand;\n"),
+            ("k/src/mac/child/grand.rs", "fn g() {}\n"),
+            ("k/src/dirmac/mod.rs", "mod inner;\n"),
+            ("k/src/dirmac/inner.rs", "fn i() {}\n"),
+            (
+                "k/src/plain.rs",
+                "mod leaf;\n#[cfg(target_os = \"macos\")]\n#[path = \"plain_mac.rs\"]\nmod mac_part;\n",
+            ),
+            ("k/src/plain/leaf.rs", "fn l() {}\n"),
+            ("k/src/plain_mac.rs", "fn m() {}\n"),
+            ("k/src/multi.rs", "fn m() {}\n"),
+            ("k/src/notmac.rs", "fn n() {}\n"),
+            ("k/src/unixy.rs", "fn u() {}\n"),
+            ("k/src/swallowed.rs", "fn s() {}\n"),
+            ("k/src/broken/child.rs", "fn c() {}\n"),
+            ("k/src/bin/tool.rs", "fn main() {}\n"),
+            ("k/tests/it/main.rs", "mod case;\n"),
+            ("k/tests/it/case.rs", "fn c() {}\n"),
+        ];
+        for (path, text) in files {
+            let at = tree.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        // `broken.rs` is a directory: the module file above `broken/child.rs` cannot be read.
+        std::fs::create_dir_all(tree.join("k/src/broken.rs")).unwrap();
+        // (case, changed file, counts)
+        let cases: &[(&str, &str, bool)] = &[
+            (
+                "a child of a gated module, by x.rs",
+                "k/src/mac/child.rs",
+                true,
+            ),
+            (
+                "a grandchild of a gated module",
+                "k/src/mac/child/grand.rs",
+                true,
+            ),
+            ("the gated module's own file", "k/src/mac.rs", true),
+            ("a gated module by mod.rs", "k/src/dirmac/mod.rs", true),
+            (
+                "a child of a gated mod.rs module",
+                "k/src/dirmac/inner.rs",
+                true,
+            ),
+            (
+                "a gate over several lines, under a doc and a comment",
+                "k/src/multi.rs",
+                true,
+            ),
+            ("a gate that leaves macOS out", "k/src/notmac.rs", true),
+            (
+                "a sibling's gated #[path] declaration",
+                "k/src/plain_mac.rs",
+                true,
+            ),
+            ("cfg(unix) alone", "k/src/unixy.rs", false),
+            ("an ungated module", "k/src/plain.rs", false),
+            ("a child of an ungated module", "k/src/plain/leaf.rs", false),
+            ("the crate root", "k/src/lib.rs", false),
+            ("a binary's own root", "k/src/bin/tool.rs", false),
+            ("a test program's module", "k/tests/it/case.rs", false),
+            ("a file no module file declares", "k/src/swallowed.rs", true),
+            (
+                "a module file above it that cannot be read",
+                "k/src/broken/child.rs",
+                true,
+            ),
+        ];
+        for (case, path, counts) in cases {
+            assert_eq!(
+                under_mac_gated_module(tree, path),
+                *counts,
+                "{case}: {path}"
+            );
+        }
+
+        // The run service's modules and the mutant watchdog are declared only for macOS, though
+        // these files hold no gate of their own.
+        let pkgs = real();
+        let real_cases: &[(&str, bool)] = &[
+            ("xtask/src/heavy_queue/command_runner/run_wide.rs", true),
+            ("xtask/src/mutant_watch.rs", true),
+            ("xtask/src/gate_proof.rs", false),
+        ];
+        for (path, counts) in real_cases {
+            let changed = vec![(*path).to_owned()];
+            let got = mac_specific_change(&root(), &pkgs, None, &changed);
+            assert_eq!(got.is_some(), *counts, "{path}: {got:?}");
+        }
     }
 
     /// What a file check reads beyond the working tree: a gate the change removed reads at the

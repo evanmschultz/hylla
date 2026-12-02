@@ -340,7 +340,9 @@ fn reach(root: &Path) -> Reach {
     }
 }
 
-/// The `cargo xtask` commands the hosted workflows run, read from their non-comment lines.
+/// The `cargo xtask` commands the hosted workflows run, read from their non-comment lines, with
+/// cargo's own flags (`cargo --locked xtask`) and any spacing. A form it cannot read fails: an
+/// xtask program started by its path or by `cargo run`, or a call split over lines.
 fn hosted_xtask_commands(root: &Path) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for entry in std::fs::read_dir(root.join(".github/workflows")).unwrap() {
@@ -354,17 +356,33 @@ fn hosted_xtask_commands(root: &Path) -> BTreeSet<String> {
             if code.trim_start().starts_with('#') {
                 continue;
             }
-            assert!(
-                !code.contains("cargo run") && !code.contains("debug/xtask"),
-                "{}: a workflow starts an xtask program other than through `cargo xtask`: {line}",
-                path.display()
-            );
-            for (at, _) in code.match_indices("cargo xtask ") {
-                let command = code[at + "cargo xtask ".len()..]
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or_default();
-                out.insert(command.to_owned());
+            let words: Vec<&str> = code
+                .split_whitespace()
+                .map(|w| w.trim_matches(|c| matches!(c, '"' | '\'' | '`')))
+                .collect();
+            let unread = |why: &str| -> ! {
+                panic!(
+                    "{}: {why}, which this check cannot trace: {line}",
+                    path.display()
+                )
+            };
+            if code.contains("cargo run") || words.iter().any(|w| w.ends_with("/xtask")) {
+                unread("a workflow starts an xtask program other than through `cargo xtask`");
+            }
+            let flag = |w: &&str| w.starts_with('-') || w.starts_with('+');
+            for (at, _) in words.iter().enumerate().filter(|(_, w)| **w == "cargo") {
+                let mut rest = words[at + 1..].iter().copied().skip_while(flag);
+                match rest.next() {
+                    Some("xtask") => {}
+                    Some("\\") | None => unread("a `cargo` call goes on past its line"),
+                    Some(_) => continue,
+                }
+                match rest.skip_while(flag).next() {
+                    Some(command) if command != "\\" => {
+                        out.insert(command.to_owned());
+                    }
+                    _ => unread("a `cargo xtask` call names its command past its line"),
+                }
             }
         }
     }
