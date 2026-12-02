@@ -187,9 +187,10 @@ Nobody commits on `main` or in the main checkout.
      the lane's `.hylla/cargo-build.toml` names. Each folder is judged by its real path: it is
      freed only when it sits directly in one of the two volumes and is named for this lane, and
      never when it is `hylla-build-main`, a `hylla-stable-*` folder, a link, or a name another
-     worktree's build folders also have. A folder that is not there is passed over. A folder is
-     left when a cargo lock in one of its profile folders is held (tested without waiting, as
-     xtask's `object_prune::hold_cargo_locks` does), or when `lsof +D` finds a file open in it.
+     worktree's build folders also have. A folder that is not there is passed over. Under
+     `KeepNewest` a folder is left when a cargo lock in one of its profile folders is held
+     (tested without waiting, as xtask's `object_prune::hold_cargo_locks` does), or when
+     `lsof +D` finds a file open in it; under `Empty`, xtask's build-empty makes those checks.
      Before the first folder is freed it prints `freeing build output of <lane folder>: trimming
      <n> folder(s)…` (`emptying` under `Empty`). Then one line per folder: `build output:
      <folder> freed N GiB (<what the policy did>)` when the policy reports what it removed, else
@@ -212,11 +213,22 @@ Nobody commits on `main` or in the main checkout.
        handle and the folder is left: `left: the trim did not finish in 5 minutes`. The wait
        looks every half second, counting real time; under `LANE_TEST_POLL_MS` it looks after
        the milliseconds the key names.
-     - `Empty`: only in a folder that holds cargo's `.rustc_info.json`, and under cargo's locks in
-       each profile folder, made where missing as build-trim makes them, removes every entry of
-       each profile folder but cargo's lock files. `CACHEDIR.TAG`, the owner marker
-       `.hylla-build-owner`, `.rustc_info.json` and every folder that is not a profile folder
-       (`doc`, `tmp`) stay.
+     - `Empty`: removes nothing itself. It runs `cargo run --locked --quiet --package xtask --
+       build-empty <folder>... --delete --skip-busy` once, over every folder that passed the
+       checks above, in the main checkout with the proof's environment and the same 5 minute
+       limit (`left: the emptying did not finish in 5 minutes`). build-empty is the one reviewed
+       tool that empties a build folder; its own rules decide: it empties a lane's build folder
+       and keeps its owner marker `.hylla-build-owner`, `CACHEDIR.TAG` and cargo's lock files,
+       removes a stray one whole, refuses `--delete` off macOS, a folder that holds another volume
+       and the main checkout's build, and skips a busy folder (a cargo lock held, or a file open
+       by `lsof +D`). Its verdict line for each folder becomes that folder's line:
+       `emptied` gives `freed N GiB (emptied by xtask build-empty)`, `removed` gives
+       `freed N GiB (removed whole by xtask build-empty)`, and `skipped`, `refused` and
+       `failed` give `left: xtask build-empty skipped it as busy: <why>`, `left: xtask
+       build-empty refused it: <why>` and `left: xtask build-empty failed on it: <why>`. A
+       folder it printed no line for is left: `left: xtask build-empty printed no line for it
+       (exit N)`. Every other line it printed but its total follows as `build output: xtask
+       build-empty: <line>`, and after an exit other than 0, its last error line.
 
   With `--hosted`, the proof is the hosted gate on GitHub, not a local receipt, and no local
   receipt is asked. Step 2 checks the main checkout but runs no proof yet; steps 3 and 4 push H and

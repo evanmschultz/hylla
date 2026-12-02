@@ -493,26 +493,25 @@ fn build_folder(folder: &Utf8PathBuf) {
     fs::write(folder.join(".rustc_info.json"), "{}").expect("mark");
 }
 
-/// The build-trim call freeing `folder` makes under the policy the tool ships with; the empty
-/// policy runs no cargo and leaves the profile folders empty.
+/// The xtask call freeing `folder` makes under the policy the tool ships with.
 fn want_trims(l: &Land, folder: &Utf8PathBuf) -> Vec<String> {
     match POLICY {
         Policy::KeepNewest => vec![format!(
             "{}|run --locked --quiet --package xtask -- build-trim {folder} --delete",
             l.fx.main
         )],
-        Policy::Empty => {
-            assert!(!folder.join("debug/deps").exists(), "{folder} emptied");
-            Vec::new()
-        }
+        Policy::Empty => vec![format!(
+            "{}|run --locked --quiet --package xtask -- build-empty {folder} --delete --skip-busy",
+            l.fx.main
+        )],
     }
 }
 
-/// The cargo calls that ran xtask's build-trim.
+/// The cargo calls that ran xtask's build-trim or build-empty.
 fn trims(l: &Land) -> Vec<String> {
     l.cargo_calls()
         .into_iter()
-        .filter(|c| c.contains("build-trim"))
+        .filter(|c| c.contains("build-trim") || c.contains("build-empty"))
         .collect()
 }
 
