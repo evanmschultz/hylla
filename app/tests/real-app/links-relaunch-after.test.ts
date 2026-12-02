@@ -93,7 +93,7 @@ describe.skipIf(!declaredFor("after"))(
                   body: string;
                   links?: {
                     key: string;
-                    target: { kind: string; id?: string };
+                    target: { kind: string; id?: string; title?: string };
                   }[];
                 }[];
               };
@@ -107,9 +107,24 @@ describe.skipIf(!declaredFor("after"))(
       expect(sent.body).toBe(
         `Kept: [Kept through a relaunch ${made.stamp}](./ref/r1) and [Picked after a relaunch ${made.stamp}](./ref/r2)`,
       );
+      // A card link reads back with the card's title as it is now.
       expect(sent.links).toEqual([
-        { key: "r1", target: { kind: "card", id: made.first } },
-        { key: "r2", target: { kind: "card", id: made.second } },
+        {
+          key: "r1",
+          target: {
+            kind: "card",
+            id: made.first,
+            title: `Kept through a relaunch ${made.stamp}`,
+          },
+        },
+        {
+          key: "r2",
+          target: {
+            kind: "card",
+            id: made.second,
+            title: `Picked after a relaunch ${made.stamp}`,
+          },
+        },
       ]);
       // Sent, the draft and its links are no longer kept.
       expect(await keptLinks(wd, made.host)).toEqual([]);
