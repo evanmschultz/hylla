@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   type FlowPick,
   type FlowPickEvent,
+  type FlowStep,
+  type FlowStepGraph,
   flowPickStep,
+  flowStepTargets,
   keepFlowPick,
   NO_PICK,
 } from "./flowPick";
@@ -20,6 +23,7 @@ type Act =
   | `double ${string}`
   | `enter ${string}`
   | `p ${string}`
+  | `step ${string}`
   | "unpin"
   | "escape"
   | "background";
@@ -40,7 +44,9 @@ function run(acts: readonly Act[]) {
             ? { kind: "enter", id }
             : verb === "p"
               ? { kind: "pin", id }
-              : { kind: verb as "unpin" | "escape" | "background" };
+              : verb === "step"
+                ? { kind: "step", id }
+                : { kind: verb as "unpin" | "escape" | "background" };
     const step = flowPickStep(pick, event);
     pick = step.pick;
     if (step.open !== null) opened.push(step.open);
@@ -197,6 +203,24 @@ describe("flowPickStep", () => {
         opened: ["c"],
       },
       {
+        name: "a step selects the box it reaches",
+        acts: ["click a", "step c"],
+        selected: "c",
+        pinned: null,
+      },
+      {
+        name: "a step keeps the pin, in the chain or out of it",
+        acts: ["click a", "click a", "step b", "step c"],
+        selected: "c",
+        pinned: "a",
+      },
+      {
+        name: "a step opens nothing, and a click on the box it reached pins it",
+        acts: ["click a", "step c", "click c"],
+        selected: "c",
+        pinned: "c",
+      },
+      {
         name: "a pin made by P is no double click's to take back",
         acts: ["click a", "p a", "click a", "double a"],
         selected: "a",
@@ -279,6 +303,104 @@ describe("keepFlowPick", () => {
         keepFlowPick(c.was, (id) => c.holds.includes(id), c.focus),
         c.name,
       ).toEqual(c.now);
+    }
+  });
+});
+
+/**
+ * Columns: level 0 holds 0 and 1, level 1 holds 2, 3 and 4 in that order
+ * across, level 2 holds 5. Level edges: 0 to 2 (twice), 0 to 4, 0 to 5, 1 to
+ * 3, 2 to 5, 4 to 5, and 3 to itself.
+ */
+function stepGraph(
+  columns: readonly (readonly number[])[],
+  ends: readonly (readonly [number, number])[],
+): FlowStepGraph {
+  const level = new Map<number, number>();
+  columns.forEach((col, l) => {
+    for (const box of col) level.set(box, l);
+  });
+  return {
+    columns: columns.length,
+    column: (l) => columns[l] ?? [],
+    level: (box) => level.get(box) ?? -1,
+    up: (box) => ends.filter(([, lo]) => lo === box).map(([up]) => up),
+    down: (box) => ends.filter(([up]) => up === box).map(([, lo]) => lo),
+  };
+}
+
+describe("flowStepTargets", () => {
+  it("finds the boxes a step reaches: one, several or none", () => {
+    const graph = stepGraph(
+      [[0, 1], [2, 3, 4], [5]],
+      [
+        [0, 2],
+        [0, 2],
+        [0, 4],
+        [0, 5],
+        [1, 3],
+        [2, 5],
+        [4, 5],
+        [3, 3],
+      ],
+    );
+    const cases: {
+      name: string;
+      graph?: FlowStepGraph;
+      from: number | null;
+      step: FlowStep;
+      to: number[];
+    }[] = [
+      {
+        name: "no box: the first of the first column",
+        from: null,
+        step: "down",
+        to: [0],
+      },
+      {
+        name: "no box in an empty graph: none",
+        graph: stepGraph([], []),
+        from: null,
+        step: "after",
+        to: [],
+      },
+      {
+        name: "no box, the first column empty: the first of the next",
+        graph: stepGraph([[], [7, 8]], []),
+        from: null,
+        step: "up",
+        to: [7],
+      },
+      { name: "down to one box", from: 1, step: "down", to: [3] },
+      {
+        name: "down to several, each once, by column then across",
+        from: 0,
+        step: "down",
+        to: [2, 4, 5],
+      },
+      {
+        name: "up to several, by column then across",
+        from: 5,
+        step: "up",
+        to: [0, 2, 4],
+      },
+      { name: "up from the flow's start: none", from: 0, step: "up", to: [] },
+      { name: "a loop is no step", from: 3, step: "down", to: [] },
+      { name: "after, within the column", from: 2, step: "after", to: [3] },
+      { name: "before, within the column", from: 4, step: "before", to: [3] },
+      {
+        name: "before the column's first: none",
+        from: 2,
+        step: "before",
+        to: [],
+      },
+      { name: "after the column's last: none", from: 4, step: "after", to: [] },
+      { name: "across a column of one: none", from: 5, step: "after", to: [] },
+    ];
+    for (const c of cases) {
+      expect(flowStepTargets(c.graph ?? graph, c.from, c.step), c.name).toEqual(
+        c.to,
+      );
     }
   });
 });
