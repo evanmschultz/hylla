@@ -12,6 +12,7 @@ export {
   GRAPH_VIEW_LIMIT_MS,
   type HyllaClient,
 } from "./client";
+export type * from "./codeFlow";
 export { historyApart, isBoardChange } from "./history";
 export {
   DEFAULT_FE_API_URL,
