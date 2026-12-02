@@ -1018,20 +1018,35 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   nightly's. No one of these jobs runs before an app update.
 - **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
   night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
-  or a pull request. It has four jobs, each on a free standard runner: `docs` (`cargo doc` with
-  warnings denied) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app` on
-  `macos-26`. Each job but `docs` calls `cargo xtask ci-job <job>`, the entry point a local run
-  uses; `docs` calls `cargo doc` directly until `ci-job docs` is in main. It holds no merge: a red night is a card. Every job is off while the repository is
-  private, where each runner minute is billed. `cargo xtask ci-job nightly` still runs the other
-  three jobs locally, by hand (it has no docs job yet), and the timer and the run service's job below still exist.
+  or a pull request. It has five jobs, each on a free standard runner: `docs` (`cargo doc` with
+  warnings denied) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app` and
+  `mac-crates` on `macos-26`. Each job but `docs` and `mac-crates` calls `cargo xtask ci-job
+  <job>`, the entry point a local run uses; `docs` calls `cargo doc` directly until `ci-job docs`
+  is in main. `mac-crates` runs the hosted gate's job of that name for every package of
+  `gate_map::MAC_PACKAGES`, and saves that job's build cache. It holds no merge: a red night is
+  a card. Every job is off while the repository is private, where each runner minute is billed.
+  `cargo xtask ci-job nightly` still runs the other three jobs locally, by hand (it has no docs
+  job yet), and the timer and the run service's job below still exist.
 - **The hosted gate.** `.github/workflows/hosted-gate.yml` runs on each pull request to main, on each
   push to main and on demand, on free standard runners (`ubuntu-24.04`, and `macos-26` for the two
   Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
   the changed files. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
   lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
   side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
-  a Mac runner. Its job `gate` is the one check to require. A newer run of a pull request cancels
-  the older one. Build caches are restored in every run and saved only by a push to main. It leaves
+  a Mac runner. The tests of the crates with macOS code (`mac-crates`) run on a pull request or a
+  push to main only when a changed file holds macOS-specific code
+  (`gate_map::mac_specific_change`): a platform gate in the file now or at the base, so a
+  removed gate counts; `rust-toolchain.toml` or `.cargo/config.toml` at the root; a deleted file
+  in one of those crates; the hosted gate's workflow; or a path the check cannot read.
+  `Cargo.lock` and the `Cargo.toml` files do not count by themselves: every builder builds a
+  dependency change on macOS, on the developer's Mac, before the pull request, and the nightly
+  runs the job whole. A push is judged on `before..HEAD` itself; a `before` that names no commit
+  runs every package. Otherwise the nightly runs them, and `gate` prints a notice that says so
+  (the developer's ruling on card 8ea1e833). What no file check can see goes to the nightly too:
+  a change outside a gated file that breaks code inside a gate elsewhere, and the platform's
+  run-time checks. On demand they run for every package. Its job `gate` is the one check to
+  require. A newer run of a pull request cancels the older one. Build caches are restored in every
+  run and saved only by a push to main, and by the nightly's `mac-crates` for that job. It leaves
   out the tests of `hylla-lane` and `hylla-build-clean`, the developer's own machine tools, which
   name programs at his Mac's paths. Until the
   developer makes `gate` required, it holds no merge and the local gate stays the merge proof.
