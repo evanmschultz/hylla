@@ -470,10 +470,12 @@ jobs:
                   cat "$RUNNER_TEMP/plan"
                   cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
 
+            # PARTITIONS is `gate_map::TEST_PARTITIONS`.
             - name: Tests
               id: tests
               env:
                   PACKAGES: ${{ steps.plan.outputs.mac_packages }}
+                  PARTITIONS: 2
               run: |
                   set -euo pipefail
                   if [ -z "$PACKAGES" ]; then
@@ -481,9 +483,18 @@ jobs:
                       exit 1
                   fi
                   echo "packages: $PACKAGES"
-                  # shellcheck disable=SC2046,SC2086
-                  cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
-                      -E 'not group(=timing)' --no-tests=warn --no-fail-fast
+                  # nextest's run ceiling (`global-timeout`) is per run, so each hashed partition has the
+                  # whole of it. The first run builds; the later ones reuse its build. A red partition
+                  # stops none after it, as in `ci-job changed`, and fails the step at the end.
+                  failed=0
+                  for part in $(seq 1 "$PARTITIONS"); do
+                      echo "partition $part of $PARTITIONS"
+                      # shellcheck disable=SC2046,SC2086
+                      cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
+                          -E 'not group(=timing)' --partition "hash:$part/$PARTITIONS" \
+                          --no-tests=warn --no-fail-fast || failed=1
+                  done
+                  exit "$failed"
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save

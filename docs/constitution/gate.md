@@ -1072,8 +1072,10 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   the changed files. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
   lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
   side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
-  a Mac runner. The tests of the crates with macOS code (`mac-crates`) run on a pull request or a
-  push to main only when a changed file holds macOS-specific code
+  a Mac runner. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
+  after another, each with nextest's whole run ceiling. The tests of the crates with macOS code
+  (`mac-crates`) run on a pull request or a push to main only when a changed file holds
+  macOS-specific code
   (`gate_map::mac_specific_change`): a platform gate in the file now or at the base, so a
   removed gate counts; a file in a module that a module file above it declares under a platform
   gate (`#[cfg(target_os = "macos")] mod x;`), or that a file gated from the inside declares (an
