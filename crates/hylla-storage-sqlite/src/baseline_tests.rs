@@ -103,8 +103,8 @@ async fn stored_vectors(storage: &SqliteStorage) -> Vec<(String, String, i64, Op
         out.push((
             row.get(0).expect("node_id"),
             row.get(1).expect("facet"),
-            row.get(2).expect("version_start"),
-            row.get(3).expect("version_end"),
+            row.get(2).expect("snapshot_start"),
+            row.get(3).expect("snapshot_end"),
             row.get(4).expect("bytes"),
         ));
     }
@@ -127,8 +127,8 @@ async fn the_corpus_answers_as_recorded() {
             (
                 text(&v["node_id"]).to_owned(),
                 text(&v["facet"]).to_owned(),
-                v["version_start"].as_i64().expect("version_start"),
-                v["version_end"].as_i64(),
+                v["snapshot_start"].as_i64().expect("snapshot_start"),
+                v["snapshot_end"].as_i64(),
                 v["bytes"].as_i64().expect("bytes"),
             )
         })
@@ -273,8 +273,8 @@ async fn the_corpus_answers_as_recorded() {
                 "{asked}"
             );
             assert_eq!(
-                row.get::<i64>(2).expect("version_start"),
-                was["version_start"].as_i64().unwrap(),
+                row.get::<i64>(2).expect("snapshot_start"),
+                was["snapshot_start"].as_i64().unwrap(),
                 "{asked}"
             );
             let score: f64 = row.get(3).expect("bm25");

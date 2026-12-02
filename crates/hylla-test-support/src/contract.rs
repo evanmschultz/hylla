@@ -5779,7 +5779,7 @@ where
 /// `ChangeSet::validate` → `Node::validate` → `SnapshotWindow::validate`. Serde /
 /// struct-literal construction bypasses `SnapshotWindow::open`/`close`, so this
 /// is the boundary that catches a deserialized ChangeSet carrying
-/// `{"version_start":5,"version_end":3}`. FAILS against a pre-D2 model that
+/// `{"snapshot_start":5,"snapshot_end":3}`. FAILS against a pre-D2 model that
 /// validated only node CORE fields (window unchecked).
 async fn apply_rejects_invalid_window_node_through_the_port<S, F, Fut>(mk: &F)
 where
