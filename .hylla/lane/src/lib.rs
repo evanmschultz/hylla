@@ -80,6 +80,12 @@ pub enum Error {
         "{head} has no hosted gate verdict yet ({state}); nothing was merged; run lane land --hosted again later, or with --wait."
     )]
     Pending { head: String, state: String },
+    /// A `--wait` whose budget ran out while the hosted gate's run had no verdict yet: GitHub
+    /// still queues or runs its jobs, so nothing failed.
+    #[error(
+        "{head} has no hosted gate verdict yet: {state}; nothing failed and nothing was merged, and the pull request stays open; run lane land --hosted --wait again, or add --wait-minutes <n> to wait longer."
+    )]
+    WaitedOut { head: String, state: String },
 }
 
 impl Error {
@@ -87,7 +93,7 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Refused(_) => EXIT_REFUSED,
-            Self::Pending { .. } => EXIT_PENDING,
+            Self::Pending { .. } | Self::WaitedOut { .. } => EXIT_PENDING,
             _ => EXIT_FAILED,
         }
     }

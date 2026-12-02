@@ -25,8 +25,10 @@ const URL: &str = "https://github.invalid/o/r.git";
 /// `pr view` shows), `view-head.<n>` (the head the n-th `pr view` shows), `main-moves` (main gets a commit just before the merge), `merge-swapped`
 /// (the merge has H as first parent), `merge-arms-auto` (the merge only arms auto-merge),
 /// `mergeable` (what `pr view --json=mergeable` says, `MERGEABLE` when absent), `mergeable-fails`
-/// (its text is that read's error), `list-fails.<k>` (its text is the k-th `pr list`'s error); and
-/// `prs/<n>/pinned` keeps a pull request's head from following its branch.
+/// (its text is that read's error), `list-fails.<k>` (its text is the k-th `pr list`'s error),
+/// `run-jobs` (what `run view --json=jobs` prints, `{"jobs":[]}` when absent), `run-view-fails`
+/// (its text is that read's error); and `prs/<n>/pinned` keeps a pull request's head from
+/// following its branch.
 const GH: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
 case "$*" in *" --repo=github.invalid/o/r") ;; *) echo "stub gh: the last argument is not --repo" >&2; exit 2;; esac
@@ -117,6 +119,9 @@ case "$1 $2" in
   "$G" -C "$SEED" rev-parse HEAD > "$store/$n/merge"
   printf 'MERGED\n' > "$store/$n/state"
   echo "merged #$n";;
+"run view")
+  [ -f "$STUB_DIR/run-view-fails" ] && { cat "$STUB_DIR/run-view-fails" >&2; exit 1; }
+  if [ -f "$STUB_DIR/run-jobs" ]; then cat "$STUB_DIR/run-jobs"; else echo '{"jobs":[]}'; fi;;
 *)
   echo "stub gh: unknown call $*" >&2; exit 2;;
 esac
@@ -231,6 +236,17 @@ impl Land {
         let mut all = vec!["land"];
         all.extend_from_slice(args);
         self.fx.lane(&self.lane, &all)
+    }
+
+    /// `lane land` with `LANE_TEST_NOW` naming the wall clock's Unix seconds at its start.
+    fn land_at(&self, now: u64, args: &[&str]) -> std::process::Output {
+        self.fx
+            .cmd(common::BIN, &self.lane)
+            .arg("land")
+            .args(args)
+            .env("LANE_TEST_NOW", now.to_string())
+            .output()
+            .expect("spawn lane")
     }
 
     fn lines(&self, file: &str) -> Vec<String> {
@@ -1638,6 +1654,116 @@ fn a_wait_with_no_pull_request_run_for_20_looks_names_the_cause_once_and_goes_on
             .count();
         assert_eq!(reads, 1, "{name}: one read of mergeable");
         assert_eq!(l.cargo_calls().len(), 22, "{name}");
+    }
+}
+
+#[test]
+fn a_wait_names_the_jobs_github_still_queues_or_runs_and_merges_nothing_when_it_runs_out() {
+    // The wall clock at the start: 20:19:05 UTC, so the 10th minute of the wait reads 20:29:05
+    // and its end, after 12 min, 20:31:05.
+    const START: u64 = 1_796_242_745;
+    const JOBS: &str = r#"{"jobs":[{"name":"lint","status":"completed","startedAt":"2026-12-02T18:00:00Z"},{"name":"mac tauri","status":"queued","startedAt":"2026-12-02T18:38:00Z"},{"name":"mac crates","status":"in_progress","startedAt":"2026-12-02T20:19:00Z"}]}"#;
+    let later = "nothing failed and nothing was merged, and the pull request stays open; run lane land --hosted --wait again, or add --wait-minutes <n> to wait longer.";
+    // Each case: the flags past --hosted, whether the jobs read fails, how many looks stay
+    // pending (None: every one), the line of the 10th minute, the end of the error, and how
+    // many reads of the jobs it makes.
+    let queued = "the gate check is queued";
+    for (name, flags, fails, pending, line, end, reads) in [
+        (
+            "runs out",
+            vec!["--wait", "--wait-minutes", "12"],
+            false,
+            None,
+            Some(format!(
+                "hosted gate: {queued}; run {RUN}; still waiting at GitHub: mac tauri queued 111 min with no runner; mac crates in progress 10 min"
+            )),
+            Some(format!(
+                "still after 12 min of waiting in this run, of the 12 min --wait allows: {queued}; run {RUN}; still waiting at GitHub: mac tauri queued 113 min with no runner; mac crates in progress 12 min; {later}"
+            )),
+            2,
+        ),
+        (
+            "the jobs read fails",
+            vec!["--wait", "--wait-minutes", "12"],
+            true,
+            None,
+            None,
+            Some(format!(
+                "still after 12 min of waiting in this run, of the 12 min --wait allows: {queued}; run {RUN}; {later}"
+            )),
+            2,
+        ),
+        (
+            "the run finishes",
+            vec!["--wait", "--wait-minutes", "12"],
+            false,
+            Some(3),
+            None,
+            None,
+            0,
+        ),
+        ("no wait", vec![], false, None, None, None, 0),
+    ] {
+        let l = Land::new();
+        let h = &l.head;
+        let pending_line = format!("gate-proof: hosted-pending {h}: {queued}; run {RUN}");
+        match pending {
+            None => l.proof(&pending_line, 3),
+            Some(n) => {
+                for k in 1..=n {
+                    l.proof_at(k, &pending_line, 3);
+                }
+                l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+            }
+        }
+        l.knob("run-jobs", JOBS);
+        if fails {
+            l.knob("run-view-fails", "gh: Server Error (HTTP 502)");
+        }
+        let mut args = vec!["--as", "orch", "--hosted"];
+        args.extend(flags.iter().copied());
+        let out = l.land_at(START, &args);
+        let (o, e) = (stdout(&out), stderr(&out));
+        let listed: Vec<&str> = o
+            .lines()
+            .filter(|x| x.contains("still waiting at GitHub"))
+            .collect();
+        match &line {
+            Some(line) => assert_eq!(listed, vec![line.as_str()], "{name}: {o}"),
+            None => assert!(listed.is_empty(), "{name}: {o}"),
+        }
+        assert!(!o.contains("no answer from read"), "{name}: {o}");
+        match (&end, pending) {
+            (Some(end), _) => {
+                assert_eq!(code(&out), 75, "{name}: {o}\n{e}");
+                assert!(e.trim_end().ends_with(end.as_str()), "{name}: {e}");
+            }
+            (None, Some(_)) => {
+                assert_eq!(code(&out), 0, "{name}: {o}\n{e}");
+                assert!(l.in_origin_main(h), "{name}");
+            }
+            (None, None) => {
+                assert_eq!(code(&out), 75, "{name}: {o}\n{e}");
+                assert!(
+                    e.contains("run lane land --hosted again later, or with --wait."),
+                    "{name}: {e}"
+                );
+            }
+        }
+        if code(&out) == 75 {
+            assert!(!l.in_origin_main(h), "{name}");
+            assert_eq!(l.pr_state(1), "OPEN", "{name}");
+        }
+        let jobs_reads: Vec<String> = l
+            .gh_calls()
+            .into_iter()
+            .filter(|c| c.starts_with("run view"))
+            .collect();
+        assert_eq!(
+            jobs_reads,
+            vec!["run view 7 --json=jobs".to_owned(); reads],
+            "{name}"
+        );
     }
 }
 
