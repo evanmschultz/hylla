@@ -78,7 +78,7 @@ pub struct Walk {
 }
 
 impl Walk {
-    fn push(&mut self, path: Utf8PathBuf, skip: &SkipList, ignore: &CallIgnore, plain_text: bool) {
+    fn push(&mut self, path: Utf8PathBuf, skip: &SkipList, ignore: &CallIgnore) {
         let reason = NotReadReason::of(&path, skip);
         // The surface readers honour the call's ignore list too, so an
         // ignored surface file is not read another way.
@@ -91,7 +91,7 @@ impl Walk {
             self.ignored_by_call += 1;
             return;
         }
-        match router::route_declared(&path, plain_text) {
+        match router::route(&path) {
             Some(route) => self.files.push(WalkedFile { path, route }),
             None => self.unsupported.push(path),
         }
@@ -108,7 +108,8 @@ pub fn walk(root: &Utf8Path) -> Result<Walk, WalkError> {
 
 /// Walks `root`, honoring `.gitignore`/`.ignore`/global git excludes and the
 /// call's `ignore` list, records what [`NotReadReason::of`] leaves out under
-/// the declared `skip` list, and routes every other file via [`router::route`].
+/// the declared `skip` list, and routes every other file via [`router::route`]:
+/// a file with no parser takes the plain-text route, the ingest default.
 ///
 /// Entries are sorted by file name so ingest order is deterministic across
 /// runs on the same tree — downstream builders rely on stable source-order
@@ -123,15 +124,10 @@ pub fn walk_declared(
     skip: &SkipList,
     ignore: &CallIgnore,
 ) -> Result<Walk, WalkError> {
-    walk_dir(root, skip, ignore, false)
+    walk_dir(root, skip, ignore)
 }
 
-fn walk_dir(
-    root: &Utf8Path,
-    skip: &SkipList,
-    ignore: &CallIgnore,
-    plain_text: bool,
-) -> Result<Walk, WalkError> {
+fn walk_dir(root: &Utf8Path, skip: &SkipList, ignore: &CallIgnore) -> Result<Walk, WalkError> {
     refuse_file_root(root)?;
     let mut builder = WalkBuilder::new(root.as_std_path());
     builder.sort_by_file_name(|a, b| a.cmp(b));
@@ -163,7 +159,7 @@ fn walk_dir(
         let walked = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
         // Root-relative, so an ancestor of the checkout named `build` or
         // `target` cannot empty the artifact.
-        found.push(root_relative(root, &walked)?, skip, ignore, plain_text);
+        found.push(root_relative(root, &walked)?, skip, ignore);
     }
     Ok(found)
 }
@@ -184,7 +180,8 @@ pub fn walk_source(source: &SourceTree) -> Result<Walk, WalkError> {
 /// whatever `.gitignore` says, and untracked ones never appear. The branch's
 /// own committed `.ignore` files leave files out as they do on a directory
 /// walk, and the same not-read, skip-list and call-ignore rules as
-/// [`walk_declared`] apply.
+/// [`walk_declared`] apply, and a file with no parser takes the plain-text
+/// route, the ingest default.
 ///
 /// # Errors
 /// As [`walk_declared`] for a directory source; a git source cannot fail here.
@@ -193,27 +190,12 @@ pub fn walk_source_declared(
     skip: &SkipList,
     ignore: &CallIgnore,
 ) -> Result<Walk, WalkError> {
-    walk_source_routed(source, skip, ignore, false)
-}
-
-/// [`walk_source_declared`] under this ingest's plain-text declaration: with
-/// `plain_text`, a file Hylla has no parser for is routed to the plain-text
-/// split instead of collected as unsupported.
-///
-/// # Errors
-/// As [`walk_source_declared`].
-pub fn walk_source_routed(
-    source: &SourceTree,
-    skip: &SkipList,
-    ignore: &CallIgnore,
-    plain_text: bool,
-) -> Result<Walk, WalkError> {
     let Some(tracked) = source.declared_files() else {
-        return walk_dir(source.root(), skip, ignore, plain_text);
+        return walk_dir(source.root(), skip, ignore);
     };
     let mut found = Walk::default();
     for path in tracked {
-        found.push(path.to_owned(), skip, ignore, plain_text);
+        found.push(path.to_owned(), skip, ignore);
     }
     Ok(found)
 }
@@ -364,9 +346,9 @@ mod tests {
 
         std::fs::write(root.join("lib.rs"), "fn main() {}\n").expect("write lib.rs");
 
-        // Build-surface files the surface walkers own EXCLUSIVELY — the main
-        // walk must NOT yield these (else a colliding bage node clobbers the
-        // surface node at the same id).
+        // A Dockerfile bage parses, and a build-surface file the workflow
+        // walker owns EXCLUSIVELY — the main walk must NOT yield that one
+        // (else a colliding bage node clobbers the surface node at the same id).
         std::fs::write(root.join("Dockerfile"), "FROM scratch\n").expect("write Dockerfile");
         std::fs::create_dir_all(root.join(".github/workflows")).expect("mkdir workflows");
         std::fs::write(root.join(".github/workflows/ci.yml"), "name: ci\n").expect("write ci.yml");
@@ -510,11 +492,12 @@ mod tests {
         );
     }
 
-    /// EXCLUSIVE routing (S4 seal): a Dockerfile and a root `.github/workflows`
-    /// YAML are surface-owned, so the main structural walk must skip both — no
-    /// bage node at the id the surface walker will mint, no silent clobber.
+    /// EXCLUSIVE routing (S4 seal): a root `.github/workflows` YAML is
+    /// surface-owned, so the main structural walk must skip it — no bage node
+    /// at the id the surface walker will mint, no silent clobber. A Dockerfile
+    /// is bage's to parse, so the main walk routes it.
     #[test]
-    fn walk_excludes_surface_owned_dockerfile_and_workflow() {
+    fn walk_excludes_the_surface_owned_workflow_and_routes_a_dockerfile() {
         let dir = fixture_repo();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
             .expect("temp dir path is valid UTF-8");
@@ -525,10 +508,11 @@ mod tests {
             .map(|f| f.path.file_name().expect("file has a name"))
             .collect();
 
-        assert!(
-            !names.contains(&"Dockerfile"),
-            "Dockerfile is surface-owned; the main walk must not route it: {names:?}"
-        );
+        let dockerfile = walked
+            .iter()
+            .find(|f| f.path == "Dockerfile")
+            .expect("the main walk routes a Dockerfile");
+        assert_eq!(dockerfile.route, Route::Bage(Lang::Dockerfile));
         assert!(
             !names.contains(&"ci.yml"),
             "root .github/workflows/ci.yml is surface-owned: {names:?}"
@@ -659,19 +643,16 @@ mod tests {
             roots.push(base.join("checkout"));
         }
         for root in roots {
-            for plain_text in [false, true] {
-                let err = walk_source_routed(
-                    &SourceTree::dir(root.clone()),
-                    &SkipList::shipped(),
-                    &CallIgnore::none(),
-                    plain_text,
-                )
-                .expect_err("a file root is never walked");
-                assert!(
-                    matches!(&err, WalkError::RootNotADirectory { root: r } if *r == root),
-                    "{root}: {err:?}"
-                );
-            }
+            let err = walk_source_declared(
+                &SourceTree::dir(root.clone()),
+                &SkipList::shipped(),
+                &CallIgnore::none(),
+            )
+            .expect_err("a file root is never walked");
+            assert!(
+                matches!(&err, WalkError::RootNotADirectory { root: r } if *r == root),
+                "{root}: {err:?}"
+            );
         }
     }
 
@@ -704,8 +685,9 @@ mod tests {
         );
     }
 
-    /// A file with no parse route is collected by name, never routed and
-    /// never dropped.
+    /// A file with no parse route, a paged document with no reader, is
+    /// collected by name, never routed and never dropped. A file with no
+    /// parser is plain text.
     #[test]
     fn unsupported_files_are_collected_not_routed() {
         let dir = TempDir::new().expect("tempdir");
@@ -719,11 +701,14 @@ mod tests {
             found
                 .files
                 .iter()
-                .map(|f| f.path.as_str())
+                .map(|f| (f.path.as_str(), f.route))
                 .collect::<Vec<_>>(),
-            ["lib.rs"]
+            [
+                ("lib.rs", Route::Bage(Lang::Rust)),
+                ("solver.jl", Route::PlainText)
+            ]
         );
-        assert_eq!(found.unsupported, ["book.epub", "solver.jl"]);
+        assert_eq!(found.unsupported, ["book.epub"]);
         assert_eq!(found.ignored_by_call, 0);
     }
 
@@ -754,7 +739,7 @@ mod tests {
         }
 
         let on_disk = walk(&root).expect("walk");
-        assert_eq!(on_disk.files.len(), 1, "{on_disk:?}");
+        assert_eq!(on_disk.files.len(), 2, "{on_disk:?}");
         assert!(on_disk.unsupported.is_empty(), "{on_disk:?}");
         let named: Vec<(NotReadReason, &str)> = on_disk
             .not_read
@@ -775,7 +760,6 @@ mod tests {
                 (NotReadReason::Hidden, ".config/tool.jl"),
                 (NotReadReason::Hidden, ".devcontainer/Dockerfile"),
                 (NotReadReason::BuildSurface, ".github/workflows/ci.yml"),
-                (NotReadReason::BuildSurface, "Dockerfile"),
                 (NotReadReason::DependencyData, "Cargo.lock"),
             ]
         );
@@ -868,8 +852,9 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
         std::fs::write(root.join("lib.rs"), "fn f() {}\n").expect("rs");
         std::fs::write(root.join("Cargo.lock"), "version = 3\n").expect("lock");
-        std::fs::write(root.join("Dockerfile"), "FROM scratch\n").expect("docker");
-        let ignore = CallIgnore::new(&["Cargo.lock", "Dockerfile"]).expect("pattern");
+        std::fs::create_dir_all(root.join(".github/workflows")).expect("workflows");
+        std::fs::write(root.join(".github/workflows/ci.yml"), "on: push\n").expect("ci");
+        let ignore = CallIgnore::new(&["Cargo.lock", ".github/workflows/ci.yml"]).expect("pattern");
 
         let found = walk_declared(&root, &SkipList::shipped(), &ignore).expect("walk");
         assert!(found.not_read.is_empty(), "{found:?}");

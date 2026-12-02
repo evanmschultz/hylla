@@ -400,13 +400,50 @@ export interface IngestSummary {
   not_read: NotRead;
   /** The skip list applied; the files it dropped are in `not_read`. */
   skip_list: SkipListReport;
+  /** Markdown links that wrote no `links-to` edge, and links whose heading was not found. */
+  doc_links: DocLinkReport;
+  /**
+   * The plain-text split this ingest took: every text file Hylla has no
+   * parser for, named, with the warning that the result is weaker. Null when
+   * no file went that way.
+   */
+  plain_text: PlainTextReport | null;
+}
+
+/** Markdown link counts from one ingest — `hylla_ingest::DocLinkReport`. */
+export interface DocLinkReport {
+  /** Links to a file that is not in the artifact. */
+  outside_artifact: number;
+  /** Links with a scheme (`https:`, `mailto:`): no file of the artifact. */
+  with_scheme: number;
+  /** Links to the very block that holds them. */
+  self_links: number;
+  /** Links whose fragment names no heading; each still links its file. */
+  anchor_misses: number;
+}
+
+/** The plain-text split one ingest took — `hylla_ingest::PlainTextReport`. */
+export interface PlainTextReport {
+  /** The warning, in words a reader acts on. */
+  warning: string;
+  /** The label every such node, and the artifact, carries. */
+  label: string;
+  /** Version of the splitting rule that cut them. */
+  splitter_version: number;
+  /** The size, in characters, they were cut at. */
+  size_chars: number;
+  /** Every file split this way, root-relative, in path order. */
+  files: string[];
 }
 
 /** Why the main walk left a file out — `hylla_ingest::NotReadReason`. */
 export type NotReadReason =
   | "never_ingested"
+  | "key_or_certificate"
   | "skip_list"
   | "hidden"
+  | "not_text"
+  | "over_size_limit"
   | "build_surface"
   | "dependency_data";
 

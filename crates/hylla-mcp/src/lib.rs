@@ -280,6 +280,16 @@ impl TrustGate {
         self.db.lsp_get(language).await.map(|_| ())
     }
 
+    /// Every language's declared `requires_server`: the unit-rule
+    /// declaration ingest reads, so the GDD `lsp_gate` asks for a server
+    /// exactly where ingest does. Delegates to
+    /// [`hylla_settings::SettingsDb::unit_language_requirements`].
+    pub(crate) async fn unit_language_requirements(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, bool>, hylla_settings::SettingsError> {
+        self.db.unit_language_requirements().await
+    }
+
     /// D7/D8 GDD session-identity registry (full equality): binds a
     /// working band `(artifact, band)` to the FIRST writing identity, or verifies
     /// a later write presents the SAME identity — closing the
@@ -498,8 +508,9 @@ pub struct HyllaServer {
     /// writes refuse by name rather than run unbounded.
     work_limits: Option<hylla_work::WorkLimits>,
     /// The resolved declarations a board embedding model is read from when the
-    /// board search setting turns embeddings on. `None` = vector and mixed
-    /// board search refuse by name.
+    /// board search setting turns embeddings on, and the split size a
+    /// structure-only ingest cuts at. `None` = vector and mixed board search
+    /// refuse by name, and that ingest cuts at the shipped size.
     board_cascade: Option<std::sync::Arc<hylla_config::Cascade>>,
     /// Why this serve's own try to make the board's vector index failed, so
     /// a meaning search says so rather than "getting ready" for ever: nothing

@@ -134,6 +134,7 @@ impl EmbeddingReceiptSeed {
                     EmbeddingOmissionReason::DeclaredNotUnit => {
                         EmbeddingOmissionReasonWire::DeclaredNotUnit
                     }
+                    EmbeddingOmissionReason::LockFile => EmbeddingOmissionReasonWire::LockFile,
                 },
             })
             .collect();
@@ -498,6 +499,8 @@ pub enum EmbeddingOmissionReason {
     NonUtf8Source,
     /// The language's declaration classes the kind container or graph-only.
     DeclaredNotUnit,
+    /// A lock file: navigated as a package graph, never embedded.
+    LockFile,
 }
 
 impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
@@ -507,6 +510,7 @@ impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
             EmbeddingIneligibleReason::NoContent => Self::NoContent,
             EmbeddingIneligibleReason::NonUtf8Source => Self::NonUtf8Source,
             EmbeddingIneligibleReason::DeclaredNotUnit => Self::DeclaredNotUnit,
+            EmbeddingIneligibleReason::LockFile => Self::LockFile,
         }
     }
 }
@@ -904,6 +908,7 @@ pub(crate) enum EmbeddingOmissionReasonWire {
     NoContent,
     NonUtf8Source,
     DeclaredNotUnit,
+    LockFile,
     #[serde(other)]
     Unknown,
 }
@@ -998,6 +1003,9 @@ impl EmbeddingRunReport {
                             EmbeddingOmissionReason::DeclaredNotUnit => {
                                 EmbeddingOmissionReasonWire::DeclaredNotUnit
                             }
+                            EmbeddingOmissionReason::LockFile => {
+                                EmbeddingOmissionReasonWire::LockFile
+                            }
                         },
                     })
                     .collect(),
@@ -1071,6 +1079,7 @@ impl EmbeddingRunReport {
                 EmbeddingOmissionReasonWire::DeclaredNotUnit => {
                     EmbeddingOmissionReason::DeclaredNotUnit
                 }
+                EmbeddingOmissionReasonWire::LockFile => EmbeddingOmissionReason::LockFile,
                 EmbeddingOmissionReasonWire::Unknown => return Ok(Self::unknown()),
             };
             projected_omissions.push(EmbeddingOmission {
@@ -1205,8 +1214,8 @@ pub enum EmbeddingRuleProvenance {
 /// its id is gone from the graph and a caller holding that id finds nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentSplitReport {
-    /// The declared character size that governed this walk; `None` when the
-    /// declaration bound none, in which case nothing could split.
+    /// The declared character size that governed this walk; `None` only on a
+    /// report that names no size, such as an empty default.
     #[serde(default)]
     pub limit_chars: Option<usize>,
     /// Every unit that became pieces, ordered by path id.
@@ -1422,13 +1431,15 @@ pub struct IngestReport {
     /// why. Sorted by path, then line.
     #[serde(default)]
     pub re_export_gaps: Vec<ReExportGap>,
-    /// Per-lockfile within-corpus dependency-graph materialization results (S4)
-    /// — one entry per discovered `Cargo.lock`/`package-lock.json` whose
+    /// Per-lockfile within-corpus dependency-graph materialization results —
+    /// one entry per discovered lockfile a reader exists for, whose
     /// `deps.Package`/`depends_on` graph was folded into THIS ingest's atomic
     /// apply. Each carries `packages_written`/`edges_written`/`edges_unresolved`
     /// so a caller sees exactly how complete each lockfile's graph is —
     /// unresolved (ambiguous/absent) children are REPORTED here, never silently
-    /// dropped (NO SILENT CAPS). Empty on a repo with no lockfile.
+    /// dropped (NO SILENT CAPS). A lockfile its reader refused has an entry
+    /// naming the reader and its reason, and no graph. Empty on a repo with no
+    /// lockfile.
     #[serde(default)]
     pub lockfile_dependencies: Vec<LockfileDependencyReport>,
     /// The declared skip list this ingest applied, each list with its layer.
@@ -1471,6 +1482,10 @@ pub struct IngestReport {
     /// deserialize as zero: those binaries rewrote every row.
     #[serde(default)]
     pub unchanged: UnchangedReport,
+    /// The Markdown links this ingest wrote no edge for, counted by reason.
+    /// Older wire reports deserialize as zero: those binaries read no link.
+    #[serde(default)]
+    pub doc_links: DocLinkReport,
     /// The ignore patterns this call declared beyond `.gitignore`. A re-ingest
     /// without one refuses again on what it named; a file ignored now that an
     /// earlier ingest built is evicted like any file gone from the walk.
@@ -1485,8 +1500,8 @@ pub struct IngestReport {
     /// [`Self::files_walked`].
     #[serde(default)]
     pub not_read: crate::not_read::NotRead,
-    /// The declared plain-text split, when this ingest took it. `None` when
-    /// no file went that way, which is every ingest without the opt-in.
+    /// The plain-text split, when this ingest took it: the default for a text
+    /// file with no parser. `None` when no file went that way.
     #[serde(default)]
     pub plain_text: Option<PlainTextReport>,
     /// Present when this ingest was declared structural-only:
@@ -1508,6 +1523,25 @@ pub struct UnchangedReport {
     pub nodes: u64,
     /// Edge rows left open, not rewritten.
     pub edges: u64,
+}
+
+/// The Markdown links an ingest read but wrote no `links-to` edge for, and the
+/// links whose heading it could not find. Counts only: each link is in its
+/// file's bytes, and a count says how many a reader would miss in the graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DocLinkReport {
+    /// Links to a file that is not in the artifact: missing, left out of the
+    /// walk, a folder, outside the root, or a reference no definition names.
+    pub outside_artifact: u64,
+    /// Links with a scheme (`https:`, `mailto:`), an autolink, or a
+    /// `//host` link: they name no file of the artifact.
+    pub with_scheme: u64,
+    /// Links to the very block that holds them: an edge may not loop.
+    pub self_links: u64,
+    /// Links whose fragment names no heading of the target file. Each still
+    /// has its edge, to the file. The fragment itself is not kept: an edge has
+    /// no stored field for it, so this count is the only trace of the miss.
+    pub anchor_misses: u64,
 }
 
 /// What a structural-only ingest owes its reader: the graph
@@ -2097,7 +2131,9 @@ mod tests {
                     edges_written: 2,
                     edges_unresolved: 1,
                     edges_self_referential: 1,
+                    optional_not_locked: 0,
                 },
+                not_read: None,
             }],
             skip_list: SkipListReport {
                 declared: Some(Box::new(crate::skiplist::SkipList::from_literals(
@@ -2127,6 +2163,12 @@ mod tests {
                 nodes: 4,
                 edges: 3,
             },
+            doc_links: DocLinkReport {
+                outside_artifact: 1,
+                with_scheme: 2,
+                self_links: 3,
+                anchor_misses: 4,
+            },
             ignore_patterns: vec!["*.jl".to_owned()],
             files_ignored_by_call: 1,
             not_read: {
@@ -2153,6 +2195,7 @@ mod tests {
         old_wire.as_object_mut().unwrap().remove("skip_list");
         old_wire.as_object_mut().unwrap().remove("plain_text");
         old_wire.as_object_mut().unwrap().remove("structural_only");
+        old_wire.as_object_mut().unwrap().remove("doc_links");
         old_wire
             .as_object_mut()
             .unwrap()
@@ -2171,6 +2214,11 @@ mod tests {
             "an older report came from an embedding ingest or a refusal"
         );
         assert_eq!(old.skip_list, SkipListReport::default());
+        assert_eq!(
+            old.doc_links,
+            DocLinkReport::default(),
+            "an older report read no link"
+        );
         assert_eq!(old.embedding, EmbeddingRunReport::default());
         assert!(
             old.content_splits.is_empty() && old.content_splits.limit_chars.is_none(),

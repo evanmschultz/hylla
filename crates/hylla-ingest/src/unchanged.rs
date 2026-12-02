@@ -22,7 +22,9 @@
 use std::collections::{HashMap, HashSet};
 
 use camino::Utf8PathBuf;
-use hylla_model::{ChangeSet, Edge, Node, NodeId, evict_id_bounds};
+use hylla_model::{
+    ChangeSet, Edge, EmbeddingEligibility, EmbeddingIneligibleReason, Node, NodeId, evict_id_bounds,
+};
 
 use crate::report::UnchangedReport;
 
@@ -178,6 +180,33 @@ pub fn keep_unchanged(
         nodes: count(nodes_before - cs.nodes.len()),
         edges: count(edges_before - cs.edges.len()),
     }
+}
+
+/// The candidate nodes that would be kept with an open row whose kind is
+/// never embedded: a lock file, refused by its kind however much text it
+/// holds. An older build embedded lock files, so such a row may still hold a
+/// vector; each one the store says holds one is restated, which closes it.
+/// Every other ineligible row either never had text to embed or is decided by
+/// the embedding declaration, which already settles whether any row is kept.
+pub fn never_embedded_with_open_rows(
+    candidate: &[Node],
+    previous: &HashMap<NodeId, Node>,
+) -> Vec<NodeId> {
+    candidate
+        .iter()
+        .filter(|node| {
+            matches!(
+                node.core.embedding_eligibility(),
+                EmbeddingEligibility::Ineligible(EmbeddingIneligibleReason::LockFile)
+            )
+        })
+        .filter(|node| {
+            previous
+                .get(&node.core.id)
+                .is_some_and(|prior| prior.version.is_open())
+        })
+        .map(|node| node.core.id.clone())
+        .collect()
 }
 
 fn count(n: usize) -> u64 {
@@ -396,6 +425,53 @@ mod tests {
         keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
         let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
         assert_eq!(ids, [id("a.rs/f").as_str()]);
+    }
+
+    /// Only a lock file node with an open prior row is asked about: code is
+    /// embedded under the declaration, and a lock file new to this ingest or
+    /// whose prior row is closed holds no vector to close.
+    #[test]
+    fn only_a_lock_file_with_an_open_prior_row_is_asked_about() {
+        let lock = |path: &str, at: i64| {
+            let mut n = node(path, "[[package]]", at);
+            n.core.kind = "build.Lockfile.Cargo".into();
+            n
+        };
+        let cases: [(&str, Node, Option<Node>, bool); 4] = [
+            (
+                "open lock",
+                lock("Cargo.lock", 2),
+                Some(lock("Cargo.lock", 1)),
+                true,
+            ),
+            ("new lock", lock("Cargo.lock", 2), None, false),
+            (
+                "closed lock",
+                lock("Cargo.lock", 2),
+                Some({
+                    let mut prior = lock("Cargo.lock", 0);
+                    prior.version = closed(0, 1);
+                    prior
+                }),
+                false,
+            ),
+            (
+                "code",
+                node("a.rs/f", "fn f() {}", 2),
+                Some(node("a.rs/f", "fn f() {}", 1)),
+                false,
+            ),
+        ];
+        for (name, candidate, prior, asked) in cases {
+            let previous: HashMap<NodeId, Node> =
+                prior.into_iter().map(|n| (n.core.id.clone(), n)).collect();
+            let found = never_embedded_with_open_rows(std::slice::from_ref(&candidate), &previous);
+            assert_eq!(
+                found == [candidate.core.id.clone()],
+                asked,
+                "{name}: {found:?}"
+            );
+        }
     }
 
     /// A first ingest has no prior rows, so nothing is kept.

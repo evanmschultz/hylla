@@ -2783,10 +2783,11 @@ fn open_rows_in_scope<P: rusqlite::Params>(
 /// DROP the readded-open incident close must retire (fixB QA-MAJOR + fixB4). `""`
 /// relation_kind = the family's null verb ([`EdgeFamily::Contains`]).
 ///
-/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals);
-/// hylla-test-support's self-test keeps a byte-identical
-/// `INGEST_OWNED_OUTBOUND_KINDS_MIRROR` (M4 faithful port double) — the two
-/// MUST move together.
+/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals).
+/// Each IN pair has a test that a dropped edge of it closes: the port contract
+/// tests in hylla-test-support `contract.rs` (both backends), and
+/// `a_reingest_that_drops_a_doc_link_closes_its_edge` in this file for
+/// `links-to`. A new pair gets such a test.
 ///
 /// # COMPLETENESS — EXHAUSTIVE classification of EVERY outbound
 /// `(edge_family, relation_kind)` any structural-ingest-folded surface authors FROM
@@ -2811,6 +2812,10 @@ fn open_rows_in_scope<P: rusqlite::Params>(
 ///   the lockfile now DROPS X→Y-old; before fixB4 that stale `depends_on` stayed OPEN
 ///   at HEAD forever. Falsifier-safe: the lockfile walker re-states ALL current dep
 ///   edges each ingest, so the batch-restatement skip protects the live ones.
+/// - `("depends_on","links-to")` — Markdown link edges (hylla-ingest
+///   `doc_links.rs`), authored FROM the doc block that holds the link. Every
+///   ingest reads the links from the file's bytes again, so a link no longer
+///   there is a drop.
 ///
 /// EXCLUDED (a re-ingest never re-states these ⇒ they MUST survive; true reason each):
 /// - `("depends_on","renamed-to")` — rename alias (builder `code.rs`/`doc.rs`
@@ -2850,6 +2855,7 @@ const INGEST_OWNED_OUTBOUND_KINDS: &[(&str, &str)] = &[
     ("depends_on", "implements"),
     ("depends_on", "re-exports"),
     ("depends_on", "depends_on"),
+    ("depends_on", hylla_model::edge::LINKS_TO_VERB),
 ];
 
 /// Immutable scope + seed inputs for [`close_incident_edges`], bundled into ONE
@@ -11412,6 +11418,71 @@ mod tests {
             .expect("count query");
         let open: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(open, 1, "the live working edge must remain open (rollback)");
+    }
+
+    /// A doc block's `links-to` edge is ingest-owned: a re-ingest that keeps
+    /// the block but no longer finds one of its links closes that edge, and
+    /// the link it states again stays open.
+    #[tokio::test]
+    async fn a_reingest_that_drops_a_doc_link_closes_its_edge() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let committed2 = Snapshot::committed(2).unwrap().value();
+        let committed3 = Snapshot::committed(3).unwrap().value();
+
+        let block = located_lib_node("block", committed2);
+        let dropped = plain_node("dropped", committed2);
+        let kept = plain_node("kept", committed2);
+        let link = |to: &Node, at: i64| Edge {
+            from: block.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(hylla_model::edge::LINKS_TO_VERB.into()),
+            scope: scope.clone(),
+            algo_provenance: "hylla-ingest.doc_links@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(at)),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![block.clone(), dropped.clone(), kept.clone()],
+                edges: vec![link(&dropped, committed2), link(&kept, committed2)],
+            })
+            .await
+            .expect("seed the block and both links");
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: vec!["src/lib.rs".into()],
+                nodes: vec![located_lib_node("block", committed3)],
+                edges: vec![link(&kept, committed3)],
+            })
+            .await
+            .expect("re-ingest keeps the block and one link");
+
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT to_id FROM edges WHERE from_id = ?1 AND snapshot_end IS NULL",
+                [block.core.id.as_str()],
+            )
+            .await
+            .expect("open edge query");
+        let mut open = Vec::new();
+        while let Some(row) = rows.next().await.expect("open edge row") {
+            open.push(row.get::<String>(0).expect("to_id"));
+        }
+        assert_eq!(
+            open,
+            vec![kept.core.id.to_string()],
+            "the dropped link closes and the restated one stays open"
+        );
     }
 
     /// A locator-less node of an arbitrary kind — the shape a `file_path` key
