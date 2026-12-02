@@ -60,7 +60,11 @@ export interface CodeFlowTruncation {
   readonly nodes_cut: number;
   /** Pairs of a shown node and one of those nodes joined by an edge, at least. */
   readonly edges_cut: number;
-  /** Each node and side the edge cap stopped: by hop, the down side first in a hop. */
+  /**
+   * Each node and side the edge cap stopped, once: first the nodes a side walked
+   * on from, by hop, the down side first in a hop; then the nodes of the read for
+   * caller-to-callee edges, by id.
+   */
   readonly capped_hubs: readonly CodeFlowCappedHub[];
 }
 

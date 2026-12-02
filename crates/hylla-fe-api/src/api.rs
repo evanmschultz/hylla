@@ -69,7 +69,7 @@ pub trait FeApi: Send + Sync {
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError>;
 
     /// What calls one node and what it calls, in columns, at the scope's head:
-    /// [`hylla_search::analytics::flow_view()`], forwarded unchanged.
+    /// [`hylla_search::analytics::flow_view_at_head()`], forwarded unchanged.
     async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError>;
 
     /// Runs `q` at the retrieval mode `q.mode` DECLARES, or refuses naming what
@@ -1316,9 +1316,7 @@ impl FeApi for LiveFeApi {
 
     async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError> {
         checked_scope(&q.scope)?;
-        // The head, as `graph_stats` reads it: only open rows hold `i64::MAX`.
-        let at = hylla_model::SnapshotPredicate::At(Snapshot::new(i64::MAX));
-        hylla_search::analytics::flow_view(self.storage.as_ref(), &q.scope, at, &q.request)
+        hylla_search::analytics::flow_view_at_head(self.storage.as_ref(), &q.scope, &q.request)
             .await
             .map_err(|error| match error {
                 hylla_search::SearchError::Storage(error) => FeError::Storage(error),
@@ -2468,6 +2466,85 @@ mod tests {
         assert_eq!(placed, vec![("caller", -1), ("focus", 0), ("callee", 1)]);
         assert_eq!(v["edges"][0]["family"], serde_json::json!("depends_on"));
         assert_eq!(v["edges"][0]["verb"], serde_json::json!("calls"));
+    }
+
+    /// The flow reads HEAD as every HEAD read does, with no pin: on a store
+    /// that holds closed rows it answers each open row once, the same answer a
+    /// read pinned past every band gives.
+    #[tokio::test]
+    async fn flow_view_reads_the_open_rows_at_head() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let band = |n| SnapshotWindow::open(Snapshot::committed(n).expect("band"));
+        let mut caller = node(&artifact, "a.rs#caller", "code.function_item", "caller");
+        let mut focus = node(&artifact, "a.rs#focus", "code.function_item", "focus");
+        let mut callee = node(&artifact, "a.rs#callee", "code.function_item", "callee");
+        let calls = |from: &Node, to: &Node, n| hylla_model::Edge {
+            from: from.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            scope: scope.clone(),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: band(n),
+        };
+        for n in [&mut caller, &mut focus, &mut callee] {
+            n.version = band(1);
+        }
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![caller.clone(), focus.clone(), callee.clone()],
+                edges: vec![calls(&caller, &focus, 1), calls(&focus, &callee, 1)],
+            })
+            .await
+            .expect("apply band 1");
+        // Band 2 renames the callee, closing its band-1 row.
+        callee.version = band(2);
+        callee.core.name = "callee-2".into();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![callee.clone()],
+                edges: vec![calls(&focus, &callee, 2)],
+            })
+            .await
+            .expect("apply band 2");
+        let request: hylla_search::analytics::FlowRequest =
+            serde_json::from_value(serde_json::json!({ "focus": focus.core.id })).expect("request");
+
+        let view = api
+            .flow_view(FlowViewQuery {
+                scope: scope.clone(),
+                request: request.clone(),
+            })
+            .await
+            .expect("flow_view");
+
+        let placed: Vec<(&str, i32)> = view
+            .nodes
+            .iter()
+            .map(|n| (n.name.as_str(), n.column))
+            .collect();
+        assert_eq!(placed, vec![("caller", -1), ("focus", 0), ("callee-2", 1)]);
+        assert_eq!(view.edges.len(), 2);
+        let pinned = hylla_search::analytics::flow_view(
+            storage.as_ref(),
+            &scope,
+            hylla_model::SnapshotPredicate::At(Snapshot::new(i64::MAX)),
+            &request,
+        )
+        .await
+        .expect("pinned flow");
+        assert_eq!(view, pinned);
     }
 
     #[tokio::test]
