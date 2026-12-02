@@ -419,11 +419,6 @@ async fn when_no_address_answers_each_is_reported_with_its_own_error() {
 const CLOSE_BUDGET: Duration = Duration::from_secs(3);
 /// Far past [`CLOSE_BUDGET`], so a close that reached its bound is told from one with no bound.
 const CLOSE_WITHIN: Duration = Duration::from_secs(15);
-/// Chaff leaves every tick, so a socket queue unchanged for this long has no room left.
-/// Timing-based: nothing reports the client's write as blocked.
-const CHAFF_SETTLED: Duration = Duration::from_secs(3);
-/// How long the chaff may take to fill the socket before the setup fails.
-const CHAFF_FILL_CAP: Duration = Duration::from_secs(60);
 
 /// One whole-bucket record each millisecond for an hour after one paced frame.
 fn chaffing_bounds() -> LinkBounds {
@@ -452,36 +447,24 @@ async fn client_with(bounds: LinkBounds) -> (SealedClient, Admitted, InProcessDe
     (client, seen, desktop)
 }
 
-/// A peer that stopped reading and a socket filled by chaff, so the next write cannot finish.
-/// `recv` writes that chaff, and it is the one call documented safe to cancel.
+/// A client stalled writing chaff: one paced frame starts the tail, then the client's writes are
+/// held and the next chaff record stops at its write, so no later write can finish. `recv` writes
+/// that chaff, and it is the one call documented safe to cancel.
 async fn chaff_stalled_client() -> (SealedClient, Admitted, InProcessDesktop) {
     let (mut client, seen, desktop) = chaffing_client().await;
-    seen.link.stop_reading().await;
     client.send(b"one paced frame").await.expect("paced frame");
-    let started = std::time::Instant::now();
-    let mut queued = 0;
-    let mut grew_at = started;
-    loop {
-        if let Ok(record) = tokio::time::timeout(Duration::from_millis(100), client.recv()).await {
-            panic!("setup: the silent desktop produced {record:?}");
-        }
-        let unread = seen.link.unread_bytes().await;
-        if unread > queued {
-            queued = unread;
-            grew_at = std::time::Instant::now();
-        } else if queued > 0 && grew_at.elapsed() >= CHAFF_SETTLED {
-            return (client, seen, desktop);
-        }
-        assert!(
-            started.elapsed() < CHAFF_FILL_CAP,
-            "setup: chaff did not fill the socket in {CHAFF_FILL_CAP:?}: {queued} bytes queued"
-        );
+    let writes = seen.link.phone_writes();
+    writes.hold();
+    tokio::select! {
+        record = client.recv() => panic!("setup: the desktop produced {record:?}"),
+        () = writes.entered() => {}
     }
+    (client, seen, desktop)
 }
 
 /// Link forget and a superseding open leave a close to run on its own, so nothing else can end
-/// one a peer holds in its write. The desktop reads again only after the close returned, so this
-/// close cannot have been freed by its peer.
+/// one a peer holds in its write. The writes stay held, so this close cannot have been freed by
+/// its peer.
 #[tokio::test]
 async fn a_close_into_a_filled_socket_gives_up_at_the_declared_bound_and_ends_the_socket() {
     let (client, mut seen, _desktop) = chaff_stalled_client().await;
@@ -494,7 +477,6 @@ async fn a_close_into_a_filled_socket_gives_up_at_the_declared_bound_and_ends_th
         Err(ClientError::HandshakeTimeout(bound)) => assert_eq!(bound, CLOSE_BUDGET),
         other => panic!("expected HandshakeTimeout, got {other:?}"),
     }
-    seen.link.read_again();
     let mut frames = 0;
     loop {
         match seen.link.next_within(CLOSE_WITHIN).await {
