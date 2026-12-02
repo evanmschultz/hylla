@@ -174,6 +174,23 @@ pub struct NavTruncationDto {
     pub hidden_edges: usize,
     /// Starts absent at the pin.
     pub missing_starts: Vec<String>,
+    /// Nodes whose edges were not all read, because they have more than the edge
+    /// cap on one side, in the order the walk met them. Always present, empty when
+    /// none. A hub the scope hides is not listed.
+    pub capped_hubs: Vec<NavCappedHubDto>,
+}
+
+/// One node side whose edge read stopped at the edge cap.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NavCappedHubDto {
+    /// The node's id.
+    pub id: String,
+    /// The capped side: `out` (edges leaving the node) or `in` (edges arriving).
+    pub side: String,
+    /// Edge rows read on that side.
+    pub shown: usize,
+    /// At least this many more edge rows lie unread on that side.
+    pub more: Option<usize>,
 }
 
 /// A walked neighbourhood, projected through the caller's scope binding.
@@ -235,7 +252,8 @@ impl HyllaServer {
                        between them, out to max_hops. direction: out (default), in or both. \
                        edge_kinds filters edges. No version_pin = latest. Every cut is reported \
                        in truncation: the hop limit, max_nodes (default from settings), and nodes \
-                       the scope hides; visible nodes reached through hidden ones appear with a \
+                       the scope hides; capped_hubs lists nodes whose edges were not all read, \
+                       because they have more than the edge cap on one side; visible nodes reached through hidden ones appear with a \
                        tunnel entry."
     )]
     async fn hylla_graph_nav_tool(
@@ -466,6 +484,22 @@ pub(crate) fn project_subgraph(
             .iter()
             .map(ToString::to_string)
             .collect(),
+        capped_hubs: walk
+            .truncation
+            .capped_hubs
+            .iter()
+            .filter(|hub| shown(&hub.id))
+            .map(|hub| NavCappedHubDto {
+                id: hub.id.to_string(),
+                side: match hub.side {
+                    hylla_search::analytics::Direction::In => "in",
+                    _ => "out",
+                }
+                .to_owned(),
+                shown: hub.shown,
+                more: hub.more,
+            })
+            .collect(),
     };
     Ok(SubgraphDto {
         nodes,
@@ -636,6 +670,78 @@ mod tests {
         assert!(
             !wire.contains("mid.rs"),
             "a hidden node never reaches the wire: {wire}"
+        );
+    }
+
+    /// A hub whose edge read the walk capped is named in the answer, in the core's
+    /// order, and a hub the scope hides never reaches the wire.
+    #[test]
+    fn project_subgraph_names_the_capped_hubs_the_core_reports() {
+        use hylla_search::analytics::{CappedHub, Direction, Subgraph, SubgraphNode, Truncation};
+
+        let artifact = artifact();
+        let hub = node(&artifact, "hub.rs", "code.Function", "hub");
+        let hidden = node(&artifact, "hidden.rs", "code.Class", "hidden");
+        let walked = |n: &Node| SubgraphNode {
+            id: n.core.id.clone(),
+            kind: n.core.kind.to_string(),
+            name: n.core.name.to_string(),
+            veracity: None,
+            depth: 0,
+            via: None,
+        };
+        let capped = |n: &Node, side| CappedHub {
+            id: n.core.id.clone(),
+            side,
+            shown: 10_000,
+            more: Some(1),
+        };
+        let mut walk = Subgraph {
+            nodes: vec![walked(&hub), walked(&hidden)],
+            truncation: Truncation {
+                capped_hubs: vec![
+                    capped(&hub, Direction::Out),
+                    capped(&hidden, Direction::In),
+                    capped(&hub, Direction::In),
+                ],
+                ..Truncation::default()
+            },
+            ..Subgraph::default()
+        };
+
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_allow = Some(std::collections::HashSet::from([String::from(
+            "code.Function",
+        )]));
+        let out = project_subgraph(&binding, &walk).expect("project");
+        let got: Vec<_> = out
+            .truncation
+            .capped_hubs
+            .iter()
+            .map(|h| (h.id.as_str(), h.side.as_str(), h.shown, h.more))
+            .collect();
+        let hub_id = hub.core.id.as_str();
+        assert_eq!(
+            got,
+            vec![
+                (hub_id, "out", 10_000, Some(1)),
+                (hub_id, "in", 10_000, Some(1))
+            ]
+        );
+        let wire = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(
+            wire["truncation"]["capped_hubs"][0],
+            serde_json::json!({"id": hub_id, "side": "out", "shown": 10_000, "more": 1})
+        );
+        assert!(!wire.to_string().contains("hidden.rs"), "{wire}");
+
+        walk.truncation.capped_hubs.clear();
+        let out = project_subgraph(&ScopeBinding::unrestricted(), &walk).expect("project");
+        let wire = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(
+            wire["truncation"]["capped_hubs"],
+            serde_json::json!([]),
+            "always present, empty when none"
         );
     }
 
