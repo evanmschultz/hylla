@@ -86,6 +86,53 @@ pub fn declare_serve(data_dir: &Path, db_path: &str, base_url: &str) {
     declare_embedding_at(data_dir, base_url);
 }
 
+/// Turns the language-server pass off in `data_dir`'s settings.db, for a test whose subject is
+/// not the cross-file edges a server finds: every language is declared as needing no server and
+/// every server row is removed, so an ingest parses each code file and starts no server. The
+/// shipped rows are seeded first, so the ingest's own seeding keeps these edits.
+pub async fn declare_no_language_server(data_dir: &Path) {
+    std::fs::create_dir_all(data_dir).expect("create the data root");
+    let path = camino::Utf8PathBuf::from_path_buf(data_dir.join("settings.db"))
+        .expect("utf8 settings path");
+    let db = hylla_settings::SettingsDb::open(&path)
+        .await
+        .expect("open settings.db");
+    db.seed_default_unit_rules()
+        .await
+        .expect("seed the shipped unit rules");
+    db.seed_default_lsp_servers()
+        .await
+        .expect("seed the shipped server rows");
+    let languages = db
+        .unit_language_requirements()
+        .await
+        .expect("read the server requirements");
+    for language in languages.keys() {
+        db.unit_language_set_requires_server(language, false)
+            .await
+            .expect("declare the language as needing no server");
+    }
+    for declaration in db
+        .lsp_declarations(None)
+        .await
+        .expect("list the server rows")
+        .items
+    {
+        db.lsp_remove(declaration.language())
+            .await
+            .expect("remove the server row");
+    }
+}
+
+/// [`declare_no_language_server`], for a test that runs on no async runtime of its own.
+pub fn declare_no_language_server_blocking(data_dir: &Path) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime for the settings writes")
+        .block_on(declare_no_language_server(data_dir));
+}
+
 /// One corpus node, a function `lib.rs`, in a new corpus at `db` under `artifact` and
 /// `branch`, so a serve against that corpus starts.
 pub async fn seed_corpus_node(db: &Path, artifact: &str, branch: &str) {
