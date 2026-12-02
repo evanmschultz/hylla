@@ -26,6 +26,8 @@ import {
   HyllaClientError,
   type Scope,
 } from "@/lib/hylla";
+import { RemoteError } from "@/lib/remote/rpcClient";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -1022,27 +1024,151 @@ describe("the graph reads", () => {
   });
 
   describe("after a failed read, the poller keeps reading the head", () => {
-    it("recovers with no click when the core comes back", async () => {
-      const { client, reads, headFailures } = fakeClient();
-      mount(client);
-      await advance(0);
-      await act(async () => reads[0].fail(new Error("core down")));
-      await advance(0);
-      headFailures.push(new Error("head down"), new Error("head down"));
-      await advance(POLL_INTERVAL_MS * 2);
-      expect(useGraphStore.getState().status).toBe("error");
-      expect(reads).toHaveLength(1);
+    it("when the core comes back at the same head, reads again by itself only after a core that was away, else on Retry", async () => {
+      const cases: { name: string; error: Error; byItself: boolean }[] = [
+        {
+          name: "recovers with no click when the core comes back",
+          error: new HyllaClientError(
+            "network",
+            "request to /graph_view failed",
+          ),
+          byItself: true,
+        },
+        {
+          name: "keeps a failed read failed and reads on Retry",
+          error: new Error("core down"),
+          byItself: false,
+        },
+      ];
+      for (const c of cases) {
+        useGraphStore.setState(useGraphStore.getInitialState(), true);
+        const { client, reads, headFailures } = fakeClient();
+        const page = mount(client);
+        await advance(0);
+        await act(async () => reads[0].fail(c.error));
+        await advance(0);
+        headFailures.push(new Error("head down"), new Error("head down"));
+        await advance(POLL_INTERVAL_MS * 2);
+        expect(useGraphStore.getState().status, c.name).toBe("error");
+        expect(reads, c.name).toHaveLength(1);
 
-      await advance(POLL_INTERVAL_MS);
-      expect(reads).toHaveLength(2);
-      await act(async () => reads[1].ok(VIEW_A));
-      await advance(POLL_INTERVAL_MS * 3);
-      expect(reads).toHaveLength(2);
-      expect(useGraphStore.getState()).toMatchObject({
-        status: "ready",
-        error: null,
-        view: VIEW_A,
-      });
+        await advance(POLL_INTERVAL_MS * 3);
+        if (c.byItself) {
+          expect(reads, c.name).toHaveLength(2);
+        } else {
+          expect(useGraphStore.getState().failedRead, c.name).toBe(true);
+          expect(reads, c.name).toHaveLength(1);
+          act(() => useGraphStore.getState().retry());
+          await advance(0);
+          expect(reads, c.name).toHaveLength(2);
+        }
+        await act(async () => reads[1].ok(VIEW_A));
+        await advance(POLL_INTERVAL_MS * 3);
+        expect(reads, c.name).toHaveLength(2);
+        expect(useGraphStore.getState(), c.name).toMatchObject({
+          status: "ready",
+          error: null,
+          view: VIEW_A,
+        });
+        page.unmount();
+      }
+    });
+
+    it("reads again by itself at the same head only when the core was away, never after the core failed the read", async () => {
+      const cases: {
+        name: string;
+        error: Error;
+        headDown: boolean;
+        reads: number;
+      }[] = [
+        {
+          name: "a read given up at its limit",
+          error: new HyllaClientError("tauri", GIVEN_UP, {
+            timeoutMs: 300_000,
+          }),
+          headDown: true,
+          reads: 1,
+        },
+        {
+          name: "an error the core answered",
+          error: new HyllaClientError("http", "500 /graph_view: read failed", {
+            status: 500,
+          }),
+          headDown: true,
+          reads: 1,
+        },
+        {
+          name: "a core that could not be reached",
+          error: new HyllaClientError(
+            "network",
+            "request to /graph_view failed",
+          ),
+          headDown: false,
+          reads: 2,
+        },
+        {
+          name: "an answer the core began and then stalled or broke",
+          error: new HyllaClientError(
+            "network",
+            "body read from /graph_view timed out after 30000ms",
+            { responded: true },
+          ),
+          headDown: true,
+          reads: 1,
+        },
+        {
+          name: "a phone link that dropped after the call left the phone",
+          error: new HyllaClientError("tauri", "link down", {
+            cause: new RemoteError("disconnected", "link dropped"),
+          }),
+          headDown: true,
+          reads: 1,
+        },
+        {
+          name: "a phone link the desktop broke after the call left the phone",
+          error: new HyllaClientError("tauri", "link down", {
+            cause: new RemoteError("protocol", "bad frame"),
+          }),
+          headDown: true,
+          reads: 1,
+        },
+        {
+          name: "a phone link that was down before the call left",
+          error: new HyllaClientError("tauri", "link down", {
+            cause: new RemoteNotConnected("hylla_graph_view"),
+          }),
+          headDown: false,
+          reads: 2,
+        },
+        {
+          name: "a phone call that never left on a dropping link",
+          error: new HyllaClientError("tauri", "link down", {
+            cause: new RemoteError(
+              "disconnected",
+              "link dropped",
+              undefined,
+              true,
+            ),
+          }),
+          headDown: false,
+          reads: 2,
+        },
+      ];
+      for (const c of cases) {
+        useGraphStore.setState(useGraphStore.getInitialState(), true);
+        const { client, reads, headFailures } = fakeClient();
+        const page = mount(client);
+        await advance(0);
+        await act(async () => reads[0].fail(c.error));
+        await advance(0);
+        if (c.headDown) {
+          headFailures.push(new Error("head down"));
+          await advance(POLL_INTERVAL_MS);
+        }
+        await advance(POLL_INTERVAL_MS);
+        expect(reads, c.name).toHaveLength(c.reads);
+        page.unmount();
+      }
     });
 
     it("reads once by itself when the head moves after a failed read", async () => {
