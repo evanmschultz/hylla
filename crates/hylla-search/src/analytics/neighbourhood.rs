@@ -139,6 +139,10 @@ pub struct Subgraph {
     /// Starts absent at the pin. Reported rather than refused so a multi-start walk
     /// still answers for the starts that exist.
     pub missing_starts: Vec<NodeId>,
+    /// The nodes `max_nodes` kept out, sorted, each once: the ids
+    /// [`Truncation::nodes_cut`] counts, so a caller that merges two walks can tell
+    /// a node one walk cut from one the other walk admitted.
+    pub cut: Vec<NodeId>,
     /// What the bounds cut.
     pub truncation: Truncation,
 }
@@ -238,10 +242,13 @@ pub async fn neighbourhood(
     }
 
     walk.truncation.nodes_cut = walk.cut.len();
+    let mut cut: Vec<NodeId> = walk.cut.into_iter().collect();
+    cut.sort();
     Ok(Subgraph {
         nodes: walk.nodes,
         edges: walk.edges,
         missing_starts: walk.missing,
+        cut,
         truncation: walk.truncation,
     })
 }
@@ -409,24 +416,17 @@ impl Walk {
 
 #[cfg(test)]
 mod tests {
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
-    use futures::stream::BoxStream;
     use hylla_model::{
-        ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, EdgeFamily,
-        Node, NodeCore, NodeIdBuilder, NodeQuery, Page, SearchHit, SearchQuery, Snapshot,
-        SnapshotWindow,
-    };
-    use hylla_storage::{
-        ArtifactMeta, CasExpectation, GraphHead, NodeLabelRow, SnapshotVersion, StorageError,
-        VectorIndex,
+        ArtifactRef, ChangeSet, ConfidenceTier, EdgeFamily, Node, NodeCore, NodeIdBuilder,
+        Snapshot, SnapshotWindow,
     };
     use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::analytics::counting_storage::CountingNodeRows;
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/neighbourhood-fixture", "main").unwrap()
@@ -710,222 +710,6 @@ mod tests {
         .await
         .expect("band 2");
         assert_eq!(names(&at_two), vec![("old".into(), 0), ("later".into(), 1)]);
-    }
-
-    /// A [`Storage`] that forwards every read to SQLite and counts the node
-    /// rows and the edge rows it streams, so a test can tell a read of a few named
-    /// nodes from a drain of the whole scope, and a capped edge read from a drained
-    /// one. `node_ids` keeps its trait default, which maps [`Storage::nodes`], so an
-    /// id-only drain is counted too.
-    ///
-    /// The async methods are written in the form `#[async_trait]` expands to,
-    /// because this crate does not depend on that macro.
-    struct CountingNodeRows {
-        inner: SqliteStorage,
-        node_rows: AtomicUsize,
-        edge_rows: AtomicUsize,
-    }
-
-    type Fut<'f, T> = Pin<Box<dyn Future<Output = Result<T, StorageError>> + Send + 'f>>;
-
-    impl CountingNodeRows {
-        fn new(inner: SqliteStorage) -> Self {
-            Self {
-                inner,
-                node_rows: AtomicUsize::new(0),
-                edge_rows: AtomicUsize::new(0),
-            }
-        }
-
-        fn count<'s, T: 's>(
-            counter: &'s AtomicUsize,
-            rows: BoxStream<'s, Result<T, StorageError>>,
-        ) -> BoxStream<'s, Result<T, StorageError>> {
-            Box::pin(rows.inspect(|_| {
-                counter.fetch_add(1, Ordering::SeqCst);
-            }))
-        }
-    }
-
-    impl Storage for CountingNodeRows {
-        fn ensure_schema<'s, 'f>(&'s self) -> Fut<'f, ()>
-        where
-            's: 'f,
-            Self: 'f,
-        {
-            Storage::ensure_schema(&self.inner)
-        }
-
-        fn upsert_artifact<'s, 'r, 'm, 'f>(
-            &'s self,
-            r: &'r ArtifactRef,
-            m: &'m ArtifactMeta,
-        ) -> Fut<'f, ()>
-        where
-            's: 'f,
-            'r: 'f,
-            'm: 'f,
-            Self: 'f,
-        {
-            Storage::upsert_artifact(&self.inner, r, m)
-        }
-
-        fn get_artifact<'s, 'r, 'f>(&'s self, r: &'r ArtifactRef) -> Fut<'f, ArtifactMeta>
-        where
-            's: 'f,
-            'r: 'f,
-            Self: 'f,
-        {
-            Storage::get_artifact(&self.inner, r)
-        }
-
-        fn delete_artifact<'s, 'r, 'f>(&'s self, r: &'r ArtifactRef) -> Fut<'f, ()>
-        where
-            's: 'f,
-            'r: 'f,
-            Self: 'f,
-        {
-            Storage::delete_artifact(&self.inner, r)
-        }
-
-        fn list_artifacts<'s, 'f>(&'s self) -> Fut<'f, Vec<(ArtifactRef, ArtifactMeta)>>
-        where
-            's: 'f,
-            Self: 'f,
-        {
-            Storage::list_artifacts(&self.inner)
-        }
-
-        fn record_snapshot_version<'s, 'r, 'm, 'f>(
-            &'s self,
-            r: &'r ArtifactRef,
-            mapping: &'m SnapshotVersion,
-        ) -> Fut<'f, ()>
-        where
-            's: 'f,
-            'r: 'f,
-            'm: 'f,
-            Self: 'f,
-        {
-            Storage::record_snapshot_version(&self.inner, r, mapping)
-        }
-
-        fn snapshot_versions<'s, 'r, 'f>(
-            &'s self,
-            r: &'r ArtifactRef,
-        ) -> Fut<'f, Vec<SnapshotVersion>>
-        where
-            's: 'f,
-            'r: 'f,
-            Self: 'f,
-        {
-            Storage::snapshot_versions(&self.inner, r)
-        }
-
-        fn apply<'s, 'f>(&'s self, cs: ChangeSet) -> Fut<'f, ApplyReport>
-        where
-            's: 'f,
-            Self: 'f,
-        {
-            Storage::apply(&self.inner, cs)
-        }
-
-        fn apply_cas<'s, 'f>(
-            &'s self,
-            cs: ChangeSet,
-            expect: CasExpectation,
-        ) -> Fut<'f, ApplyReport>
-        where
-            's: 'f,
-            Self: 'f,
-        {
-            Storage::apply_cas(&self.inner, cs, expect)
-        }
-
-        fn get_node<'s, 'c, 'i, 'f>(&'s self, scope: &'c Scope, id: &'i NodeId) -> Fut<'f, Node>
-        where
-            's: 'f,
-            'c: 'f,
-            'i: 'f,
-            Self: 'f,
-        {
-            Storage::get_node(&self.inner, scope, id)
-        }
-
-        fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
-            Self::count(&self.node_rows, Storage::nodes(&self.inner, q))
-        }
-
-        fn nodes_page<'s, 'f>(
-            &'s self,
-            q: NodeQuery,
-            limit: NonZeroU32,
-            after: Option<Cursor>,
-        ) -> Fut<'f, Page<Node>>
-        where
-            's: 'f,
-            Self: 'f,
-        {
-            Storage::nodes_page(&self.inner, q, limit, after)
-        }
-
-        fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
-            Self::count(&self.edge_rows, Storage::edges(&self.inner, q))
-        }
-
-        fn edges_page<'s, 'f>(
-            &'s self,
-            q: EdgeQuery,
-            limit: NonZeroU32,
-            after: Option<Cursor>,
-        ) -> Fut<'f, Page<Edge>>
-        where
-            's: 'f,
-            Self: 'f,
-        {
-            Storage::edges_page(&self.inner, q, limit, after)
-        }
-
-        fn dep_drift<'s, 'r, 'f>(&'s self, r: &'r ArtifactRef) -> Fut<'f, Vec<DriftFinding>>
-        where
-            's: 'f,
-            'r: 'f,
-            Self: 'f,
-        {
-            Storage::dep_drift(&self.inner, r)
-        }
-
-        fn graph_head<'s, 'f>(&'s self, scope: Option<Scope>) -> Fut<'f, GraphHead>
-        where
-            's: 'f,
-            Self: 'f,
-        {
-            Storage::graph_head(&self.inner, scope)
-        }
-
-        fn search<'s, 'f>(&'s self, q: SearchQuery) -> Fut<'f, Page<SearchHit>>
-        where
-            's: 'f,
-            Self: 'f,
-        {
-            Storage::search(&self.inner, q)
-        }
-
-        fn vector(&self) -> Option<&dyn VectorIndex> {
-            Storage::vector(&self.inner)
-        }
-
-        fn node_labels_by_ids(
-            &self,
-            scope: &Scope,
-            ids: &[NodeId],
-            snapshot: Option<SnapshotPredicate>,
-        ) -> BoxStream<'_, Result<NodeLabelRow, StorageError>> {
-            Self::count(
-                &self.node_rows,
-                Storage::node_labels_by_ids(&self.inner, scope, ids, snapshot),
-            )
-        }
     }
 
     /// A walk of one hop on a scope of two hundred unrelated nodes reads the

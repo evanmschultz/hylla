@@ -1,6 +1,7 @@
 //! Graphify-parity analytics: global degree/centrality ranking
 //! ([`god_nodes()`]), [`shortest_path()`] lookup, one-call multi-hop
-//! [`neighbourhood()`] subgraphs, whole-scope [`graph_stats`] and
+//! [`neighbourhood()`] subgraphs, the [`flow_view()`] columns of callers and
+//! callees around one node, whole-scope [`graph_stats`] and
 //! [`enrichment_coverage`] counts, one scope's drawable [`graph_view()`],
 //! concept groups
 //! ([`get_concept_group`] — a concept plus its `expresses` members, NOT
@@ -23,7 +24,10 @@ pub mod board;
 pub mod communities;
 pub mod community_projection;
 pub mod concept_group;
+#[cfg(test)]
+mod counting_storage;
 pub(crate) mod endpoint;
+pub mod flow_view;
 pub mod folders;
 pub mod god_nodes;
 pub mod graph_view;
@@ -41,6 +45,11 @@ pub use community_projection::{
     community_projection,
 };
 pub use concept_group::{ConceptGroup, get_concept_group, get_concept_group_bounded};
+pub use flow_view::{
+    DEFAULT_FLOW_EDGES_PER_NODE, DEFAULT_FLOW_HOPS, DEFAULT_FLOW_NODES, FlowBounds, FlowCappedHub,
+    FlowEdge, FlowMode, FlowNode, FlowRequest, FlowSide, FlowTruncation, FlowView,
+    MAX_FLOW_EDGES_PER_NODE, MAX_FLOW_HOPS, MAX_FLOW_NODES, flow_view,
+};
 pub use folders::{
     FOLDER_CHIP_THRESHOLD, FilePlace, FolderChip, FolderGroups, chips, folder_groups, folder_level,
 };
