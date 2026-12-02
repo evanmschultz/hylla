@@ -1183,39 +1183,57 @@ class K {
     /// no group.
     #[test]
     fn grouped_chunks_lead_each_group_and_bound_every_chunk() {
-        let cases: [(
-            &str,
-            usize,
-            Vec<Option<usize>>,
-            usize,
-            Option<Vec<Vec<usize>>>,
-        ); 5] = [
-            ("no group", 3, vec![None; 3], 4, None),
-            ("groups of one", 2, vec![Some(1), Some(2)], 4, None),
-            (
-                "one call, then plain asks",
-                6,
-                vec![Some(1), Some(1), Some(1), None, None, None],
-                4,
-                Some(vec![vec![0, 3, 4, 5], vec![1, 2]]),
-            ),
-            (
-                "three calls lead two at a time",
-                6,
-                vec![Some(1), Some(1), Some(2), Some(2), Some(3), Some(3)],
-                4,
-                Some(vec![vec![0, 2, 4], vec![1, 3, 5]]),
-            ),
-            (
-                "groups shorter than the asks",
-                4,
-                vec![Some(1), Some(1)],
-                4,
-                Some(vec![vec![0, 2, 3], vec![1]]),
-            ),
+        struct Case {
+            name: &'static str,
+            asks: usize,
+            groups: Vec<Option<usize>>,
+            len: usize,
+            want: Option<Vec<Vec<usize>>>,
+        }
+        let cases = [
+            Case {
+                name: "no group",
+                asks: 3,
+                groups: vec![None; 3],
+                len: 4,
+                want: None,
+            },
+            Case {
+                name: "groups of one",
+                asks: 2,
+                groups: vec![Some(1), Some(2)],
+                len: 4,
+                want: None,
+            },
+            Case {
+                name: "one call, then plain asks",
+                asks: 6,
+                groups: vec![Some(1), Some(1), Some(1), None, None, None],
+                len: 4,
+                want: Some(vec![vec![0, 3, 4, 5], vec![1, 2]]),
+            },
+            Case {
+                name: "three calls lead two at a time",
+                asks: 6,
+                groups: vec![Some(1), Some(1), Some(2), Some(2), Some(3), Some(3)],
+                len: 4,
+                want: Some(vec![vec![0, 2, 4], vec![1, 3, 5]]),
+            },
+            Case {
+                name: "groups shorter than the asks",
+                asks: 4,
+                groups: vec![Some(1), Some(1)],
+                len: 4,
+                want: Some(vec![vec![0, 2, 3], vec![1]]),
+            },
         ];
-        for (case, asks, groups, len, want) in cases {
-            assert_eq!(grouped_chunks(asks, &groups, len, FOUR), want, "{case}");
+        for case in cases {
+            assert_eq!(
+                grouped_chunks(case.asks, &case.groups, case.len, FOUR),
+                case.want,
+                "{}",
+                case.name
+            );
         }
     }
 
