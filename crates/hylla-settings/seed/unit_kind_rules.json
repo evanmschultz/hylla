@@ -1,4 +1,66 @@
 {
+  "astro": {
+    "requires_server": false,
+    "server_why": "an Astro component reaches others through imports its bundler resolves at build time; Hylla asks no server for them, so the file is read for its blocks alone",
+    "why": {
+      "unit": "an Astro file mixes markup, scripts and styles that only the file holds, so the file carries every byte as content plus summary; a block inside it embedding its bytes too would put them in the index twice",
+      "container": "a script's functions, classes and methods and a style's rule sets are summarized on their own, so a search can land on one by what it does, while their bytes are already embedded once by the file",
+      "graph_only": "the frontmatter, markup pieces, script and style elements, statement-level declarations and the interstitial runs between them are structure, never summarized"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [
+      "abstract_class_declaration",
+      "abstract_method_signature",
+      "arrow_function",
+      "class",
+      "class_declaration",
+      "class_static_block",
+      "construct_signature",
+      "enum_declaration",
+      "function_declaration",
+      "function_expression",
+      "function_signature",
+      "generator_function",
+      "generator_function_declaration",
+      "interface_declaration",
+      "internal_module",
+      "method_definition",
+      "method_signature",
+      "module",
+      "rule_set",
+      "type_alias_declaration"
+    ],
+    "graph_only": [
+      "interstitial",
+      "frontmatter",
+      "template_element",
+      "element",
+      "if_statement",
+      "each_statement",
+      "await_statement",
+      "key_statement",
+      "snippet_statement",
+      "script_element",
+      "style_element",
+      "ambient_declaration",
+      "class_body",
+      "class_heritage",
+      "enum_assignment",
+      "enum_body",
+      "field_definition",
+      "implements_clause",
+      "interface_body",
+      "jsx_namespace_name",
+      "lexical_declaration",
+      "namespace_export",
+      "namespace_import",
+      "public_field_definition",
+      "using_declaration",
+      "variable_declaration"
+    ]
+  },
   "bash": {
     "requires_server": false,
     "server_why": "a script reaches another script by running it as a process, not by a resolvable reference a server answers; `source` is a runtime read of whatever path the expansion produces, so there is no compile-time cross-file edge to get wrong",
@@ -35,6 +97,40 @@
     ],
     "graph_only": [
       "interstitial"
+    ]
+  },
+  "dockerfile": {
+    "requires_server": false,
+    "server_why": "a Dockerfile names images, paths and shell commands, not code definitions: a `FROM` pulls an image by name and a `COPY` reads files at build time, so there is no cross-file reference for a server to resolve",
+    "why": {
+      "unit": "a Dockerfile is one build recipe with no function-level boundary inside it, so the file itself is the unit carrying content and summary",
+      "graph_only": "each instruction is one line of the recipe, statement-sized, and the interstitial runs between them are bytes only"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "add_instruction",
+      "arg_instruction",
+      "cmd_instruction",
+      "copy_instruction",
+      "cross_build_instruction",
+      "entrypoint_instruction",
+      "env_instruction",
+      "expose_instruction",
+      "from_instruction",
+      "healthcheck_instruction",
+      "label_instruction",
+      "maintainer_instruction",
+      "onbuild_instruction",
+      "run_instruction",
+      "shell_instruction",
+      "stopsignal_instruction",
+      "user_instruction",
+      "volume_instruction",
+      "workdir_instruction"
     ]
   },
   "go": {
@@ -81,6 +177,44 @@
       "lock_release"
     ]
   },
+  "gomod": {
+    "requires_server": false,
+    "server_why": "go.mod names module paths and versions, not code: the Go toolchain resolves them against a module proxy, so there is no cross-file reference for a server to answer",
+    "why": {
+      "unit": "a go.mod declares one module and its requirements with no function-level boundary inside it, so the file itself is the unit carrying content and summary",
+      "graph_only": "each directive and each line of a require or replace block is one line, statement-sized, and the interstitial runs between them are bytes only"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "exclude_directive_multi",
+      "exclude_directive_single",
+      "exclude_spec",
+      "go_directive",
+      "godebug_directive_multi",
+      "godebug_directive_single",
+      "godebug_spec",
+      "ignore_directive_multi",
+      "ignore_directive_single",
+      "ignore_spec",
+      "module_directive",
+      "replace_directive_multi",
+      "replace_directive_single",
+      "replace_spec",
+      "require_directive_multi",
+      "require_directive_single",
+      "require_spec",
+      "retract_directive_multi",
+      "retract_directive_single",
+      "retract_spec",
+      "tool_directive_multi",
+      "tool_directive_single",
+      "toolchain_directive"
+    ]
+  },
   "html": {
     "requires_server": false,
     "why": {
@@ -94,6 +228,23 @@
     "graph_only": [
       "interstitial",
       "element"
+    ]
+  },
+  "ini": {
+    "requires_server": false,
+    "why": {
+      "unit": "sections hold key-value settings with no function-level boundary, so the file itself is the unit carrying content and summary",
+      "graph_only": "sections, the settings before the first section and the interstitial runs between them are bytes only; a `.cfg` that opens no section reads as the text fallback's lines, routed here by its name"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "line",
+      "section",
+      "setting"
     ]
   },
   "javascript": {
@@ -174,6 +325,28 @@
       "pair"
     ]
   },
+  "just": {
+    "requires_server": false,
+    "server_why": "a justfile names recipes that run shell commands; an `import` or `mod` splices another justfile by path when `just` runs, so there is no cross-file reference for a server to resolve",
+    "why": {
+      "unit": "a justfile is a list of recipes and settings with no unit a summary is shipped for, so the file itself is the unit carrying content and summary",
+      "graph_only": "recipes, assignments, aliases, settings, imports, modules, exports and the interstitial runs between them are bytes only"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "alias",
+      "assignment",
+      "export",
+      "import",
+      "module",
+      "recipe",
+      "setting"
+    ]
+  },
   "makefile": {
     "requires_server": false,
     "server_why": "a makefile names targets and shell commands, not code definitions: `include` splices text and a recipe invokes programs, so there is no cross-file reference between definitions for a server to resolve",
@@ -212,6 +385,46 @@
       "pipe_table_header",
       "pipe_table_row",
       "setext_heading"
+    ]
+  },
+  "powershell": {
+    "requires_server": false,
+    "server_why": "a script reaches another script by dot-sourcing or importing it when it runs, by whatever path that line produces, so there is no compile-time cross-file edge for a server to resolve",
+    "why": {
+      "unit": "a script is mostly top-level commands that only the file holds, so the file carries every byte as content plus summary",
+      "graph_only": "functions, classes, their members, enums and the interstitial runs between them are bytes only: no summary is shipped for a PowerShell block of its own"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "class_method_definition",
+      "class_property_definition",
+      "class_statement",
+      "enum_member",
+      "enum_statement",
+      "function_statement"
+    ]
+  },
+  "proto": {
+    "requires_server": false,
+    "server_why": "an `import` names another .proto by a path the compiler resolves against its include folders, which Hylla does not know, so it asks no server for it",
+    "why": {
+      "unit": "a .proto file declares messages and services with no unit a summary is shipped for, so the file itself is the unit carrying content and summary",
+      "graph_only": "messages, enums, services, rpcs and the interstitial runs between them are bytes only"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "enum",
+      "message",
+      "rpc",
+      "service"
     ]
   },
   "python": {
@@ -262,6 +475,60 @@
       "spawn",
       "lock_acquire",
       "lock_release"
+    ]
+  },
+  "requirements": {
+    "requires_server": false,
+    "server_why": "a requirements file names packages and versions an installer resolves against an index, not code, so there is no cross-file reference for a server to answer",
+    "why": {
+      "unit": "a requirements file is a list of packages with no function-level boundary inside it, so the file itself is the unit carrying content and summary",
+      "graph_only": "each requirement is one line, statement-sized, and the interstitial runs between them are bytes only"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "requirement"
+    ]
+  },
+  "rst": {
+    "requires_server": false,
+    "why": {
+      "unit": "the document carries the prose as content plus summary; nothing inside it is a function-level unit",
+      "graph_only": "section titles, directives and the runs between them are the blocks an agent edits by; the document's prose embeds once, at file level"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "directive",
+      "section"
+    ]
+  },
+  "ruby": {
+    "requires_server": false,
+    "server_why": "a `require` names a file the load path finds when the program runs, and Hylla runs no Ruby server, so the file is read for its blocks alone",
+    "why": {
+      "unit": "a Ruby file often holds top-level calls only the file holds (a Gemfile, a Rakefile), so the file carries every byte as content plus summary; a method inside it embedding its bytes too would put them in the index twice",
+      "container": "classes, modules and methods are summarized on their own, so a search can land on one by what it does, while their bytes are already embedded once by the file",
+      "graph_only": "the interstitial runs between them are bytes only"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [
+      "class",
+      "method",
+      "module",
+      "singleton_class",
+      "singleton_method"
+    ],
+    "graph_only": [
+      "interstitial"
     ]
   },
   "rust": {
@@ -328,6 +595,84 @@
       "spawn",
       "lock_acquire",
       "lock_release"
+    ]
+  },
+  "sql": {
+    "requires_server": false,
+    "server_why": "a statement names tables a database holds when it runs, not code in another file, so there is no cross-file reference for a server to resolve",
+    "why": {
+      "unit": "a SQL file is a run of statements with no unit a summary is shipped for, so the file itself is the unit carrying content and summary",
+      "graph_only": "each statement and the interstitial runs between them are bytes only"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "statement"
+    ]
+  },
+  "svelte": {
+    "requires_server": false,
+    "server_why": "a Svelte component reaches others through imports its bundler resolves at build time; Hylla asks no server for them, so the file is read for its blocks alone",
+    "why": {
+      "unit": "a Svelte file mixes markup, scripts and styles that only the file holds, so the file carries every byte as content plus summary; a block inside it embedding its bytes too would put them in the index twice",
+      "container": "a script's functions, classes and methods and a style's rule sets are summarized on their own, so a search can land on one by what it does, while their bytes are already embedded once by the file",
+      "graph_only": "the markup pieces, blocks, script and style elements, statement-level declarations and the interstitial runs between them are structure, never summarized"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [
+      "abstract_class_declaration",
+      "abstract_method_signature",
+      "arrow_function",
+      "class",
+      "class_declaration",
+      "class_static_block",
+      "construct_signature",
+      "enum_declaration",
+      "function_declaration",
+      "function_expression",
+      "function_signature",
+      "generator_function",
+      "generator_function_declaration",
+      "interface_declaration",
+      "internal_module",
+      "method_definition",
+      "method_signature",
+      "module",
+      "rule_set",
+      "type_alias_declaration"
+    ],
+    "graph_only": [
+      "interstitial",
+      "frontmatter",
+      "template_element",
+      "element",
+      "if_statement",
+      "each_statement",
+      "await_statement",
+      "key_statement",
+      "snippet_statement",
+      "script_element",
+      "style_element",
+      "ambient_declaration",
+      "class_body",
+      "class_heritage",
+      "enum_assignment",
+      "enum_body",
+      "field_definition",
+      "implements_clause",
+      "interface_body",
+      "jsx_namespace_name",
+      "lexical_declaration",
+      "namespace_export",
+      "namespace_import",
+      "public_field_definition",
+      "using_declaration",
+      "variable_declaration"
     ]
   },
   "text": {
@@ -524,11 +869,73 @@
       "lock_release"
     ]
   },
+  "vue": {
+    "requires_server": false,
+    "server_why": "a Vue component reaches others through imports its bundler resolves at build time; Hylla asks no server for them, so the file is read for its blocks alone",
+    "why": {
+      "unit": "a Vue file mixes markup, scripts and styles that only the file holds, so the file carries every byte as content plus summary; a block inside it embedding its bytes too would put them in the index twice",
+      "container": "a script's functions, classes and methods and a style's rule sets are summarized on their own, so a search can land on one by what it does, while their bytes are already embedded once by the file",
+      "graph_only": "the template, markup pieces, script and style elements, statement-level declarations and the interstitial runs between them are structure, never summarized"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [
+      "abstract_class_declaration",
+      "abstract_method_signature",
+      "arrow_function",
+      "class",
+      "class_declaration",
+      "class_static_block",
+      "construct_signature",
+      "enum_declaration",
+      "function_declaration",
+      "function_expression",
+      "function_signature",
+      "generator_function",
+      "generator_function_declaration",
+      "interface_declaration",
+      "internal_module",
+      "method_definition",
+      "method_signature",
+      "module",
+      "rule_set",
+      "type_alias_declaration"
+    ],
+    "graph_only": [
+      "interstitial",
+      "frontmatter",
+      "template_element",
+      "element",
+      "if_statement",
+      "each_statement",
+      "await_statement",
+      "key_statement",
+      "snippet_statement",
+      "script_element",
+      "style_element",
+      "ambient_declaration",
+      "class_body",
+      "class_heritage",
+      "enum_assignment",
+      "enum_body",
+      "field_definition",
+      "implements_clause",
+      "interface_body",
+      "jsx_namespace_name",
+      "lexical_declaration",
+      "namespace_export",
+      "namespace_import",
+      "public_field_definition",
+      "using_declaration",
+      "variable_declaration"
+    ]
+  },
   "xml": {
     "requires_server": false,
     "why": {
       "unit": "elements nest to any depth with no function-level boundary, so the document itself is the unit carrying content and summary",
-      "graph_only": "elements and the interstitial runs between them are bytes only"
+      "graph_only": "elements and the interstitial runs between them are bytes only; a `.manifest` that does not start with a tag reads as the text fallback's lines, routed here by its name"
     },
     "unit": [
       "file.Source"
@@ -536,7 +943,8 @@
     "container": [],
     "graph_only": [
       "interstitial",
-      "element"
+      "element",
+      "line"
     ]
   },
   "yaml": {
@@ -552,6 +960,24 @@
     "graph_only": [
       "interstitial",
       "block_mapping_pair"
+    ]
+  },
+  "zsh": {
+    "requires_server": false,
+    "server_why": "a script reaches another script by running it as a process, not by a resolvable reference a server answers; `source` is a runtime read of whatever path the expansion produces, so there is no compile-time cross-file edge to get wrong",
+    "why": {
+      "unit": "a script is mostly top-level commands that only the file holds, so the file carries every byte as content plus summary; a function inside it embedding its bytes too would put them in the index twice",
+      "container": "a shell function is summarized on its own, so a search can land on it by what it does, while its bytes are already embedded once by the file",
+      "graph_only": "the interstitial runs between functions are bytes only"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [
+      "function_definition"
+    ],
+    "graph_only": [
+      "interstitial"
     ]
   }
 }

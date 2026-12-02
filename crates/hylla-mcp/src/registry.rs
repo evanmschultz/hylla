@@ -1450,9 +1450,11 @@ pub const REGISTRY: &[ToolSpec] = &[
                   path is relative to the artifact root; absolute paths and escapes are refused. \
                   Every leg reflects its change in the graph in the same call. After the trust \
                   gate, edit_region and create_file/move_file DESTINATION refuse \
-                  (lsp-unavailable) on CODE-language targets with no configured LSP; doc-class \
-                  files (.txt/LICENSE/.env/Dockerfile/Cargo.lock/.md) proceed in bage \
-                  whole-file/markdown mode, and delete_file/move_file SOURCE are unaffected.",
+                  (lsp-unavailable) when the target's language has no unit rule, or its unit \
+                  rule says it needs a language server and none is configured; whatever \
+                  ingest reads with no server (prose, data and build files such as a \
+                  Dockerfile, and languages such as bash or Ruby) proceeds, and \
+                  delete_file/move_file SOURCE are unaffected.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1556,8 +1558,12 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Privileged: ingests an artifact into the graph (full tier only). \
                   WARNING: ingestion runs language servers, which EXECUTE code from the \
                   ingested source. Ingest only trusted code. \
-                  Every call names artifact_type and prompt_profile. A file Hylla cannot \
-                  parse refuses the whole ingest before any write; leave it out with ignore. \
+                  Every call names artifact_type and prompt_profile. A text file Hylla has \
+                  no parser for is split as plain text, at blank lines then line breaks, \
+                  and named in plain_text. A file that is not UTF-8, a private key or a \
+                  certificate is not read and is named in not_read. Any other file Hylla \
+                  cannot parse refuses the whole ingest before any write; leave it out \
+                  with ignore. \
                   Mode structural writes NO embeddings and NO summaries: vector search \
                   cannot find its nodes, and every node and the artifact say \
                   structural_only: true. Hylla does not check language project-config files \

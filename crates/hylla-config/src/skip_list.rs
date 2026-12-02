@@ -1,10 +1,11 @@
 //! The ingest skip list: what the structural walk never reads, as a shipped
-//! definition a sparse `settings.db` row overrides list by list.
+//! definition a sparse `settings.db` row overrides field by field.
 //!
 //! Three literal lists, never globs: an exact file name, a directory name
-//! matched at any depth, an extension matched case-insensitively. Each list
-//! resolves on its own, so a row that redeclares one keeps the shipped value of
-//! the other two, and each carries the layer that set it. Nothing is copied
+//! matched at any depth, an extension matched case-insensitively. Beside them,
+//! the size above which a file with no parser is not read as plain text. Each
+//! field resolves on its own, so a row that redeclares one keeps the shipped
+//! value of the others, and each carries the layer that set it. Nothing is copied
 //! into a row on read, so a later release's definition reaches every install
 //! that never changed that list.
 
@@ -25,7 +26,8 @@ pub const SKIP_LIST_ROW: &str = "ingest.skip";
 pub const SKIP_LIST_SHIPPED_JSON: &str = r#"{
   "filenames": [".DS_Store", "Thumbs.db"],
   "dirs": ["node_modules", "vendor", "target", "dist", "build", ".git", ".cache", "__pycache__", "graphify-out", ".hylla"],
-  "extensions": ["exe", "dll", "so", "dylib", "a", "o", "class", "pyc", "zip", "tar", "gz", "7z", "rar", "png", "jpg", "jpeg", "gif", "ico", "bmp"]
+  "plain_text_max_bytes": 8388608,
+  "extensions": ["exe", "dll", "so", "dylib", "a", "o", "class", "jar", "war", "pyc", "wasm", "mo", "db", "sqlite", "sqlite3", "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "dmg", "iso", "png", "jpg", "jpeg", "gif", "ico", "icns", "bmp", "webp", "tif", "tiff", "psd", "heic", "mp3", "wav", "flac", "ogg", "m4a", "aac", "mp4", "m4v", "mov", "avi", "mkv", "webm", "woff", "woff2", "ttf", "otf", "safetensors", "onnx", "pt", "pth", "ckpt", "npy", "npz", "pkl", "parquet", "arrow", "feather"]
 }"#;
 
 /// Field name of the exact-file-name list.
@@ -34,6 +36,12 @@ pub const SKIP_FILENAMES_FIELD: &str = "filenames";
 pub const SKIP_DIRS_FIELD: &str = "dirs";
 /// Field name of the extension list.
 pub const SKIP_EXTENSIONS_FIELD: &str = "extensions";
+/// Field name of the plain-text size limit.
+pub const SKIP_PLAIN_TEXT_MAX_BYTES_FIELD: &str = "plain_text_max_bytes";
+/// The shipped plain-text size limit, 8 MiB: a larger file with no parser is
+/// a log or a data dump more often than prose, and reading and embedding it
+/// whole costs more than it gives.
+pub const PLAIN_TEXT_MAX_BYTES_SHIPPED: u64 = 8 * 1024 * 1024;
 
 /// A skip-list row, sparse: an absent field falls through to the shipped list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +56,9 @@ pub struct SkipListRow {
     /// Extensions without the dot, matched case-insensitively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<Vec<String>>,
+    /// Bytes above which a file with no parser is not read as plain text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_text_max_bytes: Option<u64>,
 }
 
 /// The resolved skip list, each list with its provenance.
@@ -59,6 +70,9 @@ pub struct SkipListDeclaration {
     pub dirs: Resolved<Vec<String>>,
     /// Extensions without the dot, matched case-insensitively.
     pub extensions: Resolved<Vec<String>>,
+    /// Bytes above which a file with no parser is not read as plain text;
+    /// never zero.
+    pub plain_text_max_bytes: Resolved<u64>,
 }
 
 /// Resolve the skip list: each list from `row` when it declares one, else the
@@ -68,7 +82,9 @@ pub struct SkipListDeclaration {
 /// [`ConfigError::InvalidSkipListRow`] for an unknown field or a wrong type;
 /// [`ConfigError::BlankListEntry`] and [`ConfigError::UnmatchableListEntry`]
 /// for a literal that could never match a path, since a typo that skips
-/// nothing and says nothing is a silent change of scope.
+/// nothing and says nothing is a silent change of scope;
+/// [`ConfigError::InvalidCap`] for a plain-text size limit of zero, which
+/// would leave out every such file.
 pub fn resolve_skip_list(row: Option<&Json>) -> Result<SkipListDeclaration, ConfigError> {
     let shipped = shipped_row()?;
     let row = match row {
@@ -79,7 +95,22 @@ pub fn resolve_skip_list(row: Option<&Json>) -> Result<SkipListDeclaration, Conf
         filenames: resolve_list(SKIP_FILENAMES_FIELD, shipped.filenames, row.filenames)?,
         dirs: resolve_list(SKIP_DIRS_FIELD, shipped.dirs, row.dirs)?,
         extensions: resolve_list(SKIP_EXTENSIONS_FIELD, shipped.extensions, row.extensions)?,
+        plain_text_max_bytes: resolve_max_bytes(
+            shipped.plain_text_max_bytes,
+            row.plain_text_max_bytes,
+        )?,
     })
+}
+
+fn resolve_max_bytes(shipped: Option<u64>, row: Option<u64>) -> Result<Resolved<u64>, ConfigError> {
+    let resolved = resolve_layered(SKIP_LIST_ROW, shipped, None, row)?;
+    if resolved.value == 0 {
+        return Err(ConfigError::InvalidCap {
+            key: format!("{SKIP_LIST_ROW}.{SKIP_PLAIN_TEXT_MAX_BYTES_FIELD}"),
+            value: 0,
+        });
+    }
+    Ok(resolved)
 }
 
 fn parse_row(value: &Json) -> Result<SkipListRow, ConfigError> {
@@ -162,6 +193,40 @@ mod tests {
         assert!(list.dirs.value.iter().any(|d| d == "node_modules"));
     }
 
+    /// Common binary kinds are skipped by name, so none is ever read as text.
+    #[test]
+    fn shipped_definition_skips_the_common_binary_kinds() {
+        let list = resolve_skip_list(None).expect("shipped definition resolves");
+        for ext in [
+            "mo",
+            "tgz",
+            "gz",
+            "zip",
+            "woff",
+            "woff2",
+            "ttf",
+            "otf",
+            "wasm",
+            "icns",
+            "db",
+            "mp4",
+            "mov",
+            "mp3",
+            "jar",
+            "sqlite",
+            "safetensors",
+            "parquet",
+            "onnx",
+            "webp",
+            "sqlite3",
+        ] {
+            assert!(
+                list.extensions.value.iter().any(|e| e == ext),
+                "{ext} is not on the shipped skip list"
+            );
+        }
+    }
+
     #[test]
     fn a_row_overrides_one_list_and_keeps_the_others_shipped() {
         let list = resolve_skip_list(Some(&json!({"dirs": ["out"]}))).unwrap();
@@ -221,6 +286,43 @@ mod tests {
                 matches!(&err, ConfigError::UnmatchableListEntry { key, entry: e, .. }
                     if *key == want && e == entry),
                 "{row}: {err:?}"
+            );
+        }
+    }
+
+    /// The plain-text size limit ships at 8 MiB, a row overrides it alone,
+    /// and zero, which would leave out every such file, is refused.
+    #[test]
+    fn the_plain_text_size_limit_ships_and_a_row_overrides_it() {
+        let shipped = resolve_skip_list(None).expect("shipped definition resolves");
+        assert_eq!(
+            shipped.plain_text_max_bytes.value,
+            PLAIN_TEXT_MAX_BYTES_SHIPPED
+        );
+        assert_eq!(shipped.plain_text_max_bytes.provenance, Provenance::Default);
+        let row = resolve_skip_list(Some(&json!({"plain_text_max_bytes": 1024}))).unwrap();
+        assert_eq!(row.plain_text_max_bytes.value, 1024);
+        assert_eq!(
+            row.plain_text_max_bytes.provenance,
+            Provenance::Settings(SKIP_LIST_ROW.to_owned())
+        );
+        assert_eq!(row.dirs, shipped.dirs, "the lists stay shipped");
+        let zero = resolve_skip_list(Some(&json!({"plain_text_max_bytes": 0}))).unwrap_err();
+        assert!(
+            matches!(
+                &zero,
+                ConfigError::InvalidCap { key, value: 0 } if key == "ingest.skip.plain_text_max_bytes"
+            ),
+            "{zero:?}"
+        );
+        for (case, bad) in [
+            ("negative", json!({"plain_text_max_bytes": -1})),
+            ("text", json!({"plain_text_max_bytes": "8MiB"})),
+        ] {
+            let err = resolve_skip_list(Some(&bad)).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::InvalidSkipListRow { key, .. } if key == SKIP_LIST_ROW),
+                "{case}: {err:?}"
             );
         }
     }

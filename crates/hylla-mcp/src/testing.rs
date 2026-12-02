@@ -80,6 +80,18 @@ pub(crate) fn splitting_content_embedding_runtime(
     loopback_declared(MODEL, dimension(), max_input_tokens, FallbackPolicy::Split).0
 }
 
+/// A `reject`-policy runtime capped at `max_input_tokens` that carries no
+/// split size of its own, so an ingest cuts at its shipped size and a piece
+/// still over this cap meets the refusal.
+///
+/// # Panics
+/// On a failure that can only be a defect in this file's own declared values.
+pub(crate) fn rejecting_content_embedding_runtime(
+    max_input_tokens: usize,
+) -> ContentEmbeddingRuntime {
+    loopback_declared(MODEL, dimension(), max_input_tokens, FallbackPolicy::Reject).0
+}
+
 /// A declaration for hand-built fixtures: every node routes to language
 /// `fixture`, whose kinds are spelled as the fixtures store them.
 pub(crate) fn eligibility_policy() -> hylla_enrich::DeclaredEligibilityPolicy {

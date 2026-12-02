@@ -3941,6 +3941,22 @@ pub trait VectorIndex: Send + Sync {
         mode: VectorSearchMode,
     ) -> Result<Vec<SearchHit>, StorageError>;
 
+    /// Which of `ids` held an open vector of any facet in `scope` at snapshot
+    /// `at`, in no set order.
+    ///
+    /// Reads only the rows of the ids named, one key lookup each, so its cost
+    /// follows `ids`, never how many vectors the scope holds. A store with no
+    /// vector table holds none.
+    ///
+    /// # Errors
+    /// [`StorageError::Backend`] on a backend failure.
+    async fn vectors_open_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, StorageError>;
+
     /// Atomically persists one ingest fanout's exact terminal outcomes.
     ///
     /// The target identity is `(node_id, facet)`: facets advance independently.

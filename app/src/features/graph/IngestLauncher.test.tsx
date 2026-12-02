@@ -271,8 +271,8 @@ describe("IngestLauncher", () => {
           },
           {
             reason: "build_surface",
-            group: "Dockerfile",
-            files: ["Dockerfile"],
+            group: ".github/workflows/ci.yml",
+            files: [".github/workflows/ci.yml"],
           },
           {
             reason: "dependency_data",
@@ -294,11 +294,13 @@ describe("IngestLauncher", () => {
     );
     expect(notRead.textContent).toContain("On the skip list: vendor/ (2)");
     expect(notRead.textContent).not.toContain("Cargo.lock");
-    expect(notRead.textContent).not.toContain("Dockerfile");
+    expect(notRead.textContent).not.toContain(".github/workflows/ci.yml");
 
     const read = screen.getByTestId("ingest-read-another-way");
     expect(within(read).getByText("Read another way: 2 files")).toBeTruthy();
-    expect(read.textContent).toContain("As a build surface: Dockerfile");
+    expect(read.textContent).toContain(
+      "As a build surface: .github/workflows/ci.yml",
+    );
     expect(read.textContent).toContain("As dependency data: Cargo.lock");
   });
 
@@ -369,6 +371,90 @@ describe("IngestLauncher", () => {
 
     await screen.findByTestId("ingest-read-another-way");
     expect(screen.queryByTestId("ingest-not-read")).toBeNull();
+  });
+
+  it("names a key, a file that is not text and one over the size limit, each by its reason", async () => {
+    const ingestStart = vi.fn(async () => ({
+      nodes_written: 1,
+      not_read: {
+        groups: [
+          {
+            reason: "key_or_certificate",
+            group: "server.pem",
+            files: ["server.pem"],
+          },
+          { reason: "not_text", group: "blob.bin", files: ["blob.bin"] },
+          {
+            reason: "over_size_limit",
+            group: "huge.log",
+            files: ["huge.log"],
+          },
+        ],
+      },
+    }));
+    const { client } = desktopWith(ingestStart);
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/keys");
+
+    const notRead = await screen.findByTestId("ingest-not-read");
+    expect(within(notRead).getByText("Not read: 3 files")).toBeTruthy();
+    expect(notRead.textContent).toContain(
+      "Private key or certificate, never read: server.pem",
+    );
+    expect(notRead.textContent).toContain("Not text: blob.bin");
+    expect(notRead.textContent).toContain(
+      "Over the plain-text size limit: huge.log",
+    );
+    expect(notRead.textContent).not.toContain("undefined");
+  });
+
+  it("warns loudly and names every file split as plain text", async () => {
+    const warning =
+      "WEAKER RESULT: 2 files were split as plain text, because Hylla has no parser for them.";
+    const ingestStart = vi.fn(async () => ({
+      nodes_written: 3,
+      not_read: { groups: [] },
+      plain_text: {
+        warning,
+        label: "plain-text",
+        splitter_version: 1,
+        size_chars: 40,
+        files: ["LICENSE", "notes.txt"],
+      },
+    }));
+    const { client } = desktopWith(ingestStart);
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/notes");
+
+    const plain = await screen.findByTestId("ingest-plain-text");
+    expect(plain.getAttribute("role")).toBe("alert");
+    expect(plain.getAttribute("data-tone")).toBe("warning");
+    expect(within(plain).getByText(warning)).toBeTruthy();
+    const fold = within(plain).getByText(
+      "Split as plain text, no parser: 2 files",
+    );
+    expect(foldOpen(fold)).toBe(false);
+    expect(
+      within(screen.getByTestId("ingest-plain-text-files"))
+        .getAllByRole("listitem", { hidden: true })
+        .map((li) => li.textContent),
+    ).toEqual(["LICENSE", "notes.txt"]);
+  });
+
+  it("shows no plain-text warning when no file was split", async () => {
+    const ingestStart = vi.fn(async () => ({
+      nodes_written: 1,
+      not_read: { groups: [] },
+      plain_text: null,
+    }));
+    const { client } = desktopWith(ingestStart);
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/rust");
+    await screen.findByTestId("ingest-status");
+    expect(screen.queryByTestId("ingest-plain-text")).toBeNull();
   });
 
   it("opens the ignore box when the type does not cover a file", async () => {
@@ -835,7 +921,7 @@ describe("refusal headings", () => {
 
   it("renders a line that heads no items as a plain line", async () => {
     const message =
-      "Hylla cannot parse 1 file. Nothing was ingested.\n- .jl: 1 file\nOr split them as plain text: declare `plain_text` on this call.\nNot read: 1 file.\n- Dot paths: 1 file: `.config/tool.jl`.";
+      "Hylla cannot read 1 file as declared. Nothing was ingested.\n- rows.jsonl: 1 file\nFix the file, or add it to this call's ignore list.\nNot read: 1 file.\n- Dot paths: 1 file: `.config/tool.jl`.";
     const { client } = desktopWith(refusing(message));
     await renderLauncher(client);
     await choose("ingest-type", "code");
@@ -848,7 +934,7 @@ describe("refusal headings", () => {
     ).toEqual(["Not read: 1 file."]);
     const lines = within(alert).getAllByTestId("ingest-error-line");
     expect(lines.map((l) => l.textContent)).toEqual([
-      "Or split them as plain text: declare plain_text on this call.",
+      "Fix the file, or add it to this call's ignore list.",
     ]);
     expect(lines[0].className).not.toContain("font-semibold");
   });

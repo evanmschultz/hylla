@@ -4666,13 +4666,13 @@ mod tests {
                 from_package: "root".into(),
                 from_version: "1.0.0".into(),
                 to_package: "a".into(),
-                to_version: None,
+                to_version: "1.0.0".into(),
             },
             hylla_deps::LockEdge {
                 from_package: "a".into(),
                 from_version: "1.0.0".into(),
                 to_package: "b".into(),
-                to_version: None,
+                to_version: "1.0.0".into(),
             },
         ];
         let graph = hylla_deps::build_dependency_graph(
@@ -4854,9 +4854,9 @@ version = "1.0.0"
             "name: ci\non: push\n",
         )
         .expect("write ci.yml");
-        // A Dockerfile too — the other surface the main walk WOULD otherwise
-        // parse as text (ci.yml + Dockerfile are the exact dual-mint pair the
-        // S4 seal fixes; lockfiles avoid it only because they are skiplisted).
+        // A Dockerfile too: bage parses it, so the main walk builds it, one
+        // file node and one block per instruction, and no surface walker mints
+        // a second node at its id.
         std::fs::write(repo.path().join("Dockerfile"), "FROM scratch\n").expect("write Dockerfile");
         // A source file so the structural walk itself has real work too.
         std::fs::write(
@@ -4948,10 +4948,18 @@ version = "1.0.0"
             vec!["ci.Workflow"],
             "exactly one ci.Workflow node at the workflow path, no colliding file node"
         );
+        let dockerfile = by_file("Dockerfile");
         assert_eq!(
-            by_file("Dockerfile"),
-            vec!["build.Dockerfile"],
-            "exactly one build.Dockerfile node at the Dockerfile path, no colliding file node"
+            dockerfile
+                .iter()
+                .filter(|kind| **kind == hylla_model::node::SOURCE_FILE_KIND)
+                .count(),
+            1,
+            "exactly one file node at the Dockerfile path: {dockerfile:?}"
+        );
+        assert!(
+            dockerfile.contains(&"code.from_instruction"),
+            "the Dockerfile's instruction is a block of its own: {dockerfile:?}"
         );
 
         // Land a real drift finding that FLAGS the ingested workflow node (the

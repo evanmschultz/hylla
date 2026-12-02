@@ -152,23 +152,21 @@ pub enum McpError {
     #[error("write-identity-required: bound write requires a fixed session/shadow identity")]
     WriteIdentityRequired,
 
-    /// L2 (reversed matrix): a CODE-language GDD write leg (`edit_region`,
-    /// `create_file`, or a `move_file` DESTINATION) targeted a path whose
-    /// `bage::parser::Lang::for_path` is a real code grammar (NOT the doc-class
-    /// `Text`/`Markdown` fallback) yet the BYO L1 registry has NO language server
-    /// registered for it. Hylla ships zero LSP defaults (fail-closed): the
-    /// A code write whose language has NO row in the registry refuses LOUD,
+    /// L2: a GDD write leg that lands content (`edit_region`, `create_file`, or a
+    /// `move_file` DESTINATION) targeted a path whose
+    /// `bage::parser::Lang::for_path` language the unit-rule declaration does
+    /// not accept, or declares as needing a language server while the L1
+    /// registry has NO server registered for it. The write refuses LOUD,
     /// touching NEITHER disk NOR graph. THE BAR IS THE ROW: it proves the
     /// language was DECLARED, never that the server is installed or spawns, so
     /// this refusal absent does NOT mean the GDD-IDE stack can format/lint/serve
-    /// the target. Ingest applies the stronger, spawn-proven bar. Doc-class targets
-    /// (`.txt`, `LICENSE`, `.env.example`, `Dockerfile`, `Cargo.lock`, `.md` — the
-    /// grammar-free whole-file Text fallback + Markdown) AND config grammars
-    /// (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`) need NO server and are
-    /// EXEMPT: they proceed in bage's whole-file/structural mode (G12 dogfood
-    /// depends on it). `language` names the bage-resolved code language the caller
-    /// must register a server for in the settings `lsp_servers` registry
-    /// ([`hylla_settings::SettingsDb::lsp_set`]). The message points at
+    /// the target. Ingest applies the stronger, spawn-proven bar. A language
+    /// whose unit rule says `requires_server: false` (prose, data and build
+    /// files such as a `Dockerfile`, and languages such as bash or Ruby on the
+    /// shipped seed) needs NO server and proceeds in bage's structural mode, as
+    /// ingest reads it. `language` names the bage-resolved language; when its
+    /// unit rule needs a server, the caller registers one in the settings
+    /// `lsp_servers` registry ([`hylla_settings::SettingsDb::lsp_set`]). The message points at
     /// `hylla lsp add --help`: that verb is the operator's door, and it
     /// refuses without flags only its help lists, so a bare command would fail.
     #[error(
