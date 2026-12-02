@@ -3,7 +3,8 @@
 //! beside it. Every command runs with a cleared environment, a temp home, no global or system git
 //! config, a git ceiling at the temp folder and a working folder inside it, so nothing reaches the
 //! real lanes, the real repository or GitHub. `LANE_GATE_VOLUME` names an empty folder in it, so
-//! the tool sees no gate round unless a test makes one there.
+//! the tool sees no gate round unless a test makes one there. `LANE_BUILD_VOLUME` names another
+//! empty folder, so the tool frees no real build folder.
 
 // Each test program uses a different part of this module.
 #![allow(dead_code)]
@@ -41,6 +42,8 @@ pub struct Fixture {
     pub main: Utf8PathBuf,
     /// The folder the tool reads the gate's marker and lock from.
     pub gate: Utf8PathBuf,
+    /// The folder the tool looks for lane build folders in.
+    pub builds: Utf8PathBuf,
 }
 
 pub fn utf8(p: &Path) -> Utf8PathBuf {
@@ -82,6 +85,8 @@ impl Fixture {
         fs::create_dir_all(&bin).expect("bin");
         let gate = base.join("gate");
         fs::create_dir_all(&gate).expect("gate");
+        let builds = base.join("builds");
+        fs::create_dir_all(&builds).expect("builds");
         fs::write(
             home.join(".config/worktrunk/config.toml"),
             "worktree-path = \"{{ repo_path }}/lanes/wt-{{ branch | sanitize }}\"\n",
@@ -97,6 +102,7 @@ impl Fixture {
             root: base.join("root"),
             main: base.join("root/main"),
             gate,
+            builds,
             _tmp: tmp,
             base,
             home,
@@ -185,7 +191,9 @@ impl Fixture {
             .env("STUB_DIR", &self.stub)
             .env("GH_CONFIG_DIR", self.home.join(".config/gh"))
             .env("GH_HOST", "github.invalid")
-            .env("LANE_GATE_VOLUME", &self.gate);
+            .env("LANE_GATE_VOLUME", &self.gate)
+            .env("LANE_BUILD_VOLUME", &self.builds)
+            .env("LANE_TEST_POLL_MS", "0");
         cmd
     }
 
