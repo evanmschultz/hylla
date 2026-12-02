@@ -310,7 +310,8 @@ struct ValveState {
     held: bool,
     /// The phone tried a write since the last hold.
     entered: bool,
-    writer: Option<Waker>,
+    /// Every task with a write, flush or shutdown waiting on the hold, each once.
+    writers: Vec<Waker>,
 }
 
 impl Valve {
@@ -324,12 +325,25 @@ impl Valve {
         if !state.held {
             return false;
         }
-        state.writer = Some(cx.waker().clone());
+        let waker = cx.waker();
+        if !state.writers.iter().any(|w| w.will_wake(waker)) {
+            state.writers.push(waker.clone());
+        }
         if !state.entered {
             state.entered = true;
             self.changed.notify_waiters();
         }
         true
+    }
+
+    /// Opens the valve and wakes every waiting write, flush and shutdown.
+    fn open(&self) {
+        let writers = {
+            let mut state = self.state();
+            state.held = false;
+            std::mem::take(&mut state.writers)
+        };
+        writers.into_iter().for_each(Waker::wake);
     }
 }
 
@@ -340,7 +354,8 @@ pub struct PhoneWrites(Arc<Valve>);
 
 impl PhoneWrites {
     /// Holds every write from now on and forgets any earlier try, so [`Self::entered`] waits for
-    /// a new one.
+    /// a new one. The valve cannot see record bounds, so call it while the client is idle: a hold
+    /// that lands between two partial writes of one record splits that record on the wire.
     pub fn hold(&self) {
         let mut state = self.0.state();
         state.held = true;
@@ -365,16 +380,9 @@ impl PhoneWrites {
             .expect("the phone tried a write within the bound");
     }
 
-    /// Lets every write through again and wakes the one waiting.
+    /// Lets every write through again and wakes every one waiting.
     pub fn release(&self) {
-        let writer = {
-            let mut state = self.0.state();
-            state.held = false;
-            state.writer.take()
-        };
-        if let Some(writer) = writer {
-            writer.wake();
-        }
+        self.0.open();
     }
 }
 
@@ -400,6 +408,7 @@ impl PhoneStream {
 impl Drop for PhoneStream {
     fn drop(&mut self) {
         phones().retain(|(_, valve)| !Arc::ptr_eq(valve, &self.valve));
+        self.valve.open();
     }
 }
 
@@ -650,4 +659,53 @@ async fn reject(mut ws: WebSocketStream<TcpStream>) {
             reason: REJECT_REASON.into(),
         }))
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Wake;
+
+    use super::*;
+
+    /// Counts its wakes.
+    #[derive(Default)]
+    struct Counter(AtomicUsize);
+
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn release_wakes_a_held_write_and_a_held_flush_polled_by_two_tasks() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let tcp = TcpStream::connect(listener.local_addr().expect("addr"))
+            .await
+            .expect("connect");
+        let mut stream = PhoneStream::new(tcp);
+        let writes = PhoneWrites(stream.valve.clone());
+        writes.hold();
+
+        let (writer, flusher) = (Arc::new(Counter::default()), Arc::new(Counter::default()));
+        let writer_waker = Waker::from(writer.clone());
+        let flusher_waker = Waker::from(flusher.clone());
+        let write = Pin::new(&mut stream).poll_write(&mut Context::from_waker(&writer_waker), b"x");
+        assert!(write.is_pending(), "a held write waits");
+        let flush = Pin::new(&mut stream).poll_flush(&mut Context::from_waker(&flusher_waker));
+        assert!(flush.is_pending(), "a held flush waits");
+
+        writes.release();
+        assert_eq!(
+            writer.0.load(Ordering::SeqCst),
+            1,
+            "the held write was woken"
+        );
+        assert_eq!(
+            flusher.0.load(Ordering::SeqCst),
+            1,
+            "the held flush was woken"
+        );
+    }
 }
