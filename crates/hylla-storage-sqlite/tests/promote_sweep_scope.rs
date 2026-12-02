@@ -174,7 +174,7 @@ async fn embedding_rows(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId
         .await
         .query_row(
             "SELECT count(node_id), \
-             sum(CASE WHEN version_end IS NULL THEN 1 ELSE 0 END) \
+             sum(CASE WHEN snapshot_end IS NULL THEN 1 ELSE 0 END) \
              FROM node_embeddings \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
             (cols.kind, cols.artifact_id, cols.branch, id.as_str()),
@@ -190,7 +190,7 @@ async fn node_close(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId) ->
     second_conn(path)
         .await
         .query_row(
-            "SELECT version_end FROM nodes \
+            "SELECT snapshot_end FROM nodes \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
             (cols.kind, cols.artifact_id, cols.branch, id.as_str()),
             |row| row.get(0),
@@ -204,7 +204,7 @@ async fn open_node_rows(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId
         .query_row(
             "SELECT count(node_id) FROM nodes \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
-               AND node_id = ?4 AND version_end IS NULL",
+               AND node_id = ?4 AND snapshot_end IS NULL",
             (cols.kind, cols.artifact_id, cols.branch, id.as_str()),
             |row| row.get(0),
         )
@@ -258,9 +258,9 @@ async fn seed_orphan_close(
 ) {
     let closed = rows_written(
         conn,
-        "UPDATE nodes SET version_end = ?5 \
+        "UPDATE nodes SET snapshot_end = ?5 \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
-               AND node_id = ?4 AND version_end IS NULL \
+               AND node_id = ?4 AND snapshot_end IS NULL \
              RETURNING 1",
         (
             cols.kind,
@@ -284,9 +284,9 @@ async fn seed_embedding_close(
 ) {
     let closed = rows_written(
         conn,
-        "UPDATE node_embeddings SET version_end = ?5 \
+        "UPDATE node_embeddings SET snapshot_end = ?5 \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
-               AND node_id = ?4 AND version_end IS NULL \
+               AND node_id = ?4 AND snapshot_end IS NULL \
              RETURNING 1",
         (
             cols.kind,
@@ -789,15 +789,15 @@ async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
         // injects a post-candidate survivor for the verification read alone.
         conn.execute_batch(
             "CREATE TRIGGER reopen_closed_bystander_after_embedding_retirement
-             AFTER UPDATE OF version_end ON node_embeddings
-             WHEN OLD.version_end IS NULL AND NEW.version_end IS NOT NULL
+             AFTER UPDATE OF snapshot_end ON node_embeddings
+             WHEN OLD.snapshot_end IS NULL AND NEW.snapshot_end IS NOT NULL
              BEGIN
-               UPDATE node_embeddings SET version_end = NULL
+               UPDATE node_embeddings SET snapshot_end = NULL
                 WHERE scope_kind = OLD.scope_kind
                   AND artifact_id = OLD.artifact_id
                   AND branch = OLD.branch
                   AND node_id != OLD.node_id
-                  AND version_end IS NOT NULL;
+                  AND snapshot_end IS NOT NULL;
              END",
         )
         .expect("install post-candidate survivor trigger");

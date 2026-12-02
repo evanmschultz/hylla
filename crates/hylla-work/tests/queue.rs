@@ -4026,7 +4026,7 @@ fn store_content(dir: &tempfile::TempDir, id: &str, change: &str) {
     let changed = plain
         .execute(
             &format!(
-                "UPDATE nodes SET content = {change} WHERE node_id = ?1 AND version_end IS NULL"
+                "UPDATE nodes SET content = {change} WHERE node_id = ?1 AND snapshot_end IS NULL"
             ),
             [id],
         )
@@ -6664,7 +6664,7 @@ async fn a_bad_row_is_finished_by_its_holder_and_keeps_its_old_bytes() {
     let open_bytes = |plain: &rusqlite::Connection| -> String {
         plain
             .query_row(
-                "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
                 [bad.id.as_str()],
                 |row| row.get(0),
             )
@@ -6701,7 +6701,7 @@ async fn a_bad_row_is_finished_by_its_holder_and_keeps_its_old_bytes() {
         "control: these are the bytes that could not be read: {bytes}"
     );
     let mut closed_read = plain
-        .prepare("SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NOT NULL")
+        .prepare("SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NOT NULL")
         .expect("the read");
     let closed: Vec<String> = closed_read
         .query_map([bad.id.as_str()], |row| row.get(0))
@@ -6778,8 +6778,8 @@ fn open_edge_rows(dir: &tempfile::TempDir, id: &NodeId) -> Vec<(String, String, 
     let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain connection");
     let mut read = plain
         .prepare(
-            "SELECT from_id, to_id, relation_kind, version_start FROM edges
-             WHERE version_end IS NULL AND (from_id = ?1 OR to_id = ?1)
+            "SELECT from_id, to_id, relation_kind, snapshot_start FROM edges
+             WHERE snapshot_end IS NULL AND (from_id = ?1 OR to_id = ?1)
              ORDER BY from_id, to_id, relation_kind",
         )
         .expect("query");

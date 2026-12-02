@@ -396,7 +396,7 @@ pub enum SqliteError {
 
     /// A plain [`SqliteStorage::apply`] batch (the GENERAL write unit) carried
     /// TWO+ rows for ONE node/edge identity. The ordered
-    /// `ON CONFLICT (… version_start) DO UPDATE` upsert would resolve them as a
+    /// `ON CONFLICT (… snapshot_start) DO UPDATE` upsert would resolve them as a
     /// silent in-place clobber whose outcome depends on batch order — a
     /// `[V@c2 open, V[c2,c3) closed]` pair lands the identity with NO open row yet
     /// slips the per-row eviction re-add filter, stranding a dangling open
@@ -1124,7 +1124,7 @@ pub enum SqliteError {
     )]
     VectorSchemaPartialWg6 {
         /// Which piece(s) of the full WG6 shape the on-disk table lacks
-        /// (`version_end column`, `version_start in PRIMARY KEY`, …), for the
+        /// (`snapshot_end column`, `snapshot_start in PRIMARY KEY`, …), for the
         /// operator's migration decision.
         missing: String,
     },

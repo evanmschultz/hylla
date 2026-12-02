@@ -215,7 +215,7 @@ pub fn corrupt_open_node_row(db: &std::path::Path, node_id: &str) -> usize {
     conn.pragma_update(None, "ignore_check_constraints", true)
         .expect("turn CHECK enforcement off on this connection");
     conn.execute(
-        "UPDATE nodes SET structural_only = 2 WHERE node_id = ?1 AND version_end IS NULL",
+        "UPDATE nodes SET structural_only = 2 WHERE node_id = ?1 AND snapshot_end IS NULL",
         [node_id],
     )
     .expect("corrupt the open row")

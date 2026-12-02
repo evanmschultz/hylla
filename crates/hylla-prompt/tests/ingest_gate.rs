@@ -246,9 +246,9 @@ impl Fixture {
         let embeddings: Vec<String> = self
             .corpus
             .prepare(
-                "SELECT node_id, facet, version_start, version_end, hex(embedding) \
+                "SELECT node_id, facet, snapshot_start, snapshot_end, hex(embedding) \
                  FROM node_embeddings WHERE artifact_id = ?1 \
-                 ORDER BY node_id, facet, version_start",
+                 ORDER BY node_id, facet, snapshot_start",
             )
             .expect("prepare the embedding read")
             .query_map([self.artifact.artifact_id.as_str()], |row| {

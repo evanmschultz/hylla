@@ -132,9 +132,9 @@ fn vector_rows(path: &std::path::Path) -> Vec<(String, String, Vec<u8>)> {
 fn publication_rows(path: &std::path::Path) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
     let conn = inspect(path);
     [
-        "SELECT * FROM node_embeddings ORDER BY node_id,facet,version_start",
-        "SELECT * FROM work_embedding_coverage ORDER BY node_id,facet,version_start",
-        "SELECT node_id,version_start,version_end,embedding_rejected FROM nodes ORDER BY node_id,version_start",
+        "SELECT * FROM node_embeddings ORDER BY node_id,facet,snapshot_start",
+        "SELECT * FROM work_embedding_coverage ORDER BY node_id,facet,snapshot_start",
+        "SELECT node_id,snapshot_start,snapshot_end,embedding_rejected FROM nodes ORDER BY node_id,snapshot_start",
     ]
     .into_iter()
     .map(|sql| {
@@ -182,11 +182,11 @@ async fn late_result_state_fault_rolls_back_vectors_coverage_and_rejects_then_sa
          BEGIN
              SELECT CASE WHEN NEW.state = 'published'
                  AND EXISTS(SELECT 1 FROM node_embeddings WHERE node_id = '{first}'
-                     AND version_end IS NULL AND embedding = X'0000003F0000003F00000000')
-                 AND NOT EXISTS(SELECT 1 FROM node_embeddings WHERE node_id = '{second}' AND version_end IS NULL)
+                     AND snapshot_end IS NULL AND embedding = X'0000003F0000003F00000000')
+                 AND NOT EXISTS(SELECT 1 FROM node_embeddings WHERE node_id = '{second}' AND snapshot_end IS NULL)
                  AND EXISTS(SELECT 1 FROM work_embedding_coverage WHERE result_uuid = '{uuid}' AND node_id = '{first}')
                  AND NOT EXISTS(SELECT 1 FROM work_embedding_coverage WHERE node_id = '{second}')
-                 AND EXISTS(SELECT 1 FROM nodes WHERE node_id = '{second}' AND version_end IS NULL AND embedding_rejected = 1)
+                 AND EXISTS(SELECT 1 FROM nodes WHERE node_id = '{second}' AND snapshot_end IS NULL AND embedding_rejected = 1)
              THEN RAISE(ABORT, 'publication_owned_late_writes_observed')
              ELSE RAISE(ABORT, 'publication_owned_late_writes_missing') END;
          END;",
@@ -363,7 +363,7 @@ async fn publication_reopens_with_exact_vectors_coverage_and_idempotent_terminal
     }
     let conn = inspect(&path);
     let rows: Vec<(String,String,String,i64,String,String)> = conn.prepare(
-        "SELECT uuid,result_uuid,declaration_id,version_start,content_fingerprint,node_id FROM work_embedding_coverage ORDER BY node_id")
+        "SELECT uuid,result_uuid,declaration_id,snapshot_start,content_fingerprint,node_id FROM work_embedding_coverage ORDER BY node_id")
         .unwrap().query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)))
         .unwrap().collect::<Result<_,_>>().unwrap();
     assert_eq!(rows.len(), 2);

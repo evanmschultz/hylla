@@ -188,7 +188,7 @@ impl World {
     fn open_vector_rows(&self, node: &NodeId) -> i64 {
         self.conn()
             .query_row(
-                "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
+                "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND snapshot_end IS NULL",
                 [node.as_str()],
                 |row| row.get(0),
             )
@@ -202,7 +202,9 @@ impl World {
     /// Open vector facets of `node`, read from the file with a raw connection.
     fn facets(&self, node: &NodeId) -> BTreeSet<String> {
         self.conn()
-            .prepare("SELECT facet FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL")
+            .prepare(
+                "SELECT facet FROM node_embeddings WHERE node_id = ?1 AND snapshot_end IS NULL",
+            )
             .expect("setup: prepare the facet read")
             .query_map([node.as_str()], |row| row.get(0))
             .expect("setup: read vector facets")
