@@ -241,7 +241,7 @@ at both sites. D6/adapter-concurrency adjacency.
 
 ## AF21 · update_metadata content-anchor scope hardening (sol MAJOR-1 REFUTED — secondary note only, 2026-07-20)
 Sol's silent-clobber claim REFUTED by verifier + independent falsifier: WorkingAdvance CAS
-co-anchors version_start (StaleSeq checked FIRST) + region_hash inside ONE
+co-anchors the snapshot start (the Rust field `expected_snapshot_start`; its wire name is unchanged) (StaleSeq checked FIRST) + region_hash inside ONE
 TransactionBehavior::Immediate txn; seq monotonic per edit → concurrent same-version apply
 = typed StaleSeq, zero clobber. Retained hardening question (dev-ruled row): region_hash/
 content_fingerprint anchors only the CONTENT region — whether name/locator changes should

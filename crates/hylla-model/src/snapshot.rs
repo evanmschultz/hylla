@@ -218,8 +218,8 @@ impl Snapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotWindow {
     /// The snapshot at which this row became current.
-    // The wire names change to `snapshot_start` / `snapshot_end` in the next
-    // commit of this ticket; until then the serialized names stay as they were.
+    // The serialized keys stay `version_start` / `version_end`: the names
+    // clients and saved rows read.
     #[serde(rename = "version_start")]
     pub snapshot_start: Snapshot,
     /// The snapshot at which this row stopped being current, or `None` if it

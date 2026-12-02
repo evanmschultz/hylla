@@ -3826,8 +3826,8 @@ pub struct EmbeddingWrite {
     /// own window, so a summary write never supersedes the content vector.
     pub facet: EmbeddingFacet,
     /// Exact committed open-row lineage the embed input came from.
-    // The wire name changes to `expected_snapshot_start` in the next commit of
-    // this ticket; until then the serialized name stays as it was.
+    // The serialized key stays `expected_version_start`: saved and sent JSON
+    // read that name.
     #[serde(rename = "expected_version_start")]
     pub expected_snapshot_start: Snapshot,
     /// Exact structural/content anchor the embed input came from.
@@ -3973,6 +3973,28 @@ mod tests {
     fn _assert_arc_dyn_storage_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<std::sync::Arc<dyn Storage>>();
+    }
+
+    #[test]
+    fn embedding_write_keeps_its_expected_version_start_key() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/embedding-write", "main").expect("ref");
+        let write = EmbeddingWrite {
+            node_id: hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("f")
+                .build(),
+            facet: EmbeddingFacet::Content,
+            expected_snapshot_start: Snapshot::new(7),
+            expected_content_fingerprint: HashHex::parse("ef46db3751d8e999").expect("hash"),
+            outcome: EmbeddingOutcome::RejectedOverCap,
+        };
+        let value = serde_json::to_value(&write).expect("serialize");
+        let object = value.as_object().expect("object");
+        assert_eq!(object["expected_version_start"], 7);
+        assert!(!object.contains_key("expected_snapshot_start"));
+
+        let back: EmbeddingWrite = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(back, write);
     }
 
     #[test]
