@@ -48,7 +48,8 @@ pub use concept_group::{ConceptGroup, get_concept_group, get_concept_group_bound
 pub use flow_view::{
     DEFAULT_FLOW_EDGES_PER_NODE, DEFAULT_FLOW_HOPS, DEFAULT_FLOW_NODES, FlowBounds, FlowCappedHub,
     FlowEdge, FlowMode, FlowNode, FlowRequest, FlowSide, FlowTruncation, FlowView,
-    MAX_FLOW_EDGES_PER_NODE, MAX_FLOW_HOPS, MAX_FLOW_NODES, flow_view,
+    MAX_FLOW_EDGES_PER_NODE, MAX_FLOW_HOPS, MAX_FLOW_NODES, MAX_FLOW_WALKS, flow_view,
+    flow_view_at_head,
 };
 pub use folders::{
     FOLDER_CHIP_THRESHOLD, FilePlace, FolderChip, FolderGroups, chips, folder_groups, folder_level,
