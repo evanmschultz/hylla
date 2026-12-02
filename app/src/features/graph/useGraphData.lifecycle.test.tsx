@@ -54,6 +54,8 @@ function graphServer() {
   const pending = new Set<() => void>();
   let held: Phase | undefined;
   let failure: Phase | undefined;
+  let refusal: Phase | undefined;
+  let breakage: Phase | undefined;
   let head = HEAD;
   let view = VIEW;
   let activeHeads = 0;
@@ -108,6 +110,10 @@ function graphServer() {
     starts.push({ phase, at: Date.now() });
     const shouldFail = phase === failure;
     if (shouldFail) failure = undefined;
+    const shouldRefuse = phase === refusal;
+    if (shouldRefuse) refusal = undefined;
+    const shouldBreak = phase === breakage;
+    if (shouldBreak) breakage = undefined;
     if (phase === "head") {
       activeHeads += 1;
       maxActiveHeads = Math.max(maxActiveHeads, activeHeads);
@@ -132,6 +138,21 @@ function graphServer() {
         });
       }
       if (shouldFail) throw new TypeError("Connection lost");
+      if (shouldRefuse)
+        return new Response(JSON.stringify({ error: "the read failed" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      if (shouldBreak)
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"nodes":'));
+              controller.error(new TypeError("Connection lost"));
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
       return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -149,8 +170,18 @@ function graphServer() {
     hold(phase: Phase) {
       held = phase;
     },
+    /** The next call of `phase` loses its connection: the core is away. */
     failNext(phase: Phase) {
       failure = phase;
+    },
+    /** The core answers the next call of `phase` with its own error. */
+    refuseNext(phase: Phase) {
+      refusal = phase;
+    },
+    /** The core starts its answer to the next call of `phase`, then the
+     * stream breaks: the core was reached. */
+    breakNext(phase: Phase) {
+      breakage = phase;
     },
     change() {
       head = CHANGED_HEAD;
@@ -344,6 +375,79 @@ describe("useGraphData polling lifecycle over HTTP", () => {
       status: "ready",
       error: null,
     });
+  });
+
+  it("keeps a failed view read failed through a failed head read, and reads again only on Retry", async () => {
+    await mount();
+    server.change();
+    server.refuseNext("view");
+    await advance(POLL_INTERVAL_MS);
+    expect(server.count("view")).toBe(2);
+    expect(useGraphStore.getState()).toMatchObject({
+      head: CHANGED_HEAD,
+      status: "error",
+      failedRead: true,
+    });
+
+    server.failNext("head");
+    await advance(POLL_INTERVAL_MS);
+    expect(useGraphStore.getState()).toMatchObject({
+      status: "error",
+      failedRead: true,
+    });
+    await advance(POLL_INTERVAL_MS * 5);
+    expect(server.count("view")).toBe(2);
+
+    act(() => useGraphStore.getState().retry());
+    await advance(0);
+    expect(server.count("view")).toBe(3);
+    expect(useGraphStore.getState()).toMatchObject({
+      view: CHANGED_VIEW,
+      status: "ready",
+      error: null,
+    });
+  });
+
+  it("keeps a view read whose answer began and then broke failed, and reads again only on Retry", async () => {
+    await mount();
+    server.change();
+    server.breakNext("view");
+    await advance(POLL_INTERVAL_MS);
+    expect(server.count("view")).toBe(2);
+    expect(useGraphStore.getState()).toMatchObject({
+      head: CHANGED_HEAD,
+      status: "error",
+      failedRead: true,
+    });
+    await advance(POLL_INTERVAL_MS * 5);
+    expect(server.count("view")).toBe(2);
+
+    act(() => useGraphStore.getState().retry());
+    await advance(0);
+    expect(server.count("view")).toBe(3);
+    expect(useGraphStore.getState()).toMatchObject({
+      view: CHANGED_VIEW,
+      status: "ready",
+    });
+  });
+
+  it("records the head when a read that served a pick of its own scope fails, so no read follows by itself", async () => {
+    await mount();
+    server.change();
+    server.hold("view");
+    server.refuseNext("view");
+    await advance(POLL_INTERVAL_MS);
+    expect(server.count("view")).toBe(2);
+
+    act(() => useGraphStore.getState().pick(SCOPE));
+    await release();
+    expect(useGraphStore.getState()).toMatchObject({
+      head: CHANGED_HEAD,
+      status: "error",
+      failedRead: true,
+    });
+    await advance(POLL_INTERVAL_MS * 5);
+    expect(server.count("view")).toBe(2);
   });
 
   it("discards a held poll rejection after unmount without a store write", async () => {
