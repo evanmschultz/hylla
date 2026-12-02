@@ -1635,16 +1635,19 @@ function stepSetup(
     ["c", "f"],
   ] as const;
   const at = (id: string) => ids.indexOf(id);
-  const layout = levelLayout(
-    ids.map((id) => ({ id, width: 200, height: 50 })),
-    ends.map(([upper, lower], k) => ({
-      id: `e${k}`,
-      upper,
-      lower,
-      kind: "level" as const,
-    })),
-    { direction },
-  );
+  // Each call is a new layout of the same flow, as a board change brings.
+  const relayout = () =>
+    levelLayout(
+      ids.map((id) => ({ id, width: 200, height: 50 })),
+      ends.map(([upper, lower], k) => ({
+        id: `e${k}`,
+        upper,
+        lower,
+        kind: "level" as const,
+      })),
+      { direction },
+    );
+  const layout = relayout();
   const calls = {
     onNodeClick: vi.fn(),
     onNodeDoubleClick: vi.fn(),
@@ -1654,7 +1657,7 @@ function stepSetup(
     onClearSelection: vi.fn(),
     onBackgroundClick: vi.fn(),
   };
-  const view = render(
+  const element = (more: Partial<FlowSurfaceProps> = {}) => (
     <div style={{ width: 1200, height: 800 }}>
       <FlowSurface
         layout={layout}
@@ -1669,9 +1672,13 @@ function stepSetup(
         label="Board flow"
         {...calls}
         {...overrides}
+        {...more}
       />
-    </div>,
+    </div>
   );
+  const view = render(element());
+  const again = (more: Partial<FlowSurfaceProps>) =>
+    view.rerender(element(more));
   const box = (id: string) => {
     const el = view.container.querySelector<HTMLElement>(
       `[data-flow-node="${at(id)}"]`,
@@ -1688,7 +1695,7 @@ function stepSetup(
   const surface = screen.getByRole("region", { name: "Board flow" });
   const press = (key: string) =>
     fireEvent.keyDown(document.activeElement ?? surface, { key });
-  return { calls, view, box, column, surface, press };
+  return { calls, view, box, column, surface, press, again, relayout };
 }
 
 describe("FlowSurface arrow keys", () => {
@@ -1797,6 +1804,123 @@ describe("FlowSurface arrow keys", () => {
     expect(calls.onNodeClick).not.toHaveBeenCalled();
     expect(calls.onBackgroundClick).not.toHaveBeenCalled();
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("scrolls the open list by the wheel, and leaves the view where it is", () => {
+    const { view, surface, press } = stepSetup("RIGHT", { selected: "a" });
+    act(() => surface.focus());
+    press("ArrowRight");
+    const world = () =>
+      view.container.querySelector<HTMLElement>(".flow-world")?.style
+        .transform ?? "";
+    const before = world();
+    const [option] = screen.getAllByRole("option");
+    // Not prevented: the list scrolls as any scroller does.
+    expect(fireEvent.wheel(option, { deltaY: 40, deltaMode: 0 })).toBe(true);
+    runFrames();
+    expect(world()).toBe(before);
+    // At its end the wheel stops in the list: it never scrolls what is under it.
+    const rule = /\.flow-step-list\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
+    expect(rule).toMatch(/overscroll-behavior:\s*contain/);
+  });
+
+  it("places the list by its measured size, inside the view", () => {
+    // Names that wrap make the list far taller than one line a name.
+    const tall = { w: 320, h: 700 };
+    const proto = HTMLElement.prototype;
+    const own = (name: "offsetWidth" | "offsetHeight") =>
+      Object.getOwnPropertyDescriptor(proto, name);
+    const width = own("offsetWidth");
+    const height = own("offsetHeight");
+    const sized = (el: HTMLElement, v: number) =>
+      el.classList.contains("flow-step") ? v : 0;
+    Object.defineProperty(proto, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return sized(this, tall.w);
+      },
+    });
+    Object.defineProperty(proto, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return sized(this, tall.h);
+      },
+    });
+    try {
+      const { view, surface, press } = stepSetup("RIGHT", { selected: "a" });
+      act(() => surface.focus());
+      press("ArrowRight");
+      const list = view.container.querySelector<HTMLElement>(".flow-step");
+      const left = Number.parseFloat(list?.style.left ?? "");
+      const top = Number.parseFloat(list?.style.top ?? "");
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(left + tall.w).toBeLessThanOrEqual(1200);
+      expect(top + tall.h).toBeLessThanOrEqual(800);
+    } finally {
+      if (width) Object.defineProperty(proto, "offsetWidth", width);
+      if (height) Object.defineProperty(proto, "offsetHeight", height);
+    }
+  });
+
+  it("closes the list on a new layout and gives the keys back to its box, else to the surface", () => {
+    const { box, surface, press, again, relayout } = stepSetup("RIGHT", {
+      selected: "a",
+    });
+    act(() => surface.focus());
+    press("ArrowRight");
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    again({ layout: relayout() });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(box("a"));
+
+    // A new layout without the box: the surface takes the keys.
+    press("ArrowRight");
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    again({
+      layout: relayout(),
+      nodes: ["a", "b", "c", "d", "e", "f"].map((id) => ({
+        id: `new-${id}`,
+        title: `New ${id}`,
+      })),
+    });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(surface);
+  });
+
+  it("stays open on a press on its label or round its names", () => {
+    const { calls, view, surface, press } = stepSetup("RIGHT", {
+      selected: "a",
+    });
+    act(() => surface.focus());
+    press("ArrowRight");
+    const list = screen.getByRole("listbox");
+    const root = view.container.querySelector<HTMLElement>(".flow-step");
+    const label = view.container.querySelector<HTMLElement>(".flow-step-label");
+    if (root === null || label === null) throw new Error("no list");
+    // A press there keeps the keys in the list.
+    expect(fireEvent.mouseDown(label)).toBe(false);
+    expect(fireEvent.mouseDown(root)).toBe(false);
+    // Keys that move within the list's own frame keep it open.
+    fireEvent.blur(list, { relatedTarget: label });
+    expect(screen.getByRole("listbox")).toBe(list);
+    fireEvent.click(label);
+    expect(screen.getByRole("listbox")).toBe(list);
+    expect(calls.onNodeStep).not.toHaveBeenCalled();
+    expect(calls.onBackgroundClick).not.toHaveBeenCalled();
+  });
+
+  it("takes Left and Right inside the open list, so nothing else moves", () => {
+    const { calls, surface, press } = stepSetup("RIGHT", { selected: "a" });
+    act(() => surface.focus());
+    press("ArrowRight");
+    const list = screen.getByRole("listbox");
+    const active = list.getAttribute("aria-activedescendant");
+    expect(fireEvent.keyDown(list, { key: "ArrowLeft" })).toBe(false);
+    expect(fireEvent.keyDown(list, { key: "ArrowRight" })).toBe(false);
+    expect(screen.getByRole("listbox")).toBe(list);
+    expect(list.getAttribute("aria-activedescendant")).toBe(active);
+    expect(calls.onNodeStep).not.toHaveBeenCalled();
   });
 
   it("gives each name in the list a 44 px target, theme colours and nothing on hover", () => {

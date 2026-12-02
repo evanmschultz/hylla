@@ -3,8 +3,10 @@
  * of their names, in the order the step found them. It takes the keys as it
  * opens. Up and Down move through it, Home and End go to its ends, Enter or
  * a press on a name picks it, and Escape closes it; the surface gives the
- * keys back to the box it opened from. When the keys leave it, it closes.
- * Nothing happens on hover, and every colour is the theme's (flow.css).
+ * keys back to the box it opened from. Left and Right do nothing while it is
+ * open. A press anywhere in it keeps the keys in the list; when the keys
+ * leave it, it closes. The wheel scrolls it. Nothing happens on hover, and
+ * every colour is the theme's (flow.css).
  */
 import {
   type CSSProperties,
@@ -53,7 +55,20 @@ export function FlowStepList({
   });
   const last = names.length - 1;
   return (
-    <div ref={rootRef} className="flow-step" style={style}>
+    // biome-ignore lint/a11y/noStaticElementInteractions: a press here only keeps the keys in the listbox, which takes them.
+    <div
+      ref={rootRef}
+      className="flow-step"
+      style={style}
+      onMouseDown={(e) => {
+        e.preventDefault();
+      }}
+      onBlur={(e) => {
+        const next = e.relatedTarget;
+        if (next instanceof Node && e.currentTarget.contains(next)) return;
+        onClose(false);
+      }}
+    >
       <p id={labelId} className="flow-step-label">
         {label}
       </p>
@@ -82,6 +97,9 @@ export function FlowStepList({
             case " ":
               onPick(active);
               break;
+            case "ArrowLeft":
+            case "ArrowRight":
+              break;
             case "Escape":
               onClose(true);
               break;
@@ -90,11 +108,6 @@ export function FlowStepList({
           }
           e.preventDefault();
           e.stopPropagation();
-        }}
-        onBlur={(e) => {
-          const next = e.relatedTarget;
-          if (next instanceof Node && e.currentTarget.contains(next)) return;
-          onClose(false);
         }}
       >
         {names.map((name, place) => (
