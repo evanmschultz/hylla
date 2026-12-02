@@ -38,6 +38,17 @@ pub const GATE_FRESH_SECS: u64 = 14_400;
 /// File the worktrunk pre-start hook writes, naming the lane's build folder.
 pub const BUILD_FILE: &str = ".hylla/cargo-build.toml";
 
+/// File `lane prepare` writes beside `BUILD_FILE`, naming the Tauri crate's own build folder;
+/// `app/src-tauri/.cargo/config.toml` includes it.
+pub const TAURI_FILE: &str = ".hylla/cargo-tauri.toml";
+
+/// Worktrunk's project settings, which hold the hooks.
+pub const HOOK_FILE: &str = ".config/wt.toml";
+
+/// The pre-start hook key that claims a lane's build folder and writes `BUILD_FILE`, as
+/// `wt hook` names one hook of one source.
+pub const BUILD_HOOK: [&str; 2] = ["pre-start", "project:hylla-build"];
+
 /// Name prefix of every lane build folder; the rest is the worktree's folder name, lower case.
 pub const BUILD_PREFIX: &str = "hylla-build-";
 
