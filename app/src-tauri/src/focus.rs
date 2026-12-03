@@ -275,6 +275,12 @@ pub enum ReleaseError {
     /// AppKit could not be read, or read back something other than a regular
     /// app with a main menu.
     NotRegular(String),
+    /// The thread for the later tries could not start, so the app would stay
+    /// held.
+    NoThread {
+        identifier: String,
+        source: std::io::Error,
+    },
 }
 
 impl std::fmt::Display for ReleaseError {
@@ -282,6 +288,10 @@ impl std::fmt::Display for ReleaseError {
         match self {
             Self::Runtime(e) => write!(f, "the activation policy was not set: {e}"),
             Self::Native(why) | Self::NotRegular(why) => write!(f, "{why}"),
+            Self::NoThread { identifier, source } => write!(
+                f,
+                "focus: {identifier}: no thread to release the held app: {source}"
+            ),
         }
     }
 }
@@ -290,6 +300,7 @@ impl std::error::Error for ReleaseError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Runtime(e) => Some(e),
+            Self::NoThread { source, .. } => Some(source),
             Self::Native(_) | Self::NotRegular(_) => None,
         }
     }
@@ -524,10 +535,11 @@ fn release_position(attempt: u32) -> String {
 ///
 /// Setup runs inside AppKit's `applicationDidFinishLaunching`, right after tao
 /// held the app again there; under load AppKit refuses the switch in that same
-/// callback and reads back the held policy. So a read back of any policy but
-/// regular asks for another try, up to [`RELEASE_TRIES`] in all. Anything else
-/// that fails (AppKit unreadable, a regular app with no menu bar) fails at
-/// once.
+/// callback and reads back the held policy. So when AppKit answered and reads
+/// back any policy but regular, another try follows on a later turn, up to
+/// [`RELEASE_TRIES`] in all. Anything else that fails (the runtime could not
+/// be told, AppKit unreadable, a regular app with no menu bar) fails at once:
+/// no later turn mends it.
 pub fn try_release(app: &impl Release, identifier: &str, attempt: u32) -> Step {
     if may_activate(identifier) {
         return Step::Released(false);
@@ -536,8 +548,8 @@ pub fn try_release(app: &impl Release, identifier: &str, attempt: u32) -> Step {
         Ok(()) => return Step::Released(true),
         Err(e) => e,
     };
-    let not_regular = app.read_back().is_ok_and(|read| read.policy != 0);
-    if !not_regular {
+    let answered = matches!(failed, ReleaseError::Native(_) | ReleaseError::NotRegular(_));
+    if !answered || !app.read_back().is_ok_and(|read| read.policy != 0) {
         return Step::Failed(failed);
     }
     let tries = attempt + 1;
@@ -566,76 +578,127 @@ fn release_once(app: &impl Release, identifier: &str, position: &str) -> Result<
     Ok(())
 }
 
-/// Makes a build [`hold_at_launch`] held a regular app again. Call first thing
-/// in setup, before any window shows (config windows are created hidden just
-/// before setup). When AppKit still reads back the held policy, setup goes on
-/// and a helper thread posts each later try to the main thread; once
-/// [`RELEASE_TRIES`] are spent it logs why and calls `end`, which must end the
-/// app with a non-zero status.
+/// Starts making a build [`hold_at_launch`] held a regular app again. Call
+/// first thing in setup, before any window shows (config windows are created
+/// hidden just before setup). Setup makes the first try. When AppKit still
+/// reads back a held policy, setup goes on and a helper thread posts each
+/// later try to the main thread, so the release may come on a later run-loop
+/// turn, after setup has returned. Once [`RELEASE_TRIES`] are spent it logs
+/// why and calls `end`, which must end the app with a non-zero status.
 ///
 /// # Errors
-/// Setup's try failed in a way no later try can mend.
+/// Setup's try failed in a way no later try can mend, or the thread for the
+/// later tries could not start.
 pub fn release_after_launch<R: tauri::Runtime>(
     app: &tauri::App<R>,
     identifier: &str,
     end: fn(&tauri::AppHandle<R>),
 ) -> Result<(), ReleaseError> {
-    match try_release(&AppKit, identifier, 0) {
+    settle_in_setup(try_release(&AppKit, identifier, 0), identifier, || {
+        let later = MainLoop {
+            handle: app.handle().clone(),
+            identifier: identifier.to_owned(),
+            end,
+        };
+        std::thread::Builder::new()
+            .name("focus-release".to_owned())
+            .spawn(move || retry_on_later_turns(&later))
+            .map(drop)
+    })
+}
+
+/// What setup's try leaves for setup: done, failed, or the later tries
+/// started by `start_later_tries`. A held app with no way to try again would
+/// stay held, so a failed start fails setup.
+fn settle_in_setup(
+    step: Step,
+    identifier: &str,
+    start_later_tries: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), ReleaseError> {
+    match step {
         Step::Released(_) => Ok(()),
         Step::Failed(e) => Err(e),
-        Step::Retry => {
-            retry_on_later_turns(app.handle().clone(), identifier.to_owned(), end);
-            Ok(())
+        Step::Retry => start_later_tries().map_err(|e| ReleaseError::NoThread {
+            identifier: identifier.to_owned(),
+            source: e,
+        }),
+    }
+}
+
+/// The two edges of the later tries: the wait between two of them, and one
+/// try posted onto the main loop. A trait, so the same
+/// [`retry_on_later_turns`] runs in the app and in the unit tests.
+trait LaterTurns {
+    /// Waits before the next try, never on the main thread.
+    fn wait(&self);
+    /// Runs try `attempt` on a later turn of the main loop and hands back
+    /// whether it asks for another. `None` when the main loop has ended: the
+    /// app is quitting, the try never ran and nothing is left to release.
+    fn try_on_main(&self, attempt: u32) -> Option<bool>;
+}
+
+/// The later tries, after setup's: each waits, then runs on the main loop,
+/// until one releases the app or ends it, or the main loop is gone.
+fn retry_on_later_turns(turns: &impl LaterTurns) {
+    for attempt in 1..RELEASE_TRIES {
+        turns.wait();
+        if turns.try_on_main(attempt) != Some(true) {
+            return;
         }
     }
 }
 
-/// The thin shell around [`try_release`]: the wait runs here, each try on the
-/// main thread. Posted from this thread, a try runs on a later turn of the
-/// event loop, after the launch has finished.
-fn retry_on_later_turns<R: tauri::Runtime>(
+/// One later try, on the main thread. A try that fails logs why and hands
+/// the error to `end`. Returns whether to try again.
+fn later_try(
+    app: &impl Release,
+    identifier: &str,
+    attempt: u32,
+    end: impl FnOnce(ReleaseError),
+) -> bool {
+    match try_release(app, identifier, attempt) {
+        Step::Retry => true,
+        Step::Released(_) => false,
+        Step::Failed(e) => {
+            log::error!("focus: {identifier}: the held app could not be released: {e}");
+            eprintln!("focus: {identifier}: the held app could not be released: {e}");
+            end(e);
+            false
+        }
+    }
+}
+
+/// The app's own main loop: the wait runs on the helper thread, each try is
+/// posted to the main thread and runs there on a later turn of the event loop.
+struct MainLoop<R: tauri::Runtime> {
     handle: tauri::AppHandle<R>,
     identifier: String,
     end: fn(&tauri::AppHandle<R>),
-) {
-    let (on_spawn_failure, id_on_spawn_failure) = (handle.clone(), identifier.clone());
-    let spawned = std::thread::Builder::new()
-        .name("focus-release".to_owned())
-        .spawn(move || {
-            for attempt in 1..RELEASE_TRIES {
-                std::thread::sleep(RELEASE_GAP);
-                let (done, finished) = std::sync::mpsc::sync_channel(1);
-                let on_main = handle.clone();
-                let id = identifier.clone();
-                let posted = handle.run_on_main_thread(move || {
-                    let step = try_release(&AppKit, &id, attempt);
-                    let more = matches!(step, Step::Retry);
-                    if let Step::Failed(e) = step {
-                        log::error!("focus: {id}: the held app could not be released: {e}");
-                        eprintln!("focus: {id}: the held app could not be released: {e}");
-                        end(&on_main);
-                    }
-                    let _ = done.send(more); // WHY: a gone receiver means the thread already left.
-                });
-                // An error, or a try dropped unrun, means the event loop has
-                // ended: the app is quitting and nothing is left to release.
-                if posted.is_err() || !finished.recv().unwrap_or(false) {
-                    return;
-                }
-            }
-        });
-    if let Err(e) = spawned {
-        let id = id_on_spawn_failure;
-        log::error!("focus: {id}: no thread to release the held app: {e}");
-        eprintln!("focus: {id}: no thread to release the held app: {e}");
-        end(&on_spawn_failure);
+}
+
+impl<R: tauri::Runtime> LaterTurns for MainLoop<R> {
+    fn wait(&self) {
+        std::thread::sleep(RELEASE_GAP);
+    }
+
+    fn try_on_main(&self, attempt: u32) -> Option<bool> {
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        let (on_main, id, end) = (self.handle.clone(), self.identifier.clone(), self.end);
+        self.handle
+            .run_on_main_thread(move || {
+                let more = later_try(&AppKit, &id, attempt, |_| end(&on_main));
+                let _ = done.send(more); // WHY: a gone receiver means the thread already left.
+            })
+            .ok()?;
+        // A try dropped unrun means the event loop has ended.
+        finished.recv().ok()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::path::{Path, PathBuf};
 
     const LANE: &str = "app.hylla.test.carddrop";
@@ -750,19 +813,86 @@ mod tests {
         }
     }
 
-    /// What the shell does, with no thread and no wait: setup's try, then each
-    /// later one while [`try_release`] asks for it. Returns the outcome and
-    /// the number of tries.
-    fn release(app: &Held, identifier: &str) -> (Result<bool, ReleaseError>, u32) {
-        let mut attempt = 0;
-        loop {
-            match try_release(app, identifier, attempt) {
-                Step::Released(held) => return (Ok(held), attempt + 1),
-                Step::Failed(e) => return (Err(e), attempt + 1),
-                Step::Retry => attempt += 1,
+    /// The later tries' two edges with no thread and no clock: each wait is
+    /// counted and returns at once, each try runs at once on this thread
+    /// through [`later_try`], and with `gone_after` the main loop is gone
+    /// once that many tries have run. `end` keeps each error it is handed.
+    struct Turns<'a> {
+        app: &'a Held,
+        identifier: &'a str,
+        gone_after: Option<u32>,
+        waits: Cell<u32>,
+        tries: Cell<u32>,
+        last: Cell<Option<bool>>,
+        ended: RefCell<Vec<ReleaseError>>,
+    }
+
+    impl<'a> Turns<'a> {
+        fn new(app: &'a Held, identifier: &'a str, gone_after: Option<u32>) -> Self {
+            Self {
+                app,
+                identifier,
+                gone_after,
+                waits: Cell::new(0),
+                tries: Cell::new(0),
+                last: Cell::new(None),
+                ended: RefCell::new(Vec::new()),
             }
-            assert!(attempt < RELEASE_TRIES, "asked for a try past the bound");
         }
+    }
+
+    impl LaterTurns for Turns<'_> {
+        fn wait(&self) {
+            self.waits.set(self.waits.get() + 1);
+        }
+
+        fn try_on_main(&self, attempt: u32) -> Option<bool> {
+            assert!(attempt < RELEASE_TRIES, "asked for a try past the bound");
+            if self.gone_after.is_some_and(|n| self.tries.get() >= n) {
+                return None;
+            }
+            self.tries.set(self.tries.get() + 1);
+            let more = later_try(self.app, self.identifier, attempt, |e| {
+                self.ended.borrow_mut().push(e);
+            });
+            self.last.set(Some(more));
+            Some(more)
+        }
+    }
+
+    /// A release as the app runs it: setup's try through
+    /// [`settle_in_setup`], then [`retry_on_later_turns`] on `turns`, at
+    /// once on this thread. Returns setup's result: whether the build was
+    /// held at all.
+    fn run(turns: &Turns<'_>) -> Result<bool, ReleaseError> {
+        let step = try_release(turns.app, turns.identifier, 0);
+        let held = !matches!(step, Step::Released(false));
+        settle_in_setup(step, turns.identifier, || {
+            retry_on_later_turns(turns);
+            Ok(())
+        })
+        .map(|()| held)
+    }
+
+    /// The outcome of a whole release and its number of tries, setup's
+    /// included. A later failure is what `end` was handed, once.
+    fn release(app: &Held, identifier: &str) -> (Result<bool, ReleaseError>, u32) {
+        let turns = Turns::new(app, identifier, None);
+        let held = match run(&turns) {
+            Ok(held) => held,
+            Err(e) => return (Err(e), 1),
+        };
+        let later = turns.tries.get();
+        assert_eq!(turns.waits.get(), later, "one wait before each later try");
+        let mut ended = turns.ended.take();
+        assert!(ended.len() <= 1, "end called {} times", ended.len());
+        let outcome = match (ended.pop(), turns.last.get()) {
+            (Some(e), _) => Err(e),
+            (None, None) => Ok(held),
+            (None, Some(false)) => Ok(true),
+            (None, Some(true)) => panic!("the later tries stopped with one still asked for"),
+        };
+        (outcome, 1 + later)
     }
 
     fn released(app: &Held, identifier: &str) -> Result<bool, ReleaseError> {
@@ -1106,6 +1236,87 @@ mod tests {
                 1
             };
             assert_eq!(tries, want, "{name}");
+        }
+    }
+
+    /// A try that fails while AppKit reads back a held policy is tried again
+    /// only when AppKit answered: a runtime that could not be told fails at
+    /// once.
+    #[test]
+    fn only_a_refusal_appkit_answered_is_tried_again() {
+        let app = Held {
+            fail_now: true,
+            read: Some(Ok(HELD_WITH_MENU)),
+            ..Held::default()
+        };
+        let (outcome, tries) = release(&app, LANE);
+        assert!(matches!(outcome, Err(ReleaseError::Runtime(_))), "{outcome:?}");
+        assert_eq!(tries, 1);
+    }
+
+    /// The later tries end quietly once the main loop is gone, and a later
+    /// try that fails in a way no turn mends ends the app once.
+    #[test]
+    fn the_later_tries_end_with_the_main_loop_or_a_lasting_failure() {
+        let gone = Held {
+            read: Some(Ok(HELD_WITH_MENU)),
+            native_accepted: Some(true),
+            ..Held::default()
+        };
+        let turns = Turns::new(&gone, LANE, Some(2));
+        run(&turns).expect("setup goes on while the later tries run");
+        assert_eq!(turns.tries.get(), 2, "the main loop is gone");
+        assert_eq!(turns.waits.get(), 3, "a wait before each post");
+        assert!(turns.ended.borrow().is_empty(), "a gone main loop ends nothing");
+        assert_eq!(gone.positions.borrow().len(), 3);
+
+        let lasting = Held::default();
+        lasting.answers.borrow_mut().extend([
+            (false, HELD_WITH_MENU),
+            (
+                true,
+                ReadBack {
+                    policy: 0,
+                    menu_items: None,
+                },
+            ),
+        ]);
+        let (outcome, tries) = release(&lasting, LANE);
+        assert!(matches!(outcome, Err(ReleaseError::NotRegular(_))), "{outcome:?}");
+        assert_eq!(tries, 2);
+    }
+
+    /// Setup's try settles setup: done, failed, or the later tries started.
+    /// A held app whose later tries cannot start fails setup.
+    #[test]
+    fn setup_fails_when_the_later_tries_cannot_start() {
+        for (name, step, start, want_started, want) in [
+            ("released", Step::Released(true), Ok(()), false, Ok(())),
+            (
+                "failed",
+                Step::Failed(ReleaseError::NotRegular("lasting".to_owned())),
+                Ok(()),
+                false,
+                Err("lasting".to_owned()),
+            ),
+            ("retry", Step::Retry, Ok(()), true, Ok(())),
+            (
+                "no thread",
+                Step::Retry,
+                Err(std::io::Error::other("no threads left")),
+                true,
+                Err(format!(
+                    "focus: {LANE}: no thread to release the held app: no threads left"
+                )),
+            ),
+        ] {
+            let started = Cell::new(false);
+            let got = settle_in_setup(step, LANE, || {
+                started.set(true);
+                start
+            });
+            assert_eq!(started.get(), want_started, "{name}");
+            assert_eq!(got.map_err(|e| e.to_string()), want, "{name}");
         }
     }
 

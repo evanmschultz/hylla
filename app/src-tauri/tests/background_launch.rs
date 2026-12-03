@@ -72,6 +72,8 @@ fn native_policy_forwarding_rejects_unrelated_and_malformed_content() {
         valid.replace("release-in-setup", "release-retry"),
         valid.replace("release-in-setup", "release-retry attempt=0"),
         valid.replace("release-in-setup", "release-retry attempt=SECRET"),
+        valid.replace("release-in-setup", "release-retry attempt=+01"),
+        valid.replace("release-in-setup", "release-retry attempt=007"),
         valid.replace("Regular", "Unknown"),
         valid.replace("accepted=true", "accepted=1"),
         valid.replace("main_thread=true", "main_thread=yes"),
