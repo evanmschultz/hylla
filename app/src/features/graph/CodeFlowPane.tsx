@@ -26,8 +26,12 @@
  *
  * The flow reads again when the graph's head moves. With no scope yet, or
  * no node picked, one line says so and nothing is read.
+ *
+ * The strip under a narrow drawing offers to open the selected box's source,
+ * as the info box does, when the node is part of a file.
  */
 
+import { Button } from "@/components/ui/button";
 import { CodeFlowModeChoice } from "@/features/flow/CodeFlowModeChoice";
 import {
   FlowPane,
@@ -62,6 +66,7 @@ import {
 } from "react";
 import { useGraphStore } from "./store";
 import { useGraphFlowDirection, useGraphFlowMode } from "./useGraphPaneLayout";
+import { useNodeSourceAction } from "./useOpenNodeSource";
 
 export const PICK_A_NODE =
   "Pick a node to trace its flow: search for it, or pick it in the Graph layout.";
@@ -141,6 +146,77 @@ export const CODE_FLOW_MAPPING: FlowMapping<CodeFlowAnswer> = {
 
 /** How far the flow walks each way. */
 const HOPS = 1;
+
+/**
+ * The strip's Open source for the selected box: the info box's offer, its
+ * states and its words, shown once the node's detail says it is part of a
+ * file.
+ */
+function StripOpenSource({
+  id,
+  client,
+}: {
+  readonly id: string;
+  readonly client?: HyllaClient;
+}): ReactElement | null {
+  const scope = useGraphStore((s) => s.scope);
+  const source = useNodeSourceAction(id, client);
+  const offered = source.open !== null;
+  /** Whether the node is part of a file, with the node and scope read. */
+  const [file, setFile] = useState<{
+    for: string;
+    scope: Scope;
+    has: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!offered || scope === null) return;
+    let current = true;
+    (client ?? createHyllaClient()).nodeDetail(scope, id).then(
+      (detail) => {
+        if (current)
+          setFile({ for: id, scope, has: detail.node.core.locator !== null });
+      },
+      // Nothing is offered for a node whose detail cannot be read; the info
+      // box says why.
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [offered, scope, id, client]);
+  if (
+    source.open === null ||
+    file === null ||
+    file.for !== id ||
+    file.scope !== scope ||
+    !file.has
+  )
+    return null;
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="touch"
+        onClick={source.open}
+        disabled={source.note?.refused === true}
+        className="motion-reduce:transition-none"
+        data-testid="flow-strip-open-source"
+      >
+        Open source
+      </Button>
+      {source.note !== null && (
+        <p
+          role="status"
+          className="basis-full text-small text-muted-foreground"
+          data-testid="flow-strip-no-source"
+        >
+          {source.note.words}
+        </p>
+      )}
+    </>
+  );
+}
 
 export function CodeFlowPane({
   client,
@@ -250,6 +326,10 @@ export function CodeFlowPane({
     },
     [select],
   );
+  const stripAction = useCallback(
+    (id: string) => <StripOpenSource id={id} client={client} />,
+    [client],
+  );
 
   // A new focus is drawn at its own home once its read is in, so the room
   // asks no move of the drawing it replaces: the pane is told of the room
@@ -289,6 +369,7 @@ export function CodeFlowPane({
           selected={selection}
           room={paneRoom}
           onGoInChange={onGoInChange}
+          stripAction={stripAction}
           choices={
             <CodeFlowModeChoice value={mode} onChange={setMode} touch={touch} />
           }
