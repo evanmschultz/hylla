@@ -47,8 +47,8 @@
 //! with members) writes nothing. The audit gets one `leftover-freed` line for each free, with the
 //! run, its slot, the kind of proof and the readings, and one `leftover-check-failed` line the
 //! first time a check of a run fails, a held output or hold file, a replaced one and a probe that
-//! failed among them, and one more when a later check finds a cause only the attested reconcile
-//! lifts. A probe that failed is read again at each tick, and a later read may pass. A lock whose
+//! failed among them, and one more when a later check refuses the rest-of-proof reading with
+//! `Rest(Short::Attest)`, which only the attested reconcile lifts. A probe that failed is read again at each tick, and a later read may pass. A lock whose
 //! line is gone is recorded free; a replacement lock on the slot is never touched, and nothing is
 //! ever signalled. A process that left the run's group is seen while it keeps the child's stdout,
 //! since that stdout carries the lock the service took on the output file, and while it keeps the
@@ -65,8 +65,8 @@
 //! its holder's runs are refused until the run's claim is freed.
 
 use super::console::{
-    FreeFailed, assess, assess_claim, group_kept, kept_of, output_kept, rest_of_proof,
-    run_wide_claim, without_hold_file,
+    FreeFailed, Refused, Short, assess_claim_read, assess_read, group_kept, kept_of, output_kept,
+    rest_of_proof, run_wide_claim, without_hold_file,
 };
 use super::*;
 
@@ -165,11 +165,10 @@ impl Shared {
                 return;
             }
         }
-        let plan = match assess_claim(self, inner, &meta, false) {
+        let plan = match assess_claim_read(self, inner, &meta, false) {
             Ok(plan) => plan,
             Err(why) => {
-                let attest = attest_only(self, inner, &meta);
-                self.leftover_failed(inner, id, "refused", &why, attest);
+                self.refused(inner, id, why);
                 return;
             }
         };
@@ -302,11 +301,10 @@ impl Shared {
                 }
             }
         }
-        let plan = match assess(self, inner, &meta, false) {
+        let plan = match assess_read(self, inner, &meta, false) {
             Ok(plan) => plan,
             Err(why) => {
-                let attest = attest_only(self, inner, &meta);
-                self.leftover_failed(inner, id, "refused", &why, attest);
+                self.refused(inner, id, why);
                 return;
             }
         };
@@ -357,6 +355,20 @@ impl Shared {
         }
     }
 
+    /// Audits that the plain proof refused run `id`'s claim with `why`, in the words of the check
+    /// that refused. It is marked as a cause only the attested reconcile lifts when that check is
+    /// the rest of the proof and it reads so ([`Short::Attest`]), so words and mark come from one
+    /// reading of the hold or output file. A check that refused before the rest of the proof keeps
+    /// its own words, unmarked, though the rest might read so too.
+    fn refused(&self, inner: &mut Inner, id: RunId, why: Refused) {
+        match why {
+            Refused::Rest(Short::Attest(why)) => {
+                self.leftover_failed(inner, id, "refused", &why, true)
+            }
+            why => self.leftover_failed(inner, id, "refused", &why.why(), false),
+        }
+    }
+
     /// Audits that a tick's check of leftover run `id` failed at `step` with `why`, the first
     /// time only; the run stays a candidate, so a cause that passes lets a later tick free it. A
     /// cause only the attested reconcile lifts (`attest`) gets its own line once, even after an
@@ -390,12 +402,8 @@ fn started_without_hold(shared: &Shared, inner: &Inner, meta: &Meta) -> bool {
 /// proof, or its output or hold file is not shown to be the one its child got.
 pub(super) fn attest_only(shared: &Shared, inner: &Inner, meta: &Meta) -> bool {
     let output = inner.store.output_path(meta.id);
-    kept_of(inner, meta, &output).is_some_and(|kept| {
-        matches!(
-            rest_of_proof(shared, meta.id, kept),
-            Err(super::console::Short::Attest(_))
-        )
-    })
+    kept_of(inner, meta, &output)
+        .is_some_and(|kept| matches!(rest_of_proof(shared, meta.id, kept), Err(Short::Attest(_))))
 }
 
 /// Whether the tick may still free run `meta`'s claim on its own: its plain proof applies, and no
