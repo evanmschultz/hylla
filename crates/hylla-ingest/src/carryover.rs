@@ -8,13 +8,16 @@
 //! "Changed" is a node that is new, whose own bytes changed (its kind, name,
 //! text, file, own span hash or calls out of the graph), whose surrounding
 //! text changed (all text directly above it back to a blank line, the raw
-//! bytes of a range no piece of its own holds, the header of its container),
-//! or whose own dependencies are not the ones it had: a summary built from a
-//! callee that is gone describes a call that is not there. A node that only
-//! moved in its file, or whose file changed elsewhere, says what it said
-//! before, so it seeds nothing; the keep step still writes its row with its
-//! new place, because it compares whole rows. When unsure it seeds: a missed
-//! seed is a stale summary, an extra one only costs time.
+//! bytes of a range no piece of its own holds, the head of each container
+//! that holds it), whose own dependencies are not the ones it had (a summary
+//! built from a callee that is gone describes a call that is not there), or
+//! that spells, in the same file, the name of something that changed there
+//! (a constant, a type, a macro, an import, a callee no edge reaches). A
+//! node that only moved in its file, or whose file changed elsewhere, says
+//! what it said before, so it seeds nothing; the keep step still writes its
+//! row with its new place, because it compares whole rows. When unsure it
+//! seeds: a missed seed is a stale summary, an extra one only costs time.
+//! Only the files whose raw bytes changed are read around their nodes.
 //! "Depends on" is [`Edge::is_dependency_ordering`] plus containment: a
 //! container's summary accumulates from its children, which is what carries
 //! staleness up to the artifact node.
@@ -105,8 +108,11 @@ fn dependencies<'a>(
 /// ruling: editing only the doc comment changes the item, and attributes and
 /// decorators say what it is too); the raw bytes of its range when it holds
 /// no content and no piece of its own tiles it (a markdown section, a marker),
-/// which its normalized span hash reads past; and the header of the container
-/// that holds it (an impl's bounds, a class's base). Where the pieces do not
+/// which its normalized span hash reads past; and the head of each container
+/// that holds it, out to the outermost ([`Side::head`]: the container's
+/// leading block and its header, so an attribute added above an impl, a
+/// decorator above a class, a `#[cfg]` on an enclosing module, an impl's
+/// bounds or a class's base all reach each member). Where the pieces do not
 /// hold its file's text (a markdown file, a file that is not UTF-8), any
 /// change to the file's raw bytes seeds it: a missed seed is a stale summary,
 /// an extra one only costs time.
@@ -172,21 +178,43 @@ fn own_bytes_changed<'a>(
     {
         return true;
     }
-    match (before_side.header(&before.id), after_side.header(&after.id)) {
+    let (old_holders, new_holders) = (
+        before_side.holders(&before.id),
+        after_side.holders(&after.id),
+    );
+    old_holders.len() != new_holders.len()
+        || old_holders
+            .iter()
+            .zip(&new_holders)
+            .any(|(old, new)| head_changed(before_side, old, after_side, new, same))
+}
+
+/// Whether the head of the container `after` ([`Side::head`]) differs from
+/// that of `before`.
+fn head_changed<'a>(
+    before_side: &'a Side<'a>,
+    before: &'a NodeCore,
+    after_side: &'a Side<'a>,
+    after: &'a NodeCore,
+    same: &mut SameBytes<'a>,
+) -> bool {
+    match (before_side.head(before), after_side.head(after)) {
         (None, None) => false,
-        (Some((old_file, old_text, old_header)), Some((new_file, new_text, new_header))) => !same
+        (Some((old_file, old_text, old_head)), Some((new_file, new_text, new_head))) => !same
             .bytes(
                 (old_file, old_text),
-                old_header,
+                old_head,
                 (new_file, new_text),
-                new_header,
+                new_head,
             ),
         _ => true,
     }
 }
 
-/// One side's nodes as the files they tile: what [`own_bytes_changed`]
-/// reads around a node.
+/// One side's nodes in the files whose raw bytes changed, as the files they
+/// tile: what [`own_bytes_changed`] and [`seed_by_name`] read around a
+/// node. A file whose raw bytes are the same on both sides has no node here:
+/// none of its nodes can have changed around it.
 struct Side<'a> {
     /// Each file's pieces: the located nodes holding the exact text of their
     /// range. A file's text is stitched from them on first use, so only the
@@ -201,6 +229,8 @@ struct Side<'a> {
     /// The nodes whose bytes their own pieces tile: a change inside one
     /// reaches it through its pieces.
     tiled: HashSet<&'a NodeId>,
+    /// Each container's members, the inverse of `container`.
+    members: HashMap<&'a NodeId, Vec<&'a NodeCore>>,
 }
 
 /// A container's items, by where each starts, in order, and its header once
@@ -212,11 +242,22 @@ type Items = (Vec<u64>, OnceCell<Option<(usize, usize)>>);
 type Piece<'a> = (u64, u64, &'a NodeId, &'a str);
 
 impl<'a> Side<'a> {
-    fn of(nodes: impl Iterator<Item = &'a Node>, edges: &'a [Edge]) -> Self {
+    /// The side of `nodes` and `edges` in `files` alone.
+    fn of(
+        nodes: impl Iterator<Item = &'a Node>,
+        edges: &'a [Edge],
+        files: &HashSet<&'a Utf8Path>,
+    ) -> Self {
         let mut by_id: HashMap<&'a NodeId, &'a NodeCore> = HashMap::new();
         let mut pieces: HashMap<&'a Utf8Path, (Vec<Piece<'a>>, OnceCell<FileText>)> =
             HashMap::new();
-        for node in nodes {
+        let in_files = |node: &&'a Node| {
+            node.core
+                .locator
+                .as_ref()
+                .is_some_and(|at| files.contains(at.file_path.as_path()))
+        };
+        for node in nodes.filter(in_files) {
             by_id.insert(&node.core.id, &node.core);
             let (Some(at), Some(text)) = (node.core.locator.as_ref(), node.core.content.as_deref())
             else {
@@ -243,10 +284,13 @@ impl<'a> Side<'a> {
             if edge.span.is_none() {
                 continue;
             }
-            tiled.insert(&edge.from);
             let (Some(&holder), Some(&item)) = (by_id.get(&edge.from), by_id.get(&edge.to)) else {
+                if by_id.contains_key(&edge.from) {
+                    tiled.insert(&edge.from);
+                }
                 continue;
             };
+            tiled.insert(&edge.from);
             let (Some(outer), Some(inner)) = (holder.locator.as_ref(), item.locator.as_ref())
             else {
                 continue;
@@ -278,11 +322,18 @@ impl<'a> Side<'a> {
         for (starts, _) in items.values_mut() {
             starts.sort_unstable();
         }
+        let mut members: HashMap<&'a NodeId, Vec<&'a NodeCore>> = HashMap::new();
+        for (&item, holder) in &container {
+            if let Some(&item) = by_id.get(item) {
+                members.entry(&holder.id).or_default().push(item);
+            }
+        }
         Self {
             pieces,
             container,
             items,
             tiled,
+            members,
         }
     }
 
@@ -292,15 +343,32 @@ impl<'a> Side<'a> {
         Some(text.get_or_init(|| FileText::stitch(pieces)))
     }
 
-    /// The header of the container holding `id` ([`FileText::header`]): its
-    /// file, the file's text, and the header's range in it.
-    fn header(&self, id: &NodeId) -> Option<(&'a Utf8Path, &FileText, (usize, usize))> {
-        let holder = *self.container.get(id)?;
+    /// The containers holding `id`, the direct one first, out to the
+    /// outermost one that is no file holder.
+    fn holders(&self, id: &NodeId) -> Vec<&'a NodeCore> {
+        let mut out: Vec<&'a NodeCore> = Vec::new();
+        let mut at = id;
+        while let Some(&holder) = self.container.get(at) {
+            // Two nodes holding each other over one range would loop.
+            if out.iter().any(|seen| seen.id == holder.id) {
+                break;
+            }
+            out.push(holder);
+            at = &holder.id;
+        }
+        out
+    }
+
+    /// The head of the container `holder`: its leading block, from where
+    /// that begins (so the attributes and decorators above it count), to the
+    /// end of its header ([`FileText::header`]). Its file, the file's text,
+    /// and the head's range in it.
+    fn head(&self, holder: &'a NodeCore) -> Option<(&'a Utf8Path, &FileText, (usize, usize))> {
         let at = holder.locator.as_ref()?;
         let text = self.text(&at.file_path)?;
         let (starts, header) = self.items.get(&holder.id)?;
-        let range = (*header.get_or_init(|| text.header(at, starts)))?;
-        Some((at.file_path.as_path(), text, range))
+        let (start, end) = (*header.get_or_init(|| text.header(at, starts)))?;
+        Some((at.file_path.as_path(), text, (text.block_start(start), end)))
     }
 }
 
@@ -457,6 +525,417 @@ impl<'a> SameBytes<'a> {
     }
 }
 
+/// Each file whose raw bytes differ between the two sides, or that only one
+/// side holds: the files [`Side`] reads. A file whose raw bytes are the
+/// same holds every byte it held, so none of its nodes changed around it.
+fn changed_files<'a>(
+    previous: impl Iterator<Item = &'a Node>,
+    nodes: &'a [Node],
+) -> HashSet<&'a Utf8Path> {
+    let mut hashes: HashMap<&'a Utf8Path, [Option<&'a HashHex>; 2]> = HashMap::new();
+    let sides = previous
+        .map(|node| (0, node))
+        .chain(nodes.iter().map(|node| (1, node)));
+    for (side, node) in sides {
+        if let Some(at) = node.core.locator.as_ref() {
+            hashes.entry(at.file_path.as_path()).or_default()[side]
+                .get_or_insert(&at.file_raw_hash);
+        }
+    }
+    hashes
+        .into_iter()
+        .filter(|(_, [old, new])| old != new)
+        .map(|(file, _)| file)
+        .collect()
+}
+
+/// Whether `core` is an item of its file: no run between items and no file
+/// holder.
+fn is_item(core: &NodeCore) -> bool {
+    core.kind != INTERSTITIAL_KIND && core.kind != SOURCE_FILE_KIND
+}
+
+/// The run between two items that opens a container: its header, which
+/// the container's own name stands for.
+fn opens_container(side: &Side<'_>, core: &NodeCore) -> bool {
+    let start = |core: &NodeCore| core.locator.as_ref().map(|at| at.start_byte);
+    side.container
+        .get(&core.id)
+        .is_some_and(|holder| start(holder) == start(core))
+}
+
+/// Each identifier of `text` and where it starts: a maximal run of ASCII
+/// letters, digits and `_` that does not start with a digit, two bytes or
+/// longer. A non-ASCII byte parts two runs, so every cut falls on a
+/// character boundary.
+fn identifiers(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let bytes = text.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        loop {
+            while at < bytes.len() && !word(bytes[at]) {
+                at += 1;
+            }
+            if at == bytes.len() {
+                return None;
+            }
+            let start = at;
+            while at < bytes.len() && word(bytes[at]) {
+                at += 1;
+            }
+            if at - start >= 2 && !bytes[start].is_ascii_digit() {
+                return Some((start, &text[start..at]));
+            }
+        }
+    })
+}
+
+/// The identifier a use of the item named `name` spells: the name itself,
+/// or its last path segment (`Mutex` of `std::sync::Mutex`).
+fn name_identifier(name: &str) -> Option<&str> {
+    identifiers(name).last().map(|(_, word)| word)
+}
+
+/// Whether `line` is only a comment, by the markers most languages use. A
+/// comment names nothing another item reads, so its words seed nothing.
+fn is_comment(line: &str) -> bool {
+    let line = line.trim_start();
+    ["//", "/*", "*", "--", "<!--", "# "]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+        || line == "#"
+}
+
+/// Seeds, in each file whose raw bytes changed, every node that names what
+/// changed there. A use in the same file often has no edge: a constant, a
+/// static, a type, a field, a macro, an import or a module variable is read
+/// with no call, and a call has no edge where no server placed it. So the
+/// names of what changed are looked for in the rest of the file:
+///
+/// - the name (its last path segment) of each seeded item that holds its
+///   own text, of each container whose head changed or that is new, and of
+///   each such item the previous side held and the candidate does not;
+/// - the name of each container that gained or lost an item (an enum's
+///   variant), looked for in items and leading blocks only: another
+///   container of that name holds what it held;
+/// - each identifier on a line that changed in the runs between items
+///   (imports, module variables, statements), comparing the old and the new
+///   lines of the file's runs as two multisets, a comment line left out. A
+///   container's header run is left out too: the container's name stands
+///   for it.
+///
+/// A node holding one of those identifiers as a whole word in its own text
+/// or its leading block is a seed; a container holding one in its head
+/// ([`Side::head`]) is a seed with every node it holds, transitively. Each
+/// node seeded so adds its own name in turn, as an edge would carry its
+/// change to what reads it. The over-seeding accepted: a common name (`new`,
+/// `id`) that changes seeds each node of its file that spells it, and a
+/// name used before the first blank line of a one-line file seeds every item
+/// after it there. Another file is never read: its uses reach it by edges.
+///
+/// Each changed file's text is cut into identifiers once, each identifier
+/// is looked for once and each node is reached once by its leading block,
+/// so the cost is linear in the bytes and nodes of the changed files.
+fn seed_by_name<'a>(
+    previous: &'a HashMap<NodeId, Node>,
+    nodes: &'a [Node],
+    index: &HashMap<&'a NodeId, usize>,
+    files: &HashSet<&'a Utf8Path>,
+    (before, after): (&'a Side<'a>, &'a Side<'a>),
+    same: &mut SameBytes<'a>,
+    stale: &mut [bool],
+) {
+    type InFile<'a> = (Vec<&'a Node>, Vec<usize>);
+    let mut by_file: HashMap<&'a Utf8Path, InFile<'a>> = HashMap::new();
+    let in_files = |node: &'a Node| {
+        node.core
+            .locator
+            .as_ref()
+            .map(|at| at.file_path.as_path())
+            .filter(|file| files.contains(file))
+    };
+    for node in previous.values() {
+        if let Some(file) = in_files(node) {
+            by_file.entry(file).or_default().0.push(node);
+        }
+    }
+    for (i, node) in nodes.iter().enumerate() {
+        if let Some(file) = in_files(node) {
+            by_file.entry(file).or_default().1.push(i);
+        }
+    }
+    for (file, (old, new)) in by_file {
+        // Where the pieces do not hold the text, the file's raw hash
+        // seeded every node of it.
+        let Some(text) = after.text(file).filter(|text| text.whole) else {
+            continue;
+        };
+        // Each name to look for, and whether a container's head that spells
+        // it makes the container a seed with all it holds.
+        let mut names: Vec<(&'a str, bool)> = Vec::new();
+        let container = |side: &Side<'_>, core: &NodeCore| side.members.contains_key(&core.id);
+        let items_of = |side: &Side<'a>, id: &NodeId| -> BTreeSet<&'a NodeId> {
+            side.members
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter(|member| is_item(member))
+                .map(|member| &member.id)
+                .collect()
+        };
+        for &i in &new {
+            let core = &nodes[i].core;
+            if !stale[i] || !is_item(core) {
+                continue;
+            }
+            let full = core.content.is_some()
+                || (container(after, core)
+                    && previous
+                        .get(&core.id)
+                        .is_none_or(|prev| head_changed(before, &prev.core, after, core, same)));
+            // A container that gained or lost an item (an enum's variant)
+            // says something new to what spells its name, but not to every
+            // other container of that name: what each holds is unchanged.
+            let held = container(after, core)
+                && previous.get(&core.id).is_some_and(|prev| {
+                    items_of(before, &prev.core.id) != items_of(after, &core.id)
+                });
+            if full || held {
+                names.extend(name_identifier(&core.name).map(|name| (name, full)));
+            }
+        }
+        let mut lines: HashMap<&'a str, i64> = HashMap::new();
+        for prev in &old {
+            let core = &prev.core;
+            let gone = !index.contains_key(&core.id);
+            if gone && is_item(core) && (core.content.is_some() || container(before, core)) {
+                names.extend(name_identifier(&core.name).map(|name| (name, true)));
+            }
+        }
+        let runs = old
+            .iter()
+            .map(|prev| (&prev.core, before, -1))
+            .chain(new.iter().map(|&i| (&nodes[i].core, after, 1)));
+        for (core, side, count) in runs {
+            if core.kind != INTERSTITIAL_KIND || opens_container(side, core) {
+                continue;
+            }
+            for line in core.content.as_deref().unwrap_or_default().split('\n') {
+                *lines.entry(line.trim_end()).or_default() += count;
+            }
+        }
+        for (line, count) in lines {
+            if count != 0 && !is_comment(line) {
+                names.extend(identifiers(line).map(|(_, word)| (word, true)));
+            }
+        }
+        if names.is_empty() {
+            continue;
+        }
+        let mut seeds = ByName::of(text, nodes, &new, after, index, stale);
+        seeds.todo = names;
+        seeds.run();
+    }
+}
+
+/// The search [`seed_by_name`] runs in one changed file.
+struct ByName<'a, 's> {
+    text: &'a FileText,
+    nodes: &'a [Node],
+    after: &'a Side<'a>,
+    index: &'s HashMap<&'a NodeId, usize>,
+    stale: &'s mut [bool],
+    /// The identifiers still to look for, and those looked for, each with
+    /// whether a container's head that spells it closes the container.
+    todo: Vec<(&'a str, bool)>,
+    seen: HashSet<(&'a str, bool)>,
+    /// Where each identifier of the file's text starts.
+    at: HashMap<&'a str, Vec<usize>>,
+    /// The file's pieces (start, end, node), by start.
+    pieces: Vec<(usize, usize, usize)>,
+    /// The items a leading block belongs to (start, node), by start, and
+    /// for each the next one not yet reached ([`Self::next`]).
+    items: Vec<(usize, usize)>,
+    next: Vec<usize>,
+    /// The containers whose members are all seeds.
+    closed: HashSet<usize>,
+}
+
+impl<'a, 's> ByName<'a, 's> {
+    fn of(
+        text: &'a FileText,
+        nodes: &'a [Node],
+        in_file: &[usize],
+        after: &'a Side<'a>,
+        index: &'s HashMap<&'a NodeId, usize>,
+        stale: &'s mut [bool],
+    ) -> Self {
+        let mut at: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        for (start, word) in identifiers(&text.text) {
+            at.entry(word).or_default().push(start);
+        }
+        let mut pieces = Vec::new();
+        let mut items = Vec::new();
+        for &i in in_file {
+            let core = &nodes[i].core;
+            let Some((start, end)) = core.locator.as_ref().and_then(|l| {
+                Some((
+                    usize::try_from(l.start_byte).ok()?,
+                    usize::try_from(l.end_byte).ok()?,
+                ))
+            }) else {
+                continue;
+            };
+            let holds_text = core
+                .content
+                .as_deref()
+                .is_some_and(|content| start < end && content.len() == end - start);
+            if holds_text {
+                pieces.push((start, end, i));
+            }
+            if is_item(core) && (holds_text || after.members.contains_key(&core.id)) {
+                items.push((start, i));
+            }
+        }
+        pieces.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        items.sort_unstable();
+        let next = (0..=items.len()).collect();
+        Self {
+            text,
+            nodes,
+            after,
+            index,
+            stale,
+            todo: Vec::new(),
+            seen: HashSet::new(),
+            at,
+            pieces,
+            items,
+            next,
+            closed: HashSet::new(),
+        }
+    }
+
+    fn run(&mut self) {
+        while let Some((word, full)) = self.todo.pop() {
+            if self.seen.contains(&(word, true)) || !self.seen.insert((word, full)) {
+                continue;
+            }
+            self.look(word, full);
+        }
+    }
+
+    /// Seeds each node that holds `word` where it is spelt; when `full`, a
+    /// container whose head spells it is a seed with all it holds.
+    fn look(&mut self, word: &'a str, full: bool) {
+        let (nodes, after) = (self.nodes, self.after);
+        for h in self.at.get(word).cloned().unwrap_or_default() {
+            let end = h + word.len();
+            // The pieces holding it, and the containers whose head does.
+            let last = self.pieces.partition_point(|piece| piece.0 <= h);
+            let first_start = last.checked_sub(1).map(|k| self.pieces[k].0);
+            let mut k = last;
+            while k > 0 && Some(self.pieces[k - 1].0) == first_start {
+                k -= 1;
+                let (_, stop, i) = self.pieces[k];
+                if end > stop {
+                    continue;
+                }
+                let core = &nodes[i].core;
+                if is_item(core) {
+                    self.seed(i);
+                }
+                let holders = if full {
+                    after.holders(&core.id)
+                } else {
+                    Vec::new()
+                };
+                for holder in holders {
+                    if let Some((_, _, (from, to))) = after.head(holder)
+                        && from <= h
+                        && end <= to
+                        && let Some(&c) = self.index.get(&holder.id)
+                    {
+                        self.close(c);
+                    }
+                }
+            }
+            // The items whose leading block holds it: those that start after
+            // it and before the next blank line.
+            let blank = self.text.blank_ends.partition_point(|&e| e <= h);
+            let until = self
+                .text
+                .blank_ends
+                .get(blank)
+                .copied()
+                .unwrap_or(usize::MAX);
+            let mut j = self.next_from(self.items.partition_point(|item| item.0 < end));
+            while j < self.items.len() && self.items[j].0 < until {
+                self.next[j] = j + 1;
+                let i = self.items[j].1;
+                if full && after.members.contains_key(&nodes[i].core.id) {
+                    self.close(i);
+                } else {
+                    self.seed(i);
+                }
+                j = self.next_from(j + 1);
+            }
+        }
+    }
+
+    /// The first item from `j` on that no leading block has reached yet.
+    fn next_from(&mut self, mut j: usize) -> usize {
+        let mut root = j;
+        while self.next[root] != root {
+            root = self.next[root];
+        }
+        while j != root {
+            let up = self.next[j];
+            self.next[j] = root;
+            j = up;
+        }
+        root
+    }
+
+    /// Seeds node `i`; an item that holds its own text or a container adds
+    /// its name to look for.
+    fn seed(&mut self, i: usize) {
+        if self.stale[i] {
+            return;
+        }
+        self.stale[i] = true;
+        let core = &self.nodes[i].core;
+        if is_item(core) && (core.content.is_some() || self.after.members.contains_key(&core.id)) {
+            self.todo
+                .extend(name_identifier(&core.name).map(|name| (name, true)));
+        }
+    }
+
+    /// Seeds container `c` and every node it holds, transitively.
+    fn close(&mut self, c: usize) {
+        let (nodes, after) = (self.nodes, self.after);
+        let mut open = vec![c];
+        while let Some(c) = open.pop() {
+            if !self.closed.insert(c) {
+                continue;
+            }
+            self.todo
+                .extend(name_identifier(&nodes[c].core.name).map(|name| (name, true)));
+            self.seed(c);
+            for member in after.members.get(&nodes[c].core.id).into_iter().flatten() {
+                if let Some(&m) = self.index.get(&member.id) {
+                    if after.members.contains_key(&member.id) {
+                        open.push(m);
+                    } else {
+                        self.seed(m);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Every candidate node that owes a new generation: new, changed, depending on
 /// other nodes than before, or depending — transitively — on one that is.
 #[must_use]
@@ -477,8 +956,9 @@ pub fn restated(
     let before = dependencies(previous_edges.iter());
     let after = dependencies(edges.iter());
 
-    let side_before = Side::of(previous.values(), previous_edges);
-    let side_after = Side::of(nodes.iter(), edges);
+    let files = changed_files(previous.values(), nodes);
+    let side_before = Side::of(previous.values(), previous_edges, &files);
+    let side_after = Side::of(nodes.iter(), edges, &files);
     let mut same = SameBytes::default();
     let mut stale: Vec<bool> = Vec::with_capacity(nodes.len());
     for n in nodes {
@@ -490,6 +970,15 @@ pub fn restated(
             }
         });
     }
+    seed_by_name(
+        previous,
+        nodes,
+        &index,
+        &files,
+        (&side_before, &side_after),
+        &mut same,
+        &mut stale,
+    );
 
     // dependants[i] = the candidate nodes whose summary accumulates node i.
     let mut dependants: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
@@ -1568,6 +2057,178 @@ mod tests {
             for (what, owing) in [("the item", &item), ("its caller", &user)] {
                 if stale.contains(owing) != owed {
                     wrong.push(format!("{name} {marker:?}: {what} {owing} owes {}", !owed));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// `pub fn lone`: a function that spells nothing the rows change.
+    const LONE: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
+
+    /// (case, file, before, after, owing, keeping), as [`same_file_rows`]
+    /// reads.
+    type SameFileRow = (
+        &'static str,
+        &'static str,
+        String,
+        String,
+        Vec<&'static str>,
+        Vec<&'static str>,
+    );
+
+    /// Rows through the shipped parser with no edge but containment: (case,
+    /// file, before, after, text inside each node that must owe a new
+    /// summary, text inside each node that must keep its own). A same-file
+    /// use has no edge, so the name of what changed carries it; an attribute
+    /// above a container reaches all it holds.
+    fn same_file_rows() -> Vec<SameFileRow> {
+        let rust = |case, before: &str, after: &str, owed, kept| {
+            (
+                case,
+                "lib.rs",
+                format!("{before}{LONE}"),
+                format!("{after}{LONE}"),
+                owed,
+                kept,
+            )
+        };
+        let lone = vec!["fn lone"];
+        vec![
+            rust(
+                "a const read by a function",
+                "pub const MAX_RETRIES: u32 = 3;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                "pub const MAX_RETRIES: u32 = 5;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                vec!["fn fetch"],
+                lone.clone(),
+            ),
+            rust(
+                "a static read by a function",
+                "pub static LIMIT: u32 = 3;\n\npub fn fetch() -> u32 {\n    LIMIT\n}",
+                "pub static LIMIT: u32 = 5;\n\npub fn fetch() -> u32 {\n    LIMIT\n}",
+                vec!["fn fetch"],
+                lone.clone(),
+            ),
+            rust(
+                "a type alias a function returns",
+                "pub type Count = u32;\n\npub fn fetch() -> Count {\n    1\n}",
+                "pub type Count = u64;\n\npub fn fetch() -> Count {\n    1\n}",
+                vec!["fn fetch"],
+                lone.clone(),
+            ),
+            rust(
+                "a struct field its impl reads",
+                "pub struct Db {\n    lock: u32,\n}\n\nimpl Db {\n    pub fn get(&self) -> u32 {\n        self.lock\n    }\n}",
+                "pub struct Db {\n    lock: u64,\n}\n\nimpl Db {\n    pub fn get(&self) -> u32 {\n        self.lock\n    }\n}",
+                vec!["self.lock"],
+                lone.clone(),
+            ),
+            rust(
+                "a macro_rules body a function expands",
+                "macro_rules! double {\n    ($x:expr) => {\n        $x * 2\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
+                "macro_rules! double {\n    ($x:expr) => {\n        $x * 3\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
+                vec!["fn twice"],
+                lone.clone(),
+            ),
+            rust(
+                "an enum variant added, matched by a _ arm",
+                "pub enum Shape {\n    Square,\n}\n\npub fn sides(s: Shape) -> u32 {\n    match s {\n        Shape::Square => 4,\n        _ => 0,\n    }\n}",
+                "pub enum Shape {\n    Square,\n    Circle,\n}\n\npub fn sides(s: Shape) -> u32 {\n    match s {\n        Shape::Square => 4,\n        _ => 0,\n    }\n}",
+                vec!["fn sides"],
+                lone.clone(),
+            ),
+            rust(
+                "a trait's default method an implementor calls",
+                "pub trait Shape {\n    fn describe(&self) -> u32 {\n        1\n    }\n}\n\npub struct Square;\n\nimpl Shape for Square {\n    fn describe(&self) -> u32 {\n        2\n    }\n}\n\nimpl Square {\n    pub fn label(&self) -> u32 {\n        self.describe() + 1\n    }\n}",
+                "pub trait Shape {\n    fn describe(&self) -> u32 {\n        3\n    }\n}\n\npub struct Square;\n\nimpl Shape for Square {\n    fn describe(&self) -> u32 {\n        2\n    }\n}\n\nimpl Square {\n    pub fn label(&self) -> u32 {\n        self.describe() + 1\n    }\n}",
+                vec!["        2\n", "self.describe() + 1"],
+                lone.clone(),
+            ),
+            rust(
+                "an import a struct field names",
+                "use std::sync::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
+                "use parking_lot::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
+                vec!["lock: Mutex"],
+                lone.clone(),
+            ),
+            rust(
+                "a callee's body, no edge to its caller",
+                "pub fn helper() -> u32 {\n    1\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
+                "pub fn helper() -> u32 {\n    2\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
+                vec!["helper() + 1"],
+                lone.clone(),
+            ),
+            rust(
+                "an attribute added above an impl",
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\nimpl Store for Db {\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\n#[async_trait]\nimpl Store for Db {\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                vec!["        1\n"],
+                lone.clone(),
+            ),
+            rust(
+                "a cfg added above an enclosing module",
+                "mod inner {\n    pub struct Db;\n\n    impl Db {\n        pub fn get(&self) -> u32 {\n            1\n        }\n    }\n}",
+                "#[cfg(test)]\nmod inner {\n    pub struct Db;\n\n    impl Db {\n        pub fn get(&self) -> u32 {\n            1\n        }\n    }\n}",
+                vec!["            1\n"],
+                lone.clone(),
+            ),
+            rust(
+                "a comment at the top, a blank line below it",
+                "pub fn helper() -> u32 {\n    1\n}",
+                "// Licence: helper and lone.\n\npub fn helper() -> u32 {\n    1\n}",
+                vec![],
+                vec!["fn helper", "fn lone"],
+            ),
+            rust(
+                "an item whose name no other node spells",
+                "pub fn helper() -> u32 {\n    1\n}",
+                "pub fn helper() -> u32 {\n    2\n}",
+                vec!["fn helper"],
+                lone.clone(),
+            ),
+            (
+                "an interface a function takes",
+                "m.ts",
+                "export interface Opts {\n  retries: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n".to_owned(),
+                "export interface Opts {\n  retries: number;\n  timeout: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n".to_owned(),
+                vec!["function run"],
+                vec!["function lone"],
+            ),
+            (
+                "a module variable a function reads",
+                "m.py",
+                "RETRIES = 3\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n".to_owned(),
+                "RETRIES = 5\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n".to_owned(),
+                vec!["def fetch"],
+                vec!["def lone"],
+            ),
+            (
+                "a decorator added above a class",
+                "m.py",
+                "class Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n".to_owned(),
+                "@dataclass\nclass Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n".to_owned(),
+                vec!["def norm"],
+                vec!["def lone"],
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_same_file_use_owes_what_it_names_and_nothing_else() {
+        let mut wrong = Vec::new();
+        for (case, name, before, after, owed, kept) in same_file_rows() {
+            let (prior, prior_edges, _) = parsed(name, &before);
+            let (candidate, edges, _) = parsed(name, &after);
+            let stale = restated(&previous_of(prior), &prior_edges, &candidate, &edges);
+            for (markers, owes) in [(&owed, true), (&kept, false)] {
+                for marker in markers {
+                    let unit = holding(&candidate, &after, marker);
+                    if stale.contains(&unit.core.id) != owes {
+                        wrong.push(format!(
+                            "{case}: {} {marker:?} owes {}",
+                            unit.core.kind, !owes
+                        ));
+                    }
                 }
             }
         }
