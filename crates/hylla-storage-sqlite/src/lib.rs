@@ -48,6 +48,7 @@ mod text;
 pub mod vector;
 mod window;
 mod work_embedding_jobs;
+mod writer_cache;
 pub use board_embed_failed::BoardEmbedFailed;
 pub use board_embed_generation::{BoardEmbedClosePage, BoardEmbedFillPage, BoardEmbedGeneration};
 pub use board_embed_publish::{

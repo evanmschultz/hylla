@@ -3296,6 +3296,7 @@ dependencies = [
  "hylla-sqlite",
  "hylla-storage",
  "hylla-test-support",
+ "libc",
  "pretty_assertions",
  "rusqlite",
  "serde_json",
