@@ -463,6 +463,13 @@ async function boxRects(page: Page): Promise<Record<string, number[]>> {
     );
 }
 
+/** The drawing's place and scale on screen, as its world element holds them. */
+async function worldTransform(page: Page): Promise<string> {
+  return drawing(page)
+    .locator(".flow-world")
+    .evaluate((el) => (el as HTMLElement).style.transform);
+}
+
 /** Closes the node info box, which takes the selection with it. */
 async function closeInfoBox(page: Page): Promise<void> {
   await page
@@ -1084,6 +1091,49 @@ test.describe("the graph pane's Flow layout", () => {
     await expect(drawing(page).locator('[aria-current="true"]')).toHaveCount(0);
     expect(await boxRects(page)).toEqual(rects);
     expect(reads).toHaveLength(before);
+  });
+
+  test("Esc takes the hover box and its lit chain away, and nothing moves, the view's place and scale too", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    await flowOf(page, "discounted_total");
+    await closeInfoBox(page);
+    await boxesStill(page);
+    const before = reads.length;
+    const rects = await boxRects(page);
+    const world = await worldTransform(page);
+    await box(page, "build").hover();
+    const hover = page.getByRole("tooltip");
+    await expect(hover).toBeVisible();
+    expect(await boxRects(page)).toEqual(rects);
+    expect(await worldTransform(page)).toBe(world);
+    // The keys are not on the drawing: Esc still closes the box, and only it.
+    await page.keyboard.press("Escape");
+    await expect(hover).toHaveCount(0);
+    await expect.poll(() => litNames(page)).toEqual([]);
+    await expect(drawing(page).locator('[aria-current="true"]')).toHaveCount(0);
+    expect(await boxRects(page)).toEqual(rects);
+    expect(await worldTransform(page)).toBe(world);
+    expect(reads).toHaveLength(before);
+  });
+
+  test.describe("under a finger", () => {
+    test.use({ hasTouch: true });
+
+    test("a tap on a box shows no hover box; it selects as it always has", async ({
+      page,
+    }) => {
+      await openGraph(page);
+      await flowOf(page, "discounted_total");
+      await closeInfoBox(page);
+      await boxesStill(page);
+      await box(page, "build").tap();
+      await expect(box(page, "build")).toHaveAttribute("aria-current", "true");
+      // Past the rest a pointer would take: a finger never shows the box.
+      await page.waitForTimeout(300);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+    });
   });
 
   test("a second click on the selected box pins it: the strip names it and only its chain is drawn", async ({

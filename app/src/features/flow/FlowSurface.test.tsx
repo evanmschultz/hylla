@@ -2286,6 +2286,68 @@ describe("FlowSurface's hover box", () => {
     expect(calls.onUnpin).toHaveBeenCalledTimes(1);
   });
 
+  it("closes on Esc wherever the keys are, and does nothing else on that press", () => {
+    const { box, calls, hover } = hovered({ selected: "n1", pinned: "n1" });
+    restOn(box);
+    wait(100);
+    expect(document.activeElement).toBe(document.body);
+    expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(false);
+    expect(tip()).toBeNull();
+    expect(hover.onHoverEnd).toHaveBeenCalledTimes(1);
+    expect(calls.onUnpin).not.toHaveBeenCalled();
+    expect(calls.onClearSelection).not.toHaveBeenCalled();
+    // With no box shown, Esc is left to whoever has the keys.
+    expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(true);
+  });
+
+  it("leaves an Esc to a field outside it, to a composition and to a hidden surface", () => {
+    const { box, view, hover } = hovered();
+    const field = document.createElement("input");
+    document.body.append(field);
+    try {
+      restOn(box);
+      wait(100);
+      expect(tip()).not.toBeNull();
+      const cases: [string, () => boolean][] = [
+        [
+          "a field outside the surface has the keys",
+          () => {
+            field.focus();
+            return fireEvent.keyDown(field, { key: "Escape" });
+          },
+        ],
+        [
+          "the Esc ends a composition",
+          () => {
+            field.blur();
+            return fireEvent.keyDown(document.body, {
+              key: "Escape",
+              keyCode: 229,
+            });
+          },
+        ],
+        [
+          "the surface is hidden behind another tab",
+          () => {
+            view.container.hidden = true;
+            try {
+              return fireEvent.keyDown(document.body, { key: "Escape" });
+            } finally {
+              view.container.hidden = false;
+            }
+          },
+        ],
+      ];
+      for (const [name, press] of cases) {
+        expect(press(), name).toBe(true);
+        expect(tip(), name).not.toBeNull();
+      }
+      expect(hover.onHoverEnd).not.toHaveBeenCalled();
+    } finally {
+      field.remove();
+    }
+  });
+
   it("goes when a new drawing comes", () => {
     const { box, layout, bench, view, calls, hover } = hovered();
     restOn(box);

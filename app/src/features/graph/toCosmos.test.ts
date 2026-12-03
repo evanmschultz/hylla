@@ -16,6 +16,7 @@ import {
 import {
   type CosmosInput,
   foldedLeads,
+  hoverLinks,
   kindPalette,
   LABEL_BUDGET,
   LABEL_GAP_X,
@@ -1135,5 +1136,69 @@ describe("toCosmos pin shows only the chain", () => {
     expect(input.pinned).toBe(false);
     expect(input.pinnedOutCount).toBe(0);
     expect(input.visibleCount).toBe(4);
+  });
+});
+
+describe("hoverLinks lights a hovered node's chain as a selection does", () => {
+  // A uses B, B uses C, D uses A, K contains X, B uses X, X uses C; E stands alone.
+  const graph = () =>
+    toGraphology(
+      view(
+        [
+          node("A"),
+          node("B"),
+          node("C"),
+          node("D"),
+          node("E"),
+          node("K", { hasChildren: true }),
+          node("X"),
+        ],
+        [
+          edge("A", "B", "depends_on"),
+          edge("B", "C", "depends_on"),
+          edge("D", "A", "depends_on"),
+          edge("K", "X"),
+          edge("B", "X", "depends_on"),
+          edge("X", "C", "depends_on"),
+        ],
+      ),
+    );
+
+  it("gives each link the colour and width a selection of that node gives it", () => {
+    const g = graph();
+    const cases: [string, Set<string>, string][] = [
+      ["nothing folded", new Set(), "B"],
+      ["nothing folded, from a leaf", new Set(), "C"],
+      ["nothing folded, a node alone", new Set(), "E"],
+      ["X folded", new Set(["X"]), "B"],
+      ["X folded, from its container", new Set(["X"]), "K"],
+    ];
+    for (const [name, hidden, id] of cases) {
+      for (const colors of [LIGHT, DARK]) {
+        const resting = toCosmos(g, hidden, null, colors);
+        const selected = toCosmos(g, hidden, id, colors);
+        const lit = hoverLinks(g, resting, id, colors);
+        expect(lit, name).not.toBeNull();
+        expect(Array.from(lit?.linkColors ?? []), name).toEqual(
+          Array.from(selected.linkColors),
+        );
+        expect(Array.from(lit?.linkWidths ?? []), name).toEqual(
+          Array.from(selected.linkWidths),
+        );
+      }
+    }
+  });
+
+  it("lights nothing over a selection, a pin, a folded node or an unknown one", () => {
+    const g = graph();
+    const cases: [string, CosmosInput, string][] = [
+      ["a selection is lit", toCosmos(g, new Set(), "A", LIGHT), "B"],
+      ["a pin is held", toCosmos(g, new Set(), "A", LIGHT, true), "B"],
+      ["the node is folded", toCosmos(g, new Set(["X"]), null, LIGHT), "X"],
+      ["the node is not drawn", toCosmos(g, new Set(), null, LIGHT), "gone"],
+    ];
+    for (const [name, input, id] of cases) {
+      expect(hoverLinks(g, input, id, LIGHT), name).toBeNull();
+    }
   });
 });
