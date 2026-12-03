@@ -139,18 +139,36 @@ pub struct Green<'a> {
 /// The pieces of the hosted gate's `plan_code` in `workflow`'s text, the paths whose change runs every
 /// job and carries nothing: its `plan_code='…'` and `plan_code+='…'` lines joined, the alternation split
 /// as plain text, each piece unescaped. A file piece is a whole path; a folder piece ends in `/`.
-/// Anything else in the pattern is refused, so the plain-git guard's `grep -E` and [`is_plan_code`]
+/// Any other line that sets `plan_code`, and anything else in the pattern, is refused, so the plain-git guard's `grep -E` and [`is_plan_code`]
 /// read the same list.
 pub fn plan_code(workflow: &str) -> Result<Vec<String>> {
-    let code: String = workflow
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            l.strip_prefix("plan_code='")
-                .or_else(|| l.strip_prefix("plan_code+='"))
-                .and_then(|rest| rest.strip_suffix('\''))
-        })
-        .collect();
+    let mut code = String::new();
+    let mut set = false;
+    for l in workflow.lines().map(str::trim) {
+        if !["plan_code=", "plan_code+=", "plan_code["]
+            .iter()
+            .any(|a| l.contains(a))
+        {
+            continue;
+        }
+        let (first, rest) = match (
+            l.strip_prefix("plan_code='"),
+            l.strip_prefix("plan_code+='"),
+        ) {
+            (Some(rest), _) => (true, rest),
+            (_, Some(rest)) => (false, rest),
+            _ => bail!("plan_code: a line sets it in a form not read here: {l}"),
+        };
+        let piece = rest
+            .strip_suffix('\'')
+            .filter(|p| !p.contains('\''))
+            .with_context(|| format!("plan_code: a line sets it in a form not read here: {l}"))?;
+        if first == set {
+            bail!("plan_code: one plan_code='…' must come first, then only plan_code+='…': {l}");
+        }
+        set = true;
+        code.push_str(piece);
+    }
     let alternation = code
         .strip_prefix("^(")
         .and_then(|c| c.strip_suffix(')'))
@@ -165,7 +183,8 @@ pub fn plan_code(workflow: &str) -> Result<Vec<String>> {
                 && body
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
-                && !piece.replace("\\.", "").contains('.');
+                && !piece.replace("\\.", "").contains('.')
+                && !(piece.ends_with('$') && body.ends_with('/'));
             if !shaped {
                 bail!("plan_code: {piece} is neither a whole file nor a folder");
             }
@@ -1527,11 +1546,22 @@ mod tests {
         ] {
             assert_eq!(is_plan_code(&pieces, path), own, "{path}");
         }
+        assert_eq!(
+            plan_code("plan_code='^(a/|b\\.rs$'\n  plan_code+='|c\\.rs$)'").unwrap(),
+            ["a/", "b.rs", "c.rs"]
+        );
         for bad in [
             "plan_code='^(a\\.rs$|b.rs$)'",
             "plan_code='^(a\\.rs)'",
             "plan_code='^(xtask/.*$)'",
             "plan_code='(a\\.rs$)'",
+            "plan_code='^(xtask/$)'",
+            "plan_code='^(a\\.rs$'\nplan_code+=\"|b\\.rs$)\"",
+            "plan_code='^(a\\.rs$'\nplan_code=\"$plan_code|b\\.rs$)\"",
+            "plan_code='^(a\\.rs$)'\nplan_code='^(b\\.rs$)'",
+            "plan_code+='^(a\\.rs$)'",
+            "plan_code='^(a\\.rs$'\nx=1; plan_code+='|b\\.rs$)'",
+            "plan_code='^(a\\.rs$'\nplan_code+='|b'\"\\.rs$)\"",
             "no pattern here",
         ] {
             assert!(plan_code(bad).is_err(), "{bad}");
@@ -1569,7 +1599,8 @@ mod tests {
             "elif [ \"$2\" = false ] && [ \"$result\" != success ] && [ \"$result\" != skipped ]; then",
             "check mac-crates \"$(selected \"$MAC\")\"",
             "check mac-tauri \"$(selected \"$TAURI\")\"",
-            "*\" mac-crates:\"*) echo \"::notice::mac crates did not run: the merged pull request's run passed it on the same files, and the merges before it since the green run of main touch no file with macOS-specific code in the macOS packages they reach. Those run in the nightly. Developer's ruling on card 8ea1e833.\" ;;",
+            "case \"$EVENT ${CARRIED:-} \" in",
+            "push*\" mac-crates:\"*) echo \"::notice::mac crates did not run: the merged pull request's run passed it on the same files, and the merges before it since the green run of main touch no file with macOS-specific code in the macOS packages they reach. Those run in the nightly. Developer's ruling on card 8ea1e833.\" ;;",
         ] {
             assert!(yml.contains(line), "hosted-gate.yml lacks: {line}");
         }

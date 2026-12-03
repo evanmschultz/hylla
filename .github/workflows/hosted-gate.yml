@@ -1567,8 +1567,8 @@ jobs:
                   # When the merged pull request's run passed mac-crates, the flag is that of the merges
                   # before it since the green run of main (THE MERGED PULL REQUEST).
                   if [ "$MAC_IN_NIGHTLY" = true ]; then
-                      case " ${CARRIED:-} " in
-                          *" mac-crates:"*) echo "::notice::mac crates did not run: the merged pull request's run passed it on the same files, and the merges before it since the green run of main touch no file with macOS-specific code in the macOS packages they reach. Those run in the nightly. Developer's ruling on card 8ea1e833." ;;
+                      case "$EVENT ${CARRIED:-} " in
+                          push*" mac-crates:"*) echo "::notice::mac crates did not run: the merged pull request's run passed it on the same files, and the merges before it since the green run of main touch no file with macOS-specific code in the macOS packages they reach. Those run in the nightly. Developer's ruling on card 8ea1e833." ;;
                           *) echo "::notice::mac crates did not run: this change touches no file with macOS-specific code. It runs in the nightly. Developer's ruling on card 8ea1e833." ;;
                       esac
                   fi
