@@ -2265,7 +2265,7 @@ fn show_windowless(text: String) -> ! {
     let built = focus::at_launch(tauri::Builder::default(), &identifier)
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            focus::release_after_launch(&*app, &held)?;
+            focus::release_after_launch(&*app, &held, end_unreleased)?;
             let handle = app.handle().clone();
             refusal::present(
                 app.handle(),
@@ -2296,6 +2296,13 @@ fn show_windowless(text: String) -> ! {
 /// Set once a launch is refused inside setup: the window teardown's exit
 /// request then waits for the dialog, and the process ends with status 1.
 static LAUNCH_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Ends a held app that never became regular with status 1, through the app's
+/// own exit so `RunEvent::Exit` cleanup runs, as for a refusal.
+fn end_unreleased<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    LAUNCH_REFUSED.store(true, Ordering::SeqCst);
+    app.exit(1);
+}
 
 /// The runtime drops `AppHandle::exit`'s code and ends with 0, and a Dock or
 /// Cmd-Q quit ends the process from `applicationWillTerminate` without ever
@@ -2494,7 +2501,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
-            focus::release_after_launch(&*_app, &held)?;
+            focus::release_after_launch(&*_app, &held, end_unreleased)?;
             log::info!("{launch_line}");
             #[cfg(feature = "wdio")]
             wdio_fault::install(_app.handle());
