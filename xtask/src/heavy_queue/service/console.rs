@@ -2360,13 +2360,24 @@ pub(super) fn assess(
     meta: &Meta,
     attest: bool,
 ) -> std::result::Result<Plan, String> {
+    assess_read(shared, inner, meta, attest).map_err(Refused::why)
+}
+
+/// [`assess`], with its refusal saying which check refused.
+pub(super) fn assess_read(
+    shared: &Shared,
+    inner: &Inner,
+    meta: &Meta,
+    attest: bool,
+) -> std::result::Result<Plan, Refused> {
     if inner.unrecorded.contains_key(&meta.id) {
         return Err(
             "the service could not record this run's end, so its record is not evidence"
-                .to_string(),
+                .to_string()
+                .into(),
         );
     }
-    assess_claim(shared, inner, meta, attest)
+    assess_claim_read(shared, inner, meta, attest)
 }
 
 /// [`assess`] without its check that the service recorded the run's end, for a claim whose
@@ -2378,20 +2389,31 @@ pub(super) fn assess_claim(
     meta: &Meta,
     attest: bool,
 ) -> std::result::Result<Plan, String> {
+    assess_claim_read(shared, inner, meta, attest).map_err(Refused::why)
+}
+
+/// [`assess_claim`], with its refusal saying which check refused.
+pub(super) fn assess_claim_read(
+    shared: &Shared,
+    inner: &Inner,
+    meta: &Meta,
+    attest: bool,
+) -> std::result::Result<Plan, Refused> {
     if !meta.state.is_finished() {
         return Err(format!(
             "the run is {}, not ended; only an ended run's claim is reconciled",
             meta.state
-        ));
+        )
+        .into());
     }
     if let Some(was) = meta.interrupted {
         return assess_restarted(shared, inner, meta, was, attest);
     }
     if attest {
-        return assess_attested(shared, inner, meta);
+        return Ok(assess_attested(shared, inner, meta)?);
     }
     if meta.evidence.is_none() && run_wide_claim(meta) {
-        return Err(run_wide_refusal(meta.id));
+        return Err(run_wide_refusal(meta.id).into());
     }
     let output = inner.store.output_path(meta.id);
     if meta.evidence.is_none()
@@ -2402,7 +2424,7 @@ pub(super) fn assess_claim(
     {
         // First, since no later reading lifts it.
         if let Some(why) = without_hold_file(shared, meta.id, kept) {
-            return Err(why);
+            return Err(Refused::Rest(Short::Attest(why)));
         }
         let start_now = child_start_now(shared, meta)?;
         let child = Child {
@@ -2432,20 +2454,23 @@ pub(super) fn assess_claim(
             "no proof is recorded that the runner was never invoked, that its spawn was not \
              attempted or that it completed; the slot is held because: {}{way_out}",
             meta.held.as_deref().unwrap_or(NOT_RECORDED_FREE)
-        ));
+        )
+        .into());
     };
     let (Some(slot), Some(line)) = (meta.slot.clone(), meta.lock_line.clone()) else {
         return Err(
             "the run's record names no exact slot and lock line, so its lock cannot be told \
              from a replacement"
-                .to_string(),
+                .to_string()
+                .into(),
         );
     };
     if evidence.lock_line() != line {
         return Err(format!(
             "contradictory evidence: the proof names lock line {:?}, the run's record {line:?}",
             evidence.lock_line()
-        ));
+        )
+        .into());
     }
     match &evidence {
         // A failed admission ends cancelled, with no start or child.
@@ -2458,7 +2483,8 @@ pub(super) fn assess_claim(
                     "contradictory evidence: the proof says the runner was never invoked, but \
                      the run is {} with a start or a child recorded",
                     meta.state
-                ));
+                )
+                .into());
             }
         }
         // A start whose spawn was not attempted ends failed, with no start, child or exit code.
@@ -2472,7 +2498,8 @@ pub(super) fn assess_claim(
                     "contradictory evidence: the proof says spawn not attempted, but the run is \
                      {} with a start, a child or an exit code recorded",
                     meta.state
-                ));
+                )
+                .into());
             }
         }
         SlotEvidence::RunnerCompleted { .. } => {
@@ -2481,7 +2508,8 @@ pub(super) fn assess_claim(
                     "contradictory evidence: the proof says the runner completed, but the run \
                      is {}",
                     meta.state
-                ));
+                )
+                .into());
             }
         }
     }
@@ -2506,30 +2534,32 @@ fn assess_restarted(
     meta: &Meta,
     was: State,
     attest: bool,
-) -> std::result::Result<Plan, String> {
+) -> std::result::Result<Plan, Refused> {
     let (id, state) = (meta.id, meta.state);
     if shared.operator_run(inner, meta) {
         return Err(format!(
             "a restart found the run {was} and ended it {state}; no proof of what became of \
              its work survives, and no force-clear exists; it is an operator job's run, so \
              clear-job {id} owns its hold"
-        ));
+        )
+        .into());
     }
     // The recorded line is this store's own take's bytes, whatever service id it carries.
     if let Some(line) = &meta.lock_line
         && !id.is_line_of(line, &meta.holder)
     {
-        return Err(NOT_HOLDER_LINE.to_string());
+        return Err(NOT_HOLDER_LINE.to_string().into());
     }
     if was == State::Admitting {
-        return assess_never_spawned(shared, meta, inner.store.mine());
+        return Ok(assess_never_spawned(shared, meta, inner.store.mine())?);
     }
     let (Some(slot), Some(line)) = (meta.slot.clone(), meta.lock_line.clone()) else {
         return Err(format!(
             "a restart found the run {was}, and its record names no exact slot and lock line, \
              so its lock cannot be told from a replacement; no command here frees it; check the \
              slot locks by hand"
-        ));
+        )
+        .into());
     };
     if attest {
         let pid_start_now =
@@ -2556,10 +2586,7 @@ fn assess_restarted(
         });
     }
     if run_wide_claim(meta) {
-        return Err(format!(
-            "a restart found the run {was}; {}",
-            run_wide_refusal(id)
-        ));
+        return Err(format!("a restart found the run {was}; {}", run_wide_refusal(id)).into());
     }
     let start_now = child_start_now(shared, meta)?;
     let (Some(pid), Some(pgid), Some(start)) = (meta.child_pid, meta.pgid, meta.child_start_time)
@@ -2568,7 +2595,8 @@ fn assess_restarted(
             "a restart found the run {was}, and no spawn of it was recorded (its pid, group or \
              start time is missing), so nothing shows its work ended; find its processes by \
              hand, then type reconcile {id} attest"
-        ));
+        )
+        .into());
     };
     let child = Child {
         pid,
@@ -3050,6 +3078,34 @@ impl Short {
     }
 }
 
+/// Why a reconcile refuses a run's claim, by the check that refused it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Refused {
+    /// The rest of the proof, beside the child and its group, reads short ([`rest_of_proof`]), or
+    /// the run was started with no hold file and its kind has no older proof
+    /// ([`without_hold_file`]).
+    Rest(Short),
+    /// Any other refusal: a check before the rest of the proof, the attested path, or a check of
+    /// the recorded evidence.
+    Other(String),
+}
+
+impl Refused {
+    /// What the console says of it.
+    pub(super) fn why(self) -> String {
+        match self {
+            Refused::Rest(short) => short.why(),
+            Refused::Other(why) => why,
+        }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Refused::Other(why)
+    }
+}
+
 /// What the rest of a claim's proof read, for its evidence.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Rest {
@@ -3175,7 +3231,7 @@ fn group_ended(
     lock: (PathBuf, String),
     child: &Child,
     kept: Kept<'_>,
-) -> std::result::Result<Plan, String> {
+) -> std::result::Result<Plan, Refused> {
     let id = meta.id;
     let Child {
         pid,
@@ -3193,7 +3249,8 @@ fn group_ended(
                 "the recorded pid {pid} or group {pgid} cannot be a run's child; no command here \
                  frees it; check the slot locks by hand"
             ),
-        });
+        }
+        .into());
     }
     match shared.processes.group_is_empty(pgid) {
         Some(true) => {}
@@ -3210,15 +3267,17 @@ fn group_ended(
                     "process group {pgid} still lists members; wait for them to end, then type \
                      reconcile {id} again"
                 )
-            });
+            }
+            .into());
         }
         None => {
             return Err(format!(
                 "process group {pgid} cannot be read whole; type reconcile {id} again later"
-            ));
+            )
+            .into());
         }
     }
-    let rest = rest_of_proof(shared, id, kept).map_err(Short::why)?;
+    let rest = rest_of_proof(shared, id, kept).map_err(Refused::Rest)?;
     let evidence = match kept {
         Kept::Restart(was, _) => json!({
             "kind": "restart-group-ended",
