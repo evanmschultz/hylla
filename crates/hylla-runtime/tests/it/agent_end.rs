@@ -14,12 +14,12 @@ use hylla_runtime::agent_end::{
 use hylla_settings::{
     AgentState, AgentTypeDeclaration, AgentTypeFreshOrKept, BOARD_QUEUE_KEY, BoardNames,
     BoardQueue, NewAgentRecord, QueueStateMeans, SettingsDb, SettingsError, ShortId, WhenCutOff,
-    shipped_board_queue,
+    shipped_board_queue, shipped_board_settled,
 };
 use hylla_work::queue_holder::{HolderObservation, HolderUnknown};
 use hylla_work::{
-    Assignment, AssignmentSet, Author, DEVELOPER, DeclaredColumns, EndedMarks, HolderEnded,
-    NewCard, QueueRules, Reader, Sight, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode,
+    Assignment, AssignmentSet, Author, BoardColumns, DEVELOPER, DeclaredColumns, EndedMarks,
+    HolderEnded, NewCard, QueueRules, Reader, Sight, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode,
     WorkNodeKind,
 };
 use pretty_assertions::assert_eq;
@@ -124,6 +124,8 @@ async fn assign(
         Sight::new(Reader::Agent, BTreeSet::new()),
         BoardNames::default(),
     );
+    let columns = BoardColumns::new(COLUMNS, &BTreeSet::new());
+    let settled = shipped_board_settled().expect("the seed");
     work.assignment_set(
         AssignmentSet {
             card: card.id.clone(),
@@ -141,6 +143,8 @@ async fn assign(
             queue: &declared,
             sight: &sight,
             names: &names,
+            columns: &columns,
+            settled: &settled,
         },
         &known(),
         limits,

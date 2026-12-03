@@ -868,6 +868,12 @@ async fn card_change(
                      next event: {failed}"
                 ));
             }
+            if let Some(warning) = &outcome.queue_warning {
+                result["queue_warning"] = json!(warning);
+                line.push_str(&format!(
+                    "; the queue left this undone, and the change stands: {warning}"
+                ));
+            }
             BoardReport::new(action, line, result)
         };
     Ok(match action {
@@ -894,6 +900,12 @@ async fn card_change(
                 line.push_str(&format!(
                     "; what it released was not pushed, so each agent it held waits for its \
                      next event: {failed}"
+                ));
+            }
+            if let Some(warning) = &outcome.queue_warning {
+                result["queue_warning"] = json!(warning);
+                line.push_str(&format!(
+                    "; the queue left this undone, and the move stands: {warning}"
                 ));
             }
             BoardReport::new("card move", line, result)

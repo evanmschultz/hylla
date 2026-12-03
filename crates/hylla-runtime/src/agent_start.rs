@@ -1503,10 +1503,11 @@ mod tests {
     use hylla_settings::{
         AgentRecord, AgentState, AgentTypeDeclaration, AgentTypeFreshOrKept, BOARD_QUEUE_KEY,
         BoardNames, BoardQueue, QueueStateMeans, WhenCutOff, shipped_board_queue,
+        shipped_board_settled,
     };
     use hylla_work::{
-        Assignment, AssignmentSet, DeclaredColumns, NewCard, QueueRules, Reader, Sight,
-        WorkEdgeKind, WorkLimits, WorkNode, WorkNodeKind,
+        Assignment, AssignmentSet, BoardColumns, DeclaredColumns, NewCard, QueueRules, Reader,
+        Sight, WorkEdgeKind, WorkLimits, WorkNode, WorkNodeKind,
     };
     use hylla_workflow::SpawnAuthority;
     use serde_json::json;
@@ -2355,6 +2356,8 @@ mod tests {
             Sight::new(Reader::Agent, BTreeSet::new()),
             BoardNames::default(),
         );
+        let board_columns = BoardColumns::new(["ready", "running"], &BTreeSet::new());
+        let settled = shipped_board_settled().expect("the seed");
         stores
             .work
             .assignment_set(
@@ -2374,6 +2377,8 @@ mod tests {
                     queue: &queue,
                     sight: &sight,
                     names: &names,
+                    columns: &board_columns,
+                    settled: &settled,
                 },
                 &[assignee.to_owned()],
                 &stores.limits,

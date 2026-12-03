@@ -2884,6 +2884,7 @@ pub async fn kanban_card_move(
         },
         actor: moved.actor.as_str().to_owned(),
         changed: moved.changed,
+        queue_warning: moved.queue_warning,
     })
 }
 

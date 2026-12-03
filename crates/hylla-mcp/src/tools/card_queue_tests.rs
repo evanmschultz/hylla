@@ -4,13 +4,16 @@
 use super::big_board;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use big_board::{CARDS, COMMENTS, SettledBoard, settled_board};
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_settings::{BoardAliases, BoardNames, QueueStateMeans, SettingsDb, shipped_board_queue};
-use hylla_work::{DeclaredColumns, NewCard, QueueRules, ReceiptStage, WorkLimits};
+use hylla_settings::{
+    BoardAliases, BoardNames, BoardSettled, QueueStateMeans, SettingsDb, shipped_board_queue,
+    shipped_board_settled,
+};
+use hylla_work::{BoardColumns, DeclaredColumns, NewCard, QueueRules, ReceiptStage, WorkLimits};
 use serde_json::json;
 
 use super::*;
@@ -19,6 +22,23 @@ use crate::ScopeBinding;
 const SET: &str = "hylla_assignment_set";
 /// Every column these tests put a card in.
 const COLUMNS: [&str; 4] = ["backlog", "ready", "done", "vault"];
+
+/// The columns every queue call goes by, with the one a freed card moves into.
+static QUEUE_COLUMNS: LazyLock<BoardColumns> = LazyLock::new(queue_columns);
+
+/// The shipped settled columns.
+static QUEUE_SETTLED: LazyLock<BoardSettled> = LazyLock::new(queue_settled);
+
+fn queue_columns() -> BoardColumns {
+    BoardColumns::new(
+        ["backlog", "ready", "running", "done", "vault"],
+        &BTreeSet::new(),
+    )
+}
+
+fn queue_settled() -> BoardSettled {
+    shipped_board_settled().expect("the seed")
+}
 
 fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
@@ -174,6 +194,8 @@ impl Board {
                     queue: &queue,
                     sight: &sight,
                     names: &names,
+                    columns: &QUEUE_COLUMNS,
+                    settled: &QUEUE_SETTLED,
                 },
                 &[who.to_owned()],
                 &limits(),
@@ -241,6 +263,8 @@ async fn queue_tools_hide_private_assignments_beside_visible_controls() {
                 queue: &declaration,
                 sight: &sight,
                 names: &names,
+                columns: &QUEUE_COLUMNS,
+                settled: &QUEUE_SETTLED,
             },
             &["b-x".to_owned()],
             &limits(),
@@ -431,6 +455,8 @@ async fn a_column_made_private_during_an_agents_read_hides_its_card() {
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns: &QUEUE_COLUMNS,
+            settled: &QUEUE_SETTLED,
         };
         board
             .work()
@@ -1189,6 +1215,8 @@ async fn a_handle_goes_stale_when_a_settle_rewrites_its_row() {
             queue: &queue,
             sight: &public,
             names: &names,
+            columns: &QUEUE_COLUMNS,
+            settled: &QUEUE_SETTLED,
         },
     )
     .await
@@ -1593,6 +1621,8 @@ async fn a_serves_move_to_done_finishes_its_own_started_duty() {
         queue: &queue,
         sight: &sight,
         names: &names,
+        columns: &QUEUE_COLUMNS,
+        settled: &QUEUE_SETTLED,
     };
     let started = queue
         .states
@@ -1677,4 +1707,184 @@ async fn a_serves_move_to_done_finishes_its_own_started_duty() {
         "a serve not holding its name speaks for no one"
     );
     assert!(!finished_now(&row.id).await, "the duty stopped, unfinished");
+}
+
+/// The move tool lists by id the cards under a card that its move into Running moved
+/// there, and a move that moves none says nothing of them.
+/// Red: in `apply_move`, set `entered: None`.
+#[tokio::test]
+async fn a_move_into_running_lists_the_cards_it_moved_under_it() {
+    let board = Board::new().await;
+    let work = board.work().await;
+    let ticket = board.card("ticket", "backlog").await;
+    let under = work
+        .create_card_referencing(
+            NewCard {
+                key: "under".to_owned(),
+                author: Author::new("b-maker").expect("author"),
+                title: "under".to_owned(),
+                column: "backlog".to_owned(),
+                body: "body".to_owned(),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(COLUMNS).expect("columns"),
+            &limits(),
+            Vec::new(),
+            &[],
+            Some(&ticket.id),
+        )
+        .await
+        .expect("card");
+    board.assign(&under, None, "b-an1", Vec::new(), None).await;
+    board.card("alone", "backlog").await;
+    let moved = |key: &str| CardMoveParams {
+        card_key: key.to_owned(),
+        author: "orch".to_owned(),
+        column: "running".to_owned(),
+        position: None,
+        ask: None,
+    };
+    let serve = board.serve().await;
+
+    let out = serve.run_card_move(moved("ticket")).await.expect("moved");
+    assert_eq!(out.entered, Some(vec![under.id.to_string()]));
+    let text = serde_json::to_string(&out).expect("json");
+    assert!(text.contains("\"entered\""), "{text}");
+    let out = serve.run_card_move(moved("alone")).await.expect("moved");
+    assert_eq!(out.entered, None, "control: nothing under it");
+    let text = serde_json::to_string(&out).expect("json");
+    assert!(!text.contains("\"entered\""), "{text}");
+}
+
+/// A write that finishes a row under a queue whose declared column takes no card warns only
+/// when a row waits on the one it finished: a finish nothing waits on, and an edit of a row
+/// already finished, warn of nothing.
+/// Red: in `QueueRules::finish_fault`, delete `!was_finished && `.
+#[tokio::test]
+async fn an_assignment_set_warns_only_when_its_finish_frees_a_row() {
+    let board = Board::new().await;
+    let mut queue = shipped_board_queue().expect("the seed");
+    queue.eligible_columns.push("nowhere".to_owned());
+    queue.moves_into = Some("nowhere".to_owned());
+    board
+        .settings()
+        .await
+        .setting_set(
+            hylla_settings::BOARD_QUEUE_KEY,
+            &serde_json::to_value(&queue).expect("json"),
+        )
+        .await
+        .expect("declared");
+    let finished = queue
+        .states
+        .iter()
+        .find(|state| state.means == QueueStateMeans::Finished)
+        .expect("declared")
+        .name
+        .clone();
+    let a = board.card("a", "ready").await;
+    let row = board.assign(&a, None, "b-an1", Vec::new(), None).await;
+    let b = board.card("b", "backlog").await;
+    board
+        .assign(&b, None, "b-an2", vec![row.id.clone()], None)
+        .await;
+    let lone = board.card("lone", "ready").await;
+    let lone_row = board.assign(&lone, None, "b-an3", Vec::new(), None).await;
+    let serve = board.serve().await;
+    let finish = |key: &str, who: &str, version: String, scope: &str| {
+        set_params(json!({
+            "card_key": key,
+            "author": "planner",
+            "assignee": who,
+            "rank": 1,
+            "state": finished,
+            "scope": scope,
+            "version": version,
+        }))
+    };
+
+    let quiet = serve
+        .run_assignment_set(finish(
+            "lone",
+            "b-an3",
+            lone_row.version.to_string(),
+            "the scope",
+        ))
+        .await
+        .expect("the finish lands");
+    assert_eq!(quiet.queue_warning, None, "nothing waits on it");
+    let out = serve
+        .run_assignment_set(finish("a", "b-an1", row.version.to_string(), "the scope"))
+        .await
+        .expect("the finish lands");
+    let warned = out.queue_warning.expect("b waits on it");
+    for named in ["moves_into", "nowhere"] {
+        assert!(warned.contains(named), "{named}: {warned}");
+    }
+    let edited = serve
+        .run_assignment_set(finish("a", "b-an1", out.version.clone(), "a new scope"))
+        .await
+        .expect("the edit lands");
+    assert_eq!(edited.queue_warning, None, "it was finished already");
+}
+
+/// A finish reported under a queue whose declared column takes no card lands, moves no
+/// card, and its reply warns, naming the setting and the column. A start warns of nothing.
+/// Red: in `run_assignment_report`, delete the line that sets `queue_warning`.
+#[tokio::test]
+async fn a_finish_under_a_column_no_card_may_enter_lands_and_warns() {
+    let board = Board::new().await;
+    let mut queue = shipped_board_queue().expect("the seed");
+    queue.eligible_columns.push("nowhere".to_owned());
+    queue.moves_into = Some("nowhere".to_owned());
+    board
+        .settings()
+        .await
+        .setting_set(
+            hylla_settings::BOARD_QUEUE_KEY,
+            &serde_json::to_value(&queue).expect("json"),
+        )
+        .await
+        .expect("declared");
+    let state = |means| {
+        queue
+            .states
+            .iter()
+            .find(|state| state.means == means)
+            .expect("declared")
+            .name
+            .clone()
+    };
+    let a = board.card("a", "ready").await;
+    let row = board.assign(&a, None, "b-an1", Vec::new(), None).await;
+    let b = board.card("b", "backlog").await;
+    board
+        .assign(&b, None, "b-an2", vec![row.id.clone()], None)
+        .await;
+    let serve = board.serve_as("b-an1", None).await;
+    let report = |version: String, means| AssignmentReportParams {
+        assignment_id: row.id.to_string(),
+        version,
+        state: state(means),
+        note: None,
+    };
+
+    let started = serve
+        .run_assignment_report(report(row.version.to_string(), QueueStateMeans::Active))
+        .await
+        .expect("started");
+    assert_eq!(
+        started.queue_warning, None,
+        "control: a start warns of nothing"
+    );
+    let out = serve
+        .run_assignment_report(report(started.version.clone(), QueueStateMeans::Finished))
+        .await
+        .expect("the finish lands");
+    let warned = out.queue_warning.expect("a warning");
+    for named in ["moves_into", "nowhere"] {
+        assert!(warned.contains(named), "{named}: {warned}");
+    }
+    let now = board.work().await.node(&b.id).await.expect("b");
+    assert_eq!(now.column.as_deref(), Some("backlog"), "no card moved");
 }

@@ -6,10 +6,12 @@ use std::collections::BTreeSet;
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
-use hylla_settings::{BoardNames, QueueStateMeans, SettingsDb, shipped_board_queue};
+use hylla_settings::{
+    BoardNames, QueueStateMeans, SettingsDb, shipped_board_queue, shipped_board_settled,
+};
 use hylla_work::{
-    AssignmentSet, Author, DeclaredColumns, NewCard, QueueRules, Reader, Sight, WorkGraph,
-    WorkLimits, WorkNode,
+    AssignmentSet, Author, BoardColumns, DeclaredColumns, NewCard, QueueRules, Reader, Sight,
+    WorkGraph, WorkLimits, WorkNode,
 };
 use pretty_assertions::assert_eq;
 
@@ -84,6 +86,8 @@ async fn card_duties_the_persons_card_read_returns_them() {
     queue.triggers.clear();
     let sight = Sight::new(Reader::Agent, BTreeSet::new());
     let names = BoardNames::default();
+    let columns = BoardColumns::new(COLUMNS, &BTreeSet::new());
+    let settled = shipped_board_settled().expect("the seed");
     work.assignment_set(
         AssignmentSet {
             card: on.id.clone(),
@@ -101,6 +105,8 @@ async fn card_duties_the_persons_card_read_returns_them() {
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns: &columns,
+            settled: &settled,
         },
         &["b-an1".to_owned()],
         &WorkLimits::resolve(&cascade()).expect("limits"),
@@ -150,6 +156,8 @@ async fn card_duties_a_duty_row_that_cannot_be_read_is_counted() {
     queue.triggers.clear();
     let sight = Sight::new(Reader::Agent, BTreeSet::new());
     let names = BoardNames::default();
+    let columns = BoardColumns::new(COLUMNS, &BTreeSet::new());
+    let settled = shipped_board_settled().expect("the seed");
     let set = |duty: &str| AssignmentSet {
         card: on.id.clone(),
         duty: Some(duty.to_owned()),
@@ -165,6 +173,8 @@ async fn card_duties_a_duty_row_that_cannot_be_read_is_counted() {
         queue: &queue,
         sight: &sight,
         names: &names,
+        columns: &columns,
+        settled: &settled,
     };
     let limits = WorkLimits::resolve(&cascade()).expect("limits");
     let mut rows = Vec::new();

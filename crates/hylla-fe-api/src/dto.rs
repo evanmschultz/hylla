@@ -2083,6 +2083,10 @@ pub struct CardMoveOutcome {
     pub actor: String,
     /// Whether the move wrote a column change or an order.
     pub changed: bool,
+    /// What the queue left undone beside the move, which stands: its declared column takes no
+    /// card, or the free cards under this card could not be moved with it, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_warning: Option<String>,
 }
 
 /// The person makes a board card, with any files they added in the composer.

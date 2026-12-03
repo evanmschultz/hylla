@@ -6,8 +6,8 @@
 //! thread, column and sub-cards, and a thread line records who made the
 //! change and both parents. A loop and a card under itself are refused with
 //! nothing written, a stale version is drift, and two re-parents that would
-//! together make a loop never both land. Moving a parent never moves its
-//! sub-cards. A line's stored text names no parent; each read names it.
+//! together make a loop never both land. Moving a parent on a board with no queue
+//! never moves its sub-cards. A line's stored text names no parent; each read names it.
 
 use std::sync::Arc;
 

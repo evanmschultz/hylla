@@ -942,6 +942,7 @@ const READING_NAMES: &str = "reading the board's session names and aliases";
 const READING_RECIPIENTS: &str = "reading the board's default recipients";
 const READING_COLUMNS: &str = "reading the board's columns";
 const READING_QUEUE: &str = "reading the board's queue";
+const READING_SETTLED: &str = "reading the board's settled columns";
 const READING_CARD_KINDS: &str = "reading the board's card kinds";
 const READING_ENTRY_LABELS: &str = "reading the board's entry labels";
 const READING_COLOURS: &str = "reading the board's colours";
@@ -1165,6 +1166,8 @@ struct QueueDeclared {
     queue: hylla_settings::BoardQueue,
     sight: Sight,
     names: hylla_settings::BoardNames,
+    columns: hylla_work::BoardColumns,
+    settled: hylla_settings::BoardSettled,
 }
 
 impl QueueDeclared {
@@ -1173,7 +1176,15 @@ impl QueueDeclared {
             queue: &self.queue,
             sight: &self.sight,
             names: &self.names,
+            columns: &self.columns,
+            settled: &self.settled,
         }
+    }
+
+    /// Why a write that leaves row `row` in `state` moves no card its release frees, as
+    /// [`hylla_work::QueueRules::finish_fault`] says over `before`, read before the write.
+    fn finish_warning(&self, before: &WorkHead, row: &NodeId, state: &str) -> Option<String> {
+        self.rules().finish_fault(before, row, state)
     }
 
     /// An answer built for this caller's sight of the board in `head`. A tool
@@ -2239,6 +2250,11 @@ pub struct AssignmentOutput {
     /// this build cannot tell a row it cannot read from one a newer build can.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repair_warning: Option<String>,
+    /// For a write that finishes the row: why the queue moves no card that finish frees,
+    /// since its declared column takes no card. The write stands, and what it freed is
+    /// handed over where its card stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_warning: Option<String>,
     /// Why its assignee stopped it, as they said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -2300,6 +2316,7 @@ impl AssignmentOutput {
             gone_blockers_cleared: None,
             queue_push_failed: None,
             repair_warning: None,
+            queue_warning: None,
             note: read.record.note,
             held_by: read.record.held_by,
             handed_over: read.record.offer.map(|offer| QueueOfferDto {
@@ -2341,6 +2358,7 @@ impl AssignmentOutput {
             gone_blockers_cleared: None,
             queue_push_failed: None,
             repair_warning: None,
+            queue_warning: None,
             note: None,
             held_by: None,
             handed_over: None,
@@ -2980,6 +2998,15 @@ pub struct CardMoveOutput {
     /// unfinished work on the card, moved to a releasing column such as Done.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished: Option<Vec<String>>,
+    /// The cards under this card that its move into the queue's declared column moved
+    /// there in its own write, by id, in the order they moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entered: Option<Vec<String>>,
+    /// What the queue left undone beside this move, which stands: its declared column
+    /// takes no card, so no card moved into it, or the free cards under this card could not
+    /// be moved with it, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_warning: Option<String>,
 }
 
 /// One declared column as an agent reads it.
@@ -6900,10 +6927,14 @@ impl HyllaServer {
         };
         let finished = (!moved.finished.is_empty())
             .then(|| moved.finished.iter().map(ToString::to_string).collect());
+        let entered = (!moved.entered.is_empty())
+            .then(|| moved.entered.iter().map(ToString::to_string).collect());
         Ok(CardMoveOutput {
             actor: moved.actor.as_str().to_owned(),
             changed: moved.changed,
             finished,
+            entered,
+            queue_warning: moved.queue_warning,
             state: CardStateOutput {
                 queue_push_failed: moved.queue_push_failed,
                 ..card_state(step.card_key, moved.card, needs_you)
@@ -7265,10 +7296,12 @@ impl HyllaServer {
             .iter()
             .filter(|was| !head.ids_contains(was) && !written.record.blocked_by.contains(was))
             .count();
+        let queue_warning = declared.finish_warning(&head, &written.id, &written.record.state);
         let mut output = declared.answer(&head, TOOL, |reader| {
             AssignmentOutput::of(key, written, reader)
         })?;
         output.gone_blockers_cleared = (cleared > 0).then_some(cleared);
+        output.queue_warning = queue_warning;
         Ok(output)
     }
 
@@ -7480,10 +7513,18 @@ impl HyllaServer {
         queue
             .check_names(&names)
             .map_err(|source| CardToolError::settings(tool, READING_QUEUE, source))?;
+        let columns = hylla_work::board_columns(db)
+            .await
+            .map_err(|source| CardToolError::settings(tool, READING_COLUMNS, source))?;
+        let settled = hylla_work::board_settled(db)
+            .await
+            .map_err(|source| CardToolError::settings(tool, READING_SETTLED, source))?;
         Ok(QueueDeclared {
             queue,
-            sight: self.sight(tool).await?,
+            sight: Sight::of(Reader::Agent, &columns),
             names,
+            columns,
+            settled,
         })
     }
 
@@ -7818,9 +7859,11 @@ impl HyllaServer {
             )
             .await
             .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
-        declared.answer(&head, TOOL, |reader| {
+        let mut output = declared.answer(&head, TOOL, |reader| {
             AssignmentOutput::of_node(reported, reader)
-        })
+        })?;
+        output.queue_warning = declared.finish_warning(&head, &id, &params.state);
+        Ok(output)
     }
 
     /// The node id a named blocker means: a card's key or id, or the id of an
@@ -10787,7 +10830,7 @@ impl HyllaServer {
     /// Moves a board card to a declared column, at a place in its order.
     #[tool(
         name = "hylla_card_move",
-        description = "Moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A serve that holds a corpus authority, or that is pinned to one card, cannot call it. A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask. A move to Done, or another releasing column, by a serve with a board channel finishes that serve's own started duties on the card in the same write, frees the work that waited on them, and lists them in finished. It finishes nothing when the board's queue cannot be read or its names do not agree, or when the serve's name is one the queue holds and the serve is not the holder's own. When the serve has unfinished duties on the card, one that was never started, is on hold, or still waits on a blocker refuses the move, and so does an author other than the serve's own name. A move by anyone else stops the duties on the card, and the work that waited on them is freed."
+        description = "Moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A serve that holds a corpus authority, or that is pinned to one card, cannot call it. A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask. A move to Done, or another releasing column, by a serve with a board channel finishes that serve's own started duties on the card in the same write, frees the work that waited on them, and lists them in finished. It finishes nothing when the board's queue cannot be read or its names do not agree, or when the serve's name is one the queue holds and the serve is not the holder's own. When the serve has unfinished duties on the card, one that was never started, is on hold, or still waits on a blocker refuses the move, and so does an author other than the serve's own name. A move by anyone else stops the duties on the card, and the work that waited on them is freed. Moving any card with sub-cards into the queue's moves_into column, such as Running, starts every free card under it, at any depth, in the same write, and lists them by id in entered."
     )]
     async fn hylla_card_move_tool(
         &self,
@@ -10907,7 +10950,7 @@ impl HyllaServer {
     /// Puts a board card under another card, or takes it out.
     #[tool(
         name = "hylla_card_reparent",
-        description = "Orch-only: puts a board card under another card, or takes it out from under its parent with parent_card_key \"\". Only the parent link changes: the card keeps its id, text, thread, column and sub-cards, and moving a parent never moves its sub-cards. A card under itself, or under one of its own sub-cards, is refused. A version from the caller's last read refuses a card changed since as drift. Records the change in the card's history (hylla_card_history)."
+        description = "Orch-only: puts a board card under another card, or takes it out from under its parent with parent_card_key \"\". Only the parent link changes: the card keeps its id, text, thread, column and sub-cards, and moving a parent moves no sub-card, except that a move into the queue's moves_into column starts its free sub-cards (hylla_card_move). A card under itself, or under one of its own sub-cards, is refused. A version from the caller's last read refuses a card changed since as drift. Records the change in the card's history (hylla_card_history)."
     )]
     async fn hylla_card_reparent_tool(
         &self,
