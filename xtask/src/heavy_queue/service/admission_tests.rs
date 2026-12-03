@@ -355,6 +355,8 @@ pub(super) struct SlotState {
     /// clears it; a run on any other volume reads the plain hold. A hold on `disk` holds a run on
     /// every volume, as the real slots read `disk`'s floor first.
     pub(super) volume_holds: BTreeMap<PathBuf, String>,
+    /// Each `own_live` a hold check or a take on a volume was given, in order.
+    pub(super) own_live_seen: Vec<bool>,
     /// The config's `disk`, which the harness sets as the service starts.
     pub(super) disk: Option<PathBuf>,
 }
@@ -375,8 +377,11 @@ pub(super) fn slot_path(i: usize) -> PathBuf {
 }
 
 impl Slots for TwoSlots {
-    fn hold_on(&self, volume: &Path) -> Option<Hold> {
-        let held = self.state.lock().unwrap().volume_hold(volume).cloned();
+    fn hold_on(&self, volume: &Path, own_live: bool) -> Option<Hold> {
+        let mut state = self.state.lock().unwrap();
+        state.own_live_seen.push(own_live);
+        let held = state.volume_hold(volume).cloned();
+        drop(state);
         held.map(Hold::new).or_else(|| self.hold())
     }
 
@@ -385,10 +390,14 @@ impl Slots for TwoSlots {
         holder: &str,
         cap: Option<u32>,
         volume: &Path,
+        own_live: bool,
     ) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
-        if self.state.lock().unwrap().volume_hold(volume).is_some() {
+        let mut state = self.state.lock().unwrap();
+        state.own_live_seen.push(own_live);
+        if state.volume_hold(volume).is_some() {
             return Ok(None);
         }
+        drop(state);
         match cap {
             Some(cap) => self.take_within(holder, cap),
             None => self.take(holder),
@@ -1527,6 +1536,29 @@ fn a_second_key_from_the_same_holder_is_queued_and_runs_once_the_first_ended_ok(
             ..
         }
     ));
+}
+
+#[test]
+fn the_slots_hear_whether_a_run_of_the_service_is_live() {
+    let h = Harness::start(&["ada", "bo"]);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let first = std::mem::take(&mut h.slots.state.lock().unwrap().own_live_seen);
+    assert_eq!(
+        first.first(),
+        Some(&false),
+        "nothing of ours was live: {first:?}"
+    );
+    let b = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    let second = std::mem::take(&mut h.slots.state.lock().unwrap().own_live_seen);
+    assert!(
+        !second.is_empty() && second.iter().all(|own| *own),
+        "ada's run was live for every check of bo's: {second:?}"
+    );
+    for run in [a, b] {
+        h.runner.finish(run);
+    }
 }
 
 #[test]

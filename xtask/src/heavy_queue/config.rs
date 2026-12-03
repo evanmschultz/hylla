@@ -117,15 +117,16 @@ pub struct Config {
     #[serde(default = "default_max_weight")]
     pub max_weight: u32,
     /// Which memory pressure holds admission: `"warn"` or `"critical"`, [`HoldPressure::Warn`]
-    /// when absent. Critical always holds; warn holds only while a run or lock is live. Added
-    /// only after the binary swap, as `max_weight` is.
+    /// when absent. Critical always holds; warn holds only while a run of this service is live,
+    /// never for a lock it did not take alone. Added only after the binary swap, as `max_weight`
+    /// is.
     #[serde(default)]
     pub hold_pressure: HoldPressure,
     /// How full swap may be, in percent of its total, before pressure warn holds under
-    /// `hold_pressure = "critical"` while a run or lock is live; under `"warn"` it is never read,
-    /// since warn holds by itself. 1 to 100, [`DEFAULT_MAX_SWAP_PCT`] when absent; `100` turns
-    /// the swap hold off. A swap total of 0 never holds. Added only after the binary swap, as
-    /// `max_weight` is.
+    /// `hold_pressure = "critical"` while a run of this service is live; under `"warn"` it is
+    /// never read, since warn holds by itself. 1 to 100, [`DEFAULT_MAX_SWAP_PCT`] when absent;
+    /// `100` turns the swap hold off. A swap total of 0 never holds. Added only after the binary
+    /// swap, as `max_weight` is.
     #[serde(default = "default_max_swap_pct")]
     pub max_swap_pct: u32,
     /// The most runs admitted at once while an operator job declared `beside` is live, counted
@@ -339,11 +340,11 @@ impl RunEnv {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HoldPressure {
-    /// Warn or critical holds, warn only while a run or lock is live: a busy Mac reads warn when
-    /// load is near or over its limit.
+    /// Warn or critical holds, warn only while a run of this service is live: a busy Mac reads
+    /// warn when load is near or over its limit.
     #[default]
     Warn,
-    /// Critical holds; warn holds only while a run or lock is live and swap is full.
+    /// Critical holds; warn holds only while a run of this service is live and swap is full.
     Critical,
 }
 
