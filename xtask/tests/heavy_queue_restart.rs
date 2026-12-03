@@ -15,8 +15,8 @@
 //! folder. Nothing touches the build volume, the home folder or the board.
 //!
 //! Admission still reads the machine's real 1-minute load and memory pressure. The load limit is
-//! set far above any load, but a critical memory pressure holds the run, and the test then fails
-//! at its patience. A mount and a result that hangs on the machine's state keep it out of a
+//! set far above any load and `hold_pressure` is `"critical"`, so a warn level admits, but a
+//! critical memory pressure holds the run, and the test then fails at its patience. A mount and a result that hangs on the machine's state keep it out of a
 //! default run and a gate round: its target sets `test = false` in `xtask/Cargo.toml`, so it
 //! runs only by name, with `cargo test --locked -p xtask --test heavy_queue_restart`.
 #![cfg(target_os = "macos")]
@@ -331,6 +331,7 @@ impl Place {
              ci_jobs = []\n\
              max_runs = 1\n\
              max_load_1m = 100000\n\
+             hold_pressure = \"critical\"\n\
              run_env = \"operator\"\n\
              lane_notice_card = \"lanes-card\"\n",
             volume = volume.display(),

@@ -18,7 +18,7 @@ use crate::gate_stamp::Rerun;
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, build_trim, case_guard, dep_hygiene, env_guard, exact_pins,
     fmt_gate, foundation, gate_checkout, gate_map, job_log, job_times, licences, pinned_python,
-    test_doubles_guard, tree_leaks,
+    stand_ins, test_doubles_guard, tree_leaks,
 };
 
 mod reruns;
@@ -162,6 +162,21 @@ const TAURI_FMT: [fn(&Path) -> Result<()>; TAURI_MANIFESTS.len()] = [
     |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[0].0),
     |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[1].0),
 ];
+
+/// Clippy's words for a workspace-excluded Tauri manifest, warnings denied. `tauri-suites` runs
+/// them, and `cargo xtask check-mine` sends the same words through the run service.
+pub(crate) fn tauri_clippy_args(manifest: &str) -> [&str; 8] {
+    [
+        "clippy",
+        "--locked",
+        "--manifest-path",
+        manifest,
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]
+}
 
 /// The label of a workspace-excluded manifest's formatting check.
 fn manifest_fmt_label(manifest: &str) -> String {
@@ -1939,17 +1954,10 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             // them in its first steps and drops them here.
             for ((manifest, suffix), fmt) in TAURI_MANIFESTS.iter().zip(TAURI_FMT) {
                 out.push(task(&manifest_fmt_label(manifest), fmt));
-                let lint = &[
-                    "clippy",
-                    "--locked",
-                    "--manifest-path",
-                    manifest,
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ][..];
-                out.push(with_sibling_target(cmd(root, "cargo", lint), suffix));
+                out.push(with_sibling_target(
+                    cmd(root, "cargo", &tauri_clippy_args(manifest)),
+                    suffix,
+                ));
                 let build = [
                     "nextest",
                     "run",
@@ -1959,6 +1967,11 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                     "--no-run",
                 ];
                 out.push(with_sibling_target(cmd(root, "cargo", &build), suffix));
+                // The app's tests start a stand-in that cargo builds at their first ask; it is
+                // built here, out of every test's time limit (`stand_ins`).
+                if *manifest == stand_ins::APP_MANIFEST {
+                    out.push(task(stand_ins::APP_LABEL, stand_ins::app));
+                }
                 let run = nextest_run(
                     root,
                     &["--locked", "--manifest-path", manifest, "--no-fail-fast"],
@@ -2257,6 +2270,8 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
     if scope.is_none() {
         let filter = gate_map::gate_filterset::<&str>(&[]);
         out.push(cmd(root, "cargo", &TEST_BUILD));
+        // The stand-ins some tests start, out of every test's time limit (`stand_ins`).
+        out.push(task(stand_ins::WORKSPACE_LABEL, stand_ins::workspace));
         out.extend(nextest_runs(&nextest_run(
             root,
             &[
@@ -2276,6 +2291,8 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
         // selection can leave a partition no test, which `--no-tests=warn` already allows.
         let filter = gate_map::gate_filterset(&packages);
         out.push(cmd(root, "cargo", &TEST_BUILD));
+        // The stand-ins some tests start, out of every test's time limit (`stand_ins`).
+        out.push(task(stand_ins::WORKSPACE_LABEL, stand_ins::workspace));
         out.extend(nextest_runs(&nextest_run(
             root,
             &[
@@ -7363,6 +7380,7 @@ pub(crate) mod tests {
             test_labels(None),
             [
                 format!("cargo {}", TEST_BUILD.join(" ")),
+                stand_ins::WORKSPACE_LABEL.to_owned(),
                 format!(
                     "{} --locked --all-features --workspace --exclude \
                      hylla-foundation -E not group(=timing) --no-fail-fast",
@@ -7461,7 +7479,10 @@ pub(crate) mod tests {
             }
             let steps = changed_test_steps(scope);
             let l: Vec<&str> = steps.iter().map(|s| s.label.as_str()).collect();
-            let mut want = vec![format!("cargo {}", TEST_BUILD.join(" "))];
+            let mut want = vec![
+                format!("cargo {}", TEST_BUILD.join(" ")),
+                stand_ins::WORKSPACE_LABEL.to_owned(),
+            ];
             want.extend((1..=n).map(|i| format!("{run} --partition hash:{i}/{n}")));
             want.push("foundation known-red ratchet".to_owned());
             want.push("tree leaks".to_owned());
@@ -7648,6 +7669,7 @@ pub(crate) mod tests {
             l,
             [
                 format!("cargo {}", TEST_BUILD.join(" ")),
+                stand_ins::WORKSPACE_LABEL.to_owned(),
                 format!(
                     "{} --locked --all-features --workspace \
                      -E (package(=mapeq) | package(=hylla-search)) & not group(=timing) \
@@ -10484,7 +10506,8 @@ pub(crate) mod tests {
 
     /// The nightly's `mac-tauri` builds what `tauri-suites` builds in a step of its own and saves
     /// the build cache when that step passed, so its commands are this job's own, in its order:
-    /// the root lock's fetch, each manifest's clippy and its test programs. Another flag there
+    /// the root lock's fetch, each manifest's clippy and its test programs, and the stand-ins the
+    /// app's tests start. Another flag there
     /// would build something the suites rebuild and the pull request's job never reads.
     #[test]
     fn the_nightly_tauri_build_step_builds_what_tauri_suites_builds() {
@@ -10507,6 +10530,7 @@ pub(crate) mod tests {
                 l.starts_with("cargo fetch ")
                     || l.starts_with("cargo clippy ")
                     || (l.starts_with("cargo nextest ") && l.contains(" --no-run"))
+                    || l.starts_with(stand_ins::WORKSPACE_LABEL)
             })
             .collect();
         assert!(builds.len() > 1, "{builds:?}");

@@ -307,6 +307,7 @@ jobs:
                   plan_code+='|xtask/src/licences\.rs$|xtask/src/nightly_timer\.rs$'
                   plan_code+='|xtask/src/no_fonts\.rs$|xtask/src/object_prune\.rs$'
                   plan_code+='|xtask/src/owned_pins\.rs$|xtask/src/pinned_python\.rs$'
+                  plan_code+='|xtask/src/stand_ins\.rs$'
                   plan_code+='|xtask/src/tauri_crates\.rs$|xtask/src/test_doubles_guard\.rs$'
                   plan_code+='|xtask/src/tree_leaks\.rs$|xtask/src/ts_imports\.rs$'
                   plan_code+='|xtask/src/version_bump\.rs$'
@@ -801,12 +802,6 @@ jobs:
                   done
                   test -x /bin/zsh
 
-            # Test helpers rebuild a program whose source is newer than its binary (build_bin in
-            # crates/hylla-test-support/src/lib.rs). This job compiles nothing, so every tracked file gets
-            # the one old time and none is marked changed; the archive's programs keep their build times.
-            - name: Source times
-              run: git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
-
             - name: Free runner disk
               run: |
                   sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -948,6 +943,10 @@ jobs:
             # partition no test.
             - name: Tests, partition ${{ matrix.partition }} of 6
               env:
+                  # This job compiles nothing: the stand-in programs a test starts come in the archive
+                  # beside the test programs, and `hylla_test_support` uses them as they are, never
+                  # asking cargo (`hylla_config::test_programs_env`).
+                  TEST_PROGRAMS_PREBUILT: "1"
                   PARTITION: ${{ matrix.partition }}
                   PACKAGES: ${{ needs.changes.outputs.test_packages }}
               run: |
@@ -1274,6 +1273,13 @@ jobs:
             # take longer, so it starts once here.
             - name: Start Python once
               run: /usr/bin/python3 --version
+
+            # The stand-in programs some tests start (`STAND_INS` in
+            # crates/hylla-test-support/src/lib.rs), built with the very command a test asks cargo
+            # for, so no test compiles one inside its time limit (xtask/src/stand_ins.rs). The
+            # nightly's mac-crates builds them too, so this cache holds them.
+            - name: Stand-in programs
+              run: cargo xtask stand-ins
 
             # The packages of `gate_map::MAC_PACKAGES` the change reached; all of them on a run by
             # hand. The job runs only when there is one. PARTITIONS is `gate_map::TEST_PARTITIONS`.

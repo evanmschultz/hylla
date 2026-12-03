@@ -898,68 +898,65 @@ mod tests {
         );
     }
 
-    /// The nightly `mac-crates` job needs no drop step: every scripted agent its tests build at
-    /// run time (`build_bin` in hylla-test-support) is a binary of hylla-test-support, a package
-    /// of `MAC_PACKAGES` with integration tests, and cargo builds a package's binaries when it
-    /// builds its integration tests. So the Build step (`--no-run` over the plan's packages, every
-    /// one of `MAC_PACKAGES` on the nightly) builds each agent fresh on the commit.
+    /// Both `mac-crates` jobs build the stand-in programs their tests start before the tests run,
+    /// with `cargo xtask stand-ins` (xtask/src/stand_ins.rs): the hosted one in a step before its
+    /// Tests step, so no test compiles one inside its time limit, and the nightly one in its Build
+    /// step, after the test programs, so the cache it saves holds them. The nightly job needs no
+    /// drop step: a red test leaves no build its Build step did not make.
     #[test]
-    fn the_nightly_mac_crates_build_makes_the_scripted_agents_so_nothing_is_dropped() {
+    fn both_mac_crates_jobs_build_the_stand_ins_before_the_tests() {
         let root = crate::workspace_root().unwrap();
         let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
-        let support = "crates/hylla-test-support";
-        let agents: Vec<String> = read(&format!("{support}/src/lib.rs"))
-            .split("build_bin(reference_bin, \"")
-            .skip(1)
-            .map(|rest| rest.split('"').next().unwrap().to_owned())
-            .collect();
-        assert_eq!(
-            agents,
-            ["scripted_enrichment_agent", "scripted_node_agent"],
-            "the agents build_bin builds"
-        );
-        for agent in &agents {
-            assert!(
-                root.join(format!("{support}/src/bin/{agent}.rs")).is_file(),
-                "{agent} is no binary of {support}"
-            );
-        }
-        let manifest = read(&format!("{support}/Cargo.toml"));
+        let runs_stand_ins = |s: &Vec<&str>| {
+            s.iter()
+                .any(|l| l.trim().trim_start_matches("run: ") == "cargo xtask stand-ins")
+        };
+        let has_id = |s: &Vec<&str>, id: &str| s.iter().any(|l| l.trim() == format!("id: {id}"));
+
+        let hosted = read(super::super::HOSTED_GATE_WORKFLOW);
+        let steps = job_steps(&hosted, "mac-crates");
+        let stand_ins = steps
+            .iter()
+            .position(runs_stand_ins)
+            .expect("hosted mac-crates: a step runs cargo xtask stand-ins");
+        let tests = steps
+            .iter()
+            .position(|s| has_id(s, "tests"))
+            .expect("hosted mac-crates: a Tests step");
         assert!(
-            manifest.contains("name = \"hylla-test-support\"")
-                && !manifest.contains("autobins")
-                && !manifest.contains("autotests"),
-            "{support}/Cargo.toml: the package and its found binaries and tests"
+            stand_ins < tests,
+            "hosted mac-crates: the stand-ins are built before the tests"
         );
-        assert!(
-            super::super::MAC_PACKAGES.contains(&"hylla-test-support"),
-            "hylla-test-support is a macOS package"
-        );
-        assert!(
-            root.join(format!("{support}/tests/it/main.rs")).is_file(),
-            "hylla-test-support has its integration test program"
-        );
+
         let nightly = read(NIGHTLY_WORKFLOW);
         let steps = job_steps(&nightly, "mac-crates");
         assert!(
-            !steps
-                .iter()
-                .any(|s| s.iter().any(|l| l.trim() == "id: drop")),
-            "mac-crates: no drop step"
+            !steps.iter().any(|s| has_id(s, "drop")),
+            "nightly mac-crates: no drop step"
         );
         let build = steps
             .iter()
-            .find(|s| s.iter().any(|l| l.trim() == "id: build"))
-            .expect("mac-crates: a Build step");
+            .find(|s| has_id(s, "build"))
+            .expect("nightly mac-crates: a Build step");
+        let at = |want: &dyn Fn(&str) -> bool| {
+            build
+                .iter()
+                .position(|l| want(l.trim()))
+                .unwrap_or_else(|| {
+                    panic!("nightly mac-crates: its Build step lacks a line: {build:?}")
+                })
+        };
+        let tests_built = at(&|l| {
+            l.starts_with("cargo nextest run --locked --all-features") && l.ends_with("--no-run")
+        });
+        let stand_ins_built = at(&|l| l == "cargo xtask stand-ins");
         assert!(
             build
                 .iter()
                 .any(|l| l.contains("PACKAGES: ${{ steps.plan.outputs.mac_packages }}"))
-                && build.iter().any(|l| {
-                    l.contains("cargo nextest run --locked --all-features")
-                        && l.contains("--no-run")
-                }),
-            "mac-crates: the Build step builds the plan's macOS packages' tests: {build:?}"
+                && tests_built < stand_ins_built,
+            "nightly mac-crates: the Build step builds the plan's macOS packages' tests, then the \
+             stand-ins: {build:?}"
         );
     }
 

@@ -24,21 +24,21 @@ const LANES: [&str; 5] = ["ada", "bo", "cy", "di", "ed"];
 /// Slots that are only names, as many as the config's default `max_runs`, whose live count
 /// also reads `old_route` plain heavy-run locks, as the measured slots' count does.
 #[derive(Default)]
-struct FourSlots {
-    state: Mutex<FourState>,
+pub(super) struct FourSlots {
+    pub(super) state: Mutex<FourState>,
 }
 
 #[derive(Default)]
-struct FourState {
+pub(super) struct FourState {
     held: [Option<String>; 4],
     /// Plain heavy-run locks that stand beside the slots.
-    old_route: u32,
+    pub(super) old_route: u32,
     /// The live count cannot be read, until a test clears it.
-    unreadable: bool,
+    pub(super) unreadable: bool,
 }
 
 impl FourState {
-    fn live(&self) -> u32 {
+    pub(super) fn live(&self) -> u32 {
         let held = self.held.iter().filter(|held| held.is_some()).count();
         u32::try_from(held).unwrap() + self.old_route
     }
@@ -413,7 +413,7 @@ fn beside_a_live_job_stale_plain_locks_in_every_slot_still_end_the_head_at_the_l
 }
 
 /// Every audit line named `event`.
-fn audit_of(h: &Harness, event: &str) -> Vec<Value> {
+pub(super) fn audit_of(h: &Harness, event: &str) -> Vec<Value> {
     let text = fs::read_to_string(h.config.state_dir.join(AUDIT_FILE)).unwrap_or_default();
     text.lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())

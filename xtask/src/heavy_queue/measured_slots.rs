@@ -24,9 +24,15 @@
 //! floor on each volume (the fixed slots' own checks, [`Slots::hold_on`]), fewer runs live than
 //! the config's `max_runs_beside_job` while the service says a beside operator job is live (the
 //! cap the service passes to [`Slots::take_on`]), a slot is free, no run was admitted within the
-//! settle time, the 1-minute load average is under `max_load_1m`, and the kernel's memory
-//! pressure level is not critical. A take runs every check again just before its first folder
-//! creation. A reading that cannot be taken holds admission: doubt never admits a run.
+//! settle time, the 1-minute load average is under `max_load_1m`, and memory has room. Memory
+//! pressure critical always holds. Pressure warn holds only while some run is live, since with
+//! nothing live a hold frees nothing: under `hold_pressure = "warn"` (the default) warn itself
+//! holds, so swap is never read; under `hold_pressure = "critical"` warn holds only while swap is
+//! `max_swap_pct` of its total full or more. A take runs every check again just before its first
+//! folder creation. A reading that cannot be taken holds admission: doubt never admits a run.
+//! Swap is the one exception: it is read only at warn under `"critical"` with a run live, since
+//! pages stay swapped out long after the pressure is gone, and a swap total of 0 never holds. The weight cap is the service's own check, asked after these
+//! ([`super::weight`]).
 //!
 //! The settle time exists because the 1-minute load is a moving average and a run adds load only
 //! once its children spawn. Without it, every run queued behind the first would read the same calm
@@ -36,7 +42,7 @@
 //! value. Every hold's detail, which only the operator's audit keeps, starts with all readings in
 //! one fixed form, [`MeasuredSlots::readings_line`], its fields split by one space:
 //! `load1=<x.xx> load5=<x.xx> pressure=<normal|warn|critical|unknown>`
-//! `free_gib=<n.n> live=<k>/<max>`, as one line.
+//! `free_gib=<n.n> live=<k>/<max> swap_gib=<used n.n>/<total n.n>`, as one line.
 //! A reading that failed shows `unknown`. In a hold's detail, free space is read on the run's own
 //! build volume, or on `disk` where no run is named; in [`MeasuredSlots::readings_line`] it is
 //! read on each build volume, in the config's order, the values split by `,`. It is truncated to
@@ -58,7 +64,7 @@ use std::time::{Duration, Instant};
 
 use crate::heavy_run::{self, LOCK_DIRS, LockOps, RealProcTable};
 
-use super::config::Config;
+use super::config::{Config, DEFAULT_MAX_SWAP_PCT, HoldPressure};
 use super::lock_slots::{self, GIB, GateClock, GatePastLimit, LockSlots, Probe, UNREADABLE};
 use super::operator_job;
 use super::service::{
@@ -67,6 +73,18 @@ use super::service::{
 
 /// How long after an admission nothing more is admitted, so the load can show the new run.
 pub const SETTLE: Duration = Duration::from_secs(30);
+
+/// The hold while memory pressure cannot be read.
+pub const PRESSURE_UNREAD: &str = "memory pressure cannot be read, so nothing is admitted";
+/// The hold at critical memory pressure.
+pub const PRESSURE_CRITICAL: &str = "memory pressure is critical";
+/// The hold at warn memory pressure, under `hold_pressure = "warn"`.
+pub const PRESSURE_WARN: &str = "memory pressure is at warn or over";
+/// The hold while memory pressure is not normal and swap is nearly full.
+pub const SWAP_FULL: &str = "swap is nearly full";
+/// The hold while memory pressure is not normal and swap cannot be read.
+pub const SWAP_UNREAD: &str = "swap use cannot be read while memory pressure is up, so nothing is \
+     admitted";
 
 /// The slot counts a config may set.
 pub const MAX_RUNS: RangeInclusive<u32> = 1..=16;
@@ -82,6 +100,8 @@ pub fn slot_name(n: u32) -> String {
 pub struct Limits {
     max_runs: u32,
     max_load_1m: f64,
+    hold_pressure: HoldPressure,
+    max_swap_pct: u32,
 }
 
 impl Limits {
@@ -103,7 +123,26 @@ impl Limits {
         Ok(Self {
             max_runs,
             max_load_1m,
+            hold_pressure: HoldPressure::default(),
+            max_swap_pct: DEFAULT_MAX_SWAP_PCT,
         })
+    }
+
+    /// The limits with the memory holds: the pressure level that holds, and the swap share that
+    /// holds while pressure is not normal, 1 to 100, where 100 never holds.
+    pub fn with_memory(
+        mut self,
+        hold_pressure: HoldPressure,
+        max_swap_pct: u32,
+    ) -> Result<Self, String> {
+        if !(1..=100).contains(&max_swap_pct) {
+            return Err(format!(
+                "has `max_swap_pct` {max_swap_pct}, which is not a whole number from 1 to 100"
+            ));
+        }
+        self.hold_pressure = hold_pressure;
+        self.max_swap_pct = max_swap_pct;
+        Ok(self)
     }
 
     pub fn max_runs(&self) -> u32 {
@@ -112,6 +151,14 @@ impl Limits {
 
     pub fn max_load_1m(&self) -> f64 {
         self.max_load_1m
+    }
+
+    /// Whether `swap` is full enough to hold admission while memory pressure is not normal: at or
+    /// over `max_swap_pct` of a total above 0. At 100 it never holds.
+    fn swap_full(&self, swap: Swap) -> bool {
+        self.max_swap_pct < 100
+            && swap.total > 0
+            && u128::from(swap.used) * 100 >= u128::from(swap.total) * u128::from(self.max_swap_pct)
     }
 }
 
@@ -152,12 +199,21 @@ impl Pressure {
     }
 }
 
+/// Swap in use and its total, in bytes, as `vm.swapusage` gives them. macOS grows the total on
+/// its own, and it is 0 while no swap file exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Swap {
+    pub used: u64,
+    pub total: u64,
+}
+
 /// The machine readings admission needs. A test gives its own, so it needs no busy machine.
 /// Free space is read through the fixed slots' [`Probe`], so the floor check and the readings
 /// line have one source.
 pub trait Readings: Send + Sync + fmt::Debug {
     fn load(&self) -> io::Result<Load>;
     fn pressure(&self) -> io::Result<Pressure>;
+    fn swap(&self) -> io::Result<Swap>;
 }
 
 /// The real readings: libc's getloadavg and sysctlbyname on macOS. On other systems every reading
@@ -172,6 +228,10 @@ impl Readings for SystemReadings {
 
     fn pressure(&self) -> io::Result<Pressure> {
         system_pressure()
+    }
+
+    fn swap(&self) -> io::Result<Swap> {
+        system_swap()
     }
 }
 
@@ -231,6 +291,71 @@ fn system_pressure() -> io::Result<Pressure> {
     })
 }
 
+/// `struct xsw_usage` as `<sys/sysctl.h>` declares it, which `vm.swapusage` fills.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Default)]
+struct XswUsage {
+    xsu_total: u64,
+    xsu_avail: u64,
+    xsu_used: u64,
+    xsu_pagesize: u32,
+    xsu_encrypted: libc::c_int,
+}
+
+#[cfg(target_os = "macos")]
+fn system_swap() -> io::Result<Swap> {
+    let name = c"vm.swapusage";
+    let mut usage = XswUsage::default();
+    let mut len = std::mem::size_of::<XswUsage>();
+    // SAFETY: `name` is NUL-terminated, `usage` is a `#[repr(C)]` `xsw_usage` with room for the
+    // `len` bytes given, and no new value is passed, so sysctlbyname(3) only reads the name and
+    // fills `usage` and `len`.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&raw mut usage).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len != std::mem::size_of::<XswUsage>() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("the swap usage came back as {len} bytes"),
+        ));
+    }
+    if usage.xsu_used > usage.xsu_total {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!(
+                "swap reads {} bytes used of {} (avail {}, page {}, encrypted {})",
+                usage.xsu_used,
+                usage.xsu_total,
+                usage.xsu_avail,
+                usage.xsu_pagesize,
+                usage.xsu_encrypted
+            ),
+        ));
+    }
+    Ok(Swap {
+        used: usage.xsu_used,
+        total: usage.xsu_total,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_swap() -> io::Result<Swap> {
+    Err(io::Error::new(
+        ErrorKind::Unsupported,
+        "swap is read only on macOS",
+    ))
+}
+
 #[cfg(not(target_os = "macos"))]
 fn system_load() -> io::Result<Load> {
     Err(io::Error::new(
@@ -279,6 +404,7 @@ struct Snapshot {
     pressure: io::Result<Pressure>,
     free: io::Result<u64>,
     live: io::Result<u32>,
+    swap: io::Result<Swap>,
 }
 
 impl Snapshot {
@@ -301,8 +427,13 @@ impl Snapshot {
             Ok(live) => live.to_string(),
             Err(_) => unknown(),
         };
+        let swap = match &self.swap {
+            Ok(swap) => format!("{}/{}", tenths_of_gib(swap.used), tenths_of_gib(swap.total)),
+            Err(_) => unknown(),
+        };
         format!(
-            "load1={load1} load5={load5} pressure={pressure} free_gib={free} live={live}/{max_runs}"
+            "load1={load1} load5={load5} pressure={pressure} free_gib={free} live={live}/{max_runs} \
+             swap_gib={swap}"
         )
     }
 }
@@ -441,6 +572,7 @@ impl MeasuredSlots {
             pressure: self.readings.pressure(),
             free,
             live: self.live(),
+            swap: self.readings.swap(),
         }
     }
 
@@ -573,13 +705,22 @@ impl MeasuredSlots {
         if let Some(hold) = hold {
             return Err(with_line(hold, &line));
         }
-        let hold = match &snapshot.pressure {
-            Err(e) => Hold::with_detail(
-                "memory pressure cannot be read, so nothing is admitted",
-                e.to_string(),
-            ),
-            Ok(Pressure::Normal | Pressure::Warn) => return Ok(line),
-            Ok(Pressure::Critical) => Hold::new("memory pressure is critical"),
+        // With no run live, a hold at warn frees nothing the service controls.
+        let idle = matches!(snapshot.live, Ok(0));
+        let hold = match (&snapshot.pressure, self.limits.hold_pressure) {
+            (Err(e), _) => Hold::with_detail(PRESSURE_UNREAD, e.to_string()),
+            (Ok(Pressure::Critical), _) => Hold::new(PRESSURE_CRITICAL),
+            (Ok(Pressure::Normal), _) => return Ok(line),
+            (Ok(Pressure::Warn), _) if idle => return Ok(line),
+            (Ok(Pressure::Warn), HoldPressure::Warn) => Hold::new(PRESSURE_WARN),
+            (Ok(Pressure::Warn), HoldPressure::Critical) => match &snapshot.swap {
+                Err(e) => Hold::with_detail(SWAP_UNREAD, e.to_string()),
+                Ok(swap) if self.limits.swap_full(*swap) => Hold::with_detail(
+                    SWAP_FULL,
+                    format!("max_swap_pct={}", self.limits.max_swap_pct),
+                ),
+                Ok(_) => return Ok(line),
+            },
         };
         Err(with_line(hold, &line))
     }
@@ -686,6 +827,7 @@ mod tests {
     struct Fake {
         load1: Mutex<Option<f64>>,
         level: Mutex<Option<i32>>,
+        swap: Mutex<Option<Swap>>,
     }
 
     impl Fake {
@@ -693,7 +835,12 @@ mod tests {
             Arc::new(Self {
                 load1: Mutex::new(Some(1.5)),
                 level: Mutex::new(Some(1)),
+                swap: Mutex::new(Some(Swap { used: 0, total: 0 })),
             })
+        }
+
+        fn set_swap(&self, swap: Option<Swap>) {
+            *self.swap.lock().unwrap() = swap;
         }
 
         fn set_load(&self, load1: Option<f64>) {
@@ -726,6 +873,13 @@ mod tests {
                 .unwrap()
                 .ok_or_else(|| io::Error::other("sysctlbyname failed"))?;
             Pressure::from_level(level).ok_or_else(|| io::Error::other("not a level"))
+        }
+
+        fn swap(&self) -> io::Result<Swap> {
+            self.swap
+                .lock()
+                .unwrap()
+                .ok_or_else(|| io::Error::other("vm.swapusage failed"))
         }
     }
 
@@ -915,26 +1069,213 @@ mod tests {
     }
 
     #[test]
-    fn admits_on_warn_pressure_and_holds_on_critical() {
+    fn memory_pressure_and_swap_hold_by_the_settings() {
+        use HoldPressure::{Critical, Warn};
+        let swap = |used: u64, total: u64| Some(Swap { used, total });
+        let (full, roomy) = (swap(29 * GIB / 2, 15 * GIB), swap(5 * GIB, 15 * GIB));
+        let (none, at_total) = (swap(0, 0), swap(15 * GIB, 15 * GIB));
+        // A case name, the kernel's pressure level, the swap read (`None` fails it), the
+        // `hold_pressure` and `max_swap_pct` settings, the lock folders live (another holder's
+        // folder), and the hold's reason, or none when the run is admitted.
+        let cases = [
+            ("normal admits", 1, roomy, Warn, 90, 1, None),
+            (
+                "warn holds under warn",
+                2,
+                roomy,
+                Warn,
+                90,
+                1,
+                Some(PRESSURE_WARN),
+            ),
+            (
+                "warn admits under warn with nothing live",
+                2,
+                roomy,
+                Warn,
+                90,
+                0,
+                None,
+            ),
+            (
+                "warn admits under critical",
+                2,
+                roomy,
+                Critical,
+                90,
+                1,
+                None,
+            ),
+            (
+                "critical holds under warn",
+                4,
+                roomy,
+                Warn,
+                90,
+                1,
+                Some(PRESSURE_CRITICAL),
+            ),
+            (
+                "critical holds with nothing live",
+                4,
+                roomy,
+                Warn,
+                90,
+                0,
+                Some(PRESSURE_CRITICAL),
+            ),
+            (
+                "critical holds under critical",
+                4,
+                roomy,
+                Critical,
+                90,
+                1,
+                Some(PRESSURE_CRITICAL),
+            ),
+            (
+                "full swap holds at warn",
+                2,
+                full,
+                Critical,
+                90,
+                1,
+                Some(SWAP_FULL),
+            ),
+            (
+                "full swap at warn admits with nothing live",
+                2,
+                full,
+                Critical,
+                90,
+                0,
+                None,
+            ),
+            (
+                "full swap at critical holds with nothing live",
+                4,
+                full,
+                Critical,
+                90,
+                0,
+                Some(PRESSURE_CRITICAL),
+            ),
+            ("full swap at normal admits", 1, full, Critical, 90, 1, None),
+            ("roomy swap at warn admits", 2, roomy, Critical, 90, 1, None),
+            ("no swap file never holds", 2, none, Critical, 90, 1, None),
+            (
+                "a swap at its total admits at 100",
+                2,
+                at_total,
+                Critical,
+                100,
+                1,
+                None,
+            ),
+            (
+                "a swap at its total holds at 99",
+                2,
+                at_total,
+                Critical,
+                99,
+                1,
+                Some(SWAP_FULL),
+            ),
+            (
+                "a failed swap read holds at warn",
+                2,
+                None,
+                Critical,
+                90,
+                1,
+                Some(SWAP_UNREAD),
+            ),
+            (
+                "a failed swap read at warn admits with nothing live",
+                2,
+                None,
+                Critical,
+                90,
+                0,
+                None,
+            ),
+            (
+                "a failed swap read at normal admits",
+                1,
+                None,
+                Critical,
+                90,
+                1,
+                None,
+            ),
+            (
+                "critical before a failed swap read",
+                4,
+                None,
+                Critical,
+                90,
+                1,
+                Some(PRESSURE_CRITICAL),
+            ),
+        ];
         let p = place();
+        let occupant = p.locks.join(slot_name(2));
+        for (case, level, swap, hold_pressure, max_swap_pct, live, want) in cases {
+            let fake = Fake::calm();
+            fake.set_level(Some(level));
+            fake.set_swap(swap);
+            if live == 1 {
+                fs::create_dir(&occupant).unwrap();
+            }
+            let set = limits(2).with_memory(hold_pressure, max_swap_pct).unwrap();
+            let s = MeasuredSlots::new(&p.config, p.locks.clone(), set)
+                .with_probe(probe(hundred))
+                .with_readings(Arc::clone(&fake) as Arc<dyn Readings>)
+                .with_settle(Duration::ZERO);
+            let hold = hold_of(&p, &s);
+            assert_eq!(hold.as_ref().map(|h| h.reason.as_str()), want, "{case}");
+            if let Some(hold) = hold {
+                let detail = hold.detail.unwrap();
+                let word = Pressure::from_level(level).unwrap().word();
+                assert!(
+                    detail.contains(&format!("pressure={word}")),
+                    "{case}: {detail}"
+                );
+                assert_eq!(s.take("ada run=r1"), Ok(None), "{case}");
+                assert_eq!(made(&p), live, "{case}");
+            } else {
+                let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+                s.release(&slot, &line).unwrap();
+            }
+            if live == 1 {
+                fs::remove_dir(&occupant).unwrap();
+            }
+        }
+        // The swap the decision read is in the readings line, and a failed read shows unknown.
+        fs::create_dir(&occupant).unwrap();
         let fake = Fake::calm();
-        let s = slots(&p, 2, &fake);
         fake.set_level(Some(2));
-        assert!(s.hold().is_none(), "warn pressure admits");
+        fake.set_swap(full);
+        let set = limits(2).with_memory(Critical, 90).unwrap();
+        let s = MeasuredSlots::new(&p.config, p.locks.clone(), set)
+            .with_probe(probe(hundred))
+            .with_readings(Arc::clone(&fake) as Arc<dyn Readings>);
+        let detail = hold_of(&p, &s).unwrap().detail.unwrap();
         assert!(
-            s.readings_line().contains("pressure=warn"),
-            "{}",
-            s.readings_line()
+            detail.ends_with(" swap_gib=14.5/15.0; max_swap_pct=90"),
+            "{detail}"
         );
-        fake.set_level(Some(4));
-        let hold = hold_of(&p, &s).unwrap();
-        assert_eq!(hold.reason, "memory pressure is critical");
-        let detail = hold.detail.unwrap();
-        assert!(detail.contains("pressure=critical"), "{detail}");
-        assert_eq!(s.take("ada run=r1"), Ok(None));
-        assert_eq!(made(&p), 0);
-        fake.set_level(Some(1));
-        assert!(s.hold().is_none());
+        fake.set_swap(None);
+        let detail = hold_of(&p, &s).unwrap().detail.unwrap();
+        assert!(
+            detail.contains(" swap_gib=unknown; vm.swapusage failed"),
+            "{detail}"
+        );
+        fs::remove_dir(&occupant).unwrap();
+        for pct in [0, 101] {
+            let err = set.with_memory(Warn, pct).unwrap_err();
+            assert!(err.contains("max_swap_pct"), "{pct}: {err}");
+        }
     }
 
     #[test]
@@ -1032,7 +1373,7 @@ mod tests {
         // The audit's readings line shows each build volume's free space, in the config's order.
         assert_eq!(
             s.readings_line(),
-            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0,24.9 live=0/2"
+            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0,24.9 live=0/2 swap_gib=0.0/0.0"
         );
     }
 
@@ -1126,7 +1467,7 @@ mod tests {
         let s = slots(&p, 2, &fake).with_probe(probe(counted));
         assert_eq!(
             s.readings_line(),
-            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=0/2"
+            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=0/2 swap_gib=0.0/0.0"
         );
         assert_eq!(READS.load(Ordering::SeqCst), 1, "`disk` is read once");
     }
@@ -1139,19 +1480,22 @@ mod tests {
         let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
         assert_eq!(
             s.readings_line(),
-            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=1/3"
+            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=1/3 swap_gib=0.0/0.0"
         );
         let keys: Vec<_> = s
             .readings_line()
             .split(' ')
             .map(|field| field.split_once('=').unwrap().0.to_owned())
             .collect();
-        assert_eq!(keys, ["load1", "load5", "pressure", "free_gib", "live"]);
+        assert_eq!(
+            keys,
+            ["load1", "load5", "pressure", "free_gib", "live", "swap_gib"]
+        );
         fake.set_load(Some(7.0));
         let detail = s.hold().unwrap().detail.unwrap();
         assert_eq!(
             detail,
-            "load1=7.00 load5=1.25 pressure=normal free_gib=100.0 live=1/3"
+            "load1=7.00 load5=1.25 pressure=normal free_gib=100.0 live=1/3 swap_gib=0.0/0.0"
         );
         s.release(&slot, &line).unwrap();
     }
@@ -1212,7 +1556,7 @@ mod tests {
         fake.set_load(Some(3.0));
         assert_eq!(
             s.admitted_readings(&line).as_deref(),
-            Some("load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=0/2")
+            Some("load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=0/2 swap_gib=0.0/0.0")
         );
         assert_eq!(s.admitted_readings("another line"), None);
         s.release(&slot, &line).unwrap();
@@ -1365,6 +1709,8 @@ mod tests {
             ),
             "{pressure:?}"
         );
+        let swap = SystemReadings.swap().unwrap();
+        assert!(swap.used <= swap.total, "{swap:?}");
     }
 
     #[test]
