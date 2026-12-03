@@ -1010,15 +1010,36 @@ mod tests {
         WebviewWindow<MockRuntime>,
         mpsc::Receiver<InvokeResponseBody>,
     ) {
-        let (to_webview, from_link) = mpsc::channel::<InvokeResponseBody>();
+        let (app, webview, mut frames) = link_app_on(store, lock, &[CHANNEL_ID]);
+        (app, webview, frames.remove(0))
+    }
+
+    /// [`link_app`] with one receiver per channel id in `channels`, in that order, so each link
+    /// opened on its own channel is heard alone.
+    fn link_app_on(
+        store: Arc<MemoryStore>,
+        lock: PhoneLock,
+        channels: &[u32],
+    ) -> (
+        tauri::App<MockRuntime>,
+        WebviewWindow<MockRuntime>,
+        Vec<mpsc::Receiver<InvokeResponseBody>>,
+    ) {
+        let (to_webview, from_link): (HashMap<_, _>, Vec<_>) = channels
+            .iter()
+            .map(|&id| {
+                let (to, from) = mpsc::channel::<InvokeResponseBody>();
+                ((id, to), from)
+            })
+            .unzip();
         let app = mock_builder()
             .manage(Secrets(store))
             .manage(lock)
             .manage(LinkSession::default())
             .channel_interceptor(move |_, callback, _, body| {
-                if callback.0 != CHANNEL_ID {
+                let Some(to_webview) = to_webview.get(&callback.0) else {
                     return false;
-                }
+                };
                 // The test may have finished reading; late frames have nowhere to go.
                 let _ = to_webview.send(body.clone());
                 true
@@ -1211,7 +1232,11 @@ mod tests {
     }
 
     fn open_body() -> InvokeBody {
-        InvokeBody::Json(json!({"channel": format!("__CHANNEL__:{CHANNEL_ID}"), "path": PATH}))
+        open_body_on(CHANNEL_ID)
+    }
+
+    fn open_body_on(channel: u32) -> InvokeBody {
+        InvokeBody::Json(json!({"channel": format!("__CHANNEL__:{channel}"), "path": PATH}))
     }
 
     fn pair(webview: &WebviewWindow<MockRuntime>, desktop: &InProcessDesktop) {
@@ -1381,12 +1406,24 @@ mod tests {
         webview: &WebviewWindow<MockRuntime>,
         desktop: &mut InProcessDesktop,
     ) -> (Value, Admitted, Value, Admitted) {
+        superseded_and_live_on(webview, desktop, CHANNEL_ID, CHANNEL_ID)
+    }
+
+    /// [`superseded_and_live`] with each link opened on the channel id given for it.
+    fn superseded_and_live_on(
+        webview: &WebviewWindow<MockRuntime>,
+        desktop: &mut InProcessDesktop,
+        stale_channel: u32,
+        live_channel: u32,
+    ) -> (Value, Admitted, Value, Admitted) {
         pair(webview, desktop);
         block_on(desktop.next_admitted());
         invoke(webview, "phone_unlock", InvokeBody::default()).expect("unlock");
-        let stale = json_of(invoke(webview, "link_open", open_body()).expect("first open"));
+        let stale =
+            json_of(invoke(webview, "link_open", open_body_on(stale_channel)).expect("first open"));
         let stale_link = block_on(desktop.next_admitted());
-        let live = json_of(invoke(webview, "link_open", open_body()).expect("second open"));
+        let live =
+            json_of(invoke(webview, "link_open", open_body_on(live_channel)).expect("second open"));
         let live_link = block_on(desktop.next_admitted());
         assert_ne!(stale["link_id"], live["link_id"]);
         (
@@ -1886,6 +1923,26 @@ mod tests {
         }
     }
 
+    /// A replaced idle link's pump takes its dropped sender and sends no end, or meets its cancel
+    /// first and sends the cut-off's error end. Either way, never more than one.
+    fn assert_no_end_or_one_error_end(frames: &mpsc::Receiver<InvokeResponseBody>) {
+        match frames.recv_timeout(QUIET_FOR) {
+            Err(mpsc::RecvTimeoutError::Timeout) => return,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("setup: the channel's test end is gone, so nothing can be seen on it")
+            }
+            Ok(end) => {
+                let end = json_of(end);
+                assert_eq!(
+                    end,
+                    json!({"kind": "error", "message": LinkCommandError::Abandoned.to_string()}),
+                    "the replaced link's channel got an end other than its cut-off"
+                );
+            }
+        }
+        assert_no_further_channel_end(frames);
+    }
+
     /// A link whose send cannot finish: the phone's writes are held and one send stops at its
     /// write. The test holds it there, so the send is stuck by setup, not by a wait running out.
     struct Wedge {
@@ -2380,17 +2437,23 @@ mod tests {
     }
 
     /// The webview abandons on a timer, so its call can land after a redial. The id decides which
-    /// link it ends, and one that was replaced ends nothing that is live.
+    /// link it ends, and one that was replaced ends nothing that is live. The replaced link's own
+    /// channel may hear one error end or none: its pump takes either the dropped sender or the
+    /// cancel first, and nothing orders the two.
     #[test]
     fn link_abandon_naming_a_replaced_link_leaves_the_live_link_usable() {
         let store = Arc::new(MemoryStore::default());
-        let (_app, webview, frames) = link_app(store, shipped_lock());
+        let (_app, webview, frames) =
+            link_app_on(store, shipped_lock(), &[STALE_CHANNEL_ID, CHANNEL_ID]);
+        let [stale_frames, live_frames] =
+            <[_; 2]>::try_from(frames).expect("setup: one receiver per channel");
         let mut desktop = owner_allows(block_on(InProcessDesktop::start(
             PATH,
             declared_bounds(),
             Some(PSK),
         )));
-        let (stale, _stale_link, live, mut live_link) = superseded_and_live(&webview, &mut desktop);
+        let (stale, _stale_link, live, mut live_link) =
+            superseded_and_live_on(&webview, &mut desktop, STALE_CHANNEL_ID, CHANNEL_ID);
 
         abandon(&webview, &stale);
 
@@ -2399,7 +2462,47 @@ mod tests {
             block_on(live_link.link.next()),
             Some(Inbound::Frame(b"still live".to_vec()))
         );
-        assert_no_further_channel_end(&frames);
+        assert_no_further_channel_end(&live_frames);
+        assert_no_end_or_one_error_end(&stale_frames);
+    }
+
+    /// The order that left an end where the live link's channel was read: the replaced link is
+    /// cut off by its abandon before its pump takes the dropped sender. Here the abandon lands
+    /// first by the order of the calls, so its error end is certain, and it must reach the
+    /// replaced link's channel only.
+    #[test]
+    fn a_cut_off_links_error_end_reaches_only_its_own_channel_not_the_link_that_replaces_it() {
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview, frames) =
+            link_app_on(store, shipped_lock(), &[STALE_CHANNEL_ID, CHANNEL_ID]);
+        let [stale_frames, live_frames] =
+            <[_; 2]>::try_from(frames).expect("setup: one receiver per channel");
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+        let stale = json_of(
+            invoke(&webview, "link_open", open_body_on(STALE_CHANNEL_ID)).expect("first open"),
+        );
+        let _stale_link = block_on(desktop.next_admitted());
+
+        abandon(&webview, &stale["link_id"]);
+        let live =
+            json_of(invoke(&webview, "link_open", open_body_on(CHANNEL_ID)).expect("second open"));
+        let mut live_link = block_on(desktop.next_admitted());
+
+        send_naming(&webview, &live["link_id"], b"still live").expect("the live link was ended");
+        assert_eq!(
+            block_on(live_link.link.next()),
+            Some(Inbound::Frame(b"still live".to_vec()))
+        );
+        assert_no_further_channel_end(&live_frames);
+        assert_error_channel_end(&stale_frames);
+        assert_no_further_channel_end(&stale_frames);
     }
 
     /// Abandon is a cleanup that can lose a race with the link ending, so with nothing to end it
@@ -2671,6 +2774,9 @@ mod tests {
         desktop
     }
     const CHANNEL_ID: u32 = 7;
+    /// Where a test that holds two links at once opens the one it replaces, so each link's channel
+    /// is heard alone.
+    const STALE_CHANNEL_ID: u32 = 8;
     /// Where `link_pair` sends the match code.
     const CODE_CHANNEL_ID: u32 = 9;
 
