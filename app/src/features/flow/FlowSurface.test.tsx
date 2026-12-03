@@ -9,6 +9,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { useState } from "react";
 import {
   afterAll,
   afterEach,
@@ -2219,8 +2220,12 @@ describe("FlowSurface's hover box", () => {
           restOn(view.container.querySelector(".flow-view") as Element),
       ],
       [
-        "a press",
-        ({ box }) => fireEvent.pointerDown(box, { pointerType: "mouse" }),
+        "a press, its chain held lit until its click",
+        ({ box }) => {
+          fireEvent.pointerDown(box, { pointerType: "mouse" });
+          fireEvent.pointerUp(box, { pointerType: "mouse" });
+          fireEvent.click(box, { detail: 1 });
+        },
       ],
       ["the wheel", ({ surface }) => fireEvent.wheel(surface, { deltaY: 40 })],
       [
@@ -2244,6 +2249,106 @@ describe("FlowSurface's hover box", () => {
       expect(made.hover.onHoverEnd, name).toHaveBeenCalledTimes(1);
       cleanup();
     }
+  });
+
+  it("keeps a chain lit by the hover through a press on its box: no dark frame before the click selects", () => {
+    // As the panes do: nothing picked, so the hovered box's chain is lit.
+    const bench = benchGraph(12, 3);
+    const layout = levelLayout(bench.graph, { blockHeader: 24 });
+    const node = bench.nodes.find((n) => n.detail !== undefined);
+    if (node === undefined) throw new Error("no box with a detail line");
+    const onNodeClick = vi.fn();
+    function Pane() {
+      const [hoveredId, setHoveredId] = useState<string | null>(null);
+      return (
+        <div style={{ width: 1200, height: 800 }}>
+          <FlowSurface
+            layout={layout}
+            boxWidth={bench.width}
+            boxHeight={bench.height}
+            nodes={bench.nodes}
+            edges={bench.edges}
+            label="Board flow"
+            lit={hoveredId === null ? null : new Set([hoveredId])}
+            dimmed={hoveredId !== null}
+            onNodeClick={onNodeClick}
+            onNodeDoubleClick={vi.fn()}
+            onNodePin={vi.fn()}
+            onNodeStep={vi.fn()}
+            onUnpin={vi.fn()}
+            onClearSelection={vi.fn()}
+            onBackgroundClick={vi.fn()}
+            onNodeHover={setHoveredId}
+            onHoverEnd={() => setHoveredId(null)}
+          />
+        </div>
+      );
+    }
+    const view = render(<Pane />);
+    const box = view.container.querySelector<HTMLElement>(
+      `[data-flow-node="${bench.nodes.indexOf(node)}"]`,
+    );
+    if (box === null) throw new Error("box not drawn");
+    const litSet = () =>
+      [...view.container.querySelectorAll("[data-flow-node][data-lit]")].map(
+        (el) => el.getAttribute("data-flow-node"),
+      );
+    // The key keeps its rows while the hover's chain is held by a press.
+    const keyLit = () =>
+      view.container.querySelector('[data-key-style="lit"]') !== null;
+    restOn(box);
+    wait(100);
+    const lit = litSet();
+    expect(lit).toEqual([box.getAttribute("data-flow-node")]);
+    expect(keyLit()).toBe(false);
+    // A press on the title that ends on the box's edge is one press on the
+    // box: its click picks it.
+    const part = box.querySelector(".flow-box-title");
+    if (part === null) throw new Error("box has no title");
+    fireEvent.pointerDown(part, { pointerType: "mouse", button: 0 });
+    // The box of words goes with the press; the chain stays lit.
+    expect(tip()).toBeNull();
+    expect(litSet()).toEqual(lit);
+    expect(keyLit()).toBe(false);
+    fireEvent.pointerUp(box, { pointerType: "mouse", button: 0 });
+    expect(litSet()).toEqual(lit);
+    expect(keyLit()).toBe(false);
+    fireEvent.click(box, { detail: 1 });
+    expect(onNodeClick).toHaveBeenCalledWith(node.id);
+    // A press that pans lets the hover's chain go once it ends.
+    restOn(box);
+    wait(100);
+    fireEvent.pointerDown(box, {
+      pointerType: "mouse",
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+    });
+    fireEvent.pointerMove(box, {
+      pointerType: "mouse",
+      clientX: 200,
+      clientY: 10,
+    });
+    expect(litSet()).toEqual(lit);
+    expect(keyLit()).toBe(false);
+    fireEvent.pointerUp(box, {
+      pointerType: "mouse",
+      button: 0,
+      clientX: 200,
+      clientY: 10,
+    });
+    expect(litSet()).toEqual([]);
+    expect(keyLit()).toBe(false);
+  });
+
+  it("tells the hover's end when the surface goes during a press", () => {
+    const made = hovered();
+    restOn(made.box);
+    wait(100);
+    fireEvent.pointerDown(made.box, { pointerType: "mouse", button: 0 });
+    expect(made.hover.onHoverEnd).not.toHaveBeenCalled();
+    made.view.unmount();
+    expect(made.hover.onHoverEnd).toHaveBeenCalledTimes(1);
   });
 
   it("shows nothing when the pointer leaves before the rest is done", () => {

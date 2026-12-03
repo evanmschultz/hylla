@@ -601,14 +601,35 @@ export function FlowSurface({
   const hoverBy = useRef<"pointer" | "focus">("pointer");
   const hoverTold = useRef({ onNodeHover, onHoverEnd });
   hoverTold.current = { onNodeHover, onHoverEnd };
+  // A press hides the hover box at once but keeps the chain the hover lit
+  // until the press ends, so a click that picks the box never shows its
+  // chain dark while the button is down. "owed" is an end held back.
+  const pressHold = useRef<"none" | "held" | "owed">("none");
   const [hover] = useState(() =>
     createFlowHover((id) => {
       setHoverId(id);
-      if (id === null) hoverTold.current.onHoverEnd?.();
-      else hoverTold.current.onNodeHover?.(id);
+      if (id !== null) {
+        if (pressHold.current === "owed") pressHold.current = "held";
+        hoverTold.current.onNodeHover?.(id);
+      } else if (pressHold.current === "none") hoverTold.current.onHoverEnd?.();
+      else pressHold.current = "owed";
     }),
   );
-  useEffect(() => () => hover.clear(), [hover]);
+  /** Ends a press's hold, telling the end it held back, if any. */
+  const releasePress = useCallback(() => {
+    const owed = pressHold.current === "owed";
+    pressHold.current = "none";
+    if (owed) hoverTold.current.onHoverEnd?.();
+  }, []);
+  const pressedOn = useRef<EventTarget | null>(null);
+  // The surface going ends its hover, a held one too.
+  useEffect(
+    () => () => {
+      hover.clear();
+      releasePress();
+    },
+    [hover, releasePress],
+  );
   // Esc ends a shown box while the keys are on the surface or on nothing,
   // before the surface's own keys take it; it is listened for only while a
   // box shows.
@@ -646,11 +667,13 @@ export function FlowSurface({
   const straight = useMemo(() => straightEnds(index), [index]);
   const note = useMemo(() => edgeNotesText(edgeNotes(layout)), [layout]);
   // A chain lit for the hover box alone adds no row: the key keeps its size
-  // and its corner while a pointer rests.
+  // and its corner while a pointer rests, and while a press holds that
+  // chain. An owed end is always told at its release, which draws again.
+  const hoverLit = hoverId !== null || pressHold.current === "owed";
   const litShown =
     ((litEdges !== null && litEdges.size > 0) ||
       (lit !== null && lit.size > 0)) &&
-    !(hoverId !== null && selected === null && pinned === null);
+    !(hoverLit && selected === null && pinned === null);
   const keyRows = useMemo(() => {
     const rows: (KeyStyle | "lit")[] = keyStyles(layout, edges);
     if (litShown) rows.push("lit");
@@ -1691,6 +1714,22 @@ export function FlowSurface({
 
   const endPointer = (e: React.PointerEvent) => {
     pressed.current = false;
+    // A release on the pressed box, or on the pressed element off any box, is
+    // followed by its click, which ends the hold after it picks; any other
+    // end of the press ends it now.
+    const on = pressedOn.current;
+    pressedOn.current = null;
+    const boxOf = (t: EventTarget | null) =>
+      t instanceof Element ? t.closest("[data-flow-node]") : null;
+    const onBox = boxOf(on);
+    const same =
+      onBox !== null
+        ? onBox === boxOf(e.target)
+        : on instanceof Node &&
+          e.target instanceof Node &&
+          on.contains(e.target);
+    if (e.type === "pointercancel" || drag.current?.moved === true || !same)
+      releasePress();
     pointers.current.delete(e.pointerId);
     if (pointers.current.size >= 2 || pinch.current === null) return;
     pinch.current = null;
@@ -1848,10 +1887,16 @@ export function FlowSurface({
         e.preventDefault();
       }}
       onPointerDown={(e) => {
-        hover.clear();
+        releasePress();
         // A secondary button gives no box the keys, and its release may
-        // never reach the surface.
-        if (e.pointerType === "mouse" && e.button !== 0) return;
+        // never reach the surface, so it holds nothing.
+        const primary = !(e.pointerType === "mouse" && e.button !== 0);
+        if (primary) {
+          pressHold.current = "held";
+          pressedOn.current = e.target;
+        }
+        hover.clear();
+        if (!primary) return;
         pressed.current = true;
         if (inKey(e.target)) return;
         const cam = camRef.current ?? viewRef.current?.cam;
@@ -1888,6 +1933,7 @@ export function FlowSurface({
       onPointerLeave={() => {
         hoverPoint.current = null;
         leavePointer();
+        if (pointers.current.size === 0) releasePress();
       }}
       onPointerMove={(e) => {
         if (
@@ -1932,22 +1978,28 @@ export function FlowSurface({
       onPointerUp={endPointer}
       onPointerCancel={endPointer}
       onClick={(e) => {
-        if (inKey(e.target)) return;
-        const moved = drag.current?.moved ?? false;
-        drag.current = null;
-        // A click with no pointer (detail 0, Space on a box) never ends a
-        // drag; the second click of a double click is the double click's.
-        if (e.detail >= 2 || (moved && e.detail !== 0)) return;
-        const id = nodeAt(e.target, e.clientX, e.clientY);
-        if (id === null) {
-          onBackgroundClick();
-          return;
+        // After the pick, in the same update: the chain goes from the
+        // hover's to the pick's with no dark frame between.
+        try {
+          if (inKey(e.target)) return;
+          const moved = drag.current?.moved ?? false;
+          drag.current = null;
+          // A click with no pointer (detail 0, Space on a box) never ends a
+          // drag; the second click of a double click is the double click's.
+          if (e.detail >= 2 || (moved && e.detail !== 0)) return;
+          const id = nodeAt(e.target, e.clientX, e.clientY);
+          if (id === null) {
+            onBackgroundClick();
+            return;
+          }
+          // A box clicked on the canvas is the one the keys act on now, not
+          // the one parked before the click.
+          parked.current = null;
+          setFocusedAt(null);
+          onNodeClick(id);
+        } finally {
+          releasePress();
         }
-        // A box clicked on the canvas is the one the keys act on now, not
-        // the one parked before the click.
-        parked.current = null;
-        setFocusedAt(null);
-        onNodeClick(id);
       }}
       onDoubleClick={(e) => {
         if (inKey(e.target)) return;
