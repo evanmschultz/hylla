@@ -105,6 +105,9 @@ export interface GraphState {
   picks: number;
   /** How many times the person has pressed Retry. */
   retries: number;
+  /** The map draws package and lock file nodes and their edges, which the
+   * core leaves out unless asked. The page sets it from the bar's switch. */
+  includePackages: boolean;
 
   /** Set the active scope (the hook's bootstrap). */
   setScope: (scope: Scope | null) => void;
@@ -156,6 +159,9 @@ export interface GraphState {
   setGivenUp: (message: string) => void;
   /** Enter the error phase for a broken scope link, which Retry cannot mend. */
   setLinkError: (message: string) => void;
+  /** Draw packages and lock files, or not: the hook reads the view again. A
+   * shown view stays shown until the new one arrives. */
+  setIncludePackages: (on: boolean) => void;
 }
 
 /** True while the page shows a view: a read then refreshes it in place. */
@@ -191,6 +197,7 @@ export const useGraphStore = create<GraphState>((set) => ({
   givenUp: null,
   picks: 0,
   retries: 0,
+  includePackages: false,
 
   setScope: (scope) => set({ scope }),
   pick: (scope) =>
@@ -344,4 +351,5 @@ export const useGraphStore = create<GraphState>((set) => ({
       read: null,
       givenUp: null,
     }),
+  setIncludePackages: (on) => set({ includePackages: on }),
 }));

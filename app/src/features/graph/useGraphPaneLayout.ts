@@ -1,8 +1,8 @@
 /**
  * The graph pane's kept choices: its layout, the map or the flow, the flow's
- * direction, and the edges the flow follows. Remembered on this device, as
- * the board's are, each under a key of its own, so the graph's flow and the
- * board's flow keep their own directions.
+ * direction, the edges the flow follows, and whether the map draws packages.
+ * Remembered on this device, as the board's are, each under a key of its own,
+ * so the graph's flow and the board's flow keep their own directions.
  */
 
 import {
@@ -28,6 +28,11 @@ import {
 } from "@/features/kanban/useKeptChoice";
 import type { AppStore } from "@/lib/appStore";
 import type { CodeFlowMode } from "@/lib/hylla";
+import {
+  GRAPH_PACKAGES_LABEL,
+  type GraphPackages,
+  isGraphPackages,
+} from "./PackagesSwitch";
 
 /** The key the layout is kept under. There is one graph pane. */
 export const GRAPH_LAYOUT_KEY = "graph.layout";
@@ -70,6 +75,30 @@ export function useGraphPaneLayout(
   store?: AppStore | null,
 ): [GraphPaneLayout, (next: GraphPaneLayout) => void] {
   return useKeptChoice(LAYOUT, store);
+}
+
+/** The key the packages switch is kept under. */
+export const GRAPH_PACKAGES_KEY = "graph.packages";
+
+const PACKAGES: KeptChoice<GraphPackages> = {
+  key: GRAPH_PACKAGES_KEY,
+  fallback: "hidden",
+  isChoice: isGraphPackages,
+  label: GRAPH_PACKAGES_LABEL,
+  what: "packages switch",
+};
+
+/**
+ * Whether the map draws packages and lock files, off until turned on, and
+ * whether the choice is known yet: the map reads nothing for the fallback
+ * while the kept choice is read.
+ *
+ * @param store as for {@link useGraphPaneLayout}.
+ */
+export function useGraphPackages(
+  store?: AppStore | null,
+): [GraphPackages, (next: GraphPackages) => void, boolean] {
+  return useKnownKeptChoice(PACKAGES, store);
 }
 
 /** @param store as for {@link useGraphPaneLayout}. */

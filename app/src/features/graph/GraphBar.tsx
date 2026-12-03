@@ -234,7 +234,8 @@ export function GraphBar({
   layoutChoice,
 }: {
   rows: 1 | 2;
-  /** The pane's layout choice, after the kind filter. */
+  /** The pane's layout choice and its packages switch, after the kind
+   * filter. */
   layoutChoice?: React.ReactNode;
   /** Notes a box a key press opened, so focus moves into it; null for a
    * click. */
@@ -395,7 +396,8 @@ export function GraphShell({
 }: {
   layout: GraphLayout;
   rootRef?: React.Ref<HTMLDivElement>;
-  /** The pane's layout choice: in the bar, or in the search row. */
+  /** The pane's layout choice and its packages switch: in the bar, or in the
+   * search row. */
   layoutChoice?: React.ReactNode;
   children: React.ReactNode;
 }): React.ReactElement {

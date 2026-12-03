@@ -1381,6 +1381,7 @@ impl FeApi for LiveFeApi {
             self.storage.as_ref(),
             &q.scope,
             &q.kinds,
+            q.include_packages,
             q.include_concept_groups,
         )
         .await
@@ -2106,6 +2107,7 @@ mod tests {
                 api.graph_view(GraphViewQuery {
                     scope: scope.clone(),
                     kinds: Vec::new(),
+                    include_packages: false,
                     include_concept_groups: false,
                 })
                 .await
@@ -2398,6 +2400,7 @@ mod tests {
             .graph_view(GraphViewQuery {
                 scope,
                 kinds: Vec::new(),
+                include_packages: false,
                 include_concept_groups: false,
             })
             .await
@@ -3724,6 +3727,7 @@ mod tests {
             .graph_view(GraphViewQuery {
                 scope,
                 kinds: Vec::new(),
+                include_packages: false,
                 include_concept_groups: true,
             })
             .await

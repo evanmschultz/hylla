@@ -193,12 +193,15 @@ export interface ConceptGroup {
 
 /**
  * `graph_view` request — `hylla_fe_api::GraphViewQuery`. `kinds: []` = decl-
- * level default (everything but bookkeeping kinds); `include_concept_groups`
- * off by default (a second full scan).
+ * level default (everything but bookkeeping kinds, packages and lock files);
+ * `include_concept_groups` off by default (a second full scan).
  */
 export interface GraphViewQuery {
   scope: Scope;
   kinds: string[];
+  /** Draw package and lock file nodes and their edges; absent means off, as
+   * the core reads it. */
+  include_packages?: boolean;
   include_concept_groups: boolean;
 }
 
@@ -209,7 +212,8 @@ export interface GraphViewQuery {
  * {@link GraphView.node_total} nor {@link nodes}.
  */
 export interface GraphExclusions {
-  /** Nodes dropped by the kind filter. `node_total + nodes` equals the
+  /** Nodes dropped by the kind filter, the package and lock file nodes the
+   * default leaves out among them. `node_total + nodes` equals the
    * open-window node count of the requested scope. */
   nodes: number;
   /** The same total split by node kind — the filter's own accounting. */
@@ -221,6 +225,9 @@ export interface GraphExclusions {
    * on a closed window, or an id no node carries. Widening `kinds` would NOT
    * restore these, which is why they are a separate bucket. */
   edges_dangling_unresolved: number;
+  /** Edges to or from a package or lock file node the default leaves out: not
+   * in `edges` nor `edge_total`. Asking for packages brings them back. */
+  edges_left_out: number;
 }
 
 /**

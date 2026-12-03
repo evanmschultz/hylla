@@ -12,6 +12,7 @@ import { Fold } from "@/components/ui/fold-bar";
 import { Kbd } from "@/components/ui/kbd";
 import { hoverTakesEsc } from "@/features/flow/flowHover";
 import { HoverBox } from "@/features/flow/HoverBox";
+import type { GraphExclusions } from "@/lib/hylla";
 import { Graph } from "@cosmos.gl/graph";
 import {
   useCallback,
@@ -858,6 +859,46 @@ function colorAt(colors: Float32Array, index: number): Rgba | null {
   ];
 }
 
+/**
+ * The edges the status box counts as not drawn: those this canvas could not
+ * draw, and those the core left out with the packages. The client's dropped
+ * edges are the wire's two dangling buckets, counted here.
+ */
+export function notDrawnEdgeCount(
+  droppedEdges: number,
+  excluded: GraphExclusions | null,
+): number {
+  return droppedEdges + (excluded?.edges_left_out ?? 0);
+}
+
+/** The edges not drawn, one line per reason; the lines add up to
+ * {@link notDrawnEdgeCount}. */
+export function EdgesByReason({
+  excluded,
+}: {
+  readonly excluded: GraphExclusions;
+}): React.ReactElement {
+  const reasons: readonly [string, string, number][] = [
+    ["filtered", "an end was filtered out", excluded.edges_dangling_filtered],
+    ["unresolved", "an end was never read", excluded.edges_dangling_unresolved],
+    ["left-out", "to packages left out", excluded.edges_left_out],
+  ];
+  return (
+    <>
+      {reasons.map(([id, words, count]) => (
+        <p
+          key={id}
+          className="flex items-center gap-1.5"
+          data-testid={`graph-not-drawn-edges-${id}`}
+        >
+          <span className="truncate">{words}</span>
+          <span className="ml-auto text-muted-foreground">{count}</span>
+        </p>
+      ))}
+    </>
+  );
+}
+
 export function GraphCanvas({
   graph,
   fold,
@@ -1082,7 +1123,11 @@ export function GraphCanvas({
   // two dangling buckets are the same edges counted server-side, and they are
   // carried only as the CAUSE split behind the disclosure. One number on
   // screen, one place it comes from.
-  const notDrawnEdges = graph.getAttribute("droppedEdges");
+  // The core leaves package edges out of the view; they are not drawn either.
+  const notDrawnEdges = notDrawnEdgeCount(
+    graph.getAttribute("droppedEdges"),
+    excluded,
+  );
   const notDrawnByKind = useMemo(
     () =>
       Object.entries(excluded?.nodes_by_kind ?? {}).sort(
@@ -2608,18 +2653,7 @@ export function GraphCanvas({
             {excluded !== null && (
               <>
                 <p className="mt-1">Edges, by reason:</p>
-                <p className="flex items-center gap-1.5">
-                  <span className="truncate">an end was filtered out</span>
-                  <span className="ml-auto text-muted-foreground">
-                    {excluded.edges_dangling_filtered}
-                  </span>
-                </p>
-                <p className="flex items-center gap-1.5">
-                  <span className="truncate">an end was never read</span>
-                  <span className="ml-auto text-muted-foreground">
-                    {excluded.edges_dangling_unresolved}
-                  </span>
-                </p>
+                <EdgesByReason excluded={excluded} />
               </>
             )}
             {/* The backend counts open windows only, so "in the corpus"

@@ -59,11 +59,11 @@ pub use folders::{
 pub use god_nodes::{GodNodesResult, KindFilter, NodeRank, god_nodes, is_behavior_carrier};
 pub use graph_view::{
     DECL_LEVEL_EXCLUDED_KINDS, GraphExclusions, GraphNode, GraphView, GraphViewEdge,
-    GraphViewError, graph_view, passes_decl_level_filter,
+    GraphViewError, graph_view, left_out_by_default, passes_decl_level_filter,
 };
 pub use neighbourhood::{
     CappedHub, Direction, Subgraph, SubgraphNode, TraversalBounds, Truncation, WIDE_EDGE_CAP,
-    neighbourhood,
+    neighbourhood, neighbourhood_kept,
 };
 pub use node_source::{ArtifactRoots, NoSourceReason, NodeSource, RootRead, node_source};
 pub use shortest_path::shortest_path;

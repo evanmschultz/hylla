@@ -160,6 +160,24 @@ pub async fn neighbourhood(
     starts: &[NodeId],
     bounds: &TraversalBounds,
 ) -> Result<Subgraph, SearchError> {
+    neighbourhood_kept(storage, scope, at, starts, bounds, &|_| true).await
+}
+
+/// [`neighbourhood`] over only the nodes whose kind `keep` accepts, starts
+/// included. A node it refuses is never admitted, expanded or cut, so it spends
+/// none of `max_nodes`, no path runs through it, and no edge to it is returned
+/// or counted in [`Truncation`].
+///
+/// # Errors
+/// As [`neighbourhood`].
+pub async fn neighbourhood_kept(
+    storage: &dyn Storage,
+    scope: &Scope,
+    at: SnapshotPredicate,
+    starts: &[NodeId],
+    bounds: &TraversalBounds,
+    keep: &(dyn Fn(&str) -> bool + Send + Sync),
+) -> Result<Subgraph, SearchError> {
     let max_nodes = bounds.max_nodes.get() as usize;
     let mut walk = Walk::default();
     let mut presence = Presence::default();
@@ -173,6 +191,9 @@ pub async fn neighbourhood(
             }
             continue;
         };
+        if !keep(&label.kind) {
+            continue;
+        }
         if walk.admitted.contains_key(start) {
             continue;
         }
@@ -214,6 +235,9 @@ pub async fn neighbourhood(
                 let Some(label) = presence.present.get(&neighbour) else {
                     continue;
                 };
+                if !keep(&label.kind) {
+                    continue;
+                }
                 if walk.admitted.contains_key(&neighbour) {
                     walk.keep_edge(edge);
                     continue;

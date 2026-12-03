@@ -22,13 +22,14 @@ import {
 } from "./graphLayout";
 import { IngestLauncher } from "./IngestLauncher";
 import { type GoIn, NodeDetailPanel } from "./NodeDetailPanel";
+import { PackagesSwitch } from "./PackagesSwitch";
 import { SearchPane } from "./SearchPane";
 import { detailPanelShown } from "./stage";
 import { type GraphRead, useGraphStore } from "./store";
 import { buildGraphChunked, type HyllaGraph } from "./toGraphology";
 import { type SelectedFoldControl, useFold } from "./useFold";
 import { useGraphData } from "./useGraphData";
-import { useGraphPaneLayout } from "./useGraphPaneLayout";
+import { useGraphPackages, useGraphPaneLayout } from "./useGraphPaneLayout";
 
 /** The fold acts on the map, which the flow layout does not draw. */
 const NO_FOLD: SelectedFoldControl = {
@@ -180,7 +181,6 @@ function GraphBody({
 }: {
   paneLayout: GraphPaneLayout;
 }): React.ReactElement {
-  useGraphData();
   const layout = useGraphLayout();
   const bar = useGraphBar();
 
@@ -498,6 +498,15 @@ function GraphBody({
 }
 
 /**
+ * The map's reader. The frame mounts it once the packages choice is known, so
+ * the first read of the view asks with that choice: one heavy read on load.
+ */
+function GraphReader(): null {
+  useGraphData();
+  return null;
+}
+
+/**
  * The graph's frame: it measures its own container and lays the graph out by
  * it ({@link useContainerLayout}), never by the window.
  */
@@ -505,22 +514,40 @@ function GraphFrame(): React.ReactElement {
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const layout = useContainerLayout(rootRef);
   const [paneLayout, setPaneLayout] = useGraphPaneLayout();
+  const [packages, setPackages, packagesKnown] = useGraphPackages();
   React.useEffect(() => {
     useGraphStore.getState().setFlowShown(paneLayout === "flow");
     return () => useGraphStore.getState().setFlowShown(false);
   }, [paneLayout]);
+  // A layout effect: it runs before the reader's first effect in the same
+  // commit, so that first read already carries the choice.
+  React.useLayoutEffect(() => {
+    useGraphStore.getState().setIncludePackages(packages === "shown");
+  }, [packages]);
+  const touch = layout.band === "phone" || isPhoneBuild();
   return (
     <GraphShell
       layout={layout}
       rootRef={rootRef}
       layoutChoice={
-        <GraphLayoutChoice
-          value={paneLayout}
-          onChange={setPaneLayout}
-          touch={layout.band === "phone" || isPhoneBuild()}
-        />
+        <>
+          <GraphLayoutChoice
+            value={paneLayout}
+            onChange={setPaneLayout}
+            touch={touch}
+          />
+          {/* Packages are drawn on the map only: the flow has no use for it. */}
+          {paneLayout !== "flow" && (
+            <PackagesSwitch
+              value={packages}
+              onChange={setPackages}
+              touch={touch}
+            />
+          )}
+        </>
       }
     >
+      {packagesKnown && <GraphReader />}
       <GraphBody paneLayout={paneLayout} />
       <ReadAnnouncer />
       <ArtifactPane />
