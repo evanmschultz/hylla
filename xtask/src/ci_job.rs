@@ -9960,6 +9960,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// The nightly's `mac-tauri` builds what `tauri-suites` builds in a step of its own and saves
+    /// the build cache when that step passed, so its commands are this job's own, in its order:
+    /// the root lock's fetch, each manifest's clippy and its test programs. Another flag there
+    /// would build something the suites rebuild and the pull request's job never reads.
+    #[test]
+    fn the_nightly_tauri_build_step_builds_what_tauri_suites_builds() {
+        let yml = std::fs::read_to_string(root().join(".github/workflows/nightly.yml")).unwrap();
+        let (_, job) = yml
+            .split_once("\n    mac-tauri:\n")
+            .expect("the nightly has a mac-tauri job");
+        let (_, step) = job
+            .split_once("- name: Build\n")
+            .expect("its mac-tauri job has a Build step");
+        let step = step.split("\n            - name: ").next().unwrap();
+        let built: Vec<&str> = step
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("cargo "))
+            .collect();
+        let builds: Vec<String> = labels("tauri-suites")
+            .into_iter()
+            .filter(|l| {
+                l.starts_with("cargo fetch ")
+                    || l.starts_with("cargo clippy ")
+                    || (l.starts_with("cargo nextest ") && l.contains(" --no-run"))
+            })
+            .collect();
+        assert!(builds.len() > 1, "{builds:?}");
+        assert_eq!(built, builds, "the nightly's Tauri build step");
+    }
+
     /// The control on the check above: it reads its input, so dropping one manifest's step names
     /// that manifest rather than passing.
     #[test]

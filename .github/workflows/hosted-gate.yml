@@ -84,8 +84,8 @@
 # THE BUILD CACHE. Each Rust job restores a cache of ~/.cargo's downloads and its build folders
 # (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
-# then of any. Only a push to main saves one (`SAVE_CACHE`), so a pull request always starts from
-# main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
+# then of any. Only a push to main (`SAVE_CACHE`) and nightly.yml's mac-crates and mac-tauri jobs
+# save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
 # keeps its newest entry, which the fallback key finds. A job saves only when its own build or
 # test step succeeded (the step its save names): a failed or cancelled step can stop a build half
 # done, and a half-built target/ recorded as built on its commit would test stale code, since

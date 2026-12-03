@@ -1062,13 +1062,18 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   nightly's. No one of these jobs runs before an app update.
 - **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
   night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
-  or a pull request. It has five jobs, each on a free standard runner: `docs` (`cargo doc` with
-  warnings denied) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app` and
-  `mac-crates` on `macos-26`. Each job but `docs` and `mac-crates` calls `cargo xtask ci-job
+  or a pull request. It has six jobs, each on a free standard runner: `docs` (`cargo doc` with
+  warnings denied) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app`,
+  `mac-crates` and `mac-tauri` on `macos-26`. Each job but `docs` and `mac-crates` calls `cargo xtask ci-job
   <job>`, the entry point a local run uses; `docs` calls `cargo doc` directly until `ci-job docs`
   is in main. `mac-crates` runs the hosted gate's job of that name for every package of
   `gate_map::MAC_PACKAGES`, and is the only job that saves that job's build cache: it builds the
-  test programs in a step of their own and saves when that build passed, even when a test then fails. It holds no merge: a red night is
+  test programs in a step of their own and saves when that build passed, even when a test then fails.
+  `mac-tauri` runs the hosted gate's job of that name (`ci-job tauri-suites`) and saves that
+  job's build cache the same way: a step of its own first builds what the suites build, with the
+  same commands and flags, and the save follows that build, so each morning a pull request's
+  `mac-tauri` builds from the night's build and not from the last push to main whose suites
+  passed, which a newer merge most often cancels first. It holds no merge: a red night is
   a card. Every job is off while the repository is private, where each runner minute is billed.
   `cargo xtask ci-job nightly` still runs the other three jobs locally, by hand (it has no docs
   job yet), and the timer and the run service's job below still exist.
@@ -1138,7 +1143,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   verdict and no green base. GitHub keeps one waiting push run and replaces it with a newer one,
   which plans from the last green run and so covers every merge between. A run by hand has a
   group of its own. Build caches are restored in every run and saved only by a push to main, for
-  the jobs it runs, and only when that job's own build or test step passed: a red or cancelled job
+  the jobs it runs, and by the nightly's `mac-crates` and `mac-tauri` (above), and only when that job's own build or test step passed: a red or cancelled job
   saves none, since its half-built cache recorded as built on its commit would test stale code. A
   job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the
   packages a change reaches, so it never saves, and the nightly's `mac-crates`, which tests every

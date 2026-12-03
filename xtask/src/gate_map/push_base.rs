@@ -220,6 +220,8 @@ mod tests {
 
     use super::*;
 
+    const NIGHTLY_WORKFLOW: &str = ".github/workflows/nightly.yml";
+
     /// A commit id made of one number.
     fn sha(n: u64) -> String {
         format!("{n:040x}")
@@ -700,24 +702,30 @@ mod tests {
     /// job tests only the packages a change reaches, so it never saves or records, and only the
     /// nightly's, which tests every package, writes that cache. The nightly's saves key on its
     /// build-only step and run after a red test too (`!cancelled()`): a red test leaves a whole
-    /// build, and every pull request of the next day builds from it.
+    /// build, and every pull request of the next day builds from it. Its mac-tauri saves the same
+    /// way, beside the hosted push run's save, which a newer merge most often cancels first.
     #[test]
     fn a_build_cache_is_saved_only_when_its_jobs_main_step_passed() {
         let root = crate::workspace_root().unwrap();
-        // Each saving job, its main step's id, and whether its save runs after a red later step.
-        let cases: &[(&str, &[(&str, &str, bool)])] = &[
+        // Each saving job, its main step's id, and, when its save runs after a red later step,
+        // that step's id.
+        type Saver = (&'static str, &'static str, Option<&'static str>);
+        let cases: &[(&str, &[Saver])] = &[
             (
                 super::super::HOSTED_GATE_WORKFLOW,
                 &[
-                    ("changes", "plan", false),
-                    ("lint", "lint", false),
-                    ("rust-build", "build", false),
-                    ("mac-tauri", "suites", false),
+                    ("changes", "plan", None),
+                    ("lint", "lint", None),
+                    ("rust-build", "build", None),
+                    ("mac-tauri", "suites", None),
                 ],
             ),
             (
-                ".github/workflows/nightly.yml",
-                &[("mac-crates", "build", true)],
+                NIGHTLY_WORKFLOW,
+                &[
+                    ("mac-crates", "build", Some("tests")),
+                    ("mac-tauri", "build", Some("suites")),
+                ],
             ),
         ];
         for (workflow, expected) in cases {
@@ -757,14 +765,18 @@ mod tests {
                     steps.iter().any(|s| has(s, &format!("id: {id}"))),
                     "{workflow}: job {job} has no step with id {id}"
                 );
-                if *after_red {
+                if after_red.is_some() {
                     let main = steps.iter().find(|s| has(s, &format!("id: {id}"))).unwrap();
                     assert!(
                         has(main, "cargo nextest run") && has(main, "--no-run"),
                         "{workflow}: job {job}'s step {id} only builds, so its success says nothing of the tests"
                     );
                 }
-                let status = if *after_red { "!cancelled() && " } else { "" };
+                let status = if after_red.is_some() {
+                    "!cancelled() && "
+                } else {
+                    ""
+                };
                 let guard = format!(
                     "if: ${{{{ {status}steps.{id}.outcome == 'success' && env.SAVE_CACHE == 'true' }}}}"
                 );
@@ -777,11 +789,13 @@ mod tests {
                             "{workflow}: job {job}, step {:?}, lacks: {guard}",
                             step[0].trim()
                         );
-                        assert!(
-                            !*after_red || !has(step, "steps.tests."),
-                            "{workflow}: job {job}, step {:?}, waits on the tests' outcome",
-                            step[0].trim()
-                        );
+                        if let Some(tests) = after_red {
+                            assert!(
+                                !has(step, &format!("steps.{tests}.")),
+                                "{workflow}: job {job}, step {:?}, waits on the tests' outcome",
+                                step[0].trim()
+                            );
+                        }
                     }
                 }
             }
@@ -790,6 +804,58 @@ mod tests {
                 saving, named,
                 "{workflow}: the jobs that save a build cache"
             );
+        }
+    }
+
+    /// A nightly job that saves a hosted job's build cache restores it as that job does, and
+    /// saves it as that job does where that job saves: the same paths, the same key and fallback
+    /// keys, so the pull request's restore finds it, and the same "Source times" step, so the
+    /// commit it records means the same thing. Comment lines and a save's `if:` aside, the steps
+    /// match line for line.
+    #[test]
+    fn a_nightly_job_saves_its_hosted_jobs_cache_as_that_job_does() {
+        let root = crate::workspace_root().unwrap();
+        let read = |w: &str| std::fs::read_to_string(root.join(w)).unwrap();
+        let (hosted, nightly) = (
+            read(super::super::HOSTED_GATE_WORKFLOW),
+            read(NIGHTLY_WORKFLOW),
+        );
+        // The hosted mac-crates job restores and never saves (THE BUILD CACHE).
+        let restore = ["Restore the build cache", "Source times"];
+        let both = [
+            "Restore the build cache",
+            "Source times",
+            "Save the build cache",
+        ];
+        for (job, shared) in [("mac-crates", &restore[..]), ("mac-tauri", &both[..])] {
+            for step in shared {
+                let lines = |yml: &str, workflow: &str| -> Vec<String> {
+                    let (_, rest) = yml
+                        .split_once(&format!("\n    {job}:\n"))
+                        .unwrap_or_else(|| panic!("{workflow} has no job {job}"));
+                    let end = rest
+                        .match_indices("\n    ")
+                        .map(|(at, _)| at)
+                        .find(|at| !rest[at + 5..].starts_with([' ', '#']))
+                        .unwrap_or(rest.len());
+                    let (_, body) = rest[..end]
+                        .split_once(&format!("- name: {step}\n"))
+                        .unwrap_or_else(|| panic!("{workflow}'s {job} has no step {step:?}"));
+                    body.split("\n            - name: ")
+                        .next()
+                        .unwrap()
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("if: "))
+                        .map(str::to_owned)
+                        .collect()
+                };
+                assert_eq!(
+                    lines(&nightly, NIGHTLY_WORKFLOW),
+                    lines(&hosted, super::super::HOSTED_GATE_WORKFLOW),
+                    "{job}'s step {step:?} differs between the nightly and the hosted gate"
+                );
+            }
         }
     }
 }
