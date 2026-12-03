@@ -21,13 +21,13 @@ use hylla_model::{
 };
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{
-    CasExpectation, CasIntent, ConceptRefineWrite, EmbeddingFacet, EmbeddingOutcome,
+    BoardFormat, CasExpectation, CasIntent, ConceptRefineWrite, EmbeddingFacet, EmbeddingOutcome,
     EmbeddingWrite, VeracityAnchor,
 };
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use crate::{
-    SqliteError, SqliteStorage,
+    SqliteError, SqliteStorage, StoreRole,
     artifact_mutation::{
         bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
     },
@@ -126,6 +126,8 @@ impl SqliteStorage {
     /// - [`SqliteError::Backend`]/[`SqliteError::Json`] on a SQLite or
     ///   locator/enrichment serialization failure — the transaction is
     ///   dropped without committing, rolling back any partial work.
+    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
+    ///   know, read again under the write lock; nothing is written.
     pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
         self.apply_landing(cs, Landing::Anywhere, None).await
     }
@@ -138,6 +140,8 @@ impl SqliteStorage {
     /// Every error [`apply`](Self::apply) raises, plus
     /// [`SqliteError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
     /// the lowest-landing row when it opens or closes at or below that mark.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
         self.apply_landing(cs, Landing::AboveHighWater, None).await
     }
@@ -151,6 +155,8 @@ impl SqliteStorage {
     /// Every error [`apply_forward`](Self::apply_forward) raises, plus
     /// [`SqliteError::MutationEpochDrift`] when the epoch moved or the batch is
     /// corpus-scoped, which keeps no epoch.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn apply_forward_at_epoch(
         &self,
         cs: ChangeSet,
@@ -167,10 +173,10 @@ impl SqliteStorage {
         expected_mutation_epoch: Option<u64>,
     ) -> Result<ApplyReport, SqliteError> {
         let batch_version = prevalidate_apply_batch(&cs)?;
-        let format = self.high_water_format();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, format) = crate::schema::begin_checked_write(conn, role)?;
                 let artifact = match &cs.scope {
                     Scope::Artifact(artifact) => Some(artifact),
                     Scope::Corpus => None,
@@ -282,6 +288,8 @@ impl SqliteStorage {
     ///   [`WriteContention`](crate::WriteContention) attempts. Each attempt is a
     ///   FRESH transaction, so a racer that waited out the
     ///   winner re-reads committed state and reports `CasDrift`, never the lock.
+    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
+    ///   know, read again under the write lock; nothing is written.
     pub async fn apply_cas(
         &self,
         cs: ChangeSet,
@@ -300,6 +308,8 @@ impl SqliteStorage {
     /// [`SqliteError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
     /// the gated node when a row the batch writes opens or closes at or below
     /// that mark.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn apply_cas_forward(
         &self,
         cs: ChangeSet,
@@ -326,6 +336,8 @@ impl SqliteStorage {
     /// [`SqliteError::EmbeddingDimensionMismatch`],
     /// [`SqliteError::EmbeddingNonFinite`] or the vectorless-store refusal
     /// before the transaction opens.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn apply_enrichment_submit(
         &self,
         cs: ChangeSet,
@@ -390,6 +402,8 @@ impl SqliteStorage {
     ///   still has live `expresses` membership once the batches have landed.
     /// - Every error [`SqliteStorage::apply`] can raise, plus
     ///   [`SqliteError::WriteContention`].
+    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
+    ///   know, read again under the write lock; nothing is written.
     pub async fn apply_concept_refine(
         &self,
         write: ConceptRefineWrite,
@@ -476,8 +490,11 @@ impl SqliteStorage {
 
         // Each attempt is its own operation on the connection, so every step
         // of it, BEGIN and COMMIT included, is inside the retry.
+        let role = self.role;
         self.conn
-            .with_conn(move |conn| Self::apply_concept_refine_attempt(conn, &write, &versioned))
+            .with_conn(move |conn| {
+                Self::apply_concept_refine_attempt(conn, role, &write, &versioned)
+            })
             .await
     }
 
@@ -490,10 +507,11 @@ impl SqliteStorage {
     /// carry attempt N's grafted values into attempt N+1.
     fn apply_concept_refine_attempt(
         conn: &mut Connection,
+        role: StoreRole,
         write: &ConceptRefineWrite,
         versioned: &[Option<Snapshot>],
     ) -> Result<ApplyReport, SqliteError> {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
 
         for batch in &write.memberships {
             if let Scope::Artifact(artifact) = &batch.scope {
@@ -578,6 +596,9 @@ impl SqliteStorage {
         Ok(report)
     }
 
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn apply_work_receipts_forward(
         &self,
         cs: ChangeSet,
@@ -596,6 +617,9 @@ impl SqliteStorage {
         .await
     }
 
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn apply_work_addressed_forward(
         &self,
         cs: ChangeSet,
@@ -974,7 +998,7 @@ impl SqliteStorage {
                 });
             }
         }
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (tx, format) = crate::schema::begin_checked_write(conn, self.role)?;
         let addressed_projection_ready = addressed_routes.is_some()
             && crate::work_receipts::addressed_state(&tx, scope_kind, artifact_id, branch)?.ready;
         let receipt_projection_ready = receipt_routes.is_some()
@@ -997,14 +1021,7 @@ impl SqliteStorage {
         // the drift it is; before the batch, so the mark is what every other
         // writer committed and nothing of ours.
         if landing == Landing::AboveHighWater {
-            reject_stale_landing(
-                &tx,
-                scope_kind,
-                artifact_id,
-                branch,
-                self.high_water_format(),
-                cs,
-            )?;
+            reject_stale_landing(&tx, scope_kind, artifact_id, branch, format, cs)?;
         }
 
         // W11-5c ruling 1 (session-band arm): a Structural working-band NODE
@@ -1106,7 +1123,7 @@ impl SqliteStorage {
             )?;
             // A Compact file keeps receipts as table rows, which go with
             // their item in this write; a Legacy batch closes its receipt nodes.
-            if self.is_compact() {
+            if format == BoardFormat::Compact {
                 crate::work_receipts::remove_rows_of_closed_items(
                     &tx,
                     scope_kind,
@@ -1217,7 +1234,8 @@ impl SqliteStorage {
         self.conn
             .with_conn(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let artifact = match &cs.scope {
                     Scope::Artifact(artifact) => Some(artifact),
                     Scope::Corpus => None,
@@ -6045,6 +6063,7 @@ mod tests {
     };
     use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window};
     use pretty_assertions::assert_eq;
+    use rusqlite::TransactionBehavior;
     use tokio::sync::Barrier;
 
     use super::*;

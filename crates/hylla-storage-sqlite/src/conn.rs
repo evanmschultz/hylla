@@ -218,13 +218,27 @@ impl Conn {
 
     /// Paired publication must retain settings exclusion in one blocking turn.
     /// Only acquisition may retry: replaying the body could hide a committed publication.
-    pub(crate) fn begin_publication(&self, conn: &Connection) -> Result<(), SqliteError> {
+    /// The file's stamp is read again under the write lock, as
+    /// [`begin_checked_write`](crate::schema::begin_checked_write) reads it, so
+    /// a file a newer build stamped since the open takes no write.
+    ///
+    /// # Errors
+    /// Contention errors as [`with_conn`](Self::with_conn);
+    /// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
+    /// `role`, with the transaction left for the pair's clean-up to roll back.
+    pub(crate) fn begin_publication(
+        &self,
+        conn: &Connection,
+        role: crate::StoreRole,
+    ) -> Result<(), SqliteError> {
         crate::contention::begin_immediate(
             conn,
             self.contention.get().map(WriteContention::policy),
             &self.database,
             Some(&self.retry_counters),
-        )
+        )?;
+        crate::schema::read_board_format(conn, role)?;
+        Ok(())
     }
 
     /// The connection reads take: the query-only one once a wait is
@@ -1202,7 +1216,7 @@ mod tests {
         let paired = store
             .seam
             .with_conn(move |conn| {
-                let result = owned.begin_publication(conn);
+                let result = owned.begin_publication(conn, crate::StoreRole::Work);
                 let timeout: u32 =
                     conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
                 assert_eq!(timeout, 7);
@@ -1222,6 +1236,32 @@ mod tests {
         assert_eq!(store.contention(), Some(policy));
         assert_eq!(middle.lock_retries - before.lock_retries, 2);
         assert_eq!(after.lock_retries - middle.lock_retries, 2);
+    }
+
+    /// The publication turn reads the stamp under its lock, as every other
+    /// write does, and refuses one this build does not know.
+    #[tokio::test]
+    async fn a_publication_turn_refuses_a_stamp_this_build_does_not_know() {
+        let newer = hylla_storage::WORK_FORMAT_COMPACT + 1;
+        let store = Conn::open_in_memory().await.unwrap();
+        let owned = store.clone();
+        let refused = store
+            .seam
+            .with_conn(move |conn| {
+                conn.pragma_update(None, "user_version", newer)?;
+                let result = owned.begin_publication(conn, crate::StoreRole::Work);
+                if !conn.is_autocommit() {
+                    conn.execute_batch("ROLLBACK")?;
+                }
+                result
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, SqliteError::SchemaTooNew { found, supported }
+                if found == newer && supported == hylla_storage::WORK_FORMAT_COMPACT),
+            "{refused:?}"
+        );
     }
 
     /// The declared bound, spent: every attempt refused, then the typed

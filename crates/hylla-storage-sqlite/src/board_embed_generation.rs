@@ -306,6 +306,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_begin_generation(
         &self,
         scope: &Scope,
@@ -346,6 +348,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_close_page(
         &self,
         scope: &Scope,
@@ -369,6 +373,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_fill_page(
         &self,
         scope: &Scope,

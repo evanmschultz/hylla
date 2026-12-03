@@ -187,8 +187,9 @@
 //! as a reopen and excuses nothing.
 //!
 //! THREE MORE ARE OWNER SPELLINGS THE PREDICATE CANNOT SEE. An owner is found
-//! by the literal `transaction_with_behavior` plus `.commit()` in one body, so
-//! all three are invisible: a writer opening its transaction with the driver's
+//! by the literal `transaction_with_behavior` or `begin_checked_write` (the
+//! crate's format-checked opener, which wraps it) plus `.commit()` in one body,
+//! so all three are invisible: a writer opening its transaction with the driver's
 //! other constructor, `Connection::transaction()`; a writer issuing `BEGIN` and
 //! `COMMIT` as raw SQL; and a SPLIT owner, one function taking the transaction
 //! by value and committing it while another opened it. Each has zero instances
@@ -759,7 +760,8 @@ fn parse_source(path: &Path, src: &str) -> (Vec<Fun>, Vec<StrConst>) {
             literals,
             names,
             calls,
-            opens_tx: find_at(code, b"transaction_with_behavior", k, end).is_some(),
+            opens_tx: find_at(code, b"transaction_with_behavior", k, end).is_some()
+                || find_at(code, b"begin_checked_write", k, end).is_some(),
             commit_at: find_at(code, b".commit()", k, end),
             sweep_at: find_at(code, b"sweep_orphan_embedding_windows", k, end),
         });
@@ -1322,5 +1324,189 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
         offenders.is_empty(),
         "unswept committed node-window closers:\n{}",
         offenders.join("\n")
+    );
+}
+
+/// Every function in `src` that opens a transaction on its own and is not
+/// [`begin_checked_write`], with the reason it may: the one form, the open's
+/// own set-up after the open read the stamp, a read, another file, or a
+/// statement inside a transaction the caller opened through the check. The
+/// key is (file basename, function name), as for the sweep owners above.
+const OPENERS_WITHOUT_THE_FORMAT_CHECK: &[(&str, &str, &str)] = &[
+    (
+        "schema.rs",
+        "begin_checked_write",
+        "the check: the transaction it reads the stamp in",
+    ),
+    (
+        "contention.rs",
+        "begin_immediate",
+        "the publication lock; begin_publication reads the stamp after it",
+    ),
+    (
+        "conn.rs",
+        "with_read",
+        "a read: BEGIN DEFERRED, and the operation must not write",
+    ),
+    (
+        "board_embedding_settings.rs",
+        "capture",
+        "a read of the settings file",
+    ),
+    (
+        "schema.rs",
+        "stamp_schema_version",
+        "the open's upgrade; it reads the stamp under its own lock",
+    ),
+    (
+        "schema.rs",
+        "ensure_snapshot_column_names",
+        "the open's upgrade; it reads the stamp under its own lock",
+    ),
+    (
+        "schema.rs",
+        "ensure_nodes_uuid",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "schema.rs",
+        "ensure_external_facts_time",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "schema.rs",
+        "ensure_edge_span_check",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "schema.rs",
+        "ensure_open_edge_into_index",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "schema.rs",
+        "ensure_work_receipt_projection",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "search.rs",
+        "ensure_search_schema_ungated",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "board_text.rs",
+        "ensure_board_text",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "board_embed_queue.rs",
+        "ensure_board_embed_queue",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "board_embed_guard.rs",
+        "ensure_guard_at_open",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "work_embedding_jobs.rs",
+        "ensure_schema",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "vector.rs",
+        "migrate_embeddings_uuid_column",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "vector.rs",
+        "migrate_embeddings_version_columns",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "vector.rs",
+        "migrate_embeddings_facet_column",
+        "open-time set-up after the open read the stamp",
+    ),
+    (
+        "vector.rs",
+        "sweep_orphan_embedding_windows_at_open",
+        "the open's sweep after the open read the stamp",
+    ),
+    (
+        "work_embedding_jobs.rs",
+        "publish_accepted_body",
+        "a savepoint in the caller's checked transaction",
+    ),
+];
+
+/// Whether `fun` opens a transaction itself: a driver constructor, or a
+/// literal that starts with `BEGIN` or `SAVEPOINT`.
+fn opens_a_transaction(fun: &Fun) -> bool {
+    [
+        "transaction_with_behavior",
+        "transaction",
+        "unchecked_transaction",
+        "new_unchecked",
+    ]
+    .iter()
+    .any(|opener| fun.calls.contains(*opener))
+        || fun
+            .literals
+            .iter()
+            .any(|l| l.starts_with("begin") || l.starts_with("savepoint"))
+}
+
+/// A write that opens its own transaction reads the stamp under its lock, so
+/// every opener outside the check is named above with its reason, and every
+/// name above still opens one. The scan sees the openers
+/// [`opens_a_transaction`] names, in production bytes only. It cannot see an
+/// autocommit statement run on a bare connection outside any transaction:
+/// that write takes its lock statement by statement, and nothing here tells a
+/// bare connection from a transaction by its type.
+#[test]
+fn no_transaction_opens_outside_the_format_check_unless_named() {
+    let mut paths = Vec::new();
+    rust_files(&src_root(), &mut paths);
+    // A file named `*_tests.rs` is a test module: its `mod` line carries
+    // `#[cfg(test)]` in the file that declares it.
+    paths.retain(|p| !p.to_string_lossy().ends_with("_tests.rs"));
+    paths.sort();
+    let sources: Vec<String> = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).expect("read source file"))
+        .collect();
+    let files = paths.iter().map(PathBuf::as_path);
+    let (funs, _) = parse_sources(files.zip(sources.iter().map(String::as_str)));
+
+    let found: BTreeSet<(String, String)> = funs
+        .iter()
+        .filter(|fun| opens_a_transaction(fun))
+        .map(|fun| (fun.file.clone(), fun.name.clone()))
+        .collect();
+    let named: BTreeSet<(String, String)> = OPENERS_WITHOUT_THE_FORMAT_CHECK
+        .iter()
+        .map(|(file, name, _)| ((*file).to_owned(), (*name).to_owned()))
+        .collect();
+    let unchecked: Vec<_> = found.difference(&named).collect();
+    let stale: Vec<_> = named.difference(&found).collect();
+    assert!(
+        unchecked.is_empty(),
+        "these open a transaction without begin_checked_write: {unchecked:?}"
+    );
+    assert!(
+        stale.is_empty(),
+        "these are named but no longer open a transaction: {stale:?}"
+    );
+
+    // Positive control: the scan finds the check's own opener and the many
+    // writers that call it, so a parser gone blind fails here.
+    let checked = funs
+        .iter()
+        .filter(|fun| fun.calls.contains("begin_checked_write"))
+        .count();
+    assert!(
+        checked >= 30,
+        "only {checked} functions call begin_checked_write"
     );
 }
