@@ -24,8 +24,9 @@
 # hosted-gate.yml's job of its name, under that job's key, when its build step passed, whatever its
 # tests then say. `mac-crates` is that cache's only saver: the hosted job tests only the packages
 # a change reaches, so a commit it recorded would give old times to another package's newer
-# change. `mac-tauri` saves beside a push to main whose suites passed, which a newer merge most
-# often cancels first. Their "Restore the build cache" and "Source times" steps, and mac-tauri's
+# change. `mac-tauri` is that cache's main saver: a push to main saves it only when the push runs
+# the suites, and a push skips them when the merged pull request's run passed them on the same
+# files (hosted-gate.yml, THE MERGED PULL REQUEST). Their "Restore the build cache" and "Source times" steps, and mac-tauri's
 # "Save the build cache", are the hosted job's, line for line (`if:` and comments aside); a test
 # in xtask/src/gate_map/push_base.rs holds them equal. When the suites did not pass, `mac-tauri`
 # drops what they build at run time and its Build step does not, before the save. `mac-crates`

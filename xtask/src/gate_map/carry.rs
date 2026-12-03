@@ -320,7 +320,7 @@ fn bases(edges: &dyn Edges) -> Result<Vec<Result<(String, u64), String>>> {
         .collect())
 }
 
-fn parse(lines: &[String]) -> BTreeMap<String, String> {
+pub(super) fn parse(lines: &[String]) -> BTreeMap<String, String> {
     lines
         .iter()
         .filter_map(|l| l.split_once('='))
@@ -329,7 +329,7 @@ fn parse(lines: &[String]) -> BTreeMap<String, String> {
 }
 
 /// The main plan selects the group: one of its outputs is `true`.
-fn main_selects(g: &Group, out: &BTreeMap<String, String>) -> bool {
+pub(super) fn main_selects(g: &Group, out: &BTreeMap<String, String>) -> bool {
     g.keys
         .iter()
         .any(|k| out.get(*k).is_some_and(|v| v == "true"))
@@ -337,7 +337,7 @@ fn main_selects(g: &Group, out: &BTreeMap<String, String>) -> bool {
 
 /// The change since a base reaches the group: one of its outputs, or of its `since_keys`, is not
 /// `false`, a missing one included.
-fn since_selects(g: &Group, out: &BTreeMap<String, String>) -> bool {
+pub(super) fn since_selects(g: &Group, out: &BTreeMap<String, String>) -> bool {
     g.keys
         .iter()
         .chain(g.since_keys)
@@ -345,7 +345,7 @@ fn since_selects(g: &Group, out: &BTreeMap<String, String>) -> bool {
 }
 
 /// The `carried` output line: `<job>:<head>:<run>` for each carried job, space-separated.
-fn carried_line(carried: &[Carried]) -> String {
+pub(super) fn carried_line(carried: &[Carried]) -> String {
     let items: Vec<String> = carried
         .iter()
         .map(|c| format!("{}:{}:{}", c.job, c.head, c.run))
@@ -418,19 +418,23 @@ pub fn carry(edges: &dyn Edges, main: &[String]) -> Outcome {
             }
         }
     }
-    let mut lines: Vec<String> = main
-        .iter()
-        .map(|l| match l.split_once('=') {
-            Some((k, _)) if set.contains_key(k) => format!("{k}={}", set[k]),
-            _ => l.clone(),
-        })
-        .collect();
+    let mut lines = with_values(main, &set);
     lines.push(carried_line(&carried));
     Outcome {
         lines,
         carried,
         notes,
     }
+}
+
+/// `main`'s lines with each output `set` names given its value there.
+pub(super) fn with_values(main: &[String], set: &BTreeMap<String, String>) -> Vec<String> {
+    main.iter()
+        .map(|l| match l.split_once('=') {
+            Some((k, _)) if set.contains_key(k) => format!("{k}={}", set[k]),
+            _ => l.clone(),
+        })
+        .collect()
 }
 
 /// A full commit id: forty lowercase hex digits.
@@ -485,7 +489,7 @@ fn runs_from(page: &serde_json::Value) -> Result<Vec<Run>> {
 }
 
 /// One run's jobs from its `jobs` page; a page that holds fewer jobs than the run has is refused.
-fn jobs_from(page: &serde_json::Value) -> Result<Vec<Job>> {
+pub(super) fn jobs_from(page: &serde_json::Value) -> Result<Vec<Job>> {
     let list = page["jobs"]
         .as_array()
         .context("the jobs page has no jobs list")?;

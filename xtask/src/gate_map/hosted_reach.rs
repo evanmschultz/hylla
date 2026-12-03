@@ -812,32 +812,10 @@ fn every_xtask_module_has_one_class() {
 }
 
 /// The pieces of the hosted gate's `plan_code`, the paths whose change runs every job and carries
-/// nothing: its `plan_code='…'` and `plan_code+='…'` lines joined, the alternation split as
-/// plain text, each piece unescaped. A file piece ends in `$`; a folder piece ends in `/`.
+/// nothing, read as the merged skip reads them at run time (`super::merged::plan_code`), so the
+/// workflow's pattern is the one list of them.
 fn plan_guard(workflow: &str) -> Vec<String> {
-    let code: String = workflow
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            l.strip_prefix("plan_code='")
-                .or_else(|| l.strip_prefix("plan_code+='"))
-                .and_then(|rest| rest.strip_suffix('\''))
-        })
-        .collect();
-    let alternation = code
-        .strip_prefix("^(")
-        .and_then(|c| c.strip_suffix(')'))
-        .unwrap_or_else(|| panic!("plan_code is no ^(…) alternation: {code}"));
-    alternation
-        .split('|')
-        .map(|piece| {
-            assert!(
-                piece.ends_with('$') || piece.ends_with('/'),
-                "plan_code: {piece} is neither a whole file nor a folder"
-            );
-            piece.replace("\\.", ".").trim_end_matches('$').to_owned()
-        })
-        .collect()
+    super::merged::plan_code(workflow).unwrap()
 }
 
 /// The hosted gate's Plan step names every file the plan's code is built from: each file a hosted

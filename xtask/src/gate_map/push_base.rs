@@ -664,6 +664,7 @@ mod tests {
             "xtask/src/lib.rs",
             "xtask/src/gate_map.rs",
             "xtask/src/gate_map/carry.rs",
+            "xtask/src/gate_map/merged.rs",
             "xtask/src/gate_stamp.rs",
             "xtask/src/ci_job.rs",
             "xtask/src/ci_job/reruns.rs",
@@ -711,7 +712,8 @@ mod tests {
     /// nightly's, which tests every package, writes that cache. The nightly's saves key on its
     /// build-only step and run after a red test too (`!cancelled()`): a red test leaves a whole
     /// build, and every pull request of the next day builds from it. Its mac-tauri saves the same
-    /// way, beside the hosted push run's save, which a newer merge most often cancels first.
+    /// way; the hosted push run saves it only when it runs the suites, which a merge whose pull
+    /// request's run passed them on the same files skips (`super::merged`).
     #[test]
     fn a_build_cache_is_saved_only_when_its_jobs_main_step_passed() {
         let root = crate::workspace_root().unwrap();
