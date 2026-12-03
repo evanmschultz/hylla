@@ -126,6 +126,9 @@ struct Unit {
     id: NodeId,
     start: u64,
     end: u64,
+    /// Where the name of its binding stands, before its own bytes
+    /// (`const f = () => …`): what [`bound_or_innermost`] resolves by first.
+    binding: Option<u64>,
     /// Containers above it: what [`innermost`] resolves by.
     depth: u32,
 }
@@ -272,6 +275,7 @@ pub(crate) fn plan(
                     id: node.core.id.clone(),
                     start: locator.start_byte,
                     end: locator.end_byte,
+                    binding: symbols::binding_of(names, &node.core.id, locator.start_byte),
                     depth: depth.of_node(&node.core.id),
                 });
         }
@@ -434,7 +438,7 @@ pub(crate) fn fold(
                     character: definition.character,
                     cause: e.to_string(),
                 })? as u64;
-            let to = innermost(&target.units, byte)
+            let to = bound_or_innermost(&target.units, byte)
                 .map_or_else(|| target.file_id.clone(), |u| u.id.clone());
             pairs.insert((definition.from_file.clone(), target.file_id.clone()));
             if to != target.file_id || definition.from != definition.from_file {
@@ -640,6 +644,16 @@ fn reached(
     )
 }
 
+/// The unit a definition at `byte` names: a function expression whose binding
+/// stands there (`export const f = () => …`), else the [`innermost`] unit
+/// holding it.
+fn bound_or_innermost(units: &[Unit], byte: u64) -> Option<&Unit> {
+    units
+        .iter()
+        .find(|u| u.binding == Some(byte))
+        .or_else(|| innermost(units, byte))
+}
+
 /// The DEEPEST unit whose span holds `byte`, by containment.
 ///
 /// Width is only the tie-break containment cannot make: a split cuts a unit and
@@ -681,6 +695,7 @@ mod tests {
                 .build(),
             start,
             end,
+            binding: None,
             depth,
         }
     }
@@ -1114,5 +1129,58 @@ mod tests {
     fn a_parent_piece_narrower_than_the_child_it_holds_is_not_the_innermost() {
         let units = [unit("outer_1", 100, 150, 1), unit("inner", 120, 400, 2)];
         assert_eq!(innermost(&units, 130).map(|u| u.start), Some(120));
+    }
+
+    /// A definition at a function's binding (`export const panel = () => …`)
+    /// names that function, which spells no name inside its own bytes; a
+    /// definition inside a declaration names the innermost unit holding it,
+    /// and one outside every unit names none.
+    #[tokio::test]
+    async fn a_definition_at_a_binding_names_the_bound_function() {
+        let src = "export const panel = () => 1;\nexport function width() { return 2; }\n";
+        let (_dir, documents, built) = symbols::built_one("a.ts", src).await;
+        let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+        let artifact = ArtifactRef::new("example/symbols", "main").expect("artifact");
+        let plan = plan(
+            &HashSet::from(["typescript".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &names,
+            &[],
+            &artifact,
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+        )
+        .expect("plan");
+        let units = &plan.index[Utf8Path::new("a.ts")].units;
+        let named = |kind: &str, name: &str| {
+            built
+                .nodes
+                .iter()
+                .find(|n| n.core.kind.as_str() == kind && n.core.name == name)
+                .map(|n| n.core.id.clone())
+                .expect("the node exists")
+        };
+        let rows = [
+            (
+                "the binding of an arrow",
+                "panel",
+                Some(named("code.arrow_function", "panel")),
+            ),
+            (
+                "a function's own name",
+                "width",
+                Some(named("code.function_declaration", "width")),
+            ),
+            ("outside every unit", "export", None),
+        ];
+        for (case, at, expected) in rows {
+            let byte = src.find(at).expect("in text") as u64;
+            assert_eq!(
+                bound_or_innermost(units, byte).map(|u| u.id.clone()),
+                expected,
+                "{case}"
+            );
+        }
     }
 }

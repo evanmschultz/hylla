@@ -2317,38 +2317,8 @@ where
                     "content over the declared split size; split into enumerated pieces"
                 );
             }
-            // A split unit's name belongs to the piece whose bytes hold it: that
-            // piece is the one a server is asked about, and the others name
-            // nothing.
-            let named: Vec<(u64, &[NodeId])> = split
-                .units
-                .iter()
-                .filter_map(|unit| Some((*name_starts.get(&unit.original)?, &unit.pieces[..])))
-                .collect();
-            if !named.is_empty() {
-                let pieces: HashSet<&NodeId> =
-                    named.iter().flat_map(|(_, pieces)| pieces.iter()).collect();
-                let spans: HashMap<&NodeId, (u64, u64)> = nodes
-                    .iter()
-                    .filter(|node| pieces.contains(&node.core.id))
-                    .filter_map(|node| {
-                        let locator = node.core.locator.as_ref()?;
-                        Some((&node.core.id, (locator.start_byte, locator.end_byte)))
-                    })
-                    .collect();
-                let moved: Vec<(NodeId, u64)> = named
-                    .iter()
-                    .filter_map(|(at, pieces)| {
-                        let holder = pieces.iter().find(|piece| {
-                            spans
-                                .get(piece)
-                                .is_some_and(|(start, end)| (*start..*end).contains(at))
-                        })?;
-                        Some((holder.clone(), *at))
-                    })
-                    .collect();
-                name_starts.extend(moved);
-            }
+            let moved = piece_names(&name_starts, &split.units, &nodes);
+            name_starts.extend(moved);
             // The user declared a size and the system acted on it, so the
             // report says so: a unit that silently became eleven nodes is the
             // class NO SILENT CAPS exists for.
@@ -3878,6 +3848,51 @@ where
     fn from_bage(err: BageBuildError<StorageError>) -> Self {
         IngestError::Build(RunFileError::from(err))
     }
+}
+
+/// Where each split unit's name stands now: on the piece whose bytes hold it,
+/// the one a server is asked about, or on the head piece when it stands before
+/// the unit's bytes (a function bound to a name, `export const f = () => …`),
+/// which a server places there. The other pieces name nothing.
+fn piece_names(
+    names: &HashMap<NodeId, u64>,
+    units: &[crate::split::SplitUnit],
+    nodes: &[Node],
+) -> Vec<(NodeId, u64)> {
+    let named: Vec<(u64, &[NodeId])> = units
+        .iter()
+        .filter_map(|unit| Some((*names.get(&unit.original)?, &unit.pieces[..])))
+        .collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let pieces: HashSet<&NodeId> = named.iter().flat_map(|(_, pieces)| pieces.iter()).collect();
+    let spans: HashMap<&NodeId, (u64, u64)> = nodes
+        .iter()
+        .filter(|node| pieces.contains(&node.core.id))
+        .filter_map(|node| {
+            let locator = node.core.locator.as_ref()?;
+            Some((&node.core.id, (locator.start_byte, locator.end_byte)))
+        })
+        .collect();
+    named
+        .iter()
+        .filter_map(|(at, pieces)| {
+            let holder = pieces
+                .iter()
+                .find(|piece| {
+                    spans
+                        .get(piece)
+                        .is_some_and(|(start, end)| (*start..*end).contains(at))
+                })
+                .or_else(|| {
+                    pieces
+                        .first()
+                        .filter(|head| spans.get(head).is_some_and(|(start, _)| at < start))
+                })?;
+            Some((holder.clone(), *at))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -13342,5 +13357,64 @@ while True:
             want.push((case, expected.iter().map(Utf8PathBuf::from).collect()));
         }
         assert_eq!(got, want);
+    }
+
+    /// A split unit's name moves to the head piece: inside it for a
+    /// declaration that spells its own name, and before it for a function
+    /// bound to a name, which a server places at that name. No other piece
+    /// names anything.
+    #[tokio::test]
+    async fn a_split_units_name_stands_on_its_head_piece() {
+        let body = "  step();\n".repeat(12);
+        let rows = [
+            (
+                "named inside its bytes",
+                format!("export function wide() {{\n{body}}}\n"),
+                "code.function_declaration",
+                "wide",
+            ),
+            (
+                "bound before its bytes",
+                format!("export const Big = () => {{\n{body}}};\n"),
+                "code.arrow_function",
+                "Big",
+            ),
+        ];
+        for (case, src, kind, name) in rows {
+            let parsed = crate::parser::FileParser::new()
+                .parse_bytes(Utf8Path::new("big.ts"), src.as_bytes())
+                .expect("parse");
+            let artifact = ArtifactRef::new("github.com/me/split-names", "main").unwrap();
+            let store =
+                StorageNodeLookup::holding(&Scope::Artifact(artifact.clone()), Vec::new()).await;
+            let mut built = crate::builder::CodeBuilder::new(&store)
+                .build_file(
+                    &artifact,
+                    Snapshot::committed(1).expect("snapshot"),
+                    &parsed,
+                )
+                .await
+                .expect("build");
+            let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+            let size = crate::split::SplitSize::declared(
+                std::num::NonZeroUsize::new(40).expect("positive"),
+            );
+            let report = crate::split::split_oversized_content(
+                &mut built.nodes,
+                &mut built.edges,
+                size,
+                &|node| node.core.kind.as_str() == kind,
+            )
+            .expect("split");
+            let [unit] = &report.units[..] else {
+                panic!("{case}: one unit splits, got {:?}", report.units);
+            };
+            assert!(unit.pieces.len() > 1, "{case}: several pieces");
+            assert_eq!(
+                piece_names(&names, &report.units, &built.nodes),
+                vec![(unit.pieces[0].clone(), src.find(name).expect("name") as u64)],
+                "{case}"
+            );
+        }
     }
 }
