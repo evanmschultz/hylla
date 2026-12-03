@@ -5,21 +5,21 @@
 //! loaded the rest of the project, and while loading it answers every other
 //! name empty — which a pass would read as "calls nothing". So a server is
 //! ready only on an answer that reaches ANOTHER file, at one of several uses
-//! of imported names ([`Client::await_ready_by`]). A use is asked first only
-//! where the import that binds its name reaches, by its module name, a file
-//! of the same language family that declares the name: a loaded server
-//! always follows such a name, while a name from a package or a runtime
-//! module the server cannot find never leaves the file however long it
-//! waits. Where the module name cannot be told from its text and the file
-//! list (a scheme module such as `node:fs`, a bare package name, a path
-//! alias), the use is asked after the certain ones.
+//! of imported names ([`Client::await_ready_by`]), asked in three tiers
+//! ([`Origin`]). First, uses whose import reaches, by its module name, a
+//! file of the same language family that declares the name: a loaded server
+//! always follows such a name. Next, uses of a name such a file declares
+//! where the import cannot be traced to it (a path alias, a bare package
+//! name, a Rust path from another crate). Last, every other use: a name from
+//! a package or a runtime module the server cannot find never leaves the
+//! file however long it waits, so such uses never choose the gate.
 //!
-//! A language whose files import no name known to come from another project
-//! file, or no name at all, is ready on the server's own declared signal plus
-//! one non-empty answer at a declaration's own name: it is never refused for
+//! A language whose files import no name a file of its family declares, or
+//! no name at all, is ready on the server's own declared signal plus one
+//! non-empty answer at a declaration's own name: it is never refused for
 //! lacking a candidate, nor because its server cannot find the packages those
-//! names come from. Each import the server cannot follow
-//! out of its file is reported per file by the imports pass instead.
+//! names come from. Each import the server cannot follow out of its file is
+//! reported per file by the imports pass instead.
 //!
 //! The gates are planned once per ingest; the first wait on each server is its
 //! warm-up, and every later pass passes the same gate at once.
@@ -55,11 +55,11 @@ pub(crate) struct Probe {
 
 #[derive(Debug)]
 enum Gate {
-    /// Uses, in up to [`READY_CANDIDATES`] files, of imported names: those
-    /// another project file declares first.
+    /// Uses, in up to [`READY_CANDIDATES`] files, of imported names, by
+    /// [`Origin`].
     Imported(Vec<Probe>),
-    /// No file of the language uses a name another project file declares: a
-    /// declaration's own name.
+    /// No file of the language uses a name a project file of its family
+    /// declares: a declaration's own name.
     OwnName(Probe),
 }
 
@@ -86,28 +86,79 @@ fn serving<'s>(scopes: &'s [SessionScope], language: &str, path: &Utf8Path) -> O
 pub(crate) struct NotReady {
     pub(crate) path: Utf8PathBuf,
     pub(crate) source: Box<LspError>,
-    /// Where a readiness gate asked, when no answer there showed the project
-    /// loaded within the bound; empty for every other failure.
-    pub(crate) probed: Vec<Probed>,
+    /// Where the readiness gate asked, when its probe ran out the bound.
+    pub(crate) asked: GateAsked,
 }
 
 impl NotReady {
     /// Binds a failure to the gate that asked at `probes`: a probe that ran
-    /// out its bound keeps every place it asked at, so the refusal can say
-    /// where it looked.
-    fn asked(probes: &[Probe]) -> impl FnOnce(LspError) -> Self + '_ {
+    /// out its bound keeps where it asked, as `asked` names it, so the
+    /// refusal can say where it looked.
+    fn gate(
+        probes: &[Probe],
+        asked: fn(&[Probe]) -> GateAsked,
+    ) -> impl FnOnce(LspError) -> Self + '_ {
         move |source| {
-            let probed = match source {
+            let asked = match source {
                 LspError::ReadyProbeDeadline { .. } | LspError::ReadyProbesDeadline { .. } => {
-                    probes.iter().map(Probed::of).collect()
+                    asked(probes)
                 }
-                _ => Vec::new(),
+                _ => GateAsked::Nowhere,
             };
             Self {
                 path: probes[0].path.clone(),
                 source: Box::new(source),
-                probed,
+                asked,
             }
+        }
+    }
+}
+
+/// The opening of the request a readiness refusal names when the gate asked
+/// at a declaration's own name.
+pub(crate) const AT_OWN_NAME: &str = "the readiness probe at the declaration's own name";
+
+/// The opening of the request a readiness refusal names when the gate asked
+/// at uses of imported names.
+pub(crate) const AT_USES: &str = "the readiness probe at the uses of imported names";
+
+/// Where a readiness gate asked, when no answer there showed the project
+/// loaded within the bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GateAsked {
+    /// The failure was not a readiness probe running out its bound.
+    Nowhere,
+    /// At a declaration's own name, which a server that has loaded a project
+    /// holding the file answers at least with the declaration itself.
+    OwnName(Probed),
+    /// At uses of imported names, of which only an answer in another file
+    /// opens the gate.
+    Uses(Vec<Probed>),
+}
+
+impl GateAsked {
+    fn own_name(probes: &[Probe]) -> Self {
+        Self::OwnName(Probed::of(&probes[0]))
+    }
+
+    fn uses(probes: &[Probe]) -> Self {
+        Self::Uses(probes.iter().map(Probed::of).collect())
+    }
+
+    /// What a refusal says was asked: the readiness probe, and where it
+    /// asked when that is known.
+    pub(crate) fn request(&self) -> String {
+        match self {
+            Self::Nowhere => "the readiness probe".to_owned(),
+            Self::OwnName(place) => format!("{AT_OWN_NAME} {place}"),
+            Self::Uses(places) => format!(
+                "{AT_USES} {}",
+                places
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         }
     }
 }
@@ -121,22 +172,32 @@ pub(crate) struct Probed {
     pub(crate) line: u32,
     /// Zero-based UTF-16 character.
     pub(crate) character: u32,
-    /// The name at that place; empty when no name starts there.
+    /// The identifier that starts there, a raw one (`r#type`) whole; empty
+    /// when none does.
     pub(crate) name: String,
 }
 
 impl Probed {
     fn of(probe: &Probe) -> Self {
         let text = probe.document.text();
-        let name: String = probe
+        let name = probe
             .document
             .byte_offset(probe.line, probe.character)
             .ok()
             .and_then(|at| text.get(at..))
             .map(|rest| {
-                rest.chars()
+                let (raw, rest) = rest
+                    .strip_prefix("r#")
+                    .map_or(("", rest), |ident| ("r#", ident));
+                let ident: String = rest
+                    .chars()
                     .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-                    .collect()
+                    .collect();
+                if ident.is_empty() {
+                    String::new()
+                } else {
+                    format!("{raw}{ident}")
+                }
             })
             .unwrap_or_default();
         Self {
@@ -156,15 +217,6 @@ impl std::fmt::Display for Probed {
         }
         write!(f, "{}:{}:{}", self.path, self.line + 1, self.character + 1)
     }
-}
-
-/// Every place in `probed`, joined for a sentence.
-pub(crate) fn places(probed: &[Probed]) -> String {
-    probed
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// What a pass that passes the gate and then queries its server fails with:
@@ -327,6 +379,12 @@ fn family_at(path: &Utf8Path) -> Option<&'static str> {
     }
 }
 
+/// The extensions a script module name may carry: `./helpers.js` names
+/// `helpers.ts` as well.
+const SCRIPT_EXTENSIONS: &[&str] = &[
+    "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "svelte", "vue", "astro",
+];
+
 /// Where an import's module name leads, as far as its text and the
 /// project's file list tell.
 #[derive(Debug, PartialEq, Eq)]
@@ -338,18 +396,26 @@ enum Reach {
     /// dropped, ends with them, or its folder's does.
     Tail(Vec<String>),
     /// Not to be told: a scheme module, a package, a path alias, a path
-    /// outside the root, or a language whose module names are not read here.
+    /// outside the root, a Rust path from another crate, or a language whose
+    /// module names are not read here.
     Unknown,
 }
 
 impl Reach {
-    /// Where `specifier`, imported by the `family` file at `file`, leads.
+    /// Where `specifier`, imported by the `family` file at `file`, leads;
+    /// `module` gives the folder of a Rust module the file declares by name
+    /// (`mod shapes;`), when the file list shows its file.
     ///
     /// No manifest or config is read: a bare package name (`fs`, `react`,
     /// a workspace package) and a path alias (`@/…`) cannot be told from
     /// a package that is not installed, so they are [`Reach::Unknown`], as a
     /// scheme module (`node:fs`) is.
-    fn of(family: &str, file: &Utf8Path, specifier: &str) -> Self {
+    fn of(
+        family: &str,
+        file: &Utf8Path,
+        specifier: &str,
+        module: impl Fn(&str) -> Option<Utf8PathBuf>,
+    ) -> Self {
         if names_a_scheme(specifier) {
             return Self::Unknown;
         }
@@ -370,12 +436,17 @@ impl Reach {
                     .skip_while(|part| keyword(part))
                     .map(|part| (*part).to_owned())
                     .collect();
-                // Only a path from this crate's root or module is surely the
-                // project's; a first name may be a dependency's crate.
-                if parts.first().is_some_and(|part| keyword(part)) && !tail.is_empty() {
-                    Self::Tail(tail)
-                } else {
-                    Self::Unknown
+                match parts.split_first() {
+                    // A path from this crate's root or module is surely the
+                    // project's.
+                    Some((first, _)) if keyword(first) && !tail.is_empty() => Self::Tail(tail),
+                    // A path from a module the file declares leads to that
+                    // module's file; any other first name may be a crate.
+                    Some((first, rest)) if !keyword(first) => module(first)
+                        .map_or(Self::Unknown, |folder| {
+                            Self::Path(rest.iter().fold(folder, |at, part| at.join(part)))
+                        }),
+                    _ => Self::Unknown,
                 }
             }
             "python" => {
@@ -424,7 +495,17 @@ impl Reach {
         let stem = declaring.with_extension("");
         match self {
             Self::Path(target) => {
-                stem == target.with_extension("") || declaring.parent() == Some(target.as_path())
+                // A module name keeps every dot of a dotted file name
+                // (`./user.service`), and drops a script extension it may
+                // carry (`./helpers.js`) and the `.d` of a declaration file.
+                let written = target
+                    .extension()
+                    .filter(|extension| SCRIPT_EXTENSIONS.contains(extension))
+                    .map_or_else(|| target.clone(), |_| target.with_extension(""));
+                let names = |stem: &Utf8Path| stem == target || stem == written;
+                names(&stem)
+                    || (stem.extension() == Some("d") && names(&stem.with_extension("")))
+                    || declaring.parent() == Some(target.as_path())
             }
             Self::Tail(tail) => {
                 let names: Vec<&str> = stem.iter().collect();
@@ -442,51 +523,170 @@ impl Reach {
     }
 }
 
-/// Whether `use_site`, in `file`, names something another project file
-/// declares, which a loaded server surely follows out of its file.
+/// How surely a use of an imported name shows a loaded project, which
+/// decides when a readiness gate asks at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The import that binds the name reaches, by its module name, a file of
+    /// the same language family that declares it ([`Reach`]): a loaded server
+    /// always follows it out of its file. GateAsked first.
+    Reached,
+    /// A file of the same language family declares the name, but the import
+    /// cannot be traced to it: a path alias, a bare package or module name, a
+    /// Rust path from another crate, or a path to a file that may re-export
+    /// it. GateAsked next. Either tier chooses the import gate, so a scope whose
+    /// project imports cannot be traced is never left to the own-name gate,
+    /// which a server with no ready signal passes while it still loads.
+    Declared,
+    /// Neither, or a scheme module (`node:fs`) or Rust's standard library
+    /// binds the name: it leaves its file only when the server has that
+    /// runtime or package, so it proves nothing about the project. GateAsked
+    /// last, and never the reason a gate is planned.
+    Outside,
+}
+
+/// One name an import binds.
+struct Binding {
+    /// The name it is used by: its alias, else its own.
+    local: String,
+    /// The name the module it comes from declares it under.
+    name: String,
+    /// Where that module's name leads.
+    reach: Reach,
+    /// Whether that module is the runtime's: a scheme module, or Rust's
+    /// standard library.
+    runtime: bool,
+}
+
+/// Every name `file`'s imports bind, `files` being the project's files.
 ///
-/// It does only where the import that binds the name, under the name it is
-/// used by, can reach that file by its module name ([`Reach`]), the file
-/// is of the same language family, and it declares the name used or the
-/// name imported. Where that cannot be told, the use is not counted: a
-/// name a scheme module or a package binds leaves its file only when the
-/// server has that package or the runtime's type definitions (`tsc`
-/// without `node` in its `types` never does), so it proves nothing about
-/// the project.
-fn from_inside(
+/// The parser names a Rust item of a nested group by its path below the
+/// group (`use crate::{lsp::calls::fold}` binds `fold` from
+/// `crate::lsp::calls`), and a `self` item binds the module itself.
+fn bindings(file: &FileFacts, files: &HashSet<&Utf8Path>) -> Vec<Binding> {
+    let family = family(file.linkage.lang.name());
+    let path = &file.linkage.file_path;
+    let module = |name: &str| rust_module(file, name, files);
+    let mut out = Vec::new();
+    for import in &file.linkage.imports {
+        for item in &import.items {
+            let (below, leaf) = match item.name.rsplit_once("::") {
+                Some((below, leaf)) if family == "rust" => (below, leaf),
+                _ => ("", item.name.as_str()),
+            };
+            let source = import.source_specifier.as_str();
+            let mut from = [source, below]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("::");
+            let mut name = leaf.to_owned();
+            if family == "rust" && leaf == "self" {
+                let (parent, last) = from.rsplit_once("::").unwrap_or(("", from.as_str()));
+                name = last.to_owned();
+                from = parent.to_owned();
+            }
+            let runtime = names_a_scheme(&from)
+                || (family == "rust"
+                    && matches!(from.split("::").next(), Some("std" | "core" | "alloc")));
+            out.push(Binding {
+                local: item.alias.clone().unwrap_or_else(|| name.clone()),
+                reach: Reach::of(family, path, &from, module),
+                name,
+                runtime,
+            });
+        }
+    }
+    out
+}
+
+/// The folder a Rust module `name` that `file` declares (`mod name;`) is
+/// read from, when the project's file list shows its file there: beside a
+/// crate root or `mod.rs`, else in the folder named after the file.
+fn rust_module(file: &FileFacts, name: &str, files: &HashSet<&Utf8Path>) -> Option<Utf8PathBuf> {
+    let declares = file
+        .scopes
+        .as_ref()?
+        .scopes
+        .first()?
+        .bindings
+        .iter()
+        .any(|binding| binding.name == name);
+    if !declares {
+        return None;
+    }
+    let path = &file.linkage.file_path;
+    let folder = path.parent()?;
+    let base = match path.file_name()? {
+        "lib.rs" | "main.rs" | "mod.rs" => folder.to_owned(),
+        _ => folder.join(path.file_stem()?),
+    };
+    let at = base.join(name);
+    (files.contains(at.with_extension("rs").as_path())
+        || files.contains(at.join("mod.rs").as_path()))
+    .then_some(at)
+}
+
+/// Every file of the project: each parsed file and each file a node is
+/// declared in.
+fn project_files<'a>(
+    facts: &'a [FileFacts],
+    declared: &HashMap<&str, HashSet<&'a Utf8Path>>,
+) -> HashSet<&'a Utf8Path> {
+    facts
+        .iter()
+        .map(|file| file.linkage.file_path.as_path())
+        .chain(declared.values().flatten().copied())
+        .collect()
+}
+
+/// The [`Origin`] of `use_site`, in `file`, whose imports bind `bound`.
+fn origin(
     use_site: &Occurrence,
     file: &FileFacts,
+    bound: &[Binding],
     declared: &HashMap<&str, HashSet<&Utf8Path>>,
-) -> bool {
+) -> Origin {
     let family = family(file.linkage.lang.name());
-    let declares = |name: &str, reach: &Reach| {
+    let declares = |name: &str, at: &dyn Fn(&Utf8Path) -> bool| {
         declared.get(name).is_some_and(|files| {
-            files.iter().any(|f| {
-                *f != file.linkage.file_path && family_at(f) == Some(family) && reach.reaches(f)
-            })
+            files
+                .iter()
+                .any(|f| *f != file.linkage.file_path && family_at(f) == Some(family) && at(f))
         })
     };
-    file.linkage.imports.iter().any(|import| {
-        let mut binding = import
-            .items
+    let binding: Vec<&Binding> = bound
+        .iter()
+        .filter(|binding| binding.local == use_site.name)
+        .collect();
+    if binding.iter().any(|binding| binding.runtime) {
+        return Origin::Outside;
+    }
+    let reached = binding.iter().any(|binding| {
+        let at = |f: &Utf8Path| binding.reach.reaches(f);
+        declares(&use_site.name, &at) || declares(&binding.name, &at)
+    });
+    if reached {
+        return Origin::Reached;
+    }
+    let anywhere = |_: &Utf8Path| true;
+    if declares(&use_site.name, &anywhere)
+        || binding
             .iter()
-            .filter(|item| item.alias.as_deref().unwrap_or(&item.name) == use_site.name)
-            .peekable();
-        if binding.peek().is_none() {
-            return false;
-        }
-        let reach = Reach::of(family, &file.linkage.file_path, &import.source_specifier);
-        binding.any(|item| declares(&use_site.name, &reach) || declares(&item.name, &reach))
-    })
+            .any(|binding| declares(&binding.name, &anywhere))
+    {
+        Origin::Declared
+    } else {
+        Origin::Outside
+    }
 }
 
 impl ReadyGates {
     /// Plans the gate of every `served` language from its files in path
-    /// order: per file, the first use of an imported name whose import
-    /// reaches another project file that declares it ([`from_inside`]), and
-    /// the first use of any other imported name, the former asked first; else
-    /// the name (`name_starts`) of the first node among `nodes` its language
-    /// declares a `unit`, or failing one, a `container`.
+    /// order: per file, the first use of an imported name of each [`Origin`],
+    /// asked in that order, wherever a use of the first two origins exists;
+    /// else the name (`name_starts`) of the first node among `nodes` its
+    /// language declares a `unit`, or failing one, a `container`.
     ///
     /// Only a declaration: an import statement carries a name too, and
     /// rust-analyzer answers nothing at a `use` of a crate it cannot find
@@ -582,12 +782,14 @@ impl ReadyGates {
         declared: &HashMap<&str, HashSet<&Utf8Path>>,
         documents: &Documents,
     ) -> Result<BTreeMap<String, Gate>, SymbolError> {
-        /// One session's uses: from inside the project, then the rest.
+        /// One session's uses, by [`Origin`].
         #[derive(Default)]
         struct Uses {
-            inside: Vec<Probe>,
+            reached: Vec<Probe>,
+            declared: Vec<Probe>,
             outside: Vec<Probe>,
         }
+        let files = project_files(facts, declared);
         let mut by_language: BTreeMap<String, Uses> = BTreeMap::new();
         for file in facts {
             let Some(label) = serving(scopes, file.linkage.lang.name(), &file.linkage.file_path)
@@ -595,20 +797,39 @@ impl ReadyGates {
                 continue;
             };
             let held = by_language.entry(label.to_owned()).or_default();
-            if held.inside.len() >= READY_CANDIDATES && held.outside.len() >= READY_CANDIDATES {
+            if [&held.reached, &held.declared, &held.outside]
+                .iter()
+                .all(|probes| probes.len() >= READY_CANDIDATES)
+            {
                 continue;
             }
             let Some(scopes) = file.scopes.as_ref() else {
                 continue;
             };
+            let bound = bindings(file, &files);
+            // Per file, the first use of each origin.
+            let (mut reached, mut known, mut outside) = (None, None, None);
             // `_` names nothing a server resolves; bage refuses a probe on it.
-            let mut uses = scopes
+            for use_site in scopes
                 .occurrences
                 .iter()
-                .filter(|o| o.resolution == Resolution::ImportedName && o.name != "_");
-            let inside = uses.clone().find(|o| from_inside(o, file, declared));
-            let outside = uses.find(|o| !from_inside(o, file, declared));
-            for (use_site, into) in [(inside, &mut held.inside), (outside, &mut held.outside)] {
+                .filter(|o| o.resolution == Resolution::ImportedName && o.name != "_")
+            {
+                let first = match origin(use_site, file, &bound, declared) {
+                    Origin::Reached => &mut reached,
+                    Origin::Declared => &mut known,
+                    Origin::Outside => &mut outside,
+                };
+                first.get_or_insert(use_site);
+                if reached.is_some() && known.is_some() && outside.is_some() {
+                    break;
+                }
+            }
+            for (use_site, into) in [
+                (reached, &mut held.reached),
+                (known, &mut held.declared),
+                (outside, &mut held.outside),
+            ] {
                 let Some(use_site) = use_site else {
                     continue;
                 };
@@ -627,14 +848,15 @@ impl ReadyGates {
                 });
             }
         }
-        // Only a name another project file declares proves a loaded project:
-        // a package name stays in its file when the package is not installed,
-        // however long the server has had.
+        // Only a name a project file of the same family declares proves a
+        // loaded project: a package name stays in its file when the package is
+        // not installed, however long the server has had.
         Ok(by_language
             .into_iter()
-            .filter(|(_, uses)| !uses.inside.is_empty())
+            .filter(|(_, uses)| !uses.reached.is_empty() || !uses.declared.is_empty())
             .map(|(language, uses)| {
-                let mut probes = uses.inside;
+                let mut probes = uses.reached;
+                probes.extend(uses.declared);
                 probes.extend(uses.outside);
                 probes.truncate(READY_CANDIDATES);
                 (language, Gate::Imported(probes))
@@ -677,7 +899,7 @@ impl ReadyGates {
                 client
                     .await_ready_by(&asked)
                     .map(|_| ())
-                    .map_err(NotReady::asked(probes))
+                    .map_err(NotReady::gate(probes, GateAsked::uses))
             }
             Some(Gate::OwnName(probe)) => own_name(client, root, probe),
             None => fallback.map_or(Ok(()), |probe| own_name(client, root, probe)),
@@ -694,7 +916,10 @@ fn own_name(client: &mut Client, root: &Utf8Path, probe: &Probe) -> Result<(), N
             probe.line,
             probe.character,
         )
-        .map_err(NotReady::asked(std::slice::from_ref(probe)))
+        .map_err(NotReady::gate(
+            std::slice::from_ref(probe),
+            GateAsked::own_name,
+        ))
 }
 
 /// Whether a location's `path` is the file `asked`: equal as written, or once
@@ -891,24 +1116,25 @@ mod tests {
         );
     }
 
-    /// A use counts as a name another project file declares only where the
-    /// import that binds it can reach that file by its module name: a file of
-    /// the same language family, at the path or module the name gives. Where
-    /// that cannot be told from the text and the file list (a scheme module,
-    /// a bare package name, a path alias), the use is asked after the certain
-    /// ones, as one from a package is.
+    /// Which tier of the gate a use is asked in: first where the import that
+    /// binds its name reaches, by its module name, a file of the same language
+    /// family that declares it; next where such a file declares the name but
+    /// the import cannot be traced to it (a path alias, a bare package or
+    /// module name, a Rust path from a module or another crate, a path to a
+    /// file that may re-export it); never as a project name where a scheme
+    /// module or Rust's standard library binds it, or only a file of another
+    /// language family declares it.
     #[test]
-    fn a_name_is_from_another_project_file_only_where_its_import_reaches_it() {
+    fn a_use_is_asked_by_how_surely_its_import_reaches_a_declaring_file() {
         /// What the row checks, the language, the file and its text, the
-        /// names project files declare beside their files, and whether the
-        /// file's use is asked first.
+        /// names project files declare beside their files, and the tier.
         type Row<'a> = (
             &'a str,
             &'a str,
             &'a str,
             &'a str,
             &'a [(&'a str, &'a str)],
-            bool,
+            Origin,
         );
         let cases: &[Row] = &[
             (
@@ -917,7 +1143,7 @@ mod tests {
                 "run.mjs",
                 "import { spawn } from \"node:child_process\";\n\nexport function run() {\n  return spawn(\"ls\");\n}\n",
                 &[("spawn", "src/lib.rs"), ("spawn", "spawner.mjs")],
-                false,
+                Origin::Outside,
             ),
             (
                 "a renamed import from node:",
@@ -925,7 +1151,7 @@ mod tests {
                 "run.mjs",
                 "import { spawn as s } from \"node:child_process\";\n\nexport function run() {\n  return s(\"ls\");\n}\n",
                 &[("spawn", "src/lib.rs"), ("spawn", "spawner.mjs")],
-                false,
+                Origin::Outside,
             ),
             (
                 "a default import from node:",
@@ -933,7 +1159,7 @@ mod tests {
                 "run.mjs",
                 "import path from \"node:path\";\n\nexport function base() {\n  return path.basename(\"a\");\n}\n",
                 &[("path", "src/path.ts")],
-                false,
+                Origin::Outside,
             ),
             (
                 "a named import from the project file that declares it",
@@ -941,7 +1167,7 @@ mod tests {
                 "run.mjs",
                 "import { spawn } from \"./spawner.mjs\";\n\nexport function run() {\n  return spawn(\"ls\");\n}\n",
                 &[("spawn", "src/lib.rs"), ("spawn", "spawner.mjs")],
-                true,
+                Origin::Reached,
             ),
             (
                 "a Rust fn beside a JavaScript import of the same name",
@@ -949,7 +1175,15 @@ mod tests {
                 "run.mjs",
                 "import { spawn } from \"child_process\";\n\nexport function run() {\n  return spawn(\"ls\");\n}\n",
                 &[("spawn", "src/lib.rs")],
-                false,
+                Origin::Outside,
+            ),
+            (
+                "a bare runtime module beside a script file declaring the name",
+                "javascript",
+                "run.mjs",
+                "import { spawn } from \"child_process\";\n\nexport function run() {\n  return spawn(\"ls\");\n}\n",
+                &[("spawn", "src/lib.rs"), ("spawn", "spawner.mjs")],
+                Origin::Declared,
             ),
             (
                 "a relative import up a folder to the file that declares it",
@@ -957,15 +1191,15 @@ mod tests {
                 "web/run.mjs",
                 "import { twice } from \"../lib/helpers\";\n\nexport const four = twice(2);\n",
                 &[("twice", "lib/helpers.ts")],
-                true,
+                Origin::Reached,
             ),
             (
-                "a relative import of a file that does not declare it",
+                "a relative import of a file that may re-export it",
                 "javascript",
                 "run.mjs",
                 "import { twice } from \"./other\";\n\nexport const four = twice(2);\n",
                 &[("twice", "lib/helpers.ts")],
-                false,
+                Origin::Declared,
             ),
             (
                 "a .js specifier of the TypeScript file that declares it",
@@ -973,7 +1207,7 @@ mod tests {
                 "run.ts",
                 "import { twice } from \"./lib/helpers.js\";\n\nexport const four = twice(2);\n",
                 &[("twice", "lib/helpers.ts")],
-                true,
+                Origin::Reached,
             ),
             (
                 "a folder import of the index file that declares it",
@@ -981,7 +1215,31 @@ mod tests {
                 "run.ts",
                 "import { twice } from \"./lib\";\n\nexport const four = twice(2);\n",
                 &[("twice", "lib/index.ts")],
-                true,
+                Origin::Reached,
+            ),
+            (
+                "a dotted file name",
+                "typescript",
+                "run.ts",
+                "import { find } from \"./user.service\";\n\nexport const u = find();\n",
+                &[("find", "user.service.ts")],
+                Origin::Reached,
+            ),
+            (
+                "a dotted specifier is not a shorter file's name",
+                "typescript",
+                "run.ts",
+                "import { find } from \"./user.service\";\n\nexport const u = find();\n",
+                &[("find", "user.ts")],
+                Origin::Declared,
+            ),
+            (
+                "a declaration file",
+                "typescript",
+                "run.ts",
+                "import { Shape } from \"./types\";\n\nexport const s = Shape();\n",
+                &[("Shape", "types.d.ts")],
+                Origin::Reached,
             ),
             (
                 "a bare fs import beside a project file of the same name",
@@ -989,23 +1247,31 @@ mod tests {
                 "run.ts",
                 "import { readFileSync } from \"fs\";\n\nexport const text = readFileSync(\"a\");\n",
                 &[("readFileSync", "src/fs.ts")],
-                false,
+                Origin::Declared,
             ),
             (
-                "a workspace package name: no package name is read",
+                "a bare package name no project file declares a name of",
+                "typescript",
+                "run.ts",
+                "import { useState } from \"react\";\n\nexport const s = useState(1);\n",
+                &[("Counter", "src/counter.ts")],
+                Origin::Outside,
+            ),
+            (
+                "a workspace package name",
                 "typescript",
                 "run.ts",
                 "import { Button } from \"@me/ui\";\n\nexport const b = Button();\n",
                 &[("Button", "packages/ui/src/button.ts")],
-                false,
+                Origin::Declared,
             ),
             (
-                "a path alias: no alias is read",
+                "a path alias",
                 "typescript",
                 "run.ts",
                 "import { graph } from \"@/lib/graph\";\n\nexport const g = graph();\n",
                 &[("graph", "src/lib/graph.ts")],
-                false,
+                Origin::Declared,
             ),
             (
                 "a crate path to the module that declares it",
@@ -1013,15 +1279,71 @@ mod tests {
                 "src/run.rs",
                 "use crate::lsp::calls::fold;\n\npub fn f() {\n    fold();\n}\n",
                 &[("fold", "src/lsp/calls.rs")],
-                true,
+                Origin::Reached,
             ),
             (
-                "a crate path to a module that does not declare it",
+                "a grouped crate path to the module that declares it",
+                "rust",
+                "src/run.rs",
+                "use crate::{lsp::calls::fold, other::thing};\n\npub fn f() {\n    fold();\n}\n",
+                &[("fold", "src/lsp/calls.rs")],
+                Origin::Reached,
+            ),
+            (
+                "a renamed grouped crate path",
+                "rust",
+                "src/run.rs",
+                "use crate::lsp::{calls::fold as f, ready};\n\npub fn g() {\n    f();\n}\n",
+                &[("fold", "src/lsp/calls.rs")],
+                Origin::Reached,
+            ),
+            (
+                "a crate path to a module that may re-export it",
                 "rust",
                 "src/run.rs",
                 "use crate::lsp::ready::fold;\n\npub fn f() {\n    fold();\n}\n",
                 &[("fold", "src/lsp/calls.rs")],
-                false,
+                Origin::Declared,
+            ),
+            (
+                "a group from a module the file declares",
+                "rust",
+                "src/lib.rs",
+                "mod shapes;\n\nuse shapes::{Square, area_sum};\n\npub fn f() -> f64 {\n    area_sum(&[1.0])\n}\n",
+                &[("area_sum", "src/shapes.rs")],
+                Origin::Reached,
+            ),
+            (
+                "a path from a module the file declares, in its own folder",
+                "rust",
+                "src/lib.rs",
+                "mod shapes;\n\nuse shapes::area_sum;\n\npub fn f() -> f64 {\n    area_sum(&[1.0])\n}\n",
+                &[("area_sum", "src/shapes/mod.rs")],
+                Origin::Reached,
+            ),
+            (
+                "a path from a module a non-root file declares",
+                "rust",
+                "src/geo.rs",
+                "mod shapes;\n\nuse shapes::area_sum;\n\npub fn f() -> f64 {\n    area_sum(&[1.0])\n}\n",
+                &[("area_sum", "src/geo/shapes.rs")],
+                Origin::Reached,
+            ),
+            (
+                "the same path with no module declared: another crate",
+                "rust",
+                "src/lib.rs",
+                "use shapes::area_sum;\n\npub fn f() -> f64 {\n    area_sum(&[1.0])\n}\n",
+                &[("area_sum", "src/shapes.rs")],
+                Origin::Declared,
+            ),
+            (
+                "another workspace crate",
+                "rust",
+                "crates/a/src/lib.rs",
+                "use hylla_model::Node;\n\npub fn f() -> Node {\n    Node()\n}\n",
+                &[("Node", "crates/hylla-model/src/lib.rs")],
+                Origin::Declared,
             ),
             (
                 "a std import beside a project fn of the same name",
@@ -1029,7 +1351,7 @@ mod tests {
                 "src/run.rs",
                 "use std::mem::take;\n\npub fn g(v: &mut Vec<u32>) -> Vec<u32> {\n    take(v)\n}\n",
                 &[("take", "src/lib.rs")],
-                false,
+                Origin::Outside,
             ),
             (
                 "a Rust use beside a JavaScript declaration of the same name",
@@ -1037,7 +1359,7 @@ mod tests {
                 "src/run.rs",
                 "use crate::helpers::spawn;\n\npub fn f() {\n    spawn();\n}\n",
                 &[("spawn", "src/helpers.mjs")],
-                false,
+                Origin::Outside,
             ),
             (
                 "a relative Python import of the module that declares it",
@@ -1045,7 +1367,7 @@ mod tests {
                 "pkg/run.py",
                 "from .helpers import twice\n\n\ndef run():\n    return twice(2)\n",
                 &[("twice", "pkg/helpers.py")],
-                true,
+                Origin::Reached,
             ),
             (
                 "a Python import of a module no project file is",
@@ -1053,42 +1375,133 @@ mod tests {
                 "pkg/run.py",
                 "from os import path\n\n\ndef run():\n    return path.join(\"a\")\n",
                 &[("path", "src/path.py")],
-                false,
+                Origin::Declared,
             ),
         ];
         let mut wrong = Vec::new();
-        for (name, language, path, src, declared, gated) in cases {
+        for (name, language, path, src, declared, want) in cases {
             let (_dir, documents, facts) = world(&[(*path, *src)]);
+            let got = first_origin(&facts, declared);
+            if got != *want {
+                wrong.push(format!("{name}: {got:?}, want {want:?}"));
+            }
+            // Either of the first two tiers chooses the import gate.
             let gates = plan_imports(language, &facts, &documents, declared);
-            let got = matches!(gates.by_language.get(*language), Some(Gate::Imported(_)));
-            if got != *gated {
-                wrong.push(format!("{name}: gated {got}, want {gated}"));
+            let gated = matches!(gates.by_language.get(*language), Some(Gate::Imported(_)));
+            if gated != (*want != Origin::Outside) {
+                wrong.push(format!("{name}: import gate {gated}, want tier {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The tier of the first use of an imported name in the one file of
+    /// `facts`, with `declared` as the names project files declare, each
+    /// beside its file.
+    fn first_origin(facts: &[FileFacts], declared: &[(&str, &str)]) -> Origin {
+        let mut by_name: HashMap<&str, HashSet<&Utf8Path>> = HashMap::new();
+        for (name, path) in declared {
+            by_name.entry(name).or_default().insert(Utf8Path::new(path));
+        }
+        let file = &facts[0];
+        let files = project_files(facts, &by_name);
+        let use_site = file
+            .scopes
+            .as_ref()
+            .and_then(|scopes| {
+                scopes
+                    .occurrences
+                    .iter()
+                    .find(|o| o.resolution == Resolution::ImportedName)
+            })
+            .expect("a use of an imported name");
+        origin(use_site, file, &bindings(file, &files), &by_name)
+    }
+
+    /// A scope whose imports cannot be traced to the files that declare their
+    /// names (a path alias, a workspace package) is still gated at those uses,
+    /// planned whole: the own-name gate opens on a server with no ready signal
+    /// while the project still loads. A scope whose imported names no project
+    /// file declares gets the own-name gate.
+    #[tokio::test]
+    async fn a_scope_of_untraceable_project_imports_gets_the_import_gate() {
+        const GRAPH: &str = "export function graph(): number {\n  return 1;\n}\n";
+        const BUTTON: &str = "export function Button(): number {\n  return 1;\n}\n";
+        let alias = "import { graph } from \"@/lib/graph\";\n\nexport function App(): number {\n  return graph();\n}\n";
+        let package = "import { Button } from \"@me/ui\";\n\nexport function App(): number {\n  return Button();\n}\n";
+        let nothing = "import { useState } from \"react\";\n\nexport function App(): number {\n  const [n] = useState(1);\n  return n;\n}\n";
+        /// What the row checks, its files, and the text the first probe asks
+        /// at: `None` for the own-name gate.
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], Option<&'a str>);
+        let rows: [Row; 3] = [
+            (
+                "an alias-only scope",
+                &[("src/app.tsx", alias), ("src/lib/graph.tsx", GRAPH)],
+                Some("graph()"),
+            ),
+            (
+                "a workspace-package-only scope",
+                &[
+                    ("apps/web/src/app.tsx", package),
+                    ("packages/ui/src/button.tsx", BUTTON),
+                ],
+                Some("Button()"),
+            ),
+            (
+                "a scope with nothing traced",
+                &[("src/app.tsx", nothing)],
+                None,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, files, want) in rows {
+            let gates = plan_files(files, "tsx", &[]).await;
+            let text = |probe: &Probe| {
+                let (_, src) = files
+                    .iter()
+                    .find(|(path, _)| probe.path == *path)
+                    .expect("a probed file");
+                at(probe, src).to_owned()
+            };
+            match (gates.by_language.get("tsx"), want) {
+                (Some(Gate::Imported(probes)), Some(want))
+                    if text(&probes[0]).starts_with(want) => {}
+                (Some(Gate::OwnName(_)), None) => {}
+                (got, _) => wrong.push(format!("{name}: {got:?}, want {want:?}")),
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A gate that never opened names each place it asked at with the name
-    /// written there, positions one-based as an editor shows them.
+    /// written there, a raw identifier whole, positions one-based as an editor
+    /// shows them.
     #[test]
     fn a_probed_place_is_named_by_the_name_written_there() {
-        let (_dir, documents, _facts) = world(&[("counter.ts", COUNTER)]);
-        let document = documents
-            .get(Utf8Path::new("counter.ts"))
-            .expect("document");
+        let raw = "pub fn r#type() {}\n";
+        let (_dir, documents, _facts) = world(&[("counter.ts", COUNTER), ("kw.rs", raw)]);
         let cases = [
             (
                 "a use of an imported name",
+                "counter.ts",
                 5,
                 9,
                 "`twice` at counter.ts:6:10",
             ),
-            ("a place where no name starts", 2, 0, "counter.ts:3:1"),
+            (
+                "a place where no name starts",
+                "counter.ts",
+                2,
+                0,
+                "counter.ts:3:1",
+            ),
+            ("a raw identifier", "kw.rs", 0, 7, "`r#type` at kw.rs:1:8"),
         ];
-        for (name, line, character, want) in cases {
+        for (name, path, line, character, want) in cases {
+            let document = documents.get(Utf8Path::new(path)).expect("document");
             let probed = Probed::of(&Probe {
-                path: Utf8PathBuf::from("counter.ts"),
-                document: Arc::clone(&document),
+                path: Utf8PathBuf::from(path),
+                document,
                 line,
                 character,
             });
@@ -1236,34 +1649,35 @@ mod tests {
         plan_one("lib.rs", "rust", src, containers).await
     }
 
-    /// Plans every gate of the one file `path` of `language` under the shipped
-    /// unit rules, with the kinds in `containers` declared `container`
-    /// instead, from nodes the real builder makes.
-    async fn plan_one(
-        path: &str,
-        language: &str,
-        src: &str,
-        containers: &[&str],
-    ) -> (ReadyGates, Probe) {
+    /// Plans every gate of `files`, all of `language`'s session, under the
+    /// shipped unit rules, with the kinds in `containers` declared
+    /// `container` instead, from nodes the real builder makes.
+    async fn plan_files(files: &[(&str, &str)], language: &str, containers: &[&str]) -> ReadyGates {
         use hylla_model::{ArtifactRef, Scope, Snapshot, UnitClass, UnitRules};
-        let (_dir, documents, facts) = world(&[(path, src)]);
-        let parsed = FileParser::new()
-            .parse_bytes(Utf8Path::new(path), src.as_bytes())
-            .expect("parse");
+        let (_dir, documents, facts) = world(files);
         let artifact = ArtifactRef::new("github.com/me/ready", "main").expect("artifact");
         let store = crate::pipeline::StorageNodeLookup::holding(
             &Scope::Artifact(artifact.clone()),
             Vec::new(),
         )
         .await;
-        let built = crate::builder::CodeBuilder::new(&store)
-            .build_file(
-                &artifact,
-                Snapshot::committed(1).expect("snapshot"),
-                &parsed,
-            )
-            .await
-            .expect("build");
+        let mut nodes = Vec::new();
+        let mut name_starts: HashMap<NodeId, u64> = HashMap::new();
+        for (path, src) in files {
+            let parsed = FileParser::new()
+                .parse_bytes(Utf8Path::new(path), src.as_bytes())
+                .expect("parse");
+            let built = crate::builder::CodeBuilder::new(&store)
+                .build_file(
+                    &artifact,
+                    Snapshot::committed(1).expect("snapshot"),
+                    &parsed,
+                )
+                .await
+                .expect("build");
+            name_starts.extend(built.name_starts.iter().cloned());
+            nodes.extend(built.nodes);
+        }
         let rules: Vec<UnitRules> = hylla_settings::shipped_unit_rules()
             .expect("shipped seed parses")
             .into_iter()
@@ -1286,16 +1700,26 @@ mod tests {
             })
             .collect();
         let units = EmbeddingUnits::new(rules).expect("units");
-        let name_starts: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
-        let gates = ReadyGates::plan(
+        ReadyGates::plan(
             &[SessionScope::language_wide(language)],
             &facts,
-            &built.nodes,
+            &nodes,
             &name_starts,
             &documents,
             &units,
         )
-        .expect("plan");
+        .expect("plan")
+    }
+
+    /// Plans every gate of the one file `path` of `language` as
+    /// [`plan_files`] does, expecting the own-name gate.
+    async fn plan_one(
+        path: &str,
+        language: &str,
+        src: &str,
+        containers: &[&str],
+    ) -> (ReadyGates, Probe) {
+        let gates = plan_files(&[(path, src)], language, containers).await;
         let probe = match gates.by_language.get(language) {
             Some(Gate::OwnName(probe)) => probe.clone(),
             other => panic!("expected an own-name gate, got {other:?}"),

@@ -26,7 +26,7 @@ use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::{Document, Documents};
-use crate::lsp::ready::{NotReady, ReadyGates};
+use crate::lsp::ready::{self, GateAsked, NotReady, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, Plan, SymbolError};
 
@@ -38,9 +38,9 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 /// command that declares a longer one.
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
 #[error(
-    "`{language}` server `{command}` did not answer {request} for {path} within the declared \
-     {} = {} ms{}. Nothing was published. {} If it is still loading, declare a longer bound: {}. \
-     Last seen: {cause}",
+    "`{language}` server `{command}` did not answer {} within the declared {} = {} ms{}. Nothing \
+     was published. {} If it is still loading, declare a longer bound: {}. Last seen: {cause}",
+    About(request, path),
     Declared(bound, language, *own_bound),
     after.as_millis(),
     per_attempt.map_or_else(String::new, |each| format!(
@@ -48,7 +48,7 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
         Declared("call_timeout_ms", language, *own_bound),
         each.as_millis()
     )),
-    Meaning(bound, *still_loading),
+    Meaning(bound, *still_loading, request),
     Fix(bound, language, *own_bound)
 )]
 pub struct ServerTimedOut {
@@ -119,9 +119,26 @@ impl std::fmt::Display for Fix<'_> {
     }
 }
 
-/// What one expired bound says about the server, so the message names the
-/// likely cause rather than blaming the machine.
-struct Meaning<'a>(&'a str, bool);
+/// What was asked, and about which file where the request does not name
+/// its places itself: a readiness probe that names them may have asked in
+/// several files.
+struct About<'a>(&'a str, &'a Utf8Path);
+
+impl std::fmt::Display for About<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(request, path) = self;
+        if request.starts_with(ready::AT_OWN_NAME) || request.starts_with(ready::AT_USES) {
+            f.write_str(request)
+        } else {
+            write!(f, "{request} for {path}")
+        }
+    }
+}
+
+/// What one expired bound says about the server, given whether it said it
+/// was still loading and what was asked, so the message names the likely
+/// cause rather than blaming the machine.
+struct Meaning<'a>(&'a str, bool, &'a str);
 
 impl std::fmt::Display for Meaning<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -132,9 +149,16 @@ impl std::fmt::Display for Meaning<'_> {
                  the project's build scripts and proc macros, kept for the next ingest of the \
                  same branch, so a later ingest loads faster.",
             ),
+            "ready_deadline_ms" if self.2.starts_with(ready::AT_OWN_NAME) => f.write_str(
+                "The server gave no answer at the declaration's own name it was asked about \
+                 within the bound, though a server that has loaded a project holding the file \
+                 answers there at least with the declaration itself. It may still be loading \
+                 without saying so, or the file belongs to a project it was not told to load \
+                 (`hylla lsp list` shows the declaration).",
+            ),
             "ready_deadline_ms" => f.write_str(
-                "The server never showed that it had loaded a project holding this file: none of \
-                 the probed places led out of its file within the bound. Most often the names \
+                "The server never showed that it had loaded a project holding the probed files: \
+                 none of the probed places led out of its file within the bound. Most often the names \
                  probed there come from code the server cannot find, such as a package that is \
                  not installed or a runtime whose type definitions it lacks, or from a project \
                  it was not told to load (`hylla lsp list` shows the declaration); waiting \
@@ -652,7 +676,7 @@ fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
     move |source| NotReady {
         path: path.to_owned(),
         source: Box::new(source),
-        probed: Vec::new(),
+        asked: GateAsked::Nowhere,
     }
 }
 
@@ -780,18 +804,11 @@ fn refusal_with_hint(
     let NotReady {
         path,
         source,
-        probed,
+        asked,
     } = failed;
     // A readiness probe names every place it asked at, so a reader sees
     // which names never led out of their files.
-    let probe = if probed.is_empty() {
-        "the readiness probe".to_owned()
-    } else {
-        format!(
-            "the readiness probe at {}",
-            crate::lsp::ready::places(&probed)
-        )
-    };
+    let probe = asked.request();
     let (path, source) = match *source {
         LspError::BatchStopped { cause, .. } => (cause_file(root, &cause).unwrap_or(path), cause),
         source => (path, Box::new(source)),
@@ -1696,7 +1713,7 @@ class K {
                 latest: Some(Box::new(serde_json::json!({"quiescent": false}))),
                 withdrawals: 3,
             }),
-            probed: Vec::new(),
+            asked: GateAsked::Nowhere,
         }
     }
 
@@ -1798,7 +1815,7 @@ class K {
                 after: Duration::from_secs(300),
                 last: "no response".to_owned(),
             }),
-            probed: Vec::new(),
+            asked: GateAsked::Nowhere,
         };
         let refused = refusal_with_hint(
             "rust",
@@ -1852,7 +1869,7 @@ class K {
                 after: Duration::from_secs(120),
                 stderr: bage::lsp::StderrTail::default(),
             }),
-            probed: Vec::new(),
+            asked: GateAsked::Nowhere,
         };
         let loading = refusal_with_hint(
             "rust",
@@ -1903,7 +1920,7 @@ class K {
                     NotReady {
                         path: Utf8PathBuf::from(path),
                         source: Box::new(source),
-                        probed: Vec::new(),
+                        asked: GateAsked::Nowhere,
                     },
                     Duration::from_secs(120),
                     bounds,
@@ -2027,11 +2044,13 @@ class K {
     }
 
     /// A readiness gate that ran out its bound names each place it asked at,
-    /// with the name there, and says none led out of its file; it names no
+    /// with the name there, never only the first file, and says what that
+    /// gate's silence means: uses of imported names that never led out of
+    /// their files, or a declaration's own name never answered. It names no
     /// cause it did not detect, such as a nested workspace.
     #[test]
     fn a_readiness_refusal_names_the_places_it_asked_at() {
-        let place = |path: &str, line, character, name: &str| crate::lsp::ready::Probed {
+        let place = |path: &str, line, character, name: &str| ready::Probed {
             path: Utf8PathBuf::from(path),
             line,
             character,
@@ -2051,11 +2070,17 @@ class K {
                     after: Duration::from_secs(120),
                     stderr: bage::lsp::StderrTail::default(),
                 },
-                vec![
+                GateAsked::Uses(vec![
                     place("web/run.mjs", 3, 9, "spawn"),
                     place("web/counter.ts", 3, 9, "twice"),
+                ]),
+                "the readiness probe at the uses of imported names `spawn` at web/run.mjs:4:10, \
+                 `twice` at web/counter.ts:4:10",
+                "none of the probed places led out of its file within the bound",
+                [
+                    "for web/run.mjs",
+                    "the declaration's own name it was asked about",
                 ],
-                "the readiness probe at `spawn` at web/run.mjs:4:10, `twice` at web/counter.ts:4:10",
             ),
             (
                 "a declaration's own name",
@@ -2067,19 +2092,26 @@ class K {
                     last: bage::lsp::ProbeAnswer::Empty,
                     stderr: bage::lsp::StderrTail::default(),
                 },
-                vec![place("src/lib.rs", 3, 9, "run")],
-                "the readiness probe at `run` at src/lib.rs:4:10",
+                GateAsked::OwnName(place("src/lib.rs", 3, 9, "run")),
+                "the readiness probe at the declaration's own name `run` at src/lib.rs:4:10",
+                "gave no answer at the declaration's own name it was asked about within the bound",
+                ["for src/lib.rs", "none of the probed places"],
             ),
         ];
-        for (name, source, probed, request) in cases {
+        for (name, source, asked, request, meaning, absent) in cases {
+            let path = match &asked {
+                GateAsked::Uses(places) => places[0].path.clone(),
+                GateAsked::OwnName(place) => place.path.clone(),
+                GateAsked::Nowhere => unreachable!("every row names its places"),
+            };
             let refused = refusal_with_hint(
                 "javascript",
                 "tsserver",
                 None,
                 NotReady {
-                    path: probed[0].path.clone(),
+                    path,
                     source: Box::new(source),
-                    probed,
+                    asked,
                 },
                 Duration::from_secs(120),
                 None,
@@ -2090,16 +2122,15 @@ class K {
             };
             assert_eq!(timed.request, request, "{name}");
             let told = refused.to_string();
-            for needle in [
-                request,
-                "none of the probed places led out of its file within the bound",
-            ] {
+            for needle in [request, meaning, "not told to load"] {
                 assert!(
                     told.contains(needle),
                     "{name}: missing {needle:?} in {told}"
                 );
             }
-            assert!(!told.contains("nested below"), "{name}: {told}");
+            for needle in absent.into_iter().chain(["nested below"]) {
+                assert!(!told.contains(needle), "{name}: {needle:?} in {told}");
+            }
         }
     }
 
@@ -2118,7 +2149,7 @@ class K {
                     code: Some(0),
                     message: "X is not a function".to_owned(),
                 }),
-                probed: Vec::new(),
+                asked: GateAsked::Nowhere,
             },
             Duration::from_secs(120),
             None,
@@ -2214,7 +2245,7 @@ class K {
             NotReady {
                 path: Utf8PathBuf::from("lib.rs"),
                 source: Box::new(failure),
-                probed: Vec::new(),
+                asked: GateAsked::Nowhere,
             },
             Duration::from_secs(5),
             None,

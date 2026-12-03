@@ -8089,9 +8089,10 @@ mod tests {
         assert_eq!(written, held);
     }
 
-    // `drain` comes first so its std import is the readiness probe: an in-crate
-    // probe answers before the server has loaded the standard library, and the
-    // std callees recorded below would then depend on timing.
+    // The readiness gate asks first at a use of a name `shapes` declares, which
+    // `mod shapes;` lets it trace to `src/shapes.rs`, and at `drain`'s use of
+    // `take` after it. rust-analyzer's own ready signal must hold as well, so
+    // the gate does not open on the in-crate answer alone.
     const CALLS_LIB: &str = "mod shapes;\n\nuse shapes::{Shape, Square, area_sum};\n\
         use std::mem::take;\n\n\
         pub fn drain(values: &mut Vec<f64>) -> Vec<f64> {\n    take(values)\n}\n\n\
@@ -8296,15 +8297,17 @@ mod tests {
             (
                 timed.language.as_str(),
                 timed.command.as_str(),
-                timed.path.as_str(),
-                timed.request.as_str()
+                timed.path.as_str()
             ),
-            (
-                "rust",
-                "rust-analyzer",
-                "src/lib.rs",
-                "the readiness probe at `assist` at src/lib.rs:4:5"
-            )
+            ("rust", "rust-analyzer", "src/lib.rs")
+        );
+        // Which half of the gate ran out first, and so whether the places
+        // asked at are named, depends on how fast the real server loads; the
+        // scripted-server tests pin the places text.
+        assert!(
+            timed.request.starts_with("the readiness probe"),
+            "{}",
+            timed.request
         );
         assert_eq!(
             (timed.bound, timed.after),
@@ -8895,11 +8898,10 @@ mod tests {
             ),
             ("rust", scripted_server_program().as_str(), "lib.rs")
         );
-        assert!(
-            timed.request.starts_with("the readiness probe at `")
-                && timed.request.contains(" at lib.rs:"),
-            "the refusal does not name the place it probed: {}",
-            timed.request
+        assert_eq!(
+            timed.request,
+            "the readiness probe at the declaration's own name `caller` at lib.rs:1:8",
+            "the refusal does not name the place it probed"
         );
         assert_eq!(
             (timed.bound, timed.after),
