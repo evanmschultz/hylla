@@ -9,6 +9,11 @@
 //! A use the server cannot follow out of its own file at all — a package that
 //! is not installed, a server without that resolution — is never a refusal:
 //! it is reported per file as an [`UnresolvedImport`].
+//!
+//! The uses inside one macro call are one group: a server expands the call
+//! before it answers any of them, so the first is asked in one chunk, beside
+//! uses outside every call, and the rest of the call in a later chunk
+//! (`symbols::ask_grouped`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -145,6 +150,8 @@ struct Query {
     character: u32,
     /// The imported name used there.
     name: String,
+    /// The macro call whose arguments hold the use, unique across the plan.
+    group: Option<usize>,
 }
 
 /// One language's work: every query, in file order, and where each of its
@@ -285,6 +292,7 @@ pub(crate) fn plan(
         })
         .collect();
     let mut plans: BTreeMap<String, Plan> = BTreeMap::new();
+    let mut groups = 0;
     for file in facts {
         let path = &file.linkage.file_path;
         let (Some(language), Some(entry), Some(scopes)) = (
@@ -298,6 +306,8 @@ pub(crate) fn plan(
         if let Some(at) = declared.remove(path) {
             plan.declared.insert(path.clone(), at);
         }
+        // Each macro call of the file, by its index, as the group of its uses.
+        let mut calls: HashMap<usize, usize> = HashMap::new();
         for occurrence in &scopes.occurrences {
             if occurrence.resolution != Resolution::ImportedName {
                 continue;
@@ -317,11 +327,24 @@ pub(crate) fn plan(
                 line,
                 character,
                 name: occurrence.name.clone(),
+                group: in_macro_call(&file.macro_calls, occurrence.start_byte).map(|call| {
+                    *calls.entry(call).or_insert_with(|| {
+                        groups += 1;
+                        groups
+                    })
+                }),
             });
         }
     }
 
     Ok(ImportsPlan { plans, index })
+}
+
+/// The index of the call in `calls`, argument spans in source order, whose
+/// arguments hold `byte`.
+fn in_macro_call(calls: &[std::ops::Range<usize>], byte: usize) -> Option<usize> {
+    let at = calls.partition_point(|call| call.end <= byte);
+    calls.get(at).filter(|call| call.start <= byte).map(|_| at)
 }
 
 impl ImportsPlan {
@@ -503,7 +526,8 @@ enum Hop {
 }
 
 /// Every query's definitions, a chunk at a time through `send`: first at each
-/// use, then once more at each answer that stayed inside the asking file.
+/// use, then once more at each answer that stayed inside the asking file. The
+/// uses inside one macro call go out as [`symbols::ask_grouped`] says.
 ///
 /// An answer inside the asking file says nothing about another file: a package
 /// qualifier resolves to its own import declaration (gopls does exactly this).
@@ -514,8 +538,8 @@ enum Hop {
 /// that it cannot follow the name out of the file (gopls refuses a package it
 /// cannot find), so the use is reported unresolved. Silence, a closed
 /// connection and a server that never became ready still fail the pass, at the
-/// first query in plan order whose ask failed, and no query of a later chunk
-/// is asked.
+/// first query in the order sent whose ask failed, and no query of a later
+/// chunk is asked.
 fn reached(
     root: &Utf8Path,
     queries: &[Query],
@@ -532,9 +556,11 @@ fn reached(
             character: query.character,
         })
         .collect();
-    symbols::ask_in_chunks(
+    let groups: Vec<Option<usize>> = queries.iter().map(|query| query.group).collect();
+    symbols::ask_grouped(
         PASS,
         &asks,
+        &groups,
         in_flight,
         OnRefusal::Empty,
         progress,
@@ -674,6 +700,7 @@ mod tests {
                 line: n,
                 character: 4,
                 name: format!("n{n}"),
+                group: None,
             })
             .collect()
     }
@@ -771,6 +798,301 @@ mod tests {
             (0..8).collect::<Vec<_>>(),
             "chunk three is never sent"
         );
+    }
+
+    /// `n` uses on lines 0 to `n - 1` of `src/lib.rs`, each in the macro call
+    /// `group` gives its line.
+    fn uses(n: u32, group: impl Fn(u32) -> Option<usize>) -> Vec<Query> {
+        let document = Arc::new(Document::new("x\n".repeat(50)));
+        let file = unit("src/lib.rs", 0, 100, 0).id;
+        (0..n)
+            .map(|line| Query {
+                from: unit(&format!("u{line}"), 0, 1, 1).id,
+                from_file: file.clone(),
+                path: "src/lib.rs".into(),
+                document: Arc::clone(&document),
+                line,
+                character: 4,
+                name: format!("n{line}"),
+                group: group(line),
+            })
+            .collect()
+    }
+
+    /// Eight uses inside one macro call, lines 0 to 7, then twenty outside
+    /// every call.
+    fn one_call_then_twenty() -> Vec<Query> {
+        uses(28, |line| (line < 8).then_some(1))
+    }
+
+    /// A stand-in server with four slots, filled in the order sent as bage's
+    /// window fills them. An ask inside a macro call the server has not yet
+    /// expanded is held: it is answered only once no other ask can be, and its
+    /// answer expands the call, as rust-analyzer's first answer inside a large
+    /// macro does. Every other ask is answered in the order it went out.
+    struct Holding {
+        group_of: HashMap<u32, usize>,
+        answer: fn(u32) -> Result<Vec<SymbolLocation>, LspError>,
+        expanded: HashSet<usize>,
+        /// Every ask, by line, in the order it went out.
+        sent: Vec<u32>,
+        /// The lines of each batch.
+        batches: Vec<Vec<u32>>,
+        /// Asks answered while an ask of an unexpanded call held a slot.
+        passed: usize,
+        /// The most asks of one unexpanded call outstanding at once.
+        most_cold: usize,
+        /// The most unexpanded calls with an ask outstanding at once.
+        most_cold_calls: usize,
+    }
+
+    fn in_another_file(line: u32) -> Result<Vec<SymbolLocation>, LspError> {
+        Ok(vec![at("/root/src/a.rs", line)])
+    }
+
+    impl Holding {
+        fn new(
+            queries: &[Query],
+            answer: fn(u32) -> Result<Vec<SymbolLocation>, LspError>,
+        ) -> Self {
+            Self {
+                group_of: queries
+                    .iter()
+                    .filter_map(|q| q.group.map(|group| (q.line, group)))
+                    .collect(),
+                answer,
+                expanded: HashSet::new(),
+                sent: Vec::new(),
+                batches: Vec::new(),
+                passed: 0,
+                most_cold: 0,
+                most_cold_calls: 0,
+            }
+        }
+
+        fn cold(&self, line: u32) -> Option<usize> {
+            self.group_of
+                .get(&line)
+                .copied()
+                .filter(|group| !self.expanded.contains(group))
+        }
+
+        fn send(&mut self, batch: &[Ask<'_>]) -> Vec<Result<Vec<SymbolLocation>, LspError>> {
+            self.batches
+                .push(batch.iter().map(|ask| ask.line).collect());
+            let mut answers: Vec<Option<_>> = batch.iter().map(|_| None).collect();
+            let (mut out, mut next): (Vec<usize>, usize) = (Vec::new(), 0);
+            loop {
+                while out.len() < FOUR.get() && next < batch.len() {
+                    self.sent.push(batch[next].line);
+                    out.push(next);
+                    next += 1;
+                }
+                if out.is_empty() {
+                    break;
+                }
+                let mut cold: HashMap<usize, usize> = HashMap::new();
+                for &i in &out {
+                    if let Some(group) = self.cold(batch[i].line) {
+                        *cold.entry(group).or_default() += 1;
+                    }
+                }
+                self.most_cold = self
+                    .most_cold
+                    .max(cold.values().copied().max().unwrap_or(0));
+                self.most_cold_calls = self.most_cold_calls.max(cold.len());
+                let pick = out
+                    .iter()
+                    .position(|&i| self.cold(batch[i].line).is_none())
+                    .unwrap_or(0);
+                let i = out.remove(pick);
+                let line = batch[i].line;
+                if self.cold(line).is_none() && !cold.is_empty() {
+                    self.passed += 1;
+                }
+                if let Some(group) = self.group_of.get(&line) {
+                    self.expanded.insert(*group);
+                }
+                answers[i] = Some((self.answer)(line));
+            }
+            answers
+                .into_iter()
+                .map(|answer| answer.expect("every ask is answered"))
+                .collect()
+        }
+    }
+
+    /// Every use of `queries` is asked once, in batches no longer than the
+    /// pass's chunks, and each use of a call after the batch of its first.
+    fn assert_bounded_and_led(queries: &[Query], server: &Holding) {
+        let len = symbols::chunk_len(queries.len(), FOUR);
+        assert!(
+            server.batches.iter().all(|batch| batch.len() <= len),
+            "no batch is longer than a chunk of {len}: {:?}",
+            server.batches
+        );
+        let mut sent = server.sent.clone();
+        sent.sort_unstable();
+        let lines: Vec<u32> = queries.iter().map(|q| q.line).collect();
+        assert_eq!(sent, lines, "each use is asked once");
+        let batch_of = |line: u32| {
+            server
+                .batches
+                .iter()
+                .position(|batch| batch.contains(&line))
+                .expect("every use is asked")
+        };
+        let mut led: HashMap<usize, usize> = HashMap::new();
+        for query in queries {
+            let Some(group) = query.group else { continue };
+            let batch = batch_of(query.line);
+            match led.get(&group) {
+                None => {
+                    led.insert(group, batch);
+                }
+                Some(&first) => assert!(
+                    batch > first,
+                    "use {} goes out after its call's first is answered: {:?}",
+                    query.line,
+                    server.batches
+                ),
+            }
+        }
+    }
+
+    /// While the first ask inside a macro call is held, every other slot of
+    /// its batch is asked and answered beside it, and no second ask of the
+    /// call is outstanding. Once it is answered, the rest of the call goes
+    /// out. No batch is longer than a chunk, so a silent server fails the pass
+    /// as soon as it does without calls, and progress is still reported.
+    #[test]
+    fn a_held_first_ask_in_a_macro_call_holds_one_slot_of_a_chunk() {
+        let queries = one_call_then_twenty();
+        let mut server = Holding::new(&queries, in_another_file);
+        let answers = reached_by(&queries, |batch| server.send(batch)).expect("every use answered");
+        assert_eq!(answers.len(), 28);
+        assert_eq!(server.passed, FOUR.get() - 1, "{:?}", server.batches);
+        assert_eq!(server.most_cold, 1, "{:?}", server.batches);
+        assert_bounded_and_led(&queries, &server);
+    }
+
+    /// With more slow calls than slots, at most half the slots wait on calls
+    /// not yet expanded; the other half keep passing the rest of the pass.
+    #[test]
+    fn many_slow_calls_hold_at_most_half_the_slots() {
+        // Six calls of three uses each, lines 0 to 17, then ten uses outside.
+        let queries = uses(28, |line| (line < 18).then_some(line as usize / 3 + 1));
+        let mut server = Holding::new(&queries, in_another_file);
+        reached_by(&queries, |batch| server.send(batch)).expect("every use answered");
+        assert_eq!(server.most_cold, 1, "{:?}", server.batches);
+        assert!(
+            server.most_cold_calls <= FOUR.get() / 2,
+            "{} calls held slots at once: {:?}",
+            server.most_cold_calls,
+            server.batches
+        );
+        assert_bounded_and_led(&queries, &server);
+    }
+
+    /// Grouping changes when a use is asked, never its answer: the answers,
+    /// so the edges folded from them, are those of the same uses asked with
+    /// no call, and each use is asked once either way.
+    #[test]
+    fn grouping_the_uses_of_a_call_changes_no_answer() {
+        let grouped = one_call_then_twenty();
+        let plain = uses(28, |_| None);
+        let mut runs = Vec::new();
+        for queries in [&grouped, &plain] {
+            let mut server = Holding::new(queries, in_another_file);
+            let answers = reached_by(queries, |batch| server.send(batch)).expect("answered");
+            assert_eq!(server.sent.len(), 28, "{:?}", server.batches);
+            runs.push(answers);
+        }
+        assert_eq!(runs[0], runs[1]);
+    }
+
+    /// A refused first ask inside a call is no answer, as any refusal is: its
+    /// use is reported unresolved and the rest of the call is still asked. A
+    /// first ask that times out fails the pass, as any timed-out ask does, and
+    /// the rest of the call is never asked.
+    #[test]
+    fn a_refused_or_timed_out_first_ask_in_a_call_ends_as_any_ask_does() {
+        let refused: fn(u32) -> Result<Vec<SymbolLocation>, LspError> = |line| match line {
+            0 => Err(LspError::Refused {
+                method: "textDocument/definition".to_owned(),
+                code: Some(0),
+                message: "no package".to_owned(),
+            }),
+            line => in_another_file(line),
+        };
+        let timed_out: fn(u32) -> Result<Vec<SymbolLocation>, LspError> = |line| match line {
+            0 => Err(LspError::Timeout {
+                method: "textDocument/definition".to_owned(),
+                after: std::time::Duration::from_secs(1),
+                request: None,
+            }),
+            line => in_another_file(line),
+        };
+        let queries = one_call_then_twenty();
+
+        let mut server = Holding::new(&queries, refused);
+        let answers = reached_by(&queries, |batch| server.send(batch)).expect("a refusal is none");
+        assert!(answers[0].is_empty());
+        assert_eq!(answers[1], [at("/root/src/a.rs", 1)]);
+        assert_eq!(server.sent.len(), 28, "{:?}", server.batches);
+
+        let mut server = Holding::new(&queries, timed_out);
+        let failure = reached_by(&queries, |batch| server.send(batch))
+            .expect_err("a timed-out ask fails the pass");
+        assert!(
+            matches!(failure, PassFailure::Server(LspError::Timeout { .. })),
+            "{failure:?}"
+        );
+        assert!(
+            (1..8).all(|line| !server.sent.contains(&line)),
+            "{:?}",
+            server.batches
+        );
+    }
+
+    /// With no call holding two uses, the pass sends the chunks it sent
+    /// before calls were grouped: a non-Rust language has no macro call.
+    #[test]
+    fn with_no_call_of_two_uses_the_chunks_are_unchanged() {
+        let cases = [
+            ("no call", uses(10, |_| None)),
+            (
+                "one use per call",
+                uses(10, |line| usize::try_from(line).ok()),
+            ),
+        ];
+        for (case, queries) in cases {
+            let mut server = Holding::new(&queries, in_another_file);
+            reached_by(&queries, |batch| server.send(batch)).expect("answered");
+            assert_eq!(
+                server.batches,
+                [vec![0, 1, 2, 3], vec![4, 5, 6, 7], vec![8, 9]],
+                "{case}"
+            );
+        }
+    }
+
+    /// A use belongs to the call whose arguments hold its first byte.
+    #[test]
+    fn a_use_belongs_to_the_call_whose_arguments_hold_it() {
+        let calls = [10..20, 30..40];
+        let cases = [
+            (9, None),
+            (10, Some(0)),
+            (19, Some(0)),
+            (20, None),
+            (35, Some(1)),
+            (40, None),
+        ];
+        for (byte, call) in cases {
+            assert_eq!(in_macro_call(&calls, byte), call, "byte {byte}");
+        }
+        assert_eq!(in_macro_call(&[], 5), None);
     }
 
     #[test]

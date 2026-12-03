@@ -247,6 +247,41 @@ pub struct FileFacts {
     /// Every statement the language's declared rule reads as a re-export, in
     /// source order; empty when no rule is declared for the language.
     pub re_exports: Vec<ReExportSite>,
+    /// Byte span of the arguments of each macro call, in source order: a
+    /// server expands a call once before it answers any question about a name
+    /// inside it, so the imports pass asks one such name first.
+    pub macro_calls: Vec<std::ops::Range<usize>>,
+}
+
+/// The grammar node of a macro call, and the node of the arguments it holds,
+/// in Rust's grammar.
+const MACRO_CALL: &str = "macro_invocation";
+const MACRO_ARGUMENTS: &str = "token_tree";
+
+/// The span of the arguments of every macro call under `root`, in source
+/// order; none outside Rust, whose grammar alone has macro calls. A call's
+/// arguments are tokens, never a nested call node, so the spans never
+/// overlap. The walk keeps its own stack, so a deep tree cannot overflow it.
+fn macro_calls(lang: Lang, root: &SyntaxNode) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    if lang != Lang::Rust {
+        return out;
+    }
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.named && node.kind == MACRO_CALL {
+            if let Some(arguments) = node
+                .children
+                .iter()
+                .rfind(|child| child.named && child.kind == MACRO_ARGUMENTS)
+            {
+                out.push(arguments.start_byte..arguments.end_byte);
+            }
+            continue;
+        }
+        stack.extend(node.children.iter().rev());
+    }
+    out
 }
 
 /// One re-exporting statement: where it sits, and each name inside it a
@@ -848,8 +883,9 @@ fn gaps_between_blocks(
 /// The cross-file [`FileFacts`] of `opened`: the bage import/export FACTS
 /// the `imports` pass joins into edges, the lexical scope tree its
 /// occurrence positions come from, and the re-export sites `re_exports`
-/// declares. `Facts::Unsupported` (a language with no bage query set, or the
-/// text fallback) yields `None` unless a declared rule found re-exports.
+/// declares, and where its macro calls take their arguments.
+/// `Facts::Unsupported` (a language with no bage query set, or the text
+/// fallback) yields `None` unless a declared rule found re-exports.
 fn facts_of<'r>(
     file_path: &Utf8Path,
     opened: &OpenedFile,
@@ -876,6 +912,7 @@ fn facts_of<'r>(
                 },
                 scopes,
                 re_exports,
+                macro_calls: macro_calls(lang, &opened.tree.root),
             })
         }
         // A declared rule is honoured whether or not bage models the
@@ -890,6 +927,7 @@ fn facts_of<'r>(
             },
             scopes: None,
             re_exports,
+            macro_calls: Vec::new(),
         }),
         Facts::Unsupported { .. } => None,
     }
@@ -1321,6 +1359,50 @@ mod tests {
             .parse_bytes(Utf8Path::new("src/other.rs"), b"fn f() {}\n")
             .expect("parse");
         assert_eq!(parser.parses(), 2, "a second file is the second parse");
+    }
+
+    /// A macro call's arguments are read as one span, and an imported name used
+    /// inside them falls in it; a name outside every call falls in none. A
+    /// grammar with no macro calls reads none.
+    #[test]
+    fn the_arguments_of_each_macro_call_are_one_span() {
+        let parser = FileParser::new();
+        let src = "use crate::cmds::{a, b, c};\n\nfn run() {\n    handler![a, b];\n    let _ = c;\n    println!(\"{}\", 1);\n}\n";
+        let (_, facts) = parser
+            .parse_with_facts(Utf8Path::new("src/lib.rs"), src.as_bytes(), |_| None)
+            .expect("parse");
+        let facts = facts.expect("rust has facts");
+        let spans: Vec<&str> = facts
+            .macro_calls
+            .iter()
+            .map(|span| &src[span.clone()])
+            .collect();
+        assert_eq!(spans, ["[a, b]", "(\"{}\", 1)"]);
+        let imported: Vec<(&str, Option<usize>)> = facts
+            .scopes
+            .as_ref()
+            .expect("rust has a scope model")
+            .occurrences
+            .iter()
+            .filter(|o| o.resolution == bage::facts::Resolution::ImportedName)
+            .map(|o| {
+                let call = facts
+                    .macro_calls
+                    .iter()
+                    .position(|span| span.contains(&o.start_byte));
+                (o.name.as_str(), call)
+            })
+            .collect();
+        assert_eq!(imported, [("a", Some(0)), ("b", Some(0)), ("c", None)]);
+
+        let (_, facts) = parser
+            .parse_with_facts(
+                Utf8Path::new("src/a.ts"),
+                b"import { a } from './b';\nexport function f() { return a(); }\n",
+                |_| None,
+            )
+            .expect("parse");
+        assert!(facts.expect("typescript has facts").macro_calls.is_empty());
     }
 
     /// Every column the parser hands out — block, site, run between blocks,
