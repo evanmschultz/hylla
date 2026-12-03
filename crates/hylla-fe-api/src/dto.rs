@@ -441,6 +441,11 @@ pub struct GraphViewQuery {
     /// [`passes_decl_level_filter`]).
     #[serde(default)]
     pub kinds: Vec<String>,
+    /// Whether the view draws package and lock file nodes and their edges,
+    /// which the default leaves out; passed to the core unchanged (see
+    /// `hylla_search::analytics::left_out_by_default`).
+    #[serde(default)]
+    pub include_packages: bool,
     /// Whether to populate [`GraphView::concept_groups`] — left
     /// off by default since it drains a second full scan.
     ///
@@ -2613,6 +2618,7 @@ mod tests {
             .expect("omission stays legal");
         assert!(!q.include_concept_groups);
         assert!(q.kinds.is_empty());
+        assert!(!q.include_packages, "packages stay out unless asked for");
     }
 
     /// `WorkflowEventPage` carries the truncated flag through serde untouched.

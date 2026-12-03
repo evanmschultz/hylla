@@ -20,11 +20,13 @@ use std::num::NonZeroU32;
 
 use hylla_model::weights::UnitWeight;
 use hylla_model::{
-    MatchTier, NodeId, Scope, SearchHit, SearchQuery, Snapshot, SnapshotPredicate, VectorSearchMode,
+    MatchTier, NodeId, Scope, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
+    VectorSearchMode, is_lock_graph_kind,
 };
 use hylla_storage::Storage;
 
-use crate::analytics::neighbourhood::{Subgraph, TraversalBounds, neighbourhood};
+use crate::analytics::endpoint::open_node_labels_by_ids;
+use crate::analytics::neighbourhood::{Subgraph, TraversalBounds, neighbourhood_kept};
 use crate::rank::{self, BlendWeights, Normalized};
 use crate::vector::retrieval_depth;
 use crate::{SearchError, keyword};
@@ -81,6 +83,13 @@ pub struct GraphLeg {
     pub seeds: GraphSeeds,
     /// Direction, edge kinds, hops and node limit.
     pub bounds: TraversalBounds,
+    /// Whether the walk keeps package and lock file nodes
+    /// ([`hylla_model::LOCK_GRAPH_KIND_PREFIXES`]). Off, the walk never enters
+    /// one, as the graph view leaves them out: they take none of its node limit,
+    /// no path runs through them, and they are not in its hits or its truncation
+    /// report. A keyword leg that names their kind, or a named seed that is one,
+    /// asks for them too.
+    pub include_packages: bool,
 }
 
 /// One composable query.
@@ -257,7 +266,25 @@ pub async fn hybrid(
                     &admit,
                 ),
             };
-            let walk = neighbourhood(storage, &query.scope, query.at, &seeds, &leg.bounds).await?;
+            let named_kind = query
+                .keyword
+                .as_ref()
+                .and_then(|keyword| keyword.query.kind.as_deref())
+                .is_some_and(is_lock_graph_kind);
+            let named_seed = match &leg.seeds {
+                GraphSeeds::Nodes(ids) => {
+                    open_node_labels_by_ids(storage, &query.scope, ids, Some(query.at))
+                        .await?
+                        .values()
+                        .any(|label| is_lock_graph_kind(&label.kind))
+                }
+                GraphSeeds::TopHits(_) => false,
+            };
+            let with_packages = leg.include_packages || named_kind || named_seed;
+            let keep = move |kind: &str| with_packages || !is_lock_graph_kind(kind);
+            let walk =
+                neighbourhood_kept(storage, &query.scope, query.at, &seeds, &leg.bounds, &keep)
+                    .await?;
             let hits = walk
                 .nodes
                 .iter()
@@ -554,6 +581,7 @@ mod tests {
                     max_nodes: NonZeroU32::new(50).unwrap(),
                     max_edges_per_node: NonZeroU32::new(1_000).unwrap(),
                 },
+                include_packages: false,
             }),
             fusion,
             k: NonZeroU32::new(10).unwrap(),
@@ -911,6 +939,202 @@ mod tests {
                 .expect("hybrid");
             assert_eq!(kinds(&result), expected, "{why}");
             assert_eq!(names(&result), vec!["serde".to_owned()], "{why}");
+        }
+    }
+
+    /// The graph leg leaves package and lock file nodes out of its walk and its
+    /// hits by default, with every node it reached only through one; the flag,
+    /// a keyword leg that names the kind, or a named seed that is one brings
+    /// them back.
+    #[tokio::test]
+    async fn the_graph_leg_leaves_packages_out_unless_asked() {
+        let (storage, nodes) = fixture().await;
+        let mut serde = node("pkg/serde", "serde", "serde package");
+        serde.core.kind = "deps.Package.cargo".into();
+        let mut lock = node("Cargo.lock", "Cargo_lock", "lock file");
+        lock.core.kind = "build.Lockfile.cargo".into();
+        let beyond = node("beyond.rs", "beyond", "reached only through the package");
+        storage
+            .apply(ChangeSet {
+                scope: scope(),
+                evict_file_paths: Vec::new(),
+                edges: vec![
+                    calls(&nodes[0], &serde),
+                    calls(&lock, &serde),
+                    calls(&serde, &beyond),
+                ],
+                nodes: vec![serde.clone(), lock, beyond],
+            })
+            .await
+            .expect("apply");
+
+        let walked = |q: HybridQuery| {
+            let storage = &storage;
+            async move {
+                let result = hybrid(storage, q, &shipped_default_weights(), |_| true)
+                    .await
+                    .expect("hybrid");
+                let mut served = names(&result);
+                served.sort();
+                let walk = result.graph.expect("graph leg ran");
+                let mut walk_names: Vec<String> =
+                    walk.nodes.iter().map(|n| n.name.clone()).collect();
+                walk_names.sort();
+                (served, walk_names, walk.edges.len())
+            }
+        };
+        let two_hops = |mut q: HybridQuery, include_packages: bool| {
+            let leg = q.graph.as_mut().expect("graph leg");
+            leg.bounds.max_hops = NonZeroU32::new(2).unwrap();
+            leg.include_packages = include_packages;
+            q
+        };
+        let top = || Some(GraphSeeds::TopHits(NonZeroU32::new(1).unwrap()));
+
+        let (served, walk, edges) = walked(two_hops(
+            query(Some("parse_tokens"), top(), fusion(1.0, 0.5)),
+            false,
+        ))
+        .await;
+        assert_eq!(
+            served,
+            vec!["next_char", "parse_tokens", "run"],
+            "default hits"
+        );
+        assert_eq!(
+            walk,
+            vec!["next_char", "parse_tokens", "run"],
+            "default walk"
+        );
+        assert_eq!(edges, 2, "no edge touches a left-out node");
+
+        let (served, walk, _) = walked(two_hops(
+            query(Some("parse_tokens"), top(), fusion(1.0, 0.5)),
+            true,
+        ))
+        .await;
+        let all = vec![
+            "Cargo_lock",
+            "beyond",
+            "next_char",
+            "parse_tokens",
+            "run",
+            "serde",
+        ];
+        assert_eq!(served, all, "asked-for hits");
+        assert_eq!(walk, all, "asked-for walk");
+
+        let mut named = two_hops(query(Some("serde"), top(), fusion(1.0, 0.5)), false);
+        if let Some(keyword) = named.keyword.as_mut() {
+            keyword.query.kind = Some("deps.Package.cargo".into());
+        }
+        let (served, _, _) = walked(named).await;
+        assert!(
+            served.contains(&"serde".to_string()),
+            "named kind: {served:?}"
+        );
+        assert!(
+            served.contains(&"beyond".to_string()),
+            "named kind: {served:?}"
+        );
+
+        let seeded = two_hops(
+            query(
+                None,
+                Some(GraphSeeds::Nodes(vec![serde.core.id.clone()])),
+                fusion(1.0, 1.0),
+            ),
+            false,
+        );
+        let (served, _, _) = walked(seeded).await;
+        assert!(
+            served.contains(&"serde".to_string()),
+            "named seed: {served:?}"
+        );
+    }
+    /// Packages left out spend none of the walk's node limit, and a node that a
+    /// package and a code node both reach stays, reached through the code node.
+    /// Out edges are read before in edges, so the packages come first in each
+    /// case: a walk that admitted them would have cut `run` and judged
+    /// `sibling` reached through `serde`.
+    #[tokio::test]
+    async fn left_out_packages_spend_no_limit_and_carry_no_path() {
+        let (storage, nodes) = fixture().await;
+        let package = |segment: &str| {
+            let mut package = node(segment, segment, "a package");
+            package.core.kind = "deps.Package.cargo".into();
+            package
+        };
+        let (serde, tokio, anyhow) = (package("serde"), package("tokio"), package("anyhow"));
+        let sibling = node("sibling.rs", "sibling", "imports serde and is run's callee");
+        storage
+            .apply(ChangeSet {
+                scope: scope(),
+                evict_file_paths: Vec::new(),
+                edges: vec![
+                    calls(&nodes[0], &serde),
+                    calls(&nodes[0], &tokio),
+                    calls(&nodes[0], &anyhow),
+                    calls(&sibling, &serde),
+                    calls(&nodes[2], &sibling),
+                ],
+                nodes: vec![serde, tokio, anyhow, sibling],
+            })
+            .await
+            .expect("apply");
+
+        let cases = [
+            (
+                "packages fill max_nodes",
+                1,
+                3,
+                vec![("next_char", 1), ("parse_tokens", 0), ("run", 1)],
+            ),
+            (
+                "a package and a code node both reach sibling",
+                2,
+                50,
+                vec![
+                    ("next_char", 1),
+                    ("parse_tokens", 0),
+                    ("run", 1),
+                    ("sibling", 2),
+                ],
+            ),
+        ];
+        for (why, hops, max_nodes, want) in cases {
+            let mut q = query(
+                None,
+                Some(GraphSeeds::Nodes(vec![nodes[0].core.id.clone()])),
+                fusion(1.0, 1.0),
+            );
+            let leg = q.graph.as_mut().expect("graph leg");
+            leg.bounds.max_hops = NonZeroU32::new(hops).unwrap();
+            leg.bounds.max_nodes = NonZeroU32::new(max_nodes).unwrap();
+            let result = hybrid(&storage, q, &shipped_default_weights(), |_| true)
+                .await
+                .expect("hybrid");
+            let walk = result.graph.expect("graph leg ran");
+            let mut got: Vec<(String, u32)> = walk
+                .nodes
+                .iter()
+                .map(|n| (n.name.clone(), n.depth))
+                .collect();
+            got.sort();
+            let want: Vec<(String, u32)> = want
+                .into_iter()
+                .map(|(name, depth)| (name.to_owned(), depth))
+                .collect();
+            assert_eq!(got, want, "{why}");
+            assert_eq!(walk.truncation.nodes_cut, 0, "{why}");
+            assert_eq!(walk.truncation.edges_cut, 0, "{why}");
+            assert!(
+                walk.edges
+                    .iter()
+                    .all(|edge| walk.nodes.iter().any(|n| n.id == edge.from)
+                        && walk.nodes.iter().any(|n| n.id == edge.to)),
+                "{why}: an edge touches a left-out node"
+            );
         }
     }
 }

@@ -51,6 +51,7 @@ const VIEW: GraphView = {
     nodes_by_kind: {},
     edges_dangling_filtered: 0,
     edges_dangling_unresolved: 0,
+    edges_left_out: 0,
   },
   concept_groups: [],
 } as GraphView;

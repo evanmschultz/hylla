@@ -29,6 +29,7 @@ const SHARED = [
   "ui/kbd",
   "ui/progress",
   "ui/spinner",
+  "ui/switch",
   "ui/textarea",
 ];
 

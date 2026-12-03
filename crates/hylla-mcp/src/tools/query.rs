@@ -440,6 +440,7 @@ impl HyllaServer {
                         max_nodes: declared.count("query.graph.max_nodes"),
                         max_edges_per_node: hylla_search::analytics::WIDE_EDGE_CAP,
                     },
+                    include_packages: false,
                 })
             }
             None => None,

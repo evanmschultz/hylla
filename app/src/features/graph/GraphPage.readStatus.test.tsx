@@ -116,6 +116,7 @@ const VIEW = {
     nodes_by_kind: {},
     edges_dangling_filtered: 0,
     edges_dangling_unresolved: 0,
+    edges_left_out: 0,
   },
   concept_groups: [],
 };
@@ -245,6 +246,8 @@ describe("the graph page while a read is slow", () => {
 
   it("says at 40 s that the read still runs, keeps counting, and its button only hides and says so", async () => {
     render(<GraphPage />);
+    // The kept packages choice is read first; then the map's read starts.
+    await advance(0);
     await advance(40_000);
     expect(screen.getByText("Graph unavailable")).toBeTruthy();
     expect(screen.getByText(OVERDUE)).toBeTruthy();
@@ -350,6 +353,7 @@ describe("the graph page while a read is slow", () => {
 
   it("gives a read with no reply up at 300 s, says so, and Retry reads", async () => {
     render(<GraphPage />);
+    await advance(0);
     await advance(300_000);
     expect(
       screen.getByText(
