@@ -83,6 +83,18 @@ const IGNORE: &[&str] = &[
 
 type Pipeline = IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore>;
 
+/// What every ingest of the measure runs with besides its servers: the shipped
+/// unit declaration, as a host reading a freshly seeded settings.db hands it
+/// over, so the declared nodes of a served language are classified as the
+/// `hylla` program classifies them; the ignore list; and the structural-only
+/// label.
+fn declared(pipeline: Pipeline) -> Pipeline {
+    pipeline
+        .with_embedding_units(crate::testing::shipped_embedding_units())
+        .with_call_ignore(CallIgnore::new(IGNORE).expect("the ignore list compiles"))
+        .with_structural_only()
+}
+
 /// Runs git in `dir` with hooks pointed at an empty directory, so no hook of
 /// the user's global configuration runs inside the scratch clone.
 fn git(dir: &Utf8Path, no_hooks: &Utf8Path, args: &[&str]) -> Result<(), String> {
@@ -618,6 +630,25 @@ async fn measure(
     Ok(failed)
 }
 
+/// The measure classifies with the shipped unit declaration: with none, the
+/// first declared node of a served language fails the ingest as undeclared.
+#[tokio::test]
+async fn the_measure_classifies_with_the_shipped_unit_declaration() {
+    let storage = SqliteStorage::open_in_memory()
+        .await
+        .expect("in-memory store");
+    let blob_dir = tempfile::tempdir().expect("blob dir");
+    let blobs = FsBlobStore::new(
+        Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8 blob dir"),
+    );
+    let pipeline = declared(Pipeline::new(storage, None, blobs));
+    assert!(!pipeline.embedding_units.is_empty());
+    assert_eq!(
+        pipeline.embedding_units,
+        crate::testing::shipped_embedding_units()
+    );
+}
+
 /// Run: HYLLA_MEASURE_SOURCE_REPO=<repo> [HYLLA_MEASURE_SOURCE_REF=<ref>]
 /// [HYLLA_MEASURE_CACHE_PRIMING=on|off] [HYLLA_MEASURE_SCRATCH_PARENT=<dir>]
 /// cargo test -p hylla-ingest --lib kept_servers_measure -- --ignored --nocapture
@@ -738,15 +769,11 @@ async fn measure_ingest_again_with_the_language_servers_kept() {
     .with_session_pool_policy(policy);
 
     let pool = LspSessionPool::new();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(
-        storage,
-        None,
-        FsBlobStore::new(blobs_root.clone()),
-    )
-    .with_language_servers(servers)
-    .with_session_pool(pool.clone())
-    .with_call_ignore(CallIgnore::new(IGNORE).expect("the ignore list compiles"))
-    .with_structural_only();
+    let pipeline = declared(
+        Pipeline::new(storage, None, FsBlobStore::new(blobs_root.clone()))
+            .with_language_servers(servers)
+            .with_session_pool(pool.clone()),
+    );
     let artifact = ArtifactRef::new("measure/kept-servers", BRANCH).expect("artifact");
 
     let mut seen = Seen::default();
