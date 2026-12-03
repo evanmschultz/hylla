@@ -6,14 +6,16 @@
 //! a scratch repository shaped like the real one: one small file at each path
 //! the lists below name, so the test reads nothing else of the repository.
 //! `cargo xtask self-ingest-shape` holds the real tree to this shape. It parses
-//! the four lists out of this file, so each stays a plain list of string
-//! literals with no comment inside it.
+//! the six lists out of this file, so each stays a plain list of string
+//! literals with no comment inside it and no entry twice.
 
 use std::collections::BTreeSet;
 use std::process::Command;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_ingest::{CallIgnore, SourceTree, Walk, skiplist::SkipList, walk_source_declared};
+use hylla_ingest::{
+    CallIgnore, NotReadReason, SourceTree, Walk, skiplist::SkipList, walk_source_declared,
+};
 use tempfile::TempDir;
 
 /// The repository's declaration of what an ingest leaves out.
@@ -43,6 +45,32 @@ const INCLUDED_RUST: &[&str] = &[
     "mobile/src-tauri/src/lib.rs",
     "mobile/src-tauri/plugins/hylla-markup/build.rs",
     "mobile/src-tauri/plugins/hylla-markup/src/lib.rs",
+];
+
+/// Folder names the shipped skip list leaves out at any depth: no Rust of an
+/// app crate may sit under one.
+const SKIPPED_DIRS: &[&str] = &[
+    "node_modules",
+    "vendor",
+    "target",
+    "dist",
+    "build",
+    ".git",
+    ".cache",
+    "__pycache__",
+    "graphify-out",
+    ".hylla",
+];
+
+/// SSH private key names: a file named one of these and then a dot is never
+/// read, whatever follows but `.pub`, so no Rust of an app crate may be named so.
+const KEY_NAMES: &[&str] = &[
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "id_ecdsa_sk",
+    "id_ed25519_sk",
 ];
 
 /// The file made inside each excluded folder.
@@ -184,4 +212,63 @@ fn a_branch_self_ingest_takes_in_what_the_repository_declares() {
         missing.is_empty(),
         "every Rust file of the app crates is read; missing {missing:?}"
     );
+}
+
+/// Beside the declaration, the ingest leaves a Rust file out by its path alone
+/// in three ways: a skip-list folder above it, a dot-named part, an SSH key
+/// name. `SKIPPED_DIRS` and `KEY_NAMES` name them, so
+/// `cargo xtask self-ingest-shape` refuses such a path in the real tree; no
+/// shipped extension or file name leaves out Rust.
+#[test]
+fn the_lists_name_every_path_rule_that_leaves_rust_out() {
+    let skip = SkipList::shipped();
+    let shipped: BTreeSet<&str> = skip.dirs.literals.iter().map(String::as_str).collect();
+    let listed: BTreeSet<&str> = SKIPPED_DIRS.iter().copied().collect();
+    let unlisted: Vec<&&str> = shipped.difference(&listed).collect();
+    let unshipped: Vec<&&str> = listed.difference(&shipped).collect();
+    assert!(
+        unlisted.is_empty() && unshipped.is_empty(),
+        "SKIPPED_DIRS equals the shipped skip list's folders: add {unlisted:?}, drop {unshipped:?}"
+    );
+    for ext in &skip.extensions.literals {
+        assert!(
+            !ext.eq_ignore_ascii_case("rs"),
+            "the shipped skip list leaves out every `.{ext}` file"
+        );
+    }
+    for name in &skip.filenames.literals {
+        assert!(
+            !name.to_ascii_lowercase().ends_with(".rs"),
+            "the shipped skip list leaves out every file named `{name}`"
+        );
+    }
+
+    let hidden = Some(NotReadReason::Hidden);
+    let key = Some(NotReadReason::KeyOrCertificate);
+    for krate in APP_CRATES {
+        let mut cases: Vec<(String, Option<NotReadReason>)> = vec![
+            ("src/x.rs".into(), None),
+            ("src/.hidden/x.rs".into(), hidden),
+            ("src/.x.rs".into(), hidden),
+        ];
+        for dir in SKIPPED_DIRS {
+            cases.push((format!("src/{dir}/mod.rs"), Some(NotReadReason::SkipList)));
+            let named_like = if dir.starts_with('.') { hidden } else { None };
+            cases.push((format!("src/{dir}.rs"), named_like));
+        }
+        for name in KEY_NAMES {
+            cases.push((format!("src/{name}.rs"), key));
+            cases.push((format!("src/{}.rs", name.to_ascii_uppercase()), key));
+            cases.push((format!("src/{name}.old.rs"), key));
+            cases.push((format!("src/{name}_notes.rs"), None));
+        }
+        for (path, want) in cases {
+            let path = format!("{krate}{path}");
+            assert_eq!(
+                NotReadReason::of(Utf8Path::new(&path), &skip),
+                want,
+                "{path}"
+            );
+        }
+    }
 }
