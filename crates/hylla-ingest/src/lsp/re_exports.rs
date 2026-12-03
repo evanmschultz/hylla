@@ -460,7 +460,8 @@ fn regroup<T>(sites: &[Site], flat: Vec<T>) -> Vec<Vec<T>> {
 
 /// The node an answer names: the file when the range covers the file or is
 /// empty at its start — how servers answer a module specifier — else the
-/// innermost declaration holding the range's start.
+/// function expression whose binding stands at the range's start
+/// (`export const f = () => …`), else the innermost declaration holding it.
 fn resolve(
     artifact: &ArtifactRef,
     path: &Utf8Path,
@@ -474,7 +475,9 @@ fn resolve(
     if names_the_file {
         return whole();
     }
-    symbols::innermost(file_symbols, start).map_or_else(whole, |s| s.id.clone())
+    symbols::bound_at(file_symbols, start)
+        .or_else(|| symbols::innermost(file_symbols, start))
+        .map_or_else(whole, |s| s.id.clone())
 }
 
 fn position(
@@ -732,5 +735,38 @@ mod tests {
         );
         assert!(edge.is_dependency_ordering(), "{edge:?}");
         assert_eq!(edge.relation_kind.as_deref(), Some("re-exports"));
+    }
+
+    /// A definition at a function's binding (`export const panel = () => …`)
+    /// names that function, which spells no name inside its own bytes, never
+    /// the file around it.
+    #[tokio::test]
+    async fn a_definition_at_a_binding_names_the_bound_function() {
+        let src = "export const panel = () => 1;\n";
+        let (_dir, documents, built) = symbols::built_one("a.ts", src).await;
+        let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+        let declared = symbols::collect(
+            &HashSet::from(["typescript".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &names,
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+            EmbeddingUnits::is_named_declaration as symbols::Select,
+            EmbeddingUnits::is_named_declaration as symbols::Select,
+        )
+        .expect("collect");
+        let path = Utf8Path::new("a.ts");
+        let file_symbols = &declared["typescript"].files[path].1;
+        let arrow = built
+            .nodes
+            .iter()
+            .find(|n| n.core.kind.as_str() == "code.arrow_function")
+            .expect("the arrow is a node");
+        let at = src.find("panel").expect("name") as u64;
+        assert_eq!(
+            resolve(&artifact(), path, src, file_symbols, at, at + 5),
+            arrow.core.id
+        );
     }
 }

@@ -43,6 +43,14 @@ const ALLOWED: Allowed[] = [
       "TERM, then KILL, to the group the wrapper is in (pid 0); sent only after /bin/ps showed it leads that group",
   },
   {
+    file: "e2e-open-root.ts",
+    kind: "kill",
+    count: 1,
+    verdict: "safe",
+    reason:
+      "signal 0, which sends nothing, to a runner pid read from its marker; only a single pid above 1 is probed, never a group",
+  },
+  {
     file: "page-server-watch.ts",
     kind: "kill",
     count: 1,
