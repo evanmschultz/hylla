@@ -13,6 +13,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -35,6 +36,50 @@ const flowSurfaceSource = readFileSync(
   "utf8",
 );
 const flowDrawSource = readFileSync(path.join(here, "flowDraw.ts"), "utf8");
+
+/**
+ * What a rule a pointer turns on may set: colour, and rings and strokes that
+ * take no room, so nothing in or beside the box moves.
+ */
+const COLOUR_ONLY =
+  /^(--[\w-]+|color|opacity|background(-color)?|border(-(top|right|bottom|left|block|inline)(-(start|end))?)?-color|outline(-(color|style|width|offset))?|box-shadow|fill(-opacity)?|stroke(-(opacity|width))?|text-decoration-color|caret-color|accent-color)$/;
+
+/**
+ * Each :hover rule in `css` that sits outside `@media (hover: hover)`, and
+ * each :hover or [data-lit] rule (a resting pointer lights a chain) that sets
+ * more than colour, as "<selector> outside" and "<selector> moves".
+ */
+function hoverRuleFaults(css: string): string[] {
+  // The spans of every (hover: hover) block, found by its braces.
+  const spans: [number, number][] = [];
+  for (const m of css.matchAll(/@media\s*\(hover:\s*hover\)\s*\{/g)) {
+    let depth = 1;
+    let i = (m.index ?? 0) + m[0].length;
+    for (; i < css.length && depth > 0; i += 1) {
+      if (css[i] === "{") depth += 1;
+      else if (css[i] === "}") depth -= 1;
+    }
+    spans.push([m.index ?? 0, i]);
+  }
+  const faults: string[] = [];
+  for (const m of css.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+    const selector = m[1].trim();
+    const hovers = selector.includes(":hover");
+    if (!hovers && !selector.includes("[data-lit]")) continue;
+    const at = m.index ?? 0;
+    if (hovers && !spans.some(([from, to]) => at > from && at < to)) {
+      faults.push(`${selector} outside`);
+    }
+    const props = m[2]
+      .split(";")
+      .map((d) => d.split(":")[0].trim())
+      .filter((p) => p !== "");
+    if (props.some((p) => !COLOUR_ONLY.test(p))) {
+      faults.push(`${selector} moves`);
+    }
+  }
+  return faults;
+}
 
 /** A view of 1200 by 800 px, so a small flow fits at zoom 1. */
 class FixedResizeObserver {
@@ -344,16 +389,54 @@ describe("FlowSurface", () => {
     expect(flowSurfaceSource).toMatch(/export function FlowSurface/);
   });
 
-  it("has no hover listener and no title tooltip anywhere", () => {
+  it("has no title tooltip anywhere", () => {
     const { view } = setup();
     for (const el of view.container.querySelectorAll("*")) {
       expect(el.hasAttribute("title")).toBe(false);
       expect(el.querySelector(":scope > title")).toBeNull();
     }
-    expect(flowSurfaceSource).not.toMatch(
-      /on(Mouse|Pointer)(Enter|Leave|Over|Out)|"mouse(over|enter|out|leave)"|"pointer(over|enter|out|leave)"/,
-    );
-    expect(flowCss).not.toMatch(/:hover/);
+  });
+
+  it("moves nothing on hover in its css: a :hover or lit rule only colours, a :hover rule under (hover: hover)", () => {
+    const cases: [string, string, string[]][] = [
+      ["none", ".a { color: red; }", []],
+      [
+        "colour under the query",
+        "@media (hover: hover) { .a:hover { color: x; outline: 1px solid y; } }",
+        [],
+      ],
+      ["outside the query", ".a:hover { color: x; }", [".a:hover outside"]],
+      [
+        "a size under the query",
+        "@media (hover: hover) { .a:hover { width: 2rem; } }",
+        [".a:hover moves"],
+      ],
+      [
+        "motion",
+        "@media (hover: hover) { .a:hover { transition: color 1s; } }",
+        [".a:hover moves"],
+      ],
+      [
+        "a place outside the query",
+        ".a:hover { top: 1px; }",
+        [".a:hover outside", ".a:hover moves"],
+      ],
+      [
+        "a weight under the query",
+        "@media (hover: hover) { .a:hover { font-weight: 600; } }",
+        [".a:hover moves"],
+      ],
+      ["a lit colour", ".a[data-lit] { border-color: x; box-shadow: y; }", []],
+      [
+        "a lit border width",
+        ".a[data-lit] { border: 2px solid x; }",
+        [".a[data-lit] moves"],
+      ],
+    ];
+    for (const [name, css, found] of cases) {
+      expect(hoverRuleFaults(css), name).toEqual(found);
+    }
+    expect(hoverRuleFaults(flowCss)).toEqual([]);
   });
 
   it("jumps: no transition or animation, so reduced motion has nothing to stop", () => {
@@ -1509,7 +1592,7 @@ describe("FlowSurface", () => {
       expect(calls.onNodeClick).not.toHaveBeenCalled();
       expect(calls.onBackgroundClick).not.toHaveBeenCalled();
     } finally {
-      vi.unstubAllGlobals();
+      vi.stubGlobal("ResizeObserver", FixedResizeObserver);
     }
   });
 
@@ -2020,5 +2103,333 @@ describe("FlowSurface arrow keys", () => {
     expect(source).not.toMatch(
       /#[0-9a-fA-F]{3,8}\b|\b(rgba?|hsla?|oklch|oklab|lab|lch|hwb)\(/,
     );
+  });
+});
+
+describe("FlowSurface's hover box", () => {
+  beforeEach(() => {
+    // Only the rest's timer: animation frames run when runFrames says so.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A surface whose first box has a detail line, and its first box. */
+  function hovered(overrides: Partial<FlowSurfaceProps> = {}) {
+    const hover = { onNodeHover: vi.fn(), onHoverEnd: vi.fn() };
+    const made = setup({ ...hover, ...overrides });
+    const node = made.bench.nodes.find((n) => n.detail !== undefined);
+    if (node === undefined) throw new Error("no box with a detail line");
+    const at = made.bench.nodes.indexOf(node);
+    const box = made.view.container.querySelector<HTMLElement>(
+      `[data-flow-node="${at}"]`,
+    );
+    if (box === null) throw new Error("box not drawn");
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    return { ...made, hover, node, box, surface };
+  }
+  const tip = () => document.querySelector<HTMLElement>('[role="tooltip"]');
+  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+  const restOn = (el: Element, pointerType = "mouse") =>
+    fireEvent.pointerOver(el, { pointerType });
+
+  it("shows the box's whole title and detail after a mouse rests 100 ms, not at 99", () => {
+    const { box, node, hover } = hovered();
+    restOn(box);
+    wait(99);
+    expect(tip()).toBeNull();
+    expect(hover.onNodeHover).not.toHaveBeenCalled();
+    wait(1);
+    expect(tip()?.querySelector(".flow-hover-title")?.textContent).toBe(
+      node.title,
+    );
+    expect(tip()?.querySelector(".flow-hover-detail")?.textContent).toBe(
+      node.detail,
+    );
+    expect(hover.onNodeHover).toHaveBeenLastCalledWith(node.id);
+  });
+
+  it("puts the box in the view, outside the moving world, with no title and no motion", () => {
+    const { box } = hovered();
+    restOn(box);
+    wait(100);
+    const el = tip();
+    if (el === null) throw new Error("no hover box");
+    expect(el.closest(".flow-view")).not.toBeNull();
+    expect(el.closest(".flow-world")).toBeNull();
+    expect(el.parentElement?.classList.contains("flow-view")).toBe(true);
+    for (const part of [el, ...el.querySelectorAll("*")]) {
+      expect(part.hasAttribute("title")).toBe(false);
+      expect((part as HTMLElement).style.transition ?? "").toBe("");
+      expect((part as HTMLElement).style.animation ?? "").toBe("");
+    }
+    expect(el.getAttribute("aria-live")).toBeNull();
+    const rule = /\.flow-hover\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
+    expect(rule).toMatch(/pointer-events:\s*none/);
+    // Its own width, capped, wherever it is placed: never squeezed by the
+    // view's edge into a column, so its measured size holds at every place.
+    expect(rule).toMatch(/(^|[;\s])width:\s*max-content/);
+  });
+
+  it("moves, picks and draws nothing new while it rests and shows", () => {
+    const { box, calls, view } = hovered();
+    const world = () =>
+      view.container.querySelector<HTMLElement>(".flow-world")?.style.transform;
+    const places = () =>
+      [...view.container.querySelectorAll<HTMLElement>("[data-flow-node]")].map(
+        (el) => el.getAttribute("style"),
+      );
+    const before = { world: world(), places: places() };
+    restOn(box);
+    fireEvent.pointerMove(box, { pointerType: "mouse" });
+    wait(150);
+    runFrames();
+    expect(tip()).not.toBeNull();
+    expect(world()).toBe(before.world);
+    expect(places()).toEqual(before.places);
+    for (const call of Object.values(calls))
+      expect(call).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("opens for a mouse or a pen, never for a finger", () => {
+    const cases: [string, boolean][] = [
+      ["mouse", true],
+      ["pen", true],
+      ["touch", false],
+    ];
+    for (const [pointerType, opens] of cases) {
+      const { box, hover } = hovered();
+      restOn(box, pointerType);
+      fireEvent.pointerMove(box, { pointerType });
+      wait(500);
+      expect(tip() !== null, pointerType).toBe(opens);
+      expect(hover.onNodeHover.mock.calls.length > 0, pointerType).toBe(opens);
+      cleanup();
+    }
+  });
+
+  it("goes on leave, a press, the wheel, a pan, a zoom and Esc", () => {
+    const ends: [string, (made: ReturnType<typeof hovered>) => void][] = [
+      ["leave the surface", ({ surface }) => fireEvent.pointerLeave(surface)],
+      [
+        "onto the background",
+        ({ view }) =>
+          restOn(view.container.querySelector(".flow-view") as Element),
+      ],
+      [
+        "a press",
+        ({ box }) => fireEvent.pointerDown(box, { pointerType: "mouse" }),
+      ],
+      ["the wheel", ({ surface }) => fireEvent.wheel(surface, { deltaY: 40 })],
+      [
+        "a pan by key",
+        ({ surface }) =>
+          fireEvent.keyDown(surface, { key: "ArrowLeft", shiftKey: true }),
+      ],
+      [
+        "a zoom by key",
+        ({ surface }) => fireEvent.keyDown(surface, { key: "+" }),
+      ],
+      ["Esc", ({ surface }) => fireEvent.keyDown(surface, { key: "Escape" })],
+    ];
+    for (const [name, end] of ends) {
+      const made = hovered();
+      restOn(made.box);
+      wait(100);
+      expect(tip(), name).not.toBeNull();
+      end(made);
+      expect(tip(), name).toBeNull();
+      expect(made.hover.onHoverEnd, name).toHaveBeenCalledTimes(1);
+      cleanup();
+    }
+  });
+
+  it("shows nothing when the pointer leaves before the rest is done", () => {
+    const { box, surface, hover } = hovered();
+    restOn(box);
+    wait(60);
+    fireEvent.pointerLeave(surface);
+    wait(200);
+    expect(tip()).toBeNull();
+    expect(hover.onNodeHover).not.toHaveBeenCalled();
+    expect(hover.onHoverEnd).not.toHaveBeenCalled();
+  });
+
+  it("starts the rest again on another box", () => {
+    const { bench, box, view } = hovered();
+    const other = view.container.querySelector<HTMLElement>(
+      `[data-flow-node]:not([data-flow-node="${box.getAttribute("data-flow-node")}"])`,
+    );
+    if (other === null) throw new Error("one box only");
+    restOn(box);
+    wait(60);
+    restOn(other);
+    wait(60);
+    expect(tip()).toBeNull();
+    wait(40);
+    expect(tip()?.querySelector(".flow-hover-title")?.textContent).toBe(
+      bench.nodes[Number(other.getAttribute("data-flow-node"))].title,
+    );
+  });
+
+  it("closes on Esc first and does nothing else on that press", () => {
+    const { box, surface, calls } = hovered({ selected: "n1", pinned: "n1" });
+    restOn(box);
+    wait(100);
+    fireEvent.keyDown(surface, { key: "Escape" });
+    expect(tip()).toBeNull();
+    expect(calls.onUnpin).not.toHaveBeenCalled();
+    expect(calls.onClearSelection).not.toHaveBeenCalled();
+    fireEvent.keyDown(surface, { key: "Escape" });
+    expect(calls.onUnpin).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes when a new drawing comes", () => {
+    const { box, layout, bench, view, calls, hover } = hovered();
+    restOn(box);
+    wait(100);
+    const next = levelLayout(bench.graph, { blockHeader: 24 });
+    expect(next).not.toBe(layout);
+    view.rerender(
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowSurface
+          layout={next}
+          boxWidth={bench.width}
+          boxHeight={bench.height}
+          nodes={bench.nodes}
+          edges={bench.edges}
+          label="Board flow"
+          {...calls}
+          {...hover}
+        />
+      </div>,
+    );
+    expect(tip()).toBeNull();
+    expect(hover.onHoverEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves no timer behind when the surface goes", () => {
+    const { box, view, hover } = hovered();
+    restOn(box);
+    view.unmount();
+    wait(500);
+    expect(hover.onNodeHover).not.toHaveBeenCalled();
+  });
+
+  it("shows the same box for a box that has the keys, after the same rest, and goes on blur", () => {
+    const { box, node, hover, surface } = hovered();
+    // Tab gives the keys: the browser rings the box as the keys' own.
+    fireEvent.keyDown(surface, { key: "Tab" });
+    act(() => box.focus());
+    expect(box.matches(":focus-visible")).toBe(true);
+    wait(99);
+    expect(tip()).toBeNull();
+    wait(1);
+    expect(tip()?.querySelector(".flow-hover-title")?.textContent).toBe(
+      node.title,
+    );
+    expect(hover.onNodeHover).toHaveBeenLastCalledWith(node.id);
+    act(() => box.blur());
+    expect(tip()).toBeNull();
+    // The box's name already holds its title: nothing reads it twice.
+    expect(box.getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("moves with the keys: a step hides the box at once and shows the next after its rest", () => {
+    const { box, surface, calls } = hovered();
+    fireEvent.keyDown(surface, { key: "Tab" });
+    act(() => box.focus());
+    wait(100);
+    const was = tip()?.querySelector(".flow-hover-title")?.textContent;
+    expect(was).toBeTruthy();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(calls.onNodeStep).toHaveBeenCalledTimes(1);
+    expect(tip()).toBeNull();
+    wait(100);
+    expect(document.activeElement).not.toBe(box);
+    expect(tip()?.querySelector(".flow-hover-title")?.textContent).not.toBe(
+      was,
+    );
+  });
+
+  it("keeps the keys' box while a pointer leaves or crosses the background", () => {
+    const moves: [string, (made: ReturnType<typeof hovered>) => void][] = [
+      ["leave the surface", ({ surface }) => fireEvent.pointerLeave(surface)],
+      [
+        "onto the background",
+        ({ view }) =>
+          restOn(view.container.querySelector(".flow-view") as Element),
+      ],
+    ];
+    for (const [name, step] of moves) {
+      const made = hovered();
+      fireEvent.keyDown(made.surface, { key: "Tab" });
+      act(() => made.box.focus());
+      wait(100);
+      expect(tip(), name).not.toBeNull();
+      step(made);
+      wait(200);
+      expect(tip(), name).not.toBeNull();
+      cleanup();
+    }
+  });
+
+  it("shows the keys' box after a right click whose release never came", () => {
+    const { box, surface } = hovered();
+    fireEvent.pointerDown(surface, { pointerType: "mouse", button: 2 });
+    // Tab is pressed outside the surface, so the surface sees no key first.
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => box.focus());
+    wait(100);
+    expect(tip()).not.toBeNull();
+  });
+
+  it("shows nothing for a box a press gave the keys to", () => {
+    const { box } = hovered();
+    fireEvent.pointerDown(box, { pointerType: "mouse" });
+    act(() => box.focus());
+    fireEvent.pointerUp(box, { pointerType: "mouse" });
+    wait(200);
+    expect(tip()).toBeNull();
+  });
+
+  it("finds the box under a resting mouse on the zoomed-out canvas, once per frame", () => {
+    const onNodeHover = vi.fn();
+    const made = setup({ onNodeHover }, { count: 3000, levels: 30 });
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    fireEvent.keyDown(surface, { key: "0" });
+    const canvas = made.view.container.querySelector("canvas.flow-overview");
+    if (canvas === null) throw new Error("no canvas");
+    const b = made.bench.nodes.length - 1;
+    const cam = fitCamera(made.layout.width, made.layout.height, 1200, 800, 32);
+    const at = {
+      clientX: cam.x + (made.layout.x[b] + made.bench.width[b] / 2) * cam.k,
+      clientY: cam.y + (made.layout.y[b] + made.bench.height[b] / 2) * cam.k,
+      pointerType: "mouse",
+    };
+    fireEvent.pointerMove(canvas, at);
+    fireEvent.pointerMove(canvas, at);
+    wait(100);
+    // Nothing is looked up until the frame comes.
+    expect(tip()).toBeNull();
+    runFrames();
+    wait(60);
+    fireEvent.pointerMove(canvas, at);
+    runFrames();
+    wait(40);
+    expect(tip()?.querySelector(".flow-hover-title")?.textContent).toBe(
+      made.bench.nodes[b].title,
+    );
+    expect(onNodeHover).toHaveBeenLastCalledWith(made.bench.nodes[b].id);
+    // Off every box: it goes.
+    fireEvent.pointerMove(canvas, {
+      clientX: 1,
+      clientY: 1,
+      pointerType: "mouse",
+    });
+    runFrames();
+    expect(tip()).toBeNull();
   });
 });
