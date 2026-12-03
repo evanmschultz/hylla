@@ -85,6 +85,7 @@ struct Selection {
     modules: Vec<String>,
     wholes: Vec<Whole>,
     tests: Vec<Exact>,
+    loose: Vec<Loose>,
     problems: Vec<String>,
 }
 
@@ -106,6 +107,16 @@ struct Whole {
     target: Target,
     packages: Vec<String>,
     left_out: Vec<String>,
+}
+
+/// One `test(…)` without a `not` that names no exact test, outside [`ONE_PROGRAM`]: its argument,
+/// the programs its term names (none when it names none it reads), and its term's exact packages.
+/// It takes every test its argument matches in those programs and packages.
+#[derive(Debug, PartialEq)]
+struct Loose {
+    arg: String,
+    programs: Vec<String>,
+    packages: Vec<String>,
 }
 
 /// What a whole term takes: one test file (a program, or a module of [`ONE_PROGRAM`] by
@@ -525,6 +536,19 @@ fn read_term(s: &mut Selection, term: &[Literal<'_>], read: &mut Vec<usize>) {
                 None => {}
             },
             (_, Some(name)) => exact(s, program.clone(), false, name),
+            (_, None) if !lit.negated => {
+                let loose = Loose {
+                    arg: lit.arg.to_owned(),
+                    programs: match &scope {
+                        Scope::Programs(programs) => programs.clone(),
+                        _ => Vec::new(),
+                    },
+                    packages: packages.clone(),
+                };
+                if !s.loose.contains(&loose) {
+                    s.loose.push(loose);
+                }
+            }
             (_, None) => {}
         }
     }
@@ -891,16 +915,73 @@ const HYLLA_MEASURES: [&str; 3] = [
     "serve_start_measure",
 ];
 
+/// How a `test(…)` argument that names no exact test matches a test's name.
+#[derive(Debug)]
+enum Matcher {
+    /// nextest's default for `test(…)`, and `~`: the name holds the text.
+    Contains(String),
+    /// `/^text/`: the name starts with the text.
+    Prefix(String),
+    /// `/^x$/` or `/^prefix(a|b)$/`: the name is one of these.
+    Names(Vec<String>),
+}
+
+impl Matcher {
+    /// `arg` as a matcher, or `None` when it is a glob or a regex that is more than a literal of
+    /// letters, digits, `_` and `:` after an optional `^`, other than the forms [`regex_programs`]
+    /// reads. Every other regex sign (`$`, `|`, `(`, `.`, `\`, `[`, `*`, `+`, `?`, `{`) is
+    /// refused, so no anchor, alternation or flag can widen what a judged regex matches.
+    fn read(arg: &str) -> Option<Self> {
+        if let Some(body) = arg.strip_prefix('/') {
+            if let Some(names) = regex_programs(arg) {
+                return Some(Self::Names(names));
+            }
+            let body = body.strip_suffix('/')?;
+            let (anchored, text) = body
+                .strip_prefix('^')
+                .map_or((false, body), |rest| (true, rest));
+            let literal = !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
+            return literal.then(|| {
+                if anchored {
+                    Self::Prefix(text.to_owned())
+                } else {
+                    Self::Contains(text.to_owned())
+                }
+            });
+        }
+        if arg.starts_with('#') {
+            return None;
+        }
+        let text = arg.strip_prefix('~').unwrap_or(arg);
+        (!text.is_empty()).then(|| Self::Contains(text.to_owned()))
+    }
+
+    fn takes(&self, name: &str) -> bool {
+        match self {
+            Self::Contains(text) => name.contains(text.as_str()),
+            Self::Prefix(text) => name.starts_with(text.as_str()),
+            Self::Names(names) => names.iter().any(|n| n == name),
+        }
+    }
+}
+
 /// What in the `timing` filters `timing` takes one of the tests `wanted`, each with its test file
 /// when it has one and its name inside that file, of a package in `packages`; `kind` names them
 /// in the problems. A filter takes a test by its name (by name only, so a filter that names no
 /// program or names it loosely is read too; a module's test also by its whole name
 /// `module::name`), by its whole test file unless it leaves the test out by name after a `not`,
-/// or by a whole `it` or every program of a package that may hold it.
+/// or by a whole `it` or every program of a package that may hold it. A loose `test(…)` of a
+/// package that may hold one takes each test whose name, or whole name `file::name`, it matches
+/// in the programs and packages its term names, a test's package by `homes` (each test's name and
+/// its package) when it is there; one this cannot judge ([`Matcher::read`]) is a problem.
 fn timing_takes(
     timing: &[String],
     wanted: &[(Option<&str>, &str)],
     packages: &[&str],
+    homes: &[(String, String)],
     kind: &str,
 ) -> Vec<String> {
     let mut problems = Vec::new();
@@ -917,6 +998,44 @@ fn timing_takes(
                 .any(|(_, t)| *t == test.name || whole.as_deref() == Some(*t))
             {
                 problems.push(format!("{} is in timing: {filter}", test.name));
+            }
+        }
+        for loose in &s.loose {
+            if !loose.packages.is_empty()
+                && !loose
+                    .packages
+                    .iter()
+                    .any(|p| packages.contains(&p.as_str()))
+            {
+                continue;
+            }
+            let Some(matcher) = Matcher::read(&loose.arg) else {
+                problems.push(format!(
+                    "`test({})` cannot be judged against the {kind} tests: write it as a literal, \
+                     `test(text)`, `test(/text/)` or `test(/^text/)`, or `test(=name)`: {filter}",
+                    loose.arg
+                ));
+                continue;
+            };
+            for (file, t) in wanted {
+                let in_package = loose.packages.is_empty()
+                    || homes
+                        .iter()
+                        .find(|(name, _)| name == t)
+                        .is_none_or(|(_, home)| loose.packages.contains(home));
+                let in_programs = loose.programs.is_empty()
+                    || file
+                        .is_none_or(|f| loose.programs.iter().any(|p| p == f || p == ONE_PROGRAM));
+                let whole = file.map(|f| format!("{f}::{t}"));
+                if in_package
+                    && in_programs
+                    && (matcher.takes(t) || whole.as_deref().is_some_and(|w| matcher.takes(w)))
+                {
+                    problems.push(format!(
+                        "{t} is in timing by `test({})`: {filter}",
+                        loose.arg
+                    ));
+                }
             }
         }
         for whole in &s.wholes {
@@ -994,6 +1113,18 @@ fn deadline_split_problems(config: &toml::Value) -> Vec<String> {
         .iter()
         .flat_map(|f| exact(f, "package(="))
         .collect();
+    let homes: Vec<(String, String)> = deadline
+        .iter()
+        .filter_map(|f| match exact(f, "package(=")[..] {
+            [package] => Some((package, f)),
+            _ => None,
+        })
+        .flat_map(|(package, f)| {
+            placed_tests(f)
+                .into_iter()
+                .map(move |(_, name)| (name, package.to_owned()))
+        })
+        .collect();
     let timing = members(config, "timing");
     for filter in &timing {
         let s = selection(filter);
@@ -1006,6 +1137,7 @@ fn deadline_split_problems(config: &toml::Value) -> Vec<String> {
         &timing,
         &DEADLINE_TESTS,
         &deadline_packages,
+        &homes,
         "deadline",
     ));
     let timing_suites: Vec<String> = timing
@@ -1057,6 +1189,7 @@ fn round_ratchet_problems(config: &toml::Value) -> Vec<String> {
         &members(config, "timing"),
         &ROUND_RATCHETS,
         &[ROUND_RATCHET_PACKAGE],
+        &ROUND_RATCHETS.map(|(_, name)| (name.to_owned(), ROUND_RATCHET_PACKAGE.to_owned())),
         "round ratchet",
     )
 }
@@ -1079,6 +1212,7 @@ fn the_board_write_ratchets_run_in_every_round() {
          & test(=board_size_budget::each_board_write_stays_within_its_byte_and_row_budget)",
         "package(=hylla-work) & kind(test)",
         "binary(=it)",
+        "package(=hylla-work) & test(/each_board_write/)",
     ] {
         let problems = round_ratchet_problems(&with_timing(config.clone(), filter));
         assert!(
@@ -1153,6 +1287,43 @@ fn a_whole_program_in_timing_is_named_however_it_is_written() {
             "binary(=hardening) & not test(=a) | test(=b)",
             "hardening holds a deadline test",
         ),
+        // A loose `test(…)` takes every name it matches: a regex holds its text, `^` starts it.
+        (
+            "package(=hylla-work) & kind(lib) & test(/tests::/)",
+            "tests::land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared is in timing",
+        ),
+        (
+            "package(=hylla-runtime) & kind(lib) & test(/^agent_start::tests::a_stop/)",
+            "a_stop_through_the_handle_ends_the_agent_and_leaves_no_process is in timing",
+        ),
+        // nextest's default `test(text)` and `~text` hold the text too.
+        (
+            "package(=hylla-work) & kind(lib) & test(land_forward)",
+            "land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared is in timing",
+        ),
+        (
+            "package(=xtask) & test(~writes_nothing_before)",
+            "a_child_that_writes_nothing_before_the_deadline_fails_as_no_output_before_deadline is in timing",
+        ),
+        // A whole regex name, read as `binary(…)` reads one.
+        (
+            "package(=hylla-sessions) & binary(=daemon) \
+             & test(/^a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang$/)",
+            "a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang is in timing",
+        ),
+        // A test of a module of `it` matched by its whole name, with no program named.
+        (
+            "package(=hylla-sessions) & test(/^hardening::a_first/)",
+            "a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout is in timing",
+        ),
+        // A regex with more than a literal, or a glob, cannot be judged, whatever it matches.
+        (
+            "package(=hylla-work) & kind(lib) & test(/^(cost|tests)::/)",
+            "cannot be judged",
+        ),
+        ("kind(lib) & test(/cost_tests::.*/)", "cannot be judged"),
+        ("kind(lib) & test(/cost_tests::$/)", "cannot be judged"),
+        ("package(=hylla-work) & test(#*cost*)", "cannot be judged"),
     ] {
         let problems = deadline_split_problems(&with_timing(config.clone(), filter));
         assert!(
@@ -1168,6 +1339,18 @@ fn a_whole_program_in_timing_is_named_however_it_is_written() {
         "package(=hylla-cli) & (binary(=x) | binary(=it))",
         "package(=hylla-cli) & kind(test)",
         "binary(=hardening) & (test(=a) | test(=b))",
+        // Two live loose forms: one in a package with no deadline test, one in a package with
+        // one that it does not match.
+        "package(=hylla-fe-api) & kind(lib) & (test(/cost_tests::/) | test(/phone_check_measure::/))",
+        "package(=hylla-work) & kind(lib) & test(/write_cost_tests::/)",
+        // A loose test matches only the deadline tests of its own package.
+        "package(=hylla-work) & kind(lib) & test(/agent_start::tests::/)",
+        // A regex no judge reads, in a package with no deadline test.
+        "package(=hylla-mcp) & kind(lib) & test(/^(a|b)::/)",
+        // A loose test in a program that holds no deadline test of a test file.
+        "package(=hylla-sessions) & binary(=daemon) & test(/open_timeout/)",
+        // A loose test after `not` takes nothing.
+        "package(=hylla-sessions) & binary(=hardening) & test(=x) & not test(/open_timeout/)",
     ] {
         let problems = deadline_split_problems(&with_timing(config.clone(), filter));
         assert!(problems.is_empty(), "{filter}: {problems:?}");
@@ -1201,7 +1384,6 @@ const MOVES: [(&str, &[(&str, &str)]); 3] = [
                 "binary(=daemon) & test(=a_dead_daemon",
                 "binary(=it) & test(=daemon::a_dead_daemon",
             ),
-            ("| binary(=break)", "| (binary(=it) & test(/^r#break::/))"),
         ],
     ),
     (
@@ -1293,7 +1475,6 @@ filter = '''package(=hylla-sessions) & (
         | test(=a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
     ))
     | (binary(=daemon) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang))
-    | binary(=break)
 )'''
 test-group = 'deadline'
 "#,
@@ -1303,7 +1484,6 @@ filter = '''package(=hylla-sessions) & binary(=it) & (
     test(=hardening::a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout)
     | test(=hardening::a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
     | test(=daemon::a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang)
-    | test(/^r#break::/)
 )'''
 test-group = 'deadline'
 "#,
