@@ -2901,8 +2901,9 @@ mod tests {
     }
 
     // ---- fake-harness AgentSpawner: a REAL subprocess echoing scripted NDJSON
-    // (`sh -c` that sleeps then `printf`s a `{"output": …}` line), never a mock
-    // object. Counts spawns + tracks peak concurrency + records every request. ----
+    // (`sh -c` that sleeps then `printf`s a `{"output": …}` line), or a step the
+    // test holds and releases, never a mock object. Counts spawns + tracks peak
+    // concurrency + records every request. ----
 
     /// Scripted behavior for one spawn, chosen per request.
     #[derive(Clone)]
@@ -2917,6 +2918,62 @@ mod tests {
         Fail,
         /// A terminal promoted failure carrying an audit run id (AC3 failure leg).
         FailAudit(String),
+        /// Count in as started, then wait until the test releases the step through its
+        /// [`Hold`] (then succeed with the value) or the run is cancelled (then fail, as a
+        /// reaped agent does). The test, never the clock, decides when the step ends.
+        Held(Value, Hold),
+    }
+
+    /// Bound on every wait of a test that drives held steps or reads live events: reached only
+    /// when the behaviour under test is broken, so a broken run fails instead of hanging.
+    const HOLD_WAIT: Duration = Duration::from_secs(20);
+
+    /// The test's side of [`Behavior::Held`]: it sees how many held steps started and
+    /// releases them.
+    #[derive(Clone)]
+    struct Hold {
+        started: Arc<watch::Sender<usize>>,
+        release: Arc<Semaphore>,
+    }
+
+    impl Hold {
+        fn new() -> Self {
+            Self {
+                started: Arc::new(watch::channel(0).0),
+                release: Arc::new(Semaphore::new(0)),
+            }
+        }
+
+        /// Wait until `n` held steps have started.
+        async fn started(&self, n: usize) {
+            let mut seen = self.started.subscribe();
+            let reached = tokio::time::timeout(HOLD_WAIT, seen.wait_for(|s| *s >= n)).await;
+            let reached = reached.unwrap_or_else(|_| panic!("{n} held steps not started"));
+            drop(reached.expect("the hold keeps its sender"));
+        }
+
+        /// Let `n` held steps go on.
+        fn release(&self, n: usize) {
+            self.release.add_permits(n);
+        }
+    }
+
+    /// Wait until `n` live events named `name` have arrived on `live`.
+    async fn await_events(
+        live: &mut tokio::sync::broadcast::Receiver<Event>,
+        name: EventName,
+        n: usize,
+    ) {
+        let mut seen = 0;
+        while seen < n {
+            let event = tokio::time::timeout(HOLD_WAIT, live.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{seen} of {n} {name:?} events arrived"))
+                .expect("live event stream");
+            if event.name == name {
+                seen += 1;
+            }
+        }
     }
 
     struct FakeHarness {
@@ -2960,7 +3017,7 @@ mod tests {
         fn spawn(
             &self,
             req: AgentSpawnRequest,
-            _cancel: CancelToken,
+            cancel: CancelToken,
         ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
             let behavior = (self.decide)(&req);
             let spawns = self.spawns.clone();
@@ -2993,6 +3050,27 @@ mod tests {
                             "subprocess exit {:?}",
                             out.status.code()
                         )))
+                    }
+                    Behavior::Held(output, hold) => {
+                        spawns.fetch_add(1, Ordering::SeqCst);
+                        let n = live.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_live.fetch_max(n, Ordering::SeqCst);
+                        hold.started.send_modify(|s| *s += 1);
+                        let released = tokio::select! {
+                            permit = hold.release.acquire() => {
+                                permit.expect("the hold never closes").forget();
+                                true
+                            }
+                            () = cancel.cancelled() => false,
+                        };
+                        live.fetch_sub(1, Ordering::SeqCst);
+                        if !released {
+                            return Err(AgentSpawnError::Failed("reaped on cancel".into()));
+                        }
+                        Ok(AgentOutcome {
+                            output,
+                            audit_run_id: None,
+                        })
                     }
                     Behavior::Ok(output, sleep_ms) => {
                         spawns.fetch_add(1, Ordering::SeqCst);
@@ -3222,16 +3300,28 @@ mod tests {
             },
         );
 
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 200));
+        // Every step is held until the test releases it, so the two steps the cap admits are
+        // in flight together on any machine.
+        let hold = Hold::new();
+        let held = hold.clone();
+        let fake = FakeHarness::new(move |_| Behavior::Held(json!({ "v": 1 }), held.clone()));
         let spawns = fake.spawns.clone();
         let max_live = fake.max_live.clone();
 
         let (_tmp, cache) = cache_dir();
-        let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
-        let report = engine
-            .run(spec("run-fanout", d), CancelToken::new())
-            .await
-            .expect("run");
+        let emitter = emitter().await;
+        let mut live = emitter.subscribe();
+        let engine = Engine::new(fake, cache, emitter, 2, RetryPolicy::none());
+        let run = engine.run(spec("run-fanout", d), CancelToken::new());
+        let drive = async {
+            // Two steps are held and all five have started: the other three wait on the cap
+            // while the first two cannot end.
+            hold.started(2).await;
+            await_events(&mut live, EventName::StepStarted, 5).await;
+            hold.release(5);
+        };
+        let (report, ()) = tokio::join!(run, drive);
+        let report = report.expect("run");
 
         assert_eq!(report.status, RunStatus::Completed);
         assert_eq!(spawns.load(Ordering::SeqCst), 5, "every step spawned once");
@@ -5021,8 +5111,8 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_stops_the_run() {
-        // Long-running steps; cancel mid-flight → run reports Cancelled and drains
-        // (join-all-only, no orphaned tasks).
+        // Four held steps; cancel while all four are in flight → the run reports Cancelled and
+        // drains (join-all-only, no orphaned tasks). A held step ends only on the cancel.
         let (_tmp, cache) = cache_dir();
         let nodes: Vec<Node> = (0..4)
             .map(|i| agent(&format!("s{i}"), "enrichment", Inputs::new()))
@@ -5034,15 +5124,26 @@ mod tests {
                 edges: vec![],
             },
         );
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 1500));
+        let hold = Hold::new();
+        let held = hold.clone();
+        let fake = FakeHarness::new(move |_| Behavior::Held(json!({ "v": 1 }), held.clone()));
+        let spawns = fake.spawns.clone();
+        let live = fake.live.clone();
         let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
         let cancel = CancelToken::new();
-        let c2 = cancel.clone();
-        let handle = tokio::spawn(async move { engine.run(spec("run-cancel", d), c2).await });
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        cancel.cancel();
-        let r = handle.await.expect("join").expect("run");
-        assert_eq!(r.status, RunStatus::Cancelled);
+        let run = engine.run(spec("run-cancel", d), cancel.clone());
+        let drive = async {
+            hold.started(4).await;
+            cancel.cancel();
+        };
+        let (r, ()) = tokio::join!(run, drive);
+        assert_eq!(r.expect("run").status, RunStatus::Cancelled);
+        assert_eq!(spawns.load(Ordering::SeqCst), 4, "every step was in flight");
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            0,
+            "every in-flight step returned before the run did"
+        );
     }
 
     #[tokio::test]
@@ -5106,7 +5207,8 @@ mod tests {
     async fn cancel_aborts_retry_backoff_promptly() {
         // A retrying step in its backoff sleep must abort on cancel at once, not
         // stall the whole run up to `max_backoff_ms` (every task
-        // cancellable). Always-fail spawn + 5s backoff; cancel at ~100ms.
+        // cancellable). Always-fail spawn + 5s backoff; cancel once the step is
+        // retrying, so the cancel lands in the backoff.
         let (_tmp, cache) = cache_dir();
         let d = def(
             "wf-cancel-backoff",
@@ -5116,10 +5218,12 @@ mod tests {
             },
         );
         let fake = FakeHarness::new(|_| Behavior::Fail);
+        let emitter = emitter().await;
+        let mut live = emitter.subscribe();
         let engine = Engine::new(
             fake,
             cache,
-            emitter().await,
+            emitter,
             2,
             RetryPolicy {
                 max_retries: 5,
@@ -5129,18 +5233,17 @@ mod tests {
         );
         let cancel = CancelToken::new();
         let c2 = cancel.clone();
-        let start = std::time::Instant::now();
         let handle =
             tokio::spawn(async move { engine.run(spec("run-cancel-backoff", d), c2).await });
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        await_events(&mut live, EventName::StepRetrying, 1).await;
         cancel.cancel();
-        let r = handle.await.expect("join").expect("run");
-        let elapsed = start.elapsed();
+        // Far below the 5s backoff: a backoff that ignores the cancel fails here.
+        let r = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("the cancel ended the 5s backoff at once")
+            .expect("join")
+            .expect("run");
         assert_eq!(r.status, RunStatus::Cancelled);
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "cancel raced the 5s backoff but run took {elapsed:?}"
-        );
     }
 
     #[tokio::test]
@@ -5172,10 +5275,11 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_while_queued_on_permit_never_spawns() {
-        // cap=1 + two 600ms steps: one holds the only permit + runs, the other
-        // BLOCKS on `acquire_owned`. Cancel at 100ms. The queued step must abort
-        // WITHOUT spawning — pre-fix it woke on the freed permit and launched a
-        // real agent AFTER cancel (spends tokens + writes audit rows).
+        // cap=1 + two held steps: one holds the only permit + runs, the other
+        // BLOCKS on `acquire_owned`. Cancel once both have started; the held step
+        // ends only on that cancel, so its permit frees after it. The queued step
+        // must abort WITHOUT spawning — pre-fix it woke on the freed permit and
+        // launched a real agent AFTER cancel (spends tokens + writes audit rows).
         let (_tmp, cache) = cache_dir();
         let db = SettingsDb::open_in_memory().await.expect("db");
         let emitter = Arc::new(EventEmitter::new(db, 4096));
@@ -5189,16 +5293,21 @@ mod tests {
                 edges: vec![],
             },
         );
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 600));
+        let hold = Hold::new();
+        let held = hold.clone();
+        let fake = FakeHarness::new(move |_| Behavior::Held(json!({ "v": 1 }), held.clone()));
         let spawns = fake.spawns.clone();
+        let mut live = emitter.subscribe();
         let engine = Engine::new(fake, cache, emitter.clone(), 1, RetryPolicy::none());
         let cancel = CancelToken::new();
-        let c2 = cancel.clone();
-        let handle =
-            tokio::spawn(async move { engine.run(spec("run-cancel-permit", d), c2).await });
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        cancel.cancel();
-        let r = handle.await.expect("join").expect("run");
+        let run = engine.run(spec("run-cancel-permit", d), cancel.clone());
+        let drive = async {
+            hold.started(1).await;
+            await_events(&mut live, EventName::StepStarted, 2).await;
+            cancel.cancel();
+        };
+        let (r, ()) = tokio::join!(run, drive);
+        let r = r.expect("run");
         assert_eq!(r.status, RunStatus::Cancelled);
         // Exactly ONE step ever reached the spawner (the permit holder); the
         // queued sibling never spawned post-cancel.
