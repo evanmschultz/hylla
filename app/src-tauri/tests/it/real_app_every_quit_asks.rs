@@ -65,6 +65,26 @@ impl QuitFixture {
         path.into()
     }
 
+    /// Ends the daemon of a launch before the app is launched again on this
+    /// data dir, with the proof [`Self::finish_with`] asks for, and clears
+    /// that launch's proof, so the next launch's daemon is proved by its own.
+    /// A relaunch puts a new file at the wrapper's daemon program, and the app
+    /// moves a daemon still running the older file to it, as after an update:
+    /// the daemon it moves to is started by the one it replaces, never by a
+    /// launch, and no launch proof could name it.
+    fn between_launches(
+        &self,
+        checked_exit: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        checked_exit(&self.data)?;
+        let lock =
+            std::fs::File::open(self.lock_path()).map_err(|e| format!("open daemon lock: {e}"))?;
+        lock.try_lock()
+            .map_err(|e| format!("successor not ruled out: {e}"))?;
+        std::fs::remove_file(self.data.join("quit-daemon.birth"))
+            .map_err(|e| format!("clear the first launch's proof: {e}"))
+    }
+
     fn finish(self, checked_exit: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
         self.finish_with(checked_exit, || {})
     }
@@ -329,6 +349,59 @@ fn quit_fixture_retains_on_exit_timeout() {
         }
     }
     assert_eq!(retained, (true, true));
+}
+
+/// An instance that has ended but is not yet reaped is a zombie: it has no
+/// task, so its identity cannot be read, while `kill(pid, 0)` still succeeds.
+/// It has ended all the same, and a fixture waiting for its exit must say so.
+#[test]
+fn an_ended_unreaped_instance_is_absent() {
+    use real_app::background::{instance_present, token_of};
+    let mut child = std::process::Command::new("/bin/cat")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("start cat");
+    let pid = child.id();
+    let token = token_of(pid).expect("a live child's token");
+    assert!(instance_present(&token).expect("a live child is readable"));
+    drop(child.stdin.take());
+    // SAFETY: `info` is a whole siginfo_t on this stack, written by the call.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // Waits for cat's exit and leaves it unreaped.
+    // SAFETY: `pid` is this test's own child and `info` is writable.
+    let waited = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT,
+        )
+    };
+    assert_eq!(waited, 0, "waitid: {}", std::io::Error::last_os_error());
+    let unreaped = instance_present(&token).map_err(|e| e.to_string());
+    child.wait().expect("reap cat");
+    let reaped = instance_present(&token).map_err(|e| e.to_string());
+    assert_eq!((unreaped, reaped), (Ok(false), Ok(false)));
+}
+
+/// What the process table says of a pid whose identity cannot be read.
+#[test]
+fn an_unreadable_pid_is_judged_by_its_process_state() {
+    use real_app::background::present_by_stat;
+    for (stat, expected) in [
+        ("", Some(false)),
+        ("\n", Some(false)),
+        ("Z\n", Some(false)),
+        ("Z+\n", Some(false)),
+        ("RE\n", Some(true)),
+        ("SEs\n", Some(true)),
+        ("Ss\n", None),
+        ("R+\n", None),
+        ("U\n", None),
+    ] {
+        assert_eq!(present_by_stat(stat), expected, "ps said {stat:?}");
+    }
 }
 
 fn socket_address(socket: &Path) -> std::io::Result<SocketAddr> {
@@ -777,6 +850,9 @@ async fn real_app_quit_keeps_a_sidebar_choice_before_its_debounce() {
     let mut before = app.end().await;
     before.confirm_quit_app_exit(false).expect("first app exit");
     before.pid = None;
+    fixture
+        .between_launches(stop_daemon)
+        .expect("first launch's daemon ended before the relaunch");
     let again = RealApp::relaunch(&bin, data, before).await;
     armed(&again).await;
     assert_eq!(

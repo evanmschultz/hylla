@@ -819,9 +819,41 @@ pub fn instance_present(token: &Token) -> std::io::Result<bool> {
         }
         return Err(err);
     }
+    // An instance that is ending, or has ended and is not yet reaped, has no
+    // task to read, and kill still finds it: the process table says which.
+    if let Some(present) = ps_stat(pid).as_deref().and_then(present_by_stat) {
+        return Ok(present);
+    }
     Err(std::io::Error::other(
         "pid exists but its instance identity is unreadable",
     ))
+}
+
+/// What `ps -o stat=` printed for `pid`, empty when no process has it now
+/// (`ps` then ends 1 and says nothing); `None` for any other failure.
+#[cfg(target_os = "macos")]
+fn ps_stat(pid: libc::c_int) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let none_there = out.status.code() == Some(1) && out.stdout.is_empty() && out.stderr.is_empty();
+    (out.status.success() || none_there).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Whether the instance a pid held is still present, from what `ps -o stat=`
+/// said of that pid once its identity could not be read: `None` when that
+/// does not settle it. No process there, or a zombie (`Z`), holds the pid,
+/// so the instance is gone. One trying to exit (`E`) is still there.
+pub fn present_by_stat(stat: &str) -> Option<bool> {
+    let stat = stat.trim();
+    if stat.is_empty() || stat.starts_with('Z') {
+        Some(false)
+    } else if stat.contains('E') {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 #[cfg(target_os = "macos")]
