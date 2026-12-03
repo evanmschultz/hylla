@@ -140,6 +140,12 @@ fn prepare_new_lane(repo: &Repo, branch: &str, path: &Utf8Path) -> Result<()> {
         .and_then(|l| l.branch.clone())
         .ok_or_else(|| Error::Failed("the main checkout has no branch".into()))?;
     wt.copy_ignored(&from, branch)?;
+    if !repo.main.join(".worktreeinclude").is_file() {
+        eprintln!(
+            "lane: warning: {} has no .worktreeinclude, so worktrunk copied nothing: the new lane has no node_modules or other ignored files",
+            repo.main
+        );
+    }
     Ok(())
 }
 

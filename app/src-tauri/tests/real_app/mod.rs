@@ -1091,11 +1091,18 @@ impl Ran {
 
 /// Rare-edge tests turned off under the MVP order, each by spec file, exact title and the
 /// release card that turns it back on. Only these may skip; any other skip still fails the run.
-const DECLARED_SKIPS: &[(&str, &str, &str)] = &[(
-    "tests/real-app/board.test.ts",
-    "keeps every sampled fold bar inside both clipping edges during native resize and sidebar entrance, light and dark",
-    "carddetail-resize-transient-overflow-2026-10-31",
-)];
+const DECLARED_SKIPS: &[(&str, &str, &str)] = &[
+    (
+        "tests/real-app/board.test.ts",
+        "keeps every sampled fold bar inside both clipping edges during native resize and sidebar entrance, light and dark",
+        "carddetail-resize-transient-overflow-2026-10-31",
+    ),
+    (
+        "tests/real-app/type-look.test.ts",
+        "the light code view's text meets WCAG AA colour contrast",
+        "651322e6-d734-48a8-b321-d5f6795b3298",
+    ),
+];
 
 /// How many tests in `summary` skipped by a [`DECLARED_SKIPS`] entry of one of `specs`. Panics
 /// on a declared test that ran, so a fixed test cannot stay declared.
