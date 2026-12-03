@@ -310,6 +310,7 @@ jobs:
                   plan_code+='|xtask/src/self_ingest_shape\.rs$'
                   plan_code+='|xtask/src/stand_ins\.rs$'
                   plan_code+='|xtask/src/tauri_crates\.rs$|xtask/src/test_doubles_guard\.rs$'
+                  plan_code+='|xtask/src/test_apps_left\.rs$'
                   plan_code+='|xtask/src/tree_leaks\.rs$|xtask/src/ts_imports\.rs$'
                   plan_code+='|xtask/src/version_bump\.rs$'
                   plan_code+=')'
