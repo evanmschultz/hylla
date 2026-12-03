@@ -409,21 +409,26 @@ export function NodeDetailPanel({
       <KeyHint>F</KeyHint>
     </button>
   );
-  // The phone has no checkout to open a file from, so it offers no source.
-  const sourceButton = openSource !== null && !isPhoneBuild() && (
-    <Button
-      type="button"
-      variant="outline"
-      size={touch ? "touch" : "sm"}
-      onClick={openSourceOf}
-      disabled={note?.refused === true}
-      aria-label="Open source in the editor"
-      className={touchClass(touch)}
-      data-testid="node-detail-open-source"
-    >
-      Open source
-    </Button>
-  );
+  // Only the detail read for this selection: the last node's never shows.
+  const shown = status === "ready" && detailFor === selection ? detail : null;
+  // The phone has no checkout to open a file from, so it offers no source; a
+  // node that is part of no file has none to open.
+  const sourceButton = openSource !== null &&
+    !isPhoneBuild() &&
+    shown?.node.core.locator !== null && (
+      <Button
+        type="button"
+        variant="outline"
+        size={touch ? "touch" : "sm"}
+        onClick={openSourceOf}
+        disabled={note?.refused === true}
+        aria-label="Open source in the editor"
+        className={touchClass(touch)}
+        data-testid="node-detail-open-source"
+      >
+        Open source
+      </Button>
+    );
   const notes = (
     <>
       {pinned && (
@@ -454,8 +459,6 @@ export function NodeDetailPanel({
       )}
     </>
   );
-  // Only the detail read for this selection: the last node's never shows.
-  const shown = status === "ready" && detailFor === selection ? detail : null;
   const title = nodeTitle(shown?.node.core.name || listedName, selection);
 
   return (

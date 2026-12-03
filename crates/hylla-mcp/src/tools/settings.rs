@@ -611,6 +611,12 @@ pub struct BoardQueueDto {
     pub eligible_columns: Vec<String>,
     /// Columns that release dependent work.
     pub released_columns: Vec<String>,
+    /// The column a card enters once a release leaves one of its rows waiting on nothing
+    /// open: "cards that were blocked move into running the moment the blocking card is
+    /// moved to done". When given, one of `eligible_columns` and none of `released_columns`.
+    /// Absent: the queue moves no card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves_into: Option<String>,
     /// Whole seconds without a signal before an owner counts as quiet.
     pub quiet_seconds: u32,
     /// Whole seconds between a channel serve's looks for work its session is owed.
@@ -660,6 +666,7 @@ impl From<BoardQueueDto> for hylla_settings::BoardQueue {
             states,
             eligible_columns,
             released_columns,
+            moves_into,
             quiet_seconds,
             owed_check_seconds,
             triggers,
@@ -681,6 +688,7 @@ impl From<BoardQueueDto> for hylla_settings::BoardQueue {
                 .collect(),
             eligible_columns,
             released_columns,
+            moves_into,
             quiet_seconds,
             owed_check_seconds,
             triggers: triggers
@@ -706,6 +714,7 @@ impl From<hylla_settings::BoardQueue> for BoardQueueDto {
             states,
             eligible_columns,
             released_columns,
+            moves_into,
             quiet_seconds,
             owed_check_seconds,
             triggers,
@@ -727,6 +736,7 @@ impl From<hylla_settings::BoardQueue> for BoardQueueDto {
                 .collect(),
             eligible_columns,
             released_columns,
+            moves_into,
             quiet_seconds,
             owed_check_seconds,
             triggers: triggers
@@ -1026,7 +1036,7 @@ impl HyllaServer {
     /// Replaces the whole board queue declaration (orch-only).
     #[tool(
         name = "hylla_settings_board_queue_set",
-        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under a name the current holds_by matches may ask; the person still decides. holds_by is one name, or a list of name patterns such as orch{n}, where {n} stands for a whole number from 1 with no leading zero. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again."
+        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, moves_into, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. moves_into is the column a card enters once a release leaves one of its rows waiting on nothing open, as in \"cards that were blocked move into running the moment the blocking card is moved to done\"; when given, it must be one of eligible_columns and none of released_columns; absent: the queue moves no card. Only a serve started with --board-channel under a name the current holds_by matches may ask; the person still decides. holds_by is one name, or a list of name patterns such as orch{n}, where {n} stands for a whole number from 1 with no leading zero. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again."
     )]
     async fn hylla_settings_board_queue_set_tool(
         &self,
@@ -1833,6 +1843,9 @@ mod tests {
         let dto: BoardQueueDto = serde_json::from_value(value.clone()).expect("whole row");
         assert_eq!(serde_json::to_value(dto).expect("JSON"), value);
         for name in value.as_object().expect("object").keys() {
+            if name == "moves_into" {
+                continue;
+            }
             let mut missing = value.clone();
             missing.as_object_mut().expect("object").remove(name);
             assert!(
@@ -1840,6 +1853,14 @@ mod tests {
                 "{name}"
             );
         }
+        // Absent in, absent out: a row set without `moves_into` shows without it.
+        let mut without = value.clone();
+        let object = without.as_object_mut().expect("object");
+        object.remove("moves_into");
+        let dto: BoardQueueDto = serde_json::from_value(without.clone()).expect("no column");
+        assert_eq!(dto.moves_into, None);
+        let shown = BoardQueueDto::from(hylla_settings::BoardQueue::from(dto));
+        assert_eq!(serde_json::to_value(shown).expect("JSON"), without);
         let mut unknown = value;
         unknown["typo"] = serde_json::json!(true);
         assert!(serde_json::from_value::<BoardQueueDto>(unknown).is_err());

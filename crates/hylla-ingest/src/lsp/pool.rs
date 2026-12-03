@@ -550,13 +550,16 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::lsp::detect::{DetectedServer, ServerCandidate};
+    use crate::lsp::detect::DetectedServer;
     use crate::source::SourceTree;
 
-    fn rust_analyzer() -> Vec<DetectedServer> {
+    /// The scripted server as the declared command: these tests prove what
+    /// the pool keeps, reuses, restarts and reaps, which any process that
+    /// answers the handshake shows.
+    fn scripted() -> Vec<DetectedServer> {
         vec![DetectedServer {
             language: "rust".to_owned(),
-            server: ServerCandidate::new("rust-analyzer", Vec::new()),
+            server: crate::testing::loading_server_candidate(&["0".to_owned()]),
         }]
     }
 
@@ -668,7 +671,7 @@ mod tests {
             key(root, branch),
             &source,
             base,
-            &rust_analyzer(),
+            &scripted(),
             bounds(),
             policy,
             &ProjectDirs::new(),
@@ -736,7 +739,7 @@ mod tests {
                     key(&root, "main"),
                     &source,
                     &base,
-                    &rust_analyzer(),
+                    &scripted(),
                     bounds(),
                     keep(Duration::from_secs(60), 4),
                     &ProjectDirs::new(),
@@ -766,7 +769,7 @@ mod tests {
                 .await
                 .expect("warm idle entry holds no run sender");
             for outcome in outcomes {
-                outcome.output.expect("real server hover");
+                outcome.output.expect("server hover");
             }
             let events: Vec<serde_json::Value> = std::fs::read_to_string(&path)
                 .expect("trace")
@@ -868,7 +871,7 @@ mod tests {
         restart_on: &[&str],
     ) -> SessionLease {
         let source = SourceTree::open(root, "feature").expect("open branch");
-        let mut detected = rust_analyzer();
+        let mut detected = scripted();
         detected[0].server.restart_on = restart_on.iter().map(|s| (*s).to_owned()).collect();
         pool.acquire(
             key(root, "feature"),
@@ -1116,7 +1119,7 @@ mod tests {
                 key(&root, "main"),
                 &source,
                 &base,
-                &rust_analyzer(),
+                &scripted(),
                 bounds(),
                 policy,
                 &ProjectDirs::new(),

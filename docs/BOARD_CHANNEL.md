@@ -263,6 +263,82 @@ row. The read shows the change at once.
 - A row told before its column went private keeps its offer, so it gets no second line.
   `hylla_board_next` shows it, and only a read tells the session.
 
+## Freed cards
+
+When a release leaves a row waiting on nothing open, the same write moves that row's
+card into the `moves_into` column of `board.queue`. The shipped row says `running`.
+The field is optional: absent, the queue moves no card, and a release only hands the
+freed row over. A row stored without it stays without it.
+
+- It goes under the declared `released` trigger, and is written as `writes_as`.
+- The row waits to start, has an assignee a line can reach, and has a rank. Its card
+  is on the board, not archived, in the agent's sight, and not in a releasing or a
+  settled column (`board.settled`). A card already in `moves_into` stays where it is.
+- A card in a column declared `needs_human` stays there: it waits on the person, and it
+  is his to move once he has answered. Its row is still freed, and its assignee is handed
+  over as if no column were declared.
+- The card arrives on top of the column. Its thread gets one line, "Moved from <from>
+  to <to>: nothing it waits on is open.", sent to no one.
+- Every agent with work on the moved card is handed what it does next, in the same
+  write, by the rule every event uses. An agent busy on other work, or with better
+  ranked free work, gets no line naming the card.
+- A `moves_into` the board does not declare, or one whose cards are the person's alone,
+  moves no card and stops no work. The release, the finish and the move land. The freed
+  rows are handed over where their cards stand, as if no column were declared. A move's
+  outcome (`queue_warning` of `hylla_card_move`) and a finishing write's outcome
+  (`queue_warning` of `hylla_assignment_set` and `hylla_assignment_report`) warn of it,
+  naming the setting and the column, when a row waiting to start was freed by it: one that
+  waits on the moved card or on a duty on it, or on the row the write finished, not finished
+  before. A ticket's move into `moves_into` warns when a row waiting to start stands under
+  it. The desktop app's move and `hylla board card move` carry the same `queue_warning`. The settings check cannot refuse such a column: it
+  does not read the board's columns.
+- A move that finishes its mover's own duties moves no other card in its own write. The
+  queue's write after it moves what those finishes freed.
+- Only the event that released the node moves a card: a finish, an answer, a delete, a
+  repair, or a move into a releasing column from one that is not. An archive, a restore, or a move
+  between columns that release nothing moves no card, so a card a person moved since
+  stays where he put it. The release of a card never moves that card itself.
+
+## Cards under a card that enters `moves_into`
+
+A card with cards under it is a ticket; the ticket is its whole tree. When a person or an
+agent moves a ticket that is not archived into the `moves_into` column, the move's own
+write moves every free card under it there too, at any depth. When the queue moves a freed
+card there, the same holds in the queue's write.
+
+- A card under it with work on it moves when one of its rows passes the rule for a freed
+  card above. It takes the free cards under it along.
+- A card under it with no work on it only groups others. It stays where it is, and the
+  cards under it are judged the same way. A grouping card that is archived, or in a
+  releasing or settled column such as Done or Deferred, is not looked through: everything
+  under it stays. This holds on a person's or an agent's move of the ticket and on the
+  queue's own move of a freed card alike. A grouping card that cannot be read is passed
+  over the same way: everything under it stays, and the rest of the ticket goes on.
+- Any other card stays, with everything under it: a card whose rows are held, started,
+  blocked or unranked, a card in a `needs_human` column, and a card already in
+  `moves_into`.
+- Each moved card gets the queue's move line, sent to no one: "Moved from <from> to <to>:
+  its ticket moved to <to>." Every agent with work on a
+  moved card is handed what it does next under the `released` event. When a person or an
+  agent moved the ticket, that event names no node: the ticket's new version is made by the
+  same write. The agents with work on the ticket itself hear from the release after the
+  move, which names the ticket.
+- `hylla_card_move` lists the moved cards by id in `entered`, in the order they moved.
+- Moving the cards under it never stops the ticket's own move. When that part fails, as
+  when a card under it changed meanwhile, the ticket moves alone and `queue_warning` of
+  `hylla_card_move` says why the cards under it stayed.
+- A move into any other column, a restore, an archive, a create and a re-parent move no
+  card under it. So does a queue with no `moves_into`, or one whose `triggers` leave out
+  `released`.
+- A move of the ticket costs one read of edges per level of its tree, and one read of the
+  queue's rows when a card is under it.
+- The queue's view of the rows holds the edge above each card it holds, at any depth, so
+  the queue's own move looks through a card with no work on it too. That costs one read of
+  edges per level, and none for a card whose parent the view already holds. When a card it
+  moves has cards under it, it also reads the grouping cards under it that its view does
+  not hold: one read of their rows per level, one more of edges when a run's card is among
+  them, and none for a level without one.
+
 ## Owed work
 
 A channel serve hands its own session the work it is owed: as its channel starts,

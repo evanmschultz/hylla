@@ -786,6 +786,12 @@ impl Scene {
             .expect("declared");
         let names = self.settings.board_names().await.expect("names");
         let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+        let columns = hylla_work::board_columns(&self.settings)
+            .await
+            .expect("columns");
+        let settled = hylla_work::board_settled(&self.settings)
+            .await
+            .expect("settled");
         let mut cascade = Cascade::new();
         hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
         let limits = hylla_work::WorkLimits::resolve(&cascade).expect("limits");
@@ -807,6 +813,8 @@ impl Scene {
                     queue: &queue,
                     sight: &sight,
                     names: &names,
+                    columns: &columns,
+                    settled: &settled,
                 },
                 &[agent.to_owned()],
                 &limits,
@@ -900,6 +908,37 @@ async fn a_failed_push_on_the_persons_route_says_so() {
     assert!(moved.changed, "the move stands");
     assert!(moved.card.queue_push_failed.is_some(), "{moved:?}");
     s.runner.caught_up().await;
+}
+
+/// The person's move says what the queue left undone beside it: a card it freed stays,
+/// since the queue's declared column takes no card.
+/// Red: in `kanban_card_move`, set `queue_warning: None`.
+#[tokio::test]
+async fn the_persons_move_says_what_the_queue_left_undone() {
+    let s = scene().await;
+    let mut queue = hylla_settings::shipped_board_queue().expect("the seed");
+    queue.eligible_columns.push("nowhere".to_owned());
+    queue.moves_into = Some("nowhere".to_owned());
+    s.settings
+        .setting_set(
+            "board.queue",
+            &serde_json::to_value(&queue).expect("the queue"),
+        )
+        .await
+        .expect("write the row");
+    let gate = s
+        .work_on("gate", "backlog", "b-one", None)
+        .await
+        .record
+        .card;
+    s.work_on("waits", "ready", "b-two", Some(&gate)).await;
+
+    let moved = s.moved(gate.as_str(), "done").await;
+    assert!(moved.changed, "the move stands");
+    let warned = moved.queue_warning.clone().expect("a warning");
+    assert!(warned.contains("moves_into"), "{warned}");
+    let text = serde_json::to_string(&moved).expect("json");
+    assert!(text.contains("\"queue_warning\""), "{text}");
 }
 
 /// A settings decision is pushed by the catch-up after its reply has gone, so a

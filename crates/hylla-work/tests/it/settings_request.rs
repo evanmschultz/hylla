@@ -4,13 +4,14 @@
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+use hylla_model::NodeId;
 use hylla_settings::{
     DecidedRequest, SettingsChangeSet, SettingsDb, SettingsDecision, SettingsError, ShownChange,
 };
-use hylla_work::settings_request::{decide, decision_words};
+use hylla_work::settings_request::{DecisionsAhead, decide, decided_column, decision_words};
 use hylla_work::{
-    AskedChange, Author, DeclaredColumns, NewCard, NewQuestion, SettingsApproval, SettingsCall,
-    WorkError, WorkGraph, WorkLimits, WorkNode,
+    AskedChange, Author, CardBoardRead, CardPlace, DeclaredColumns, NewCard, NewQuestion,
+    SettingsApproval, SettingsCall, WorkError, WorkGraph, WorkLimits, WorkNode,
 };
 
 fn cascade() -> Cascade {
@@ -1083,6 +1084,12 @@ async fn held_work(
         .expect("declared");
     let names = w.settings.board_names().await.expect("names");
     let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+    let columns = hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns");
+    let settled = hylla_work::board_settled(&w.settings)
+        .await
+        .expect("settled");
     let row = w
         .work
         .assignment_set(
@@ -1102,6 +1109,8 @@ async fn held_work(
                 queue: &queue,
                 sight: &sight,
                 names: &names,
+                columns: &columns,
+                settled: &settled,
             },
             &[agent.to_owned()],
             &w.limits,
@@ -2351,4 +2360,476 @@ async fn an_empty_change_is_never_asked() {
         matches!(refused, Err(WorkError::NotASettingsRequest { .. })),
         "{refused:?}"
     );
+}
+
+/// A second graph on `w`'s board file, holding no board, so a read of one
+/// card by it reads that card alone.
+async fn fresh_graph(w: &World) -> WorkGraph {
+    let path = Utf8PathBuf::from_path_buf(w.work_db.clone()).expect("utf8 path");
+    WorkGraph::open_at(&path, &cascade())
+        .await
+        .expect("open work graph")
+}
+
+/// A plain connection on `w`'s settings file that writes a row no door
+/// writes, past the checks that keep a door from writing it.
+fn plain_settings(w: &World) -> rusqlite::Connection {
+    let plain =
+        rusqlite::Connection::open(w._dir.path().join("settings.db")).expect("plain connection");
+    plain
+        .pragma_update(None, "ignore_check_constraints", true)
+        .expect("checks off");
+    plain
+}
+
+/// What the whole board's view reads with the decisions of `settings.db`
+/// laid over it, as every screen reads it.
+async fn whole_board_now(w: &World) -> Result<(), WorkError> {
+    let graph = fresh_graph(w).await;
+    let board = graph.board_head().await?;
+    let ahead = DecisionsAhead::read(&graph, &board.head, &w.settings).await?;
+    let mut order = (**board.order()).clone();
+    ahead.reorder(&board.head, &mut order)
+}
+
+/// What a read of the one card `card` reads, with its place and the
+/// decisions of `settings.db`, by a graph that holds no board.
+async fn one_card_now(w: &World, card: &NodeId) -> Result<(), WorkError> {
+    let graph = fresh_graph(w).await;
+    match graph
+        .card_board(card, Some(&w.settings), CardPlace::Counted)
+        .await?
+    {
+        CardBoardRead::Card(_) => Ok(()),
+        CardBoardRead::NotACard | CardBoardRead::Missing => panic!("{card} is a card"),
+    }
+}
+
+/// A card made in `column`, with no request on it.
+async fn card_in_column(w: &World, key: &str, column: &str) -> WorkNode {
+    let columns = hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    w.work
+        .create_card(
+            NewCard {
+                key: format!("card-{key}"),
+                author: who("orch"),
+                title: key.to_owned(),
+                column: column.to_owned(),
+                body: "a card".to_owned(),
+                to: Vec::new(),
+            },
+            &columns,
+        )
+        .await
+        .expect("card")
+}
+
+/// A column that neither asks the person nor takes decided work.
+async fn plain_column(w: &World) -> String {
+    let done = decided_column(&w.settings).await.expect("declared");
+    hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns")
+        .list()
+        .iter()
+        .find(|c| !c.needs_human && c.name != done)
+        .expect("a plain column")
+        .name
+        .clone()
+}
+
+/// Records `settings.db`'s Approve of `question` and nothing on the board:
+/// a decision ahead of the board.
+async fn record_approve(w: &World, question: &WorkNode) {
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+}
+
+/// A second settings request on `card`.
+async fn ask_again_on(w: &World, card: &WorkNode, key: &str) -> WorkNode {
+    let changes = asked_change(
+        &w.settings,
+        &format!("probe.{key}"),
+        serde_json::json!(true),
+    )
+    .await;
+    w.work
+        .ask_settings(
+            &card.id,
+            NewQuestion {
+                key: key.to_owned(),
+                author: who("orch"),
+                title: "Approve changing Probe?".to_owned(),
+                body: "One setting.".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            AskedChange {
+                reason: None,
+                calls: Vec::new(),
+                changes,
+            },
+            &w.limits,
+        )
+        .await
+        .expect("ask")
+}
+
+/// The reads one call of [`DecisionsAhead::read_on_cards`] makes for one card
+/// with a decision on it, while `open` other requests are open on other
+/// cards, every second one decided.
+async fn read_on_cards_turns(open: usize) -> usize {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "asked").await;
+    record_approve(&w, &question).await;
+    for i in 0..open {
+        let (_, other) = ask_on_the_board(&w, &format!("other{i}")).await;
+        if i % 2 == 0 {
+            record_approve(&w, &other).await;
+        }
+    }
+    let head = w.work.head().await.expect("head");
+    let cards = std::collections::BTreeSet::from([card.id.clone()]);
+    w.work.observe_reads(true).expect("reader observer");
+    let ahead = DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &cards)
+        .await
+        .expect("read");
+    let turns = w.work.observe_reads(false).expect("reader observer").len();
+    assert_eq!(
+        ahead.by_question.keys().collect::<Vec<_>>(),
+        vec![&question.id],
+        "{open} open: only the decision on the card"
+    );
+    w.work.observe_reads(true).expect("reader observer");
+    let none = DecisionsAhead::read_on_cards(
+        &w.work,
+        &head,
+        &w.settings,
+        &std::collections::BTreeSet::new(),
+    )
+    .await
+    .expect("read no card");
+    let read = w.work.observe_reads(false).expect("reader observer").len();
+    assert!(none.is_empty(), "{open} open: no card holds no decision");
+    assert_eq!(read, 0, "{open} open: no card asked reads nothing");
+    turns
+}
+
+/// Which card each open request is on costs [`DecisionsAhead::read_on_cards`]
+/// the same reads with one, five or twenty requests open: one read of their
+/// ids and one of the edges that name their cards. Only a decision on one of
+/// the cards asked adds its own reads: its request's row, and its card's
+/// row and recipient removals, three in all; its card is the one the edge
+/// read holds. No card asked reads nothing.
+#[tokio::test]
+async fn read_on_cards_reads_which_card_each_request_is_on_at_once() {
+    let mut seen = Vec::new();
+    for open in [1, 5, 20] {
+        seen.push((open, read_on_cards_turns(open).await));
+    }
+    eprintln!("READ_ON_CARDS_TURNS {seen:?}");
+    let (_, one) = seen[0];
+    for (open, turns) in &seen {
+        assert_eq!(*turns, one, "{open} open requests against one: {seen:?}");
+    }
+    assert_eq!(one, 5, "what the read costs: {seen:?}");
+}
+
+/// Writes a second `on` edge from `request` to `card`, as no door writes it.
+fn add_on_edge(w: &World, request: &NodeId, card: &NodeId) {
+    let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
+    let added = plain
+        .execute(
+            "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
+             relation_kind, algo_provenance, confidence, confidence_tier, veracity, \
+             snapshot_start, snapshot_end, span_ordinal, span_start, span_end) \
+             SELECT scope_kind, artifact_id, branch, from_id, ?2, edge_family, relation_kind, \
+             algo_provenance, confidence, confidence_tier, veracity, snapshot_start, \
+             snapshot_end, span_ordinal, span_start, span_end FROM edges \
+             WHERE from_id = ?1 AND relation_kind = 'on' AND snapshot_end IS NULL",
+            [request.as_str(), card.as_str()],
+        )
+        .expect("write the edge");
+    assert_eq!(added, 1);
+}
+
+/// Points the open `on` edge of `request` at `card`, or removes it with
+/// `None`, as no door writes it.
+fn set_on_edge(w: &World, request: &NodeId, card: Option<&NodeId>) {
+    let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
+    let changed = match card {
+        Some(card) => plain.execute(
+            "UPDATE edges SET to_id = ?2 \
+             WHERE from_id = ?1 AND relation_kind = 'on' AND snapshot_end IS NULL",
+            [request.as_str(), card.as_str()],
+        ),
+        None => plain.execute(
+            "DELETE FROM edges \
+             WHERE from_id = ?1 AND relation_kind = 'on' AND snapshot_end IS NULL",
+            [request.as_str()],
+        ),
+    }
+    .expect("write the edge");
+    assert_eq!(changed, 1);
+}
+
+/// [`DecisionsAhead::read_on_cards`] holds exactly the decisions the whole
+/// read holds on the cards asked, as each request's own edge names its card:
+/// a plain request; two requests on one card; a request with two `on` edges,
+/// asked by the card each names; a request with no `on` edge; a request on an
+/// archived card; an open request with no decision; a card with none; all of
+/// them at once; and no card.
+#[tokio::test]
+async fn read_on_cards_holds_what_the_whole_read_holds_on_its_cards() {
+    let w = world().await;
+    let column = plain_column(&w).await;
+    let (plain, asked) = ask_on_the_board(&w, "plain").await;
+    record_approve(&w, &asked).await;
+    let (twice, first) = ask_on_the_board(&w, "twice").await;
+    record_approve(&w, &first).await;
+    let second = ask_again_on(&w, &twice, "twice-again").await;
+    record_approve(&w, &second).await;
+    let (edged, two_edges) = ask_on_the_board(&w, "two-edges").await;
+    record_approve(&w, &two_edges).await;
+    let named = card_in_column(&w, "named-too", &column).await;
+    add_on_edge(&w, &two_edges.id, &named.id);
+    let (edgeless, no_edge) = ask_on_the_board(&w, "no-edge").await;
+    record_approve(&w, &no_edge).await;
+    set_on_edge(&w, &no_edge.id, None);
+    let (archived, on_archived) = ask_on_the_board(&w, "archived").await;
+    record_approve(&w, &on_archived).await;
+    w.work
+        .archive_card(&archived, who("orch"))
+        .await
+        .expect("archive");
+    let (undecided, _) = ask_on_the_board(&w, "undecided").await;
+    let bare = card_in_column(&w, "bare", &column).await;
+
+    let graph = fresh_graph(&w).await;
+    let head = graph.head().await.expect("head");
+    let whole = DecisionsAhead::read(&graph, &head, &w.settings)
+        .await
+        .expect("the whole read");
+    let each = [
+        &plain, &twice, &edged, &named, &edgeless, &archived, &undecided, &bare,
+    ];
+    let cases: Vec<(&str, Vec<&WorkNode>)> = vec![
+        ("a plain request", vec![&plain]),
+        ("two requests on one card", vec![&twice]),
+        ("a request with two edges, by its first card", vec![&edged]),
+        (
+            "a request with two edges, by the card it adds",
+            vec![&named],
+        ),
+        ("a request with no edge", vec![&edgeless]),
+        ("a request on an archived card", vec![&archived]),
+        ("an open request with no decision", vec![&undecided]),
+        ("a card with no request", vec![&bare]),
+        ("every card at once", each.to_vec()),
+        ("no card", Vec::new()),
+    ];
+    for (name, cards) in cases {
+        let cards: std::collections::BTreeSet<NodeId> =
+            cards.iter().map(|card| card.id.clone()).collect();
+        let read = DecisionsAhead::read_on_cards(&graph, &head, &w.settings, &cards)
+            .await
+            .expect("read on cards");
+        let expected: Vec<String> = whole
+            .by_question
+            .values()
+            .filter(|decided| cards.contains(&decided.card))
+            .map(|decided| format!("{decided:?}"))
+            .collect();
+        let got: Vec<String> = read
+            .by_question
+            .values()
+            .map(|decided| format!("{decided:?}"))
+            .collect();
+        assert_eq!(got, expected, "{name}");
+        let column = if expected.is_empty() {
+            None
+        } else {
+            whole.column.clone()
+        };
+        assert_eq!(read.column, column, "{name}: the decided column");
+    }
+    assert_eq!(whole.by_question.len(), 5, "the whole read's decisions");
+}
+
+/// A request with two `on` edges holds its decision on the card its first
+/// edge names. A card its second edge names, in another column, never reads
+/// that decision on its own: a corrupt one fails the whole board's read and
+/// not this card's.
+#[tokio::test]
+async fn a_card_a_second_edge_names_reads_no_decision_on_the_first() {
+    let w = world().await;
+    let column = plain_column(&w).await;
+    let (first, question) = ask_on_the_board(&w, "two-edges").await;
+    record_approve(&w, &question).await;
+    // Ids are built from keys, and the store reads a request's edges in the
+    // order of the cards' ids: this key sorts after the first card's.
+    let second = card_in_column(&w, "z-second", &column).await;
+    assert!(
+        second.id > first.id,
+        "{} sorts after {}",
+        second.id,
+        first.id
+    );
+    add_on_edge(&w, &question.id, &second.id);
+    let changed = plain_settings(&w)
+        .execute(
+            "UPDATE settings_decisions SET decision = 'garbled' WHERE request = ?1",
+            [question.id.as_str()],
+        )
+        .expect("write the row");
+    assert_eq!(changed, 1);
+
+    assert!(
+        whole_board_now(&w).await.is_err(),
+        "the whole board reads it"
+    );
+    one_card_now(&w, &second.id)
+        .await
+        .expect("the card the second edge names");
+}
+
+/// How a case breaks the decisions of `settings.db`, for
+/// [`one_card_read_fails_only_where_it_reads_what_fails`].
+#[derive(Clone, Copy, Debug)]
+enum Broken {
+    /// The decision row on a card of another column cannot be read.
+    Decision,
+    /// The decided event names no column.
+    NoDecidedColumn,
+    /// The decided event's row cannot be read.
+    DecidedEventRow,
+    /// The decided request's `on` edge names a card with no row.
+    CardWithNoRow,
+}
+
+/// One card's read with the decisions of `settings.db` fails where it reads
+/// what fails, and the whole board's read fails wherever anything does. A
+/// card read alone reads every decision only when it shows in the decided
+/// column or that column is unknown; otherwise a decision about a card of
+/// another column is never read, and cannot fail it.
+#[tokio::test]
+async fn one_card_read_fails_only_where_it_reads_what_fails() {
+    // (case, how it breaks, a decision recorded, (the whole board reads,
+    // a card of a plain column reads, a card of the decided column reads))
+    let cases = [
+        (
+            "a corrupt decision elsewhere",
+            Broken::Decision,
+            true,
+            (false, true, false),
+        ),
+        (
+            "no decided column, a decision elsewhere",
+            Broken::NoDecidedColumn,
+            true,
+            (false, false, false),
+        ),
+        (
+            "no decided column, no decision",
+            Broken::NoDecidedColumn,
+            false,
+            (true, true, true),
+        ),
+        (
+            "an unreadable decided event, a decision elsewhere",
+            Broken::DecidedEventRow,
+            true,
+            (false, false, false),
+        ),
+        (
+            "an unreadable decided event, no decision",
+            Broken::DecidedEventRow,
+            false,
+            (true, true, true),
+        ),
+        (
+            "a decision on a card with no row",
+            Broken::CardWithNoRow,
+            true,
+            (false, true, false),
+        ),
+    ];
+    for (name, broken, decided, expected) in cases {
+        let w = world().await;
+        let column = plain_column(&w).await;
+        let done = decided_column(&w.settings).await.expect("declared");
+        let (_, question) = ask_on_the_board(&w, "elsewhere").await;
+        let plain = card_in_column(&w, "plain", &column).await;
+        let in_done = card_in_column(&w, "in-done", &done).await;
+        if decided {
+            record_approve(&w, &question).await;
+        }
+        let settings = plain_settings(&w);
+        match broken {
+            Broken::Decision => {
+                let changed = settings
+                    .execute(
+                        "UPDATE settings_decisions SET decision = 'garbled' WHERE request = ?1",
+                        [question.id.as_str()],
+                    )
+                    .expect("write the row");
+                assert_eq!(changed, 1, "{name}");
+            }
+            Broken::NoDecidedColumn => {
+                let event = w
+                    .settings
+                    .vocab_event_get(hylla_work::settings_request::DECIDED_EVENT)
+                    .await
+                    .expect("read")
+                    .expect("seeded");
+                w.settings
+                    .vocab_event_declare(&event.name, &event.scope, None)
+                    .await
+                    .expect("undeclare its column");
+            }
+            Broken::DecidedEventRow => {
+                let changed = settings
+                    .execute(
+                        "UPDATE workflow_event_names SET uuid = X'00' WHERE name = ?1",
+                        [hylla_work::settings_request::DECIDED_EVENT],
+                    )
+                    .expect("write the row");
+                assert_eq!(changed, 1, "{name}");
+                assert!(
+                    !matches!(
+                        decided_column(&w.settings).await,
+                        Ok(_) | Err(WorkError::NoDecidedColumn { .. })
+                    ),
+                    "{name}: the event's row cannot be read"
+                );
+            }
+            Broken::CardWithNoRow => {
+                let ghost = w
+                    .work
+                    .id_for(hylla_work::WorkNodeKind::Card, "never-written")
+                    .expect("an id");
+                set_on_edge(&w, &question.id, Some(&ghost));
+            }
+        }
+        let got = (
+            whole_board_now(&w).await.is_ok(),
+            one_card_now(&w, &plain.id).await.is_ok(),
+            one_card_now(&w, &in_done.id).await.is_ok(),
+        );
+        assert_eq!(
+            got, expected,
+            "{name}: (whole board, plain column, decided column)"
+        );
+    }
 }

@@ -483,6 +483,8 @@ async fn duty_on(work: &WorkGraph, config: &Cascade, card: &WorkNode) -> crate::
         .clone();
     let sight = crate::Sight::new(crate::Reader::Agent, BTreeSet::new());
     let names = hylla_settings::BoardNames::default();
+    let columns = crate::BoardColumns::new(["ready", "running", "done"], &BTreeSet::new());
+    let settled = hylla_settings::shipped_board_settled().expect("the seed");
     work.assignment_set(
         crate::AssignmentSet {
             card: card.id.clone(),
@@ -500,6 +502,8 @@ async fn duty_on(work: &WorkGraph, config: &Cascade, card: &WorkNode) -> crate::
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns: &columns,
+            settled: &settled,
         },
         &[],
         &crate::WorkLimits::resolve(config).expect("limits"),

@@ -40,7 +40,8 @@ pub struct CardBoard {
     /// place.
     pub order: Arc<BoardOrder>,
     /// The decisions `settings.db` holds whose answers `work.db` does not
-    /// hold yet; none when no settings were given.
+    /// hold yet; none when no settings were given, or when a card read by its
+    /// id was asked no place.
     pub ahead: DecisionsAhead,
 }
 
@@ -51,8 +52,9 @@ pub enum CardPlace {
     /// of its column, and of the column a pending decision on it moves it to.
     Counted,
     /// Not counted: the reader shows no place. A card read by its id reads no
-    /// other card, and its entry has no position. A card taken from a held
-    /// board keeps the position the board already holds: it costs no read.
+    /// other card and no decision, and its entry has no position. A card taken
+    /// from a held board keeps the position the board already holds: it costs
+    /// no read.
     NotShown,
 }
 
@@ -69,13 +71,17 @@ pub enum CardBoardRead {
 impl WorkGraph {
     /// Card `id` at the latest write and what its board entry is made of.
     /// With `settings`, each decision `settings.db` holds is laid over the
-    /// order, as every screen shows it. The write it was read at is
-    /// [`CardBoard::head`]'s.
+    /// order, as every screen shows it; a card read by its id with no place
+    /// asked shows none. The write it was read at is [`CardBoard::head`]'s.
     ///
     /// # Errors
     /// A malformed row of the card or its thread, a malformed order row, a
-    /// `settings.db` read failure, or storage failure. A failure while the held
-    /// board moves forward drops it, as [`board_head`](Self::board_head) does.
+    /// `settings.db` read failure, or storage failure. A card taken from the
+    /// held board reads every pending decision, so it fails on any as the whole
+    /// board's read does; a card read by its id reads only the decisions that
+    /// can change what it shows, and fails on no other. A failure while the
+    /// held board moves forward drops it, as [`board_head`](Self::board_head)
+    /// does.
     pub async fn card_board(
         &self,
         id: &NodeId,
@@ -130,7 +136,7 @@ impl WorkGraph {
     }
 
     /// Card `id` at `at`, read by its id alone, with the decisions
-    /// `settings` holds laid over it when given.
+    /// `settings` holds laid over it when given and its place is asked.
     async fn card_by_id(
         &self,
         id: &NodeId,
@@ -174,7 +180,7 @@ impl WorkGraph {
         let (ahead, order) = match (place, settings) {
             (CardPlace::Counted, Some(settings)) => {
                 let facts = self.card_facts_of_at(one, at).await?;
-                self.card_place_now(&head, &facts, settings, at).await?
+                self.card_place_now(id, &head, &facts, settings, at).await?
             }
             (CardPlace::Counted, None) => {
                 let facts = self.card_facts_of_at(one, at).await?;
@@ -182,14 +188,7 @@ impl WorkGraph {
                 let order = self.card_place_at(&facts, &ahead, at).await?;
                 (ahead, order)
             }
-            (CardPlace::NotShown, Some(settings)) => {
-                let mut open = OpenRequests::read(self, at).await?;
-                let mut ahead = DecisionsAhead::default();
-                let own = open.take_on(&BTreeSet::from([id.clone()]));
-                ahead.add_requests(self, &head, settings, own).await?;
-                (ahead, BoardOrder::default())
-            }
-            (CardPlace::NotShown, None) => (DecisionsAhead::default(), BoardOrder::default()),
+            (CardPlace::NotShown, _) => (DecisionsAhead::default(), BoardOrder::default()),
         };
         Ok(CardBoardRead::Card(Box::new(CardBoard {
             head,
@@ -199,22 +198,33 @@ impl WorkGraph {
         })))
     }
 
-    /// The decisions `settings` holds that can change what the one card whose
-    /// facts are `card` shows, and its place with them laid over the order. A
+    /// The decisions `settings` holds that can change what the card `id`, whose
+    /// facts are `card`, shows, and its place with them laid over the order. A
     /// decision moves its card from the column it sits in to the decided
     /// column and changes no other column, so three kinds can matter: one on
     /// this card, one on a card of a column it shows in (that card leaves it),
     /// and, when it shows in the decided column, any other (that card enters
     /// above it). Which card each open request is on is read first, ids and
-    /// edges alone; the decisions of the first two kinds are then read, and
-    /// those of the third only when the card shows in the decided column. A
-    /// decided column `settings` cannot name reads them all, so the read fails
-    /// where the whole board's would.
+    /// edges alone: the card its first `on` edge names, as the whole board's
+    /// read places its decision. The decisions of the first two kinds are then
+    /// read, and those of the third only when the card shows in the decided
+    /// column.
+    ///
+    /// So the read fails where the whole board's read fails only on what it
+    /// reads. When the card shows in the decided column, or `settings` cannot
+    /// name that column (none is declared, or its row cannot be read), every
+    /// pending decision is read: the first decided one asks for the column
+    /// again and fails as the whole board's read does, and with none decided
+    /// both reads stand. Otherwise a decision on a card of another column is
+    /// never read: one whose row is corrupt, or whose request's edge names a
+    /// card with no row, fails the whole board's read and not this one.
     ///
     /// # Errors
-    /// As [`DecisionsAhead::read`] and [`card_place_at`](Self::card_place_at).
+    /// As [`DecisionsAhead::read`] and [`card_place_at`](Self::card_place_at),
+    /// for the decisions it reads.
     async fn card_place_now(
         &self,
+        id: &NodeId,
         head: &WorkHead,
         card: &[hylla_storage::WorkCardFacts],
         settings: &SettingsDb,
@@ -222,24 +232,26 @@ impl WorkGraph {
     ) -> Result<(DecisionsAhead, BoardOrder), WorkError> {
         let mut open = OpenRequests::read(self, at).await?;
         let mut ahead = DecisionsAhead::default();
-        let own: BTreeSet<NodeId> = card.iter().map(|fact| fact.id.clone()).collect();
-        let on_card = open.take_on(&own);
+        let mut own = BTreeSet::from([id.clone()]);
+        own.extend(card.iter().map(|fact| fact.id.clone()));
+        let on_card = open.take_first_on(&own);
         ahead.add_requests(self, head, settings, on_card).await?;
         let columns = Self::card_columns(card, &ahead);
         let listed: Vec<String> = columns.iter().cloned().collect();
         let orders = self.card_orders_in_columns_at(&listed, at).await?;
         let beside: BTreeSet<NodeId> = orders.iter().map(|order| order.id.clone()).collect();
-        let on_beside = open.take_on(&beside);
+        let on_beside = open.take_first_on(&beside);
         ahead.add_requests(self, head, settings, on_beside).await?;
         if !open.is_empty() && !columns.is_empty() {
+            // A column `settings` cannot name is unknown, whatever the reason:
+            // every decision is read then, and fails as the whole board's read
+            // fails on it.
             let done = match &ahead.column {
                 Some(done) => Some(done.clone()),
                 None => decided_column(settings).await.ok(),
             };
-            if done.is_none_or(|done| columns.contains(&done)) {
-                let rest = open.take_rest();
-                ahead.add_requests(self, head, settings, rest).await?;
-            }
+            let rest = open.take_rest_shown_in(&columns, done.as_deref());
+            ahead.add_requests(self, head, settings, rest).await?;
         }
         let order = self
             .card_place_in(card, &columns, &orders, &ahead, at)

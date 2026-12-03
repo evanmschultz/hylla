@@ -1247,6 +1247,21 @@ const FIXTURE_LINK_EDGES: &[(&str, &str, &str)] = &[
         "docs/nested/deep.md#Deep:1",
         "docs/guide.md#Guide:1",
     ),
+    (
+        "another file's HTML anchor above a heading names that heading",
+        "README.md#Missing:7",
+        "docs/anchors.md#Later:6",
+    ),
+    (
+        "an HTML anchor inside a section names that section",
+        "docs/anchors.md",
+        "docs/anchors.md#Later:6",
+    ),
+    (
+        "an HTML anchor above text before the first heading names the file",
+        "docs/anchors.md#More:10",
+        "docs/anchors.md",
+    ),
 ];
 
 /// Each Markdown link that names a file of the artifact is one `links-to`
@@ -1254,7 +1269,8 @@ const FIXTURE_LINK_EDGES: &[(&str, &str, &str)] = &[
 /// a missing file, a path out of the root and an image of a file the walk
 /// holds not (outside), `https:` and `mailto:` (scheme), a repeated
 /// heading's `#step-1` and `#deep` inside their own sections (self), and
-/// `#nowhere` (anchor miss).
+/// `#nowhere` and `#gone` (anchor misses). A fragment naming an HTML anchor
+/// (`<a id>`, `<a name>`) is a hit, not a miss.
 #[tokio::test]
 async fn markdown_links_become_links_to_edges_and_the_rest_are_counted() {
     let storage = embedding_store().await;
@@ -1294,7 +1310,7 @@ async fn markdown_links_become_links_to_edges_and_the_rest_are_counted() {
             outside_artifact: 3,
             with_scheme: 2,
             self_links: 2,
-            anchor_misses: 1,
+            anchor_misses: 2,
         }
     );
 }

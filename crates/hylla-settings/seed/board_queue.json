@@ -7,6 +7,7 @@
   ],
   "eligible_columns": ["ready", "running"],
   "released_columns": ["done"],
+  "moves_into": "running",
   "quiet_seconds": 3600,
   "owed_check_seconds": 300,
   "triggers": ["assigned", "available", "finished", "released", "owed_check"],

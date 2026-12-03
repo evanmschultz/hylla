@@ -59,7 +59,8 @@ pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSe
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, BoardDeletion, CardPatch, ColumnChange, MoveOutcome,
-    OpenLink, RecipientsSet, board_columns, board_order, check_entry_label, taken_off,
+    OpenLink, RecipientsSet, board_columns, board_order, board_settled, check_entry_label,
+    taken_off,
 };
 pub use board_graph::{BOARD_GRAPH_MAX_CARDS, BOARD_GRAPH_MAX_TIES, BoardGraph, BoardGraphBounds};
 pub use card_duties::{CardDuties, CardDuty};

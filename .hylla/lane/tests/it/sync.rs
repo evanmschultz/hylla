@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use common::{Fixture, code, stderr, stdout};
 
 /// What a lane holds outside its commits: the bytes of the named files, the staged and unstaged
@@ -307,6 +307,114 @@ fn a_lane_whose_index_lock_another_git_holds_is_skipped_untouched_with_its_lock_
             fx.git_code(lane, &["merge-base", "--is-ancestor", &tip, "HEAD"]),
             0,
             "{lane}"
+        );
+    }
+}
+
+/// Makes the build folder `folder` as cargo leaves one: a profile folder with cargo's lock file.
+/// Hands back the lock file's path.
+fn cargo_folder(folder: &Utf8Path) -> Utf8PathBuf {
+    std::fs::create_dir_all(folder.join("debug/deps")).expect("deps");
+    let lock = folder.join("debug/.cargo-lock");
+    std::fs::write(&lock, "").expect("lock");
+    lock
+}
+
+/// Holds the lock file at `lock` as a running cargo does, until the file drops.
+fn hold(lock: &Utf8Path) -> std::fs::File {
+    let file = std::fs::File::open(lock).expect("open lock");
+    file.try_lock().expect("the test holds the lock");
+    file
+}
+
+#[test]
+fn a_lane_whose_build_folder_cargo_holds_is_skipped_untouched_and_named() {
+    let fx = Fixture::new();
+    // (case, the lane's branch, build folders made, the one whose lock is held)
+    let cases: [(&str, &str, &[&str], Option<&str>); 4] = [
+        ("held lock", "held-l", &[""], Some("")),
+        ("lock present, not held", "free-l", &[""], None),
+        ("no build folder", "none-l", &[], None),
+        (
+            "the -tauri sibling held",
+            "tauri-l",
+            &["", "-tauri"],
+            Some("-tauri"),
+        ),
+    ];
+    let mut lanes = Vec::new();
+    let mut holding = Vec::new();
+    for (case, branch, made, held) in cases {
+        let lane = fx.make_lane(branch);
+        fx.commit_in(&lane, "own.txt", "mine\n");
+        let folder = fx.builds.join(format!("hylla-build-wt-{branch}"));
+        fx.write(
+            &lane,
+            ".hylla/cargo-build.toml",
+            &format!("[build]\ntarget-dir = \"{folder}\"\njobs = 6\n"),
+        );
+        let mut seen = None;
+        for suffix in made {
+            let lock = cargo_folder(Utf8Path::new(&format!("{folder}{suffix}")));
+            if held == Some(*suffix) {
+                holding.push(hold(&lock));
+                seen = Some(lock);
+            }
+        }
+        lanes.push((case, fx.head(&lane), lane, seen));
+    }
+    let tip = fx.advance_origin("c.txt", "c\n");
+
+    let out = fx.lane(&fx.main, &["sync", "--as", "orch", "--all"]);
+    assert_eq!(code(&out), 3, "{}\n{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    for (case, head, lane, seen) in &lanes {
+        let merged = fx.git_code(lane, &["merge-base", "--is-ancestor", &tip, "HEAD"]) == 0;
+        match seen {
+            Some(lock) => {
+                assert!(
+                    text.contains(&format!(
+                        "{lane} skipped: a build is running in it (cargo holds {lock}); sync it again when the run ends\n"
+                    )),
+                    "{case}: {text}"
+                );
+                assert!(!merged, "{case}");
+                assert_eq!(&fx.head(lane), head, "{case}");
+            }
+            None => {
+                assert!(text.contains(&format!("{lane} merged\n")), "{case}: {text}");
+                assert!(merged, "{case}");
+            }
+        }
+    }
+
+    let (_, head, held_lane, _) = &lanes[0];
+    let keep = fx.lane(
+        &fx.main,
+        &[
+            "sync",
+            "--as",
+            "orch",
+            "--keep-conflict",
+            held_lane.as_str(),
+        ],
+    );
+    assert_eq!(code(&keep), 3, "{}\n{}", stdout(&keep), stderr(&keep));
+    assert!(
+        stdout(&keep).contains(&format!("{held_lane} skipped: a build is running in it")),
+        "--keep-conflict skips it the same way: {}",
+        stdout(&keep)
+    );
+    assert_eq!(&fx.head(held_lane), head);
+
+    drop(holding);
+    let again = fx.lane(&fx.main, &["sync", "--as", "orch", "--all"]);
+    assert_eq!(code(&again), 0, "{}\n{}", stdout(&again), stderr(&again));
+    for (case, _, lane, _) in &lanes {
+        assert_eq!(
+            fx.git_code(lane, &["merge-base", "--is-ancestor", &tip, "HEAD"]),
+            0,
+            "{case}: merged once the build ended"
         );
     }
 }
