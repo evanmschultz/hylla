@@ -23,10 +23,9 @@ use hylla_llm::{
 };
 use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
 
-#[cfg(test)]
 use crate::LanguageServers;
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
-#[cfg(test)]
+use crate::lsp::detect::ServerCandidate;
 use std::collections::BTreeMap;
 
 /// Real git repositories built object by object, for tests that read files
@@ -407,12 +406,14 @@ pub fn pdfium_loader_or_skip(test: &str) -> Option<&'static hylla_doc::PdfiumDoc
 /// argument, because how long a real server loads depends on the machine.
 ///
 /// Cargo builds the program beside the package's test programs, one folder
-/// above them, whenever it builds the package's integration tests.
+/// above them, whenever it builds the package's integration tests. So only
+/// `hylla-ingest`'s own test targets find it; a test of another crate does
+/// not.
 ///
 /// # Panics
 /// When the program is not built, naming it and the build that makes it.
-#[cfg(test)]
-pub(crate) fn scripted_server_program() -> String {
+#[must_use]
+pub fn scripted_server_program() -> String {
     let name = format!(
         "hylla-ingest-scripted-server{}",
         std::env::consts::EXE_SUFFIX
@@ -445,16 +446,100 @@ pub(crate) const LOADING_LIB: &str =
 
 /// The shipped language declaration, for a test that declares its own
 /// server candidates.
-#[cfg(test)]
-pub(crate) fn shipped_requirements() -> BTreeMap<String, bool> {
+///
+/// # Panics
+/// On a malformed shipped seed, which its own crate's tests already refuse.
+#[must_use]
+pub fn shipped_requirements() -> BTreeMap<String, bool> {
     hylla_settings::shipped_language_requirements().expect("shipped seed parses")
 }
 
 /// The [scripted server](scripted_server_program) run with `args` as a bare
 /// candidate.
-#[cfg(test)]
-pub(crate) fn loading_server_candidate(args: &[String]) -> crate::lsp::detect::ServerCandidate {
-    crate::lsp::detect::ServerCandidate::new(scripted_server_program(), args.to_vec())
+#[must_use]
+pub fn loading_server_candidate(args: &[String]) -> ServerCandidate {
+    ServerCandidate::new(scripted_server_program(), args.to_vec())
+}
+
+/// `candidate` declaring rust-analyzer's own ready signal, by which the
+/// scripted server reports the end of its load.
+#[must_use]
+pub fn quiescent_signal(candidate: ServerCandidate) -> ServerCandidate {
+    ServerCandidate {
+        experimental_capabilities: Some(serde_json::json!({"serverStatusNotification": true})),
+        ready_signals: vec![crate::lsp::detect::ReadySignal {
+            method: "experimental/serverStatus".to_owned(),
+            when: serde_json::json!({"quiescent": true}),
+            mode: crate::lsp::detect::ReadyMode::Latest,
+        }],
+        ..candidate
+    }
+}
+
+/// The [scripted server](scripted_server_program), loaded at once and
+/// answering as `answers` declare ([`calls`], [`implementations`],
+/// [`resolves`], [`request_log`]), declared as `language`'s server with
+/// [`quiescent_signal`], so nothing is asked of it before its load ends.
+/// Only `hylla-ingest`'s own test targets can start it, as
+/// [`scripted_server_program`] says.
+#[must_use]
+pub fn scripted_server_as(language: &str, answers: &[&[String]]) -> LanguageServers {
+    let args: Vec<String> = std::iter::once("0".to_owned())
+        .chain(answers.iter().flat_map(|answer| answer.iter().cloned()))
+        .collect();
+    LanguageServers::new([(
+        language.to_owned(),
+        vec![quiescent_signal(loading_server_candidate(&args))],
+    )])
+    .with_language_requirements(shipped_requirements())
+}
+
+/// The arguments that declare what the scripted server answers for
+/// `callHierarchy/outgoingCalls`: one (caller, callee) pair per call. A name
+/// is a bare `NAME` or `PATH#NAME`, PATH relative to the workspace root; the
+/// call's sites are the caller's own calls to the callee.
+#[must_use]
+pub fn calls(pairs: &[(&str, &str)]) -> [String; 2] {
+    ["--calls".to_owned(), name_table(pairs)]
+}
+
+/// The arguments that declare what the scripted server answers for
+/// `textDocument/implementation`: one (interface or trait, implementor) pair
+/// each, named as in [`calls`].
+#[must_use]
+pub fn implementations(pairs: &[(&str, &str)]) -> [String; 2] {
+    ["--implementations".to_owned(), name_table(pairs)]
+}
+
+/// The arguments that declare where the scripted server resolves a use on a
+/// line holding each text: to the declaration named `PATH#NAME`, not to the
+/// first declaration of its name.
+#[must_use]
+pub fn resolves(table: &[(&str, &str)]) -> [String; 2] {
+    let table: serde_json::Map<String, serde_json::Value> = table
+        .iter()
+        .map(|(at, to)| ((*at).to_owned(), serde_json::Value::from(*to)))
+        .collect();
+    [
+        "--resolve".to_owned(),
+        serde_json::Value::Object(table).to_string(),
+    ]
+}
+
+/// The arguments that make the scripted server log every message it reads to
+/// `path`, one JSON line each: its method, id, document and position.
+#[must_use]
+pub fn request_log(path: &camino::Utf8Path) -> [String; 2] {
+    ["--log".to_owned(), path.as_str().to_owned()]
+}
+
+/// `pairs` as a JSON object of each key's names, each list in the order given.
+fn name_table(pairs: &[(&str, &str)]) -> String {
+    let mut table: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (key, name) in pairs {
+        table.entry(key).or_default().push(name);
+    }
+    serde_json::json!(table).to_string()
 }
 
 /// The arguments that make the scripted server send `notes`, each a method
@@ -498,7 +583,7 @@ pub(crate) fn refuse(method: &str, at: &str, message: &str) -> [String; 6] {
 #[cfg(test)]
 pub(crate) fn scripted_server(
     args: &[String],
-    declare: impl FnOnce(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
+    declare: impl FnOnce(ServerCandidate) -> ServerCandidate,
 ) -> LanguageServers {
     LanguageServers::new([(
         "rust".to_owned(),
