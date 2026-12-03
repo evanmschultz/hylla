@@ -4,8 +4,8 @@ included. It must be wired in the tracked settings, for the shell and for every 
 tool.
 
 For Bash it also runs the launch rules of launch_guard.py: no app brought to the front, no app
-program run from a shell, no graphify git hook, none of the developer's simulators, and worktrees
-changed only through the lane tool. Each
+program run from a shell, no graphify git hook, none of the developer's simulators, worktrees
+changed only through the lane tool, and pnpm run only in its package folder. Each
 refusal must name its rule, and ordinary commands that only mention these words must pass.
 
 Paths are judged as the shell and the tools open them, so most cases run against a real data
@@ -53,10 +53,10 @@ def bash(command: str, cwd: Path = REPO, env: dict | None = None) -> str:
     return decide("Bash", {"command": command}, cwd, env)
 
 
-def reason(command: str, guard: Path = GUARD) -> str:
+def reason(command: str, guard: Path = GUARD, cwd: Path = REPO) -> str:
     """The deny reason for a Bash command, or "" when it is allowed."""
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command},
-                          "cwd": str(REPO)})
+                          "cwd": str(cwd)})
     out = subprocess.run([sys.executable, "-B", str(guard)], input=payload, capture_output=True,
                          text=True, check=True, cwd=HERE).stdout
     if not out.strip():
@@ -321,6 +321,74 @@ def launch_cases(failures: list[str]) -> None:
         failures.append("launch_guard.py run alone should DENY: open -a X")
     if reason("open -g -a X", LAUNCH_GUARD):
         failures.append("launch_guard.py run alone should ALLOW: open -g -a X")
+
+
+PNPM_RULE = "pnpm runs in its package folder"
+
+
+def pnpm_cases(failures: list[str]) -> None:
+    """pnpm whose project is a checkout's root is refused; pnpm anywhere else passes. Judged in a
+    made checkout shaped as ours: a root package.json for corepack, the packages in app/ and
+    mobile/, no pnpm-workspace.yaml at the root."""
+    top = Path(os.path.realpath(tempfile.mkdtemp(prefix="acg-pnpm")))
+    try:
+        root, app, crates = top / "co", top / "co" / "app", top / "co" / "crates"
+        workspace, loose = top / "ws", top / "loose"
+        for d in (app, crates, workspace, loose):
+            d.mkdir(parents=True)
+        for d in (root, app, workspace, loose):
+            (d / "package.json").write_text("{}\n")
+        # A lane's .git is a file; a workspace root may hold pnpm.
+        (root / ".git").write_text("gitdir: /x\n")
+        (workspace / ".git").mkdir()
+        (workspace / "pnpm-workspace.yaml").write_text("packages: []\n")
+        # (command, cwd, refused)
+        cases = [
+            ("pnpm install", root, True),
+            ("pnpm exec tsc", root, True),
+            ("pnpm i --frozen-lockfile", root, True),
+            ("env X=1 pnpm i", root, True),
+            ("/opt/homebrew/bin/pnpm install", root, True),
+            ("corepack pnpm install", root, True),
+            ("sh -c 'pnpm install'", root, True),
+            (f"cd {root} && pnpm install", top, True),
+            (f"cd '{root}'; pnpm install", top, True),
+            ("cd app && cd .. && pnpm install", root, True),
+            ("pnpm --dir .. install", app, True),
+            (f"pnpm -C {root} install", top, True),
+            # No package.json in crates/: pnpm walks up to the root's.
+            ("pnpm install", crates, True),
+            ("pnpm install", REPO, True),
+            ("cd app && pnpm install", root, False),
+            ("pnpm --dir app test", root, False),
+            ("pnpm --dir=app test", root, False),
+            ("pnpm -C app i", root, False),
+            ("pnpm -Capp i", root, False),
+            (f"cd {root} && pnpm --dir app install", top, False),
+            ("sh -c 'cd app && pnpm install'", root, False),
+            ("pnpm install", app, False),
+            ("pnpm --version", root, False),
+            ("pnpm -v", root, False),
+            ("pnpm help install", root, False),
+            ("grep pnpm file", root, False),
+            ("echo pnpm", root, False),
+            ("rg -n 'pnpm install' docs", root, False),
+            ("git commit -m 'pnpm install at the root'", root, False),
+            # A workspace root, and a project in no checkout.
+            ("pnpm install", workspace, False),
+            ("pnpm install", loose, False),
+            # A folder built at run time cannot be read, so that pnpm passes.
+            ("cd \"$X\" && pnpm install", root, False),
+        ]
+        for command, cwd, refused in cases:
+            why = reason(command, cwd=cwd)
+            if refused and PNPM_RULE not in why:
+                failures.append(f"should DENY by the rule {PNPM_RULE!r} (cwd {cwd}): "
+                                f"{command!r} -> {why!r}")
+            if not refused and why:
+                failures.append(f"should ALLOW (cwd {cwd}): {command!r} -> {why!r}")
+    finally:
+        shutil.rmtree(top)
 
 
 DENIED_BY_NAME = [
@@ -595,6 +663,7 @@ def main() -> int:
         if bash(command) != "allow":
             failures.append(f"should ALLOW: {command}")
     launch_cases(failures)
+    pnpm_cases(failures)
     for tool, tool_input, want in [
         ("Read", {"file_path": f"{NAMED_DATA}/app-control.token"}, "deny"),
         ("Write", {"file_path": f"{NAMED_DATA}/app-control.sock", "content": "x"}, "deny"),
