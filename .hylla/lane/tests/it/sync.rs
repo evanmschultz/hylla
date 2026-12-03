@@ -433,3 +433,71 @@ fn a_detached_lane_is_skipped() {
         stdout(&out)
     );
 }
+
+#[test]
+fn a_fetch_that_lost_a_ref_lock_is_run_again_and_any_other_failure_stands_at_once() {
+    let lost = common::LOST_REF_LOCK;
+    let net = "fatal: unable to access 'https://github.invalid/o/r.git/': Could not resolve host: github.invalid";
+    let retried = "fetch --quiet origin: another fetch held a ref lock (try";
+    // (case, the failing fetches' words, exit, fetches, retry lines, the end of stderr)
+    let cases = [
+        (
+            "one lost ref lock, then a fetch that passes",
+            vec![lost],
+            0,
+            2,
+            1,
+            "",
+        ),
+        (
+            "lost on every try",
+            vec![lost, lost, lost, lost],
+            1,
+            4,
+            3,
+            "but expected 91f972ea57f0; after 4 tries\n",
+        ),
+        (
+            "a network error",
+            vec![net],
+            1,
+            1,
+            0,
+            "Could not resolve host: github.invalid\n",
+        ),
+    ];
+    for (case, failures, exit, fetches, lines, end) in cases {
+        let fx = Fixture::new();
+        let lane = fx.make_lane("fetch-l");
+        let tip = fx.advance_origin("a.txt", "one\nTWO there\nthree\n");
+        fx.stub_git();
+        for (k, text) in failures.iter().enumerate() {
+            fx.fetch_fails(k as u32 + 1, text);
+        }
+        let out = fx.lane(&fx.main, &["sync", "--as", "orch", "--lane", lane.as_str()]);
+        assert_eq!(
+            code(&out),
+            exit,
+            "{case}: {}\n{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert_eq!(fx.fetch_calls(), fetches, "{case}");
+        let said = stdout(&out).lines().filter(|l| l.contains(retried)).count();
+        assert_eq!(said, lines, "{case}: {}", stdout(&out));
+        let merged = fx.git_code(&lane, &["merge-base", "--is-ancestor", &tip, "HEAD"]) == 0;
+        assert_eq!(merged, exit == 0, "{case}");
+        if exit == 0 {
+            assert!(
+                stdout(&out).contains(&format!("{lane} merged")),
+                "{case}: {}",
+                stdout(&out)
+            );
+        } else {
+            let err = stderr(&out);
+            assert!(err.starts_with("lane: git -C "), "{case}: {err}");
+            assert!(err.ends_with(end), "{case}: {err}");
+            assert_eq!(err.contains("after 4 tries"), fetches == 4, "{case}: {err}");
+        }
+    }
+}
