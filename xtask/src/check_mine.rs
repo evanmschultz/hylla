@@ -1418,6 +1418,7 @@ mod tests {
             files: &[],
             everything: false,
             has: &[
+                "lint-board-open-sites",
                 "lint-constitution-check",
                 "lint-env-guard",
                 "lint-team-id",

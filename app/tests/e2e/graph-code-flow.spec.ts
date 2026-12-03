@@ -1069,9 +1069,41 @@ test.describe("the graph pane's Flow layout", () => {
     await expect
       .poll(() => litNames(page))
       .toEqual(chainNames(answer, "build"));
+    // Its chain's links light too.
+    expect(
+      await drawing(page).locator("path[data-lit]").count(),
+    ).toBeGreaterThan(0);
     await expect(drawing(page).locator('[aria-current="true"]')).toHaveCount(0);
     expect(await boxRects(page)).toEqual(rects);
     expect(reads).toHaveLength(before);
+  });
+
+  test("a press on a hovered box keeps its chain lit while the button is down, and the click picks it", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    await closeInfoBox(page);
+    await boxesStill(page);
+    const before = reads.length;
+    const rects = await boxRects(page);
+    await box(page, "build").hover();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    const chain = chainNames(answer, "build");
+    await expect.poll(() => litNames(page)).toEqual(chain);
+    await page.mouse.down();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    // Two frames painted with the button down: the chain stayed lit in each.
+    for (let frame = 0; frame < 2; frame += 1) {
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => done(null))),
+      );
+      expect(await litNames(page)).toEqual(chain);
+    }
+    expect(await boxRects(page)).toEqual(rects);
+    expect(reads).toHaveLength(before);
+    await page.mouse.up();
+    await expect(box(page, "build")).toHaveAttribute("aria-current", "true");
   });
 
   test("a pointer that leaves the box takes its hover box and its lit chain away", async ({

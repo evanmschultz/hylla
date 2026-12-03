@@ -12,8 +12,8 @@
 //! Subcommands:
 //!
 //! ```text
-//!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
-//!              → doc-counts → doc-foundation → fmt --check → clippy -D warnings
+//!   ci         env-guard → board-open-sites → test-doubles-guard → exact-pins → unused-deps
+//!              → duplicate-deps → doc-counts → doc-foundation → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
 //!   fmt-manifest <Cargo.toml>
@@ -32,6 +32,8 @@
 //!   duplicate-deps
 //!              cargo-deny bans per graph: two versions of one crate fail unless listed with a reason
 //!   env-guard  deny std::env::var/vars reads outside hylla-config; every declared env name parses
+//!   board-open-sites
+//!              every production open of a graph file is in its inventory (board_open_sites.rs)
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
@@ -121,6 +123,7 @@
 
 mod advisory_ignores;
 mod board_db_report;
+mod board_open_sites;
 mod build_empty;
 mod build_trim;
 mod cargo_delta;
@@ -198,6 +201,7 @@ fn main() -> Result<()> {
         Some("size") => size::size(&workspace_root()?),
         Some("feature-checks") => feature_checks::check(&workspace_root()?),
         Some("env-guard") => env_guard::check(&workspace_root()?),
+        Some("board-open-sites") => board_open_sites::check(&workspace_root()?),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
         Some("tree-leaks") => tree_leaks::check(&workspace_root()?),
         Some("exact-pins") => exact_pins::check(&workspace_root()?),
@@ -289,7 +293,7 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks\
+                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|board-open-sites|test-doubles-guard|tree-leaks\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
                  |owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
@@ -324,6 +328,7 @@ type CiStep = (&'static str, fn(&Path) -> Result<()>);
 fn ci_steps() -> Vec<CiStep> {
     vec![
         ("env-guard", env_guard::check),
+        ("board-open-sites", board_open_sites::check),
         ("test-doubles-guard", test_doubles_guard::check),
         ("exact-pins", exact_pins::check),
         // Every ignore's reason, then cargo-shear over every graph.
