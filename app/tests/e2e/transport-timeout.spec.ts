@@ -74,7 +74,7 @@ test.describe("HTTP transport deadline (live devserver)", () => {
     const alert = page.locator('[role="alert"], [data-tone="error"]');
     await expect(alert.first()).toBeVisible({ timeout: 14_000 });
     await page.screenshot({
-      path: `.playwright-mcp/fe0x-timeout-alert-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe0x-timeout-alert.png"),
       fullPage: true,
     });
 

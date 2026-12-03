@@ -95,7 +95,7 @@ test.describe("GDD trust prompt (live devserver, 3 viewports)", () => {
       await expect(page.getByTestId(id)).toBeVisible();
     }
     await page.screenshot({
-      path: `.playwright-mcp/gdd-trust-dialog-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("gdd-trust-dialog.png"),
     });
 
     await page.getByTestId("trust-later").click();

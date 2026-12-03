@@ -134,13 +134,6 @@ function freshName(info: TestInfo): string {
   return `e2e-${info.project.name}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 }
 
-/** `<w>x<h>` of the live viewport — names the retained per-breakpoint artifact. */
-function viewportTag(page: Page): string {
-  const v = page.viewportSize();
-  if (!v) throw new Error("headless run has no viewport size");
-  return `${v.width}x${v.height}`;
-}
-
 /**
  * Error surfaces INSIDE the harness section only. Scoped deliberately: the
  * settings SHELL renders its own `[role="alert"]` ("Theme authority
@@ -197,7 +190,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     await expect(harnessAlerts(page)).toHaveCount(0);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe4b-list-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe4b-list.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
@@ -289,7 +282,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     // Retained per-breakpoint evidence (a claim without an
     // artifact is not a measurement).
     await page.screenshot({
-      path: `.playwright-mcp/d2b-5-${viewportTag(page)}.png`,
+      path: testInfo.outputPath("d2b-5.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
@@ -321,7 +314,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     expect(upsertPosts, "invalid submit must issue zero /harness POST").toBe(0);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe4b-invalid-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe4b-invalid.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
@@ -370,7 +363,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     await expect(page.getByTestId(`harness-row-${name}`)).toHaveCount(0);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe4b-seedless-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe4b-seedless.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);

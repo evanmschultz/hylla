@@ -469,7 +469,7 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(cameraAfter).not.toEqual(cameraBefore);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe2-focus-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe2-focus.png"),
       fullPage: true,
     });
     const alerts = await page
@@ -505,7 +505,7 @@ test.describe("FE2 search pane vs live corpus", () => {
       .toBeGreaterThan(firstCount);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe2-loadmore-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe2-loadmore.png"),
       fullPage: true,
     });
 
@@ -569,7 +569,7 @@ test.describe("FE2 search pane vs live corpus", () => {
     ).toHaveLength(0);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe2-distinguishable-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe2-distinguishable.png"),
       fullPage: true,
     });
     expect(errors, errors.join("\n")).toHaveLength(0);
@@ -591,7 +591,7 @@ test.describe("FE2 search pane vs live corpus", () => {
     await expect(page.getByTestId("search-load-more")).toHaveCount(0);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe2-empty-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe2-empty.png"),
       fullPage: true,
     });
     expect(errors, errors.join("\n")).toHaveLength(0);

@@ -132,7 +132,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
 
     await page.screenshot({
-      path: `.playwright-mcp/fe1e-load-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe1e-load.png"),
       fullPage: true,
     });
 
@@ -244,7 +244,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
       ).toBeGreaterThan(0);
 
       await page.screenshot({
-        path: `.playwright-mcp/fe1e-detail-${testInfo.project.name}.png`,
+        path: testInfo.outputPath("fe1e-detail.png"),
         fullPage: true,
       });
 
@@ -477,7 +477,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     await expect(page.getByTestId("graph-data-summary")).toHaveCount(0);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe1e-error-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe1e-error.png"),
       fullPage: true,
     });
   });

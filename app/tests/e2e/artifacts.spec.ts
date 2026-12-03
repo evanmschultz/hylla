@@ -232,7 +232,7 @@ test.describe("artifact pane (live devserver)", () => {
     const rowCount = await rows.count();
 
     await page.screenshot({
-      path: `.playwright-mcp/fe3-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe3.png"),
       fullPage: true,
     });
 
@@ -302,7 +302,7 @@ test.describe("artifact pane (live devserver)", () => {
     await expect(alert).toBeVisible({ timeout: 15_000 });
     await expect(alert).toHaveAttribute("data-tone", "error");
     await page.screenshot({
-      path: `.playwright-mcp/fe3-error-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe3-error.png"),
       fullPage: true,
     });
   });
