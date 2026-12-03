@@ -1081,11 +1081,12 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   times" and "Save the build cache" steps are the hosted job's, line for line, `if:` and comments
   aside, and its `mac-crates` restores and stamps by the hosted job's "Restore the build cache" and
   "Source times" the same way; a test in `xtask/src/gate_map/push_base.rs` holds each pair equal.
-  When the tests or the suites did not pass, each job first drops what they build at run time
-  and its Build step does not (`mac-crates`: the scripted agents `hylla-test-support` builds into
-  `target/debug`; `mac-tauri`: `app/src-tauri/target/protocol-test`), and the commit is recorded
-  and saved only when that drop and the trim did not fail. It holds no merge: a red night is
-  a card. Every job is off while the repository is private, where each runner minute is billed.
+  When the suites did not pass, `mac-tauri` first drops what they build at run time and its
+  Build step does not (`app/src-tauri/target/protocol-test`), and the commit is recorded and saved
+  only when that drop and the trim did not fail. `mac-crates` drops nothing: the scripted agents its
+  tests ask for are binaries of `hylla-test-support`, a package of its plan with integration
+  tests, so its Build step builds them; its commit is recorded and saved when the trim did not
+  fail. It holds no merge: a red night is a card. Every job is off while the repository is private, where each runner minute is billed.
   `cargo xtask ci-job nightly` still runs the other three jobs locally, by hand (it has no docs
   job yet), and the timer and the run service's job below still exist.
 - **The hosted gate.** `.github/workflows/hosted-gate.yml` runs on each pull request to main, on each

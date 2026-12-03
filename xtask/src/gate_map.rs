@@ -5569,6 +5569,21 @@ GATE_FLAKES=/owned/flakes
             .filter(|row| !FROM_THE_WORKSPACE_ROOT.contains(row))
             .collect();
         assert!(stale.is_empty(), "READS rows no read backs: {stale:#?}");
+        // A row the scan cannot see is still a real read: a READS row whose file name its
+        // reader's sources name.
+        for row in FROM_THE_WORKSPACE_ROOT {
+            let (dir, target) = row;
+            assert!(READS.contains(row), "{row:?} is no READS row");
+            let name = target.rsplit('/').next().unwrap();
+            let mut sources = Vec::new();
+            rs_files(&root().join(dir), &mut sources);
+            assert!(
+                sources.iter().any(|f| std::fs::read_to_string(f)
+                    .unwrap_or_else(|e| panic!("{}: {e}", f.display()))
+                    .contains(name)),
+                "{dir}: no source names {name}"
+            );
+        }
     }
 
     /// The control on the scan above: without the `READS` table, the reads it declares are named.

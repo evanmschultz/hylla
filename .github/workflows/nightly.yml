@@ -27,9 +27,10 @@
 # change. `mac-tauri` saves beside a push to main whose suites passed, which a newer merge most
 # often cancels first. Their "Restore the build cache" and "Source times" steps, and mac-tauri's
 # "Save the build cache", are the hosted job's, line for line (`if:` and comments aside); a test
-# in xtask/src/gate_map/push_base.rs holds them equal. When the tests did not pass, each job drops
-# what they build at run time and its Build step does not, before the save. The pull requests that
-# run those jobs build from the night's build; every other job builds from a clean checkout.
+# in xtask/src/gate_map/push_base.rs holds them equal. When the suites did not pass, `mac-tauri`
+# drops what they build at run time and its Build step does not, before the save. `mac-crates`
+# drops nothing: its Build step builds the scripted agents its tests ask for. The pull requests
+# that run those jobs build from the night's build; every other job builds from a clean checkout.
 #
 # EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with its release beside
 # it, because a tag can be moved to other code after we read it. The Rust version is
@@ -480,7 +481,10 @@ jobs:
             # The test programs are built in a step of their own, with the Tests step's packages,
             # features and lock flag, so the Tests step rebuilds nothing. The cache is saved when this
             # build passed, whatever the tests then say: a red test leaves a whole build, and without
-            # the save every pull request of the next day builds from an older night.
+            # the save every pull request of the next day builds from an older night. The scripted
+            # agents the tests ask for (`build_bin` in crates/hylla-test-support/src/lib.rs) are
+            # binaries of hylla-test-support, a package of the plan with integration tests, so this
+            # build makes them too, and a red test leaves no older agent to drop before the save.
             - name: Build
               id: build
               env:
@@ -520,29 +524,20 @@ jobs:
                   done
                   exit "$failed"
 
-            # The tests build hylla-test-support's scripted agents into target/debug at run time
-            # (`build_bin` in crates/hylla-test-support/src/lib.rs), and the Build step does not. A
-            # red test may have stopped before that build, and an older agent recorded as built on
-            # this commit would test stale code, so they go.
-            - name: Drop what the tests build
-              id: drop
-              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tests.outcome != 'success' && env.SAVE_CACHE == 'true' }}
-              run: rm -f target/debug/scripted_enrichment_agent target/debug/scripted_enrichment_agent.d target/debug/scripted_node_agent target/debug/scripted_node_agent.d
-
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             # The save steps run after a red Tests step too (`!cancelled()`), keyed on the Build
-            # step and on no failed drop or trim; a red test still ends the job red.
+            # step and on no failed trim; a red test still ends the job red.
             - name: Trim before the save
               id: trim
               if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: cargo xtask build-trim target --delete
 
             - name: Record the built commit
-              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.drop.outcome != 'failure' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.drop.outcome != 'failure' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |

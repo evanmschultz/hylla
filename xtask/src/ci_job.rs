@@ -9138,10 +9138,18 @@ pub(crate) mod tests {
         ] {
             let yml = read(workflow);
             for step in yml.split("\n            - name: ").skip(1) {
+                // Any run line, one-line or in a block, that calls lint, with or without further
+                // arguments; a comment line does not count.
                 let runs_lint = step
                     .lines()
                     .map(str::trim)
-                    .any(|l| l == "run: cargo xtask ci-job lint");
+                    .filter(|l| !l.starts_with('#'))
+                    .any(|l| {
+                        let words: Vec<&str> = l.split_whitespace().collect();
+                        words
+                            .windows(4)
+                            .any(|w| w == ["cargo", "xtask", "ci-job", "lint"])
+                    });
                 if runs_lint {
                     lint_steps += 1;
                     let (_, rest) = step
