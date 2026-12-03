@@ -342,8 +342,9 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
         "the focused workspace could not be read: {:?}",
         screen.unread
     );
-    // Held through its launch, the app reads as background-only until setup
-    // makes it regular; it must end regular and never be an accessory.
+    // Held through its launch, the app reads as background-only until its
+    // release makes it regular, in setup or on a later run-loop turn; it must
+    // end regular and never be an accessory.
     assert_eq!(
         seen.last().map(String::as_str),
         Some(REGULAR),
@@ -363,8 +364,9 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
         output.contains(&said),
         "{id} did not run unseen under its launch's own id; want {said:?} in:\n{output}"
     );
-    // The app's own account, read from AppKit as setup released it: a regular
-    // app (policy 0) with items in its menu bar. Held, it would have neither.
+    // The app's own account, read from AppKit as the release made it regular,
+    // in setup or on a later run-loop turn: a regular app (policy 0) with
+    // items in its menu bar. Held, it would have neither.
     let read = format!("focus: {id} reads back activation policy 0 and a main menu of ");
     let items = output
         .lines()

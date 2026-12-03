@@ -54,10 +54,10 @@
 # builtin, pipes the certificate to base64; openssl reads the certificate's password from env;
 # awk reads the identity's name from its environment. The password of the job's own keychain, made
 # in the job with openssl, is no argument either: `security` takes it only as a `-p` word of a
-# command, or else asks a person for it, so each command that needs it is sent on the input of `security -i`, one command per call, and the
-# call's exit code is that command's. One value is an argument, and it is no secret: the team id
-# (every signature carries it). The private key is imported non-extractable (`-x`), so nothing
-# can export it from the job's keychain.
+# command, or else asks a person for it, so each command that needs it is sent on the input of
+# `security -i`, one command per call, and the call's exit code is that command's. One value is
+# an argument, and it is no secret: the team id (every signature carries it). The private key is
+# imported non-extractable (`-x`), so nothing can export it from the job's keychain.
 # The Tauri build gets no secret, so Tauri signs nothing; sign-stable.sh alone signs. After it,
 # each of the three programs must meet the signing requirement for the team, which only an Apple
 # Development or a Developer ID Application certificate that Apple issued to the team meets;
@@ -67,16 +67,28 @@
 # why). A download with `gh` carries no quarantine mark, so
 # Gatekeeper does not judge the app; scripts/update-from-github.sh refuses an app that has one.
 #
-# PUBLISHING. One prerelease, tag `rolling`. A run publishes only while its commit is still the
-# head of main, asked of GitHub just before; otherwise the run of the newer commit publishes. It
-# replaces the archive and the sum file in place (`gh release upload --clobber`), makes the
-# release only when there is none, and moves the tag to its commit. Only the signing job writes to
+# PUBLISHING. One prerelease, tag `rolling`; the tag names the published commit. A run publishes
+# only when its commit is newer than that one: GitHub's compare of the two, asked just before, says
+# `ahead`. A run whose commit is the published one, older or on another line publishes nothing and
+# says so; with no tag yet it publishes. When the tag or the compare cannot be read, the run fails
+# and publishes nothing. A run publishes only a commit that main holds: a second compare, of main
+# and the commit, must say `behind` or `identical`. So the newest build that finishes publishes,
+# though main has moved on. It moves the tag to its commit first, then replaces the archive and the
+# sum file in place (`gh release upload --clobber`): a run that dies between the two leaves a tag
+# at least as new as the assets, so an older run cannot put older assets back. A re-run of that
+# same commit then compares `identical` and publishes nothing: the next newer commit repairs the
+# release. The tag move asks for no force, so GitHub refuses a move that is not a fast-forward.
+# With no tag yet, `gh release create --target` makes the tag, or, when the release exists, an API
+# call does. When
+# every run says `diverged`, main's history was rewritten: someone with the right moves the tag
+# `rolling` by hand to a commit on main. Only the signing job writes to
 # the repository (`contents: write`, for the release), with the job's own token.
 #
 # ONE RUN AT A TIME. The concurrency group, one per branch, queues a newer run behind the one in
-# progress and never cancels it: a build that started finishes, and only the head check above keeps
-# it from publishing. A run by hand on another branch is in a group of its own, so it never takes
-# the place of a waiting run of main.
+# progress and never cancels it: a build that started finishes. GitHub keeps one waiting run and
+# cancels an older waiting one. A re-run keeps its old run number and so may come late; the compare
+# above refuses it, so a build never replaces a newer one. A run by hand on another branch is in a
+# group of its own, so it never takes the place of a waiting run of main.
 #
 # THE BUILD CACHE works as hosted-gate.yml's header says ("THE BUILD CACHE", "Source times"), under
 # its own key: this job builds the release profile, which no gate job shares. Every crate of ours
@@ -570,17 +582,54 @@ jobs:
                   VERSION: ${{ needs.build.outputs.version }}
               run: |
                   set -euo pipefail
-                  head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-                  if [ "$head" != "$GITHUB_SHA" ]; then
-                      echo "::notice::main is at $head now, so this build of $GITHUB_SHA publishes nothing; the run of the newer commit publishes."
-                      exit 0
+                  # The tag `rolling` names the published commit: each publish moves it. No tag: no
+                  # build is published yet. Any other failure to read it publishes nothing.
+                  if ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/rolling" --jq '.object.type + " " + .object.sha' 2> "$RUNNER_TEMP/ref.err")"; then
+                      published="${ref#commit }"
+                      if ! [[ $ref == "commit "* && $published =~ ^[0-9a-f]{40}$ ]]; then
+                          echo "::error::the tag rolling does not name a commit (it reads '$ref'); this run publishes nothing."
+                          exit 1
+                      fi
+                      status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status)"
+                      case "$status" in
+                          ahead) echo "this build of $GITHUB_SHA is newer than the published $published: it publishes." ;;
+                          identical | behind | diverged)
+                              echo "::notice::this build of $GITHUB_SHA is $status against the published $published, so it publishes nothing."
+                              exit 0
+                              ;;
+                          *)
+                              echo "::error::GitHub's compare of $published and $GITHUB_SHA gave '$status'; this run publishes nothing."
+                              exit 1
+                              ;;
+                      esac
+                  elif grep -q '(HTTP 404)' "$RUNNER_TEMP/ref.err"; then
+                      published=""
+                      echo "no tag rolling yet: this build of $GITHUB_SHA publishes the first release."
+                  else
+                      cat "$RUNNER_TEMP/ref.err"
+                      echo "::error::the tag rolling could not be read; this run publishes nothing."
+                      exit 1
                   fi
+                  # Main only, a second lock beside the jobs' `if` and the environment: main holds the commit.
+                  on_main="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)"
+                  case "$on_main" in
+                      behind | identical) ;;
+                      *)
+                          echo "::error::the build's commit $GITHUB_SHA is not on main (GitHub's compare of main and it gave '$on_main'); this run publishes nothing."
+                          exit 1
+                          ;;
+                  esac
                   title="Hylla $VERSION (rolling)"
                   notes="Hylla $VERSION for Apple silicon Macs, built from $GITHUB_SHA. Install it with scripts/update-from-github.sh."
                   cd "$RUNNER_TEMP/out"
+                  # The tag moves before the upload, so it is never older than the assets.
+                  if [ -n "$published" ]; then
+                      gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/rolling" -f sha="$GITHUB_SHA" > /dev/null
+                  fi
                   if ! gh release view rolling --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
                       gh release create rolling --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "$title" --notes "$notes"
+                  elif [ -z "$published" ]; then
+                      gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/rolling -f sha="$GITHUB_SHA" > /dev/null
                   fi
                   gh release upload rolling --repo "$GITHUB_REPOSITORY" --clobber hylla-mac-arm64.zip hylla-mac-arm64.zip.sha256
                   gh release edit rolling --repo "$GITHUB_REPOSITORY" --prerelease --title "$title" --notes "$notes"
-                  gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/rolling" -f sha="$GITHUB_SHA" -F force=true > /dev/null

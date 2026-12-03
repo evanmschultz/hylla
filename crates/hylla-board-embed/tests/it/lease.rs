@@ -680,6 +680,72 @@ async fn a_stop_while_the_claim_is_unanswered_gives_the_written_lease_up() {
     );
 }
 
+/// A host stops the worker by dropping its turn. A turn dropped while the
+/// store has not yet answered its release keeps the fence, so the stop
+/// after it still gives the lease up.
+#[tokio::test]
+async fn a_stop_after_a_turn_dropped_in_its_release_gives_the_lease_up() {
+    let rig = Rig::new();
+    let mut worker = rig.worker("w1");
+    assert_eq!(worker.turn().await, Turn::Idle { wait_ms: 10_000 });
+    rig.pieces.row().declared = Ok(Declared::Off);
+    rig.store.row().release_stalls = true;
+    {
+        let turn = worker.turn();
+        tokio::pin!(turn);
+        let stalled = async {
+            while rig.store.row().release_stalls {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            turn = &mut turn => panic!("the release never answers: {turn:?}"),
+            () = stalled => {}
+        }
+    }
+    assert_eq!(
+        rig.store.row().owner.as_deref(),
+        Some("w1"),
+        "control: the dropped release never reached the store"
+    );
+
+    worker.stop().await.expect("stop");
+
+    assert_eq!(rig.store.row().owner, None, "the stop gave the lease up");
+    assert_eq!(rig.store.row().releases, 1, "releases");
+    assert_eq!(worker.fence(), None);
+}
+
+/// A stop after a stop that gave the lease up releases nothing, even once
+/// another worker holds the lease.
+#[tokio::test]
+async fn a_second_stop_releases_nothing() {
+    let rig = Rig::new();
+    let mut worker = rig.worker("w1");
+    assert_eq!(worker.turn().await, Turn::Idle { wait_ms: 10_000 });
+    worker.stop().await.expect("first stop");
+    assert_eq!(
+        rig.store.row().releases,
+        1,
+        "control: the first stop released"
+    );
+    assert_eq!(
+        rig.worker("w2").turn().await,
+        Turn::Idle { wait_ms: 10_000 },
+        "control: the next worker claims"
+    );
+
+    worker.stop().await.expect("second stop");
+
+    assert_eq!(
+        rig.store.row().owner.as_deref(),
+        Some("w2"),
+        "the lease stays w2's"
+    );
+    assert_eq!(rig.store.row().releases, 1, "releases");
+}
+
 /// A host that drops a turn while its claim is unanswered and then runs
 /// another turn: that claim's lease is live, so the new claim is refused.
 /// The refusal answers no claim with a fence, so a later stop still gives
@@ -715,6 +781,28 @@ async fn a_refused_claim_after_a_dropped_one_leaves_the_stop_to_give_the_lease_u
     assert_eq!(worker.fence(), None, "control: no fence came back");
     worker.stop().await.expect("stop");
     assert_eq!(rig.store.row().owner, None, "the stop gave the lease up");
+}
+
+/// A claim a live lease refused, whose state read then fails, is a port
+/// failure and no answer about who holds the lease.
+#[tokio::test]
+async fn a_failed_state_read_after_a_refused_claim_is_a_port_error_not_no_lease() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    {
+        let mut row = rig.store.row();
+        row.owner = Some("w2".to_owned());
+        row.lease_until_ms = i64::MAX;
+        row.state_fails = true;
+    }
+    let mut worker = rig.worker("w1");
+
+    let turn = worker.turn().await;
+
+    assert!(
+        matches!(&turn, Turn::PortError { message } if message.contains("state unreadable")),
+        "{turn:?}"
+    );
 }
 
 #[tokio::test]

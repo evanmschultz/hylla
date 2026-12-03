@@ -50,6 +50,7 @@ import {
   oneEdgeAway,
   standIns,
   walkChain,
+  walkChainReused,
 } from "./chain";
 import type { Direction, StepItem } from "./stage";
 import {
@@ -547,6 +548,9 @@ export function toCosmos(
   const linkNeutral = [mr, mg, mb, LINK_ALPHA[colors.mode]];
   const linkOffChain = [mr, mg, mb, OFF_CHAIN_LINK_ALPHA];
   const linkLit = [pr, pg, pb, LIT_LINK_ALPHA];
+  // With no chain, each emitted link's edge number is kept, so a hover can
+  // relight the links without walking the graph's edges again.
+  const linkEdgeValues: number[] | null = chain === null ? [] : null;
   let edgeIndex = -1;
   graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
     edgeIndex += 1;
@@ -554,6 +558,7 @@ export function toCosmos(
     const t = idToIndex.get(target);
     if (s === undefined || t === undefined) return; // unreachable: endpoints are graph nodes
     if (hiddenMask[s] === 1 || hiddenMask[t] === 1) return;
+    linkEdgeValues?.push(edgeIndex);
     const onChain =
       chain !== null &&
       chainIndex !== null &&
@@ -644,7 +649,7 @@ export function toCosmos(
   const linkColors = Float32Array.from(linkColorValues);
   const linkWidths = Float32Array.from(linkWidthValues);
 
-  return {
+  const input: CosmosInput = {
     pointPositions,
     pointColors,
     pointSizes,
@@ -671,32 +676,49 @@ export function toCosmos(
     pointLabels,
     pointDegrees,
   };
+  if (linkEdgeValues !== null)
+    hoverTables.set(input, {
+      graph,
+      order: graph.order,
+      size: graph.size,
+      linkEdge: Int32Array.from(linkEdgeValues),
+    });
+  return input;
 }
 
+/** Per input, the graph its links came from and each link's edge number. */
+interface HoverTable {
+  readonly graph: HyllaGraph;
+  readonly order: number;
+  readonly size: number;
+  /** Link number → edge number in `graph`'s edge order; null where the
+   * graph's drawn edges are not exactly the input's links. */
+  readonly linkEdge: Int32Array | null;
+}
+
+/** Kept per input while the input lives, so a hover is one pass over typed
+ * arrays and a new input gets a new table. */
+const hoverTables = new WeakMap<CosmosInput, HoverTable>();
+
 /**
- * The link colours and widths a selection of `id` would give `input`'s
- * links, and nothing else: the hover box lights the chain of the node a
- * pointer rests on with the selection's own lit links, while every point
- * keeps its size, colour and place and every label stays. Null where the
- * links already show a selection or a pin, or where `id` is not drawn.
+ * Each of `input`'s links as an edge number of `graph`: the graph's edges in
+ * order, less each one with an end that is not drawn. Null where those edges
+ * are not exactly the input's links. Built once per input and graph; a graph
+ * whose node or edge count changed since is read again.
  */
-export function hoverLinks(
+function hoverLinkEdges(
   graph: HyllaGraph,
   input: CosmosInput,
-  id: string,
-  colors: GraphColors = FALLBACK_GRAPH_COLORS,
-): { linkColors: Float32Array; linkWidths: Float32Array } | null {
-  if (input.lit !== null || input.pinned) return null;
-  const at = visiblePointIndex(input, id);
-  if (at === undefined) return null;
-  const chainIndex = chainIndexOf(graph);
-  const chain = walkChain(chainIndex, at);
-  const [mr, mg, mb] = colors.muted;
-  const [pr, pg, pb] = colors.primary;
-  const linkColors = new Float32Array(input.linkCount * 4);
-  const linkWidths = new Float32Array(input.linkCount);
-  // Without a selection or a pin, the links are the graph's edges in order,
-  // less each one with an end that is not drawn.
+): Int32Array | null {
+  const kept = hoverTables.get(input);
+  if (
+    kept !== undefined &&
+    kept.graph === graph &&
+    kept.order === graph.order &&
+    kept.size === graph.size
+  )
+    return kept.linkEdge;
+  const linkEdge = new Int32Array(input.linkCount);
   let link = 0;
   let edgeIndex = -1;
   let fits = true;
@@ -710,20 +732,100 @@ export function hoverLinks(
       fits = false;
       return;
     }
-    const onChain = edgeLit(
-      chain,
-      chainIndex.edgeUpper[edgeIndex],
-      chainIndex.edgeLower[edgeIndex],
-    );
+    linkEdge[link] = edgeIndex;
+    link += 1;
+  });
+  const table = fits && link === input.linkCount ? linkEdge : null;
+  hoverTables.set(input, {
+    graph,
+    order: graph.order,
+    size: graph.size,
+    linkEdge: table,
+  });
+  return table;
+}
+
+/** One hover's link colours and widths, as cosmos takes them. */
+interface HoverOutput {
+  readonly linkColors: Float32Array;
+  readonly linkWidths: Float32Array;
+}
+
+/**
+ * Per input, two sets of hover outputs used in turn, and which one the next
+ * hover writes. This rests on what `@cosmos.gl/graph` 3.3.0 does: it keeps
+ * only the newest arrays handed to `setLinkColors`/`setLinkWidths`, and on
+ * `render` copies them into its own buffers, so the set handed one hover
+ * before is free to write again. An upgrade of cosmos must check this again.
+ */
+const hoverOutputs = new WeakMap<
+  CosmosInput,
+  { sets: [HoverOutput, HoverOutput]; next: 0 | 1 }
+>();
+
+/** The output set the next hover over `input` writes, `count` links long. */
+function nextHoverOutput(input: CosmosInput, count: number): HoverOutput {
+  let kept = hoverOutputs.get(input);
+  if (kept === undefined || kept.sets[0].linkWidths.length !== count) {
+    const fresh = (): HoverOutput => ({
+      linkColors: new Float32Array(count * 4),
+      linkWidths: new Float32Array(count),
+    });
+    kept = { sets: [fresh(), fresh()], next: 0 };
+    hoverOutputs.set(input, kept);
+  }
+  const out = kept.sets[kept.next];
+  kept.next = kept.next === 0 ? 1 : 0;
+  return out;
+}
+
+/**
+ * The link colours and widths a selection of `id` would give `input`'s
+ * links, and nothing else: the hover box lights the chain of the node a
+ * pointer rests on with the selection's own lit links, while every point
+ * keeps its size, colour and place and every label stays. Null where the
+ * links already show a selection or a pin, or where `id` is not drawn.
+ *
+ * The arrays are written again by the second hover after this one over the
+ * same input: hand them to cosmos and render before then, or copy them. A
+ * hover on every pointer rest would otherwise make new arrays the length of
+ * every link, and their collection pauses the map. This code then allocates
+ * under 1 KB per hover; cosmos itself still copies both arrays on each
+ * render, about 2.6 MB at 130,000 links.
+ */
+export function hoverLinks(
+  graph: HyllaGraph,
+  input: CosmosInput,
+  id: string,
+  colors: GraphColors = FALLBACK_GRAPH_COLORS,
+): { linkColors: Float32Array; linkWidths: Float32Array } | null {
+  if (input.lit !== null || input.pinned) return null;
+  const at = visiblePointIndex(input, id);
+  if (at === undefined) return null;
+  // Without a selection or a pin, the links are the graph's edges in order,
+  // less each one with an end that is not drawn.
+  const linkEdge = hoverLinkEdges(graph, input);
+  if (linkEdge === null) return null;
+  const chainIndex = chainIndexOf(graph);
+  // The chain is read in the loop below and dropped, so the walk may reuse
+  // its arrays.
+  const chain = walkChainReused(chainIndex, at);
+  const { edgeUpper, edgeLower } = chainIndex;
+  const [mr, mg, mb] = colors.muted;
+  const [pr, pg, pb] = colors.primary;
+  const count = linkEdge.length;
+  const { linkColors, linkWidths } = nextHoverOutput(input, count);
+  for (let link = 0; link < count; link += 1) {
+    const edgeIndex = linkEdge[link];
+    const onChain = edgeLit(chain, edgeUpper[edgeIndex], edgeLower[edgeIndex]);
     const o = link * 4;
     linkColors[o] = onChain ? pr : mr;
     linkColors[o + 1] = onChain ? pg : mg;
     linkColors[o + 2] = onChain ? pb : mb;
     linkColors[o + 3] = onChain ? LIT_LINK_ALPHA : OFF_CHAIN_LINK_ALPHA;
     linkWidths[link] = onChain ? LIT_LINK_WIDTH : LINK_WIDTH;
-    link += 1;
-  });
-  return fits && link === input.linkCount ? { linkColors, linkWidths } : null;
+  }
+  return { linkColors, linkWidths };
 }
 
 /**

@@ -26,6 +26,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bage::lsp::{RequestTraceEvent, RequestTraceSink};
 use camino::{Utf8Path, Utf8PathBuf};
 use futures::StreamExt;
 use hylla_doc::DocLoader;
@@ -812,6 +813,10 @@ where
     stop_after_candidate_apply_once: AtomicBool,
     #[cfg(test)]
     test_injection: std::sync::Mutex<TestInjectionSlot>,
+    /// Test-only: set once a server start has ended, so a test waits for it
+    /// with no polling.
+    #[cfg(test)]
+    server_start_ended: tokio::sync::watch::Sender<bool>,
 }
 
 /// Where an armed test injection runs inside one ingest.
@@ -822,6 +827,10 @@ enum TestInjectAt {
     AfterWorkingBandCheck,
     /// After every read the candidate is built from, just before it applies.
     BeforeCandidateApply,
+    /// Once the walk's server plan is decided and its start, if any, spawned.
+    BesideServerStart,
+    /// After every parse worker ended, before the parse phase closes.
+    ParseEnded,
 }
 
 #[cfg(test)]
@@ -879,6 +888,8 @@ where
             stop_after_candidate_apply_once: AtomicBool::new(false),
             #[cfg(test)]
             test_injection: std::sync::Mutex::default(),
+            #[cfg(test)]
+            server_start_ended: tokio::sync::watch::Sender::new(false),
         }
     }
 
@@ -1383,6 +1394,100 @@ where
         })
     }
 
+    /// The servers the walk's files need and what their sessions declare.
+    /// It reads only the walk, so it is decided before the parse.
+    ///
+    /// # Errors
+    /// A missing server, a file no server could load, and an undeclared
+    /// session bound, workspace root or pool policy.
+    fn server_plan(
+        &self,
+        repo: &Utf8Path,
+        artifact: &ArtifactRef,
+        walked: &[WalkedFile],
+        source: &SourceTree,
+    ) -> Result<ServerPlan, IngestError<L::Error>> {
+        let detected = lsp_detect::detect(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some(lang.name()),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &self.language_servers,
+        )?;
+        let unserved = lsp_detect::unserved_layout(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &detected,
+            &self.language_servers,
+            source.is_committed_tree(),
+            |path| source.has_file(path),
+        );
+        if let Some(refused) = crate::unparseable::Refused::of(None, None, unserved) {
+            return Err(refused_error(refused));
+        }
+        let project_dirs = lsp_detect::project_dirs(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &detected,
+            &self.language_servers,
+            |path| source.has_file(path),
+        );
+        // Every declaration a server session needs is checked before the first
+        // write and the first spawn, so an ingest that cannot start its servers
+        // refuses having changed nothing.
+        let session = match detected.first() {
+            None => None,
+            Some(first) => {
+                let bounds = self.language_servers.session_bounds().ok_or_else(|| {
+                    LanguageServerSessionError::BoundsUndeclared {
+                        language: first.language.clone(),
+                    }
+                })?;
+                let workspace_root = self.language_servers.workspace_root().ok_or_else(|| {
+                    LanguageServerSessionError::WorkspaceRootUndeclared {
+                        language: first.language.clone(),
+                    }
+                })?;
+                let policy = self.language_servers.session_pool_policy().ok_or_else(|| {
+                    LanguageServerSessionError::PoolPolicyUndeclared {
+                        language: first.language.clone(),
+                    }
+                })?;
+                let source_root = std::fs::canonicalize(repo)
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| {
+                        Utf8PathBuf::from_path_buf(p).map_err(|p| format!("non-UTF-8 {p:?}"))
+                    })
+                    .map_err(|cause| LanguageServerSessionError::Root {
+                        root: repo.to_owned(),
+                        cause,
+                    })?;
+                Some(ServerSession {
+                    key: SessionKey {
+                        artifact: artifact.clone(),
+                        source_root,
+                    },
+                    workspace_root: workspace_root.to_owned(),
+                    bounds: bounds.clone(),
+                    policy,
+                })
+            }
+        };
+        Ok(ServerPlan {
+            detected,
+            projects: project_dirs,
+            session,
+        })
+    }
+
+    /// Runs the ingest while its language servers start beside it. Every exit
+    /// joins a start that was begun, so its lease reaches `lease` and goes
+    /// back to the pool, and the error reported is the one the ingest met
+    /// first, never the start's.
     #[allow(clippy::too_many_arguments)]
     async fn ingest_in_sessions(
         &self,
@@ -1394,6 +1499,44 @@ where
         left_out: &mut LeftOut,
         timings: &Timings,
         trace: &mut crate::lsp::trace::RunTrace,
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        let mut start = None;
+        let outcome = self
+            .ingest_beside_server_start(
+                repo,
+                artifact.clone(),
+                version,
+                options,
+                lease,
+                left_out,
+                timings,
+                trace,
+                &mut start,
+            )
+            .await;
+        if let Some(start) = start
+            && let Some(started) = start.settle(timings, &artifact).await
+        {
+            *lease = Some(started);
+        }
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn ingest_beside_server_start(
+        &self,
+        repo: &Utf8Path,
+        artifact: ArtifactRef,
+        version: Snapshot,
+        options: IngestRunOptions<'_>,
+        lease: &mut Option<SessionLease>,
+        left_out: &mut LeftOut,
+        timings: &Timings,
+        trace: &mut crate::lsp::trace::RunTrace,
+        start: &mut Option<ServerStart>,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -1829,6 +1972,41 @@ where
         }
         phase.finish(walked.len());
 
+        // The server plan reads only the walk, so the servers start here and
+        // load beside the reads, the parse and the documents below. Its own
+        // refusals are reported after the parse and the gate, so a parse or
+        // gate error is reported ahead of them, and a refused plan starts
+        // nothing.
+        let start_trace = request_trace.map(|_| Arc::new(DeferredTrace::default()));
+        let detected = match self.server_plan(repo, &artifact, &walked, &source) {
+            Ok(ServerPlan {
+                detected,
+                projects,
+                session: Some(session),
+            }) => {
+                *start = Some(ServerStart::spawn(
+                    &artifact,
+                    ServerStartPlan {
+                        pool: Arc::clone(&self.session_pool),
+                        session,
+                        source: Arc::clone(&source),
+                        detected: detected.clone(),
+                        projects,
+                        trace: start_trace
+                            .clone()
+                            .map(|deferred| deferred as Arc<dyn RequestTraceSink>),
+                        #[cfg(test)]
+                        ended: self.server_start_ended.clone(),
+                    },
+                ));
+                Ok(detected)
+            }
+            other => other.map(|plan| plan.detected),
+        };
+        #[cfg(test)]
+        self.run_test_injection(TestInjectAt::BesideServerStart)
+            .await;
+
         // Ingest never sweeps working rows: the check above has no
         // lock, so an edit can still land before the candidate applies, and a
         // sweep here would destroy it. The candidate-apply transaction re-checks
@@ -1985,13 +2163,15 @@ where
                 }
             }
         }
+        #[cfg(test)]
+        self.run_test_injection(TestInjectAt::ParseEnded).await;
         if cancel.is_cancelled() {
             return Err(IngestError::CancelledAfterReconcile { reconcile });
         }
         phase.finish(walked.len());
 
-        // On what the parse found, and before the first write or server spawn:
-        // the page builder below stores blobs.
+        // On what the parse found, and before the first write: the page
+        // builder below stores blobs.
         if let Some(gate) = &self.plan_gate {
             let phase = PhaseClock::start(timings, &artifact, "gate");
             let read = |path: &Utf8Path| source.read(path);
@@ -2008,76 +2188,9 @@ where
             phase.finish(walked.len());
         }
 
-        let detected = lsp_detect::detect(
-            walked.iter().filter_map(|file| match file.route {
-                Route::Bage(lang) => Some(lang.name()),
-                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
-            }),
-            &self.language_servers,
-        )?;
-        let unserved = lsp_detect::unserved_layout(
-            walked.iter().filter_map(|file| match file.route {
-                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
-                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
-            }),
-            &detected,
-            &self.language_servers,
-            source.is_committed_tree(),
-            |path| source.has_file(path),
-        );
-        if let Some(refused) = crate::unparseable::Refused::of(None, None, unserved) {
-            return Err(refused_error(refused));
-        }
-        let project_dirs = lsp_detect::project_dirs(
-            walked.iter().filter_map(|file| match file.route {
-                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
-                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
-            }),
-            &detected,
-            &self.language_servers,
-            |path| source.has_file(path),
-        );
-        // Every declaration a server session needs is checked before the first
-        // write and the first spawn, so an ingest that cannot start its servers
-        // refuses having changed nothing.
-        let session_plan = match detected.first() {
-            None => None,
-            Some(first) => {
-                let bounds = self.language_servers.session_bounds().ok_or_else(|| {
-                    LanguageServerSessionError::BoundsUndeclared {
-                        language: first.language.clone(),
-                    }
-                })?;
-                let workspace_root = self.language_servers.workspace_root().ok_or_else(|| {
-                    LanguageServerSessionError::WorkspaceRootUndeclared {
-                        language: first.language.clone(),
-                    }
-                })?;
-                let policy = self.language_servers.session_pool_policy().ok_or_else(|| {
-                    LanguageServerSessionError::PoolPolicyUndeclared {
-                        language: first.language.clone(),
-                    }
-                })?;
-                let source_root = std::fs::canonicalize(repo)
-                    .map_err(|e| e.to_string())
-                    .and_then(|p| {
-                        Utf8PathBuf::from_path_buf(p).map_err(|p| format!("non-UTF-8 {p:?}"))
-                    })
-                    .map_err(|cause| LanguageServerSessionError::Root {
-                        root: repo.to_owned(),
-                        cause,
-                    })?;
-                Some((
-                    SessionKey {
-                        artifact: artifact.clone(),
-                        source_root,
-                    },
-                    workspace_root.to_owned(),
-                    bounds.clone(),
-                    policy,
-                ))
-            }
-        };
+        // The plan's refusal, held since the walk, is reported here: after the
+        // parse and the gate, before the first write.
+        let detected = detected?;
 
         let phase = PhaseClock::start(timings, &artifact, "documents");
         // Pages and plain text chunk at the same declared size, from the same
@@ -2139,25 +2252,15 @@ where
             *trace = crate::lsp::trace::RunTrace::open(request_trace)?;
         }
 
-        // Spawned only now that the plan has passed, so a refused ingest buys
-        // no process; the servers load their projects while the graph is
-        // assembled below.
-        if let Some((key, workspace_root, bounds, policy)) = session_plan {
-            let phase = PhaseClock::start(timings, &artifact, "lsp.start");
-            *lease = Some(
-                self.session_pool
-                    .acquire_traced(
-                        key,
-                        &source,
-                        &workspace_root,
-                        &detected,
-                        bounds,
-                        policy,
-                        &project_dirs,
-                        trace.sink("lsp.start"),
-                    )
-                    .await?,
-            );
+        if let Some(start_trace) = &start_trace {
+            start_trace.attach(trace).await;
+        }
+
+        // The servers began their start at the walk; it ends here at the
+        // latest, and they load their projects while the graph is assembled
+        // below.
+        if let Some(server_start) = start.take() {
+            *lease = Some(server_start.join(timings, &artifact).await?);
             if let Some(session) = lease.as_ref() {
                 tracing::info!(
                     artifact = %artifact,
@@ -2166,7 +2269,6 @@ where
                     "ingest language-server lease"
                 );
             }
-            phase.finish(detected.len());
         }
 
         let phase = PhaseClock::start(timings, &artifact, "assemble");
@@ -3172,6 +3274,203 @@ fn refused_error<E: std::error::Error + Send + Sync + 'static>(
     }
 }
 
+/// The servers the walk's files need, and the session they start in when
+/// any is needed.
+struct ServerPlan {
+    detected: Vec<DetectedServer>,
+    projects: crate::lsp::detect::ProjectDirs,
+    session: Option<ServerSession>,
+}
+
+/// What a language-server session declares, checked before any server starts.
+struct ServerSession {
+    key: SessionKey,
+    workspace_root: Utf8PathBuf,
+    bounds: crate::SessionBounds,
+    policy: crate::SessionPoolPolicy,
+}
+
+/// What one ingest's server start needs, owned, so it runs beside the ingest.
+struct ServerStartPlan {
+    pool: Arc<LspSessionPool>,
+    session: ServerSession,
+    source: Arc<SourceTree>,
+    detected: Vec<DetectedServer>,
+    projects: crate::lsp::detect::ProjectDirs,
+    trace: Option<Arc<dyn RequestTraceSink>>,
+    #[cfg(test)]
+    ended: tokio::sync::watch::Sender<bool>,
+}
+
+type StartOutcome = (
+    Result<SessionLease, LanguageServerSessionError>,
+    std::time::Duration,
+);
+
+/// One ingest's language-server start, running beside its parse.
+struct ServerStart {
+    servers: usize,
+    task: tokio::task::JoinHandle<StartOutcome>,
+}
+
+impl ServerStart {
+    /// Starts the servers on the blocking pool. The workspace copy, its
+    /// canonical paths and a warm entry's resync are plain file work: on a
+    /// runtime thread they would hold that thread, and on a single-threaded
+    /// runtime the parse itself, for as long as they take.
+    fn spawn(artifact: &ArtifactRef, plan: ServerStartPlan) -> Self {
+        tracing::info!(artifact = %artifact, phase = "lsp.start", "ingest phase started");
+        let servers = plan.detected.len();
+        let runtime = tokio::runtime::Handle::current();
+        let task = tokio::task::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            let ServerStartPlan {
+                pool,
+                session,
+                source,
+                detected,
+                projects,
+                trace,
+                #[cfg(test)]
+                ended,
+            } = plan;
+            let lease = runtime.block_on(pool.acquire_traced(
+                session.key,
+                &source,
+                &session.workspace_root,
+                &detected,
+                session.bounds,
+                session.policy,
+                &projects,
+                trace,
+            ));
+            #[cfg(test)]
+            ended.send_replace(true);
+            (lease, started.elapsed())
+        });
+        Self { servers, task }
+    }
+
+    /// Waits for the start to end and records its time. That time overlaps
+    /// the phases run beside it, so the phases do not sum to the wall time. A
+    /// start that panicked panics here, as an inline start would.
+    async fn join(
+        self,
+        timings: &Timings,
+        artifact: &ArtifactRef,
+    ) -> Result<SessionLease, LanguageServerSessionError> {
+        match self.ended(timings, artifact).await {
+            Ok(lease) => lease,
+            Err(error) => match error.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(error) => panic!("the language-server start task did not end: {error}"),
+            },
+        }
+    }
+
+    /// Ends a start beside an ingest that already failed. Its lease, if it
+    /// got one, goes back for the pool. A start that failed or panicked is
+    /// logged, never reported over the ingest's own error.
+    async fn settle(self, timings: &Timings, artifact: &ArtifactRef) -> Option<SessionLease> {
+        match self.ended(timings, artifact).await {
+            Ok(Ok(lease)) => Some(lease),
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    artifact = %artifact,
+                    %error,
+                    "the language servers failed to start beside a failed ingest"
+                );
+                None
+            }
+            Err(error) => {
+                tracing::warn!(
+                    artifact = %artifact,
+                    %error,
+                    "the language-server start task ended without its outcome beside a failed ingest"
+                );
+                None
+            }
+        }
+    }
+
+    async fn ended(
+        self,
+        timings: &Timings,
+        artifact: &ArtifactRef,
+    ) -> Result<Result<SessionLease, LanguageServerSessionError>, tokio::task::JoinError> {
+        let (lease, took) = self.task.await?;
+        let elapsed_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+        timings.record("lsp.start", elapsed_ms);
+        tracing::info!(
+            artifact = %artifact,
+            phase = "lsp.start",
+            items = self.servers,
+            elapsed_ms,
+            "ingest phase finished beside others: its time overlaps theirs"
+        );
+        Ok(lease)
+    }
+}
+
+/// The request trace of a server start that begins before the run's trace
+/// file exists. That file is made only once nothing before it can refuse the
+/// ingest, so a refused ingest leaves none. The start's lines are held until
+/// the file is attached, then written ahead of every later line; with no
+/// file they are dropped.
+#[derive(Default)]
+struct DeferredTrace(std::sync::Mutex<Deferred>);
+
+enum Deferred {
+    Held(Vec<RequestTraceEvent>),
+    Passed(Option<Arc<dyn RequestTraceSink>>),
+}
+
+impl Default for Deferred {
+    fn default() -> Self {
+        Self::Held(Vec::new())
+    }
+}
+
+impl DeferredTrace {
+    /// Writes the held lines to `trace`, then passes each later line straight
+    /// on. The held lines wait for room in the trace's channel: they come in
+    /// one burst, which can be larger than its declared capacity. Lines the
+    /// start records meanwhile are held too, so the order stays the start's.
+    async fn attach(&self, trace: &crate::lsp::trace::RunTrace) {
+        loop {
+            let held = {
+                let mut state = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match &mut *state {
+                    Deferred::Held(held) if !held.is_empty() => std::mem::take(held),
+                    Deferred::Held(_) => {
+                        *state = Deferred::Passed(trace.sink("lsp.start"));
+                        return;
+                    }
+                    Deferred::Passed(_) => return,
+                }
+            };
+            trace.record_held("lsp.start", &held).await;
+        }
+    }
+}
+
+impl RequestTraceSink for DeferredTrace {
+    fn record(&self, event: &RequestTraceEvent) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &mut *state {
+            Deferred::Held(held) => held.push(event.clone()),
+            Deferred::Passed(Some(sink)) => sink.record(event),
+            Deferred::Passed(None) => {}
+        }
+    }
+}
+
 /// Logs one ingest phase at its start and its end. A large ingest spends
 /// minutes to hours in single phases, and with no signal a long phase reads
 /// exactly like a hang, so a stall report could never name where the time went.
@@ -3348,7 +3647,9 @@ impl Timings {
 struct TimingSummary {
     /// Walk, parse, gate, assembly and apply: Hylla's own work.
     structural_ms: u64,
-    /// Starting each server and completing its handshake.
+    /// Starting each server and completing its handshake. The start runs
+    /// beside the parse and the documents, so this time overlaps
+    /// `structural_ms`.
     lsp_start_ms: u64,
     /// Waiting for each server to load its project.
     lsp_warmup_ms: u64,
@@ -3897,6 +4198,9 @@ fn piece_names(
 
 #[cfg(test)]
 mod vector_apply_retry_tests;
+
+#[cfg(test)]
+mod kept_servers_measure;
 
 #[cfg(test)]
 mod tests {
@@ -7179,6 +7483,610 @@ mod tests {
             !alive(spawned[0].0),
             "the server outlived the failed ingest"
         );
+    }
+
+    /// Waits until the pipeline's server start has ended, ten seconds at
+    /// most: a guard against a hang, not a time the test asserts.
+    async fn until_started(mut ended: tokio::sync::watch::Receiver<bool>) -> bool {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            ended.wait_for(|ended| *ended),
+        )
+        .await
+        .is_ok_and(|seen| seen.is_ok())
+    }
+
+    /// The scripted server, ready at once, declared whole under `policy`.
+    fn scripted_at(workspace: Utf8PathBuf, policy: crate::SessionPoolPolicy) -> LanguageServers {
+        loading_server(std::time::Duration::ZERO, "")
+            .in_workspace_root(workspace)
+            .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
+            .with_session_pool_policy(policy)
+    }
+
+    /// The servers start while the parse still runs: the parse's end waits
+    /// for a server to have started, which a start held back behind the parse
+    /// could never give it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn servers_start_before_parse_ends() {
+        let (_dir, root) = rust_repo();
+        let (_ws, workspace) = workspace_base();
+        let pool = crate::LspSessionPool::new();
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
+            .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+            .with_session_pool(pool.clone());
+        let seen = Arc::new(AtomicBool::new(false));
+        let (watched, seen_by) = (pl.server_start_ended.subscribe(), Arc::clone(&seen));
+        pl.arm_test_injection(
+            TestInjectAt::ParseEnded,
+            Box::new(move || {
+                Box::pin(async move {
+                    seen_by.store(until_started(watched).await, Ordering::SeqCst);
+                })
+            }),
+        );
+        let artifact = ArtifactRef::new("github.com/me/start-early", "main").unwrap();
+        let error = pl
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("vectorless eligible content refuses after sessions open");
+        assert!(
+            matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
+            "{error:?}"
+        );
+        assert!(pl.test_injection_fired(), "the parse never ended");
+        assert!(
+            seen.load(Ordering::SeqCst),
+            "no server started while the parse ran"
+        );
+        assert!(pool.spawned().iter().all(|(pid, _)| !alive(*pid)));
+    }
+
+    /// Every way an ingest fails once its servers have begun to start.
+    /// `plan_of` has no case: it reads only kinds the parse already took, or
+    /// kinds that need no read, so after a whole parse it cannot fail.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum AfterStart {
+        ReadCheckpoint,
+        ReadCheckpointBase,
+        StructuralOnlyOverEmbedded,
+        Parse,
+        Gate,
+        Cancelled,
+        TraceOpen,
+    }
+
+    const AFTER_START: [AfterStart; 7] = [
+        AfterStart::ReadCheckpoint,
+        AfterStart::ReadCheckpointBase,
+        AfterStart::StructuralOnlyOverEmbedded,
+        AfterStart::Parse,
+        AfterStart::Gate,
+        AfterStart::Cancelled,
+        AfterStart::TraceOpen,
+    ];
+
+    impl AfterStart {
+        fn reported(self, error: &IngestError<<PdfiumDocLoader as DocLoader>::Error>) -> bool {
+            match self {
+                Self::ReadCheckpoint => matches!(error, IngestError::ReadCheckpoint(_)),
+                Self::ReadCheckpointBase => matches!(error, IngestError::ReadCheckpointBase(_)),
+                Self::StructuralOnlyOverEmbedded => {
+                    matches!(error, IngestError::StructuralOnlyOverEmbedded { .. })
+                }
+                Self::Parse => matches!(error, IngestError::Build(_)),
+                Self::Gate => matches!(error, IngestError::PlanRefused(_)),
+                Self::Cancelled => matches!(error, IngestError::CancelledAfterReconcile { .. }),
+                Self::TraceOpen => matches!(error, IngestError::RequestTrace(_)),
+            }
+        }
+    }
+
+    struct RefusingGate;
+
+    impl PlanGate for RefusingGate {
+        fn check(&self, _plan: &crate::IngestPlan) -> Result<(), PlanRefusal> {
+            Err("the plan is refused".into())
+        }
+    }
+
+    /// A store whose read named by `fails` refuses, so an ingest meets that
+    /// failure with its servers already starting. Everything else is the real
+    /// store's.
+    struct FailingReads {
+        inner: SqliteStorage,
+        fails: AfterStart,
+    }
+
+    impl FailingReads {
+        fn refused() -> StorageError {
+            StorageError::IngestCheckpointUnsupported
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Storage for FailingReads {
+        async fn ensure_schema(&self) -> Result<(), StorageError> {
+            Storage::ensure_schema(&self.inner).await
+        }
+        async fn upsert_artifact(
+            &self,
+            r: &ArtifactRef,
+            m: &hylla_storage::ArtifactMeta,
+        ) -> Result<(), StorageError> {
+            Storage::upsert_artifact(&self.inner, r, m).await
+        }
+        async fn get_artifact(
+            &self,
+            r: &ArtifactRef,
+        ) -> Result<hylla_storage::ArtifactMeta, StorageError> {
+            Storage::get_artifact(&self.inner, r).await
+        }
+        async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
+            Storage::delete_artifact(&self.inner, r).await
+        }
+        async fn list_artifacts(
+            &self,
+        ) -> Result<Vec<(ArtifactRef, hylla_storage::ArtifactMeta)>, StorageError> {
+            Storage::list_artifacts(&self.inner).await
+        }
+        async fn record_snapshot_version(
+            &self,
+            r: &ArtifactRef,
+            mapping: &SnapshotVersion,
+        ) -> Result<(), StorageError> {
+            Storage::record_snapshot_version(&self.inner, r, mapping).await
+        }
+        async fn snapshot_versions(
+            &self,
+            r: &ArtifactRef,
+        ) -> Result<Vec<SnapshotVersion>, StorageError> {
+            Storage::snapshot_versions(&self.inner, r).await
+        }
+        async fn apply(&self, cs: ChangeSet) -> Result<hylla_model::ApplyReport, StorageError> {
+            Storage::apply(&self.inner, cs).await
+        }
+        async fn apply_cas(
+            &self,
+            cs: ChangeSet,
+            expect: hylla_storage::CasExpectation,
+        ) -> Result<hylla_model::ApplyReport, StorageError> {
+            Storage::apply_cas(&self.inner, cs, expect).await
+        }
+        async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+            Storage::get_node(&self.inner, scope, id).await
+        }
+        fn nodes(
+            &self,
+            q: NodeQuery,
+        ) -> futures::stream::BoxStream<'_, Result<Node, StorageError>> {
+            if self.fails == AfterStart::ReadCheckpointBase {
+                return Box::pin(futures::stream::once(async { Err(Self::refused()) }));
+            }
+            Storage::nodes(&self.inner, q)
+        }
+        async fn nodes_page(
+            &self,
+            q: NodeQuery,
+            limit: NonZeroU32,
+            after: Option<hylla_model::Cursor>,
+        ) -> Result<hylla_model::Page<Node>, StorageError> {
+            Storage::nodes_page(&self.inner, q, limit, after).await
+        }
+        fn edges(
+            &self,
+            q: EdgeQuery,
+        ) -> futures::stream::BoxStream<'_, Result<Edge, StorageError>> {
+            Storage::edges(&self.inner, q)
+        }
+        async fn edges_page(
+            &self,
+            q: EdgeQuery,
+            limit: NonZeroU32,
+            after: Option<hylla_model::Cursor>,
+        ) -> Result<hylla_model::Page<Edge>, StorageError> {
+            Storage::edges_page(&self.inner, q, limit, after).await
+        }
+        async fn dep_drift(
+            &self,
+            r: &ArtifactRef,
+        ) -> Result<Vec<hylla_model::DriftFinding>, StorageError> {
+            Storage::dep_drift(&self.inner, r).await
+        }
+        async fn graph_head(
+            &self,
+            scope: Option<Scope>,
+        ) -> Result<hylla_storage::GraphHead, StorageError> {
+            Storage::graph_head(&self.inner, scope).await
+        }
+        async fn search(
+            &self,
+            q: hylla_model::SearchQuery,
+        ) -> Result<hylla_model::Page<hylla_model::SearchHit>, StorageError> {
+            Storage::search(&self.inner, q).await
+        }
+        fn vector(&self) -> Option<&dyn hylla_storage::VectorIndex> {
+            Storage::vector(&self.inner)
+        }
+        async fn ingest_checkpoint(
+            &self,
+            r: &ArtifactRef,
+        ) -> Result<Option<IngestCheckpoint>, StorageError> {
+            Storage::ingest_checkpoint(&self.inner, r).await
+        }
+        async fn working_band_state(
+            &self,
+            r: &ArtifactRef,
+        ) -> Result<Option<hylla_storage::WorkingBandState>, StorageError> {
+            Storage::working_band_state(&self.inner, r).await
+        }
+        async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
+            if self.fails == AfterStart::ReadCheckpoint {
+                return Err(Self::refused());
+            }
+            Storage::artifact_mutation_epoch(&self.inner, r).await
+        }
+    }
+
+    /// Ingests a one-crate repository under `servers` and fails it as `kind`
+    /// says, after its servers' start was spawned when the plan allows one.
+    /// With `wait_for_spawn`, a failure the ingest is handed from outside
+    /// comes once a server has started.
+    async fn refused_after_start(
+        kind: AfterStart,
+        servers: LanguageServers,
+        wait_for_spawn: bool,
+    ) -> (
+        IngestError<<PdfiumDocLoader as DocLoader>::Error>,
+        Arc<crate::LspSessionPool>,
+    ) {
+        let (_dir, root) = rust_repo();
+        let artifact = ArtifactRef::new("github.com/me/after-start", "main").unwrap();
+        let mut version = Snapshot::committed(1).unwrap();
+        let inner = embedding_store().await;
+        if kind == AfterStart::StructuralOnlyOverEmbedded {
+            let (blobs, _bd) = blob_store();
+            embedding_pipeline(inner.clone(), blobs)
+                .ingest(&root, artifact.clone(), version)
+                .await
+                .expect("embedded ingest");
+            version = Snapshot::committed(2).unwrap();
+        }
+        let pool = crate::LspSessionPool::new();
+        let (blobs, _bd) = blob_store();
+        let mut pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(
+            FailingReads { inner, fails: kind },
+            None,
+            blobs,
+        )
+        .with_language_servers(crate::testing::serverless_languages())
+        .with_language_servers(servers)
+        .with_session_pool(pool.clone());
+        match kind {
+            AfterStart::Gate => pl = pl.with_plan_gate(Arc::new(RefusingGate)),
+            AfterStart::StructuralOnlyOverEmbedded => pl = pl.with_structural_only(),
+            _ => {}
+        }
+        let cancel = CancelToken::new();
+        if matches!(kind, AfterStart::Parse | AfterStart::Cancelled) {
+            let (watched, cancelled, file) = (
+                pl.server_start_ended.subscribe(),
+                cancel.clone(),
+                root.join("lib.rs"),
+            );
+            pl.arm_test_injection(
+                TestInjectAt::BesideServerStart,
+                Box::new(move || {
+                    Box::pin(async move {
+                        if wait_for_spawn {
+                            until_started(watched).await;
+                        }
+                        if kind == AfterStart::Cancelled {
+                            cancelled.cancel();
+                        } else {
+                            std::fs::remove_file(&file).expect("remove the file the parse reads");
+                        }
+                    })
+                }),
+            );
+        }
+        let evidence = TempDir::new().expect("evidence");
+        let declaration = (kind == AfterStart::TraceOpen).then(|| {
+            let path = utf8_root(&evidence).join("trace.jsonl");
+            std::fs::write(&path, b"retained evidence").expect("existing evidence");
+            crate::lsp::trace::TraceDeclaration {
+                path,
+                capacity: std::num::NonZeroUsize::new(64).expect("positive capacity"),
+            }
+        });
+        let error = pl
+            .ingest_inner(
+                &root,
+                artifact,
+                version,
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: default_concurrency(),
+                    allow_dirty: false,
+                    publication_mapping: None,
+                    operation_identity: None,
+                    request_trace: declaration.as_ref(),
+                },
+            )
+            .await
+            .expect_err("the ingest fails after its start");
+        (error, pool)
+    }
+
+    /// A failure after the start leaves no server running and no key held
+    /// under a zero idle lifetime, whichever step failed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusal_after_start_leaves_no_server_at_zero_idle() {
+        for kind in AFTER_START {
+            let (_ws, workspace) = workspace_base();
+            let (error, pool) = refused_after_start(
+                kind,
+                scripted_at(workspace, warm(std::time::Duration::ZERO)),
+                true,
+            )
+            .await;
+            assert!(kind.reported(&error), "{kind:?}: {error:?}");
+            let spawned = pool.spawned();
+            assert_eq!(
+                spawned.len(),
+                1,
+                "{kind:?}: the server did not start beside the ingest"
+            );
+            assert!(
+                spawned.iter().all(|(pid, _)| !alive(*pid)),
+                "{kind:?}: a server outlived the failed ingest"
+            );
+            assert_eq!(
+                pool.warm(),
+                Vec::new(),
+                "{kind:?}: the pool still holds a key"
+            );
+        }
+    }
+
+    /// A cancel or an error after the start hands the started server back to
+    /// the pool: kept warm for the next ingest, its key free, never thrown
+    /// away and never left behind.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusal_after_start_hands_its_warm_server_back_to_the_pool() {
+        for kind in AFTER_START {
+            let (_ws, workspace) = workspace_base();
+            let (error, pool) = refused_after_start(
+                kind,
+                scripted_at(workspace, warm(std::time::Duration::from_secs(60))),
+                true,
+            )
+            .await;
+            assert!(kind.reported(&error), "{kind:?}: {error:?}");
+            let spawned: Vec<u32> = pool.spawned().iter().map(|(pid, _)| *pid).collect();
+            let held = pool.warm();
+            assert_eq!(held.len(), 1, "{kind:?}: {held:?}");
+            assert!(!held[0].serving, "{kind:?}: the key is still busy");
+            assert_eq!(
+                held[0].pids, spawned,
+                "{kind:?}: the warm server was not kept"
+            );
+            assert!(spawned.iter().all(|pid| alive(*pid)), "{kind:?}");
+            assert!(pool.close_root(&held[0].key.source_root).await.is_empty());
+            assert!(
+                spawned.iter().all(|pid| !alive(*pid)),
+                "{kind:?}: closing the project left a server"
+            );
+            assert_eq!(pool.warm(), Vec::new(), "{kind:?}");
+        }
+    }
+
+    /// The server that cannot start beside a failing ingest never hides the
+    /// failure: the step that failed is reported, and nothing is left running.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusal_and_a_spawn_failure_report_the_refusal() {
+        let failing = |workspace: Utf8PathBuf| {
+            server("false", &[])
+                .in_workspace_root(workspace)
+                .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
+                .with_session_pool_policy(warm(std::time::Duration::ZERO))
+        };
+        let (_dir, root) = rust_repo();
+        let (_ws, workspace) = workspace_base();
+        let (blobs, _bd) = blob_store();
+        let alone = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
+            .with_language_servers(failing(workspace))
+            .ingest(
+                &root,
+                ArtifactRef::new("github.com/me/start-fails", "main").unwrap(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("a server that exits at once cannot start");
+        assert!(
+            matches!(alone, IngestError::LanguageServerSession(_)),
+            "the control: {alone:?}"
+        );
+        for kind in AFTER_START {
+            let (_ws, workspace) = workspace_base();
+            let (error, pool) = refused_after_start(kind, failing(workspace), false).await;
+            assert!(kind.reported(&error), "{kind:?}: {error:?}");
+            assert!(
+                pool.spawned().iter().all(|(pid, _)| !alive(*pid)),
+                "{kind:?}: a server outlived the failed ingest"
+            );
+            assert_eq!(pool.warm(), Vec::new(), "{kind:?}");
+        }
+    }
+
+    /// A plan refused at the walk is reported after the reads, the parse and
+    /// the gate, ahead of the documents and the trace file. It starts no
+    /// server.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plan_refusal_is_reported_after_the_parse_and_the_gate() {
+        for kind in AFTER_START {
+            let (_ws, workspace) = workspace_base();
+            let unbounded = server("sleep", &["3600"])
+                .in_workspace_root(workspace)
+                .with_session_pool_policy(warm(std::time::Duration::ZERO));
+            let (error, pool) = refused_after_start(kind, unbounded, false).await;
+            let plan_refused = matches!(
+                &error,
+                IngestError::LanguageServerSession(
+                    LanguageServerSessionError::BoundsUndeclared { .. }
+                )
+            );
+            if kind == AfterStart::TraceOpen {
+                assert!(plan_refused, "{kind:?}: {error:?}");
+            } else {
+                assert!(kind.reported(&error), "{kind:?}: {error:?}");
+            }
+            assert!(
+                pool.spawned().is_empty(),
+                "{kind:?}: a refused plan started a server"
+            );
+        }
+    }
+
+    /// The start's handshake reaches the request trace although the start
+    /// began before the trace file was made.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_request_trace_keeps_its_lsp_start_lines() {
+        let (_dir, root) = rust_repo();
+        let (_ws, workspace) = workspace_base();
+        let evidence = TempDir::new().expect("evidence");
+        let path = utf8_root(&evidence).join("trace.jsonl");
+        let declaration = crate::lsp::trace::TraceDeclaration {
+            path: path.clone(),
+            capacity: std::num::NonZeroUsize::new(64).expect("positive capacity"),
+        };
+        let (blobs, _bd) = blob_store();
+        let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
+            .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+            .ingest_with_publication_and_trace(
+                &root,
+                ArtifactRef::new("github.com/me/start-traced", "main").unwrap(),
+                Snapshot::committed(1).unwrap(),
+                None,
+                Some(&declaration),
+            )
+            .await
+            .expect_err("vectorless eligible content refuses after sessions open");
+        assert!(
+            matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
+            "{error:?}"
+        );
+        let started: Vec<(String, String)> = std::fs::read_to_string(&path)
+            .expect("trace")
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSONL"))
+            .filter(|line| line["phase"] == "lsp.start")
+            .map(|line| {
+                (
+                    line["method"].as_str().unwrap_or_default().to_owned(),
+                    line["hop"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+        for hop in ["send", "reply"] {
+            assert!(
+                started.contains(&("initialize".to_owned(), hop.to_owned())),
+                "no initialize {hop} under lsp.start: {started:?}"
+            );
+        }
+    }
+
+    /// Lines a start recorded before the trace file opened all reach it, in
+    /// order, though they are many more than the trace's channel holds at
+    /// once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn held_start_lines_all_reach_a_trace_smaller_than_their_burst() {
+        let (_dir, root) = rust_repo();
+        let (_ws, workspace) = workspace_base();
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
+            .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)));
+        let artifact = ArtifactRef::new("github.com/me/held-burst", "main").unwrap();
+        let source = Arc::new(SourceTree::open(&root, &artifact.branch).expect("source"));
+        let walked =
+            walker::walk_source_declared(&source, &SkipList::shipped(), &CallIgnore::none())
+                .expect("walk")
+                .files;
+        let ServerPlan {
+            detected,
+            projects,
+            session,
+        } = pl
+            .server_plan(&root, &artifact, &walked, &source)
+            .expect("plan");
+        let deferred = Arc::new(DeferredTrace::default());
+        let lease = ServerStart::spawn(
+            &artifact,
+            ServerStartPlan {
+                pool: Arc::clone(&pl.session_pool),
+                session: session.expect("a server session"),
+                source,
+                detected,
+                projects,
+                trace: Some(Arc::clone(&deferred) as Arc<dyn RequestTraceSink>),
+                ended: pl.server_start_ended.clone(),
+            },
+        )
+        .join(&Timings::default(), &artifact)
+        .await
+        .expect("the scripted server starts");
+        warn_close_failures(lease.release().await);
+        let handshake = match &*deferred.0.lock().expect("held lines") {
+            Deferred::Held(held) => held.clone(),
+            Deferred::Passed(_) => panic!("no trace was attached"),
+        };
+        assert!(!handshake.is_empty(), "the start traced nothing");
+        for _ in 1..64 {
+            for event in &handshake {
+                deferred.record(event);
+            }
+        }
+        let evidence = TempDir::new().expect("evidence");
+        let path = utf8_root(&evidence).join("trace.jsonl");
+        let mut trace =
+            crate::lsp::trace::RunTrace::open(Some(&crate::lsp::trace::TraceDeclaration {
+                path: path.clone(),
+                capacity: std::num::NonZeroUsize::MIN,
+            }))
+            .expect("trace");
+        deferred.attach(&trace).await;
+        trace
+            .finish()
+            .await
+            .expect("every held line reaches the file");
+        let written: Vec<(String, String, Option<u64>)> = std::fs::read_to_string(&path)
+            .expect("trace")
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSONL"))
+            .map(|line| {
+                (
+                    line["phase"].as_str().unwrap_or_default().to_owned(),
+                    line["method"].as_str().unwrap_or_default().to_owned(),
+                    line["request_id"].as_u64(),
+                )
+            })
+            .collect();
+        let held: Vec<(String, String, Option<u64>)> = std::iter::repeat_n(&handshake, 64)
+            .flatten()
+            .map(|event| {
+                (
+                    "lsp.start".to_owned(),
+                    event.method.clone(),
+                    event.request_id,
+                )
+            })
+            .collect();
+        assert_eq!(written, held);
     }
 
     // `drain` comes first so its std import is the readiness probe: an in-crate

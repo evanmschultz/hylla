@@ -10,7 +10,7 @@
 import { Button } from "@/components/ui/button";
 import { Fold } from "@/components/ui/fold-bar";
 import { Kbd } from "@/components/ui/kbd";
-import { hoverPlace, hoverTakesEsc } from "@/features/flow/flowHover";
+import { hoverTakesEsc } from "@/features/flow/flowHover";
 import { HoverBox } from "@/features/flow/HoverBox";
 import { Graph } from "@cosmos.gl/graph";
 import {
@@ -24,6 +24,7 @@ import {
 } from "react";
 import { ConceptPane } from "./ConceptPane";
 import {
+  chainBuildTime,
   chainIndexOf,
   dependencyLevels,
   drawnChainMembers,
@@ -42,7 +43,13 @@ import {
   useGraphLayout,
 } from "./graphLayout";
 import { isPinnedLabel } from "./labelPin";
-import { createMapHover, type MapHoverPoint, mapHoverWords } from "./mapHover";
+import {
+  createMapHover,
+  type MapHoverPoint,
+  mapHoverPlace,
+  mapHoverWords,
+  moveFromOver,
+} from "./mapHover";
 import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
 import {
@@ -960,6 +967,8 @@ export function GraphCanvas({
    * Points MOVE until then, so a pick taken earlier lands on whatever drifted
    * under the cursor — which is exactly what a user experiences too. */
   const settledRef = useRef(false);
+  // Run by the next settle: the chain index build that waits for the layout.
+  const afterSettleRef = useRef<(() => void) | null>(null);
   const pendingReadyRef = useRef<(() => void) | null>(null);
   // The renderer effect must not re-run when these identities change, so it
   // reaches them through refs rather than through its dependency array.
@@ -1007,6 +1016,8 @@ export function GraphCanvas({
     /** The point's square on screen, in the canvas's own pixels. */
     target: { left: number; top: number; right: number; bottom: number };
     room: { w: number; h: number };
+    /** The info box over the canvas, in the canvas's own pixels, if open. */
+    cover: { left: number; top: number; right: number; bottom: number } | null;
   } | null>(null);
   const [mapHover] = useState(() =>
     createMapHover(
@@ -1027,6 +1038,10 @@ export function GraphCanvas({
           (cosmos.getPointRadiusByIndex(point.index) ?? 0) / 2,
         );
         const radius = Number.isFinite(r) ? r : 0;
+        // A new selection is new data and ends the box, so the info box
+        // measured here stays where it is while the box shows.
+        const hostBox = host.getBoundingClientRect();
+        const info = sheetRef.current?.current?.getBoundingClientRect();
         setHoverShown({
           point,
           ...words,
@@ -1037,6 +1052,15 @@ export function GraphCanvas({
             bottom: y + radius,
           },
           room: { w: host.clientWidth, h: host.clientHeight },
+          cover:
+            info === undefined
+              ? null
+              : {
+                  left: info.left - hostBox.left,
+                  top: info.top - hostBox.top,
+                  right: info.right - hostBox.left,
+                  bottom: info.bottom - hostBox.top,
+                },
         });
       },
       () => projectionReadyRef.current && settledRef.current,
@@ -1186,6 +1210,9 @@ export function GraphCanvas({
       // Announced here, not at first paint: a consumer told "ready" over a
       // still-moving graph asks the user to click a target that is moving.
       settledRef.current = true;
+      const afterSettle = afterSettleRef.current;
+      afterSettleRef.current = null;
+      afterSettle?.();
       paintLabelsRef.current();
       const announce = pendingReadyRef.current;
       pendingReadyRef.current = null;
@@ -1407,6 +1434,20 @@ export function GraphCanvas({
         capture: true,
         passive: true,
       });
+    // The renderer finds the point under the pointer from moves alone, so a
+    // pointer already resting where the map appears is sent on as a move at
+    // the spot the browser gives with its arrival (moveFromOver).
+    const sendOver = (event: PointerEvent): void => {
+      const canvas = event.target;
+      if (!(canvas instanceof HTMLCanvasElement)) return;
+      const move = moveFromOver(event);
+      if (move !== null)
+        canvas.dispatchEvent(new PointerEvent("pointermove", move));
+    };
+    host.addEventListener("pointerover", sendOver, {
+      capture: true,
+      passive: true,
+    });
     host.addEventListener("wheel", stopSheetWait, {
       capture: true,
       passive: true,
@@ -1475,6 +1516,7 @@ export function GraphCanvas({
       host.removeEventListener("pointerleave", endHover);
       for (const type of ["pointermove", "pointerdown", "pointerup"] as const)
         host.removeEventListener(type, notePointer, { capture: true });
+      host.removeEventListener("pointerover", sendOver, { capture: true });
       host.removeEventListener("wheel", stopSheetWait, { capture: true });
       mapHover.clear();
       if (sheetTimerRef.current !== null) {
@@ -1575,6 +1617,38 @@ export function GraphCanvas({
     cosmos.setLinkWidths(current.linkWidths);
     cosmos.render(undefined, 0);
   }, [hoverId]);
+
+  // The chain index is built once per graph and a hover or a click reads it.
+  // Built after the map is drawn, off the first paint and the first hover; a
+  // hover that comes sooner builds it itself. The idle callback's timeout runs
+  // the build within a second even on a page that is never idle, which is
+  // still after the first frames. Without idle callbacks (the Mac app) the
+  // build waits for the layout to settle, so its one long task lands on a map
+  // at rest, not on the layout's first frames.
+  useEffect(() => {
+    if (readyGeneration === 0) return;
+    const build = (): void => {
+      chainIndexOf(graph);
+    };
+    const when = chainBuildTime(
+      typeof window.requestIdleCallback === "function",
+      settledRef.current,
+    );
+    if (when === "idle") {
+      const idle = window.requestIdleCallback(build, { timeout: 1000 });
+      return () => window.cancelIdleCallback(idle);
+    }
+    let timer: number | null = null;
+    const start = (): void => {
+      timer = window.setTimeout(build, 0);
+    };
+    if (when === "now") start();
+    else afterSettleRef.current = start;
+    return () => {
+      if (afterSettleRef.current === start) afterSettleRef.current = null;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [graph, readyGeneration]);
 
   // Esc ends the hover box while the keys are on the canvas or on nothing,
   // before the canvas's own keys step back; it is listened for only while a
@@ -2649,11 +2723,12 @@ export function GraphCanvas({
     hoverShown === null
       ? undefined
       : {
-          ...hoverPlace(
+          ...mapHoverPlace(
             hoverShown.target,
             hoverSize,
             hoverShown.room,
             HOVER_GAP_PX,
+            hoverShown.cover,
           ),
           // Above the names, below the panels.
           zIndex: 6,

@@ -1,6 +1,6 @@
 /**
- * The map's hover box: which point it shows and when, and the words it
- * shows. No renderer and no DOM; the timing, the pointer rule and the words
+ * The map's hover box: which point it shows and when, where it stands, and
+ * the words it shows. No renderer and no DOM; the timing, the pointer rule and the words
  * are the flow's own (flowHover.ts, fromCodeFlow.ts).
  *
  * The renderer finds the point under the pointer itself; the canvas notes
@@ -11,9 +11,21 @@
  * box moves nothing: what it changes is told to the caller only.
  */
 
-import { createFlowHover, hoversWith } from "@/features/flow/flowHover";
+import {
+  createFlowHover,
+  hoverPlace,
+  hoversWith,
+} from "@/features/flow/flowHover";
 import { kindWords } from "@/features/flow/fromCodeFlow";
 import type { HyllaGraph } from "./toGraphology";
+
+/** A box on screen, in the canvas's own pixels. */
+type Rect = {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+};
 
 /** A point the renderer found under the pointer. */
 export interface MapHoverPoint {
@@ -37,6 +49,37 @@ export function restingPointer(event: unknown): string | null {
   };
   if (typeof pointerType !== "string" || !hoversWith(pointerType)) return null;
   return buttons === 0 ? pointerType : null;
+}
+
+/**
+ * The move to send the renderer when a pointer comes onto the canvas with
+ * no move of its own, as the init of a `pointermove` at the spot `event`
+ * (a `pointerover`) gives; null for a pointer that may not rest, a second
+ * pointer, or an event with no place. The renderer learns where the pointer
+ * is from moves alone. An engine that tells of a pointer already resting
+ * where the map appears tells it by `pointerover` with its place and no
+ * move (WebKit does); an engine that gives no place until a move (Chromium
+ * does) sends no `pointerover` before it, and the box waits for that move.
+ */
+export function moveFromOver(event: unknown): PointerEventInit | null {
+  const type = restingPointer(event);
+  if (type === null) return null;
+  const { isPrimary, clientX, clientY } = event as {
+    isPrimary?: unknown;
+    clientX?: unknown;
+    clientY?: unknown;
+  };
+  if (isPrimary !== true) return null;
+  if (typeof clientX !== "number" || typeof clientY !== "number") return null;
+  return {
+    bubbles: true,
+    cancelable: false,
+    isPrimary: true,
+    pointerType: type,
+    buttons: 0,
+    clientX,
+    clientY,
+  };
 }
 
 export interface MapHover {
@@ -76,6 +119,79 @@ export function createMapHover(
     },
     shown: () => shown,
   };
+}
+
+/**
+ * Where the map's hover box of `size` stands beside its point's square
+ * `target` in the canvas `room`: as the flow places it
+ * ({@link hoverPlace}), but inside the part of the canvas the info box
+ * `cover` leaves free beside the point, so it never lies under that box.
+ * Of the free parts that hold the point, the first where the box fits whole
+ * off its point wins, the largest first.
+ */
+export function mapHoverPlace(
+  target: Rect,
+  size: { readonly w: number; readonly h: number },
+  room: { readonly w: number; readonly h: number },
+  gap: number,
+  cover: Rect | null,
+): { left: number; top: number } {
+  const c =
+    cover === null
+      ? null
+      : {
+          left: Math.max(0, cover.left),
+          top: Math.max(0, cover.top),
+          right: Math.min(room.w, cover.right),
+          bottom: Math.min(room.h, cover.bottom),
+        };
+  if (c === null || c.left >= c.right || c.top >= c.bottom)
+    return hoverPlace(target, size, room, gap);
+  const x = (target.left + target.right) / 2;
+  const y = (target.top + target.bottom) / 2;
+  const frees: Rect[] = [
+    { left: 0, top: 0, right: c.left, bottom: room.h },
+    { left: c.right, top: 0, right: room.w, bottom: room.h },
+    { left: 0, top: 0, right: room.w, bottom: c.top },
+    { left: 0, top: c.bottom, right: room.w, bottom: room.h },
+  ]
+    .filter((f) => x >= f.left && x <= f.right && y >= f.top && y <= f.bottom)
+    .sort(
+      (a, b) =>
+        (b.right - b.left) * (b.bottom - b.top) -
+        (a.right - a.left) * (a.bottom - a.top),
+    );
+  const placed = frees.map((f) => {
+    const w = f.right - f.left;
+    const h = f.bottom - f.top;
+    const at = hoverPlace(
+      {
+        left: target.left - f.left,
+        top: target.top - f.top,
+        right: target.right - f.left,
+        bottom: target.bottom - f.top,
+      },
+      size,
+      { w, h },
+      gap,
+    );
+    const left = at.left + f.left;
+    const top = at.top + f.top;
+    const offPoint =
+      left >= target.right ||
+      left + size.w <= target.left ||
+      top >= target.bottom ||
+      top + size.h <= target.top;
+    return {
+      left,
+      top,
+      fits: size.w + 2 * gap <= w && size.h + 2 * gap <= h && offPoint,
+    };
+  });
+  const best = placed.find((p) => p.fits) ?? placed[0];
+  return best === undefined
+    ? hoverPlace(target, size, room, gap)
+    : { left: best.left, top: best.top };
 }
 
 /**

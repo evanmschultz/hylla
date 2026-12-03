@@ -12,8 +12,9 @@
 //! Subcommands:
 //!
 //! ```text
-//!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
-//!              → doc-counts → doc-foundation → fmt --check → clippy -D warnings
+//!   ci         env-guard → board-open-sites → test-doubles-guard → exact-pins → unused-deps
+//!              → duplicate-deps → doc-counts → doc-foundation → self-ingest-shape
+//!              → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
 //!   fmt-manifest <Cargo.toml>
@@ -32,6 +33,8 @@
 //!   duplicate-deps
 //!              cargo-deny bans per graph: two versions of one crate fail unless listed with a reason
 //!   env-guard  deny std::env::var/vars reads outside hylla-config; every declared env name parses
+//!   board-open-sites
+//!              every production open of a graph file is in its inventory (board_open_sites.rs)
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
@@ -45,6 +48,9 @@
 //!   doc-foundation
 //!              the constitution's detail files and the plan state the ingest model and
 //!              its credit, minus superseded text
+//!   self-ingest-shape
+//!              the tree holds every path hylla-ingest's self-ingest test builds, and no
+//!              `.ignore` leaves out an app crate's Rust (self_ingest_shape.rs)
 //!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
 //!              cargo metadata and pnpm; `--check` fails when the committed file is stale
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
@@ -113,6 +119,10 @@
 //!              `--hosted` a passing `gate` check of the hosted gate's pull request run on the
 //!              exact commit; exit 0 lands, 1 does not, 3 the hosted gate has no verdict yet
 //!              (gate_proof.rs)
+//!   stand-ins  [--manifest-path app/src-tauri/Cargo.toml]: build the stand-in programs
+//!              hylla-test-support starts for other crates' tests, with the very cargo build
+//!              the first such test would run, so none compiles inside its time limit
+//!              (stand_ins.rs)
 //!   heavy-run  --holder <name> [--wait] -- <program> [args...] | --status: run one heavy command
 //!              under the first free of the builders' two turn locks in the folder
 //!              `.hylla/heavy-run.toml` declares; refuses when that file or its `lock_root` is
@@ -125,6 +135,7 @@
 
 mod advisory_ignores;
 mod board_db_report;
+mod board_open_sites;
 mod build_empty;
 mod build_trim;
 mod cargo_delta;
@@ -161,7 +172,9 @@ mod owned_pins;
 mod pinned_python;
 mod reclaim;
 mod scratch;
+mod self_ingest_shape;
 mod size;
+mod stand_ins;
 mod test_apps_left;
 mod test_doubles_guard;
 #[cfg(test)]
@@ -203,6 +216,7 @@ fn main() -> Result<()> {
         Some("size") => size::size(&workspace_root()?),
         Some("feature-checks") => feature_checks::check(&workspace_root()?),
         Some("env-guard") => env_guard::check(&workspace_root()?),
+        Some("board-open-sites") => board_open_sites::check(&workspace_root()?),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
         Some("tree-leaks") => tree_leaks::check(&workspace_root()?),
         Some("test-apps-left") => test_apps_left::check("by hand"),
@@ -219,6 +233,7 @@ fn main() -> Result<()> {
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
+        Some("self-ingest-shape") => self_ingest_shape::check(&workspace_root()?),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
         Some("licences") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -265,6 +280,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
             workspace_root,
         ),
+        Some("stand-ins") => stand_ins::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         // The verdict is the exit code, so it leaves through `exit`, not `Result`.
         Some("check-mine") => std::process::exit(check_mine::run(
             &workspace_root()?,
@@ -295,9 +314,9 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks|test-apps-left\
+                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|board-open-sites|test-doubles-guard|tree-leaks|test-apps-left\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
-                 |owned-pins\
+                 |owned-pins|self-ingest-shape\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |ci-job <job|all|changed|release-check|list>\
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
@@ -330,6 +349,7 @@ type CiStep = (&'static str, fn(&Path) -> Result<()>);
 fn ci_steps() -> Vec<CiStep> {
     vec![
         ("env-guard", env_guard::check),
+        ("board-open-sites", board_open_sites::check),
         ("test-doubles-guard", test_doubles_guard::check),
         ("exact-pins", exact_pins::check),
         // Every ignore's reason, then cargo-shear over every graph.
@@ -337,6 +357,7 @@ fn ci_steps() -> Vec<CiStep> {
         ("duplicate-deps", dep_hygiene::duplicates),
         ("doc-counts", doc_counts::check),
         ("doc-foundation", doc_foundation::check),
+        ("self-ingest-shape", self_ingest_shape::check),
         ("constitution check", constitution::check),
         ("fmt --check", fmt_gate::check),
         ("clippy -D warnings", |_| {

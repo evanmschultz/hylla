@@ -32,7 +32,6 @@ mod board_embed_size_after_drain;
 mod board_embedding_settings_freshness;
 mod board_format_marker;
 mod board_link_guard;
-mod board_open_sites;
 mod board_search;
 mod board_search_compact;
 mod board_search_concurrent_edit;

@@ -18,7 +18,7 @@ use crate::gate_stamp::Rerun;
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, build_trim, case_guard, dep_hygiene, env_guard, exact_pins,
     fmt_gate, foundation, gate_checkout, gate_map, job_log, job_times, licences, pinned_python,
-    test_apps_left, test_doubles_guard, tree_leaks,
+    stand_ins, test_apps_left, test_doubles_guard, tree_leaks,
 };
 
 mod reruns;
@@ -162,6 +162,21 @@ const TAURI_FMT: [fn(&Path) -> Result<()>; TAURI_MANIFESTS.len()] = [
     |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[0].0),
     |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[1].0),
 ];
+
+/// Clippy's words for a workspace-excluded Tauri manifest, warnings denied. `tauri-suites` runs
+/// them, and `cargo xtask check-mine` sends the same words through the run service.
+pub(crate) fn tauri_clippy_args(manifest: &str) -> [&str; 8] {
+    [
+        "clippy",
+        "--locked",
+        "--manifest-path",
+        manifest,
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]
+}
 
 /// The label of a workspace-excluded manifest's formatting check.
 fn manifest_fmt_label(manifest: &str) -> String {
@@ -1772,6 +1787,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                     root.join("mobile"),
                 ),
                 task("env-guard", env_guard::check),
+                task("board open sites", crate::board_open_sites::check),
                 task("test-doubles-guard", test_doubles_guard::check),
                 // Here rather than only in `cargo xtask ci`: this job's filter is
                 // Always, so it is the one tier that sees a package.json-only
@@ -1780,6 +1796,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 // The gate map sends a constitution edit here, not to the test tiers, so its digest
                 // and budget are checked wherever it can change.
                 task("constitution check", crate::constitution::check),
+                task("self-ingest shape", crate::self_ingest_shape::check),
             ]);
             // Unused and duplicate dependencies, every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build
@@ -1951,17 +1968,10 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             // them in its first steps and drops them here.
             for ((manifest, suffix), fmt) in TAURI_MANIFESTS.iter().zip(TAURI_FMT) {
                 out.push(task(&manifest_fmt_label(manifest), fmt));
-                let lint = &[
-                    "clippy",
-                    "--locked",
-                    "--manifest-path",
-                    manifest,
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ][..];
-                out.push(with_sibling_target(cmd(root, "cargo", lint), suffix));
+                out.push(with_sibling_target(
+                    cmd(root, "cargo", &tauri_clippy_args(manifest)),
+                    suffix,
+                ));
                 let build = [
                     "nextest",
                     "run",
@@ -1971,6 +1981,11 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                     "--no-run",
                 ];
                 out.push(with_sibling_target(cmd(root, "cargo", &build), suffix));
+                // The app's tests start a stand-in that cargo builds at their first ask; it is
+                // built here, out of every test's time limit (`stand_ins`).
+                if *manifest == stand_ins::APP_MANIFEST {
+                    out.push(task(stand_ins::APP_LABEL, stand_ins::app));
+                }
                 let run = nextest_run(
                     root,
                     &["--locked", "--manifest-path", manifest, "--no-fail-fast"],
@@ -2270,6 +2285,8 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
     if scope.is_none() {
         let filter = gate_map::gate_filterset::<&str>(&[]);
         out.push(cmd(root, "cargo", &TEST_BUILD));
+        // The stand-ins some tests start, out of every test's time limit (`stand_ins`).
+        out.push(task(stand_ins::WORKSPACE_LABEL, stand_ins::workspace));
         out.extend(nextest_runs(&nextest_run(
             root,
             &[
@@ -2289,6 +2306,8 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
         // selection can leave a partition no test, which `--no-tests=warn` already allows.
         let filter = gate_map::gate_filterset(&packages);
         out.push(cmd(root, "cargo", &TEST_BUILD));
+        // The stand-ins some tests start, out of every test's time limit (`stand_ins`).
+        out.push(task(stand_ins::WORKSPACE_LABEL, stand_ins::workspace));
         out.extend(nextest_runs(&nextest_run(
             root,
             &[
@@ -7381,6 +7400,7 @@ pub(crate) mod tests {
             test_labels(None),
             [
                 format!("cargo {}", TEST_BUILD.join(" ")),
+                stand_ins::WORKSPACE_LABEL.to_owned(),
                 format!(
                     "{} --locked --all-features --workspace --exclude \
                      hylla-foundation -E not group(=timing) --no-fail-fast",
@@ -7479,7 +7499,10 @@ pub(crate) mod tests {
             }
             let steps = changed_test_steps(scope);
             let l: Vec<&str> = steps.iter().map(|s| s.label.as_str()).collect();
-            let mut want = vec![format!("cargo {}", TEST_BUILD.join(" "))];
+            let mut want = vec![
+                format!("cargo {}", TEST_BUILD.join(" ")),
+                stand_ins::WORKSPACE_LABEL.to_owned(),
+            ];
             want.extend((1..=n).map(|i| format!("{run} --partition hash:{i}/{n}")));
             want.push("foundation known-red ratchet".to_owned());
             want.push("tree leaks".to_owned());
@@ -7666,6 +7689,7 @@ pub(crate) mod tests {
             l,
             [
                 format!("cargo {}", TEST_BUILD.join(" ")),
+                stand_ins::WORKSPACE_LABEL.to_owned(),
                 format!(
                     "{} --locked --all-features --workspace \
                      -E (package(=mapeq) | package(=hylla-search)) & not group(=timing) \
@@ -8405,8 +8429,9 @@ pub(crate) mod tests {
 
     /// The hosted nightly's `browser` job runs `ci-job e2e-full` in [`E2E_FULL_SHARDS`] shards,
     /// none of which stops another, on binaries built once by `browser-build` with the very
-    /// arguments the Playwright config builds them with ([`E2E_BINARY_BUILDS`]), locked. It holds
-    /// no merge: the hosted gate names neither job.
+    /// arguments the Playwright config builds them with ([`E2E_BINARY_BUILDS`]), locked. Both run
+    /// on macOS, where the product runs, and the shards take at most two of GitHub's five macOS
+    /// runners. It holds no merge: the hosted gate names neither job.
     #[test]
     fn the_hosted_nightly_runs_the_whole_browser_matrix_in_shards() {
         let read = |w: &str| std::fs::read_to_string(root().join(w)).unwrap();
@@ -8428,7 +8453,7 @@ pub(crate) mod tests {
         let browser = job("browser");
         for (name, j) in [("browser-build", &build), ("browser", &browser)] {
             assert!(j.contains(guard), "{name} lacks the public-only guard");
-            assert!(j.contains("runs-on: ubuntu-24.04\n"), "{name}");
+            assert!(j.contains("runs-on: macos-26\n"), "{name}");
             assert!(j.contains("timeout-minutes: "), "{name}");
         }
         let (_, step) = build
@@ -8449,6 +8474,7 @@ pub(crate) mod tests {
         for want in [
             "needs: browser-build\n".to_owned(),
             "fail-fast: false\n".to_owned(),
+            "max-parallel: 2\n".to_owned(),
             format!("shard: [{}]\n", shards.join(", ")),
             format!("{E2E_SHARD_ENV}: ${{{{ matrix.shard }}}}/{E2E_FULL_SHARDS}\n"),
             format!("run: cargo xtask ci-job {E2E_FULL}\n"),
@@ -8482,7 +8508,7 @@ pub(crate) mod tests {
         for name in ["browser-build:", "browser:", "ci-job e2e-full"] {
             assert!(!gate.contains(name), "the hosted gate names {name}");
         }
-        // It restores the hosted frontend job's xtask cache as that job does, and saves none.
+        // Each restores the hosted mac-crates job's cache as that job does, and saves none.
         let step = |job: &str, yml: &str, name: &str| -> Vec<String> {
             let (_, rest) = yml
                 .split_once(&format!("\n    {job}:\n"))
@@ -8499,13 +8525,16 @@ pub(crate) mod tests {
                 .map(str::to_owned)
                 .collect()
         };
-        for name in ["Restore the build cache", "Source times"] {
-            assert_eq!(
-                step("browser", &nightly, name),
-                step("frontend", &gate, name),
-                "{name}"
-            );
+        for job in ["browser-build", "browser"] {
+            for name in ["Restore the build cache", "Source times"] {
+                assert_eq!(
+                    step(job, &nightly, name),
+                    step("mac-crates", &gate, name),
+                    "{job}: {name}"
+                );
+            }
         }
+        assert!(!build.contains("actions/cache/save@"));
         assert!(!browser.contains("actions/cache/save@"));
     }
 
@@ -10546,7 +10575,8 @@ pub(crate) mod tests {
 
     /// The nightly's `mac-tauri` builds what `tauri-suites` builds in a step of its own and saves
     /// the build cache when that step passed, so its commands are this job's own, in its order:
-    /// the root lock's fetch, each manifest's clippy and its test programs. Another flag there
+    /// the root lock's fetch, each manifest's clippy and its test programs, and the stand-ins the
+    /// app's tests start. Another flag there
     /// would build something the suites rebuild and the pull request's job never reads.
     #[test]
     fn the_nightly_tauri_build_step_builds_what_tauri_suites_builds() {
@@ -10569,6 +10599,7 @@ pub(crate) mod tests {
                 l.starts_with("cargo fetch ")
                     || l.starts_with("cargo clippy ")
                     || (l.starts_with("cargo nextest ") && l.contains(" --no-run"))
+                    || l.starts_with(stand_ins::WORKSPACE_LABEL)
             })
             .collect();
         assert!(builds.len() > 1, "{builds:?}");

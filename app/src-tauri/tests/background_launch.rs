@@ -38,6 +38,8 @@ fn native_policy_forwarding_accepts_only_known_records() {
         "focus: native-policy position=hold-before-run requested=Prohibited main_thread=false thread=ThreadId(19) before=Err(\"AppKit is read only on the main thread\")",
         "focus: native-policy position=release-in-setup requested=Regular accepted=true main_thread=true is_running=true immediate=Err(\"AppKit has no NSApplication\")",
         "focus: native-policy position=run-ready identifier=app.hylla.test.proof main_thread=true read=Err(\"NSApplication has no shared application\")",
+        "focus: native-policy position=release-retry attempt=1 requested=Regular main_thread=true thread=ThreadId(1) before=Ok(ReadBack { policy: 2, menu_items: Some(6) })",
+        "focus: native-policy position=release-retry attempt=39 requested=Regular accepted=true main_thread=true is_running=true immediate=Ok(ReadBack { policy: 0, menu_items: Some(6) })",
     ];
     // No newline on the last record: a process may exit without one.
     let input = format!("unrelated private output\n{}", records.join("\n"));
@@ -67,6 +69,11 @@ fn native_policy_forwarding_rejects_unrelated_and_malformed_content() {
         format!("prefix {valid}"),
         format!("{valid} private suffix"),
         valid.replace("release-in-setup", "unknown-position"),
+        valid.replace("release-in-setup", "release-retry"),
+        valid.replace("release-in-setup", "release-retry attempt=0"),
+        valid.replace("release-in-setup", "release-retry attempt=SECRET"),
+        valid.replace("release-in-setup", "release-retry attempt=+01"),
+        valid.replace("release-in-setup", "release-retry attempt=007"),
         valid.replace("Regular", "Unknown"),
         valid.replace("accepted=true", "accepted=1"),
         valid.replace("main_thread=true", "main_thread=yes"),

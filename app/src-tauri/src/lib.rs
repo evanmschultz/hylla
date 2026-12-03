@@ -1295,6 +1295,19 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             .is_some_and(remote::RemoteServer::paused)
     }
 
+    /// The running server's record of each held phone's wait, so a test waits on the
+    /// hold itself.
+    #[cfg(test)]
+    async fn park_seen(&self) -> remote::testing::ParkBook {
+        self.server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .map(remote::RemoteServer::park_seen)
+            .expect("the server is running")
+    }
+
     /// Unenrolls one phone and ends only its sessions; the desktop key, the
     /// open offer and every other phone stay.
     async fn revoke_device(&self, id: &str) -> Result<PairingView, String> {
@@ -2265,7 +2278,7 @@ fn show_windowless(text: String) -> ! {
     let built = focus::at_launch(tauri::Builder::default(), &identifier)
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            focus::release_after_launch(&*app, &held)?;
+            focus::release_after_launch(&*app, &held, end_unreleased)?;
             let handle = app.handle().clone();
             refusal::present(
                 app.handle(),
@@ -2296,6 +2309,13 @@ fn show_windowless(text: String) -> ! {
 /// Set once a launch is refused inside setup: the window teardown's exit
 /// request then waits for the dialog, and the process ends with status 1.
 static LAUNCH_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Ends a held app that never became regular with status 1, through the app's
+/// own exit so `RunEvent::Exit` cleanup runs, as for a refusal.
+fn end_unreleased<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    LAUNCH_REFUSED.store(true, Ordering::SeqCst);
+    app.exit(1);
+}
 
 /// The runtime drops `AppHandle::exit`'s code and ends with 0, and a Dock or
 /// Cmd-Q quit ends the process from `applicationWillTerminate` without ever
@@ -2494,7 +2514,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
-            focus::release_after_launch(&*_app, &held)?;
+            focus::release_after_launch(&*_app, &held, end_unreleased)?;
             log::info!("{launch_line}");
             #[cfg(feature = "wdio")]
             wdio_fault::install(_app.handle());
@@ -3692,8 +3712,10 @@ mod remote_host_tests {
         );
     }
 
-    /// The desktop's Resume reaches a phone at once: the phone's dial waiting on the paused
-    /// desktop is admitted the moment the pause lifts, with nothing tapped on the phone.
+    /// The desktop's Resume reaches a phone by itself: the dial held by the paused desktop
+    /// is let in by the lift, before the park bound runs out, with nothing tapped on the
+    /// phone and no second dial. No time is asserted; the desktop's own record says which
+    /// of the two ended the wait.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn resuming_on_the_desktop_admits_the_waiting_phone_at_once() {
         let _fresh = crate::modules::remote::testing::fresh();
@@ -3707,31 +3729,17 @@ mod remote_host_tests {
         let (phone, _) = verdict(Phone::try_pair(&parsed(&view), key.clone(), "/ws").await).await;
         drop(phone.expect("an admitted phone"));
 
-        let mut seen = host
-            .server
-            .lock()
-            .await
-            .server
-            .as_ref()
-            .map(remote::RemoteServer::park_seen)
-            .expect("the server is running");
+        let mut seen = host.park_seen().await;
 
         host.set_paused(true).await.expect("paused");
-        let dial = tokio::spawn({
+        let mut dial = tokio::spawn({
             let key = key.clone();
             async move {
                 let outcome = resume(at, &desktop, &key).await;
                 (outcome, std::time::Instant::now())
             }
         });
-        // The test's own patience for the dial to reach the hold, not a bound under test.
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            seen.wait_for(|s| *s == Some(remote::ParkSeen::Waiting)),
-        )
-        .await
-        .expect("the dial is held within 10 s")
-        .expect("the server is running");
+        remote::testing::held_by_the_pause(&mut seen, key.public(), &mut dial).await;
         let resumed_at = std::time::Instant::now();
         host.set_paused(false).await.expect("resumed");
         let (outcome, admitted_at) = dial.await.expect("the dial ends");
@@ -3742,8 +3750,9 @@ mod remote_host_tests {
 
         // The held dial itself is let in, woken by the Resume: the bound never ran out,
         // and no second dial was made.
+        let let_in = seen.borrow().get(key.public()).copied();
         assert_eq!(
-            (outcome, *seen.borrow()),
+            (outcome, let_in),
             (Auth::Admitted, Some(remote::ParkSeen::LetInByResume))
         );
     }
@@ -5233,70 +5242,78 @@ mod phone_link_host_tests {
         );
     }
 
-    /// The pause, measured: a key-proven phone dialling a paused desktop is
-    /// held for the park bound and told "paused"; dialling again at once, as
-    /// the phone does, it is held again, so one dial is always waiting. The
-    /// cycle is the park bound. Resume admits the waiting dial at once;
-    /// unpairing ends the cycle by telling the phone it was removed, which the
-    /// phone's paused loop does not redial.
+    /// The pause, proved by what the desktop did: a key-proven phone dialling a
+    /// paused desktop is held until the park bound runs out and told "paused";
+    /// dialling again at once, as the phone does, it is held again, so one dial
+    /// is always waiting. Resume lets the waiting dial in by itself, before the
+    /// bound; unpairing ends the waiting dial by telling the phone it was
+    /// removed, which the phone's paused loop does not redial.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_paused_desktop_holds_each_redial_for_the_park_bound_until_resume_or_unpair() {
         let _fresh = crate::modules::remote::testing::fresh();
         let r = routed_host().await;
         let (id, key) = pair_one(&r).await;
         let desktop = desktop_key(&r.host.view().await.expect("a view"));
+        let mut seen = r.host.park_seen().await;
+        let saw = |seen: &remote::testing::ParkBook| seen.borrow().get(key.public()).copied();
         r.host.set_paused(true).await.expect("paused");
+        let dial = || {
+            let key = key.clone();
+            let lan = r.lan;
+            tokio::spawn(async move { resume_at(lan, &desktop, &key).await.map(drop) })
+        };
+        // Each cycle is seen waiting before its own end is read, so the record the cycle
+        // before left can never stand in for this one's.
         let mut cycles = Vec::new();
         for _ in 0..2 {
             let started = std::time::Instant::now();
-            let outcome = resume_at(r.lan, &desktop, &key).await.map(drop);
-            cycles.push((outcome, started.elapsed()));
+            let mut redial = dial();
+            remote::testing::held_by_the_pause(&mut seen, key.public(), &mut redial).await;
+            let outcome = redial.await.expect("joined");
+            cycles.push((outcome, saw(&seen), started.elapsed()));
         }
-        let waiting = tokio::spawn({
-            let key = key.clone();
-            let lan = r.lan;
-            async move {
-                let outcome = resume_at(lan, &desktop, &key).await.map(drop);
-                (outcome, std::time::Instant::now())
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        let resumed_at = std::time::Instant::now();
+        let mut waiting = dial();
+        remote::testing::held_by_the_pause(&mut seen, key.public(), &mut waiting).await;
         r.host.set_paused(false).await.expect("resumed");
-        let (on_resume, admitted_at) = waiting.await.expect("joined");
-        let to_admit = admitted_at.duration_since(resumed_at);
+        let on_resume = waiting.await.expect("joined");
+        let let_in = saw(&seen);
 
         r.host.set_paused(true).await.expect("paused again");
-        let held = tokio::spawn({
-            let key = key.clone();
-            let lan = r.lan;
-            async move { resume_at(lan, &desktop, &key).await.map(drop) }
-        });
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        let mut held = dial();
+        remote::testing::held_by_the_pause(&mut seen, key.public(), &mut held).await;
         r.host.revoke_device(&id).await.expect("unpaired");
         let on_unpair = held.await.expect("joined");
-        for (_, took) in &cycles {
+        let unpaired = saw(&seen);
+        for (_, _, took) in &cycles {
             eprintln!("MEASURED paused redial cycle: {took:?}");
         }
-        eprintln!("MEASURED resume-to-admitted: {to_admit:?}");
 
+        // Each redial, seen waiting, ran its hold to the bound before the next; the waiting
+        // dial was let in by the Resume and the held one ended by the unpair.
         let paused = Err((4006, "desktop_paused".to_owned()));
+        let to_the_bound = Some(remote::ParkSeen::HeldToTheBound);
         assert_eq!(
             (
-                cycles.iter().map(|(o, _)| o.clone()).collect::<Vec<_>>(),
-                on_resume,
-                on_unpair,
+                cycles
+                    .iter()
+                    .map(|(o, s, _)| (o.clone(), *s))
+                    .collect::<Vec<_>>(),
+                (on_resume, let_in),
+                (on_unpair, unpaired),
             ),
-            (vec![paused.clone(), paused], Ok(()), Err(removed()))
+            (
+                vec![(paused.clone(), to_the_bound), (paused, to_the_bound)],
+                (Ok(()), Some(remote::ParkSeen::LetInByResume)),
+                (Err(removed()), Some(remote::ParkSeen::Removed)),
+            )
         );
+        // The record says the bound's timer ended each hold; only the clock says that timer
+        // was set to the park bound. A lower bound, so a loaded host cannot fail it.
         let bound = remote::AUTH_TIMEOUT * 2 / 3;
         assert!(
-            cycles
-                .iter()
-                .all(|(_, took)| *took >= bound && *took < remote::AUTH_TIMEOUT),
-            "each cycle sits at the park bound {bound:?}: {cycles:?}"
+            cycles.iter().all(|(_, _, took)| *took >= bound),
+            "each hold lasts the park bound {bound:?}: {cycles:?}"
         );
-        assert!(to_admit < Duration::from_millis(500), "{to_admit:?}");
     }
 
     /// How the phone's link ended within `bound`, skipping frames; `None` if

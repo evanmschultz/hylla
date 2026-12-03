@@ -2899,8 +2899,8 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
 ///
 /// This and [`WorkGraph`]'s own second handles are the only production opens
 /// of the board file, and the only ones in the [`StoreRole::Work`] role, which
-/// lets the schema open accept a Compact stamp. The guard test
-/// `tests/board_open_sites.rs` fails when another production open appears.
+/// lets the schema open accept a Compact stamp. The lint check
+/// `cargo xtask board-open-sites` fails when another production open appears.
 ///
 /// Separate handles and processes share one `work.db`; without a declared lock
 /// wait a rival's write surfaces as an error instead of a wait, and the adapter
@@ -4623,16 +4623,17 @@ impl WorkGraph {
     /// # Errors
     /// As [`answer_addressed`](Self::answer_addressed) and
     /// [`entry_with_links`](Self::entry_with_links).
-    pub async fn answer_with_links(
+    pub fn answer_with_links(
         &self,
         question: &WorkNode,
         author: Author,
         body: impl Into<String>,
         to: Vec<String>,
         links: ItemLinks,
-    ) -> Result<WorkNode, WorkError> {
-        self.answer_settling(question, author, body.into(), to, None, None, links)
-            .await
+    ) -> impl Future<Output = Result<WorkNode, WorkError>> {
+        // Boxed and plain, as [`Self::change_card_read_at`] is: an answer's callers hold a
+        // pointer rather than copies of the write's whole state.
+        Box::pin(self.answer_settling(question, author, body.into(), to, None, None, links))
     }
 
     /// The one answer write. `decision` is the person's decision on a
@@ -6201,15 +6202,16 @@ impl WorkGraph {
     /// # Errors
     /// As [`change_card`](Self::change_card), plus every refusal of
     /// [`LinkError`] a link meets.
-    pub async fn change_card_with_links(
+    pub fn change_card_with_links(
         &self,
         expected: &WorkNode,
         change: CardChange,
         line: ChangeLine,
         columns: &DeclaredColumns,
         links: ItemLinks,
-    ) -> Result<WorkNode, WorkError> {
-        self.change_card_landing(
+    ) -> impl Future<Output = Result<WorkNode, WorkError>> {
+        // Boxed and plain, as [`Self::change_card_read_at`] is, for the same reason.
+        Box::pin(self.change_card_landing(
             expected,
             change,
             Some(LinkChange::Replace(links)),
@@ -6218,8 +6220,7 @@ impl WorkGraph {
             columns,
             None,
             (Vec::new(), Vec::new()),
-        )
-        .await
+        ))
     }
 
     /// [`change_card`](Self::change_card) with the card's links changed by key in the same
@@ -6231,7 +6232,7 @@ impl WorkGraph {
     /// remove that the card does not hold, [`LinkError::KeyTaken`] for a key to add that it
     /// keeps, [`LinkError::DuplicateKey`] for a key named twice, and every refusal of
     /// [`LinkError`] an added link meets.
-    pub async fn change_card_links_by_key(
+    pub fn change_card_links_by_key(
         &self,
         expected: &WorkNode,
         change: CardChange,
@@ -6239,8 +6240,9 @@ impl WorkGraph {
         columns: &DeclaredColumns,
         add: ItemLinks,
         remove: Vec<String>,
-    ) -> Result<WorkNode, WorkError> {
-        self.change_card_landing(
+    ) -> impl Future<Output = Result<WorkNode, WorkError>> {
+        // Boxed and plain, as [`Self::change_card_read_at`] is, for the same reason.
+        Box::pin(self.change_card_landing(
             expected,
             change,
             Some(LinkChange::ByKey { add, remove }),
@@ -6249,8 +6251,7 @@ impl WorkGraph {
             columns,
             None,
             (Vec::new(), Vec::new()),
-        )
-        .await
+        ))
     }
 
     /// [`change_card`](Self::change_card), a move landing with the node of

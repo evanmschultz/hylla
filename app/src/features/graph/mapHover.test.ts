@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMapHover,
   type MapHoverPoint,
+  mapHoverPlace,
   mapHoverWords,
+  moveFromOver,
   restingPointer,
 } from "./mapHover";
 import { toGraphology } from "./toGraphology";
@@ -34,6 +36,42 @@ describe("restingPointer", () => {
     ];
     for (const [name, event, type] of cases) {
       expect(restingPointer(event), name).toBe(type);
+    }
+  });
+});
+
+describe("moveFromOver", () => {
+  const over = (init: Record<string, unknown>) => ({
+    pointerType: "mouse",
+    buttons: 0,
+    isPrimary: true,
+    clientX: 120,
+    clientY: 80,
+    ...init,
+  });
+
+  it("sends a resting pointer's arrival on as a move at the same spot, and nothing else", () => {
+    const cases: [string, Record<string, unknown>, boolean][] = [
+      ["a resting mouse", over({}), true],
+      ["a resting pen", over({ pointerType: "pen" }), true],
+      ["a finger", over({ pointerType: "touch" }), false],
+      ["a mouse with a button down", over({ buttons: 1 }), false],
+      ["a second pointer", over({ isPrimary: false }), false],
+      ["no place given", over({ clientX: undefined }), false],
+    ];
+    for (const [name, event, sent] of cases) {
+      const move = moveFromOver(event);
+      expect(move !== null, name).toBe(sent);
+      if (move === null) continue;
+      expect(move, name).toEqual({
+        bubbles: true,
+        cancelable: false,
+        isPrimary: true,
+        pointerType: event.pointerType,
+        buttons: 0,
+        clientX: 120,
+        clientY: 80,
+      });
     }
   });
 });
@@ -183,6 +221,77 @@ describe("createMapHover", () => {
     hover.clear();
     expect(shown).toEqual([at("a"), null]);
     expect(hover.shown()).toBeNull();
+  });
+});
+
+describe("mapHoverPlace", () => {
+  type Rect = { left: number; top: number; right: number; bottom: number };
+  const room = { w: 800, h: 600 };
+  const size = { w: 160, h: 48 };
+  const gap = 8;
+  /** A dot of radius 4 at x, y, as its square on screen. */
+  const dot = (x: number, y: number): Rect => ({
+    left: x - 4,
+    top: y - 4,
+    right: x + 4,
+    bottom: y + 4,
+  });
+  const overlaps = (a: Rect, b: Rect) =>
+    a.left < b.right &&
+    b.left < a.right &&
+    a.top < b.bottom &&
+    b.top < a.bottom;
+  /** The info box as the narrow band puts it: a sheet over the lower part. */
+  const sheet: Rect = { left: 0, top: 380, right: 800, bottom: 600 };
+  /** The info box as the wide band puts it: a column at the right. */
+  const column: Rect = { left: 520, top: 0, right: 800, bottom: 600 };
+
+  it("keeps the box inside the canvas, off its dot and never under the info box", () => {
+    const dots: [string, Rect][] = [
+      ["near the left edge", dot(6, 200)],
+      ["near the right edge", dot(794, 200)],
+      ["near the top edge", dot(300, 6)],
+      ["near the bottom edge", dot(300, 594)],
+      ["in the top left corner", dot(6, 6)],
+      ["in the bottom right corner", dot(794, 594)],
+      ["in the middle", dot(400, 300)],
+      ["just above the sheet", dot(400, 372)],
+      ["just left of the column", dot(512, 300)],
+      ["at the column's lower left", dot(512, 594)],
+    ];
+    const boxes: [string, Rect | null][] = [
+      ["no info box", null],
+      ["the sheet", sheet],
+      ["the column", column],
+    ];
+    for (const [boxName, cover] of boxes) {
+      for (const [dotName, target] of dots) {
+        // A dot the info box covers takes no pointer: it never rests.
+        if (cover !== null && overlaps(target, cover)) continue;
+        const name = `${dotName}, ${boxName}`;
+        const at = mapHoverPlace(target, size, room, gap, cover);
+        const box = {
+          left: at.left,
+          top: at.top,
+          right: at.left + size.w,
+          bottom: at.top + size.h,
+        };
+        expect(box.left, name).toBeGreaterThanOrEqual(0);
+        expect(box.top, name).toBeGreaterThanOrEqual(0);
+        expect(box.right, name).toBeLessThanOrEqual(room.w);
+        expect(box.bottom, name).toBeLessThanOrEqual(room.h);
+        expect(overlaps(box, target), name).toBe(false);
+        if (cover !== null) expect(overlaps(box, cover), name).toBe(false);
+      }
+    }
+  });
+
+  it("places the box as the flow does while no info box is open", () => {
+    const target = dot(300, 200);
+    expect(mapHoverPlace(target, size, room, gap, null)).toEqual({
+      left: target.right + gap,
+      top: target.top,
+    });
   });
 });
 

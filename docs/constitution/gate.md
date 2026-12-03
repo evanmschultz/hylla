@@ -1104,18 +1104,33 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   check out of the jobs' own steps. It runs the format checks and locked reads of `quick`, lint's
   in-process guards and its team-id test (one vitest file in `mobile`), cargo-shear and the
   duplicate scans when Rust or a manifest changed, clippy with warnings denied over the reached
-  packages, one nextest run of the reached packages under the
+  packages, the clippy of each Tauri crate the map reaches (the words the `tauri-suites` job uses,
+  built in the lane's `-tauri` folder), one nextest run of the reached packages under the
   gate's filter (a selection with no tests is a PASS, as the hosted `--no-tests=warn` makes it),
   the doc checks after a docs change, the licence check after a lockfile change, the dependency
   scans when selected (a SKIP when offline), and for the front end the type check, biome on the
   changed files (on the whole app when biome's config, `app/package.json` or the app lockfile
-  changed) and vitest of the changed folders. Every heavy command goes through the run service,
-  one at a time, each under a new key; a denial is a FAIL named "refused: run it by route 2". The
+  changed) and one vitest run of the changed folders and the named test files, and last rustdoc over the clippy packages
+  (`cargo doc --locked -p … --all-features --no-deps` under lint's `RUSTDOCFLAGS`). Every heavy
+  command runs one at a time. Each but rustdoc goes through the run service under a new key; a
+  denial is a FAIL named "refused: run it by route 2". Rustdoc goes by route 2 itself, from its own
+  process under the old two locks as `cargo xtask heavy-run --holder check-mine --wait` takes them,
+  because the service's sealed environment does not carry `RUSTDOCFLAGS`: it needs
+  `.hylla/heavy-run.toml` (a FAIL that says so when it is missing), builds in the lane's own build
+  folder as a plain cargo does, and its result line says "route 2". It holds the lane's lock
+  (`lane.lock` in the lane's git folder, the lock a lane command takes) from before its plan to
+  its end, so a sync after a landing waits for it and then skips the lane; when another command
+  holds the lock, it waits 60 s as the lane tool does and then ends with `FAIL lane-lock`,
+  naming the holder, before any check runs (`--list` takes no lock). It reads HEAD, a merge in
+  progress and the tracked files' state at the start and at the end, and when they differ its
+  last check line is `FAIL head-unmoved`, since the result then describes no single commit. The
   last line counts passed, failed, skipped and left. A check skipped because its tool is missing
   here (no `app/node_modules` or `mobile/node_modules`, no cargo-shear) makes the run exit
   non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
-  each with why: the Tauri suites, a whole-workspace round when the plan selects every job, the
-  whole vitest suites, the vite builds, the workspace rustdoc check, the hook suites, e2e, the
+  each with why: the Tauri suites' tests, which launch the apps, the clippy of a Tauri crate the
+  change does not reach, a whole-workspace round when the plan selects every job, the
+  whole vitest suites, the vite builds, rustdoc of every workspace package it did not document and
+  of the Tauri crates, the hook suites, e2e, the
   macOS job, code under a cfg that only Linux compiles, and the whole-workspace feature set.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
   `real-app` (the whole `REAL_APP_FILTER`, and the Tauri lib's unit tests under its `wdio` build), `timing`, `hook-suites` (every hook suite),
@@ -1130,15 +1145,22 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 - **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
   night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
   or a pull request. It has eight jobs, each on a free standard runner: `docs` (`cargo doc` with
-  warnings denied, the two machine tools left out), `hook-suites`, `timing`, `browser-build` and
-  `browser` on `ubuntu-24.04`, and `real-app`, `mac-crates` and `mac-tauri` on `macos-26`. Each
+  warnings denied, the two machine tools left out), `hook-suites` and `timing` on `ubuntu-24.04`,
+  and `real-app`, `mac-crates`, `mac-tauri`, `browser-build` and `browser` on `macos-26`. The two
+  browser jobs run on macOS because the product runs only there for now: elsewhere every board
+  write warns that Hylla could not check who holds a name (`crates/hylla-work/src/queue_holder.rs`),
+  and the board specs fail. Each
   job but `docs`, `mac-crates` and `browser-build` calls `cargo xtask ci-job <job>`, the entry
   point a local run uses; `docs` calls `cargo doc` directly. `browser-build` builds the three
   programs the browser suite starts (`E2E_BINARY_BUILDS` in `xtask/src/ci_job.rs`, the config's own
   build arguments, which a test holds to that step) once, as an artifact. `browser` runs
-  `ci-job e2e-full` as six Playwright shards side by side (`fail-fast: false`, 90 minutes each),
-  each pinning those programs (`HYLLA_E2E_PREBUILT_DIR`) after installing Chromium and WebKit with
-  their system libraries; it restores the hosted `frontend` job's xtask cache and saves none. Each
+  `ci-job e2e-full` as six Playwright shards (`fail-fast: false`, 120 minutes each, the suite
+  step 100), at most two at once (`max-parallel: 2`): GitHub runs at most five macOS jobs of an
+  account at once, and two shards leave three runners to the night's other macOS jobs and to
+  pull requests. Each shard has one Playwright worker, the
+  default of half the runner's 3 cores. Each pins those programs (`HYLLA_E2E_PREBUILT_DIR`) after
+  installing Chromium and WebKit. Both jobs restore the hosted `mac-crates` job's cache, read
+  only, and save none. Each
   shard writes its red cases to the run summary and, when it is red or has a flake, uploads its
   evidence (gate-flakes' reports and ledger, the kept timeout evidence and Playwright's traces) as
   `browser-evidence-<i>-of-6`, kept one day. `mac-crates` runs the hosted gate's job of that name for every package of
@@ -1155,10 +1177,10 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   "Source times" the same way; a test in `xtask/src/gate_map/push_base.rs` holds each pair equal.
   When the suites did not pass, `mac-tauri` first drops what they build at run time and its
   Build step does not (`app/src-tauri/target/protocol-test`), and the commit is recorded and saved
-  only when that drop and the trim did not fail. `mac-crates` drops nothing: the scripted agents its
-  tests ask for are binaries of `hylla-test-support`, a package of its plan with integration
-  tests, so its Build step builds them; its commit is recorded and saved when the trim did not
-  fail. It holds no merge: a red night is a card. Every job is off while the repository is private, where each runner minute is billed.
+  only when that drop and the trim did not fail. Each Build step also builds the stand-in
+  programs its tests start (`cargo xtask stand-ins`, below), so the saved cache holds them.
+  `mac-crates` drops nothing: its Build step builds all its tests ask for; its commit is
+  recorded and saved when the trim did not fail. It holds no merge: a red night is a card. Every job is off while the repository is private, where each runner minute is billed.
   `cargo xtask ci-job nightly` still runs its five jobs locally, by hand, and the timer and the run
   service's job below still exist.
 - **The hosted gate.** `.github/workflows/hosted-gate.yml` runs on each pull request to main, on each
@@ -1168,7 +1190,19 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   them. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
   lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
   side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
-  a Mac runner. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
+  a Mac runner. The partitions compile nothing: their test step sets `TEST_PROGRAMS_PREBUILT`
+  (`hylla_config::test_programs_env`), so a stand-in program that a test starts through
+  `hylla_test_support` comes from the archive as it is, and a missing one fails its test. Every
+  other run asks cargo, which rebuilds a stand-in only when an input changed. Its own test build
+  does not make one: cargo builds a package's binaries only for that package's own tests, with
+  that run's features, and the desktop app is a workspace of its own. So three jobs whose tests
+  cargo builds first run `cargo xtask stand-ins` (`xtask/src/stand_ins.rs`), which builds every
+  stand-in with the very command a test asks cargo for, and no test of theirs compiles one inside
+  its time limit: `mac-crates` in a step before its tests, `ci-job tauri-suites` before the app's
+  tests (with `--manifest-path app/src-tauri/Cargo.toml`, into that crate's own build folder), and
+  `ci-job test` after its test build. A plain cargo run in a lane, `cargo xtask check-mine` and the
+  coverage and timing jobs run no such step: there the first test that needs a stand-in builds it,
+  once for each build folder. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
   after another, each with nextest's whole run ceiling. The tests of the crates with macOS code
   (`mac-crates`) run on a pull request or a push to main only when a changed file holds
   macOS-specific code

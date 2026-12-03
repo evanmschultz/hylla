@@ -182,6 +182,104 @@ fn a_claims_drop_removes_its_copy_only_when_nothing_runs_from_it() {
     }
 }
 
+/// Of the daemon pids a launch's evidence names, the ones a drop ends are those
+/// still running from the launch's copy, whether or not its app still runs:
+/// each once however often it is named; a pid that names no process is
+/// skipped; a pid another program holds now is refused and said, never ended.
+/// The process table is a hand-written fake, never the machine's.
+#[test]
+fn own_daemons_are_those_its_copy_runs_with_the_app_gone() {
+    let copy = PathBuf::from("/shared/app.hylla.test.bg-drop-daemon-0.app");
+    let daemon = copy.join("Contents/MacOS").join(background::DAEMON_PROGRAM);
+    // The app, pid 10, has quit: the table no longer lists it.
+    let table = [(20, daemon), (30, PathBuf::from("/bin/zsh"))];
+    let mut capture = |pid: u32| match table.iter().find(|(listed, _)| *listed == pid) {
+        None => Ok(None),
+        Some((_, exe)) if exe.starts_with(&copy) => Ok(Some(pid)),
+        Some((_, exe)) => Err(format!("pid {pid} runs {}", exe.display())),
+    };
+    struct Case {
+        name: &'static str,
+        /// The pids the launch's log, socket and hand-over name.
+        evidence: Vec<u32>,
+        ended: Vec<u32>,
+        refused: Vec<u32>,
+    }
+    let cases = [
+        Case {
+            name: "app gone, its daemon runs from the copy: ended",
+            evidence: vec![10, 20],
+            ended: vec![20],
+            refused: vec![],
+        },
+        Case {
+            name: "named by its log and its socket: ended once",
+            evidence: vec![20, 10, 20],
+            ended: vec![20],
+            refused: vec![],
+        },
+        Case {
+            name: "a named pid another program holds now: refused",
+            evidence: vec![30, 20],
+            ended: vec![20],
+            refused: vec![30],
+        },
+        Case {
+            name: "every named pid gone: nothing",
+            evidence: vec![10],
+            ended: vec![],
+            refused: vec![],
+        },
+    ];
+    for Case {
+        name: case,
+        evidence,
+        ended,
+        refused,
+    } in cases
+    {
+        let (ours, foreign) = background::own_daemons(evidence, &mut capture);
+        assert_eq!(ours, ended, "{case}: ended");
+        let foreign: Vec<u32> = foreign.iter().map(|(pid, _)| *pid).collect();
+        assert_eq!(foreign, refused, "{case}: refused");
+    }
+}
+
+/// A quit fixture's drop ends its daemon and removes its copy as every launch's
+/// does, and keeps the bundle state its test releases itself; another launch's
+/// drop forgets that state too. The process table is a hand-written fake.
+#[test]
+fn a_quit_fixtures_drop_ends_its_daemon_and_keeps_its_bundle_state() {
+    let copy = PathBuf::from("/shared/app.hylla.test.bg-quit-daemon-0.app");
+    let daemon = copy.join("Contents/MacOS").join(background::DAEMON_PROGRAM);
+    // The app, pid 10, has quit; its daemon, pid 20, runs from the copy.
+    let table = [(20, daemon)];
+    let mut capture = |pid: u32| match table.iter().find(|(listed, _)| *listed == pid) {
+        None => Ok(None),
+        Some((_, exe)) if exe.starts_with(&copy) => Ok(Some(pid)),
+        Some((_, exe)) => Err(format!("pid {pid} runs {}", exe.display())),
+    };
+    // (case, quit fixture, the daemons ended, copy removed, bundle state forgotten)
+    let cases: [(&str, bool, Vec<u32>, bool, bool); 2] = [
+        ("a quit fixture's launch", true, vec![20], true, false),
+        ("any other launch", false, vec![20], true, true),
+    ];
+    for (case, quit_fixture, ended, remove_copy, forget) in cases {
+        let plan = background::teardown(quit_fixture);
+        let ours = if plan.end_daemons {
+            background::own_daemons(vec![10, 20], &mut capture).0
+        } else {
+            Vec::new()
+        };
+        assert_eq!(ours, ended, "{case}: daemons ended");
+        assert_eq!(plan.remove_copy, remove_copy, "{case}: copy removed");
+        assert_eq!(
+            plan.forget_bundle_state, forget,
+            "{case}: bundle state forgotten"
+        );
+    }
+}
+
 /// The sweep removes each copy no run holds and nothing runs from, keeping its
 /// lock file, and leaves a held copy, one in use, one with no lock file, and
 /// anything this suite did not make.

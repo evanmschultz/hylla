@@ -115,13 +115,23 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// Gives up a held lease, and the lease a claim whose turn was dropped
     /// before its answer came may have written.
     ///
+    /// The fence is cleared even when the release fails: the lease then ends
+    /// on its own when its time runs out, and the next turn takes its wait
+    /// before a new claim.
+    ///
     /// # Errors
     /// The store could not release it; the lease then ends on its own.
     pub async fn stop(&mut self) -> Result<(), PortError> {
-        if let Some(fence) = self.fence.take() {
-            return self.store.release(&fence).await;
+        // The fence goes only once the store has answered: a stop dropped
+        // before then leaves it for the next stop to give up.
+        if let Some(fence) = self.fence.clone() {
+            let released = self.store.release(&fence).await;
+            self.fence = None;
+            return released;
         }
         if self.claim_unanswered {
+            // The flag stays when the release fails, so a later stop asks again;
+            // a new claim sets it itself and does not read it.
             self.store.release_owner(&self.owner).await?;
             self.claim_unanswered = false;
         }

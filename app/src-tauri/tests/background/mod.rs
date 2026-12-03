@@ -1099,9 +1099,20 @@ fn policy_record(line: &str) -> Option<String> {
             "{prefix} identifier={identifier} main_thread={main} read={read}"
         ));
     }
-    if !matches!(position, "hold-before-run" | "release-in-setup") {
-        return None;
-    }
+    // A later try of the release names its number: 1 and up, written as the
+    // app prints it, so no other text passes as one.
+    let (prefix, rest) = match position {
+        "hold-before-run" | "release-in-setup" => (prefix, rest),
+        "release-retry" => {
+            let (text, rest) = rest.strip_prefix("attempt=")?.split_once(' ')?;
+            let attempt: u32 = text.parse().ok()?;
+            if attempt == 0 || attempt.to_string() != text {
+                return None;
+            }
+            (format!("{prefix} attempt={attempt}"), rest)
+        }
+        _ => return None,
+    };
     let rest = rest.strip_prefix("requested=")?;
     let (requested, rest) = rest.split_once(' ')?;
     if !matches!(requested, "Prohibited" | "Regular") {
@@ -1207,10 +1218,12 @@ impl Drop for Reaped {
                 ),
             };
         }
-        // A quit fixture's launch skips this, its copy's removal too: that
-        // copy goes at the next run's sweep ([`sweep_copies`]), by design.
-        if let Some((wrapper, id)) = self.wrapper.as_ref().filter(|_| !self.quit_fixture) {
-            // The app's terminal-session daemon outlives the app by design.
+        if let Some((wrapper, id)) = &self.wrapper {
+            let plan = teardown(self.quit_fixture);
+            // The app's terminal-session daemon outlives the app by design, so
+            // it is ended here whether or not the app still runs: a quit
+            // fixture's too, also when its test failed before its own checked
+            // stop.
             // Only this launch's own daemons are ended: those its app (or an
             // earlier launch that handed it the id) logged, and the one that
             // serves its own data dir's socket. Never every process run from
@@ -1221,50 +1234,51 @@ impl Drop for Reaped {
             // nothing of the developer's, is ever reached.
             // Resolved, as the kernel names a process's file. The wrapper
             // counts only once it resolves inside the shared folder.
-            let mut roots = Vec::new();
-            match wrapper_bounds(wrapper, shared_dir()) {
-                Ok(bounds) => roots.push(bounds.wrapper),
-                Err(why) => eprintln!("reaping {id}: no daemon is matched by its wrapper: {why}"),
-            }
-            roots.extend(self.made_home.as_deref().map(resolved));
-            roots.extend(self.data_dir.clone());
-            let mut evidence = self.handed_daemons.clone();
-            evidence.extend(logged_daemon_pids(&self.output()));
-            evidence.extend(self.data_dir.as_deref().and_then(serving_daemon));
-            evidence.sort_unstable();
-            evidence.dedup();
-            let mut ours = Vec::new();
-            for pid in evidence {
-                match Proc::capture_in(pid, &roots) {
-                    Ok(Some(found)) => ours.push(found),
-                    Ok(None) => {}
-                    Err(why) => eprintln!(
-                        "daemon pid {pid}, named by this launch's log or data dir, is no longer \
-                         this launch's ({why}); left running"
-                    ),
+            if plan.end_daemons {
+                let mut roots = Vec::new();
+                match wrapper_bounds(wrapper, shared_dir()) {
+                    Ok(bounds) => roots.push(bounds.wrapper),
+                    Err(why) => {
+                        eprintln!("reaping {id}: no daemon is matched by its wrapper: {why}")
+                    }
                 }
-            }
-            if !ours.is_empty() {
-                eprintln!(
-                    "reaping {id}: TERM to its own daemons {ours:?} (from {})",
-                    wrapper.display()
-                );
-            }
-            for found in &ours {
-                found.signal(Signal::Term);
+                roots.extend(self.made_home.as_deref().map(resolved));
+                roots.extend(self.data_dir.clone());
+                let mut evidence = self.handed_daemons.clone();
+                evidence.extend(logged_daemon_pids(&self.output()));
+                evidence.extend(self.data_dir.as_deref().and_then(serving_daemon));
+                let (ours, foreign) =
+                    own_daemons(evidence, &mut |pid| Proc::capture_in(pid, &roots));
+                for (pid, why) in foreign {
+                    eprintln!(
+                        "daemon pid {pid}, named by this launch's log or data dir, is no longer \
+                     this launch's ({why}); left running"
+                    );
+                }
+                if !ours.is_empty() {
+                    eprintln!(
+                        "reaping {id}: TERM to its own daemons {ours:?} (from {}); KILL to \
+                     one still running 10s after",
+                        wrapper.display()
+                    );
+                }
+                end_all(&ours);
             }
             // The copy goes with the claim ([`Claim::remove_copy_on_drop`])
             // once nothing runs from it: every launch copies anew anyway
             // ([`wrap_in`]), and a kept one fills the shared folder. One
             // still in use is left for the next run's sweep ([`sweep_copies`]).
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while ours.iter().any(Proc::alive) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
+            if plan.remove_copy {
+                if let Some(claim) = self.claim.as_mut() {
+                    claim.remove_copy_on_drop();
+                }
             }
-            if let Some(claim) = self.claim.as_mut() {
-                claim.remove_copy_on_drop();
+            // A quit fixture's test releases this itself, once its daemon is
+            // proved gone ([`Reaped::forget_quit_bundle`]): when that test
+            // fails, what macOS kept under the fixture's HOME is the evidence.
+            if plan.forget_bundle_state {
+                forget_bundle_state(&self.home, id);
             }
-            forget_bundle_state(&self.home, id);
         }
         if let Some(home) = &self.made_home {
             let _ = std::fs::remove_dir_all(home);
@@ -1457,6 +1471,55 @@ pub fn owned_by(candidates: &[(u32, String)], roots: &[PathBuf]) -> (Vec<u32>, V
         }
     }
     (ours, theirs)
+}
+
+/// What a launch's drop does with what the launch leaves, beyond stopping its
+/// app ([`teardown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Teardown {
+    /// End the daemons its own evidence names ([`own_daemons`]).
+    pub end_daemons: bool,
+    /// Remove its copy once nothing runs from it.
+    pub remove_copy: bool,
+    /// Remove what macOS kept under its bundle id ([`forget_bundle_state`]).
+    pub forget_bundle_state: bool,
+}
+
+/// What a launch's drop does, by whether the launch is a quit fixture's. Its
+/// daemons and its copy go for every launch: a daemon left running holds the
+/// copy, and the shared folder fills. A quit fixture keeps its bundle state:
+/// its test releases that once the daemon is proved gone, and keeps it as
+/// evidence when the test fails.
+pub fn teardown(quit_fixture: bool) -> Teardown {
+    Teardown {
+        end_daemons: true,
+        remove_copy: true,
+        forget_bundle_state: !quit_fixture,
+    }
+}
+
+/// Of the daemon pids a launch's own evidence names (`evidence`: what its
+/// app logged, what an earlier launch handed it, and what serves its data
+/// dir's socket), each once, the instances `capture` finds still running a
+/// file of this launch's own, and the pids it refused, with why: those run a
+/// file outside the launch's folders and are another process now, never
+/// signalled. A pid that names no process is in neither: there is nothing
+/// left to end. Whether the app still runs plays no part.
+pub fn own_daemons<P>(
+    mut evidence: Vec<u32>,
+    capture: &mut dyn FnMut(u32) -> Result<Option<P>, String>,
+) -> (Vec<P>, Vec<(u32, String)>) {
+    evidence.sort_unstable();
+    evidence.dedup();
+    let (mut ours, mut foreign) = (Vec::new(), Vec::new());
+    for pid in evidence {
+        match capture(pid) {
+            Ok(Some(found)) => ours.push(found),
+            Ok(None) => {}
+            Err(why) => foreign.push((pid, why)),
+        }
+    }
+    (ours, foreign)
 }
 
 /// The pid of the daemon serving the terminal-session socket in `data_dir`, a
@@ -3092,20 +3155,29 @@ fn data_dir_in(env: &[(&str, String)]) -> Option<PathBuf> {
 /// instance: a claim's drop that still saw it would keep the copy it ran from.
 /// One that outlives the KILL is said, not signalled again.
 fn end_pid(found: &Proc) {
-    found.signal(Signal::Term);
+    end_all(std::slice::from_ref(found));
+}
+
+/// [`end_pid`] for every instance in `procs` at once: one TERM each, one
+/// shared 10s wait, then KILL to those still there.
+fn end_all(procs: &[Proc]) {
+    for found in procs {
+        found.signal(Signal::Term);
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while found.alive() && Instant::now() < deadline {
+    while procs.iter().any(Proc::alive) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
-    if !found.alive() {
-        return;
+    let left: Vec<&Proc> = procs.iter().filter(|found| found.alive()).collect();
+    for found in &left {
+        eprintln!("ENDING: pid {} outlived TERM by 10s; KILL", found.pid);
+        found.signal(Signal::Kill);
     }
-    found.signal(Signal::Kill);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while found.alive() && Instant::now() < deadline {
+    while left.iter().any(|found| found.alive()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    if found.alive() {
+    for found in left.iter().filter(|found| found.alive()) {
         eprintln!(
             "ENDING: pid {} still runs 10s after SIGKILL; its copy is kept until it is gone",
             found.pid

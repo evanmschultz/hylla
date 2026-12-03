@@ -45,8 +45,8 @@
 //!    real `heavy serve` on one state folder, and detaches the image by the device its attach
 //!    named. It uses no TCP port and writes, mounts and binds nothing outside its own temporary
 //!    folder, so two runs in a row, or a run beside other tests, do not meet. Admission still reads
-//!    the machine's real memory pressure: beside heavy runs, a critical pressure holds the run, and
-//!    the test fails at its patience. That target sets `test = false` too; its one case is required: its result
+//!    the machine's real memory pressure, and its config holds only at critical: beside heavy
+//!    runs, a critical pressure holds the run, and the test fails at its patience. That target sets `test = false` too; its one case is required: its result
 //!    must read 0 failed and 0 ignored.
 //!
 //! What this shows is fixture proof only: not repository jobs, requester identity, the compiler
@@ -91,7 +91,7 @@ pub mod identity;
 // statvfs, the macOS-only dependency.
 #[cfg(target_os = "macos")]
 pub mod lock_slots;
-// Admission by measurement: a configured count of slots, the load and the memory pressure,
+// Admission by measurement: a configured count of slots, the load, the memory pressure and swap,
 // read through the macOS-only libc dependency.
 #[cfg(target_os = "macos")]
 pub mod measured_slots;
@@ -125,6 +125,8 @@ pub mod service;
 // The store's owner-only folders and fsyncs use Unix file modes.
 #[cfg(unix)]
 pub mod store;
+// A run's weight, judged from its argv alone, for the service's weight cap.
+pub mod weight;
 
 pub use config::{Assignment, CONFIG_FILE, Config, RunEnv};
 pub use request::{Admitted, Denied, Facts, JobsCap, Request, check};

@@ -181,6 +181,11 @@ pub struct StoreRow {
     /// Writes each claim, then never answers it: a claim whose caller is
     /// stopped while the store writes it.
     pub claim_unanswered: bool,
+    /// Holds the next release before the store sees it, never answering:
+    /// a release whose caller is stopped before the store writes it.
+    pub release_stalls: bool,
+    /// Makes the state read fail.
+    pub state_fails: bool,
     /// Each call that names a generation, and the generation it named.
     pub generations: Vec<(String, String)>,
     /// Runs inside each renew.
@@ -324,6 +329,10 @@ impl Store for FakeStore {
     }
 
     async fn release(&self, fence: &Fence) -> Result<(), PortError> {
+        let stalls = std::mem::take(&mut self.row().release_stalls);
+        if stalls {
+            std::future::pending::<()>().await;
+        }
         self.call("release", |row, _| {
             if row.owner.as_deref() == Some(fence.owner.as_str()) && row.epoch == fence.epoch {
                 row.owner = None;
@@ -347,6 +356,9 @@ impl Store for FakeStore {
 
     async fn state(&self) -> Result<StoreState, PortError> {
         self.call("state", |row, _| {
+            if row.state_fails {
+                return Err(PortError::new("state unreadable"));
+            }
             Ok(StoreState {
                 owner: row.owner.clone(),
                 lease_until_ms: row.owner.is_some().then_some(row.lease_until_ms),
@@ -777,6 +789,8 @@ impl Rig {
                 claims: Vec::new(),
                 releases: 0,
                 claim_unanswered: false,
+                release_stalls: false,
+                state_fails: false,
                 generations: Vec::new(),
                 on_renew: None,
                 admission_error: None,
