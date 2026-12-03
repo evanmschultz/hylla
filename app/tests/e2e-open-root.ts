@@ -15,6 +15,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -105,23 +106,72 @@ function provenGreen(run: string): boolean {
   }
 }
 
-/** Whether the runner named beside the run folder still lives. */
-function ownerAlive(root: string, name: string): boolean {
-  let pid: number;
+/**
+ * Asks whether `pid` exists, and throws its errno when it does not answer yes.
+ * Injected so tests send no signal.
+ */
+export type ProbePid = (pid: number) => void;
+
+/**
+ * Signal 0: the kernel checks that the pid exists and sends nothing. Only
+ * {@link ownerAlive} calls it, with a pid it has checked is a single process.
+ */
+export const signalZero: ProbePid = (pid) => {
+  process.kill(pid, 0);
+};
+
+/**
+ * How long a marker whose pid cannot be read keeps its run. Past this the run
+ * counts as dead, so a broken marker never keeps a folder for ever.
+ */
+export const UNREADABLE_OWNER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** The largest pid `process.kill` takes: it refuses a number past int32. */
+const MAX_PID = 2 ** 31 - 1;
+
+/**
+ * Whether the runner named beside the run folder still lives. Every doubt
+ * keeps the run, since a wrong "dead" deletes a live run's folder:
+ * - no marker: no runner claimed the run, so it is dead;
+ * - a marker that cannot be read, or holds anything but a pid above 1 (0 and
+ *   negative numbers name process groups, 1 is the system's first process): alive until the
+ *   marker is {@link UNREADABLE_OWNER_MAX_AGE_MS} old, then dead;
+ * - the probe answers, or fails with EPERM (the process exists under another
+ *   user), or with an errno it does not know: alive. Only ESRCH is dead.
+ * A pid that a new process reused keeps the run too; the next sweep after that
+ * process ends removes it.
+ */
+export function ownerAlive(
+  root: string,
+  name: string,
+  probe: ProbePid = signalZero,
+  now: number = Date.now(),
+): boolean {
+  const marker = path.join(root, `${name}${OWNER_SUFFIX}`);
+  let text: string;
   try {
-    pid = Number(
-      readFileSync(path.join(root, `${name}${OWNER_SUFFIX}`), "utf8").trim(),
-    );
-  } catch {
-    return false;
+    text = readFileSync(marker, "utf8").trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    return markerFresh(marker, now);
   }
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  const pid = /^\d{1,10}$/.test(text) ? Number(text) : Number.NaN;
+  if (!(pid > 1 && pid <= MAX_PID)) return markerFresh(marker, now);
   try {
-    process.kill(pid, 0);
+    probe(pid);
     return true;
   } catch (error) {
-    // EPERM: the process exists but belongs to another user.
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** Whether an unreadable marker is still young enough to keep its run. */
+function markerFresh(marker: string, now: number): boolean {
+  try {
+    return now - statSync(marker).mtimeMs < UNREADABLE_OWNER_MAX_AGE_MS;
+  } catch (error) {
+    // Gone since the read: no runner holds it. Any other doubt keeps the run.
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
 }
 
@@ -173,21 +223,25 @@ export function runsToRemove(
  * removes each run-named folder in `companions` (the pinned binaries, the open
  * folders) whose run is no longer kept and whose runner is gone. Symlinks and
  * other names are never touched. Returns the run folders removed from `root`.
+ * `probe` is how {@link ownerAlive} asks after a runner.
  */
 export function sweepRuns(
   root: string,
   retain: number,
   retainFailed: number = RETAINED_FAILED_RUNS,
   companions: readonly string[] = [],
+  probe: ProbePid = signalZero,
 ): string[] {
   checkBound("retain", retain);
   checkBound("retainFailed", retainFailed);
+  const now = Date.now();
+  const alive = (name: string) => ownerAlive(root, name, probe, now);
   const runs = readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && RUN_NAME.test(entry.name))
     .map((entry) => ({
       name: entry.name,
       green: provenGreen(path.join(root, entry.name)),
-      live: ownerAlive(root, entry.name),
+      live: alive(entry.name),
     }));
   const remove = runsToRemove(runs, retain, retainFailed);
   const removed = new Set(remove);
@@ -204,7 +258,7 @@ export function sweepRuns(
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(OWNER_SUFFIX)) continue;
     const name = entry.name.slice(0, -OWNER_SUFFIX.length);
-    if (RUN_NAME.test(name) && !kept.has(name) && !ownerAlive(root, name))
+    if (RUN_NAME.test(name) && !kept.has(name) && !alive(name))
       rmSync(path.join(root, entry.name), { force: true });
   }
   for (const companion of companions) {
@@ -214,7 +268,7 @@ export function sweepRuns(
         entry.isDirectory() &&
         RUN_NAME.test(entry.name) &&
         !kept.has(entry.name) &&
-        !ownerAlive(root, entry.name)
+        !alive(entry.name)
       )
         rmSync(path.join(companion, entry.name), {
           recursive: true,
