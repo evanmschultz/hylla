@@ -3,8 +3,9 @@
 //!
 //! A test that needs a plain row no production route would write (a window in
 //! the past, a row with no parent) writes it here, not with its own `INSERT`.
-//! The names of the window's columns are written in this module once, in
-//! [`Window`]. A window bound is always an integer and the start is always
+//! The names of the window's columns are written in this module once, and
+//! [`open_sql`] and [`closed_sql`] give a test's own statement its open and
+//! closed tests. A window bound is always an integer and the start is always
 //! written: a test that needs a bound of another type, or none, writes its own
 //! statement.
 //!
@@ -53,15 +54,38 @@ impl Window {
     }
 
     /// The window's columns and the value each takes, in the order every
-    /// statement of this module lists them. The only place the column names
-    /// are written.
+    /// statement of this module lists them.
     fn columns(self) -> [(&'static str, Value); 2] {
         let end = self.end.map_or(Value::Null, Value::Integer);
         [
-            ("snapshot_start", Value::Integer(self.start)),
-            ("snapshot_end", end),
+            (START_COLUMN, Value::Integer(self.start)),
+            (END_COLUMN, end),
         ]
     }
+}
+
+/// The column a window starts at.
+const START_COLUMN: &str = "snapshot_start";
+
+/// The column a window ends at.
+const END_COLUMN: &str = "snapshot_end";
+
+/// "This row is open", as SQL text for a test's own statement. `qualifier`
+/// is `""` or a table alias and a dot.
+///
+/// The storage adapter spells the same test in its window module; a test
+/// there holds the two equal, so a change to how an open end is stored
+/// changes both.
+#[must_use]
+pub fn open_sql(qualifier: &str) -> String {
+    format!("{qualifier}{END_COLUMN} IS NULL")
+}
+
+/// "This row is closed", as SQL text for a test's own statement. Takes a
+/// qualifier as [`open_sql`] does.
+#[must_use]
+pub fn closed_sql(qualifier: &str) -> String {
+    format!("{qualifier}{END_COLUMN} IS NOT NULL")
 }
 
 /// The window's columns as the text of a column list: the start, then the end.
@@ -377,5 +401,19 @@ impl EmbeddingRow {
     /// table.
     pub fn insert(&self, conn: &Connection) -> rusqlite::Result<usize> {
         self.columns.insert(conn, "node_embeddings", self.window)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_open_and_closed_tests_keep_their_text() {
+        assert_eq!(open_sql(""), "snapshot_end IS NULL");
+        assert_eq!(open_sql("n."), "n.snapshot_end IS NULL");
+        assert_eq!(closed_sql(""), "snapshot_end IS NOT NULL");
+        assert_eq!(closed_sql("e."), "e.snapshot_end IS NOT NULL");
+        assert_eq!(window_column_list(), "snapshot_start, snapshot_end");
     }
 }
