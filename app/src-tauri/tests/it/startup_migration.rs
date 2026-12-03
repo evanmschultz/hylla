@@ -127,11 +127,18 @@ fn a_forked_agent_hook_is_rewritten_when_the_app_starts() {
             && read(&codex).contains("notify;Hylla;codex;finished")
     };
     let seen = wait_for(&mut app, rewritten);
+    // An app that ends before its setup reaches the migration says why only
+    // in its own output.
+    let alive = app.alive();
+    let output = app.output();
     drop(app);
 
     let claude_text = read(&claude);
     let codex_text = read(&codex);
-    assert!(seen, "claude: {claude_text}\ncodex: {codex_text}");
+    assert!(
+        seen,
+        "alive: {alive}\nclaude: {claude_text}\ncodex: {codex_text}\noutput:\n{output}"
+    );
     for text in [&claude_text, &codex_text] {
         assert!(!text.contains(LEGACY_TERMINAL_ENV), "{text}");
         assert!(text.contains("HYLLA_TERMINAL"), "{text}");
