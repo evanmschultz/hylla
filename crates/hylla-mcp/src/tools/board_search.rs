@@ -1028,6 +1028,14 @@ mod tests {
         server
     }
 
+    /// The shipped search limit, for a test whose subject is not time: a real
+    /// search under a tight limit fails on a busy machine.
+    fn shipped_deadline_ms() -> Option<u64> {
+        hylla_settings::shipped_board_search()
+            .expect("shipped seed")
+            .search_deadline_ms
+    }
+
     async fn seeded() -> hylla_settings::SettingsDb {
         let db = hylla_settings::SettingsDb::open_in_memory()
             .await
@@ -1844,7 +1852,7 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
-                search_deadline_ms: Some(250),
+                search_deadline_ms: shipped_deadline_ms(),
                 embed_comments: Some(false),
             })
             .await
@@ -1971,7 +1979,7 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
-                search_deadline_ms: Some(250),
+                search_deadline_ms: shipped_deadline_ms(),
                 embed_comments: Some(false),
             })
             .await
@@ -1998,7 +2006,7 @@ mod tests {
                 similarity_threshold: None,
                 keyword_weight: 0.5,
                 vector_weight: 1.0,
-                search_deadline_ms: Some(250),
+                search_deadline_ms: shipped_deadline_ms(),
                 embed_comments: Some(false),
             })
             .await
@@ -2016,7 +2024,7 @@ mod tests {
                     similarity_threshold: None,
                     keyword_weight: weight,
                     vector_weight: weight,
-                    search_deadline_ms: Some(250),
+                    search_deadline_ms: shipped_deadline_ms(),
                     embed_comments: Some(false),
                 })
                 .await
