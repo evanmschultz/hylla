@@ -1,10 +1,10 @@
-//! Gate: the constitution's §10 crate table, held in [`TABLE_DOC`], must match
+//! Gate: the constitution's crate table, held in [`TABLE_DOC`], must match
 //! the real workspace.
 //!
 //! WHY: hand-written counts decay silently while the table still reads as
 //! authoritative. Both the declared `N` and the row keys are checked against
 //! the filesystem, and no crate name or count is hardcoded here — a new crate
-//! turns the gate red until §10 records it.
+//! turns the gate red until the table records it.
 //!
 //! Fail-loud: an unfindable/unparseable table is an ERROR, never a skip. A
 //! check that passes when it cannot see its target is worse than no check.
@@ -13,27 +13,27 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-/// The constitution's §10 detail file, which holds the crate table.
+/// The constitution's detail file that holds the crate table.
 const TABLE_DOC: &str = "docs/constitution/crates.md";
 
-/// §10's toon header, split around the declared row count: the full line is
+/// The crate table's toon header, split around the declared row count: the full line is
 /// `crates[N]{crate,role,invariants}:`. Matching both ends anchors the parse to
 /// the real table instead of any prose mentioning "crates", and a changed
 /// column list fails loud rather than being parsed under the wrong schema.
 const HEADER_PREFIX: &str = "crates[";
 const HEADER_SUFFIX: &str = "]{crate,role,invariants}:";
 
-/// Non-`crates/` members §10 must also carry: `xtask` (workspace member) and
+/// Non-`crates/` members the crate table must also carry: `xtask` (workspace member) and
 /// the fork `app/` (workspace-EXCLUDED, keyed with its slash in the table).
 const EXTRA_KEYS: [&str; 2] = ["xtask", "app/"];
 
-/// `cargo xtask doc-counts`: assert the §10 table's declared `N`, its row count,
+/// `cargo xtask doc-counts`: assert the crate table's declared `N`, its row count,
 /// and its row-key set all agree with `crates/` + [`EXTRA_KEYS`]. Reports EVERY
 /// mismatch, not just the first.
 pub fn check(workspace_root: &Path) -> Result<()> {
     let path = workspace_root.join(TABLE_DOC);
     let doc = std::fs::read_to_string(&path)
-        .with_context(|| format!("read {} (the §10 crate table lives here)", path.display()))?;
+        .with_context(|| format!("read {} (the crate table lives here)", path.display()))?;
     let (declared, mut rows) = parse_table(&doc)?;
     let mut expected = expected_keys(workspace_root)?;
     rows.sort();
@@ -84,7 +84,7 @@ fn problems(declared: usize, rows: &[String], expected: &[String]) -> Vec<String
     out
 }
 
-/// Extract the declared `N` and every row key from §10's fenced toon block.
+/// Extract the declared `N` and every row key from the crate table's fenced toon block.
 /// Every deviation (no header, unparseable `N`, unclosed fence, a line that is
 /// not a `  key,"…"` row) is an error — a silently skipped row would defeat the
 /// count assertion.
@@ -110,13 +110,13 @@ fn parse_table(doc: &str) -> Result<(usize, Vec<String>)> {
         }
         keys.push(row_key(line).with_context(|| {
             format!(
-                "{TABLE_DOC}:{}: not a `  <key>,\"…\"` §10 row: {line}",
+                "{TABLE_DOC}:{}: not a `  <key>,\"…\"` crate table row: {line}",
                 n + 1
             )
         })?);
     }
     bail!(
-        "{TABLE_DOC}:{}: §10's toon block is never closed by ```",
+        "{TABLE_DOC}:{}: the crate table's toon block is never closed by ```",
         idx + 1
     )
 }
@@ -219,7 +219,7 @@ mod tests {
         assert!(err.to_string().contains("no `crates[N]"), "{err}");
     }
 
-    /// A header whose column list differs from the one §10 uses is not the table:
+    /// A header whose column list differs from the one the crate table uses is not the table:
     /// matching it would let a renamed schema pass unread.
     #[test]
     fn mismatched_header_columns_error() {
@@ -228,18 +228,18 @@ mod tests {
         assert!(err.to_string().contains("no `crates[N]"), "{err}");
     }
 
-    /// The real §10 detail file carries the header this parser anchors on.
+    /// The real crate table's detail file carries the header this parser anchors on.
     #[test]
     fn real_table_doc_header_parses() {
         let doc =
             std::fs::read_to_string(workspace_root().join(TABLE_DOC)).expect("read TABLE_DOC");
-        parse_table(&doc).expect("§10 table header parses");
+        parse_table(&doc).expect("crate table header parses");
     }
 
-    /// The real §10 table matches the real workspace.
+    /// The real crate table matches the real workspace.
     #[test]
     fn real_table_matches_workspace() {
-        check(&workspace_root()).expect("§10 table matches the workspace");
+        check(&workspace_root()).expect("crate table matches the workspace");
     }
 
     /// Non-numeric N ERRORS.
