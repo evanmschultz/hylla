@@ -37,6 +37,8 @@ const desktop = vi.hoisted(() => ({
   saved: [] as unknown[],
   /** How many more canvas mounts say they are ready. */
   readyMounts: 0,
+  /** How many flow layouts were asked for. */
+  layouts: 0,
 }));
 await vi.hoisted(async () => {
   const { mockIPC } = await import("@tauri-apps/api/mocks");
@@ -68,8 +70,11 @@ await vi.hoisted(async () => {
       }
       if (cmd === "hylla_flow_view") {
         desktop.flows.push(args);
+        // The answer names the focus it was asked for, as the core does.
+        const asked = (args as { query: { request: { focus: string } } }).query
+          .request.focus;
         return {
-          focus: "big@main/root",
+          focus: asked,
           nodes: [
             {
               id: "big@main/root",
@@ -133,8 +138,10 @@ vi.mock("../flow/layout/levelLayoutClient", async () => {
   const { levelLayout } = await import("../flow/layout/levelLayout");
   return {
     createLevelLayoutClient: () => ({
-      layout: (graph: Parameters<typeof levelLayout>[0], options = {}) =>
-        Promise.resolve({ result: levelLayout(graph, options), ms: 0 }),
+      layout: (graph: Parameters<typeof levelLayout>[0], options = {}) => {
+        desktop.layouts += 1;
+        return Promise.resolve({ result: levelLayout(graph, options), ms: 0 });
+      },
       dispose: () => {},
     }),
   };
@@ -142,6 +149,24 @@ vi.mock("../flow/layout/levelLayoutClient", async () => {
 
 import GraphPage from "./GraphPage";
 import { useGraphStore } from "./store";
+
+/** A view of 1200 by 800 px. */
+class FixedObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {}
+  observe(target: Element) {
+    this.callback(
+      [
+        {
+          target,
+          contentRect: { width: 1200, height: 800 },
+        } as unknown as ResizeObserverEntry,
+      ],
+      this as unknown as ResizeObserver,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+}
 
 const realGetContext = HTMLCanvasElement.prototype.getContext;
 beforeAll(() => {
@@ -156,25 +181,7 @@ beforeAll(() => {
       }
     },
   );
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(private readonly callback: ResizeObserverCallback) {}
-      observe(target: Element) {
-        this.callback(
-          [
-            {
-              target,
-              contentRect: { width: 1200, height: 800 },
-            } as unknown as ResizeObserverEntry,
-          ],
-          this as unknown as ResizeObserver,
-        );
-      }
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", FixedObserver);
   HTMLCanvasElement.prototype.getContext = (() => null) as never;
 });
 afterAll(() => {
@@ -190,6 +197,7 @@ beforeEach(() => {
   desktop.saved.length = 0;
   desktop.layout = "flow";
   desktop.readyMounts = 0;
+  desktop.layouts = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -357,5 +365,282 @@ describe("the graph page in the Flow layout", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Graph" }));
     await waitFor(() => expect(screen.getByTestId("canvas-stub")).toBeTruthy());
     expect(summary()).toContain("renderer: missing");
+  });
+});
+
+/**
+ * Sizes the drawing by the room the info box takes in a frame of `w` by `h`:
+ * the side room is 320 px wide, the bottom room 45% high. The observer says
+ * the same size, so the view starts at it. Returns the undo.
+ */
+function sizeDrawingByRoom(w: number, h: number): () => void {
+  const drawn = (el: Element) => {
+    const room = el
+      .closest("[data-detail-room]")
+      ?.getAttribute("data-detail-room");
+    return {
+      width: room === "side" ? w - 320 : w,
+      height: room === "bottom" ? Math.round(h * 0.55) : h,
+    };
+  };
+  const isView = (el: Element) => el.classList.contains("flow-view");
+  const base = {
+    width: Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth"),
+    height: Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight"),
+  };
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isView(this) ? drawn(this).width : base.width?.get?.call(this);
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isView(this) ? drawn(this).height : base.height?.get?.call(this);
+    },
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback(
+          [
+            {
+              target,
+              contentRect: isView(target)
+                ? drawn(target)
+                : { width: w, height: h },
+            } as unknown as ResizeObserverEntry,
+          ],
+          this as unknown as ResizeObserver,
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  return () => {
+    Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+  };
+}
+
+/** The flow's world, which carries the camera. */
+const world = () => {
+  const el = document.querySelector<HTMLElement>(".flow-world");
+  if (el === null) throw new Error("no drawing");
+  return el;
+};
+
+/** The box named `name` on screen, in the drawing's own px. */
+function screenRect(name: string) {
+  const el = [
+    ...document.querySelectorAll<HTMLElement>("[data-flow-node]"),
+  ].find((b) => (b.getAttribute("aria-label") ?? "").split(",")[0] === name);
+  if (el === undefined) throw new Error(`no box ${name}`);
+  const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(
+    world().style.transform,
+  );
+  if (m === null) throw new Error(world().style.transform);
+  const [x, y, k] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const x0 = x + k * Number.parseFloat(el.style.left);
+  const y0 = y + k * Number.parseFloat(el.style.top);
+  return {
+    el,
+    x0,
+    y0,
+    x1: x0 + k * Number.parseFloat(el.style.width),
+    y1: y0 + k * Number.parseFloat(el.style.height),
+  };
+}
+
+/** Pans by Shift and an arrow until `placed` holds for `name`; bounded. */
+function panUntil(
+  name: string,
+  key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown",
+  placed: (r: ReturnType<typeof screenRect>) => boolean,
+) {
+  const surface = screen.getByRole("region", { name: "Code flow" });
+  for (let i = 0; i < 60 && !placed(screenRect(name)); i += 1)
+    fireEvent.keyDown(surface, { key, shiftKey: true });
+  expect(placed(screenRect(name)), `${name} never placed`).toBe(true);
+}
+
+/**
+ * Watches the camera from now on, also across a drawing put in place of the
+ * last; the reader stops watching and returns each new value it took, in
+ * order.
+ */
+function watchCamera(): () => string[] {
+  const records: MutationRecord[] = [];
+  const observer = new MutationObserver((batch) => records.push(...batch));
+  observer.observe(document.body, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["style"],
+    attributeOldValue: true,
+  });
+  const cam = (style: string | null) =>
+    /transform:\s*([^;]+)/.exec(style ?? "")?.[1]?.trim() ?? "";
+  const worldsIn = (node: Node) =>
+    node instanceof Element
+      ? [
+          ...(node.classList.contains("flow-world") ? [node] : []),
+          ...node.querySelectorAll(".flow-world"),
+        ]
+      : [];
+  const first = cam(world().getAttribute("style"));
+  return () => {
+    const values = [first];
+    records.push(...observer.takeRecords());
+    for (const r of records) {
+      if (r.type === "attributes") {
+        if ((r.target as Element).classList.contains("flow-world"))
+          values.push(cam(r.oldValue));
+      } else {
+        // A world taken away keeps the last camera it showed.
+        for (const node of r.removedNodes)
+          for (const w of worldsIn(node))
+            values.push(cam(w.getAttribute("style")));
+      }
+    }
+    values.push(cam(world().getAttribute("style")));
+    observer.disconnect();
+    return values.filter((v, i) => i > 0 && v !== values[i - 1]);
+  };
+}
+
+describe("the info box's room and the selected box", () => {
+  const cases = [
+    {
+      name: "the side room in the wide band",
+      frame: { w: 1200, h: 800 },
+      sheet: false,
+      room: "side",
+      // Under the room: past the drawing's 880 px, still within 1200.
+      under: (r: ReturnType<typeof screenRect>) =>
+        r.x0 >= 0 && r.x1 > 880 && r.x1 <= 1200,
+      clear: (r: ReturnType<typeof screenRect>) => r.x0 >= 0 && r.x1 <= 880,
+      toward: "ArrowLeft",
+      away: "ArrowRight",
+      view: { w: 880, h: 800 },
+    },
+    {
+      name: "the bottom room in the narrow band",
+      frame: { w: 600, h: 700 },
+      sheet: true,
+      room: "bottom",
+      // Under the room: past the drawing's 385 px, still within 700.
+      under: (r: ReturnType<typeof screenRect>) =>
+        r.y0 >= 0 && r.y1 > 385 && r.y1 <= 700,
+      clear: (r: ReturnType<typeof screenRect>) => r.y0 >= 0 && r.y1 <= 385,
+      toward: "ArrowUp",
+      away: "ArrowDown",
+      view: { w: 600, h: 385 },
+    },
+  ] as const;
+
+  for (const c of cases) {
+    it(`brings a box clicked under ${c.name} into view by one jump, and moves nothing for a box in view or a closed room`, async () => {
+      const undo = sizeDrawingByRoom(c.frame.w, c.frame.h);
+      const rect = c.sheet
+        ? vi
+            .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+            .mockReturnValue({
+              x: 0,
+              y: 0,
+              top: 0,
+              left: 0,
+              right: c.frame.w,
+              bottom: c.frame.h,
+              width: c.frame.w,
+              height: c.frame.h,
+              toJSON: () => ({}),
+            } as DOMRect)
+        : null;
+      try {
+        render(<GraphPage />);
+        await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+        const frame = screen.getByTestId("graph-flow-frame");
+        expect(frame.getAttribute("data-detail-room")).toBe(c.room);
+        const layouts = desktop.layouts;
+        const reads = desktop.flows.length;
+
+        // Closing the room moves nothing.
+        let moves = watchCamera();
+        act(() => useGraphStore.getState().select(null));
+        expect(frame.getAttribute("data-detail-room")).toBe("none");
+        expect(moves()).toEqual([]);
+
+        // A box under where the room opens, clicked: one jump shows it whole.
+        panUntil("leaf", c.toward, c.under);
+        moves = watchCamera();
+        fireEvent.click(screenRect("leaf").el, { detail: 1 });
+        expect(frame.getAttribute("data-detail-room")).toBe(c.room);
+        expect(useGraphStore.getState().selection).toBe("big@main/leaf");
+        expect(moves()).toHaveLength(1);
+        const shown = screenRect("leaf");
+        expect(shown.x0).toBeGreaterThanOrEqual(0);
+        expect(shown.y0).toBeGreaterThanOrEqual(0);
+        expect(shown.x1).toBeLessThanOrEqual(c.view.w);
+        expect(shown.y1).toBeLessThanOrEqual(c.view.h);
+        expect(world().style.transition).toBe("");
+
+        // A box already in view when the room opens: the camera stays.
+        act(() => useGraphStore.getState().select(null));
+        panUntil("leaf", c.away, c.clear);
+        moves = watchCamera();
+        fireEvent.click(screenRect("leaf").el, { detail: 1 });
+        expect(frame.getAttribute("data-detail-room")).toBe(c.room);
+        expect(useGraphStore.getState().selection).toBe("big@main/leaf");
+        expect(moves()).toEqual([]);
+
+        // No layout and no read for any of it.
+        await act(async () => {});
+        expect(desktop.layouts).toBe(layouts);
+        expect(desktop.flows).toHaveLength(reads);
+        expect(boxes()).toEqual(["leaf", "root"]);
+      } finally {
+        rect?.mockRestore();
+        undo();
+        vi.stubGlobal("ResizeObserver", FixedObserver);
+      }
+    });
+  }
+
+  it("moves the camera once for a box picked from search under the opening room: its own drawing's home", async () => {
+    const undo = sizeDrawingByRoom(1200, 800);
+    try {
+      render(<GraphPage />);
+      await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+      const frame = screen.getByTestId("graph-flow-frame");
+      act(() => useGraphStore.getState().select(null));
+      expect(frame.getAttribute("data-detail-room")).toBe("none");
+      panUntil(
+        "leaf",
+        "ArrowLeft",
+        (r) => r.x0 >= 0 && r.x1 > 880 && r.x1 <= 1200,
+      );
+      const layouts = desktop.layouts;
+      const reads = desktop.flows.length;
+      const moves = watchCamera();
+      // A pick from outside the pane, as search makes: a new focus.
+      act(() => useGraphStore.getState().select("big@main/leaf"));
+      expect(frame.getAttribute("data-detail-room")).toBe("side");
+      await waitFor(() => expect(desktop.layouts).toBe(layouts + 1));
+      await act(async () => {});
+      expect(desktop.flows).toHaveLength(reads + 1);
+      // No jump on the drawing the new focus replaces: only its home.
+      expect(moves()).toHaveLength(1);
+      const shown = screenRect("leaf");
+      expect(shown.x0).toBeGreaterThanOrEqual(0);
+      expect(shown.x1).toBeLessThanOrEqual(880);
+    } finally {
+      undo();
+      vi.stubGlobal("ResizeObserver", FixedObserver);
+    }
   });
 });

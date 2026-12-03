@@ -287,10 +287,10 @@ function GraphBody({
   if (paneLayout === "flow") {
     // The flow is a drawing of boxes a person clicks, so the info box never
     // lies over it: it takes a room of its own beside the flow (below it where
-    // it is a sheet). The flow keeps its camera when the room opens, so a box
-    // that lay where the room now is falls outside the flow's edge until the
-    // flow is moved. The panel places itself over this frame's edge, which is
-    // where the room is.
+    // it is a sheet). The flow keeps its camera when the room opens, unless
+    // the selected box would be cut off: then the least move shows it whole.
+    // The panel places itself over this frame's edge, which is where the
+    // room is.
     // A closed box leaves no room. The phone's sheet is 45% high; the narrow
     // band's is at most that, and the room is kept at 45% so the drawing does
     // not refit while the detail loads.
@@ -318,7 +318,10 @@ function GraphBody({
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           data-testid="graph-flow-root"
         >
-          <CodeFlowPane touch={layout.band === "phone" || isPhoneBuild()} />
+          <CodeFlowPane
+            touch={layout.band === "phone" || isPhoneBuild()}
+            room={room === "none" ? null : room}
+          />
         </div>
         {/* The map's search sits in the canvas; with no canvas the flow
             draws it, so a node can be picked here. */}

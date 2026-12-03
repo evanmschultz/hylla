@@ -2433,3 +2433,151 @@ describe("FlowSurface's hover box", () => {
     expect(tip()).toBeNull();
   });
 });
+
+describe("FlowSurface reveal", () => {
+  /** The camera, read off the drawing. */
+  const camOf = (container: HTMLElement) => {
+    const t =
+      container.querySelector<HTMLElement>(".flow-world")?.style.transform ??
+      "";
+    const m =
+      /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(t);
+    if (m === null) throw new Error(t);
+    return { x: Number(m[1]), y: Number(m[2]), k: Number(m[3]) };
+  };
+
+  it("moves the camera the least that shows a box whole by edge, and centres it without, at the same zoom", () => {
+    for (const edge of [true, false]) {
+      const { bench, layout, view } = setup();
+      const surface = screen.getByRole("region", { name: "Board flow" });
+      const box = 0;
+      const id = bench.nodes[box].id;
+      // Pan until the box is cut off at the left edge.
+      for (
+        let i = 0;
+        i < 40 &&
+        camOf(view.container).x + layout.x[box] * camOf(view.container).k >= 0;
+        i += 1
+      )
+        fireEvent.keyDown(surface, { key: "ArrowRight", shiftKey: true });
+      const before = camOf(view.container);
+      const x0 = before.x + layout.x[box] * before.k;
+      expect(x0).toBeLessThan(0);
+      const onRevealed = vi.fn();
+      const props = {
+        layout,
+        boxWidth: bench.width,
+        boxHeight: bench.height,
+        nodes: bench.nodes,
+        edges: bench.edges,
+        blockHeaders: Array.from(
+          { length: layout.blockStart.length - 1 },
+          (_, b) => `Chain ${b + 1}`,
+        ),
+        label: "Board flow",
+        onNodeClick: vi.fn(),
+        onNodeDoubleClick: vi.fn(),
+        onNodePin: vi.fn(),
+        onNodeStep: vi.fn(),
+        onUnpin: vi.fn(),
+        onClearSelection: vi.fn(),
+        onBackgroundClick: vi.fn(),
+        onRevealed,
+      };
+      view.rerender(
+        <div style={{ width: 1200, height: 800 }}>
+          <FlowSurface {...props} reveal={{ id, seq: 1, focus: false, edge }} />
+        </div>,
+      );
+      const after = camOf(view.container);
+      expect(onRevealed).toHaveBeenCalledWith(1);
+      expect(after.k).toBe(before.k);
+      if (edge) {
+        // Its left edge 32 px in; the other axis, in view, stays.
+        expect(after.x + layout.x[box] * after.k).toBeCloseTo(32, 5);
+        expect(after.y).toBe(before.y);
+      } else {
+        const cx = after.x + (layout.x[box] + bench.width[box] / 2) * after.k;
+        const cy = after.y + (layout.y[box] + bench.height[box] / 2) * after.k;
+        expect(cx).toBeCloseTo(600, 5);
+        expect(cy).toBeCloseTo(400, 5);
+      }
+      expect(document.activeElement).not.toBe(
+        view.container.querySelector(`[data-flow-node="${box}"]`),
+      );
+      // A box wholly in view: an edge ask moves nothing.
+      if (edge) {
+        view.rerender(
+          <div style={{ width: 1200, height: 800 }}>
+            <FlowSurface
+              {...props}
+              reveal={{ id, seq: 2, focus: false, edge: true }}
+            />
+          </div>,
+        );
+        expect(camOf(view.container)).toEqual(after);
+        expect(onRevealed).toHaveBeenLastCalledWith(2);
+        // A box the layout lacks is let go by an edge ask, and moves nothing.
+        view.rerender(
+          <div style={{ width: 1200, height: 800 }}>
+            <FlowSurface
+              {...props}
+              reveal={{ id: "no-such-box", seq: 3, focus: false, edge: true }}
+            />
+          </div>,
+        );
+        expect(camOf(view.container)).toEqual(after);
+        expect(onRevealed).toHaveBeenLastCalledWith(3);
+      }
+      cleanup();
+    }
+  });
+
+  it("shows whole by edge a box that fits the view only without the margin", () => {
+    const { bench, layout, view } = setup();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const box = 0;
+    const { k } = camOf(view.container);
+    // Taller than the view less both margins, shorter than the view.
+    const boxHeight = Float64Array.from(bench.height);
+    boxHeight[box] = 780 / k;
+    const props = {
+      layout,
+      boxWidth: bench.width,
+      boxHeight,
+      nodes: bench.nodes,
+      edges: bench.edges,
+      label: "Board flow",
+      onNodeClick: vi.fn(),
+      onNodeDoubleClick: vi.fn(),
+      onNodePin: vi.fn(),
+      onNodeStep: vi.fn(),
+      onUnpin: vi.fn(),
+      onClearSelection: vi.fn(),
+      onBackgroundClick: vi.fn(),
+    };
+    view.rerender(
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowSurface {...props} />
+      </div>,
+    );
+    const top = () =>
+      camOf(view.container).y + layout.y[box] * camOf(view.container).k;
+    for (let i = 0; i < 40 && top() >= 0; i += 1)
+      fireEvent.keyDown(surface, { key: "ArrowDown", shiftKey: true });
+    expect(top()).toBeLessThan(0);
+    view.rerender(
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowSurface
+          {...props}
+          reveal={{ id: bench.nodes[box].id, seq: 1, focus: false, edge: true }}
+        />
+      </div>,
+    );
+    const after = camOf(view.container);
+    const y0 = after.y + layout.y[box] * after.k;
+    expect(after.k).toBe(k);
+    expect(y0).toBeGreaterThanOrEqual(0);
+    expect(y0 + boxHeight[box] * after.k).toBeLessThanOrEqual(800);
+  });
+});
