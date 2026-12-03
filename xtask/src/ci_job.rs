@@ -8387,8 +8387,9 @@ pub(crate) mod tests {
 
     /// The hosted nightly's `browser` job runs `ci-job e2e-full` in [`E2E_FULL_SHARDS`] shards,
     /// none of which stops another, on binaries built once by `browser-build` with the very
-    /// arguments the Playwright config builds them with ([`E2E_BINARY_BUILDS`]), locked. It holds
-    /// no merge: the hosted gate names neither job.
+    /// arguments the Playwright config builds them with ([`E2E_BINARY_BUILDS`]), locked. Both run
+    /// on macOS, where the product runs, and the shards take at most two of GitHub's five macOS
+    /// runners. It holds no merge: the hosted gate names neither job.
     #[test]
     fn the_hosted_nightly_runs_the_whole_browser_matrix_in_shards() {
         let read = |w: &str| std::fs::read_to_string(root().join(w)).unwrap();
@@ -8410,7 +8411,7 @@ pub(crate) mod tests {
         let browser = job("browser");
         for (name, j) in [("browser-build", &build), ("browser", &browser)] {
             assert!(j.contains(guard), "{name} lacks the public-only guard");
-            assert!(j.contains("runs-on: ubuntu-24.04\n"), "{name}");
+            assert!(j.contains("runs-on: macos-26\n"), "{name}");
             assert!(j.contains("timeout-minutes: "), "{name}");
         }
         let (_, step) = build
@@ -8431,6 +8432,7 @@ pub(crate) mod tests {
         for want in [
             "needs: browser-build\n".to_owned(),
             "fail-fast: false\n".to_owned(),
+            "max-parallel: 2\n".to_owned(),
             format!("shard: [{}]\n", shards.join(", ")),
             format!("{E2E_SHARD_ENV}: ${{{{ matrix.shard }}}}/{E2E_FULL_SHARDS}\n"),
             format!("run: cargo xtask ci-job {E2E_FULL}\n"),
@@ -8464,7 +8466,7 @@ pub(crate) mod tests {
         for name in ["browser-build:", "browser:", "ci-job e2e-full"] {
             assert!(!gate.contains(name), "the hosted gate names {name}");
         }
-        // It restores the hosted frontend job's xtask cache as that job does, and saves none.
+        // Each restores the hosted mac-crates job's cache as that job does, and saves none.
         let step = |job: &str, yml: &str, name: &str| -> Vec<String> {
             let (_, rest) = yml
                 .split_once(&format!("\n    {job}:\n"))
@@ -8481,13 +8483,16 @@ pub(crate) mod tests {
                 .map(str::to_owned)
                 .collect()
         };
-        for name in ["Restore the build cache", "Source times"] {
-            assert_eq!(
-                step("browser", &nightly, name),
-                step("frontend", &gate, name),
-                "{name}"
-            );
+        for job in ["browser-build", "browser"] {
+            for name in ["Restore the build cache", "Source times"] {
+                assert_eq!(
+                    step(job, &nightly, name),
+                    step("mac-crates", &gate, name),
+                    "{job}: {name}"
+                );
+            }
         }
+        assert!(!build.contains("actions/cache/save@"));
         assert!(!browser.contains("actions/cache/save@"));
     }
 
