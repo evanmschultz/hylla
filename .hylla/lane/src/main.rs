@@ -122,7 +122,11 @@ enum Command {
     ///
     /// A lane with uncommitted, untracked or ignored files is merged when none sits at a path
     /// main brings; else it is skipped, with those paths named. A busy or detached lane is
-    /// skipped and named, and so is the gate's checkout while its round runs. A conflict is
+    /// skipped and named, and so is the gate's checkout while its round runs. A lane that needs
+    /// main while a cargo build holds cargo's lock in one of its build folders (the folder its
+    /// .hylla/cargo-build.toml names, or target, with the -tauri and -mobile siblings, and the
+    /// folder its .hylla/cargo-tauri.toml names) is skipped and named: sync it again when the run
+    /// ends. A conflict is
     /// aborted and named, unless --keep-conflict names the lane. A lane with uncommitted changes
     /// to tracked files is test-merged first (git merge-tree) and left untouched on a conflict or
     /// with staged changes. The main checkout only fast-forwards.
@@ -138,7 +142,7 @@ enum Command {
         all: bool,
         /// The absolute path of one lane to merge into; on a conflict the merge stays in
         /// progress and the conflicting files are named. Finish it with lane commit
-        /// --conclude-merge.
+        /// --conclude-merge. A lane with a live cargo build is skipped as without this flag.
         #[arg(long, value_name = "LANE", conflicts_with_all = ["lane", "all"])]
         keep_conflict: Option<Utf8PathBuf>,
     },
@@ -157,7 +161,8 @@ enum Command {
     /// script and its test file; with --tooling, only tooling or docs paths; with --hosted, the hosted
     /// gate's gate check passed on the pull request's exact head commit. The lane must be clean. A second run
     /// after a lost reply repeats no write and does the work after the merge again. After it, the main checkout fast-forwards and
-    /// every other lane is synced as lane sync --all does; when the merge changed
+    /// every other lane is synced as lane sync --all does, a lane with a live cargo build skipped
+    /// and named; when the merge changed
     /// .hylla/constitutions.json, the rules install runs in the main checkout and in each lane the
     /// sync merged into. What is left undone is printed, one line per lane, and exits 3.
     Land {

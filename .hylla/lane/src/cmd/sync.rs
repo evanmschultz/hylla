@@ -1,19 +1,25 @@
 //! `lane sync`: one fetch, then `origin/main` merged into each lane asked for. A lane is
-//! skipped and named when it is busy, detached, the gate's checkout during a round, or when its
-//! uncommitted, untracked or ignored files sit at a path main brings. A conflict is aborted, so the
+//! skipped and named when it is busy, detached, the gate's checkout during a round, when a cargo
+//! build runs in one of its build folders, or when its uncommitted, untracked or ignored files sit
+//! at a path main brings. A build that reads the files while a merge moves them compiles one crate
+//! from the old tree and the next from the new one, and fails with a false error. A conflict is aborted, so the
 //! lane is as it was, unless the caller asked to keep it for one lane. A lane with uncommitted
 //! changes to tracked files is test-merged first and merged only when the test is clean, so no
 //! abort ever runs over its changes. A lane whose index lock another git process holds is tried
 //! again a few times, and named as skipped when the lock stays held.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::cmd::commit::unmerged;
+use crate::cmd::cut::{build_folder, target_dir_in};
 use crate::cmd::few;
+use crate::free::held_cargo_lock;
 use crate::git::Git;
 use crate::lanes::{GateHold, Here, Lane, Repo, hold_gate};
+use crate::machine::{BUILD_SIBLINGS, TAURI_FILE};
 use crate::name::SessionName;
 use crate::rules::{Cmd, decide};
 use crate::{DEFAULT_BRANCH, Done, REMOTE, Result};
@@ -38,6 +44,61 @@ pub enum Outcome {
     /// Another git process held the lane's index lock through every try, so git refused before
     /// a merge began and the lane is as it was.
     Locked,
+}
+
+/// The slow edge a sync reads besides git: whether a build runs in a lane.
+pub trait Builds {
+    /// What shows a build live in the lane at `lane`, or `None` when none is seen.
+    fn live(&self, lane: &Utf8Path) -> Option<String>;
+}
+
+/// Cargo's own locks in the lane's build folders: a cargo build holds them, through the run
+/// service or not, for as long as it compiles.
+pub struct CargoLocks;
+
+impl Builds for CargoLocks {
+    fn live(&self, lane: &Utf8Path) -> Option<String> {
+        match build_folders(lane) {
+            Ok(folders) => live_in(&folders),
+            Err(e) => Some(format!("its build folders could not be read: {e}")),
+        }
+    }
+}
+
+/// The folders cargo builds in for `lane`: the folder its build file names, or `target` in it
+/// when the file names none, each with its Tauri siblings, and the folder its Tauri file names.
+/// A relative folder is read from the lane.
+pub fn build_folders(lane: &Utf8Path) -> Result<Vec<PathBuf>> {
+    let base = lane.join(build_folder(lane)?.unwrap_or_else(|| "target".into()));
+    let mut folders = vec![base.clone()];
+    folders.extend(
+        BUILD_SIBLINGS
+            .iter()
+            .map(|s| Utf8PathBuf::from(format!("{base}{s}"))),
+    );
+    if let Some(tauri) = target_dir_in(&lane.join(TAURI_FILE))? {
+        let tauri = lane.join(tauri);
+        if !folders.contains(&tauri) {
+            folders.push(tauri);
+        }
+    }
+    Ok(folders
+        .into_iter()
+        .map(Utf8PathBuf::into_std_path_buf)
+        .collect())
+}
+
+/// What shows a cargo build live in one of `folders`: the lock file another process holds, or a
+/// lock that could not be tried, which counts as live so a doubt never merges. A missing folder
+/// holds no build.
+pub fn live_in(folders: &[PathBuf]) -> Option<String> {
+    folders
+        .iter()
+        .find_map(|folder| match held_cargo_lock(folder) {
+            Ok(None) => None,
+            Ok(Some(lock)) => Some(format!("cargo holds {}", lock.display())),
+            Err(e) => Some(format!("cargo's lock could not be tried: {e}")),
+        })
 }
 
 /// Tries of one lane whose index lock another git process holds, and the pause before each new
@@ -83,7 +144,7 @@ pub fn sync_lanes(
     for lane in lanes {
         let git = lane.git();
         let outcome = retry_while_locked(
-            || sync_one(lane, &base, &hold_gate, keep_conflict),
+            || sync_one(lane, &base, &hold_gate, &CargoLocks, keep_conflict),
             || git.is_ancestor(&base, "HEAD"),
             || std::thread::sleep(pause),
         );
@@ -145,11 +206,13 @@ fn describe(lane: &Utf8Path, outcome: &Outcome) -> String {
 }
 
 /// `hold_gate` is asked only when the lane is the gate's checkout, at the moment it is reached;
-/// its hold lives until this returns, so it spans the merge.
+/// its hold lives until this returns, so it spans the merge. `builds` is asked only when the
+/// lane needs main.
 fn sync_one(
     lane: &Lane,
     base: &str,
     hold_gate: &dyn Fn() -> Option<GateHold>,
+    builds: &dyn Builds,
     keep_conflict: bool,
 ) -> Result<Outcome> {
     let git = lane.git();
@@ -169,6 +232,11 @@ fn sync_one(
     }
     if git.is_ancestor(base, "HEAD")? {
         return Ok(Outcome::Current);
+    }
+    if let Some(seen) = builds.live(&lane.path) {
+        return Ok(Outcome::Skipped(format!(
+            "a build is running in it ({seen}); sync it again when the run ends"
+        )));
     }
     if lane.is_main && branch != DEFAULT_BRANCH {
         return Ok(Outcome::Skipped(format!(
@@ -401,10 +469,21 @@ fn first_line(out: &std::process::Output) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        LOCK_TRIES, Lane, Outcome, describe, held_lock, overlapping, retry_while_locked, sync_one,
+        Builds, LOCK_TRIES, Lane, Outcome, build_folders, describe, held_lock, live_in,
+        overlapping, retry_while_locked, sync_one,
     };
     use crate::lanes::hold_gate_at;
-    use camino::Utf8PathBuf;
+    use camino::{Utf8Path, Utf8PathBuf};
+    use std::path::{Path, PathBuf};
+
+    /// A build probe that sees what it was given, in every lane.
+    struct Seen(Option<&'static str>);
+
+    impl Builds for Seen {
+        fn live(&self, _: &Utf8Path) -> Option<String> {
+            self.0.map(str::to_owned)
+        }
+    }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
         let out = std::process::Command::new(crate::machine::GIT)
@@ -464,7 +543,7 @@ mod tests {
             None
         };
         assert_eq!(
-            sync_one(&lane, "batch", &busy, false).expect("busy"),
+            sync_one(&lane, "batch", &busy, &Seen(None), false).expect("busy"),
             Outcome::Skipped("the gate's round runs".into())
         );
         assert_eq!(asked.get(), 1, "asked when the gate's checkout is reached");
@@ -472,7 +551,7 @@ mod tests {
         std::fs::write(&lock, "").expect("lock");
         let free = || hold_gate_at(&tmp.path().join("no-marker"), &lock);
         assert_eq!(
-            sync_one(&lane, "batch", &free, false).expect("free"),
+            sync_one(&lane, "batch", &free, &Seen(None), false).expect("free"),
             Outcome::Merged
         );
         // A child another test forks shares a dropped descriptor until it starts its program.
@@ -484,6 +563,179 @@ mod tests {
             }
         });
         assert!(free, "the hold is released once the merge is done");
+    }
+
+    #[test]
+    fn a_lane_with_a_live_build_is_skipped_untouched_and_a_current_one_is_not_asked() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = tmp.path().join("wt-built");
+        std::fs::create_dir(&dir).expect("dir");
+        git(&dir, &["init", "-q", "-b", "batch"]);
+        git(&dir, &["config", "user.name", "t"]);
+        git(&dir, &["config", "user.email", "t@t"]);
+        std::fs::write(dir.join("a.txt"), "a\n").expect("a");
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        git(&dir, &["switch", "-q", "-c", "work"]);
+        git(&dir, &["switch", "-q", "batch"]);
+        std::fs::write(dir.join("b.txt"), "b\n").expect("b");
+        git(&dir, &["add", "b.txt"]);
+        git(&dir, &["commit", "-q", "-m", "two"]);
+        git(&dir, &["switch", "-q", "work"]);
+        let path = Utf8PathBuf::from_path_buf(dir.canonicalize().expect("canon")).expect("utf8");
+        let head = || {
+            let out = std::process::Command::new(crate::machine::GIT)
+                .current_dir(&dir)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .expect("git");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let before = head();
+        let lane = Lane {
+            path,
+            branch: Some("work".into()),
+            is_main: false,
+            is_gate: false,
+            clean: true,
+        };
+        let never = || panic!("only the gate's checkout asks for its hold");
+        let live = Seen(Some(
+            "cargo holds /b/hylla-build-wt-built/debug/.cargo-lock",
+        ));
+        assert_eq!(
+            sync_one(&lane, "batch", &never, &live, false).expect("live"),
+            Outcome::Skipped(
+                "a build is running in it (cargo holds /b/hylla-build-wt-built/debug/.cargo-lock); sync it again when the run ends"
+                    .into()
+            )
+        );
+        assert_eq!(
+            sync_one(&lane, "batch", &never, &live, true).expect("keep conflict"),
+            Outcome::Skipped(
+                "a build is running in it (cargo holds /b/hylla-build-wt-built/debug/.cargo-lock); sync it again when the run ends"
+                    .into()
+            ),
+            "--keep-conflict skips it the same way"
+        );
+        assert_eq!(head(), before, "a skipped lane is untouched");
+        assert_eq!(
+            sync_one(&lane, "batch", &never, &Seen(None), false).expect("free"),
+            Outcome::Merged
+        );
+        assert_eq!(
+            sync_one(&lane, "batch", &never, &live, false).expect("current"),
+            Outcome::Current,
+            "a lane that holds main needs no merge, so a build there is no reason to skip it"
+        );
+    }
+
+    /// Makes the build folder `folder` as cargo leaves one: a profile folder with cargo's lock
+    /// file. Hands back the lock file's path.
+    fn cargo_folder(folder: &Path) -> PathBuf {
+        std::fs::create_dir_all(folder.join("debug/deps")).expect("deps");
+        let lock = folder.join("debug/.cargo-lock");
+        std::fs::write(&lock, "").expect("lock");
+        lock
+    }
+
+    /// Holds the lock file at `lock` as a running cargo does, until the file drops.
+    fn hold(lock: &Path) -> std::fs::File {
+        let file = std::fs::File::open(lock).expect("open lock");
+        file.try_lock().expect("the test holds the lock");
+        file
+    }
+
+    #[test]
+    fn only_a_cargo_lock_another_holder_keeps_reads_as_a_live_build() {
+        // (case, folders made, the folder whose lock is held, a build is seen)
+        let cases: [(&str, &[&str], Option<&str>, bool); 5] = [
+            ("held lock", &[""], Some(""), true),
+            ("lock present, not held", &[""], None, false),
+            ("no build folder", &[], None, false),
+            (
+                "the -tauri sibling held",
+                &["", "-tauri"],
+                Some("-tauri"),
+                true,
+            ),
+            ("both present, none held", &["", "-tauri"], None, false),
+        ];
+        for (case, made, held, want) in cases {
+            let tmp = tempfile::tempdir().expect("tmp");
+            let base = tmp.path().join("hylla-build-wt-x");
+            let folders: Vec<PathBuf> = ["", "-tauri", "-mobile"]
+                .iter()
+                .map(|s| PathBuf::from(format!("{}{s}", base.display())))
+                .collect();
+            let mut locks = Vec::new();
+            for suffix in made {
+                locks.push((
+                    *suffix,
+                    cargo_folder(&PathBuf::from(format!("{}{suffix}", base.display()))),
+                ));
+            }
+            let holding = held.map(|h| {
+                let (_, lock) = locks.iter().find(|(s, _)| *s == h).expect("made");
+                (hold(lock), lock.clone())
+            });
+            let seen = live_in(&folders);
+            assert_eq!(seen.is_some(), want, "{case}: {seen:?}");
+            if let Some((_, lock)) = &holding {
+                assert_eq!(
+                    seen,
+                    Some(format!("cargo holds {}", lock.display())),
+                    "{case}"
+                );
+            }
+            for missing in ["", "-tauri", "-mobile"]
+                .into_iter()
+                .filter(|s| !made.contains(s))
+            {
+                assert!(
+                    !Path::new(&format!("{}{missing}", base.display())).exists(),
+                    "{case}: a look makes no folder"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_lanes_build_folders_are_its_named_one_or_target_with_siblings_and_its_tauri_one() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let lane = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().expect("canon"))
+            .expect("utf8")
+            .join("wt-x");
+        std::fs::create_dir_all(lane.join(".hylla")).expect("hylla");
+        let p = |s: &str| PathBuf::from(s);
+        let t = |s: &str| PathBuf::from(format!("{lane}/{s}"));
+        assert_eq!(
+            build_folders(&lane).expect("no file"),
+            vec![t("target"), t("target-tauri"), t("target-mobile")],
+            "no build file: cargo's own target folder"
+        );
+        std::fs::write(
+            lane.join(".hylla/cargo-build.toml"),
+            "[build]\ntarget-dir = \"/b/hylla-build-wt-x\"\njobs = 6\n",
+        )
+        .expect("build file");
+        assert_eq!(
+            build_folders(&lane).expect("build file"),
+            vec![
+                p("/b/hylla-build-wt-x"),
+                p("/b/hylla-build-wt-x-tauri"),
+                p("/b/hylla-build-wt-x-mobile")
+            ]
+        );
+        std::fs::write(
+            lane.join(".hylla/cargo-tauri.toml"),
+            "[build]\ntarget-dir = \"/g/hylla-build-wt-x-tauri\"\n",
+        )
+        .expect("tauri file");
+        assert_eq!(
+            build_folders(&lane).expect("tauri file").last(),
+            Some(&p("/g/hylla-build-wt-x-tauri"))
+        );
     }
 
     const GIT_LOCK_WORDS: &str =
