@@ -23,6 +23,16 @@ hylla-settings = { path = "../hylla-settings" }
 hylla-config = { path = "../hylla-config" }
 # The reasons an open-and-type call gives.
 thiserror = { workspace = true }
+# The pool of language servers the ingest host keeps for the daemon's life. A new direct edge to
+# a core crate that hylla-runtime already reaches, so no client crate is reached.
+hylla-ingest = { path = "../hylla-ingest" }
+# The ingest host's own runtime, for the daemon's life: a released server's idle timer runs on it.
+tokio = { workspace = true }
+# The record of each language server the ingest host starts, one JSON file per server.
+serde = { workspace = true }
+serde_json = { workspace = true }
+# The signals that end a recorded server. Same pin hylla-sessions takes, so the lock gains nothing.
+libc = "=0.2.186"
 
 [features]
 # A panic at the host's start, on when HYLLA_CORE_START_FAULT is "panic": the proof that a release
@@ -32,9 +42,12 @@ start-fault = ["hylla-config/start-fault"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
-# kqueue, to watch a daemon that is no child of the test exit. Same pin hylla-sessions takes, so
-# the lock gains nothing.
-libc = "=0.2.186"
+# The stand-in language server the ingest host's tests start: no real server is needed to prove
+# what the host keeps, closes and ends.
+hylla-test-support = { path = "../hylla-test-support" }
+# The artifact and the paths a stand-in server's lease names.
+hylla-model = { path = "../hylla-model" }
+camino = { workspace = true }
 
 [lints]
 workspace = true

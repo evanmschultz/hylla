@@ -16,6 +16,11 @@
 //! the tab in the daemon and types the launch command. [`SettingsStarts`] gives that launch the
 //! agents' records in the settings database (`hylla-settings`), through the runtime's own draw.
 //!
+//! The hook also starts the daemon's ingest host ([`IngestHost`]): one pool of language servers
+//! and one runtime for the daemon's whole life, so a server stays warm between ingests. It records
+//! each server it starts, so the next daemon on the same data root can end the servers of one that
+//! died without closing them. Nothing asks it to ingest yet.
+//!
 //! The hook also sets the daemon's launch handler. A launch ask that reaches the daemon's socket
 //! opens a tab and launches an agent of a stored type in it, through that same launch, while the
 //! core's host runs; it is refused while none runs. The daemon serves only its own user, so the
@@ -35,6 +40,8 @@
 #[cfg(unix)]
 mod entry;
 #[cfg(unix)]
+mod ingest_host;
+#[cfg(unix)]
 mod launch_ask;
 #[cfg(unix)]
 mod launch_in_tab;
@@ -43,10 +50,14 @@ mod launch_line;
 #[cfg(unix)]
 mod open_and_type;
 #[cfg(unix)]
+pub mod server_record;
+#[cfg(unix)]
 mod settings_starts;
 
 #[cfg(unix)]
 pub use entry::{app_entry, core_hook, main_from};
+#[cfg(unix)]
+pub use ingest_host::IngestHost;
 #[cfg(unix)]
 pub use launch_in_tab::{
     AgentStarts, CallRefusal, Launch, LaunchRequest, PROMPT_FOLDER, Receipt, Refusal,
@@ -68,6 +79,9 @@ pub use entry::{
     Backoff, HostState, KeptHost, SpawnFn, core_hook_with, core_hook_with_account, kept_host,
     kept_host_with,
 };
+#[cfg(unix)]
+#[doc(hidden)]
+pub use ingest_host::{CLOSE_BOUND, INGEST_WORKERS, REAP_BOUNDS, ReapedFn, Recording, in_daemon};
 #[cfg(unix)]
 #[doc(hidden)]
 pub use launch_ask::AccountFn;

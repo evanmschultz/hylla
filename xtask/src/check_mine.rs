@@ -48,6 +48,10 @@ const LOCK_HOLDER: &str = "check-mine";
 const ROUTE_2: &str = "route 2";
 /// How many of a command's last output lines its FAIL line shows.
 const TAIL_LINES: usize = 20;
+/// The FAIL line's name for a run service client that is not there.
+const CLIENT_CHECK: &str = "heavy-client";
+/// The FAIL line's name for a plan that could not be made under the lock.
+const PLAN_CHECK: &str = "plan";
 /// The client's exit code for a denial: nothing ran.
 const DENIED_EXIT: i32 = 77;
 /// The two hosts the dependency scans fetch from; either unreachable means offline.
@@ -1237,6 +1241,27 @@ fn total(passed: usize, failed: usize, skipped: usize, left: usize) -> String {
     )
 }
 
+/// The end of a run that stopped before its first check: the FAIL line `name` with `info`, and
+/// the total.
+fn stopped(
+    out: &mut dyn Write,
+    name: &str,
+    info: &str,
+    passed: usize,
+    failed: usize,
+) -> Result<i32> {
+    let info = info.strip_prefix("check-mine: ").unwrap_or(info);
+    writeln!(out, "FAIL {name}  0s  {info}")?;
+    writeln!(
+        out,
+        "check-mine: no check ran, so nothing is counted as left to GitHub below; GitHub's gate \
+         makes its own plan"
+    )?;
+    writeln!(out, "{}", total(passed, failed + 1, 0, 0))?;
+    out.flush()?;
+    Ok(1)
+}
+
 /// A guard's line, as an ordinary PASS or FAIL line counted in the total; `true` for a PASS.
 fn guard_line(
     out: &mut dyn Write,
@@ -1261,7 +1286,9 @@ fn guard_line(
 
 /// [`execute`] under `guard`: its first line comes before the plan, and a FAIL there ends the run
 /// with no plan made; its last line comes after the last check, before the LEFT lines. `plan`
-/// gives the checks and the salt of their keys, writing what it planned to `out`.
+/// gives the checks and the salt of their keys, writing what it planned to `out`. A plan that
+/// fails, or a missing run service client, ends the run before any check with a FAIL line and the
+/// total.
 pub fn execute_guarded<D: Borrow<Derived>>(
     edge: &mut dyn Edge,
     guard: &mut dyn Guard,
@@ -1286,7 +1313,10 @@ pub fn execute_guarded<D: Borrow<Derived>>(
         writeln!(out, "{}", total(passed, failed, skipped, 0))?;
         return Ok(1);
     }
-    let (derived, salt) = plan(&mut *out)?;
+    let (derived, salt) = match plan(&mut *out) {
+        Ok(planned) => planned,
+        Err(e) => return stopped(out, PLAN_CHECK, &format!("{e:#}"), passed, failed),
+    };
     let (derived, salt) = (derived.borrow(), salt.as_str());
     if derived
         .checks
@@ -1294,7 +1324,8 @@ pub fn execute_guarded<D: Borrow<Derived>>(
         .any(|c| matches!(c.how, How::Heavy(_)))
         && !edge.client_ready()
     {
-        bail!("check-mine: the run service client is not at {HEAVY_CLIENT}; nothing ran");
+        let info = format!("the run service client is not at {HEAVY_CLIENT}; nothing ran");
+        return stopped(out, CLIENT_CHECK, &info, passed, failed);
     }
     for check in &derived.checks {
         let key = key_for(&check.name, salt);
@@ -1502,11 +1533,14 @@ fn every_name(root: &Path) -> BTreeSet<String> {
     .into_iter()
     .map(str::to_owned)
     .collect();
+    let mut first = BTreeSet::new();
     for (label, _) in ci_job::job_steps(ci_job::FIRST_STEPS, root) {
         names.insert(first_step_name(&label));
+        first.insert(label);
     }
+    // Lint's own run of a first step is no check of its own, as in derive.
     for (label, view) in ci_job::job_steps("lint", root) {
-        if matches!(view, StepView::Task(_)) {
+        if matches!(view, StepView::Task(_)) && !first.contains(&label) {
             names.insert(format!("lint-{}", slug(&label)));
         }
     }
@@ -1823,19 +1857,42 @@ mod lane_hold {
         Ok(out.stdout)
     }
 
-    /// `git status --porcelain=v1 -z`'s entries as `XY path`, a rename's as `XY path <- from`.
-    pub fn status_entries(z: &str) -> Vec<String> {
+    /// `git status --porcelain=v1 -z`'s entries as `XY path`, a rename's as `XY path <- from`,
+    /// each with the bytes of its path.
+    pub fn status_entries(z: &[u8]) -> Vec<(String, &[u8])> {
         let mut out = Vec::new();
-        let mut it = z.split('\0').filter(|e| !e.is_empty());
+        let mut it = z.split(|b| *b == 0).filter(|e| !e.is_empty());
         while let Some(e) = it.next() {
+            let path = e.get(3..).unwrap_or_default();
             // A rename or a copy carries the path it came from as the next entry.
-            let moved = e.bytes().take(2).any(|b| matches!(b, b'R' | b'C'));
+            let moved = e.iter().take(2).any(|b| matches!(b, b'R' | b'C'));
             match if moved { it.next() } else { None } {
-                Some(from) => out.push(format!("{e} <- {from}")),
-                None => out.push(e.to_owned()),
+                Some(from) => out.push((format!("{} <- {}", shown(e), shown(from)), path)),
+                None => out.push((shown(e), path)),
             }
         }
         out
+    }
+
+    /// A name as git gives its bytes: as UTF-8 when it is, else with each byte outside ASCII
+    /// escaped, so a name that is not UTF-8 stays one name of its own.
+    fn shown(bytes: &[u8]) -> String {
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s.to_owned(),
+            Err(_) => bytes.escape_ascii().to_string(),
+        }
+    }
+
+    /// The path of a name's bytes, as the file system takes it.
+    #[cfg(unix)]
+    fn path_of(bytes: &[u8]) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt as _;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+
+    #[cfg(not(unix))]
+    fn path_of(bytes: &[u8]) -> PathBuf {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
     }
 
     impl Tree for GitTree {
@@ -1849,26 +1906,38 @@ mod lane_hold {
                 root,
                 &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
             )?;
-            let status = status_entries(&String::from_utf8_lossy(&z));
+            let entries = status_entries(&z);
             let diff = git_bytes(
                 root,
-                &["diff", "HEAD", "--binary", "--no-color", "--no-ext-diff"],
+                &[
+                    "diff",
+                    "HEAD",
+                    "--binary",
+                    "--no-color",
+                    "--no-ext-diff",
+                    // A user's diff.noprefix or diff.mnemonicPrefix would change the header's names.
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                ],
             )?;
-            let untracked = status
+            let untracked = entries
                 .iter()
-                .filter_map(|e| e.strip_prefix("?? "))
-                .map(|path| {
-                    let seen = std::fs::symlink_metadata(root.join(path)).ok().map(|m| {
-                        let at = m
-                            .modified()
-                            .ok()
-                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                            .map_or(0, |d| d.as_nanos());
-                        (m.len(), at)
-                    });
-                    (path.to_owned(), seen)
+                .filter_map(|(e, path)| Some((e.strip_prefix("?? ")?, *path)))
+                .map(|(name, path)| {
+                    let seen = std::fs::symlink_metadata(root.join(path_of(path)))
+                        .ok()
+                        .map(|m| {
+                            let at = m
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                .map_or(0, |d| d.as_nanos());
+                            (m.len(), at)
+                        });
+                    (name.to_owned(), seen)
                 })
                 .collect();
+            let status = entries.into_iter().map(|(e, _)| e).collect();
             Ok(TreeState {
                 head,
                 merging,
@@ -1885,6 +1954,25 @@ mod lane_hold {
         path.split(" <- ").next().unwrap_or(path).to_owned()
     }
 
+    /// The path a `diff --git a/<path> b/<path>` header names. A path that itself holds " b/" is
+    /// found as the header's two equal halves; a rename's header gives its new path.
+    fn header_path(line: &[u8]) -> String {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        let rest = line.strip_prefix(b"diff --git a/").unwrap_or(line);
+        let half = rest.len().saturating_sub(3) / 2;
+        let path = if rest.len() == 2 * half + 3
+            && &rest[half..half + 3] == b" b/"
+            && rest[..half] == rest[half + 3..]
+        {
+            &rest[..half]
+        } else {
+            rest.windows(3)
+                .rposition(|w| w == b" b/")
+                .map_or(rest, |i| &rest[i + 3..])
+        };
+        String::from_utf8_lossy(path).into_owned()
+    }
+
     /// Each file's part of a `git diff`, by the path its header names.
     fn diff_parts(diff: &[u8]) -> BTreeMap<String, &[u8]> {
         let mut parts = BTreeMap::new();
@@ -1895,10 +1983,7 @@ mod lane_hold {
                 if let Some((path, from)) = open.take() {
                     parts.insert(path, &diff[from..at]);
                 }
-                let header = String::from_utf8_lossy(line);
-                let header = header.trim_end();
-                let path = header.rsplit_once(" b/").map_or(header, |(_, b)| b);
-                open = Some((path.to_owned(), at));
+                open = Some((header_path(line), at));
             }
             at += line.len();
         }
@@ -1956,9 +2041,20 @@ mod lane_hold {
                 0 => String::new(),
                 n => format!(", and {n} more"),
             };
+            // A check that writes a new file git does not ignore (a test's first snapshot, a
+            // command's permission files) fails every run until that file is committed.
+            let again = match changed
+                .iter()
+                .find(|p| end.untracked.contains_key(*p) && !start.untracked.contains_key(*p))
+            {
+                Some(new) => {
+                    format!("if a check wrote the new file {new}, commit it; then run it again")
+                }
+                None => "run it again".to_owned(),
+            };
             return Err(format!(
                 "the lane's files changed during the check at {head} ({first}{more}): the result \
-                 describes no single tree; run it again"
+                 describes no single tree; {again}"
             ));
         }
         Ok(match start.status.len() {
@@ -2440,7 +2536,12 @@ mod lane_hold {
                     "a new untracked file appears, as a test's snapshot would",
                     clean.clone(),
                     untracked(&clean, "app/src/__snapshots__/x.test.ts.snap", 3, 1),
-                    Err(again("app/src/__snapshots__/x.test.ts.snap")),
+                    Err(format!(
+                        "the lane's files changed during the check at {a} \
+                         (app/src/__snapshots__/x.test.ts.snap): the result describes no single \
+                         tree; if a check wrote the new file app/src/__snapshots__/x.test.ts.snap, \
+                         commit it; then run it again"
+                    )),
                 ),
                 (
                     "two files changed",
@@ -2448,7 +2549,8 @@ mod lane_hold {
                     untracked(&one, "xtask/src/new.rs", 10, 5),
                     Err(format!(
                         "the lane's files changed during the check at {a} (xtask/src/check_mine.rs, \
-                         and 1 more): the result describes no single tree; run it again"
+                         and 1 more): the result describes no single tree; if a check wrote the new \
+                         file xtask/src/new.rs, commit it; then run it again"
                     )),
                 ),
             ];
@@ -2458,30 +2560,69 @@ mod lane_hold {
         }
 
         #[test]
+        fn a_diff_part_is_named_by_the_path_its_header_names() {
+            // (case, the path)
+            let cases = [
+                ("plain", "crates/a/src/lib.rs"),
+                ("a space and b/ inside the name", "x b/y"),
+                ("a name that ends as it begins", "a b/a b"),
+            ];
+            for (case, path) in cases {
+                let diff = diff_of(path, "l");
+                let parts = diff_parts(&diff);
+                assert_eq!(parts.keys().collect::<Vec<_>>(), [path], "{case}");
+            }
+            let renamed = b"diff --git a/old b/new\nsimilarity index 100%\n";
+            assert_eq!(
+                diff_parts(renamed).keys().collect::<Vec<_>>(),
+                ["new"],
+                "a rename"
+            );
+        }
+
+        #[test]
         fn status_entries_are_read_from_gits_nul_separated_form() {
             // (case, the output, the entries)
-            let cases = [
-                ("none", "", vec![]),
+            let cases: [(&str, &[u8], Vec<&str>); 4] = [
+                ("none", b"", vec![]),
                 (
                     "a leading space kept, a space in a name",
-                    " M a\0?? b c\0",
+                    b" M a\0?? b c\0",
                     vec![" M a", "?? b c"],
                 ),
                 (
                     "a rename",
-                    "R  new\0old\0 M z\0",
+                    b"R  new\0old\0 M z\0",
                     vec!["R  new <- old", " M z"],
+                ),
+                (
+                    "a name that is not UTF-8",
+                    b"?? a\xffb\0",
+                    vec!["?? a\\xffb"],
                 ),
             ];
             for (case, z, want) in cases {
-                assert_eq!(status_entries(z), want, "{case}");
-                let paths: Vec<String> = status_entries(z).iter().map(|e| entry_path(e)).collect();
+                let got = status_entries(z);
+                let lines: Vec<&str> = got.iter().map(|(e, _)| e.as_str()).collect();
+                assert_eq!(lines, want, "{case}");
+                for (e, path) in &got {
+                    assert_eq!(entry_path(e), shown(path), "{case}: the path's bytes");
+                }
+                let paths: Vec<String> = got.iter().map(|(e, _)| entry_path(e)).collect();
                 let want_paths: Vec<&str> = want
                     .iter()
                     .map(|e| e[3..].split(" <- ").next().expect("a path"))
                     .collect();
                 assert_eq!(paths, want_paths, "{case}");
             }
+        }
+
+        /// An untracked file whose name is not UTF-8 is read by its own bytes, so an edit to it is seen.
+        #[cfg(unix)]
+        #[test]
+        fn a_name_that_is_not_utf8_keeps_its_bytes_as_a_path() {
+            let (_, path) = status_entries(b"?? a\xffb\0")[0];
+            assert_eq!(path_of(path).as_os_str().as_encoded_bytes(), b"a\xffb");
         }
 
         #[test]
@@ -2625,6 +2766,18 @@ mod lane_hold {
                 put(path, text);
                 let words = compare(&before, &tree.state().expect("state")).expect_err(case);
                 assert!(words.contains(&format!("({path})")), "{case}: {words}");
+            }
+            // (case, a git setting that changes the prefixes of the diff header's names)
+            for (case, key) in [
+                ("mnemonic prefixes", "diff.mnemonicPrefix"),
+                ("no prefixes", "diff.noprefix"),
+            ] {
+                git(&["config", key, "true"]);
+                let before = tree.state().expect("state");
+                put("a.txt", case);
+                let words = compare(&before, &tree.state().expect("state")).expect_err(case);
+                assert!(words.contains("(a.txt)"), "{case}: {words}");
+                git(&["config", "--unset", key]);
             }
         }
 
@@ -3660,35 +3813,89 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_client_is_named_after_the_lock_is_held_and_nothing_runs() {
-        let mut fake = Fake::default();
-        let mut guard = FakeGuard(
-            Some(guard_line(lane_hold::LOCK_CHECK, Ok("held"))),
-            Some(guard_line(lane_hold::HEAD_CHECK, Ok("never asked"))),
-        );
-        let d = two_runs();
-        let mut out = Vec::new();
-        let err = execute_guarded(
-            &mut fake,
-            &mut guard,
-            Path::new("/lane"),
-            |out| {
-                writeln!(out, "planned")?;
-                Ok((&d, "s1".to_owned()))
-            },
-            false,
-            &mut out,
-        )
-        .expect_err("no client");
-        assert_eq!(
-            err.to_string(),
-            format!("check-mine: the run service client is not at {HEAVY_CLIENT}; nothing ran")
-        );
-        assert_eq!(
-            String::from_utf8(out).expect("utf-8"),
-            "PASS lane-lock  0s  held\nplanned\n"
-        );
-        assert!(fake.calls.is_empty(), "no check ran");
+    fn a_stop_after_the_lock_line_is_a_fail_line_and_the_total() {
+        let none_ran = "check-mine: no check ran, so nothing is counted as left to GitHub below; \
+                        GitHub's gate makes its own plan\ncheck-mine: 1 passed, 1 failed, 0 \
+                        skipped (not checked here), 0 left to GitHub\n";
+        // (case, the client is there, the plan fails, the lines after the lock's)
+        let cases = [
+            (
+                "a missing client",
+                false,
+                false,
+                format!(
+                    "planned\nFAIL {CLIENT_CHECK}  0s  the run service client is not at \
+                     {HEAVY_CLIENT}; nothing ran\n{none_ran}"
+                ),
+            ),
+            (
+                "a plan that fails",
+                true,
+                true,
+                format!(
+                    "FAIL {PLAN_CHECK}  0s  --only biome-check: this change has no such check; it \
+                     has clippy\n{none_ran}"
+                ),
+            ),
+        ];
+        for (case, ready, plan_fails, want) in cases {
+            let mut fake = Fake {
+                ready,
+                ..Fake::default()
+            };
+            let mut guard = FakeGuard(
+                Some(guard_line(lane_hold::LOCK_CHECK, Ok("held"))),
+                Some(guard_line(lane_hold::HEAD_CHECK, Ok("never asked"))),
+            );
+            let d = two_runs();
+            let mut out = Vec::new();
+            let code = execute_guarded(
+                &mut fake,
+                &mut guard,
+                Path::new("/lane"),
+                |out| {
+                    if plan_fails {
+                        bail!(
+                            "check-mine: --only biome-check: this change has no such check; it \
+                             has clippy"
+                        );
+                    }
+                    writeln!(out, "planned")?;
+                    Ok((&d, "s1".to_owned()))
+                },
+                false,
+                &mut out,
+            )
+            .expect(case);
+            assert_eq!(code, 1, "{case}");
+            assert_eq!(
+                String::from_utf8(out).expect("utf-8"),
+                format!("PASS lane-lock  0s  held\n{want}"),
+                "{case}"
+            );
+            assert!(fake.calls.is_empty(), "{case}: no check ran");
+        }
+    }
+
+    /// A lint step the first steps already run never becomes a lint check, so `--only` refuses its
+    /// name before the lock.
+    #[test]
+    fn a_lint_step_that_the_first_steps_run_has_no_name() {
+        let root = root();
+        let first: BTreeSet<String> = ci_job::job_steps(ci_job::FIRST_STEPS, &root)
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        let every = every_name(&root);
+        let mut shared = 0;
+        for (label, view) in ci_job::job_steps("lint", &root) {
+            if matches!(view, StepView::Task(_)) && first.contains(&label) {
+                shared += 1;
+                let name = format!("lint-{}", slug(&label));
+                assert!(!every.contains(&name), "{name}: no check carries it");
+            }
+        }
+        assert!(shared > 0, "lint runs the first steps, so some are shared");
     }
 
     #[test]
@@ -4009,19 +4216,21 @@ mod tests {
     fn edge_conditions_end_as_skips_or_refusals() {
         // No client: nothing runs at all.
         let mut fake = Fake::default();
-        let err = execute(
+        let mut out = Vec::new();
+        let code = execute(
             &mut fake,
             Path::new("/lane"),
             &two_runs(),
             "s1",
             false,
-            &mut Vec::new(),
+            &mut out,
         )
-        .expect_err("no client");
+        .expect("a FAIL line");
+        assert_eq!(code, 1);
+        let out = String::from_utf8(out).expect("utf-8");
         assert!(
-            err.to_string()
-                .contains("is not at /Volumes/HyllaBuild/heavy-bin/heavy"),
-            "{err}"
+            out.contains("is not at /Volumes/HyllaBuild/heavy-bin/heavy"),
+            "{out}"
         );
         assert!(fake.calls.is_empty());
         // Offline: a network check is a skip, and the run still passes.

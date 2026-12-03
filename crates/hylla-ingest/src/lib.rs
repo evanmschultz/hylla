@@ -88,7 +88,9 @@ pub use lsp::detect::{
     ProjectDiscovery, QueryBounds, ReadyFailure, ReadyMode, ReadySignal, ServerCandidate,
     UnrunnableServer,
 };
-pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy, WarmServers};
+pub use lsp::pool::{
+    LspSessionPool, ServerWatch, SessionKey, SessionLease, SessionPoolPolicy, WarmServers,
+};
 pub use lsp::session::{
     LanguageServerSessionError, LspSessions, MissingServerExecutable, ServerNotReady,
     SessionBounds, SessionCloseFailure, SessionScope, UnlocatedDir,

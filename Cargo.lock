@@ -2769,13 +2769,20 @@ dependencies = [
 name = "hylla-core"
 version = "0.0.17"
 dependencies = [
+ "camino",
  "hylla-config",
+ "hylla-ingest",
+ "hylla-model",
  "hylla-runtime",
  "hylla-sessions",
  "hylla-settings",
+ "hylla-test-support",
  "libc",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
