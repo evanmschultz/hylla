@@ -68,7 +68,7 @@ pub use card_graph::{
     CardEdge, CardEdgeKind, CardGraph, CardGraphBounds, CardGraphLeftOut, GraphCard, WaitsOnFocus,
 };
 pub use declared::{
-    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
+    BoardSearchAnswer, BoardSearchCall, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
     offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
     search_board_timed, search_board_withholding,
