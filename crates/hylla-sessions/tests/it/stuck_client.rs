@@ -24,19 +24,34 @@ const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 
 /// The client write bound the app starts its daemon with:
 /// `client_write_timeout_ms` in `crates/hylla-settings/seed/terminal_sessions.json`,
-/// passed as `--client-write-timeout-ms` by `app/src-tauri/src/modules/pty/daemon.rs`.
-/// The number is written here, since the gate map routes no read of that
-/// seed to this crate; keep the two equal.
-const PRODUCT_CLIENT_WRITE_MS: u64 = 5000;
+/// passed as `--client-write-timeout-ms` by `app/src-tauri/src/modules/pty/daemon.rs`,
+/// read from that seed, so the tests run with the bound the product ships.
+///
+/// # Panics
+/// If the seed cannot be read, has no such number, or the bound is under
+/// twice [`FAST`]: then a fast answer and one that waited behind the stuck
+/// write could not be told apart.
+fn product_client_write_ms() -> u64 {
+    let seed =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../hylla-settings/seed/terminal_sessions.json");
+    let text =
+        std::fs::read_to_string(&seed).unwrap_or_else(|e| panic!("read {}: {e}", seed.display()));
+    let json: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", seed.display()));
+    let ms = json["client_write_timeout_ms"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{} has no client_write_timeout_ms number", seed.display()));
+    assert!(
+        ms >= 2 * FAST_MS,
+        "the client write bound {ms} ms is under twice FAST ({FAST_MS} ms)"
+    );
+    ms
+}
 
 /// Each answer a stuck client must not hold up comes in under this: half the
 /// bound, while one that waits behind the stuck write waits most of it.
 const FAST_MS: u64 = 2500;
 const FAST: Duration = Duration::from_millis(FAST_MS);
-
-// The bound is at least twice FAST, or a fast answer and one that waited
-// behind the stuck write could not be told apart.
-const _: () = assert!(PRODUCT_CLIENT_WRITE_MS >= 2 * FAST_MS);
 
 /// Long enough for the flood to fill a stopped client's socket: macOS gives a
 /// unix stream 8 KiB to send and 8 KiB to receive
@@ -63,7 +78,7 @@ struct Daemon {
 impl Daemon {
     fn start(socket: &Path) -> Self {
         let hang = HANG.as_millis().to_string();
-        let bound = PRODUCT_CLIENT_WRITE_MS.to_string();
+        let bound = product_client_write_ms().to_string();
         let child = Command::new(BIN)
             .args(["serve", "--socket"])
             .arg(socket)
@@ -225,7 +240,7 @@ fn a_client_that_stops_reading_holds_up_no_attach_and_no_list() {
         .expect("tempdir");
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let socket = daemon.socket.as_path();
-    let bound = Duration::from_millis(PRODUCT_CLIENT_WRITE_MS);
+    let bound = Duration::from_millis(product_client_write_ms());
     let other = open("other", &["/bin/sh"]);
     let flooded = open("flood", &["/usr/bin/perl", "-e", FLOOD]);
 
@@ -313,7 +328,7 @@ fn a_client_that_stops_reading_is_dropped_after_the_write_bound() {
         .expect("tempdir");
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let socket = daemon.socket.as_path();
-    let bound = Duration::from_millis(PRODUCT_CLIENT_WRITE_MS);
+    let bound = Duration::from_millis(product_client_write_ms());
     let flooded = open("flood", &["/usr/bin/perl", "-e", FLOOD]);
 
     let mut stuck = Client::open(socket, &flooded, READ).expect("open the flood");
@@ -357,7 +372,7 @@ fn a_client_that_stops_reading_holds_up_no_dismissal_of_its_session() {
         .expect("tempdir");
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let socket = daemon.socket.as_path();
-    let bound = Duration::from_millis(PRODUCT_CLIENT_WRITE_MS);
+    let bound = Duration::from_millis(product_client_write_ms());
     let other = open("other", &["/bin/sh"]);
     let flooded = open("flood", &["/usr/bin/perl", "-e", FLOOD]);
 

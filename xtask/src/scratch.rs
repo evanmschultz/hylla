@@ -115,6 +115,17 @@ mod tests {
         real
     }
 
+    /// The gate's recipe in gate.md checks the same marker this tool reads.
+    #[test]
+    fn the_gate_recipe_names_this_marker() {
+        let root = crate::workspace_root().expect("the test binary runs inside the workspace");
+        let gate = std::fs::read_to_string(root.join("docs/constitution/gate.md")).unwrap();
+        assert!(
+            gate.contains(&format!("GATE_MARKER=\"$GATE_ROOT/{MARKER}\"")),
+            "gate.md checks another marker than {MARKER}"
+        );
+    }
+
     #[test]
     fn a_marked_root_resolves() {
         let d = tempfile::tempdir().unwrap();
