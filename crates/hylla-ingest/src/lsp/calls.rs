@@ -1839,37 +1839,18 @@ class K {
     /// A classified RPC failure keeps its typed tool and declared server advice.
     #[test]
     fn missing_tool_rpc_keeps_typed_dependency_and_server_hint() {
-        let script = r#"
-import json, sys
-while True:
-    length = 0
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line:
-            sys.exit(0)
-        if line == b'\r\n':
-            break
-        if line.lower().startswith(b'content-length:'):
-            length = int(line.split(b':')[1])
-    msg = json.loads(sys.stdin.buffer.read(length))
-    method = msg.get('method')
-    if method == 'exit':
-        break
-    if 'id' not in msg:
-        continue
-    if method == 'initialize':
-        reply = {'result': {'capabilities': {'definitionProvider': True}}}
-    elif method == 'shutdown':
-        reply = {'result': None}
-    else:
-        reply = {'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}}
-    body = json.dumps(dict(jsonrpc='2.0', id=msg['id'], **reply)).encode()
-    sys.stdout.buffer.write(b'Content-Length: %d\r\n\r\n' % len(body) + body)
-    sys.stdout.buffer.flush()
-"#;
-        let mut client =
-            Client::new_stdio(&["python3".into(), "-u".into(), "-c".into(), script.into()])
-                .expect("spawn");
+        // The scripted server refuses every definition question with the
+        // declared missing-tool text.
+        let argv = [
+            [crate::testing::scripted_server_program(), "0".to_owned()].as_slice(),
+            &crate::testing::refuse(
+                "textDocument/definition",
+                "",
+                "needed [compiler-tool] missing",
+            ),
+        ]
+        .concat();
+        let mut client = Client::new_stdio(&argv).expect("spawn");
         client
             .configure(bage::lsp::ClientConfig {
                 missing_executable_patterns: vec![bage::lsp::MissingExecutablePattern {
