@@ -32,7 +32,8 @@
 //! rather than narrowing the result set. [`SqliteStorage::search`] now applies
 //! it as a strict `n.kind = ?` SQL `WHERE` predicate (never a ranking
 //! boost/tiebreak) so a kind-filtered query can only ever return that exact
-//! kind.
+//! kind. A query that names no kind leaves out lock files and their packages
+//! (see `push_lock_graph_exclusion`).
 //!
 //! Known, honestly-documented limitations of this MVP unit (not silently
 //! papered over): [`hylla_model::SearchQuery::fields`] and `::imports` are
@@ -566,6 +567,8 @@ fn search_sql(
         // this module's doc comment for the bake-off bug this fixes).
         clauses.push("n.kind = ?".to_string());
         params.push(Value::Text(kind.to_string()));
+    } else {
+        push_lock_graph_exclusion(&mut clauses, &mut params);
     }
 
     // Fetch one more than the page size so a real "more rows exist"
@@ -587,6 +590,23 @@ fn search_sql(
     #[allow(clippy::cast_possible_wrap)]
     params.push(Value::Integer(offset as i64));
     (sql, params)
+}
+
+/// The clause a search that names no kind carries: no lock file and no package
+/// it pins ([`hylla_model::LOCK_GRAPH_KIND_PREFIXES`]). They stay in the graph
+/// for walking the dependency chain; a search finds them only by naming their
+/// kind. The clause sits in the statement, before its `LIMIT`, so a left-out
+/// row never takes a place on the page; the index still drives the join, and
+/// the clause reads only the `kind` of a row the join has already fetched.
+///
+/// Each prefix is a half-open range: every kind from the prefix up to the
+/// prefix and U+10FFFF begins with it, since no kind holds that character.
+fn push_lock_graph_exclusion(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
+    for prefix in hylla_model::LOCK_GRAPH_KIND_PREFIXES {
+        clauses.push("NOT (n.kind >= ? AND n.kind < ?)".to_string());
+        params.push(Value::Text(prefix.to_owned()));
+        params.push(Value::Text(format!("{prefix}\u{10FFFF}")));
+    }
 }
 
 /// Wraps free text as a double-quoted FTS5 phrase literal, doubling any
@@ -763,6 +783,9 @@ mod tests {
         ];
         for snapshot in predicates {
             for scoped in [false, true] {
+                // A search that names no kind carries the lock file exclusion
+                // instead of the kind filter; both must read the same plan.
+                let mut plans = Vec::new();
                 for kind in [None, Some("work.card".into())] {
                     let query = SearchQuery {
                         query: "wave wind".into(),
@@ -801,7 +824,12 @@ mod tests {
                             .any(|step| step == "SEARCH n USING INTEGER PRIMARY KEY (rowid=?)"),
                         "node lookup must use FTS rowid: {plan:?}"
                     );
+                    plans.push(plan);
                 }
+                assert_eq!(
+                    plans[0], plans[1],
+                    "the exclusion changes no step of the plan: snapshot={snapshot:?} scoped={scoped}"
+                );
             }
         }
     }
@@ -1288,6 +1316,104 @@ mod tests {
         assert_eq!(filtered_page.items.len(), 1);
         assert_eq!(filtered_page.items[0].id, struct_node.core.id);
         assert_eq!(filtered_page.items[0].kind.as_str(), "code.struct_item");
+    }
+
+    /// Nodes named `serde`: a code symbol, a package and a lock file whose
+    /// text names the package.
+    fn lock_graph_fixture(artifact: &ArtifactRef) -> Vec<hylla_model::Node> {
+        let mut symbol = make_node(artifact, "src/serde.rs", 1);
+        symbol.core.name = "serde".into();
+        symbol.core.kind = "code.function_item".into();
+        let mut package = make_node(artifact, "deps-package/cargo/serde@1.0.0", 1);
+        package.core.name = "serde".into();
+        package.core.kind = "deps.Package.cargo".into();
+        let mut lock_file = make_node(artifact, "Cargo.lock", 1);
+        lock_file.core.name = "Cargo.lock".into();
+        lock_file.core.kind = "build.Lockfile.Cargo".into();
+        lock_file.core.content = Some("name = \"serde\"".into());
+        vec![symbol, package, lock_file]
+    }
+
+    /// A search that names no kind leaves out lock files and the packages they
+    /// pin; one that names such a kind finds it. A code symbol that shares the
+    /// package's name is found either way.
+    #[tokio::test]
+    async fn a_default_search_leaves_out_lock_files_and_packages_and_a_kind_filter_finds_them() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        storage
+            .apply(make_changeset(scope.clone(), lock_graph_fixture(&artifact)))
+            .await
+            .expect("apply");
+        let search = |kind: Option<&str>| {
+            let query = SearchQuery {
+                query: "serde".to_string(),
+                kind: kind.map(Into::into),
+                scope: Some(scope.clone()),
+                ..Default::default()
+            };
+            let storage = &storage;
+            async move {
+                let page = storage.search(query).await.expect("search");
+                page.items
+                    .iter()
+                    .map(|hit| hit.kind.to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+        let cases: [(Option<&str>, &[&str]); 4] = [
+            (None, &["code.function_item"]),
+            (Some("deps.Package.cargo"), &["deps.Package.cargo"]),
+            (Some("build.Lockfile.Cargo"), &["build.Lockfile.Cargo"]),
+            (Some("code.function_item"), &["code.function_item"]),
+        ];
+        for (kind, expected) in cases {
+            assert_eq!(search(kind).await, expected, "kind filter {kind:?}");
+        }
+    }
+
+    /// The lock file and package rows leave the match inside the statement,
+    /// before its `LIMIT`: a page whose best matches are packages is still
+    /// full of other rows, and says it is complete only when it is.
+    #[tokio::test]
+    async fn left_out_kinds_never_take_a_place_on_the_page() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut nodes = Vec::new();
+        for n in 0..6 {
+            let mut package = make_node(&artifact, &format!("deps-package/npm/tokio{n}@1.0.0"), 1);
+            package.core.name = "tokio".into();
+            package.core.kind = "deps.Package.npm".into();
+            nodes.push(package);
+        }
+        for n in 0..3 {
+            let mut symbol = make_node(&artifact, &format!("src/tokio{n}.rs"), 1);
+            symbol.core.name = "tokio".into();
+            symbol.core.content = Some("tokio tokio tokio and other words".into());
+            nodes.push(symbol);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("apply");
+        let page = |rows: u32| SearchQuery {
+            query: "tokio".to_string(),
+            scope: Some(scope.clone()),
+            page_rows: std::num::NonZeroU32::new(rows),
+            ..Default::default()
+        };
+
+        let two = storage.search(page(2)).await.expect("search");
+        assert_eq!(two.items.len(), 2, "{:?}", two.items);
+        assert!(two.items.iter().all(|hit| hit.kind == "code.Function"));
+        assert!(two.truncated, "a third code row is left");
+
+        let three = storage.search(page(3)).await.expect("search");
+        assert_eq!(three.items.len(), 3, "{:?}", three.items);
+        assert!(three.items.iter().all(|hit| hit.kind == "code.Function"));
+        assert!(!three.truncated, "only packages are left past the page");
     }
 
     #[tokio::test]
