@@ -1662,6 +1662,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                     root.join("mobile"),
                 ),
                 task("env-guard", env_guard::check),
+                task("board open sites", crate::board_open_sites::check),
                 task("test-doubles-guard", test_doubles_guard::check),
                 // Here rather than only in `cargo xtask ci`: this job's filter is
                 // Always, so it is the one tier that sees a package.json-only
