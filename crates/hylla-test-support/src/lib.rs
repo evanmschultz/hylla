@@ -47,7 +47,10 @@ pub use warm_up::warm_up;
 /// this one's agent. Building it here is the only route.
 ///
 /// Where cargo built the tests in this build folder, cargo is asked on the first call in each test
-/// process, and it alone decides whether the agent is fresh: it rebuilds only when an input
+/// process, and it builds the agent in a build folder of its own, [`stand_ins_target_dir`]: the
+/// test build and this ask build the package with different features, and in one folder each
+/// would link its copy over the other's, and the ask would wait on the test build's lock. Cargo
+/// alone decides whether the agent is fresh: it rebuilds only when an input
 /// changed (the agent's source, the library and the dependencies it links, the toolchain, the
 /// profile). A file-time check of the source alone would serve a stale agent after any other input
 /// changed, and a restored build cache makes old files look new; a stale agent hides a change from
@@ -59,7 +62,7 @@ pub use warm_up::warm_up;
 /// cargo is never started: the agent is used as it is.
 ///
 /// `reference_bin` is any `CARGO_BIN_EXE_*` path from the calling crate; the profile directory it
-/// sits in is where the agent must land so both binaries come from one build.
+/// sits in names the build folder and the profile the agent is built for.
 ///
 /// # Panics
 /// If cargo cannot be run, the build fails, the reference path has no profile directory, or the
@@ -80,7 +83,7 @@ pub fn build_scripted_node_agent(reference_bin: &std::path::Path) -> std::path::
     build_bin(reference_bin, SCRIPTED_NODE_AGENT)
 }
 
-/// Build `recording_lsp_server` beside the calling test binary and return its path, on the same
+/// Build `recording_lsp_server` for the calling test binary's build and return its path, on the same
 /// terms as [`build_scripted_enrichment_agent`]: a language server stand-in that records the
 /// `initialize` params it is sent.
 ///
@@ -92,7 +95,7 @@ pub fn build_recording_lsp_server() -> std::path::PathBuf {
     build_in(&own_profile_dir(), RECORDING_LSP_SERVER)
 }
 
-/// Build `refusing_board_mcp` beside the calling test binary and return its path, on the same
+/// Build `refusing_board_mcp` for the calling test binary's build and return its path, on the same
 /// terms as [`build_recording_lsp_server`]: an MCP server stand-in whose board refuses a read.
 ///
 /// # Panics
@@ -137,58 +140,116 @@ fn build_bin(reference_bin: &std::path::Path, name: &str) -> std::path::PathBuf 
 }
 
 fn build_in(profile_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
-    let agent = profile_dir.join(name);
+    let archived = profile_dir.join(name);
     let prebuilt = hylla_config::test_programs_env::test_programs_prebuilt();
-    match how_to_get(prebuilt, &agent, agent.is_file()) {
-        Ok(Get::AsItIs) => return agent,
-        Ok(Get::AskCargo) => {}
-        Err(missing) => panic!("{missing}"),
-    }
-    let target_dir = profile_dir
-        .parent()
-        .unwrap_or_else(|| panic!("{profile_dir:?} has no target directory"));
-    let folder = profile_dir
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or_else(|| panic!("{profile_dir:?} has no profile folder name"));
+    let (program, target_dir, folder) =
+        match how_to_get(prebuilt, profile_dir, name, archived.is_file()) {
+            Ok(Get::AsItIs(program)) => return program,
+            Ok(Get::AskCargo {
+                program,
+                target_dir,
+                folder,
+            }) => (program, target_dir, folder),
+            Err(why) => panic!("{why}"),
+        };
 
     static BUILT: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
-    build_once(&BUILT, &agent, || {
+    build_once(&BUILT, &program, || {
         let manifest = hylla_config::source_root::active_workspace_root()
             .expect("scripted agent requires an active Hylla workspace")
             .join("crates/hylla-test-support/Cargo.toml");
-        let status = std::process::Command::new(env!("CARGO"))
-            .args(cargo_build_args(&manifest, name, target_dir, folder))
+        let args = cargo_build_args(&manifest, name, &target_dir, &folder);
+        let status = stand_in_cargo(std::process::Command::new(env!("CARGO")), &args)
             .status()
             .unwrap_or_else(|e| panic!("run cargo build for {name}: {e}"));
         assert!(status.success(), "building {name} failed");
     });
-    agent
+    program
+}
+
+/// The folder, inside a test build's target directory, that cargo builds the stand-ins in when a
+/// test asks for one: a build folder of their own, with its own lock and its own
+/// `<profile>/<program>` paths.
+pub const STAND_INS_DIR: &str = "stand-ins";
+
+/// The build folder of the stand-ins asked for by the tests built in `target_dir`.
+#[must_use]
+pub fn stand_ins_target_dir(target_dir: &std::path::Path) -> std::path::PathBuf {
+    target_dir.join(STAND_INS_DIR)
+}
+
+/// The environment keys the cargo that builds a stand-in does not inherit from the test. Under a
+/// coverage run they make every program cargo builds write coverage profiles, and a stand-in is
+/// no code under measure. Every other key, `RUSTC_WRAPPER` (the shared compile cache) too, is
+/// inherited. `cargo xtask stand-ins` holds a copy equal to this.
+pub const STAND_IN_CARGO_DROPPED_ENV: [&str; 3] =
+    ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "LLVM_PROFILE_FILE"];
+
+/// `cargo`, with `args`, made into the build of a stand-in: without the keys of
+/// [`STAND_IN_CARGO_DROPPED_ENV`] in its environment.
+fn stand_in_cargo(
+    mut cargo: std::process::Command,
+    args: &[std::ffi::OsString],
+) -> std::process::Command {
+    cargo.args(args);
+    for key in STAND_IN_CARGO_DROPPED_ENV {
+        cargo.env_remove(key);
+    }
+    cargo
 }
 
 /// How a stand-in program is got.
 #[derive(Debug, PartialEq, Eq)]
 enum Get {
-    /// The run's programs come prebuilt: the program is used as it is, and nothing is compiled.
-    AsItIs,
-    /// Cargo built the tests here, so cargo decides whether the program is rebuilt.
-    AskCargo,
+    /// The run's programs come prebuilt: the program, beside the test programs, is used as it is,
+    /// and nothing is compiled.
+    AsItIs(std::path::PathBuf),
+    /// Cargo built the tests here, so cargo builds `program` in the stand-ins' own build folder
+    /// for the test build in `target_dir`, in the profile folder `folder`, and decides whether
+    /// it is rebuilt.
+    AskCargo {
+        program: std::path::PathBuf,
+        target_dir: std::path::PathBuf,
+        folder: String,
+    },
 }
 
-/// Whether `program` is used as it is or asked of cargo, or the one sentence that fails the test
-/// when the run's programs come prebuilt and `program` is not among them.
-fn how_to_get(prebuilt: bool, program: &std::path::Path, present: bool) -> Result<Get, String> {
+/// How the stand-in `name` is got for a test program in `profile_dir`, where `present` says
+/// whether `name` sits beside it, or the one sentence that fails the test: the run's programs
+/// come prebuilt and `name` is not among them, or `profile_dir` is no `<target>/<profile>`.
+fn how_to_get(
+    prebuilt: bool,
+    profile_dir: &std::path::Path,
+    name: &str,
+    present: bool,
+) -> Result<Get, String> {
+    let archived = profile_dir.join(name);
     match (prebuilt, present) {
-        (false, _) => Ok(Get::AskCargo),
-        (true, true) => Ok(Get::AsItIs),
-        (true, false) => Err(format!(
-            "{} is set, so this run compiles nothing, but {} is not there: the build that made \
-             this run's test programs did not build it",
-            hylla_config::test_programs_env::TEST_PROGRAMS_PREBUILT_VAR,
-            program.display()
-        )),
+        (true, true) => return Ok(Get::AsItIs(archived)),
+        (true, false) => {
+            return Err(format!(
+                "{} is set, so this run compiles nothing, but {} is not there: the build that \
+                 made this run's test programs did not build it",
+                hylla_config::test_programs_env::TEST_PROGRAMS_PREBUILT_VAR,
+                archived.display()
+            ));
+        }
+        (false, _) => {}
     }
+    let target_dir = profile_dir
+        .parent()
+        .filter(|t| !t.as_os_str().is_empty())
+        .ok_or_else(|| format!("{} has no target directory", profile_dir.display()))?;
+    let folder = profile_dir
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| format!("{} has no profile folder name", profile_dir.display()))?;
+    Ok(Get::AskCargo {
+        program: stand_ins_target_dir(target_dir).join(folder).join(name),
+        target_dir: target_dir.to_path_buf(),
+        folder: folder.to_owned(),
+    })
 }
 
 /// The cargo profile whose output lands in the profile folder `folder`. A test build (`cargo
@@ -220,9 +281,10 @@ fn build_once(
     built.insert(program.to_path_buf());
 }
 
-/// The `cargo build` arguments that put `name` into the profile folder `folder` under
-/// `target_dir`, from the lock file as it is: the build a test asks cargo for, and the one
-/// `cargo xtask stand-ins` runs before the tests ([`STAND_INS`]).
+/// The `cargo build` arguments that put `name` into the profile folder `folder` of the stand-ins'
+/// own build folder for the test build in `target_dir` ([`stand_ins_target_dir`]), from the lock
+/// file as it is: the build a test asks cargo for, and the one `cargo xtask stand-ins` runs
+/// before the tests ([`STAND_INS`]).
 #[must_use]
 pub fn cargo_build_args(
     manifest: &std::path::Path,
@@ -234,7 +296,7 @@ pub fn cargo_build_args(
         vec!["build".into(), "--locked".into(), "--manifest-path".into()];
     args.push(manifest.into());
     args.extend(["--bin".into(), name.into(), "--target-dir".into()]);
-    args.push(target_dir.into());
+    args.push(stand_ins_target_dir(target_dir).into());
     args.extend(["--profile".into(), cargo_profile(folder).into()]);
     args
 }
@@ -245,28 +307,39 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
 
-    use super::{Get, build_once, cargo_build_args, how_to_get};
+    use super::{Get, STAND_IN_CARGO_DROPPED_ENV, build_once, cargo_build_args, how_to_get};
 
     #[test]
     fn the_cargo_arguments_follow_the_profile_folder() {
         let cases = [
             (
                 "a test build's folder is the test profile's",
+                "/t",
                 "debug",
+                "/t/stand-ins",
                 "test",
             ),
-            ("release", "release", "release"),
+            ("release", "/t", "release", "/t/stand-ins", "release"),
             (
                 "a custom profile builds in its own folder",
+                "/t",
                 "debugging",
+                "/t/stand-ins",
                 "debugging",
             ),
+            (
+                "a Tauri crate's build folder gets its own stand-ins folder",
+                "/t-tauri",
+                "debug",
+                "/t-tauri/stand-ins",
+                "test",
+            ),
         ];
-        for (case, folder, profile) in cases {
+        for (case, target, folder, stand_ins, profile) in cases {
             let args = cargo_build_args(
                 Path::new("/w/Cargo.toml"),
                 "scripted_node_agent",
-                Path::new("/t"),
+                Path::new(target),
                 folder,
             );
             let expected = [
@@ -277,7 +350,7 @@ mod tests {
                 "--bin",
                 "scripted_node_agent",
                 "--target-dir",
-                "/t",
+                stand_ins,
                 "--profile",
                 profile,
             ];
@@ -299,47 +372,128 @@ mod tests {
 
     #[test]
     fn a_prebuilt_run_never_asks_cargo() {
-        let program = Path::new("/t/debug/a");
+        let ask = |program: &str, target: &str, folder: &str| {
+            Ok(Get::AskCargo {
+                program: program.into(),
+                target_dir: target.into(),
+                folder: folder.to_owned(),
+            })
+        };
         let cases = [
             (
-                "built here, present: cargo decides",
+                "built here, present: cargo decides, in the stand-ins' own folder",
                 false,
+                "/t/debug",
                 true,
-                Ok(Get::AskCargo),
+                ask("/t/stand-ins/debug/a", "/t", "debug"),
             ),
             (
-                "built here, missing: cargo builds it",
+                "built here, missing: cargo builds it there",
                 false,
+                "/t/debug",
                 false,
-                Ok(Get::AskCargo),
+                ask("/t/stand-ins/debug/a", "/t", "debug"),
             ),
             (
-                "prebuilt and present: used as it is",
+                "a custom profile's tests: its own profile folder there",
+                false,
+                "/t/debugging",
                 true,
+                ask("/t/stand-ins/debugging/a", "/t", "debugging"),
+            ),
+            (
+                "a Tauri crate's tests: the stand-ins folder of its own build folder",
+                false,
+                "/t-tauri/debug",
+                false,
+                ask("/t-tauri/stand-ins/debug/a", "/t-tauri", "debug"),
+            ),
+            (
+                "prebuilt and present: used as it is, beside the test programs",
                 true,
-                Ok(Get::AsItIs),
+                "/t/debug",
+                true,
+                Ok(Get::AsItIs("/t/debug/a".into())),
             ),
             (
                 "prebuilt and missing: the test fails",
                 true,
+                "/t/debug",
                 false,
                 Err("/t/debug/a is not there"),
             ),
+            (
+                "built here, but no target directory: the test fails",
+                false,
+                "debug",
+                false,
+                Err("debug has no target directory"),
+            ),
         ];
-        for (case, prebuilt, present, expected) in cases {
-            let got = how_to_get(prebuilt, program, present);
+        for (case, prebuilt, profile_dir, present, expected) in cases {
+            let got = how_to_get(prebuilt, Path::new(profile_dir), "a", present);
             match (got, expected) {
                 (Ok(got), Ok(want)) => assert_eq!(got, want, "{case}"),
                 (Err(said), Err(want)) => {
                     assert!(said.contains(want), "{case}: {said}");
-                    assert!(
-                        said.contains("TEST_PROGRAMS_PREBUILT is set"),
-                        "{case}: {said}"
-                    );
+                    if prebuilt {
+                        assert!(
+                            said.contains("TEST_PROGRAMS_PREBUILT is set"),
+                            "{case}: {said}"
+                        );
+                    }
                 }
                 (got, _) => panic!("{case}: {got:?}"),
             }
         }
+    }
+
+    /// The cargo a test asks builds no stand-in under a coverage run's flags, and keeps the rest
+    /// of the test's environment: the shared compile cache above all. The test's environment is
+    /// a hand-written fake set on a command that is never started.
+    #[test]
+    fn a_stand_in_build_drops_only_the_coverage_keys() {
+        let inherited = [
+            ("RUSTFLAGS", "-C instrument-coverage"),
+            ("CARGO_ENCODED_RUSTFLAGS", "-Cinstrument-coverage"),
+            ("LLVM_PROFILE_FILE", "/t/%p.profraw"),
+            ("RUSTC_WRAPPER", "sccache"),
+            ("CARGO_TARGET_DIR", "/t"),
+            ("PATH", "/bin"),
+        ];
+        let mut fake = std::process::Command::new("cargo");
+        fake.envs(inherited);
+        let cargo = super::stand_in_cargo(fake, &["build".into()]);
+        let env: Vec<(String, Option<String>)> = cargo
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        let cases = [
+            ("RUSTFLAGS", None),
+            ("CARGO_ENCODED_RUSTFLAGS", None),
+            ("LLVM_PROFILE_FILE", None),
+            ("RUSTC_WRAPPER", Some("sccache")),
+            ("CARGO_TARGET_DIR", Some("/t")),
+            ("PATH", Some("/bin")),
+        ];
+        for (key, want) in cases {
+            let got = env
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_deref());
+            assert_eq!(got, Some(want), "{key}");
+        }
+        let dropped: Vec<&str> = cases
+            .iter()
+            .filter_map(|(k, v)| v.is_none().then_some(*k))
+            .collect();
+        assert_eq!(dropped, STAND_IN_CARGO_DROPPED_ENV);
+        assert_eq!(cargo.get_args().collect::<Vec<_>>(), ["build"]);
     }
 
     #[test]
