@@ -18,7 +18,7 @@ use crate::gate_stamp::Rerun;
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, build_trim, case_guard, dep_hygiene, env_guard, exact_pins,
     fmt_gate, foundation, gate_checkout, gate_map, job_log, job_times, licences, pinned_python,
-    stand_ins, test_doubles_guard, tree_leaks,
+    stand_ins, test_apps_left, test_doubles_guard, tree_leaks,
 };
 
 mod reruns;
@@ -1204,6 +1204,9 @@ struct Step {
     /// Whether the steps after it still run when it fails. A step that only reports on state
     /// another step cannot change hides the rest of the job by stopping it.
     independent: bool,
+    /// Whether it still runs after a step that stops the job has failed: a check of what the
+    /// steps before it left behind, which a failed test can leave too.
+    always: bool,
     /// The report a failed run of it is read from, so a test that only timed out is rerun
     /// alone ([`reruns`]). `None` judges it by its exit code alone.
     report: Option<reruns::Reported>,
@@ -1222,6 +1225,7 @@ fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
             pinned_python: false,
         },
         independent: false,
+        always: false,
         report: None,
     }
 }
@@ -1283,12 +1287,21 @@ fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
         label: label.to_owned(),
         action: Action::Task(f),
         independent: false,
+        always: false,
         report: None,
     }
 }
 
 fn independent(mut step: Step) -> Step {
     step.independent = true;
+    step
+}
+
+/// The check that no test app outlived the job's tests: it runs after a failed test too, and a red
+/// result of its own stops nothing after it.
+fn test_apps_left_step() -> Step {
+    let mut step = independent(task("test apps left", test_apps_left::step));
+    step.always = true;
     step
 }
 
@@ -1979,6 +1992,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 );
                 out.push(with_sibling_target(cmd(root, "cargo", &run), suffix));
             }
+            out.push(test_apps_left_step());
             out.push(task("tree leaks", tree_leaks::check));
             out
         }
@@ -2632,6 +2646,7 @@ fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
             &["gate-flakes", "note", "--run", &flakes],
         )));
     }
+    out.push(test_apps_left_step());
     out.push(task("tree leaks", tree_leaks::check));
     out
 }
@@ -3546,7 +3561,11 @@ fn run_steps_with(
     reruns: &mut Vec<Rerun>,
 ) -> Result<()> {
     let mut failed: Vec<&str> = Vec::new();
+    let mut stopped = false;
     for step in steps {
+        if stopped && !step.always {
+            continue;
+        }
         println!("\n\x1b[1m▶ {}\x1b[0m", step.label);
         let ran = job_times::timed(took, job, &step.label, || {
             run_step(root, step, child_target, runner)
@@ -3557,7 +3576,7 @@ fn run_steps_with(
                 eprintln!("\x1b[31m{e:#}\x1b[0m");
                 failed.push(&step.label);
                 if !step.independent {
-                    break;
+                    stopped = true;
                 }
             }
         }
@@ -9500,6 +9519,55 @@ pub(crate) mod tests {
                 "{name}: the tree leaks step does not run the leak check"
             );
         }
+    }
+
+    /// Each job that launches test apps checks, after its tests and before the leak check, that
+    /// none of them still runs; the check runs after a failed test too and stops nothing.
+    #[test]
+    fn every_job_that_launches_test_apps_ends_with_the_test_apps_check() {
+        let d = tempfile::tempdir().unwrap();
+        let places = real_app_test_places(d.path());
+        for (name, s) in [
+            ("tauri-suites", steps(job("tauri-suites").unwrap(), &root())),
+            (REAL_APP, real_app_steps(&root(), &places)),
+        ] {
+            let n = s.len();
+            assert!(n >= 2, "{name} runs too little");
+            let check = &s[n - 2];
+            assert_eq!(check.label, "test apps left", "{name}");
+            assert!(check.always && check.independent, "{name}");
+            assert!(
+                matches!(check.action, Action::Task(f) if std::ptr::fn_addr_eq(
+                    f,
+                    test_apps_left::step as fn(&Path) -> Result<()>
+                )),
+                "{name}: the step runs another function"
+            );
+            assert!(
+                s[..n - 2].iter().all(|s| !s.always),
+                "{name}: only the test apps check runs after a failed step"
+            );
+        }
+    }
+
+    /// A failed step that stops the job still lets the test apps check run, and the job's error
+    /// names both; the steps between them do not run.
+    #[test]
+    fn the_test_apps_check_runs_after_a_failed_test_and_both_are_named() {
+        fn red(_: &Path) -> Result<()> {
+            bail!("a test failed")
+        }
+        fn left(_: &Path) -> Result<()> {
+            bail!("an app was left")
+        }
+        fn skipped(_: &Path) -> Result<()> {
+            panic!("a step after a stopping failure ran")
+        }
+        let mut check = independent(task("test apps left", left));
+        check.always = true;
+        let steps = [task("suite", red), task("between", skipped), check];
+        let e = format!("{:#}", run_steps(&root(), &steps).unwrap_err());
+        assert!(e.contains("2 step(s) failed: suite; test apps left"), "{e}");
     }
 
     #[test]
