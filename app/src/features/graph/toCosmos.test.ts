@@ -1372,6 +1372,77 @@ describe("hoverLinks lights a hovered node's chain as a selection does", () => {
     }
   });
 
+  it("carries nothing of one hover into the next, on one input or two", () => {
+    const rand = seeded(20261204);
+    const make = (n: number) => {
+      const nodes: GraphNode[] = [];
+      const edges: GraphViewEdge[] = [];
+      for (let i = 0; i < n; i += 1)
+        nodes.push(node(`n${i}`, { hasChildren: true }));
+      for (let i = 1; i < n; i += 1)
+        edges.push(edge(`n${Math.floor(rand() * i)}`, `n${i}`));
+      // Few uses, so each node's chain is its own and not the whole graph.
+      while (edges.length < n + n / 10) {
+        const a = Math.floor(rand() * n);
+        const b = Math.floor(rand() * n);
+        if (a !== b) edges.push(edge(`n${a}`, `n${b}`, "depends_on"));
+      }
+      return toGraphology(view(nodes, edges));
+    };
+    const first = make(2000);
+    const second = make(1500);
+    const firstInput = toCosmos(first, new Set(), null, LIGHT);
+    const secondInput = toCosmos(second, new Set(), null, DARK);
+    const steps: [string, HyllaGraph, CosmosInput, string, GraphColors][] = [
+      ["first, a root", first, firstInput, "n0", LIGHT],
+      ["first, a leaf right after", first, firstInput, "n1999", LIGHT],
+      ["second, between", second, secondInput, "n7", DARK],
+      ["first again, another theme", first, firstInput, "n1000", DARK],
+      ["first, the same node twice", first, firstInput, "n1000", DARK],
+      ["second, a leaf", second, secondInput, "n1499", LIGHT],
+      ["first, a root again", first, firstInput, "n0", LIGHT],
+    ];
+    // The arrays a hover handed out, as they were then: the next hover over
+    // the same input must not write them, since cosmos still holds them.
+    let handed: {
+      name: string;
+      got: { linkColors: Float32Array; linkWidths: Float32Array };
+      colors: number[];
+      widths: number[];
+    } | null = null;
+    const litCounts: number[] = [];
+    for (const [name, on, input, id, colors] of steps) {
+      const want = walkEveryEdge(on, input, id, colors);
+      const got = hoverLinks(on, input, id, colors);
+      expect(got, name).not.toBeNull();
+      expect(want, name).not.toBeNull();
+      if (got === null || want === null) continue;
+      expect(Array.from(got.linkColors), name).toEqual(
+        Array.from(want.linkColors),
+      );
+      expect(Array.from(got.linkWidths), name).toEqual(
+        Array.from(want.linkWidths),
+      );
+      if (handed !== null) {
+        expect(Array.from(handed.got.linkColors), handed.name).toEqual(
+          handed.colors,
+        );
+        expect(Array.from(handed.got.linkWidths), handed.name).toEqual(
+          handed.widths,
+        );
+      }
+      litCounts.push(got.linkWidths.filter((w) => w > 1).length);
+      handed = {
+        name,
+        got,
+        colors: Array.from(got.linkColors),
+        widths: Array.from(got.linkWidths),
+      };
+    }
+    // Hovers in a row light different chains, so a leak would show.
+    expect(new Set(litCounts).size, String(litCounts)).toBeGreaterThan(3);
+  });
+
   it("lights nothing over a selection, a pin, a folded node or an unknown one", () => {
     const g = graph();
     const cases: [string, CosmosInput, string][] = [
