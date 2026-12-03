@@ -1214,7 +1214,14 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
     let changed: Vec<String> = set.into_iter().collect();
     let pkgs = Packages::load(root)?;
     let delta = gate_map::delta_for(root, &mb, &pkgs, &changed);
-    let p = gate_map::plan_with(&pkgs, &changed, gate_map::READS, &delta, None);
+    let p = gate_map::plan_with(
+        &pkgs,
+        &changed,
+        gate_map::READS,
+        &delta,
+        None,
+        gate_map::Target::Local,
+    );
     let mac = match gate_map::mac_rule(root, &pkgs, Some(&mb), &p, &changed) {
         gate_map::MacRule::Changed {
             reached,
@@ -1318,7 +1325,14 @@ mod tests {
             manifest: Err("not changed".to_owned()),
             native_at_base: None,
         };
-        let mut p = gate_map::plan_with(pkgs, &changed, gate_map::READS, &delta, None);
+        let mut p = gate_map::plan_with(
+            pkgs,
+            &changed,
+            gate_map::READS,
+            &delta,
+            None,
+            gate_map::Target::Local,
+        );
         adjust(&mut p);
         let read = |c: &str| {
             files
