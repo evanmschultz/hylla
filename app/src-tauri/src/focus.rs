@@ -1179,29 +1179,14 @@ mod tests {
 
     /// The page cannot focus, float or bounce its window itself: its ways
     /// are `focus_this_window` and `call_attention_to_window`, under the same
-    /// rule, and the permissions for the direct calls are never granted.
+    /// rule, so the permissions for the direct calls are never granted. The
+    /// front end's own test, `app/src/lib/windowForward.test.ts`, catches a
+    /// direct call in the page's source.
     #[test]
-    fn nothing_in_the_page_pulls_a_window_forward_directly() {
-        let app = Path::new(hylla_config::source_root::test_package_dir_str()).join("..");
-        let mut hits: Vec<String> = callers(
-            &app.join("src"),
-            &["ts", "tsx"],
-            &[
-                ".setFocus(",
-                "plugin:window|set_focus",
-                "requestUserAttention",
-                "plugin:window|request_user_attention",
-                "setAlwaysOnTop",
-                "plugin:window|set_always_on_top",
-            ],
-            &[],
-        )
-        .into_iter()
-        .filter(|h| !h.contains(".test."))
-        .collect();
+    fn no_capability_lets_the_page_pull_a_window_forward() {
         let caps =
             Path::new(hylla_config::source_root::test_package_dir_str()).join("capabilities");
-        hits.extend(callers(
+        let hits = callers(
             &caps,
             &["json"],
             &[
@@ -1210,10 +1195,10 @@ mod tests {
                 "allow-set-always-on-top",
             ],
             &[],
-        ));
+        );
         assert!(
             hits.is_empty(),
-            "the page can pull a window forward directly:\n{}",
+            "a capability lets the page pull a window forward directly:\n{}",
             hits.join("\n")
         );
     }
