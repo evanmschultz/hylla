@@ -5743,7 +5743,7 @@ GATE_FLAKES=/owned/flakes
     }
 
     /// The suites one `|` term of a real-app filter selects, and where they sit. A program is
-    /// `binary(x)`, `binary(=x)` or `test(x)`; modules of `it` are
+    /// `binary(x)`, `binary(=x)` or `test(=x)`; modules of `it` are
     /// `binary(=it) & test(/^x::/)` or `binary(=it) & test(/^prefix(a|b)::/)`. Either may start
     /// with `package(=hylla-app) & `.
     fn real_app_suite(term: &str) -> Option<(Layout, Vec<String>)> {
@@ -5760,9 +5760,10 @@ GATE_FLAKES=/owned/flakes
             return module_names(pattern).map(|s| (Layout::Module, s));
         }
         let first = term.split(" & ").next()?;
+        // A bare `test(x)` is nextest's contains match on test names, not a suite name.
         let suite = first
             .strip_prefix("binary(")
-            .or_else(|| first.strip_prefix("test("))?
+            .or_else(|| first.strip_prefix("test(="))?
             .strip_suffix(')')?
             // `=` asks nextest for an exact name; the suite is the same.
             .trim_start_matches('=');
@@ -5826,7 +5827,7 @@ GATE_FLAKES=/owned/flakes
         for (term, layout, suites) in [
             ("binary(real_app_x)", Layout::Program, one("real_app_x")),
             ("binary(=real_app_x)", Layout::Program, one("real_app_x")),
-            ("test(real_app_x)", Layout::Program, one("real_app_x")),
+            ("test(=real_app_x)", Layout::Program, one("real_app_x")),
             (
                 "binary(=it) & test(/^real_app_x::/)",
                 Layout::Module,
@@ -5861,6 +5862,7 @@ GATE_FLAKES=/owned/flakes
         }
         for term in [
             "binary(=it)",
+            "test(real_app_x)",
             "binary(=it) & test(real_app_x)",
             "kind(lib)",
             "package(=hylla-mobile) & binary(=it) & test(/^real_app_x::/)",
@@ -5964,7 +5966,7 @@ GATE_FLAKES=/owned/flakes
         for filter in [
             "binary(real_app_x) & not test(=t)",
             "binary(real_app_x) & test(=t)",
-            "test(real_app_x)",
+            "test(=real_app_x)",
             "binary(=it) & test(/^real_app_x::/) & not test(=real_app_x::t)",
         ] {
             assert!(!runs_whole(filter, "real_app_x"), "{filter}");
@@ -6007,18 +6009,15 @@ GATE_FLAKES=/owned/flakes
     #[test]
     fn a_fuzzy_test_term_is_not_the_board_suite() {
         let skipped = "real_app_quit_at_once_keeps_a_burst_of_stored_writes";
-        for filter in [
-            format!("test(real_app_board_specs) & not test(={skipped})"),
-            format!("package(=hylla-app) & test(=real_app_board_specs) & not test(={skipped})"),
-        ] {
-            let problem = find_board_specs_term(&filter).err();
-            assert!(
-                problem
-                    .as_deref()
-                    .is_some_and(|p| p.contains("no `binary(real_app_board_specs)`")),
-                "{filter}: {problem:?}"
-            );
-        }
+        let filter =
+            format!("package(=hylla-app) & test(=real_app_board_specs) & not test(={skipped})");
+        let problem = find_board_specs_term(&filter).err();
+        assert!(
+            problem
+                .as_deref()
+                .is_some_and(|p| p.contains("no `binary(real_app_board_specs)`")),
+            "{filter}: {problem:?}"
+        );
         for filter in [
             format!("binary(real_app_board_specs) & not test(={skipped})"),
             format!("package(=hylla-app) & binary(=real_app_board_specs) & not test(={skipped})"),
