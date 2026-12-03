@@ -119,6 +119,12 @@ async fn real_app_copies_a_cards_text() {
     let app = RealApp::launch(&bin, data.path()).await;
     let report = data.path().join("native-input.json");
     let system = SystemClipboardUntouched::note(&app, &report).await;
+    // Read before this test sends any mouse event: an app already active here
+    // was made active by its launch, not by a drag.
+    let at_launch = app
+        .native_input(&report, serde_json::json!({ "kind": "window_state" }))
+        .await;
+    println!("window state at launch: {at_launch}");
 
     // The board is a pane of the one window; its rail button shows it. A fresh
     // data dir may start its sidebar folded to an edge, which unfolds on a click.
@@ -251,7 +257,11 @@ async fn real_app_copies_a_cards_text() {
                 }),
             )
             .await;
-        assert_eq!(sent["app_active"], serde_json::json!(false), "{sent}");
+        assert_eq!(
+            sent["app_active"],
+            serde_json::json!(false),
+            "{phase}: {sent}; at launch: {at_launch}"
+        );
     }
     let body_control = app
         .run_async(&page(

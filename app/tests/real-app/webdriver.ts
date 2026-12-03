@@ -35,6 +35,33 @@ export const OPEN_PALETTE =
 /** A point in the page's CSS pixels, with the pixel ratio AppKit scales by. */
 export type PagePoint = { x: number; y: number; dpr: number };
 
+/**
+ * The screen the window is on, as the page reads it (`avail` is the room
+ * left for windows by the menu bar and the Dock), the window's frame, as W3C
+ * Get Window Rect gives it, and the page's own inner size.
+ */
+export type WindowSizes = {
+  screen: {
+    width: number;
+    height: number;
+    availWidth: number;
+    availHeight: number;
+    scale: number;
+  };
+  frame: { x: number; y: number; width: number; height: number };
+  inner: { width: number; height: number };
+};
+
+/** `sizes` as one line, for a log or a failure message. */
+export function sizesLine(s: WindowSizes): string {
+  return (
+    `screen ${s.screen.width}x${s.screen.height} ` +
+    `(room for windows ${s.screen.availWidth}x${s.screen.availHeight}) at scale ${s.screen.scale}; ` +
+    `window frame ${s.frame.width}x${s.frame.height} at ${s.frame.x},${s.frame.y}; ` +
+    `page ${s.inner.width}x${s.inner.height}`
+  );
+}
+
 export class WebDriverProtocolError extends Error {
   constructor(
     readonly code: string,
@@ -365,6 +392,61 @@ export class WebDriver {
       width,
       height,
     });
+  }
+
+  /** The screen, the window's frame and the page's size, as they are now. */
+  async sizes(): Promise<WindowSizes> {
+    const page = await this.run<Omit<WindowSizes, "frame">>(
+      `return {
+         screen: { width: screen.width, height: screen.height,
+           availWidth: screen.availWidth, availHeight: screen.availHeight, scale: devicePixelRatio },
+         inner: { width: innerWidth, height: innerHeight },
+       };`,
+    );
+    const frame = (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/window/rect`,
+    )) as WindowSizes["frame"];
+    return { ...page, frame };
+  }
+
+  /**
+   * Sizes the window to `width` by `height` and waits until the page is at
+   * least `need`. A screen with too little room gives a smaller window than
+   * asked: that fails with one line naming the size asked, the size given and
+   * the screen's room, and the gate never re-runs it as a slow machine.
+   */
+  async sizeTo(
+    width: number,
+    height: number,
+    need: { width: number; height: number } = { width, height },
+  ): Promise<WindowSizes> {
+    await this.setSize(width, height);
+    const seen: { last?: WindowSizes } = {};
+    try {
+      const got = await this.until(
+        `a page of at least ${need.width}x${need.height}`,
+        async () => {
+          seen.last = await this.sizes();
+          return seen.last.inner.width >= need.width &&
+            seen.last.inner.height >= need.height
+            ? seen.last
+            : null;
+        },
+      );
+      console.log(
+        `real-app window asked ${width}x${height}: ${sizesLine(got)}`,
+      );
+      return got;
+    } catch (e) {
+      if (!isFixtureBoundExpiry(e) || seen.last === undefined) throw e;
+      throw new Error(
+        `asked for a window ${width}x${height}, and this test needs a page of at least ` +
+          `${need.width}x${need.height}; got ${sizesLine(seen.last)}`,
+        { cause: e },
+      );
+    }
   }
 
   /** The window this session drives now, as W3C Get Window Handle names it. */
