@@ -60,8 +60,9 @@ impl CardRule<'_> {
     /// The column a decision `settings.db` holds and the board does not yet
     /// will move `card` to, read as search reads it. `None` when no such
     /// decision is on `card`. With no open settings request on the board
-    /// this is two indexed reads; otherwise the requests' rows, and the
-    /// decision rows of those on `card`.
+    /// this is two indexed reads; otherwise the requests' rows, their ids
+    /// again inside [`DecisionsAhead::read_on_cards`], one read of the edges
+    /// that name their cards, and the decision rows of those on `card`.
     async fn decided_column(
         &self,
         card: &NodeId,
