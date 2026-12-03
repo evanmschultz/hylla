@@ -2807,10 +2807,13 @@ fn open_rows_in_scope<P: rusqlite::Params>(
 ///   a drop.
 /// - `("depends_on","depends_on")` — within-corpus lockfile dep edges (hylla-deps
 ///   `nav.rs` `DEPENDS_ON_KIND`, folded via `surfaces/lockfile` into the SAME
-///   evicting `apply`), authored FROM the STABLE `deps.Package` node. A cargo-update
-///   re-ingest re-states package X (stable `dep_package_id` ⇒ `readded_present`) but
-///   the lockfile now DROPS X→Y-old; before fixB4 that stale `depends_on` stayed OPEN
-///   at HEAD forever. Falsifier-safe: the lockfile walker re-states ALL current dep
+///   evicting `apply`), authored FROM a `deps.Package` node. Its id holds the
+///   version, so it is the same id only while that version stays locked. A
+///   cargo-update re-ingest that keeps package X at its version re-states X
+///   (same `dep_package_id` ⇒ `readded_present`) while the lockfile DROPS
+///   X→Y-old, so that stale `depends_on` closes here; a package whose version
+///   moved is a new node, and the old one closes when the ingest evicts its id
+///   path. Falsifier-safe: the lockfile walker re-states ALL current dep
 ///   edges each ingest, so the batch-restatement skip protects the live ones.
 /// - `("depends_on","links-to")` — Markdown link edges (hylla-ingest
 ///   `doc_links.rs`), authored FROM the doc block that holds the link. Every

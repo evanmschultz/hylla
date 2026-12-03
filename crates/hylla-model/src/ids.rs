@@ -15,6 +15,10 @@ use smol_str::SmolStr;
 
 use crate::artifact::ArtifactRef;
 
+/// The id segment under the artifact that every `deps.Package` id starts
+/// with. An evict path under it names package rows, not a file.
+pub const DEP_PACKAGE_SEGMENT: &str = "deps-package";
+
 /// A stable, hierarchical identifier for a node in the graph.
 ///
 /// Newtype over `SmolStr` (most node IDs are short and this is the hot type

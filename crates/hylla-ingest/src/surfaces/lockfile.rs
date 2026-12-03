@@ -1732,7 +1732,7 @@ version = "2.0.1"
         Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(art)
-                    .segment("deps-package")
+                    .segment(hylla_deps::DEP_PACKAGE_SEGMENT)
                     .segment("cargo")
                     .segment(pkg)
                     .segment(ver)
