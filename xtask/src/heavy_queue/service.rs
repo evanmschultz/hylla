@@ -578,19 +578,22 @@ pub trait Slots: Send + Sync {
     /// As [`Slots::hold`] for a run whose own build folder lies on `volume`: a check of a build
     /// volume, its mount and its free-space floor, is made on `volume`, and the floor on `disk`
     /// too, the same floor on each volume. `disk` under its floor holds every run; another
-    /// volume under it holds only the runs on it. Slots that read no volume hold as
-    /// [`Slots::hold`] does.
-    fn hold_on(&self, _volume: &Path) -> Option<Hold> {
+    /// volume under it holds only the runs on it. `own_live` says whether a run this service
+    /// admitted is live now: slots that hold at memory pressure warn hold only while one is, so a
+    /// lock the service did not take never holds the queue at warn alone. Slots that read no
+    /// volume hold as [`Slots::hold`] does.
+    fn hold_on(&self, _volume: &Path, _own_live: bool) -> Option<Hold> {
         self.hold()
     }
     /// As [`Slots::take`], or with `cap` [`Slots::take_within`], for a run whose own build
-    /// folder lies on `volume`, its volume checks read again on `volume` as
+    /// folder lies on `volume`, its volume checks and `own_live` read again as
     /// [`Slots::hold_on`] reads them.
     fn take_on(
         &self,
         holder: &str,
         cap: Option<u32>,
         _volume: &Path,
+        _own_live: bool,
     ) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
         match cap {
             Some(cap) => self.take_within(holder, cap),
@@ -2288,6 +2291,13 @@ impl Unrecorded {
     }
 }
 
+/// Whether a run this service admitted in this process is live now: the one notion the weight cap
+/// and the slots' hold at memory pressure warn both read, so a lock the service did not take (a
+/// route-2 lock, a slot a restart left) never holds the queue by itself.
+fn own_run_live(inner: &Inner) -> bool {
+    !inner.live_claims.is_empty()
+}
+
 /// [`protocol::CAPACITY_HELD`] while a run whose end went unrecorded may still hold its slot: its
 /// record shows an open claim, or names a slot with no recorded release. Its slot stays taken until
 /// an operator check. A record that could not be read at the end, and reads again after the
@@ -2519,8 +2529,9 @@ impl Shared {
     /// error alone.
     fn volumes_hold(&self, inner: &mut Inner) -> Option<String> {
         let mut holds: Vec<Hold> = Vec::new();
+        let own_live = own_run_live(inner);
         for volume in self.config.build_volumes() {
-            match self.slots_hold_on(volume) {
+            match self.slots_hold_on(volume, own_live) {
                 Ok(Some(hold)) if !holds.iter().any(|seen| seen.reason == hold.reason) => {
                     holds.push(hold);
                 }
@@ -2533,10 +2544,14 @@ impl Shared {
         Some(holds.fold(first, |shown, hold| format!("{shown}; {}", hold.reason)))
     }
 
-    /// The slots' hold check for a run whose own build folder lies on `volume`, with a panic
-    /// turned into an error.
-    fn slots_hold_on(&self, volume: &Path) -> std::result::Result<Option<Hold>, String> {
-        panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold_on(volume)))
+    /// The slots' hold check for a run whose own build folder lies on `volume`, with
+    /// `own_live` as [`own_run_live`] reads it, and a panic turned into an error.
+    fn slots_hold_on(
+        &self,
+        volume: &Path,
+        own_live: bool,
+    ) -> std::result::Result<Option<Hold>, String> {
+        panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold_on(volume, own_live)))
             .map_err(|_| "the slots' hold check panicked".to_string())
     }
 
@@ -2548,7 +2563,7 @@ impl Shared {
     /// service live the cap holds nothing: no end of ours would ever lift it, and the slots' own
     /// count (`max_runs`) still counts every other lock.
     fn weight_hold(&self, inner: &Inner, id: RunId) -> std::result::Result<Option<Hold>, String> {
-        if inner.live_claims.is_empty() {
+        if !own_run_live(inner) {
             return Ok(None);
         }
         let run = inner.admitted.get(&id).map_or(weight::HEAVY, |queued| {
@@ -2606,6 +2621,7 @@ impl Shared {
         if self.config.build_volumes().len() < 2 {
             return false;
         }
+        let own_live = own_run_live(inner);
         let mut open: BTreeMap<PathBuf, bool> = BTreeMap::new();
         let mut found = None;
         for (at, id) in inner.queue.iter().enumerate().skip(1) {
@@ -2615,7 +2631,7 @@ impl Shared {
             }
             let free = *open
                 .entry(volume)
-                .or_insert_with_key(|volume| matches!(self.slots_hold_on(volume), Ok(None)));
+                .or_insert_with_key(|v| matches!(self.slots_hold_on(v, own_live), Ok(None)));
             if free {
                 found = Some(at);
                 break;
@@ -3205,7 +3221,7 @@ impl Shared {
                 // Every slot busy keeps the slots' own hold, so lost slots and other holders'
                 // locks past the waiting limit are judged as they are with no job live.
                 let volume = self.run_volume(inner, id);
-                let hold = match self.slots_hold_on(&volume) {
+                let hold = match self.slots_hold_on(&volume, own_run_live(inner)) {
                     Ok(Some(slots)) if lock_slots::is_all_busy(&slots) => slots,
                     Ok(_) => hold,
                     Err(why) => {
@@ -3224,7 +3240,7 @@ impl Shared {
             }
         }
         let volume = self.run_volume(inner, id);
-        match self.slots_hold_on(&volume) {
+        match self.slots_hold_on(&volume, own_run_live(inner)) {
             Ok(Some(hold)) => {
                 // The caller sees the head moved and reads the new one.
                 if self.promote_past_volume(inner, &volume) {
@@ -3344,7 +3360,8 @@ impl Shared {
             _ => format!("weight=unknown/{} run={run_weight}", self.config.max_weight),
         };
         let volume = admitted.build_volume.clone();
-        let take = || self.slots.take_on(&holder, cap, &volume);
+        let own_live = own_run_live(inner);
+        let take = || self.slots.take_on(&holder, cap, &volume, own_live);
         let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(take)) else {
             // The take may have left its lock in place, so the claim is kept; a slot set that
             // panics is not trusted with the next run.
@@ -3721,7 +3738,7 @@ impl Shared {
             Some(reason) => Hold::new(reason),
             None => match self.beside_hold(inner) {
                 Ok(Some(hold)) => hold,
-                _ => match self.slots_hold_on(&self.run_volume(inner, id)) {
+                _ => match self.slots_hold_on(&self.run_volume(inner, id), own_run_live(inner)) {
                     Ok(Some(hold)) => hold,
                     _ => Hold::new("no free slot"),
                 },
