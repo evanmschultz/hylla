@@ -3913,7 +3913,8 @@ mod tests {
 
     use super::*;
     use crate::testing::{
-        LOADING_LIB, loading_server_candidate, refuse, scripted_server, scripted_server_program,
+        LOADING_LIB, calls, implementations, loading_server_candidate, quiescent_signal, refuse,
+        resolves, scripted_server, scripted_server_as, scripted_server_program,
         shipped_requirements,
     };
 
@@ -6625,6 +6626,29 @@ mod tests {
         .with_language_requirements(shipped_requirements())
     }
 
+    /// The scripted server answering as `answers` declare, declared as the rust
+    /// server with what rust-analyzer's shipped declaration says reshapes its
+    /// project, so it is kept warm across a commit as rust-analyzer is.
+    fn warm_rust_server(answers: &[&[String]]) -> LanguageServers {
+        let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
+        let restart_on = shipped
+            .iter()
+            .find(|d| d.language() == "rust")
+            .expect("rust ships a server")
+            .candidates()
+            .iter()
+            .map(|c| as_declared(c).restart_on)
+            .next()
+            .expect("one rust candidate");
+        let args: Vec<String> = std::iter::once("0".to_owned())
+            .chain(answers.iter().flat_map(|a| a.iter().cloned()))
+            .collect();
+        scripted_server(&args, |candidate| crate::lsp::detect::ServerCandidate {
+            restart_on,
+            ..quiescent_signal(candidate)
+        })
+    }
+
     /// A settings candidate as the one ingest launches, every member carried.
     fn as_declared(c: &hylla_settings::LspCandidate) -> crate::lsp::detect::ServerCandidate {
         crate::lsp::detect::ServerCandidate {
@@ -7403,21 +7427,6 @@ mod tests {
     /// reports the end of its load with.
     fn loading_server(load: std::time::Duration, mute: &str) -> LanguageServers {
         loading_server_declared(load, mute, quiescent_signal)
-    }
-
-    /// `candidate` declaring rust-analyzer's own ready signal.
-    fn quiescent_signal(
-        candidate: crate::lsp::detect::ServerCandidate,
-    ) -> crate::lsp::detect::ServerCandidate {
-        crate::lsp::detect::ServerCandidate {
-            experimental_capabilities: Some(serde_json::json!({"serverStatusNotification": true})),
-            ready_signals: vec![crate::lsp::detect::ReadySignal {
-                method: "experimental/serverStatus".to_owned(),
-                when: serde_json::json!({"quiescent": true}),
-                mode: crate::lsp::detect::ReadyMode::Latest,
-            }],
-            ..candidate
-        }
     }
 
     /// The scripted server declared as the rust server with whatever status
@@ -8524,11 +8533,9 @@ mod tests {
     }
 
     /// A crate one directory below the ingest root, ingested three times by one
-    /// warm rust-analyzer. Unchanged bytes write no row. A change to
-    /// `shapes.rs` restates its own rows, the artifact, and the rows of
-    /// `lib.rs`, whose calls into it the server finds: without those `calls`
-    /// edges `lib.rs` is no dependant of the change, so the test needs the
-    /// real server.
+    /// warm server. Unchanged bytes write no row. A change to `shapes.rs`
+    /// restates its own rows, the artifact, and the rows of `lib.rs`, which
+    /// depends on it through the calls into it the server finds.
     #[tokio::test(flavor = "multi_thread")]
     async fn unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it() {
         let dir = TempDir::new().expect("tempdir");
@@ -8549,20 +8556,25 @@ mod tests {
             );
         };
         commit(CALLS_SHAPES);
+        // The calls rust-analyzer finds between the crate's own units.
+        let server = warm_rust_server(&[&calls(&[
+            ("total_area", "describe"),
+            ("total_area", "area_sum"),
+            ("describe", "area"),
+        ])]);
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/unchanged", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let bounds = session_bounds(std::time::Duration::from_secs(60));
         let pool = crate::LspSessionPool::new();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                rust_analyzer()
+                server
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     // Kept warm across commits, as the shipped pool keeps it.
@@ -8578,7 +8590,7 @@ mod tests {
                     // `commit_files` writes no index, so git reports the tree dirty.
                     .ingest_allow_dirty(&root, artifact, Snapshot::committed(at).unwrap(), true)
                     .await
-                    .expect("ingest with rust-analyzer")
+                    .expect("ingest")
             }
         };
         // Every row ever written, closed history included, so a rewrite that
@@ -8873,19 +8885,20 @@ mod tests {
             ("rust/src/d.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
         ];
         commit_files(&root, &fixture);
+        // The calls rust-analyzer finds: `f` and `k` call `g`.
+        let server = warm_rust_server(&[&calls(&[("f", "g"), ("k", "g")])]);
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/dependants", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let bounds = session_bounds(std::time::Duration::from_secs(60));
         let pool = crate::LspSessionPool::new();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                rust_analyzer()
+                server
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     // Kept warm across commits, as the shipped pool keeps it.
@@ -9120,11 +9133,8 @@ mod tests {
         let calls_per_line: String = (0..12)
             .map(|i| format!("    total += area_sum(&[{i}.0]);\n"))
             .collect();
-        // `drain` first, so the readiness probe is its STD import: an in-crate
-        // probe answers while the workspace is still loading, and the call
-        // hierarchy then answers EMPTY — indistinguishable from "calls nothing".
         let lib = format!(
-            "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{calls_per_line}    total\n}}\n"
+            "mod shapes;\n\nuse shapes::area_sum;\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{calls_per_line}    total\n}}\n"
         );
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
@@ -9140,12 +9150,13 @@ mod tests {
         ] {
             std::fs::write(root.join(path), body).expect("write fixture");
         }
+        // The call rust-analyzer finds, at each of its sites in `wide`.
+        let server = scripted_server_as("rust", &[&calls(&[("wide", "area_sum")])]);
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/split-calls", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let bounds = session_bounds(std::time::Duration::from_secs(60));
         // Small enough that the body becomes several pieces, each holding calls.
         let runtime = crate::testing::split_content_embedding_runtime(90);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
@@ -9153,14 +9164,14 @@ mod tests {
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                rust_analyzer()
+                server
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect("ingest with rust-analyzer");
+            .expect("ingest");
 
         let scope = Scope::Artifact(artifact);
         let mut nodes = Vec::new();
@@ -9247,11 +9258,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge() {
         let padding: String = (0..12).map(|_| "    total += 1.0;\n".to_owned()).collect();
-        // `drain` first, so the readiness probe is its STD import: an in-crate
-        // probe answers while the workspace is still loading, and the call
-        // hierarchy then answers EMPTY — indistinguishable from "calls nothing".
         let lib = format!(
-            "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn narrow() -> f64 {{\n    area_sum(&[1.0])\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{padding}    total += shapes::wide(2.0);\n    total\n}}\n"
+            "mod shapes;\n\nuse shapes::area_sum;\n\npub fn narrow() -> f64 {{\n    area_sum(&[1.0])\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{padding}    total += shapes::wide(2.0);\n    total\n}}\n"
         );
         let shapes = format!(
             "{CALLS_SHAPES}\npub fn wide(value: f64) -> f64 {{\n    area_sum(&[value])\n}}\n"
@@ -9270,25 +9278,38 @@ mod tests {
         ] {
             std::fs::write(root.join(path), body).expect("write fixture");
         }
+        // What rust-analyzer answers: the use `shapes::wide` resolves to the
+        // `wide` of shapes.rs, which `wide` of lib.rs calls and which calls
+        // `area_sum` in its own file; `narrow` calls `area_sum` too.
+        let server = scripted_server_as(
+            "rust",
+            &[
+                &resolves(&[("shapes::wide(", "src/shapes.rs#wide")]),
+                &calls(&[
+                    ("narrow", "area_sum"),
+                    ("src/lib.rs#wide", "src/shapes.rs#wide"),
+                    ("src/shapes.rs#wide", "area_sum"),
+                ]),
+            ],
+        );
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/homonym-calls", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let bounds = session_bounds(std::time::Duration::from_secs(60));
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                rust_analyzer()
+                server
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect("ingest with rust-analyzer");
+            .expect("ingest");
 
         let scope = Scope::Artifact(artifact);
         let mut nodes = Vec::new();
@@ -9372,7 +9393,7 @@ mod tests {
             })
             .collect();
         let lib = format!(
-            "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n    total += 1.0;\n    fn inner() -> f64 {{\n        let seed = 2.0;\n{body}        seed\n    }}\n    total + inner()\n}}\n"
+            "mod shapes;\n\nuse shapes::area_sum;\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n    total += 1.0;\n    fn inner() -> f64 {{\n        let seed = 2.0;\n{body}        seed\n    }}\n    total + inner()\n}}\n"
         );
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
@@ -9388,25 +9409,30 @@ mod tests {
         ] {
             std::fs::write(root.join(path), text).expect("write fixture");
         }
+        // The calls rust-analyzer finds: `wide` calls `inner`, and each call
+        // to `area_sum` is `inner`'s.
+        let server = scripted_server_as(
+            "rust",
+            &[&calls(&[("wide", "inner"), ("inner", "area_sum")])],
+        );
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/nested-calls", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let bounds = session_bounds(std::time::Duration::from_secs(60));
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                rust_analyzer()
+                server
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect("ingest with rust-analyzer");
+            .expect("ingest");
 
         let scope = Scope::Artifact(artifact);
         let mut nodes = Vec::new();
@@ -9532,7 +9558,8 @@ mod tests {
     /// on nothing.
     ///
     /// TypeScript, because rust-analyzer reports no implementation declared
-    /// inside a function body, so a Rust fixture never reaches this placement.
+    /// inside a function body, so a Rust fixture would not hold this placement
+    /// on the real server.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_nested_type_straddling_a_cut_implements_from_its_own_node() {
         let class = |n: usize| -> String {
@@ -9568,28 +9595,30 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/nested-implements", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
-        let tsc = LanguageServers::new([(
-            "typescript".to_owned(),
-            vec![crate::lsp::detect::ServerCandidate::new(
-                "tsc",
-                vec!["--lsp".to_owned(), "--stdio".to_owned()],
-            )],
-        )])
-        .with_language_requirements(shipped_requirements());
+        let bounds = session_bounds(std::time::Duration::from_secs(60));
+        // What the TypeScript server answers: each class inside `wide`
+        // implements `Shape`.
+        let server = scripted_server_as(
+            "typescript",
+            &[&implementations(&[
+                ("Shape", "Tile0"),
+                ("Shape", "Tile1"),
+                ("Shape", "Tile2"),
+            ])],
+        );
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                tsc.in_workspace_root(workspace)
+                server
+                    .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect("ingest with the TypeScript server");
+            .expect("ingest");
 
         let scope = Scope::Artifact(artifact);
         let mut nodes = Vec::new();
@@ -9946,10 +9975,10 @@ mod tests {
         }
     }
 
-    /// A real Go ingest under gopls names Go in the report as never asked for
-    /// `implements`, because its shipped rules class no declaration
-    /// implementable. Zero `implements` edges alone cannot tell that from a
-    /// server that found nothing; the report line is what does.
+    /// A Go ingest names Go in the report as never asked for `implements`,
+    /// because its shipped rules class no declaration implementable. Zero
+    /// `implements` edges alone cannot tell that from a server that found
+    /// nothing; the report line, and the server never asked, are what do.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_served_language_never_asked_for_implements_is_named_in_the_report() {
         let dir = TempDir::new().expect("tempdir");
@@ -9967,22 +9996,23 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/go-implements-gap", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
-        let gopls = LanguageServers::new([(
-            "go".to_owned(),
-            vec![crate::lsp::detect::ServerCandidate::new(
-                "gopls",
-                Vec::new(),
-            )],
-        )])
-        .with_language_requirements(shipped_requirements());
+        let bounds = session_bounds(std::time::Duration::from_secs(60));
+        // The call gopls finds: `Total` calls `Area`.
+        let log_dir = TempDir::new().expect("log tempdir");
+        let log = utf8_root(&log_dir).join("requests.jsonl");
+        let server = scripted_server_as(
+            "go",
+            &[
+                &calls(&[("Total", "Area")]),
+                &crate::testing::request_log(&log),
+            ],
+        );
         let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                gopls
+                server
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -9990,7 +10020,7 @@ mod tests {
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect("ingest with gopls");
+            .expect("ingest");
 
         assert_eq!(report.files_ingested, 1, "shapes.go: {report:?}");
         assert_eq!(
@@ -10016,6 +10046,15 @@ mod tests {
         assert!(
             implements.is_empty(),
             "Go is never asked, so no implements edge can exist: {implements:?}"
+        );
+        let asked = std::fs::read_to_string(&log).expect("the request log");
+        assert!(
+            asked.contains("\"textDocument/prepareCallHierarchy\""),
+            "the log holds the calls pass's questions:\n{asked}"
+        );
+        assert!(
+            !asked.contains("\"textDocument/implementation\""),
+            "Go was asked for implementations:\n{asked}"
         );
     }
 
@@ -10144,20 +10183,13 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/go-no-call-kinds", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let gopls = LanguageServers::new([(
-            "go".to_owned(),
-            vec![crate::lsp::detect::ServerCandidate::new(
-                "gopls",
-                Vec::new(),
-            )],
-        )])
-        .with_language_requirements(shipped_requirements());
+        let server = scripted_server_as("go", &[]);
         let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(units)
             .with_language_servers(
-                gopls
+                server
                     .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),

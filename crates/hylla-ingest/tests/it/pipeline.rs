@@ -140,8 +140,11 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     let root = utf8_root(&repo);
     let workspace_dir = TempDir::new().expect("workspace tempdir");
     let workspace = utf8_root(&workspace_dir);
+    // The call rust-analyzer finds: `foo` calls `bar`, in another file.
+    let server = testing::scripted_server_as("rust", &[&testing::calls(&[("foo", "bar")])]);
     let pipeline = embedding_pipeline(storage.clone(), blobs).with_language_servers(
-        testing::rust_analyzer()
+        server
+            .clone()
             .in_workspace_root(workspace.clone())
             .with_session_bounds(hylla_ingest::SessionBounds {
                 initialize_timeout: std::time::Duration::from_secs(60),
@@ -172,7 +175,7 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     .expect("manifest");
     std::fs::write(
         root.join("src/lib.rs"),
-        "mod callee;\nuse std::mem::take;\nuse callee::bar;\npub fn drain(values: &mut Vec<i32>) -> Vec<i32> {\n    take(values)\n}\npub fn foo() -> i32 {\n    bar()\n}\n",
+        "mod callee;\nuse callee::bar;\npub fn foo() -> i32 {\n    bar()\n}\n",
     )
     .expect("caller file");
     std::fs::write(
@@ -270,7 +273,7 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
                 .with_embedding_units(testing::shipped_embedding_units())
                 .with_language_servers(testing::serverless_languages())
                 .with_language_servers(
-                    testing::rust_analyzer()
+                    server
                         .in_workspace_root(workspace.clone())
                         .with_session_bounds(hylla_ingest::SessionBounds {
                             initialize_timeout: std::time::Duration::from_secs(60),
