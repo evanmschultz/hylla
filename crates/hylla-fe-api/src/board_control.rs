@@ -79,7 +79,23 @@ pub async fn kanban_card_edit(
 ///
 /// # Errors
 /// As [`crate::board_control::kanban_card_edit`].
-pub async fn kanban_card_edit_with_locks(
+pub fn kanban_card_edit_with_locks(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
+    limits: &WorkLimits,
+    request: CardEditRequest,
+    by: Author,
+) -> impl Future<Output = Result<CardChangeOutcome, CardChangeError>> {
+    // Boxed, so each caller up to the IPC command holds a pointer rather than copies of
+    // this edit's whole state: in a debug build those copies pass a 2 MiB worker stack.
+    Box::pin(card_edit_landing(
+        work, settings, sessions, limits, request, by,
+    ))
+}
+
+/// [`kanban_card_edit_with_locks`], unboxed.
+async fn card_edit_landing(
     work: &WorkGraph,
     settings: &SettingsDb,
     sessions: Option<&std::path::Path>,
