@@ -6399,23 +6399,32 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
-    /// The control on the stale-row check: a `READS` row that routes an `UNROUTED_READS` read
-    /// makes that row stale.
+    /// The control on the stale-row check: an `UNROUTED_READS` row whose read the map routes is
+    /// named stale. A scratch table declares the first read the map routes, so the control rests
+    /// on no row of the real table.
     #[test]
     fn an_unrouted_reads_row_the_map_routes_is_named_stale() {
         let pkgs = real();
-        let mut table = READS.to_vec();
-        table.push((
-            "crates/hylla-work/",
-            "crates/hylla-fe-api/src/bin/devserver.rs",
-        ));
-        let (_, problems) = unrouted(&pkgs, &table);
+        let r = scanned_reads(&pkgs)
+            .into_iter()
+            .find(|r| {
+                let file = r.at.rsplit_once(':').unwrap().0;
+                pkgs.0[r.reader].dir != "xtask/"
+                    && !UNROUTED_READS
+                        .iter()
+                        .any(|(f, t, _)| *f == file && *t == r.target)
+            })
+            .expect("a read the map routes");
+        let file = r.at.rsplit_once(':').unwrap().0;
+        let declared = [(file, r.target.as_str(), "the control's scratch row")];
+        let (_, problems) = unrouted_with(&pkgs, READS, &declared);
         assert!(
             problems.iter().any(|p| {
-                p.contains("reads crates/hylla-fe-api/src/bin/devserver.rs,")
+                p.contains(&format!("reads {},", r.target))
                     && p.ends_with("is routed now: drop the row")
             }),
-            "{problems:#?}"
+            "{}: {problems:#?}",
+            r.at
         );
     }
 
@@ -6506,6 +6515,15 @@ GATE_FLAKES=/owned/flakes
 
     /// `(reads checked, reads a change would not route to their reader)`.
     fn unrouted(pkgs: &Packages, table: &Reads) -> (usize, Vec<String>) {
+        unrouted_with(pkgs, table, UNROUTED_READS)
+    }
+
+    /// [`unrouted`], with `declared` as the table of reads the map leaves unrouted.
+    fn unrouted_with(
+        pkgs: &Packages,
+        table: &Reads,
+        declared_rows: &[(&str, &str, &str)],
+    ) -> (usize, Vec<String>) {
         let mut problems = Vec::new();
         let mut seen = 0;
         for r in scanned_reads(pkgs) {
@@ -6513,7 +6531,7 @@ GATE_FLAKES=/owned/flakes
             let i = r.reader;
             let p = &pkgs.0[i];
             let file = r.at.rsplit_once(':').unwrap().0;
-            let declared = UNROUTED_READS
+            let declared = declared_rows
                 .iter()
                 .any(|(f, t, _)| *f == file && *t == r.target);
             if p.dir == "xtask/" {
@@ -6717,41 +6735,6 @@ GATE_FLAKES=/owned/flakes
             SHIPPED_COMMANDS_WALK,
         ),
         (
-            "crates/hylla-work/tests/it/board_open_sites.rs",
-            "crates/",
-            OPEN_SITES_WALK,
-        ),
-        (
-            "crates/hylla-work/tests/it/board_open_sites.rs",
-            "app/src-tauri/src/",
-            OPEN_SITES_WALK,
-        ),
-        (
-            "crates/hylla-work/tests/it/board_open_sites.rs",
-            "mobile/src-tauri/src/",
-            OPEN_SITES_WALK,
-        ),
-        (
-            "crates/hylla-work/tests/it/board_open_sites.rs",
-            "xtask/src/",
-            OPEN_SITES_WALK,
-        ),
-        (
-            "crates/hylla-work/tests/it/board_open_sites.rs",
-            "crates/hylla-cli/src/cmd/common.rs",
-            OPEN_SITES_WALK,
-        ),
-        (
-            "crates/hylla-work/tests/it/board_open_sites.rs",
-            "crates/hylla-fe-api/src/bin/devserver.rs",
-            OPEN_SITES_WALK,
-        ),
-        (
-            "crates/hylla-work/tests/it/board_open_sites.rs",
-            "app/src-tauri/src/hylla.rs",
-            OPEN_SITES_WALK,
-        ),
-        (
             "crates/hylla-ingest/tests/it/self_ingest_declaration.rs",
             "app/src-tauri/",
             SELF_INGEST_WALK,
@@ -6779,9 +6762,6 @@ GATE_FLAKES=/owned/flakes
     ];
     const SHIPPED_COMMANDS_WALK: &str = "the desktop's shipped-command lock walks the front end for \
         the commands it invokes; routed, every front-end change would run the desktop crate's tests";
-    const OPEN_SITES_WALK: &str = "the board's open-site guard walks every crate's source and the \
-        three shells' source; routed, every crate, shell and xtask change would run hylla-work's \
-        tests, and a Tauri-only or xtask-only change would no longer skip the workspace tiers";
     const SELF_INGEST_WALK: &str = "the self-ingest test ingests the repository itself; routed, \
         every change to either app crate would run hylla-ingest's tests";
 
