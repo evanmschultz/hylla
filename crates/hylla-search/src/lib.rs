@@ -4,7 +4,7 @@
 //! `hylla-search` is deliberately thin: `hylla-storage-sqlite` already bakes
 //! FTS5 keyword ranking and vector search into the adapter itself, so a
 //! separate `tantivy` index would duplicate storage.
-//! What this crate owns is the SPEC-mandated behavior the raw
+//! What this crate owns is the behavior the raw
 //! [`hylla_storage::Storage::search`] method does not and should not know
 //! about on its own:
 //!
@@ -70,9 +70,9 @@ pub enum SearchError {
     Storage(#[from] StorageError),
 
     /// [`vector::vector_search`] was called against an adapter with no
-    /// vector index (SPEC-open "vector-index home" — not every adapter
-    /// backs one). Fail-loud rather than silently returning an empty
-    /// result set, per the workspace's fail-loud discipline.
+    /// vector index (not every adapter backs one). Fail-loud rather than
+    /// silently returning an empty result set, per the workspace's fail-loud
+    /// discipline.
     #[error("this storage adapter has no vector index")]
     VectorUnavailable,
 
@@ -124,4 +124,10 @@ pub enum SearchError {
         /// The concept sense node whose summary is blank or absent.
         concept_id: hylla_model::NodeId,
     },
+
+    /// The host's record of where an artifact's checkout is on this machine
+    /// could not be read, or holds a root that is not an absolute UTF-8 path
+    /// ([`analytics::node_source()`]).
+    #[error("read the checkout this artifact's paths are relative to: {0}")]
+    ArtifactRoot(#[source] Box<dyn std::error::Error + Send + Sync>),
 }

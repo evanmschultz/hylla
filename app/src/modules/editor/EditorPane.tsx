@@ -89,6 +89,9 @@ export type EditorPaneHandle = {
   reload: () => boolean;
   /** Move the cursor to a 1-based line and center it, once content is ready. */
   gotoLine: (line: number) => void;
+  /** Select 1-based lines `startLine` to `endLine`, whole, and scroll the
+   * first to the top, once content is ready. */
+  revealLines: (startLine: number, endLine: number) => void;
   /** Apply CodeMirror's undo/redo commands. */
   undo: () => void;
   redo: () => void;
@@ -434,28 +437,45 @@ export const EditorPane = memo(
     const pathRef = useRef(path);
     pathRef.current = path;
 
-    const pendingLineRef = useRef<number | null>(null);
+    /** The line to go to, and the last line to select through, if any. */
+    const pendingLineRef = useRef<{ start: number; end: number | null } | null>(
+      null,
+    );
     const statusRef = useRef(doc.status);
     statusRef.current = doc.status;
     const readyDocSize = doc.status === "ready" ? doc.size : null;
 
     const applyPendingGoto = useCallback(() => {
       const view = cmRef.current?.view;
-      const line = pendingLineRef.current;
-      if (!view || line == null || statusRef.current !== "ready") return;
-      const target = Math.max(1, Math.min(line, view.state.doc.lines));
-      const at = view.state.doc.line(target).from;
-      view.dispatch({
-        selection: { anchor: at },
-        effects: EditorView.scrollIntoView(at, { y: "center" }),
-      });
+      const pending = pendingLineRef.current;
+      if (!view || pending == null || statusRef.current !== "ready") return;
+      const { doc } = view.state;
+      const lineAt = (line: number) =>
+        doc.line(Math.max(1, Math.min(line, doc.lines)));
+      const at = lineAt(pending.start).from;
+      view.dispatch(
+        pending.end === null
+          ? {
+              selection: { anchor: at },
+              effects: EditorView.scrollIntoView(at, { y: "center" }),
+            }
+          : {
+              selection: {
+                anchor: at,
+                head: lineAt(Math.max(pending.start, pending.end)).to,
+              },
+              effects: EditorView.scrollIntoView(at, { y: "start" }),
+            },
+      );
       view.focus();
       pendingLineRef.current = null;
     }, []);
 
+    // The view comes up a render after the file is read: a line asked
+    // before then waits for both.
     useEffect(() => {
-      if (doc.status === "ready") applyPendingGoto();
-    }, [doc.status, applyPendingGoto]);
+      if (doc.status === "ready" && viewReady) applyPendingGoto();
+    }, [doc.status, viewReady, applyPendingGoto]);
 
     // A card's file on the phone, or `null` (`cardFileView.ts`).
     const full = useCardFileFull();
@@ -631,7 +651,11 @@ export const EditorPane = memo(
         },
         reload: () => reloadRef.current(),
         gotoLine: (line: number) => {
-          pendingLineRef.current = line;
+          pendingLineRef.current = { start: line, end: null };
+          applyPendingGoto();
+        },
+        revealLines: (startLine: number, endLine: number) => {
+          pendingLineRef.current = { start: startLine, end: endLine };
           applyPendingGoto();
         },
         undo: () => {

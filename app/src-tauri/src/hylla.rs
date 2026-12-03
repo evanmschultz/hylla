@@ -23,8 +23,8 @@ use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
     CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, FlowView, FlowViewQuery, GraphView,
     GraphViewQuery, IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest,
-    LiveFeApi, NodeDetail, SearchRequest, WorkGraph, WorkflowStartOutcome, WorkflowStartRequest,
-    EMBED_CONTENT_ALGO,
+    LiveFeApi, NodeDetail, NodeSource, NodeSourceQuery, SearchRequest, WorkGraph,
+    WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
@@ -311,6 +311,22 @@ pub async fn hylla_node_detail(
     id: NodeId,
 ) -> Result<NodeDetail, String> {
     node_detail_impl(&state, scope, id).await
+}
+
+async fn node_source_impl(
+    state: &HyllaState,
+    query: NodeSourceQuery,
+) -> Result<NodeSource, String> {
+    state.api.node_source(query).await.map_err(to_wire_err)
+}
+
+/// Where one node's source is on this machine, for the FE's "Open source".
+#[tauri::command]
+pub async fn hylla_node_source(
+    state: State<'_, HyllaState>,
+    query: NodeSourceQuery,
+) -> Result<NodeSource, String> {
+    node_source_impl(&state, query).await
 }
 
 async fn graph_stats_impl(state: &HyllaState, scope: Option<Scope>) -> Result<GraphStats, String> {
@@ -606,6 +622,8 @@ fn desktop_api(
         // Where GDD later finds the checkout these path ids are relative to;
         // without it every disk leg on a freshly ingested artifact refuses.
         .with_artifact_root_sink(Arc::new(settings.clone()))
+        // Where a node's source read finds that same checkout.
+        .with_artifact_root_source(Arc::new(settings.clone()))
         // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
         // longer serve this artifact refuses before a node is published.
         .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
@@ -1303,7 +1321,7 @@ mod tests {
 
     /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in
     /// `hylla_fe_api::api`; what no test could see is whether the desktop shell
-    /// hands them to the api at all. ALL THREE, and driven through
+    /// hands them to the api at all. Every seam, and driven through
     /// [`desktop_api`] — the shell's ONLY route to an api — because a lock on a
     /// helper `build_state_from` could reach around survived the deletion of the
     /// whole call.
@@ -1311,13 +1329,14 @@ mod tests {
     /// What each absence costs: no gate publishes graphs a later enrichment
     /// refuses node by node; no language-server source leaves every language
     /// undeclared, so no cross-file edge comes from a server; no artifact-root
-    /// sink leaves every GDD disk leg on a freshly ingested artifact refusing.
+    /// sink leaves every GDD disk leg on a freshly ingested artifact refusing;
+    /// no artifact-root source refuses every node's source read.
     ///
     /// The control is an api built WITHOUT the wiring, which must carry none of
-    /// the three — without it accessors answering `Some` unconditionally would
+    /// them — without it accessors answering `Some` unconditionally would
     /// pass.
     #[tokio::test]
-    async fn the_desktop_shell_wires_every_ingest_seam_onto_its_api() {
+    async fn the_desktop_shell_wires_every_seam_onto_its_api() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let storage: Arc<dyn Storage> =
             Arc::new(SqliteStorage::open_in_memory().await.expect("corpus"));
@@ -1326,7 +1345,8 @@ mod tests {
         assert!(
             bare.prompt_profile_gate().is_none()
                 && bare.language_server_source().is_none()
-                && bare.artifact_root_sink().is_none(),
+                && bare.artifact_root_sink().is_none()
+                && bare.artifact_root_source().is_none(),
             "an unwired api already carries a seam, so the assertions below prove nothing"
         );
 
@@ -1349,6 +1369,10 @@ mod tests {
         assert!(
             wired.artifact_root_sink().is_some(),
             "this host ingests artifacts no GDD leg can then edit"
+        );
+        assert!(
+            wired.artifact_root_source().is_some(),
+            "this host finds no node's source file"
         );
     }
 

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import type { HyllaClient, NodeDetail } from "@/lib/hylla";
+import type { HyllaClient, NodeDetail, NodeSource } from "@/lib/hylla";
+import { setSourceOpener } from "@/modules/editor/lib/sourceOpener";
 import {
   act,
   cleanup,
@@ -9,7 +10,7 @@ import {
   screen,
 } from "@testing-library/react";
 import * as React from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type GraphLayout,
   GraphLayoutProvider,
@@ -53,7 +54,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useGraphStore.setState({ selection: null, pinned: false, list: null });
+  useGraphStore.setState({
+    selection: null,
+    pinned: false,
+    list: null,
+    head: null,
+  });
   useGraphStore.getState().setPinReach(null);
 });
 
@@ -76,6 +82,144 @@ describe("the Pin button", () => {
     expect(screen.queryByTestId("node-detail-pin-refused")).toBeNull();
     fireEvent.click(screen.getByTestId("node-detail-pin"));
     expect(useGraphStore.getState().pinned).toBe(true);
+  });
+});
+
+describe("the Open source button", () => {
+  /** A client whose detail never arrives and whose source read answers `answer`. */
+  function sourceClient(answer: NodeSource) {
+    const nodeSource = vi.fn(() => Promise.resolve(answer));
+    return {
+      client: {
+        nodeDetail: () => new Promise(() => {}),
+        nodeSource,
+      } as unknown as HyllaClient,
+      nodeSource,
+    };
+  }
+
+  afterEach(() => {
+    setSourceOpener(null);
+    vi.unstubAllEnvs();
+  });
+
+  it("opens the selected node's file at its lines", async () => {
+    const open = vi.fn();
+    setSourceOpener(open);
+    const { client, nodeSource } = sourceClient({
+      kind: "found",
+      absolute_path: "/work/z.rs",
+      start_line: 2,
+      end_line: 5,
+    });
+    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    const button = screen.getByRole("button", {
+      name: "Open source in the editor",
+    });
+    expect(button.hasAttribute("title")).toBe(false);
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(nodeSource.mock.calls).toEqual([["Corpus", "Z"]]);
+    expect(open.mock.calls).toEqual([["/work/z.rs", 2, 5]]);
+    expect(screen.queryByTestId("node-detail-no-source")).toBeNull();
+  });
+
+  it("says why a node has no source, and turns the button off", async () => {
+    const open = vi.fn();
+    setSourceOpener(open);
+    const { client } = sourceClient({ kind: "no_source", reason: "no_root" });
+    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    const button = screen.getByRole("button", {
+      name: "Open source in the editor",
+    }) as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.getByTestId("node-detail-no-source").textContent).toBe(
+      "No source: no folder on this computer holds this node's file.",
+    );
+    expect(button.disabled).toBe(true);
+  });
+
+  it("drops a failed open's error when the next open works", async () => {
+    const open = vi.fn();
+    setSourceOpener(open);
+    const nodeSource = vi
+      .fn<HyllaClient["nodeSource"]>()
+      .mockRejectedValueOnce(new Error("the core is gone"))
+      .mockResolvedValueOnce({
+        kind: "found",
+        absolute_path: "/work/z.rs",
+        start_line: 2,
+        end_line: 5,
+      });
+    const failing = {
+      nodeDetail: () => new Promise(() => {}),
+      nodeSource,
+    } as unknown as HyllaClient;
+    render(<NodeDetailPanel client={failing} selectedFold={selectedFold} />);
+    const button = screen.getByRole("button", {
+      name: "Open source in the editor",
+    });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(screen.getByTestId("node-detail-no-source").textContent).toBe(
+      "Can't open the source: the core is gone",
+    );
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(open.mock.calls).toEqual([["/work/z.rs", 2, 5]]);
+    expect(screen.queryByTestId("node-detail-no-source")).toBeNull();
+  });
+
+  it("turns the button on again when the graph's head moves", async () => {
+    setSourceOpener(vi.fn());
+    const { client } = sourceClient({ kind: "no_source", reason: "no_root" });
+    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    const button = screen.getByRole("button", {
+      name: "Open source in the editor",
+    }) as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(button.disabled).toBe(true);
+    act(() => {
+      useGraphStore
+        .getState()
+        .setHead({ node_count: 1, edge_count: 0, max_snapshot: 2 });
+    });
+    expect(button.disabled).toBe(false);
+    expect(screen.queryByTestId("node-detail-no-source")).toBeNull();
+  });
+
+  it("is a finger's size where the panel's other buttons are", () => {
+    setSourceOpener(vi.fn());
+    const { client } = sourceClient({ kind: "no_source", reason: "no_root" });
+    render(
+      <GraphLayoutProvider value={PHONE}>
+        <NodeDetailPanel client={client} selectedFold={selectedFold} />
+      </GraphLayoutProvider>,
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Open source in the editor" })
+        .className.split(/\s+/),
+    ).toEqual(expect.arrayContaining(["min-h-11", "min-w-11"]));
+  });
+
+  it("is not shown on the phone build, nor where no editor is mounted", () => {
+    const { client } = sourceClient({ kind: "no_source", reason: "no_root" });
+    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    expect(screen.queryByTestId("node-detail-open-source")).toBeNull();
+    cleanup();
+    setSourceOpener(vi.fn());
+    vi.stubEnv("MODE", "mobile");
+    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    expect(screen.queryByTestId("node-detail-open-source")).toBeNull();
   });
 });
 

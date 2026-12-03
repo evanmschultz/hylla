@@ -368,6 +368,7 @@ fn live_api(
         .with_vector_search(vector.mode)
         .with_language_server_source(Arc::new(settings.clone()))
         .with_artifact_root_sink(Arc::new(settings.clone()))
+        .with_artifact_root_source(Arc::new(settings.clone()))
         // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
         // longer serve this artifact refuses before a node is published.
         .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
@@ -1028,24 +1029,24 @@ mod tests {
 
     /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in
     /// `hylla_fe_api::api`; what no test could see is whether THIS host hands
-    /// them to the api at all. ALL THREE, because deleting all three left
-    /// 146/147 green — the gate was the only one locked, and the e2e tier
-    /// catching one of the others indirectly is not a cargo-level lock.
+    /// them to the api at all. Every seam, because an e2e tier catching one
+    /// indirectly is not a cargo-level lock.
     ///
     /// What each absence costs: no gate publishes graphs a later enrichment
     /// refuses node by node; no language-server source leaves every language
     /// undeclared, so no cross-file edge comes from a server; no artifact-root
-    /// sink leaves every GDD disk leg on a freshly ingested artifact refusing.
+    /// sink leaves every GDD disk leg on a freshly ingested artifact refusing;
+    /// no artifact-root source refuses every node's source read.
     ///
     /// Driven through [`live_api`], the host's ONLY route to an api, so a
     /// deletion reddens this whether it is inside that function or is `main`
     /// reaching around it.
     ///
     /// The control is an api built WITHOUT the wiring, which must carry none of
-    /// the three — without it accessors answering `Some` unconditionally would
+    /// them — without it accessors answering `Some` unconditionally would
     /// pass.
     #[tokio::test]
-    async fn the_devserver_wires_every_ingest_seam_onto_its_api() {
+    async fn the_devserver_wires_every_seam_onto_its_api() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let storage: Arc<dyn Storage> =
             Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
@@ -1054,7 +1055,8 @@ mod tests {
         assert!(
             bare.prompt_profile_gate().is_none()
                 && bare.language_server_source().is_none()
-                && bare.artifact_root_sink().is_none(),
+                && bare.artifact_root_sink().is_none()
+                && bare.artifact_root_source().is_none(),
             "an unwired api already carries a seam, so the assertions below prove nothing"
         );
 
@@ -1071,6 +1073,10 @@ mod tests {
         assert!(
             wired.artifact_root_sink().is_some(),
             "this host ingests artifacts no GDD leg can then edit"
+        );
+        assert!(
+            wired.artifact_root_source().is_some(),
+            "this host finds no node's source file"
         );
     }
 
