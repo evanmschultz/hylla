@@ -372,8 +372,8 @@ type Sent = Vec<Result<Vec<SymbolLocation>, LspError>>;
 
 /// Asks what implements every query, a chunk at a time through `send`; follows
 /// each implementor site a chunk's answers name to its declaration, in one
-/// request per site sent together; and pairs every declaration found with the
-/// query whose site led to it.
+/// request per position not yet asked in the session, sent together; and pairs
+/// every declaration found with the query whose site led to it.
 ///
 /// Each query is asked at a declaration's own name in the project, so a ready
 /// server's refusal there is a wrong position or a broken server, never
@@ -396,11 +396,12 @@ fn answered(
     // A failed chunk's first failure, when it is a refusal at a site: named
     // where the site is, not where its query was asked.
     let mut site_refusal = None;
+    let mut known = Known::new();
     let found =
         symbols::ask_in_chunks(PASS, &asks, in_flight, OnRefusal::Fail, progress, |chunk| {
             let chunk_queries = &queries[next..next + chunk.len()];
             next += chunk.len();
-            let followed = follow(root, chunk, chunk_queries, declared, &mut send);
+            let followed = follow(root, chunk, chunk_queries, declared, &mut known, &mut send);
             unsupported |= followed.unsupported;
             site_refusal = followed.site_refusal;
             followed.per_query
@@ -444,14 +445,25 @@ struct Site<'d> {
     character: u32,
 }
 
+/// Definition answers an earlier chunk of the session got, by the path the
+/// server named a site at, then the site's line and character.
+type Known = HashMap<String, HashMap<(u32, u32), Vec<SymbolLocation>>>;
+
 /// Both hops for one chunk: what implements each query, then each remaining
 /// site's declaration. No site of a query after the chunk's first failure is
 /// followed, since that failure is the one the chunk reports.
+///
+/// Many queries can name one site: rust-analyzer names every impl block of a
+/// type to each inherent impl of it. A definition answer depends only on the
+/// position, so each position is asked once in the session: the batch holds
+/// no position twice and none in `known`, and each site reads the answer of
+/// its position. `known` gains the chunk's answers.
 fn follow<'d>(
     root: &Utf8Path,
     chunk: &[Ask<'_>],
     queries: &[Query],
     declared: &'d LanguageSymbols,
+    known: &mut Known,
     send: &mut impl FnMut(Hop, &[PositionQuery<'_>]) -> Sent,
 ) -> Followed {
     let paths: Vec<Utf8PathBuf> = chunk.iter().map(|ask| root.join(ask.path)).collect();
@@ -521,8 +533,17 @@ fn follow<'d>(
         steps.push(Ok(own));
     }
 
+    let is_known = |site: &Site<'_>| {
+        known
+            .get(&site.path)
+            .is_some_and(|at| at.contains_key(&(site.line, site.character)))
+    };
+    let mut unasked = HashSet::new();
     let followed: Vec<PositionQuery<'_>> = sites
         .iter()
+        .filter(|site| {
+            !is_known(site) && unasked.insert((site.path.as_str(), site.line, site.character))
+        })
         .map(|site| PositionQuery {
             path: &site.path,
             content: site.text,
@@ -530,15 +551,16 @@ fn follow<'d>(
             character: site.character,
         })
         .collect();
-    let mut declarations: Vec<Option<Result<Vec<SymbolLocation>, LspError>>> =
-        if followed.is_empty() {
-            Vec::new()
-        } else {
-            send(Hop::Definition, &followed)
-                .into_iter()
-                .map(Some)
-                .collect()
-        };
+    let mut fresh: HashMap<(&str, u32, u32), Result<Vec<SymbolLocation>, LspError>> =
+        HashMap::with_capacity(followed.len());
+    if !followed.is_empty() {
+        fresh.extend(
+            followed
+                .iter()
+                .map(|asked| (asked.path, asked.line, asked.character))
+                .zip(send(Hop::Definition, &followed)),
+        );
+    }
 
     let mut refused_at = Vec::with_capacity(queries.len());
     let per_query: Vec<Result<Vec<Implementor>, LspError>> = queries
@@ -553,9 +575,18 @@ fn follow<'d>(
                         Step::Follow(index) => index,
                         Step::Unplaceable(e) => return Err(e),
                     };
-                    let answer = declarations[index]
-                        .take()
-                        .expect("one definition answer per site followed");
+                    let site = &sites[index];
+                    let answer = match known
+                        .get(&site.path)
+                        .and_then(|at| at.get(&(site.line, site.character)))
+                    {
+                        Some(answer) => Ok(answer.clone()),
+                        None => share(
+                            fresh
+                                .get_mut(&(site.path.as_str(), site.line, site.character))
+                                .expect("one definition answer per position followed"),
+                        ),
+                    };
                     // The site is a position the same server just named in
                     // the project, so its refusal to follow it is not a gap
                     // either: it fails the pass, named at the site.
@@ -597,11 +628,46 @@ fn follow<'d>(
             }
             _ => None,
         });
+    for ((path, line, character), answer) in fresh {
+        if let Ok(answer) = answer {
+            known
+                .entry(path.to_owned())
+                .or_default()
+                .insert((line, character), answer);
+        }
+    }
     Followed {
         per_query,
         unsupported,
         site_refusal,
     }
+}
+
+/// One site's copy of the answer at its position. The first site to read a
+/// failure takes the server's own error; a later site gets the same failure
+/// again, which is never named, since it comes after the chunk's first
+/// failure in query order and only that one is reported.
+fn share(
+    answer: &mut Result<Vec<SymbolLocation>, LspError>,
+) -> Result<Vec<SymbolLocation>, LspError> {
+    let again = match &*answer {
+        Ok(found) => return Ok(found.clone()),
+        Err(LspError::Refused {
+            method,
+            code,
+            message,
+        }) => LspError::Refused {
+            method: method.clone(),
+            code: *code,
+            message: message.clone(),
+        },
+        Err(LspError::Unsupported { method, capability }) => LspError::Unsupported {
+            method: method.clone(),
+            capability: capability.clone(),
+        },
+        Err(other) => LspError::Io(std::io::Error::other(other.to_string())),
+    };
+    std::mem::replace(answer, Err(again))
 }
 
 /// Whether the site at `at` is the queried declaration NAMING what it
@@ -856,6 +922,160 @@ mod tests {
                 .all(|(_, line)| !(4..10).contains(line) && *line < 20),
             "chunk two is never sent: {sent:?}"
         );
+    }
+
+    /// The server's answer at `line` of `file`, a root-relative path.
+    fn at(file: &str, line: u32) -> SymbolLocation {
+        SymbolLocation {
+            path: format!("/root/{file}"),
+            start_line: line,
+            start_char: 0,
+            end_line: line,
+            end_char: 1,
+        }
+    }
+
+    /// Names every query's implementors at the same `sites`, as rust-analyzer
+    /// names every impl block of a type to each inherent impl of it; declares
+    /// a site five lines below it, or as `definition` says. Records each
+    /// definition batch, as (file, line) pairs.
+    fn shared_sites<'s>(
+        sites: &'s [(&'s str, u32)],
+        batches: &'s mut Vec<Vec<(String, u32)>>,
+        definition: impl Fn(&PositionQuery<'_>) -> Result<Vec<SymbolLocation>, LspError> + 's,
+    ) -> impl FnMut(Hop, &[PositionQuery<'_>]) -> Sent + 's {
+        move |hop, asked| match hop {
+            Hop::Implementation => asked
+                .iter()
+                .map(|_| Ok(sites.iter().map(|(file, line)| at(file, *line)).collect()))
+                .collect(),
+            Hop::Definition => {
+                batches.push(asked.iter().map(|q| (q.path.to_owned(), q.line)).collect());
+                asked.iter().map(&definition).collect()
+            }
+        }
+    }
+
+    fn five_below(q: &PositionQuery<'_>) -> Result<Vec<SymbolLocation>, LspError> {
+        Ok(vec![below(q, 5)])
+    }
+
+    /// What every query found, as (query, declaration line), in order.
+    fn found(answered: &Answered) -> Vec<(&NodeId, u32)> {
+        answered.found.iter().map(|i| (&i.of, i.line)).collect()
+    }
+
+    /// Ten queries, in three chunks, all named at the same two sites: each
+    /// site is followed once, the first chunk's batch holds no position twice,
+    /// and every query finds exactly what one request per site would have
+    /// given it, in the same order.
+    #[test]
+    fn a_site_many_queries_name_is_followed_once() {
+        let world = World::new();
+        let mut batches = Vec::new();
+        let sites = [("src/lib.rs", 30), ("src/lib.rs", 31)];
+        let answered = world
+            .answered(shared_sites(&sites, &mut batches, five_below))
+            .expect("every ask answered");
+        let asked: Vec<(String, u32)> = batches.into_iter().flatten().collect();
+        assert_eq!(
+            asked,
+            [
+                ("/root/src/lib.rs".to_owned(), 30),
+                ("/root/src/lib.rs".to_owned(), 31)
+            ],
+            "one request per distinct position, not one per query"
+        );
+        let want: Vec<(&NodeId, u32)> = world
+            .queries
+            .iter()
+            .flat_map(|q| [(&q.node, 35), (&q.node, 36)])
+            .collect();
+        assert_eq!(found(&answered), want);
+    }
+
+    /// An empty answer at a shared site leaves every query that names it
+    /// without that implementor, as one empty answer per query did.
+    #[test]
+    fn an_empty_answer_at_a_shared_site_is_empty_for_every_query() {
+        let world = World::new();
+        let mut batches = Vec::new();
+        let sites = [("src/lib.rs", 30), ("src/lib.rs", 31)];
+        let answered = world
+            .answered(shared_sites(&sites, &mut batches, |q| {
+                if q.line == 30 {
+                    Ok(Vec::new())
+                } else {
+                    five_below(q)
+                }
+            }))
+            .expect("an empty answer is an answer");
+        assert_eq!(batches.into_iter().flatten().count(), 2);
+        let want: Vec<(&NodeId, u32)> = world.queries.iter().map(|q| (&q.node, 36)).collect();
+        assert_eq!(found(&answered), want);
+    }
+
+    /// A refusal at a site the first chunk's queries share fails the pass as
+    /// one refusal per query did: named at that site, with the server's own
+    /// words, and no later chunk is sent.
+    #[test]
+    fn a_refusal_at_a_shared_site_fails_the_pass_named_at_the_site() {
+        let world = World::new();
+        let mut batches = Vec::new();
+        let sites = [("src/lib.rs", 30), ("src/lib.rs", 31)];
+        let failure = world
+            .answered(shared_sites(&sites, &mut batches, |q| {
+                if q.line == 30 {
+                    Err(refused())
+                } else {
+                    five_below(q)
+                }
+            }))
+            .err()
+            .expect("the refusal fails the pass");
+        assert!(
+            matches!(
+                &failure,
+                PassFailure::Refused { pass: PASS, line: 30, method, message, .. }
+                    if method == "textDocument/definition" && message == "no identifier found"
+            ),
+            "{failure:?}"
+        );
+        assert_eq!(
+            batches,
+            [vec![
+                ("/root/src/lib.rs".to_owned(), 30),
+                ("/root/src/lib.rs".to_owned(), 31)
+            ]],
+            "the first chunk asks each site once, and no later chunk is sent"
+        );
+    }
+
+    /// Sites at the same line and character of two files are two positions;
+    /// so are the same site asked by two sessions, each its own pass.
+    #[test]
+    fn sites_of_another_file_or_session_are_asked_on_their_own() {
+        let mut world = World::new();
+        let document = Arc::new(crate::lsp::documents::Document::new("x\n".repeat(40)));
+        world
+            .declared
+            .files
+            .insert("src/other.rs".into(), (document, Vec::new()));
+        let sites = [("src/lib.rs", 30), ("src/other.rs", 30)];
+        for session in ["first", "second"] {
+            let mut batches = Vec::new();
+            world
+                .answered(shared_sites(&sites, &mut batches, five_below))
+                .expect("every ask answered");
+            assert_eq!(
+                batches.into_iter().flatten().collect::<Vec<_>>(),
+                [
+                    ("/root/src/lib.rs".to_owned(), 30),
+                    ("/root/src/other.rs".to_owned(), 30)
+                ],
+                "{session} session"
+            );
+        }
     }
 
     #[test]
