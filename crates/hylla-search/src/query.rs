@@ -803,4 +803,114 @@ mod tests {
         assert_eq!(result.hits.len(), 10);
         assert_eq!(result.elided, 20);
     }
+
+    /// Nodes named `serde`: a code symbol, a package and a lock file whose text
+    /// names it. Each holds a vector; the package and lock file vectors stand
+    /// for what an older build's store may hold, so they are planted while the
+    /// rows read as code and the rows are then put back.
+    async fn lock_graph_fixture() -> SqliteStorage {
+        use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
+
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(4).unwrap())
+            .expect("vector width");
+        storage.ensure_schema().await.expect("schema");
+        storage.ensure_search_schema().await.expect("search schema");
+        let symbol = node("serde.rs", "serde", "serde derive helpers");
+        let package = node("deps-package/cargo/serde@1.0.0", "serde", "serde");
+        let lock_file = node("Cargo.lock", "Cargo.lock", "name = \"serde\"");
+        let apply = |nodes: Vec<Node>| ChangeSet {
+            scope: scope(),
+            evict_file_paths: Vec::new(),
+            nodes,
+            edges: Vec::new(),
+        };
+        let as_code = vec![symbol.clone(), package.clone(), lock_file.clone()];
+        storage.apply(apply(as_code.clone())).await.expect("apply");
+        let writes = as_code
+            .iter()
+            .zip([
+                vec![1.0, 0.2, 0.0, 0.0],
+                vec![1.0, 0.0, 0.0, 0.0],
+                vec![1.0, 0.0, 0.0, 0.0],
+            ])
+            .map(|(node, embedding)| EmbeddingWrite {
+                node_id: node.core.id.clone(),
+                facet: EmbeddingFacet::Content,
+                expected_snapshot_start: node.version.snapshot_start,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+                outcome: EmbeddingOutcome::Embedded(embedding),
+            })
+            .collect();
+        crate::vector::apply_embedding_outcomes(&storage, &scope(), writes)
+            .await
+            .expect("plant the vectors");
+        let mut package = package;
+        package.core.kind = "deps.Package.cargo".into();
+        let mut lock_file = lock_file;
+        lock_file.core.kind = "build.Lockfile.Cargo".into();
+        storage
+            .apply(apply(vec![package, lock_file]))
+            .await
+            .expect("the rows back");
+        storage
+    }
+
+    fn kinds(result: &HybridResult) -> Vec<String> {
+        result.hits.iter().map(|h| h.hit.kind.to_string()).collect()
+    }
+
+    /// A mixed query that names no kind leaves out lock files and packages on
+    /// its keyword and vector legs alike, and still finds the code symbol that
+    /// shares the package's name. A keyword leg that names a package kind finds
+    /// the package: they hold no vector of their own, so only keyword finds them.
+    #[tokio::test]
+    async fn a_mixed_query_leaves_out_lock_files_and_packages_unless_its_kind_names_them() {
+        let storage = lock_graph_fixture().await;
+        let keyword = |kind: Option<&str>| KeywordLeg {
+            query: SearchQuery {
+                query: "serde".into(),
+                kind: kind.map(Into::into),
+                ..Default::default()
+            },
+        };
+        let vector = || VectorLeg {
+            embedding: vec![1.0, 0.0, 0.0, 0.0],
+            mode: VectorSearchMode::Exact,
+        };
+        type Case = (
+            &'static str,
+            Option<KeywordLeg>,
+            Option<VectorLeg>,
+            &'static [&'static str],
+        );
+        let cases: [Case; 4] = [
+            ("keyword", Some(keyword(None)), None, &["code.Function"]),
+            ("vector", None, Some(vector()), &["code.Function"]),
+            (
+                "both",
+                Some(keyword(None)),
+                Some(vector()),
+                &["code.Function"],
+            ),
+            (
+                "keyword naming the package kind",
+                Some(keyword(Some("deps.Package.cargo"))),
+                None,
+                &["deps.Package.cargo"],
+            ),
+        ];
+        for (why, keyword, vector, expected) in cases {
+            let mut asked = query(None, None, fusion(1.0, 1.0));
+            asked.keyword = keyword;
+            asked.vector = vector;
+            asked.k = NonZeroU32::new(1).unwrap();
+            let result = hybrid(&storage, asked, &shipped_default_weights(), |_| true)
+                .await
+                .expect("hybrid");
+            assert_eq!(kinds(&result), expected, "{why}");
+            assert_eq!(names(&result), vec!["serde".to_owned()], "{why}");
+        }
+    }
 }
