@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "2d85610f69dee5e7cdf3142f0215e9fb3f090f30417880b4c01830b693728a68",
+  "digest": "4e857c25512af0be6ed0c700db63b3f829a32d9feb739221210fc5714f40059d",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -318,9 +318,9 @@
         },
         {
           "id": "builder-run-the-gates-lint-job-before-a-ready-call",
-          "title": "Builder: run format, lint and the changed crates' tests before a ready call",
-          "body": "Before you tell orch your branch is ready (the ready call), commit everything. Then run on that commit, the way AGENTS.md \"This Mac: build folders and heavy runs\" says: `cargo fmt --all -- --check`, and for each crate you changed `cargo clippy --locked -p <crate> --all-targets --all-features` and `cargo nextest run --locked -p <crate>`. For a change under `app/`, run the type check, biome and the vitest tests of the changed folders. If you commit again, run them again. In the ready call, name the commit they passed on and which tests ran. The hosted gate runs the whole-workspace lint and the whole front-end suite.",
-          "source": "developer's yes to retro.3 on card q-retro-fable4-one-proposal-2026-11-21; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes)"
+          "title": "Builder: run `cargo xtask check-mine` before a ready call",
+          "body": "Before you tell orch your branch is ready (the ready call), commit everything. Then run `cargo xtask check-mine` in your lane, on that commit. Start it plainly: it sends its own heavy runs through the run service, as AGENTS.md \"This Mac: build folders and heavy runs\" says. It runs what the gate's map says your change reaches, and names what it leaves to GitHub. It must end with no FAIL line. If you commit again, run it again. In the ready call, name the commit it passed on and give its lines. The hosted gate runs the whole-workspace lint and the whole front-end suite.",
+          "source": "developer's yes to retro.3 on card q-retro-fable4-one-proposal-2026-11-21; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); the developer's \"Yes\" to Idea 2 on card f42ff1ba-1dca-4ef6-8675-434a3e1fad93 (the ready call names `cargo xtask check-mine`); card 5e9c5b67-3883-4b21-8c91-22353be0e68f (the tool)"
         },
         {
           "id": "builder-test-at-agreed-seams-through-the-public-interface",

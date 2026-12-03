@@ -425,13 +425,16 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
 - Never run two `cargo xtask ci-job tauri-suites` at once on this Mac: two checkouts give their
   test apps the same ids and each run fails the other (card
   gate-red-r875-two-tauri-suite-runs-at-once-share-test-app-ids-and-fail-each-other-2026-11-24).
-- Before a ready call, a builder runs the format check, lint and the tests of the crates it changed,
-  on its exact commit, through the run service: `cargo fmt --all -- --check`, then for each changed
-  crate `cargo clippy --locked -p <crate> --all-targets --all-features` and
-  `cargo nextest run --locked -p <crate>`. A change under `app/` also runs the type check, biome
-  and the vitest tests of the changed folders, the vitest folders by route 2. The builder runs no
-  whole-workspace `cargo xtask ci-job lint` and no whole front-end suite: the hosted gate runs them.
-  (card a62797e3-da9f-46eb-b543-914352be7c02)
+- Before a ready call, a builder commits everything, then runs `cargo xtask check-mine` in its
+  lane. Start it plainly, by neither route: the command itself sends its heavy parts (clippy, the
+  tests, the vitest folder runs) through the run service. It asks the gate's own map what the
+  change reaches and runs exactly that here: the format checks, the lint job's small checks,
+  clippy and the tests of the reached crates and, for a change under `app/`, the type check, biome
+  and the vitest tests of the changed folders. It prints one line for each check and names what it
+  leaves to GitHub. It must end with no FAIL line. A FAIL that says the run service refused a
+  command names route 2 for that one command. The builder runs no whole-workspace
+  `cargo xtask ci-job lint` and no whole front-end suite: the hosted gate runs them.
+  (cards a62797e3-da9f-46eb-b543-914352be7c02, 5e9c5b67-3883-4b21-8c91-22353be0e68f)
 - A test we are unsure of may run here first, through the run service, so that the hosted run is
   green the first time: mainly a macOS-specific test of a big, uncertain change, such as a session
   hand-over, where the new daemon takes over the processes the old one owned. Run only the tests

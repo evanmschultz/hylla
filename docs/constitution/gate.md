@@ -544,8 +544,9 @@ and runs only what it selects.
   `fs` read, which `vitest related` does not follow. The rules route the ones in the tree today.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
-**Before a ready call, a builder runs the format check, lint and the tests of the crates it
-changed**, in its own checkout, as AGENTS.md "Heavy runs: which route" says. The hosted gate runs
+**Before a ready call, a builder runs `cargo xtask check-mine`**, plainly in its own checkout, as
+AGENTS.md "Heavy runs: which route" says: it runs what this map says the change reaches and sends
+its own heavy parts through the run service. The hosted gate runs
 the whole-workspace lint and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
 `cargo xtask gate-plan --base main` alone prints what the lane owes without running it.
 
