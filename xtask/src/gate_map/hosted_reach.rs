@@ -17,10 +17,11 @@ use super::{
 };
 
 /// Each `cargo xtask` command a hosted workflow starts, and the module `main.rs` hands it to.
-const HOSTED_COMMANDS: [(&str, &str); 3] = [
+const HOSTED_COMMANDS: [(&str, &str); 4] = [
     ("build-trim", "build_trim"),
     ("ci-job", "ci_job"),
     ("gate-plan", "gate_map"),
+    ("stand-ins", "stand_ins"),
 ];
 
 /// The top-level xtask modules that are local tools: no hosted command reaches them, and each of

@@ -55,6 +55,7 @@ pub mod source_root;
 pub mod split_size;
 pub mod storage_write;
 pub mod terminal_identity;
+pub mod test_programs_env;
 pub mod thresholds;
 pub mod vector_search;
 pub mod weights;

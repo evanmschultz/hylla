@@ -115,6 +115,10 @@
 //!              `--hosted` a passing `gate` check of the hosted gate's pull request run on the
 //!              exact commit; exit 0 lands, 1 does not, 3 the hosted gate has no verdict yet
 //!              (gate_proof.rs)
+//!   stand-ins  [--manifest-path app/src-tauri/Cargo.toml]: build the stand-in programs
+//!              hylla-test-support starts for other crates' tests, with the very cargo build
+//!              the first such test would run, so none compiles inside its time limit
+//!              (stand_ins.rs)
 //!   heavy-run  --holder <name> [--wait] -- <program> [args...] | --status: run one heavy command
 //!              under the first free of the builders' two turn locks in the folder
 //!              `.hylla/heavy-run.toml` declares; refuses when that file or its `lock_root` is
@@ -166,6 +170,7 @@ mod reclaim;
 mod scratch;
 mod self_ingest_shape;
 mod size;
+mod stand_ins;
 mod test_doubles_guard;
 #[cfg(test)]
 mod test_programs;
@@ -268,6 +273,10 @@ fn main() -> Result<()> {
         Some("constitution") => constitution::run(
             &std::env::args().skip(2).collect::<Vec<_>>(),
             workspace_root,
+        ),
+        Some("stand-ins") => stand_ins::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         // The verdict is the exit code, so it leaves through `exit`, not `Result`.
         Some("check-mine") => std::process::exit(check_mine::run(
