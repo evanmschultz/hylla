@@ -395,15 +395,53 @@ pub async fn search_board_withholding(
         cascade,
         req,
         withheld,
+        &BoardSearchCall::started_at(std::time::Instant::now()),
         &crate::SearchSteps::default(),
     )
     .await
 }
 
+/// One board search call's time limit. `search_deadline_ms` bounds the whole
+/// call, so a caller that tries a search more than once passes the same call
+/// to every try: the limit counts from the call's start and is made from the
+/// setting its first try reads, and no later try gets a fresh one.
+#[derive(Debug)]
+pub struct BoardSearchCall {
+    started: std::time::Instant,
+    deadline: std::sync::OnceLock<Option<crate::search::SearchDeadline>>,
+}
+
+impl BoardSearchCall {
+    /// A call that started at `started`.
+    #[must_use]
+    pub fn started_at(started: std::time::Instant) -> Self {
+        Self {
+            started,
+            deadline: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The call's deadline: the one an earlier try made, else one made now
+    /// from `setting` and kept for every later try.
+    fn deadline(
+        &self,
+        setting: Option<&BoardSearchSettings>,
+    ) -> Result<Option<crate::search::SearchDeadline>, WorkError> {
+        if let Some(made) = self.deadline.get() {
+            return Ok(*made);
+        }
+        let made = setting
+            .and_then(|s| s.search_deadline_ms)
+            .map(|budget| crate::search::SearchDeadline::new(self.started, budget))
+            .transpose()?;
+        Ok(*self.deadline.get_or_init(|| made))
+    }
+}
+
 /// [`search_board_withholding`], recording in `steps` how long each step took
 /// and the rows each part read. The caller keeps `steps` whether the search
 /// answers, fails or runs out of its deadline, so it can log where the time
-/// went.
+/// went. Every try of one `call` shares its one time limit.
 ///
 /// # Errors
 /// As [`search_board_as_declared`].
@@ -413,6 +451,7 @@ pub async fn search_board_timed(
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
+    call: &BoardSearchCall,
     steps: &crate::SearchSteps,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     search_board_reading(
@@ -422,6 +461,7 @@ pub async fn search_board_timed(
         req,
         withheld,
         DeclarationRead::Current,
+        call,
         steps,
     )
     .await
@@ -434,6 +474,7 @@ enum DeclarationRead {
     Frozen,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn search_board_reading(
     work: &WorkGraph,
     settings: Option<&SettingsDb>,
@@ -441,6 +482,7 @@ async fn search_board_reading(
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
     declaration_read: DeclarationRead,
+    call: &BoardSearchCall,
     steps: &crate::SearchSteps,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     let started = std::time::Instant::now();
@@ -458,11 +500,7 @@ async fn search_board_reading(
         }
         Err(e) => return Err(e),
     };
-    let deadline = setting
-        .as_ref()
-        .and_then(|s| s.search_deadline_ms)
-        .map(|budget| crate::search::SearchDeadline::new(started, budget))
-        .transpose()?;
+    let deadline = call.deadline(setting.as_ref())?;
     let setup = async {
         let current = if mode != SearchMode::Keyword {
             match (settings, cascade) {
@@ -969,6 +1007,7 @@ mod cascade_search_cost {
                             } else {
                                 DeclarationRead::Frozen
                             },
+                            &BoardSearchCall::started_at(Instant::now()),
                             &crate::SearchSteps::default(),
                         )
                         .await

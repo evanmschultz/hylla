@@ -345,12 +345,17 @@ pub(crate) enum BoardSearchToolError {
         cause: hylla_work::IndexFailCause,
         reason: String,
     },
-    /// A storage refusal that lost a race on the board's own write, or a search
-    /// whose every try had the person's columns change under it. It holds no id
-    /// and no row text; the log has a storage refusal's detail, or the tool and
-    /// its try count.
+    /// A storage refusal that lost a race on the board's own write. It holds no
+    /// id and no row text; the log has the detail.
     #[error("`{TOOL}` failed: {}", DRIFT_TO_AN_AGENT)]
     LostRace,
+    /// A search whose every try had the person's columns change under it. The
+    /// words say only that the board changed, as a drift does, so an agent is
+    /// not told what the person did; searching again is its next step.
+    #[error(
+        "`{TOOL}` refused: the board changed during the search on each of its {COLUMN_TRIES} tries; search again"
+    )]
+    BoardKeptChanging,
     /// A storage refusal no read cures. It holds no id and no row text; the log
     /// has the detail.
     #[error("`{TOOL}` cannot complete: {}", BOARD_DATA_FAILED)]
@@ -370,6 +375,7 @@ impl BoardSearchToolError {
             Self::WorkNotConfigured => "work-not-configured",
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::LostRace => "work-graph-failed",
+            Self::BoardKeptChanging => "drift",
             Self::ReadCannotComplete => "read-cannot-complete",
             Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
             Self::Search(R::ModelsNotWired) => "board-models-not-wired",
@@ -428,7 +434,7 @@ impl BoardSearchToolError {
             | Self::LostRace
             | Self::ReadCannotComplete => true,
             Self::Search(refusal) => !refusal.is_caller_error(),
-            Self::OrchOnly { .. } => false,
+            Self::OrchOnly { .. } | Self::BoardKeptChanging => false,
         }
     }
 }
@@ -449,6 +455,9 @@ impl From<BoardSearchToolError> for rmcp::ErrorData {
         }
         if let Some(field) = err.field() {
             data["field"] = serde_json::Value::String(field.to_owned());
+        }
+        if matches!(err, BoardSearchToolError::BoardKeptChanging) {
+            data["retryable"] = serde_json::json!(true);
         }
         if let BoardSearchToolError::ServeIndexFailed { cause, .. }
         | BoardSearchToolError::Search(BoardSearchRefusal::IndexFailed { cause, .. }) = &err
@@ -675,7 +684,9 @@ impl HyllaServer {
         &self,
         params: BoardSearchParams,
     ) -> Result<BoardSearchOutput, BoardSearchToolError> {
-        self.board_search_after_columns(params, || async {}).await
+        let call = hylla_work::BoardSearchCall::started_at(std::time::Instant::now());
+        self.board_search_after_columns(params, &call, || async {})
+            .await
     }
 
     /// The columns whose cards are the person's alone, read now. A serve with
@@ -700,10 +711,12 @@ impl HyllaServer {
 
     /// [`run_board_search`](Self::run_board_search), with `between` run in each
     /// try, after its read of the person's columns and before the search reads
-    /// the board: where a column can turn private unseen by that read.
+    /// the board: where a column can turn private unseen by that read. Every
+    /// try runs under `call`'s one time limit.
     async fn board_search_after_columns<F, Fut>(
         &self,
         params: BoardSearchParams,
+        call: &hylla_work::BoardSearchCall,
         between: F,
     ) -> Result<BoardSearchOutput, BoardSearchToolError>
     where
@@ -741,6 +754,7 @@ impl HyllaServer {
                 self.board_cascade(),
                 request.clone(),
                 withheld.clone(),
+                call,
                 &steps,
             )
             .await
@@ -804,7 +818,7 @@ impl HyllaServer {
             tries = COLUMN_TRIES,
             "a board search refused: the person's columns changed on every try"
         );
-        Err(BoardSearchToolError::LostRace)
+        Err(BoardSearchToolError::BoardKeptChanging)
     }
 
     /// An index not made yet, on a serve whose own try to make it failed, is
@@ -1250,6 +1264,7 @@ mod tests {
                         query: Some("heron".to_owned()),
                         ..BoardSearchParams::default()
                     },
+                    &hylla_work::BoardSearchCall::started_at(std::time::Instant::now()),
                     || async {
                         ran.set(true);
                         if hide {
@@ -1292,6 +1307,7 @@ mod tests {
                     query: Some("heron".to_owned()),
                     ..BoardSearchParams::default()
                 },
+                &hylla_work::BoardSearchCall::started_at(std::time::Instant::now()),
                 || async {
                     tries.set(tries.get() + 1);
                     private.set(!private.get());
@@ -1301,11 +1317,127 @@ mod tests {
                 },
             )
             .await;
+        let err = out.expect_err("the search answered");
         assert!(
-            matches!(out, Err(BoardSearchToolError::LostRace)),
-            "the search answered"
+            matches!(err, BoardSearchToolError::BoardKeptChanging),
+            "{err:?}"
         );
         assert_eq!(tries.get(), super::COLUMN_TRIES, "the tries are bounded");
+        let text = err.to_string();
+        assert!(!text.contains(DRIFT_TO_AN_AGENT), "{text}");
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{text}");
+        let data = wire.data.expect("data");
+        assert_eq!(data["hylla_error"], "drift");
+        assert_eq!(data["retryable"], true);
+    }
+
+    /// One search call has one time limit, however many tries the person's
+    /// columns cost it. The columns change on the first and second try, so a
+    /// third try runs; it runs under what is left of the limit counted from
+    /// the call's start and made from the setting its first try read. The
+    /// call's start is set in the past, so no case waits for time to pass.
+    #[tokio::test]
+    async fn every_try_of_a_search_shares_the_calls_one_limit() {
+        // The seeded setting's limit.
+        const BUDGET_MS: u64 = 10_000;
+        struct Case {
+            name: &'static str,
+            started_ago_ms: u64,
+            /// A limit the setting is changed to on the second try.
+            budget_on_try_two: Option<u64>,
+            /// `None`: the search answers on its third try.
+            refused_after_tries: Option<usize>,
+        }
+        let cases = [
+            Case {
+                name: "a limit with time left answers on the third try",
+                started_ago_ms: 0,
+                budget_on_try_two: None,
+                refused_after_tries: None,
+            },
+            Case {
+                name: "a used-up limit ends with the deadline's own refusal",
+                started_ago_ms: BUDGET_MS + 1_000,
+                budget_on_try_two: None,
+                refused_after_tries: Some(1),
+            },
+            Case {
+                name: "the limit made on the first try holds when the setting changes",
+                started_ago_ms: 5_000,
+                budget_on_try_two: Some(3_000),
+                refused_after_tries: None,
+            },
+        ];
+        for case in cases {
+            let name = case.name;
+            let dir = tempfile::tempdir().expect("tempdir");
+            let db = seeded().await;
+            hylla_work::board_columns(&db).await.expect("seed columns");
+            let server = server(&dir, Some(db.clone())).await;
+            let started = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_millis(case.started_ago_ms))
+                .expect("a start in the past");
+            let call = hylla_work::BoardSearchCall::started_at(started);
+            let tries = std::cell::Cell::new(0_usize);
+            let out = server
+                .board_search_after_columns(
+                    BoardSearchParams {
+                        query: Some("heron".to_owned()),
+                        ..BoardSearchParams::default()
+                    },
+                    &call,
+                    || async {
+                        tries.set(tries.get() + 1);
+                        // Private on the first try, public again on the
+                        // second: each try's column check differs from the
+                        // list it searched with, until the third.
+                        if tries.get() <= 2 {
+                            db.board_column_set_private("done", tries.get() == 1)
+                                .await
+                                .expect("flip");
+                        }
+                        if tries.get() == 2
+                            && let Some(budget) = case.budget_on_try_two
+                        {
+                            let mut setting =
+                                db.board_search().await.expect("read").expect("seeded");
+                            setting.search_deadline_ms = Some(budget);
+                            db.board_search_set(&setting).await.expect("set");
+                        }
+                    },
+                )
+                .await;
+            match case.refused_after_tries {
+                None => {
+                    let out = out.unwrap_or_else(|e| panic!("{name}: {e}"));
+                    assert_eq!(tries.get(), COLUMN_TRIES, "{name}");
+                    let keys: Vec<&str> = out.cards.iter().map(|c| c.card_id.as_str()).collect();
+                    assert!(keys.contains(&"b"), "{name}: {keys:?}");
+                }
+                Some(after) => {
+                    let err = out.expect_err(name);
+                    assert_eq!(tries.get(), after, "{name}");
+                    match err {
+                        BoardSearchToolError::Search(BoardSearchRefusal::Work(work)) => match *work
+                        {
+                            WorkError::SearchDeadlineExceeded {
+                                budget_ms,
+                                elapsed_ms,
+                            } => {
+                                assert_eq!(budget_ms, BUDGET_MS, "{name}");
+                                assert!(
+                                    *elapsed_ms >= u128::from(case.started_ago_ms),
+                                    "{name}: elapsed {elapsed_ms}ms counts from the call's start"
+                                );
+                            }
+                            other => panic!("{name}: {other:?}"),
+                        },
+                        other => panic!("{name}: {other:?}"),
+                    }
+                }
+            }
+        }
     }
 
     /// Adds card `key`, whose title and text do not say `word`, with

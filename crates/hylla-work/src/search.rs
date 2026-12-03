@@ -349,7 +349,7 @@ pub struct BoardSearchPage {
 }
 
 /// One absolute budget shared by a search's setup and its ranking.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct SearchDeadline {
     start: std::time::Instant,
     end: std::time::Instant,
