@@ -77,7 +77,17 @@ impl RealApp {
 
     /// Starts a quit fixture whose caller retains its directories until verified teardown.
     pub async fn launch_quit(bin: &str, data: &Path, home: &Path) -> Self {
-        Self::start_with(bin, data, As::Next, Some(home), true).await
+        Self::start_with(bin, data, As::Next, Some(home), true, &[]).await
+    }
+
+    /// [`Self::launch`] with `env` added to the app's environment, for a
+    /// `wdio` fault the app reads once at start.
+    pub async fn launch_with_env(
+        bin: &str,
+        data_dir: &Path,
+        env: &[(&'static str, String)],
+    ) -> Self {
+        Self::start_with(bin, data_dir, As::Next, None, false, env).await
     }
 
     /// [`Self::launch`] under the bundle id `id`, which must be one
@@ -119,11 +129,11 @@ impl RealApp {
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Self::start_with(bin, data_dir, As::Held(held), Some(&home), quit).await
+        Self::start_with(bin, data_dir, As::Held(held), Some(&home), quit, &[]).await
     }
 
     async fn start(bin: &str, data_dir: &Path, id: As<'_>, home: Option<&Path>) -> Self {
-        Self::start_with(bin, data_dir, id, home, false).await
+        Self::start_with(bin, data_dir, id, home, false, &[]).await
     }
 
     async fn start_with(
@@ -132,6 +142,7 @@ impl RealApp {
         id: As<'_>,
         home: Option<&Path>,
         quit: bool,
+        extra_env: &[(&'static str, String)],
     ) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
@@ -142,6 +153,7 @@ impl RealApp {
         if quit {
             env.push(("HYLLA_WDIO_QUIT_FIXTURE", "1".to_owned()));
         }
+        env.extend(extra_env.iter().cloned());
         if let Some(home) = home {
             env.push(("HOME", home.display().to_string()));
         }
@@ -241,6 +253,29 @@ impl RealApp {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         real
+    }
+
+    /// Scrolls the page by `dy` at viewport point (`x`, `y`) through this
+    /// app's WebDriver session, never the host's pointer.
+    pub async fn wheel(&self, x: i64, y: i64, dy: i64) {
+        let payload = serde_json::json!({"actions":[{"type":"wheel","id":"thread-wheel","actions":[{"type":"scroll","origin":"viewport","x":x,"y":y,"deltaX":0,"deltaY":dy,"duration":200}]}]});
+        // A string body: the tests' reqwest is built without its `json` feature.
+        let response = self
+            .client
+            .post(format!("{}/session/{}/actions", self.base, self.session))
+            .header("Content-Type", "application/json")
+            .body(payload.to_string())
+            .send()
+            .await
+            .expect("send wheel action");
+        let status = response.status();
+        let text = response.text().await.expect("wheel response");
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|_| panic!("wheel response: {status} {text}"));
+        assert!(
+            status.is_success() && value.pointer("/value/error").is_none(),
+            "wheel action: {status} {value}"
+        );
     }
 
     /// The app's WebDriver, `http://127.0.0.1:<port>`, for a client of its own.
