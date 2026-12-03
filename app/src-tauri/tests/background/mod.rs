@@ -1175,6 +1175,8 @@ impl Drop for Reaped {
                 ),
             };
         }
+        // A quit fixture's launch skips this, its copy's removal too: that
+        // copy goes at the next run's sweep ([`sweep_copies`]), by design.
         if let Some((wrapper, id)) = self.wrapper.as_ref().filter(|_| !self.quit_fixture) {
             // The app's terminal-session daemon outlives the app by design.
             // Only this launch's own daemons are ended: those its app (or an
@@ -1601,21 +1603,8 @@ pub fn shared_dir() -> &'static Path {
         let dir = std::fs::canonicalize(&dir)
             .unwrap_or_else(|e| panic!("resolve {}: {e}", dir.display()));
         // A run killed before its drop leaves its copy, and no later launch of
-        // another id removes it. A table that cannot be read keeps every copy.
-        let mut table = None;
-        sweep_copies(
-            &dir,
-            &mut |wrapper| match table.get_or_insert_with(process_table) {
-                Ok(table) => runs_from(table, wrapper),
-                Err(why) => {
-                    eprintln!(
-                        "sweep: no process table ({why}); {} kept",
-                        wrapper.display()
-                    );
-                    true
-                }
-            },
-        );
+        // another id removes it.
+        sweep_with(&dir, &mut process_table);
         dir
     })
 }
@@ -1624,6 +1613,9 @@ pub fn shared_dir() -> &'static Path {
 /// when the claim drops or its process dies, however it dies.
 pub struct Claim {
     file: std::fs::File,
+    /// The lock file, as [`claim_path`] names it: this process's entry in
+    /// [`HELD_HERE`].
+    lock: PathBuf,
     /// The copy the claim covers, `<dir>/<id>.app`, and its id.
     copy: PathBuf,
     id: String,
@@ -1649,6 +1641,65 @@ impl Drop for Claim {
                 eprintln!("{why}");
             }
         }
+        held_here_set(&self.lock, false);
+    }
+}
+
+/// The lock files this process holds a [`Claim`] on. A second claim of the
+/// same id in the same process would wait on its own lock, so [`claim`]
+/// refuses it at once by this list.
+static HELD_HERE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether this process holds the claim whose lock file is `lock`.
+fn held_here(lock: &Path) -> bool {
+    HELD_HERE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|held| held == lock)
+}
+
+/// Adds `lock` to [`HELD_HERE`], or takes it out.
+fn held_here_set(lock: &Path, held: bool) {
+    let mut list = HELD_HERE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|entry| entry != lock);
+    if held {
+        list.push(lock.to_path_buf());
+    }
+}
+
+/// What a copy is renamed to before it is removed: `<dir>/<id>.app.removing`.
+/// Only [`remove_copy`] makes it, under the claim on `id`, so the name alone
+/// shows it is this suite's, with or without its `Info.plist`. A removal cut
+/// short leaves it, never a half-removed `<id>.app` that blocks the next copy.
+pub fn removal_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.app{REMOVING}"))
+}
+
+/// The suffix [`removal_path`] puts after `.app`.
+const REMOVING: &str = ".removing";
+
+/// Removes what a cut-short removal of `id`'s copy left in `dir`
+/// ([`removal_path`]). The caller holds the claim on `id`. Returns whether
+/// there was one.
+///
+/// # Errors
+/// Something other than a folder is at that name, or the removal failed; it
+/// is left as it is.
+pub fn finish_removal(dir: &Path, id: &str) -> Result<bool, String> {
+    let leftover = removal_path(dir, id);
+    match leftover.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("read {}: {e}", leftover.display())),
+        Ok(meta) if !meta.is_dir() => Err(format!(
+            "{} is not a folder this suite renamed for removal; left in place",
+            leftover.display()
+        )),
+        Ok(_) => std::fs::remove_dir_all(&leftover)
+            .map(|()| true)
+            .map_err(|e| format!("remove {}: {e}", leftover.display())),
     }
 }
 
@@ -1661,12 +1712,18 @@ pub fn own_copy(wrapper: &Path, id: &str) -> bool {
 }
 
 /// Removes `wrapper`, a copy of `id`, once it is shown to be one this suite
-/// made ([`own_copy`]). The caller holds the claim on `id`. Returns whether
-/// there was a copy to remove.
+/// made ([`own_copy`]): first any leftover of an earlier removal
+/// ([`finish_removal`]), then the copy, renamed to [`removal_path`] and
+/// removed there. The caller holds the claim on `id`. Returns whether there
+/// was a copy to remove.
 ///
 /// # Errors
 /// Something else is at the path, or the removal failed; it is left as it is.
 pub fn remove_copy(wrapper: &Path, id: &str) -> Result<bool, String> {
+    let dir = wrapper
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", wrapper.display()))?;
+    finish_removal(dir, id)?;
     if wrapper.symlink_metadata().is_err() {
         return Ok(false);
     }
@@ -1676,15 +1733,19 @@ pub fn remove_copy(wrapper: &Path, id: &str) -> Result<bool, String> {
             wrapper.display()
         ));
     }
-    std::fs::remove_dir_all(wrapper)
+    let removing = removal_path(dir, id);
+    std::fs::rename(wrapper, &removing)
+        .map_err(|e| format!("rename the copy {} for removal: {e}", wrapper.display()))?;
+    std::fs::remove_dir_all(&removing)
         .map(|()| true)
-        .map_err(|e| format!("remove the copy {}: {e}", wrapper.display()))
+        .map_err(|e| format!("remove the copy {}: {e}", removing.display()))
 }
 
 /// What [`sweep_copies`] did with one `.app` in the shared folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Swept {
-    /// No run held it and nothing ran from it: removed, its lock file kept.
+    /// No run held it and nothing ran from it, or it is a removal cut short
+    /// ([`removal_path`]) no run held: removed, its lock file kept.
     Removed,
     /// Another run holds its claim: left.
     Held,
@@ -1699,17 +1760,50 @@ pub enum Swept {
     Failed(String),
 }
 
+/// [`sweep_copies`], judging each copy by a process table `read_table` reads
+/// for it alone ([`copy_in_use`]), once its lock is held: a table read
+/// earlier misses a daemon a run started from the copy since. A folder of 30
+/// copies no run holds costs 30 reads, one `ps` each.
+pub fn sweep_with(
+    dir: &Path,
+    read_table: &mut dyn FnMut() -> Result<Vec<(u32, String)>, String>,
+) -> Vec<(String, Swept)> {
+    sweep_copies(dir, &mut |wrapper| copy_in_use(wrapper, read_table))
+}
+
+/// Whether a process in the table `read_table` gives runs from `wrapper`
+/// ([`runs_from`]). A table that cannot be read counts as in use, so the copy
+/// is kept.
+pub fn copy_in_use(
+    wrapper: &Path,
+    read_table: &mut dyn FnMut() -> Result<Vec<(u32, String)>, String>,
+) -> bool {
+    match read_table() {
+        Ok(table) => runs_from(&table, wrapper),
+        Err(why) => {
+            eprintln!(
+                "sweep: no process table ({why}); {} kept",
+                wrapper.display()
+            );
+            true
+        }
+    }
+}
+
 /// Removes every copy in `dir` that no run holds: each `<id>.app` whose lock
 /// is taken here without waiting, that is this suite's ([`own_copy`]), and
-/// that `in_use` says nothing runs from. The lock files stay, as
-/// [`claim_path`] requires. Each copy left is said in a line. Returns each
-/// `.app` by name with what was done, in name order.
+/// that `in_use`, asked under that lock, says nothing runs from; and each
+/// removal cut short (`<id>.app.removing`, [`removal_path`]) whose lock is
+/// taken. The lock files stay, as [`claim_path`] requires. Only what a
+/// person must act on is said, a line each, and what was removed in one line.
+/// Returns each name with what was done, in name order.
 pub fn sweep_copies(dir: &Path, in_use: &mut dyn FnMut(&Path) -> bool) -> Vec<(String, Swept)> {
     use std::fs::TryLockError;
+    let removing_suffix = format!(".app{REMOVING}");
     let mut names: Vec<String> = match std::fs::read_dir(dir) {
         Ok(entries) => entries
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|name| name.ends_with(".app"))
+            .filter(|name| name.ends_with(".app") || name.ends_with(&removing_suffix))
             .collect(),
         Err(e) => {
             eprintln!("sweep of {}: unreadable: {e}", dir.display());
@@ -1719,8 +1813,15 @@ pub fn sweep_copies(dir: &Path, in_use: &mut dyn FnMut(&Path) -> bool) -> Vec<(S
     names.sort();
     let mut done = Vec::new();
     for name in names {
-        let id = name.trim_end_matches(".app");
+        let (id, cut_short) = match name.strip_suffix(&removing_suffix) {
+            Some(id) => (id, true),
+            None => (name.strip_suffix(".app").unwrap_or(&name), false),
+        };
         let wrapper = dir.join(&name);
+        // An earlier copy's removal in this sweep finished it already.
+        if cut_short && wrapper.symlink_metadata().is_err() {
+            continue;
+        }
         let swept = if !is_launch_id(id) {
             Swept::NotOurs
         } else {
@@ -1738,22 +1839,41 @@ pub fn sweep_copies(dir: &Path, in_use: &mut dyn FnMut(&Path) -> bool) -> Vec<(S
                         Swept::Failed(format!("lock {}: {e}", lock.display()))
                     }
                     // Judged under the lock: no run can replace the copy meanwhile.
+                    Ok(()) if cut_short => match finish_removal(dir, id) {
+                        Ok(_) => Swept::Removed,
+                        Err(why) if wrapper.symlink_metadata().is_ok_and(|m| m.is_dir()) => {
+                            Swept::Failed(why)
+                        }
+                        Err(_) => Swept::NotOurs,
+                    },
                     Ok(()) if !own_copy(&wrapper, id) => Swept::NotOurs,
                     Ok(()) if in_use(&wrapper) => Swept::InUse,
-                    Ok(()) => match std::fs::remove_dir_all(&wrapper) {
-                        Ok(()) => Swept::Removed,
-                        Err(e) => Swept::Failed(format!("remove: {e}")),
+                    Ok(()) => match remove_copy(&wrapper, id) {
+                        Ok(_) => Swept::Removed,
+                        Err(why) => Swept::Failed(why),
                     },
                 },
             }
         };
+        // A held copy is another run's, and a name without this suite's
+        // prefix is not this suite's business: neither needs a person.
         match &swept {
-            Swept::Removed => {}
+            Swept::Removed | Swept::Held => {}
+            Swept::NotOurs if !name.starts_with(LAUNCH_ID_PREFIX) => {}
             Swept::NoLock => eprintln!(
                 "sweep: {} has no lock file beside it; left, not this suite's to judge",
                 wrapper.display()
             ),
-            other => eprintln!("sweep: {} left: {other:?}", wrapper.display()),
+            Swept::NotOurs => eprintln!(
+                "sweep: {} is named as this suite's copies are but is not one it made; left",
+                wrapper.display()
+            ),
+            Swept::InUse => eprintln!(
+                "sweep: {} kept: a process still runs from it; the next launch of its id ends \
+                 that process and replaces the copy",
+                wrapper.display()
+            ),
+            Swept::Failed(why) => eprintln!("sweep: {} left: {why}", wrapper.display()),
         }
         done.push((name, swept));
     }
@@ -1802,6 +1922,13 @@ pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
     let started = Instant::now();
     let mut said: Option<Instant> = None;
     loop {
+        if held_here(&path) {
+            return Err(format!(
+                "{id} is already held by this test process (a live launch of it, an id handed \
+                 over to a relaunch, or an earlier wrap of it): a second claim would wait on its \
+                 own lock. End that launch, or launch from the hand-over, first"
+            ));
+        }
         match file.try_lock() {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) => {}
@@ -1820,8 +1947,8 @@ pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
         }
         if said.is_none_or(|at| at.elapsed() >= CLAIM_REPORT) {
             eprintln!(
-                "WAITING: {id} is held by another run of this test ({holder}); waiting up to \
-                 {}s for it to end",
+                "WAITING: {id} is held by another run of this test, or for a moment by a \
+                 clean-up of its copy (last holder: {holder}); waiting up to {}s",
                 wait.as_secs_f32()
             );
             said = Some(Instant::now());
@@ -1839,8 +1966,14 @@ pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
     let _ = file
         .set_len(0)
         .and_then(|()| write!(file, "pid {} from {}", std::process::id(), exe.display()));
+    held_here_set(&path, true);
+    // A removal cut short by a killed run is this holder's to finish.
+    if let Err(why) = finish_removal(dir, id) {
+        eprintln!("{why}");
+    }
     Ok(Claim {
         file,
+        lock: path,
         copy: dir.join(format!("{id}.app")),
         id: id.to_owned(),
         remove_copy: false,
@@ -2120,33 +2253,52 @@ pub fn next_launch_id() -> String {
 }
 
 /// The wrapper [`launch_as`] makes for `bin` under `id`, in the
-/// [`shared_dir`], for a test that must run its executable before the launch.
-/// A later [`launch_as`] under the same `id` makes it again. The claim on
-/// `id` is taken here and kept for that launch ([`WRAPPED`]), so no other
-/// run replaces or sweeps the copy while the test runs from it.
+/// [`shared_dir`], for a test that must run its executable before the launch
+/// ([`wrap_at`]).
 pub fn wrap(bin: &Path, id: &str) -> PathBuf {
+    wrap_at(bin, shared_dir(), id)
+}
+
+/// [`wrap`] in `dir`. The claim on `id` is taken here and kept for the
+/// launch of `id` ([`WRAPPED`]), so no other run replaces or sweeps the copy
+/// while the test runs from it; that launch copies anew at the same path
+/// ([`wrap_in`]) under this claim. The claim is taken before [`WRAPPED`] is
+/// locked, so a wait for another run blocks no other launch of this process.
+///
+/// # Panics
+/// This process already holds `id` otherwise (a live launch or a hand-over),
+/// at once; another run still holds it after [`CLAIM_WAIT`].
+pub fn wrap_at(bin: &Path, dir: &Path, id: &str) -> PathBuf {
     assert!(is_launch_id(id), "{id:?} is not a launch's own bundle id");
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
-    let dir = shared_dir();
-    let mut wrapped = WRAPPED
+    let lock = claim_path(dir, id);
+    let wrapped_already = WRAPPED
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !wrapped.iter().any(|(held, _)| held == id) {
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(held, _)| *held == lock);
+    if !wrapped_already {
         let held = claim(dir, id, CLAIM_WAIT).unwrap_or_else(|e| panic!("{e}"));
-        wrapped.push((id.to_owned(), held));
+        WRAPPED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((lock, held));
     }
     wrap_in(&canon, dir, id)
 }
 
-/// The claims [`wrap`] took, each kept until the launch of its id takes it.
-static WRAPPED: std::sync::Mutex<Vec<(String, Claim)>> = std::sync::Mutex::new(Vec::new());
+/// The claims [`wrap_at`] took, by lock file, each kept until the launch of
+/// its id takes it.
+static WRAPPED: std::sync::Mutex<Vec<(PathBuf, Claim)>> = std::sync::Mutex::new(Vec::new());
 
-/// The claim [`wrap`] took on `id`, if it took one and no launch has it yet.
-fn take_wrapped(id: &str) -> Option<Claim> {
+/// The claim [`wrap_at`] took on `id` in `dir`, if it took one and no launch
+/// has it yet.
+pub fn take_wrapped(dir: &Path, id: &str) -> Option<Claim> {
+    let lock = claim_path(dir, id);
     let mut wrapped = WRAPPED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let at = wrapped.iter().position(|(held, _)| held == id)?;
+    let at = wrapped.iter().position(|(held, _)| *held == lock)?;
     Some(wrapped.swap_remove(at).1)
 }
 
@@ -2223,7 +2375,7 @@ fn launch_with(
     let (claim, handed_daemons, handed_home) = match held {
         Some(held) => (held.claim, held.daemons, held.made_home),
         None => (
-            take_wrapped(&id)
+            take_wrapped(dir, &id)
                 .unwrap_or_else(|| claim(dir, &id, CLAIM_WAIT).unwrap_or_else(|e| panic!("{e}"))),
             Vec::new(),
             None,
@@ -2983,15 +3135,7 @@ pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
         .parent()
         .expect("a binary has a parent")
         .join(DAEMON_PROGRAM);
-    if wrapper.symlink_metadata().is_ok() {
-        assert!(
-            own_copy(&wrapper, id),
-            "{} exists and is not a wrapper this suite made; refusing",
-            wrapper.display()
-        );
-        std::fs::remove_dir_all(&wrapper)
-            .unwrap_or_else(|e| panic!("remove the leftover {}: {e}", wrapper.display()));
-    }
+    remove_copy(&wrapper, id).unwrap_or_else(|why| panic!("{why}; refusing to wrap"));
     std::fs::create_dir_all(&macos).expect("create the wrapper");
     // Written before the executable, so a copy that fails part way leaves a
     // wrapper the next launch knows as ours and replaces, never one that

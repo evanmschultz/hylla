@@ -22,9 +22,40 @@ fn own_copy(dir: &Path, id: &str) -> PathBuf {
     copy_with(dir, id, &background::info_plist(id))
 }
 
-/// Whether the claim on `id` in `dir` is free: taken at once and let go.
+/// Whether the lock of the claim on `id` in `dir` is free: taken at once
+/// and let go. Probed by a lock of its own, never [`background::claim`],
+/// which refuses an id this process holds before it looks at the lock.
 fn free(dir: &Path, id: &str) -> bool {
-    background::claim(dir, id, Duration::ZERO).is_ok()
+    let path = background::claim_path(dir, id);
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+    else {
+        return true;
+    };
+    match file.try_lock() {
+        Ok(()) => true,
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(std::fs::TryLockError::Error(e)) => panic!("lock {}: {e}", path.display()),
+    }
+}
+
+/// A removal cut short: `<id>.app.removing` with the app's files and no
+/// `Info.plist`.
+fn cut_short(dir: &Path, id: &str) -> PathBuf {
+    let leftover = background::removal_path(dir, id);
+    std::fs::create_dir_all(leftover.join("Contents/MacOS")).expect("the leftover's folders");
+    std::fs::write(leftover.join("Contents/MacOS/hylla-app"), b"the app").expect("its executable");
+    leftover
+}
+
+/// A binary to wrap and the daemon program beside it, in `dir`.
+fn fake_bin(dir: &Path) -> PathBuf {
+    let bin = dir.join("hylla-app");
+    std::fs::write(&bin, b"the app").expect("a fake app");
+    std::fs::write(dir.join(background::DAEMON_PROGRAM), b"the daemon").expect("a fake daemon");
+    bin
 }
 
 /// A claim told to remove its copy removes it as it drops and keeps its lock
@@ -137,6 +168,12 @@ fn the_sweep_removes_only_copies_no_run_holds() {
         expected.push((id("link"), Swept::NotOurs, true));
     }
 
+    // Stripped of one `.app` only: `<id>.app` is no launch id.
+    let double = format!("{}.app", id("double"));
+    copy_with(dir.path(), &double, &background::info_plist(&id("double")));
+    lock("double");
+    expected.push((double, Swept::NotOurs, true));
+
     let foreign = "com.example.someone.app";
     std::fs::create_dir_all(dir.path().join(foreign)).expect("a foreign app");
     expected.push((
@@ -184,4 +221,244 @@ fn the_sweep_removes_only_copies_no_run_holds() {
         "a link's target was touched"
     );
     drop(held);
+}
+
+/// A removal cut short (`<id>.app.removing`, no `Info.plist`) is finished by
+/// the next holder of the id's claim, by the sweep when no run holds it, and
+/// by the next wrap; a held one is left. A copy removed whole leaves neither
+/// name.
+#[test]
+fn a_removal_cut_short_is_finished_by_the_next_holder() {
+    #[derive(Clone, Copy)]
+    enum By {
+        NextClaim,
+        SweepUnheld,
+        SweepHeld,
+        Wrap,
+    }
+    // (case, who meets the leftover, the leftover still there after)
+    let cases = [
+        ("the next claim holder removes it", By::NextClaim, false),
+        ("the sweep removes an unheld one", By::SweepUnheld, false),
+        ("the sweep leaves a held one", By::SweepHeld, true),
+        ("the next wrap removes it", By::Wrap, false),
+    ];
+    for (n, (case, by, kept)) in cases.into_iter().enumerate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id = format!("app.hylla.test.bg-cut-short-{n}");
+        let name = format!("{id}.app.removing");
+        let mut held = None;
+        match by {
+            By::NextClaim => {
+                cut_short(dir.path(), &id);
+                held = Some(background::claim(dir.path(), &id, Duration::ZERO).expect(case));
+            }
+            By::SweepUnheld => {
+                cut_short(dir.path(), &id);
+                std::fs::write(background::claim_path(dir.path(), &id), "").expect("a lock file");
+                let swept = background::sweep_copies(dir.path(), &mut |_| false);
+                assert_eq!(swept, vec![(name.clone(), Swept::Removed)], "{case}");
+            }
+            By::SweepHeld => {
+                held = Some(background::claim(dir.path(), &id, Duration::ZERO).expect(case));
+                cut_short(dir.path(), &id);
+                let swept = background::sweep_copies(dir.path(), &mut |_| false);
+                assert_eq!(swept, vec![(name.clone(), Swept::Held)], "{case}");
+            }
+            By::Wrap => {
+                let bins = tempfile::tempdir().expect("tempdir");
+                let bin = fake_bin(bins.path());
+                own_copy(dir.path(), &id);
+                cut_short(dir.path(), &id);
+                let wrapper = background::wrap_in(&bin, dir.path(), &id);
+                assert!(
+                    wrapper.join("Contents/Info.plist").is_file(),
+                    "{case}: no new copy"
+                );
+            }
+        }
+        assert_eq!(
+            background::removal_path(dir.path(), &id).exists(),
+            kept,
+            "{case}: the leftover is wrongly {}",
+            if kept { "gone" } else { "still there" }
+        );
+        drop(held);
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = "app.hylla.test.bg-cut-short-whole";
+    let wrapper = own_copy(dir.path(), id);
+    assert_eq!(background::remove_copy(&wrapper, id), Ok(true));
+    assert!(!wrapper.exists(), "the copy is still there");
+    assert!(
+        !background::removal_path(dir.path(), id).exists(),
+        "the renamed copy is still there"
+    );
+}
+
+/// The sweep reads a process table for each copy no run holds, under that
+/// copy's lock, never one table for the whole folder: a daemon started from a
+/// copy after an earlier read keeps that copy. A table that cannot be read
+/// keeps every copy.
+#[test]
+fn the_sweep_reads_the_table_for_each_copy_under_its_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = std::fs::canonicalize(dir.path()).expect("resolve the tempdir");
+    let id = |name: &str| format!("app.hylla.test.bg-per-copy-{name}");
+    for name in ["a", "b", "c"] {
+        own_copy(&root, &id(name));
+        std::fs::write(background::claim_path(&root, &id(name)), "").expect("a lock file");
+    }
+    own_copy(&root, &id("held"));
+    let held = background::claim(&root, &id("held"), Duration::ZERO).expect("hold it");
+    own_copy(&root, &id("no-lock"));
+
+    let daemon_in_b = root
+        .join(format!("{}.app/Contents/MacOS/hylla-sessions", id("b")))
+        .display()
+        .to_string();
+    let mut reads = 0;
+    let mut unlocked = Vec::new();
+    let swept = background::sweep_with(&root, &mut || {
+        reads += 1;
+        // The copy being judged is the one whose lock is held now.
+        let judged = ["a", "b", "c"]
+            .into_iter()
+            .filter(|name| !free(&root, &id(name)))
+            .collect::<Vec<_>>();
+        if judged.len() != 1 {
+            unlocked.push(judged.len());
+        }
+        // A daemon starts from `b` after `a` was judged.
+        Ok(if reads >= 2 {
+            vec![(4242, daemon_in_b.clone())]
+        } else {
+            Vec::new()
+        })
+    });
+    assert_eq!(reads, 3, "one read per copy no run holds: {swept:?}");
+    assert!(
+        unlocked.is_empty(),
+        "a table was read while not exactly one copy's lock was held: {unlocked:?}"
+    );
+    let got = |name: &str| {
+        swept
+            .iter()
+            .find(|(n, _)| *n == format!("{}.app", id(name)))
+            .map(|(_, s)| s.clone())
+    };
+    assert_eq!(got("a"), Some(Swept::Removed));
+    assert_eq!(got("b"), Some(Swept::InUse), "a copy a daemon runs from");
+    assert_eq!(got("c"), Some(Swept::Removed));
+    assert_eq!(got("held"), Some(Swept::Held));
+    assert_eq!(got("no-lock"), Some(Swept::NoLock));
+    assert!(
+        root.join(format!("{}.app", id("b"))).is_dir(),
+        "b was removed"
+    );
+    drop(held);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wrapper = own_copy(dir.path(), &id("no-table"));
+    std::fs::write(background::claim_path(dir.path(), &id("no-table")), "").expect("a lock file");
+    let swept = background::sweep_with(dir.path(), &mut || Err("ps ended 1".to_owned()));
+    assert_eq!(
+        swept,
+        vec![(format!("{}.app", id("no-table")), Swept::InUse)],
+        "a copy with no table was not kept"
+    );
+    assert!(wrapper.is_dir(), "a copy was removed with no process table");
+}
+
+/// The claim [`background::wrap_at`] takes is held until the launch of its
+/// id takes it, and let go only when that launch's claim drops. A second wrap
+/// of the same id reuses it.
+#[test]
+fn a_wrapped_claim_is_held_until_its_launch_takes_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bins = tempfile::tempdir().expect("tempdir");
+    let bin = fake_bin(bins.path());
+    let id = "app.hylla.test.bg-wrapped-held";
+    let wrapper = background::wrap_at(&bin, dir.path(), id);
+    assert!(
+        wrapper.join("Contents/Info.plist").is_file(),
+        "no copy made"
+    );
+    assert!(!free(dir.path(), id), "the wrap let its claim go");
+    background::wrap_at(&bin, dir.path(), id);
+    let taken = background::take_wrapped(dir.path(), id).expect("the wrap's claim");
+    assert!(
+        background::take_wrapped(dir.path(), id).is_none(),
+        "the claim was handed out twice"
+    );
+    assert!(
+        !free(dir.path(), id),
+        "the claim lapsed as the launch took it"
+    );
+    drop(taken);
+    assert!(free(dir.path(), id), "the launch's claim was not let go");
+}
+
+/// A wrap that waits for another run's claim blocks no other launch of this
+/// process: the wrapped claims are locked only to add one.
+#[test]
+fn a_wrap_waiting_for_another_run_blocks_no_other_launch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bins = tempfile::tempdir().expect("tempdir");
+    let bin = fake_bin(bins.path());
+    let id = "app.hylla.test.bg-wrap-waits";
+    // Another run's hold: a lock of its own, not a claim of this process.
+    let other = std::fs::File::create(background::claim_path(dir.path(), id)).expect("a lock");
+    other.lock().expect("hold it");
+    let waiting = {
+        let (dir, bin) = (dir.path().to_path_buf(), bin.clone());
+        std::thread::spawn(move || background::wrap_at(&bin, &dir, id))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let (sent, got) = std::sync::mpsc::channel();
+    let probe_dir = dir.path().to_path_buf();
+    std::thread::spawn(move || {
+        let found = background::take_wrapped(&probe_dir, "app.hylla.test.bg-another").is_some();
+        let _ = sent.send(found);
+    });
+    let answered = got.recv_timeout(Duration::from_secs(5));
+    drop(other);
+    let wrapper = waiting.join().expect("the waiting wrap");
+    assert_eq!(
+        answered,
+        Ok(false),
+        "another launch was blocked behind the wait"
+    );
+    assert!(
+        wrapper.join("Contents/Info.plist").is_file(),
+        "no copy made"
+    );
+    drop(background::take_wrapped(dir.path(), id).expect("the wrap's claim"));
+}
+
+/// An id this process already holds is refused at once, naming this process,
+/// by a claim and by a wrap: a wait would be on its own lock.
+#[test]
+fn an_id_this_process_holds_is_refused_at_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bins = tempfile::tempdir().expect("tempdir");
+    let bin = fake_bin(bins.path());
+    let id = "app.hylla.test.bg-self-held";
+    let held = background::claim(dir.path(), id, Duration::ZERO).expect("hold it");
+    let started = std::time::Instant::now();
+    let refused = background::claim(dir.path(), id, background::CLAIM_WAIT)
+        .err()
+        .expect("a second claim of a held id was taken");
+    assert!(refused.contains("this test process"), "{refused}");
+    let wrapped = std::panic::catch_unwind(|| background::wrap_at(&bin, dir.path(), id));
+    assert!(wrapped.is_err(), "a wrap of a held id went on");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the refusals waited {:?}",
+        started.elapsed()
+    );
+    drop(held);
+    let again = background::claim(dir.path(), id, Duration::ZERO);
+    assert!(again.is_ok(), "{:?}", again.err());
 }
