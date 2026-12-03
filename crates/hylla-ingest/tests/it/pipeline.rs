@@ -1265,6 +1265,12 @@ const FIXTURE_LINK_EDGES: &[(&str, &str, &str)] = &[
         "docs/anchors.md#More:10",
         "docs/anchors.md",
     ),
+    (
+        "a heading's anchor is made without its inline HTML, and its id names the same \
+         section; the stored title keeps the HTML",
+        "README.md#Missing:7",
+        "docs/anchors.md#<a id=\"tagged\"></a>Sub:14",
+    ),
 ];
 
 /// Each Markdown link that names a file of the artifact is one `links-to`
@@ -1273,7 +1279,8 @@ const FIXTURE_LINK_EDGES: &[(&str, &str, &str)] = &[
 /// holds not (outside), `https:` and `mailto:` (scheme), a repeated
 /// heading's `#step-1` and `#deep` inside their own sections (self), and
 /// `#nowhere` and `#gone` (anchor misses). A fragment naming an HTML anchor
-/// (`<a id>`, `<a name>`) is a hit, not a miss.
+/// (`<a id>`, `<a name>`) is a hit, not a miss, and so is a heading's anchor
+/// made with its inline HTML dropped (`#sub`).
 #[tokio::test]
 async fn markdown_links_become_links_to_edges_and_the_rest_are_counted() {
     let storage = embedding_store().await;
