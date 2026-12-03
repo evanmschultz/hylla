@@ -17,6 +17,7 @@ use hylla_runtime::core_host::{
 use hylla_runtime::one_line::OneLine;
 use hylla_sessions::serve::{Kept, ServeHook, Start, app_entry_with, main_from_with};
 
+use crate::ingest_host::{self, IngestHost};
 use crate::launch_ask::{AccountFn, Asks};
 use crate::settings_starts::RecordJob;
 
@@ -129,6 +130,11 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 /// and launches an agent of a stored type in it, as the account this process runs as; while no
 /// host runs, the ask is refused before anything is made. The handler holds no share of the host.
 ///
+/// The hook also starts the daemon's ingest host ([`crate::ingest_host`]): one pool of language
+/// servers and one runtime for the daemon's life, which first ends the recorded servers of a gone
+/// daemon on the same data root. Dropping what the daemon keeps closes the servers the pool
+/// holds, within the daemon's bound on that drop.
+///
 /// The installed app and its daemon program run this hook through [`main_from`] and
 /// [`app_entry`].
 #[must_use]
@@ -148,7 +154,8 @@ pub fn core_hook_with(limits: HostLimits) -> ServeHook {
 ///
 /// Besides the host, the hook sets the daemon's launch handler: each launch ask opens a tab and
 /// launches an agent in it while the host runs, and is refused while it does not. The handler
-/// holds no share of the host, so a host the daemon dropped is not kept alive by it.
+/// holds no share of the host, so a host the daemon dropped is not kept alive by it. It also
+/// starts the ingest host.
 #[doc(hidden)]
 #[must_use]
 pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHook {
@@ -176,9 +183,21 @@ pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHo
                 "hylla-core: a launch handler was already set; this one is not used",
             );
         }
-        let kept: Kept = Box::new(host);
+        let ingest = ingest_host::in_daemon(context.socket(), context.log_sink());
+        let kept: Kept = Box::new(CoreKept {
+            _host: host,
+            _ingest: ingest,
+        });
         Some(kept)
     })
+}
+
+/// What the core's hook gives the daemon to keep. Its fields drop in order: the core's host is
+/// told to stop, which returns at once, then the ingest host closes its language servers within
+/// its own bound.
+struct CoreKept {
+    _host: KeptHost,
+    _ingest: Option<IngestHost>,
 }
 
 /// Starts the core's host in a daemon that came in by `start`, serves `socket` and whose forks

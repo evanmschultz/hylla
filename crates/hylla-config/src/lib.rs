@@ -34,6 +34,7 @@ pub mod file_modes_test_env;
 pub mod git_identity;
 pub mod ingest;
 pub mod ingest_wait;
+pub mod language_server_mark;
 pub mod layered;
 pub mod layers;
 pub mod log_directive;
@@ -98,6 +99,7 @@ pub use ingest_wait::{
     INGEST_WAIT_DEFAULTS_TOML, INGEST_WAIT_MAX_MS, INGEST_WAIT_ROW, INGEST_WAIT_TIMEOUT_MS_KEY,
     resolve_ingest_wait,
 };
+pub use language_server_mark::LANGUAGE_SERVER_MARK_VAR;
 pub use layered::resolve_layered;
 pub use layers::{ENV_PREFIX, Layer, PinnedLeaf, hylla_env_names};
 pub use log_directive::{RUST_LOG, resolve_log_directive};

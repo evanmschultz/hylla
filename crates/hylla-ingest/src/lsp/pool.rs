@@ -25,7 +25,7 @@ use hylla_model::ArtifactRef;
 
 use crate::lsp::detect::{DetectedServer, ProjectDirs};
 use crate::lsp::session::{
-    Followed, LanguageServerSessionError, LspSessions, SessionBounds, SessionCloseFailure,
+    Followed, LanguageServerSessionError, LspSessions, MarkNext, SessionBounds, SessionCloseFailure,
 };
 use crate::source::SourceTree;
 
@@ -160,12 +160,29 @@ pub struct WarmServers {
     pub serving: bool,
 }
 
+/// What a watched pool asks before each server it starts, and tells once a
+/// set of servers runs. An owner that can die without dropping the pool marks
+/// and records its servers through this, so whoever comes after it can end
+/// them, and only them.
+pub trait ServerWatch: Send + Sync {
+    /// The one environment variable the next server is started with, beside
+    /// the environment it inherits: its name and a value made for that server
+    /// alone. `None` starts it without one.
+    fn mark(&self) -> Option<(&'static str, String)>;
+
+    /// Told each set of servers the pool starts, once their processes run and
+    /// before their handshake: each marked server's OS process id with the
+    /// value of its mark.
+    fn started(&self, servers: &[(u32, String)]);
+}
+
 /// Warm language-server sessions, one entry per [`SessionKey`]. Shared by
 /// every ingest its owner runs, so reuse spans ingests for as long as the
 /// owner holds it.
 #[derive(Default)]
 pub struct LspSessionPool {
     state: Mutex<PoolState>,
+    watch: Option<Arc<dyn ServerWatch>>,
     #[cfg(test)]
     spawned: Mutex<Vec<(u32, Utf8PathBuf)>>,
 }
@@ -175,6 +192,17 @@ impl LspSessionPool {
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// An empty pool that starts every server with the mark `watch` gives it,
+    /// and tells `watch` each set of servers it starts, from the start of their
+    /// processes, before their handshake.
+    #[must_use]
+    pub fn watched(watch: Arc<dyn ServerWatch>) -> Arc<Self> {
+        Arc::new(Self {
+            watch: Some(watch),
+            ..Self::default()
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, PoolState> {
@@ -354,6 +382,7 @@ impl LspSessionPool {
             }
             warn_close_failures(entry.close().await);
         }
+        let marking = self.watch.as_deref().map(|watch| move || watch.mark());
         let mut sessions = LspSessions::start_traced(
             source,
             workspace_root,
@@ -362,8 +391,12 @@ impl LspSessionPool {
             &bounds,
             projects,
             trace,
+            marking.as_ref().map(|next| next as MarkNext<'_>),
         )
         .await?;
+        if let Some(watch) = &self.watch {
+            watch.started(&sessions.marked_servers());
+        }
         #[cfg(test)]
         self.spawned
             .lock()
@@ -1177,5 +1210,60 @@ mod tests {
         drop(pool);
         assert!(!alive(pids[0]));
         assert!(unheld(&checkout), "{}", holders(&checkout));
+    }
+
+    /// A watch that gives each server the next numbered mark and keeps what
+    /// it is told.
+    #[derive(Default)]
+    struct Marks {
+        given: std::sync::atomic::AtomicUsize,
+        told: Mutex<Vec<Vec<(u32, String)>>>,
+    }
+
+    impl ServerWatch for Marks {
+        fn mark(&self) -> Option<(&'static str, String)> {
+            let n = self
+                .given
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(("HYLLA_TEST_POOL_MARK", format!("mark-{n}")))
+        }
+
+        fn started(&self, servers: &[(u32, String)]) {
+            self.told
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(servers.to_vec());
+        }
+    }
+
+    /// A watched pool asks its watch for a mark before each server it starts,
+    /// and tells it each server once, with its pid and that mark; a reuse
+    /// starts nothing, asks nothing and tells nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_watched_pool_marks_and_names_each_server_it_starts_once() {
+        let (_dir, _base_dir, root, base) = two_branch_repo();
+        let marks = Arc::new(Marks::default());
+        let pool = LspSessionPool::watched(Arc::clone(&marks) as Arc<dyn ServerWatch>);
+        let policy = keep(Duration::from_secs(60), 4);
+        let first = lease(&pool, &root, &base, "main", policy).await;
+        let pids = first.server_pids();
+        first.release().await;
+        let again = lease(&pool, &root, &base, "main", policy).await;
+        assert!(again.reused());
+        again.release().await;
+
+        let told = marks
+            .told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let expected: Vec<(u32, String)> = pids
+            .iter()
+            .enumerate()
+            .map(|(n, &pid)| (pid, format!("mark-{n}")))
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(told, vec![expected]);
+        assert!(pool.close_root(&root).await.is_empty());
     }
 }

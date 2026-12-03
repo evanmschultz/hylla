@@ -3862,10 +3862,15 @@ name = "hylla-core"
 version = "0.0.17"
 dependencies = [
  "hylla-config",
+ "hylla-ingest",
  "hylla-runtime",
  "hylla-sessions",
  "hylla-settings",
+ "libc",
+ "serde",
+ "serde_json",
  "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]
