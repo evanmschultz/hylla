@@ -6,6 +6,7 @@ mod commit;
 mod conclude;
 mod cut;
 mod land;
+mod lane_lock;
 mod log;
 mod prepare;
 mod release;
