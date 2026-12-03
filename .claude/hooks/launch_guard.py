@@ -1,5 +1,6 @@
 """Refuse Bash commands that bring an app to the front, run an app's program from a shell,
-install graphify's git hooks, reach the developer's simulators, or change worktrees by hand.
+install graphify's git hooks, reach the developer's simulators, change worktrees by hand, or run
+pnpm at a checkout's root.
 
 A CONVENIENCE FOR AGENTS, LIKE signal_guard.py, NOT A BOUNDARY: it catches the slip an agent
 makes. It runs only for agents' tool calls; the developer's own shell never runs it. Each rule
@@ -35,6 +36,15 @@ comes from what the command does:
   `-c`, `--git-dir` and the rest) are read wherever worktrunk or git read them. Any other
   subcommand, an alias among them, is refused. Words handed in by `xargs` are refused unless the
   written words already make a `list` or `show`.
+- pnpm runs in its package folder: a `pnpm` command (also `corepack pnpm`) whose project is a
+  checkout's root. pnpm takes as its project the nearest folder, from where it runs up, that
+  holds a `package.json`. The root holds one only so that corepack picks the pinned pnpm; it is
+  no pnpm workspace, so pnpm writes a stray `pnpm-lock.yaml` and `node_modules` there. A
+  checkout's root is a folder holding `.git` (a folder in the main checkout, a file in a lane);
+  one that also holds `pnpm-workspace.yaml` is a workspace, and passes. Where pnpm runs is
+  read from the hook's working directory, an earlier `cd` or `pushd` on the same line, and
+  `--dir`, `-C` or `--prefix`. `pnpm --version`, `-v`, `--help`, `-h` and `pnpm help` only
+  print, and pass.
 
 A word is judged where the shell runs it: in command position, behind launchers (`env`, `exec`,
 `nohup`, `timeout`, `caffeinate`, `arch`, `xargs` and the like), inside `( )`, `$(...)`,
@@ -59,6 +69,10 @@ WHAT IT DOES NOT SEE:
   `launchctl submit`, and graphify's other install commands (`graphify claude install` and the
   rest);
 - a build that runs on a simulator, such as `xcodebuild -destination 'name=iPhone 17 Pro'`;
+- where pnpm runs, when a `cd`, `pushd` or `--dir` target is built at run time (`$X`, a
+  substitution, a glob) or is `cd -`: that pnpm passes, as a word built at run time passes the
+  other rules. A `cd` inside `( ... )` is read as lasting past the `)`, a substitution's pnpm
+  is judged from where the line began, and `env -C` is not followed;
 - a git alias that runs `worktree` (`git -c alias.w=worktree w add`, or one in a config file),
   `git worktree` spelled through a variable, and worktrunk started as `git wt` or under
   another name.
@@ -76,7 +90,7 @@ from shell_words import (HEREDOC_MARK, SUBST, _body_substitutions, _cut_heredocs
 
 MAX_DEPTH = 6
 # Only a command holding one of these words can break a rule; every other command leaves at once.
-TRIGGER = re.compile(r"(?<![\w-])(?:open|simctl|graphify|wt|worktree)(?![\w-])|\.app/")
+TRIGGER = re.compile(r"(?<![\w-])(?:open|simctl|graphify|wt|worktree|pnpm)(?![\w-])|\.app/")
 BUNDLE_PROGRAM = ".app/contents/macos/"
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "mksh", "yash"})
@@ -131,6 +145,16 @@ GIT_VALUES = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "
                         "--super-prefix", "--list-cmds"})
 HELP = frozenset({"-h", "--help"})
 
+# The commands that move the shell, so a later pnpm is judged from where it lands.
+MOVERS = frozenset({"cd", "pushd"})
+GLOB_CHARS = re.compile(r"[*?\[]")
+# pnpm's options that name the folder it runs in.
+PNPM_DIR_OPTIONS = frozenset({"-C", "--dir", "--prefix"})
+# pnpm's options that only print, given with no command.
+PNPM_ONLY_PRINTS = frozenset({"-v", "--version", "-h", "--help"})
+# The files pnpm reads as a project's manifest.
+MANIFESTS = ("package.json", "package.yaml", "package.json5")
+
 OWN_SIMULATOR = ("Create your own (`xcrun simctl create <name> <device type> <runtime>`) and pass "
                  "its UDID.")
 REFUSED_OPEN = ("Refused: `open` without `-g` brings what it opens to the front, over the "
@@ -164,6 +188,9 @@ REFUSED_WORKTREE = ("Refused: `{command}` changes worktrees, branches or worktru
                     "approves worktrunk's hooks (`wt config approvals add`). `wt list`, `wt "
                     "config show`, `wt config approvals list`, `git worktree list` and `--help` "
                     "pass.")
+REFUSED_PNPM = ("Refused: pnpm at a checkout's root writes a stray pnpm-lock.yaml there (rule: "
+                "pnpm runs in its package folder). Run it in the package folder: "
+                "`pnpm --dir app <the same arguments>` (or `mobile`), or `cd app` first.")
 UNJUDGED_FIX = "Write the command plainly, or report the fault on your card."
 
 
@@ -174,7 +201,7 @@ def refusal(command: str, cwd: str) -> str | None:
     if not (any(TRIGGER.search(_plain(t)) for t in texts) or ".app/" in cwd.casefold()):
         return None
     for text in texts:
-        why = _judge(text, cwd, 0, {})
+        why = _judge(text, cwd, 0, {}, cwd)
         if why:
             return why
     return None
@@ -192,12 +219,13 @@ def _program(word: str) -> str:
     return os.path.basename(word[1:] if word.startswith("=") and len(word) > 1 else word).casefold()
 
 
-def _judge(text: str, cwd: str, depth: int, heredocs: dict) -> str | None:
+def _judge(text: str, cwd: str, depth: int, heredocs: dict, here: str) -> str | None:
+    """`here` is where the shell stands, moved by each `cd`; "" when it cannot be read."""
     if depth > MAX_DEPTH:
         return REFUSED_DEEP.format(depth=MAX_DEPTH)
     masked, bodies = _mask_substitutions(_prerender(_cut_heredocs(text, heredocs)))
     for body in bodies:
-        why = _judge(body, cwd, depth + 1, heredocs)
+        why = _judge(body, cwd, depth + 1, heredocs, here)
         if why:
             return why
     cursor = 0
@@ -209,9 +237,10 @@ def _judge(text: str, cwd: str, depth: int, heredocs: dict) -> str | None:
         if tokens is None:
             return REFUSED_UNSPLIT
         for n, group in enumerate(_groups(tokens)):
-            why = _judge_words(group, cwd, depth, heredocs, piped and n == 0)
+            why = _judge_words(group, cwd, depth, heredocs, here, piped and n == 0)
             if why:
                 return why
+            here = _moved(group, here)
     return None
 
 
@@ -282,7 +311,7 @@ def _command(words: list[str]):
     return None, False
 
 
-def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict,
+def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict, here: str,
                  piped: bool = False) -> str | None:
     """Why one command's words break a rule, the text it hands to a shell included, or None.
     `piped` says the command reads a pipe on its standard input."""
@@ -294,7 +323,7 @@ def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict,
     if piped and _reads_stdin(name, args):
         return REFUSED_PIPED.format(name=name)
     for text in _handed_text(words, name, args, heredocs):
-        why = _judge(text, cwd, depth + 1, heredocs)
+        why = _judge(text, cwd, depth + 1, heredocs, here)
         if why:
             return why
     if name in ("find", "gfind", "bfs"):
@@ -302,7 +331,7 @@ def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict,
             if a in EXEC_ARGS:
                 sub = args[j + 1:]
                 end = next((m for m, x in enumerate(sub) if x in (";", "+")), len(sub))
-                why = _judge_words(sub[:end], cwd, depth + 1, heredocs)
+                why = _judge_words(sub[:end], cwd, depth + 1, heredocs, here)
                 if why:
                     return why
     if name == "open":
@@ -321,6 +350,66 @@ def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict,
         return _wt_refusal(args, fed)
     if name == "git":
         return _git_worktree_refusal(args, fed)
+    pnpm = args if name == "pnpm" else args[1:] if name == "corepack" and args[:1] == ["pnpm"] \
+        else None
+    if pnpm is not None:
+        return _pnpm_refusal(pnpm, here)
+    return None
+
+
+def _landed(target: str, here: str) -> str:
+    """The folder `target` names, judged from `here`; "" when it cannot be read."""
+    if not target or target == "-" or "$" in target or SUBST in target \
+            or GLOB_CHARS.search(target):
+        return ""
+    target = os.path.expanduser(target)
+    if not os.path.isabs(target):
+        if not here:
+            return ""
+        target = os.path.join(here, target)
+    return os.path.normpath(target)
+
+
+def _moved(words: list[str], here: str) -> str:
+    """Where the shell stands after one command: moved by `cd` or `pushd`, else `here`."""
+    k, _ = _command(words)
+    if k is None or _program(words[k]) not in MOVERS:
+        return here
+    targets = [w for w in words[k + 1:] if w == "-" or not w.startswith("-")]
+    return _landed(targets[0] if targets else "~", here)
+
+
+def _pnpm_refusal(args: list[str], here: str) -> str | None:
+    """Why a pnpm command is refused: its project is a checkout's root that is no workspace."""
+    folder, operands, prints, i = here, [], False, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        name, eq, value = a.partition("=")
+        if name in PNPM_DIR_OPTIONS:
+            target = value if eq else (args[i + 1] if i + 1 < len(args) else "")
+            folder = _landed(target, here)
+            i += 1 if eq else 2
+            continue
+        if a.startswith("-C") and len(a) > 2:
+            folder = _landed(a[2:], here)
+        elif a in PNPM_ONLY_PRINTS:
+            prints = True
+        elif not a.startswith("-"):
+            operands.append(a)
+        i += 1
+    if (prints and not operands) or operands[:1] == ["help"] or not folder:
+        return None
+    project = folder
+    while not any(os.path.isfile(os.path.join(project, m)) for m in MANIFESTS):
+        parent = os.path.dirname(project)
+        if parent == project:
+            return None
+        project = parent
+    if os.path.exists(os.path.join(project, ".git")) \
+            and not os.path.exists(os.path.join(project, "pnpm-workspace.yaml")):
+        return REFUSED_PNPM
     return None
 
 
