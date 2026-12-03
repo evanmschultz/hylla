@@ -23,6 +23,7 @@ import {
 import { IngestLauncher } from "./IngestLauncher";
 import { NodeDetailPanel } from "./NodeDetailPanel";
 import { SearchPane } from "./SearchPane";
+import { detailPanelShown } from "./stage";
 import { type GraphRead, useGraphStore } from "./store";
 import { buildGraphChunked, type HyllaGraph } from "./toGraphology";
 import { type SelectedFoldControl, useFold } from "./useFold";
@@ -284,11 +285,37 @@ function GraphBody({
   const droppedEdges = graph?.getAttribute("droppedEdges") ?? 0;
 
   if (paneLayout === "flow") {
+    // The flow is a drawing of boxes a person clicks, so the info box never
+    // lies over it: it takes a room of its own beside the flow (below it where
+    // it is a sheet). The flow keeps its camera when the room opens, so a box
+    // that lay where the room now is falls outside the flow's edge until the
+    // flow is moved. The panel places itself over this frame's edge, which is
+    // where the room is.
+    // A closed box leaves no room. The phone's sheet is 45% high; the narrow
+    // band's is at most that, and the room is kept at 45% so the drawing does
+    // not refit while the detail loads.
+    const room = !detailPanelShown(selection)
+      ? "none"
+      : layout.sheet
+        ? "bottom"
+        : "side";
+    const roomClass =
+      room === "side"
+        ? "h-full w-80 shrink-0"
+        : room === "bottom"
+          ? "h-[45%] w-full shrink-0"
+          : "";
     return (
-      <div className="relative flex h-full w-full overflow-hidden">
+      <div
+        className={`relative flex h-full w-full overflow-hidden ${
+          layout.sheet ? "flex-col" : "flex-row"
+        }`}
+        data-testid="graph-flow-frame"
+        data-detail-room={room}
+      >
         <div
           ref={flowRootRef}
-          className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           data-testid="graph-flow-root"
         >
           <CodeFlowPane touch={layout.band === "phone" || isPhoneBuild()} />
@@ -298,11 +325,13 @@ function GraphBody({
         <InHost part="search">
           <SearchPane inBar={framed} />
         </InHost>
-        <NodeDetailPanel
-          selectedFold={NO_FOLD}
-          returnFocusTo={flowElement}
-          flow
-        />
+        <div className={roomClass} data-testid="graph-flow-detail-room">
+          <NodeDetailPanel
+            selectedFold={NO_FOLD}
+            returnFocusTo={flowElement}
+            flow
+          />
+        </div>
       </div>
     );
   }

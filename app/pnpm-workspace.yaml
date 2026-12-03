@@ -2,12 +2,6 @@
 updateNotifier: false
 minimumReleaseAge: 4320
 minimumReleaseAgeStrict: true
-# WHY: a named security patch taken before its 72 hours (card 6f52b2fe-6078-44d8-9591-849f3eebba84):
-# cross-spawn 7.1.2 closes GHSA-ghv9-86vm-4v8m, which turned the gate red the
-# hour it was published. Remove this exception once 7.1.2 is 72 hours old
-# (2026-12-02); the override below stays.
-minimumReleaseAgeExclude:
-  - cross-spawn@7.1.2
 overrides:
   # WHY: GHSA-866g-f22w-33x8 is fixed from 4.0.33. Five @ai-sdk providers pin
   # 4.0.30 exactly, so nothing reaches the fix without this. 4.0.52 is the

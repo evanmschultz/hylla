@@ -322,6 +322,17 @@ mod tests {
         assert_eq!(open("NEW."), "NEW.snapshot_end IS NULL");
     }
 
+    /// Tests that write their own SQL take the open and closed tests from the
+    /// test-support rows module; it must spell them as this home does.
+    #[test]
+    fn the_test_support_window_tests_match_this_home() {
+        use hylla_test_support::rows::{closed_sql, open_sql};
+        assert_eq!(open_sql(""), window_open!());
+        assert_eq!(open_sql("NEW."), open("NEW."));
+        assert_eq!(closed_sql(""), window_closed!());
+        assert_eq!(closed_sql("later."), window_closed!("later."));
+    }
+
     #[test]
     fn head_reads_the_open_row() {
         assert_eq!(
