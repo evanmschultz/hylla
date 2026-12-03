@@ -510,6 +510,77 @@ mod tests {
         assert_eq!(stored.enrichment.expect("enrichment").review_pass, 2);
     }
 
+    /// The developer's rule: no summary and no summary vector lands on a lock
+    /// file or a package it pins, whatever text the node carries.
+    #[tokio::test]
+    async fn a_lock_file_or_package_summary_is_refused_and_writes_nothing() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let nodes: Vec<Node> = [
+            ("Cargo.lock", "build.Lockfile.Cargo"),
+            ("deps-package/cargo/serde@1.0.0", "deps.Package.cargo"),
+        ]
+        .into_iter()
+        .map(|(segment, kind)| {
+            let mut node = node(&artifact, segment, kind, 1);
+            node.core.content = Some("name = \"serde\"".into());
+            node
+        })
+        .collect();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: nodes.clone(),
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply fixture");
+
+        let outcomes = submit_summaries(
+            &storage,
+            &fixture_policy(),
+            &embedder(),
+            &scope,
+            nodes
+                .iter()
+                .map(|n| submission(n.core.id.clone()))
+                .collect(),
+        )
+        .await;
+
+        let ids: Vec<NodeId> = nodes.iter().map(|n| n.core.id.clone()).collect();
+        for (outcome, node) in outcomes.iter().zip(&nodes) {
+            let kind = node.core.kind.as_str();
+            assert!(
+                matches!(
+                    outcome,
+                    SubmitOutcome::Rejected {
+                        error: HandlerError::TargetIneligible {
+                            reason: crate::policy::IneligibleReason::GraphOnly,
+                            ..
+                        },
+                        ..
+                    }
+                ),
+                "{kind}: {outcome:?}"
+            );
+            let stored = storage
+                .get_node(&scope, &node.core.id)
+                .await
+                .expect("get_node");
+            assert!(stored.enrichment.is_none(), "{kind}: no summary is written");
+        }
+        assert_eq!(outcomes.len(), nodes.len());
+        let vectors = hylla_storage::Storage::vector(&storage)
+            .expect("vector capability")
+            .vectors_open_at(&scope, &ids, Snapshot::new(1))
+            .await
+            .expect("open vectors");
+        assert!(vectors.is_empty(), "no vector is written: {vectors:?}");
+    }
+
     /// One batch, one real SQLite store: an ineligible TARGET is a
     /// typed refusal that writes nothing, while a legitimate contentless
     /// `doc.Doc` sibling in the SAME batch is accepted.
