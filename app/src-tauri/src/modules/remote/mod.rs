@@ -32,6 +32,8 @@ pub use requests::{
 };
 pub(crate) use rpc::terminal_ended;
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
+#[cfg(test)]
+pub(crate) use server::ParkSeen;
 pub use server::{
     declared_expiry_recheck, start_if_declared, start_unbound_if_declared, RemoteError,
     RemoteServer, ALSO_BIND_KEY, BIND_KEY, EXPIRY_RECHECK_KEY, FAILED_AUTHS_KEY,

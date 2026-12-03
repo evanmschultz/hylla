@@ -3707,6 +3707,15 @@ mod remote_host_tests {
         let (phone, _) = verdict(Phone::try_pair(&parsed(&view), key.clone(), "/ws").await).await;
         drop(phone.expect("an admitted phone"));
 
+        let mut seen = host
+            .server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .map(remote::RemoteServer::park_seen)
+            .expect("the server is running");
+
         host.set_paused(true).await.expect("paused");
         let dial = tokio::spawn({
             let key = key.clone();
@@ -3715,15 +3724,28 @@ mod remote_host_tests {
                 (outcome, std::time::Instant::now())
             }
         });
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        // The test's own patience for the dial to reach the hold, not a bound under test.
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            seen.wait_for(|s| *s == Some(remote::ParkSeen::Waiting)),
+        )
+        .await
+        .expect("the dial is held within 10 s")
+        .expect("the server is running");
         let resumed_at = std::time::Instant::now();
         host.set_paused(false).await.expect("resumed");
         let (outcome, admitted_at) = dial.await.expect("the dial ends");
-        let took = admitted_at.duration_since(resumed_at);
-        eprintln!("MEASURED resume-to-admitted: {took:?}");
+        eprintln!(
+            "MEASURED resume-to-admitted: {:?}",
+            admitted_at.duration_since(resumed_at)
+        );
 
-        assert_eq!(outcome, Auth::Admitted);
-        assert!(took < Duration::from_millis(500), "took {took:?}");
+        // The held dial itself is let in, woken by the Resume: the bound never ran out,
+        // and no second dial was made.
+        assert_eq!(
+            (outcome, *seen.borrow()),
+            (Auth::Admitted, Some(remote::ParkSeen::LetInByResume))
+        );
     }
 
     /// Enrolment says who MAY connect; only this says who IS connected. Driven
