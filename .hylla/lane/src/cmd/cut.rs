@@ -6,6 +6,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::cmd::land::only_clean_merges;
 use crate::cmd::{refuse_busy, refuse_open, refuse_unreachable};
+use crate::lane_lock::hold_or_fail;
 use crate::lanes::{Here, Lane, Repo, canonical, owner_of, set_owner};
 use crate::machine::{BUILD_FILE, BUILD_PREFIX};
 use crate::name::{BranchName, SessionName};
@@ -99,6 +100,7 @@ fn switch_slot(lane: &Lane, branch: &str, base: &str) -> Result<()> {
         return Err(Refusal::GateOrMain.into());
     }
     let git = lane.git();
+    let _hold = hold_or_fail(&git, &lane.path, "cut --slot")?;
     refuse_busy(&git)?;
     if !git.is_clean(true)? {
         return Err(Refusal::Dirty {

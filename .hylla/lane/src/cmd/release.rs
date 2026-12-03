@@ -4,6 +4,7 @@
 use camino::Utf8Path;
 
 use crate::cmd::{refuse_busy, refuse_open, refuse_unreachable};
+use crate::lane_lock::hold_or_fail;
 use crate::lanes::{Here, Repo, clear_owner, owner_of};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
@@ -20,6 +21,8 @@ pub fn run(cwd: &Utf8Path, name: &str, path: &Utf8Path) -> Result<Done> {
         return Err(Refusal::GateOrMain.into());
     }
     let git = lane.git();
+    // Held until the lane is gone, so no other lane command writes in it meanwhile.
+    let _hold = hold_or_fail(&git, &lane.path, "release")?;
     refuse_busy(&git)?;
     // Untracked files count: worktrunk removes them with the worktree.
     if !git.is_clean(true)? {

@@ -1120,14 +1120,27 @@ fn after_merge(here: &Here, main: &Utf8Path, merge: &str, landed: &str, kept: Ke
     }
     for (path, outcome) in &outcomes {
         if !matches!(outcome, Outcome::Merged | Outcome::Current) && path != main {
-            println!(
-                "{path} rules not installed: not synced; after lane sync, run: {}",
-                install_line(main, path)
-            );
+            println!("{}", not_installed(main, path, outcome));
             done = Done::Partial;
         }
     }
     done
+}
+
+/// The line for a lane other than main that the sync after a landing left without the rules. A
+/// lane that merged but whose index or files do not match, or could not be checked against, its
+/// new head gets no `lane sync` advice: a later sync finds it current and never names it again.
+fn not_installed(main: &Utf8Path, path: &Utf8Path, outcome: &Outcome) -> String {
+    let install = install_line(main, path);
+    match outcome {
+        Outcome::Mismatch(_) => format!(
+            "{path} rules not installed: it merged, but its index or files do not match its new head; an orch must look before any commit there, and once the lane matches its head, run: {install}"
+        ),
+        Outcome::Unchecked(_) => format!(
+            "{path} rules not installed: it merged, but whether its index and files match its new head could not be checked; an orch must look before any commit there, and once the lane matches its head, run: {install}"
+        ),
+        _ => format!("{path} rules not installed: not synced; after lane sync, run: {install}"),
+    }
 }
 
 /// The last step after a merge: frees the build output of the lane that landed, as
