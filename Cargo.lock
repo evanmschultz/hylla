@@ -3270,6 +3270,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-stand-ins"
+version = "0.0.17"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hylla-storage"
 version = "0.0.17"
 dependencies = [

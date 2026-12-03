@@ -1,0 +1,20 @@
+[package]
+name = "hylla-stand-ins"
+description = "Stand-in programs other crates' tests start: scripted agents, a recording language server, a refusing board MCP server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Only std and serde_json, so a cold build of the stand-ins takes seconds. hylla-test-support builds
+# these programs by this manifest for the tests that start them (`STAND_INS` there).
+[dependencies]
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
