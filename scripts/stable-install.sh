@@ -13,7 +13,7 @@
 # on the terminal how many there are, their size, and the command that removes them.
 # A program-only install, and an install whose clean-up stops, keep this install's backup.
 #
-#   scripts/stable-install.sh <signed Hylla.app> <signed hylla> <log> <post-sign receipt> <team>
+#   scripts/stable-install.sh <new Hylla.app> <new hylla program> <log file, or ""> <release receipt> <expected team>
 #   scripts/stable-install.sh --recover
 #   scripts/stable-install.sh --clean-only [--offer-unmarked]
 #
@@ -27,12 +27,24 @@
 # --offer-unmarked then offers nothing either, since an unmarked folder is offered only when it is
 # older than a kept backup.
 #
+# THE LOG. The third word names an install's log file. An empty word ("") puts the log at
+# $HOME/Library/Logs/Hylla/stable-install/<install id>.log, where macOS apps keep their logs: outside
+# the repository and the build volume, and kept through a restart. The install makes that folder
+# with mode 700 when it is missing. Once an install holds the lock, and has found no unfinished
+# install and its inputs in place, it removes, from that one folder only, the regular files named
+# <install id>.log last written (their modification time) more than LOG_KEEP_DAYS days ago, and
+# names each in its log. A run that stops before then removes no log. It never removes another
+# file, a sub-folder, a link or what a link names, or anything outside that folder. Only the log
+# folder itself is checked: when it is a link, or not a folder, the install stops with 2 before any
+# step. The folders above it are not checked, so a link among them is followed. One line on the
+# terminal (standard error, as every line for a person) says where the log is.
+#
 # HYLLA_STABLE_BACKUPS_DIR names the backups folder. Unset or empty means $HOME/HyllaBackups. When
 # set it must be an absolute path to an existing real folder that is not a link; anything else is
 # refused before any step.
 #
-# Exit codes: 0 done; 2 nothing done (bad input, backups folder or install id); 3 the app did not
-# quit or came back; 4 backup failed, or a check of it could not be trusted, old app reopened; 5
+# Exit codes: 0 done; 2 nothing done (bad input, backups folder, log folder or install id); 3 the
+# app did not quit or came back; 4 backup failed, or a check of it could not be trusted, old app reopened; 5
 # the new parts could not be staged, nothing swapped, old app reopened; 6 the swap failed and the
 # old parts were put back, or an earlier install is unfinished (run --recover), or --recover could
 # not finish, or the release is in place and its stage folders are not as recorded or could not
@@ -315,6 +327,11 @@ LIVE_SHRINK_ANY="board_embed_queue board_embed_pass enrichment_claims node_embed
 # fewer rows only when the live schema version is higher than the copy's.
 LIVE_SHRINK_ON_MIGRATION="settings agent_routes unit_kind_rules unit_language_rules lsp_servers"
 
+# THE LOG above: the folder under HOME for the logs an empty log word asks for, and how many days
+# an old log of that folder is kept.
+LOG_SUBDIR=Library/Logs/Hylla/stable-install
+LOG_KEEP_DAYS=30
+
 MARKER_NAME=.hylla-install-marker
 COMPLETE_NAME=.hylla-install-complete
 # Beside the marker of a backup whose install's live check proved damage in a database (LIVE
@@ -399,6 +416,61 @@ ask_app() {
 }
 
 present() { test -e "$1" || test -L "$1"; }
+
+# log_place <log word>: sets LOG_DIR, and LOG (absolute, because the clean-up later works from
+# inside the backups folder). An empty word means LOG_DIR/<install id>.log, so INSTALL_ID must be
+# set. Refuses, with WHY, a log folder that is a link or not a folder, because log_sweep removes
+# files in it.
+log_place() {
+  case "${HOME:-}" in
+    /*) ;;
+    *) WHY="HOME is not an absolute path"; return 1 ;;
+  esac
+  LOG_DIR="$HOME/$LOG_SUBDIR"
+  if test -z "$1" && ! present "$LOG_DIR"; then
+    mkdir -p -- "${LOG_DIR%/*}" && { mkdir -m 700 -- "$LOG_DIR" 2>/dev/null || present "$LOG_DIR"; } ||
+      { WHY="cannot make the log folder $LOG_DIR"; return 1; }
+  fi
+  if test -L "$LOG_DIR"; then WHY="the log folder $LOG_DIR is a link"; return 1; fi
+  if present "$LOG_DIR" && ! test -d "$LOG_DIR"; then WHY="the log folder $LOG_DIR is not a folder"; return 1; fi
+  case "$1" in
+    '') LOG="$LOG_DIR/$INSTALL_ID.log" ;;
+    /*) LOG="$1" ;;
+    *) LOG="$PWD/$1" ;;
+  esac
+}
+
+# Removes from LOG_DIR the regular files named <install id>.log last written (their modification
+# time) more than LOG_KEEP_DAYS days ago, and says each in the log. Perl lstats LOG_DIR, opens it,
+# and goes on only when the open folder is the one lstat saw (same device and inode); then it works
+# inside the open folder by relative names, so a folder swapped for a link after that check is not
+# followed. lstat never follows a link, and a folder or a link is no regular file, so neither goes.
+# The folders above LOG_DIR are not checked.
+log_sweep() {
+  local gone rc=0 n
+  test -d "$LOG_DIR" && ! test -L "$LOG_DIR" || return 0
+  gone=$(/usr/bin/perl -e '
+    use strict; use warnings;
+    my ($dir, $days) = @ARGV;
+    my @l = lstat($dir) or exit 3;
+    -d _ or exit 3;
+    opendir(my $d, $dir) or exit 3;
+    my @h = stat($d) or exit 3;
+    $h[0] == $l[0] && $h[1] == $l[1] or exit 3;
+    chdir($d) or exit 3;
+    my $cut = time - $days * 86400; my $rc = 0;
+    for my $n (readdir $d) {
+      next unless $n =~ /\A[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\.log\z/;
+      my @st = lstat($n) or next;
+      -f _ && $st[9] < $cut or next;
+      if (unlink $n) { print "$n\n" } else { $rc = 1 }
+    }
+    exit $rc;
+  ' "$LOG_DIR" "$LOG_KEEP_DAYS") || rc=$?
+  while IFS= read -r n; do test -n "$n" && say "Removed an old log: $n"; done <<< "$gone"
+  test "$rc" = 0 || say "Could not remove every old log in $LOG_DIR (perl exit $rc)"
+  return "$rc"
+}
 
 # Sets BACKUPS (as given) and BACKUPS_REAL (resolved). Only an install makes the default folder
 # when it is missing; a set variable must already name a real folder.
@@ -1853,14 +1925,14 @@ install_main() {
   NEW_APP="$1"
   NEW_CLI="$2"
   if ! backups_dir_resolve install; then echo "ABORT: $WHY; nothing done" >&2; exit 2; fi
-  # Absolute, because the clean-up later works from inside the backups folder.
-  case "$3" in
-    /*) LOG="$3" ;;
-    *) LOG="$PWD/$3" ;;
-  esac
+  # The install id names the default log, so it is made before the log.
+  INSTALL_ID="$(uuidgen 2>/dev/null)"
+  if ! [[ $INSTALL_ID =~ $ID_RE ]]; then echo "ABORT: cannot make an install id; nothing done" >&2; exit 2; fi
+  if ! log_place "$3"; then echo "ABORT: $WHY; nothing done" >&2; exit 2; fi
 
   # Every later failure is reported through the log, so a log that cannot be written stops here.
   touch "$LOG" || { echo "cannot write the log file $LOG" >&2; exit 2; }
+  printf 'The log of this install: %s\n' "$LOG" >&2
   # Retain exclusive ownership from recovery checks and planning through reopen.
   if ! lock_take; then
     say "ABORT: $WHY; nothing done"
@@ -1873,14 +1945,15 @@ install_main() {
   if present "$JOURNAL" || present "$STATE/.install-reopen"; then
     say 'Unfinished install: use --recover (no release inputs needed)'; exit 6
   fi
-  INSTALL_ID="$(uuidgen 2>/dev/null)"
-  if ! [[ $INSTALL_ID =~ $ID_RE ]]; then say "ABORT: cannot make an install id; nothing done"; exit 2; fi
   test -d "$NEW_APP" || { say "ABORT: new app missing"; exit 2; }
   test -f "$NEW_CLI" && test -x "$NEW_CLI" || { say "ABORT: new program missing"; exit 2; }
   test -d "$DATA" || { say "ABORT: data folder missing"; exit 2; }
   for n in $DBS; do
     test -f "$DATA/$n" || { say "ABORT: database missing: $n; nothing done"; exit 2; }
   done
+  # Under the lock and after the checks above, so a run they stop removes no old log, and no two
+  # runs sweep at once. A sweep that removes less than it should changes no step of the install.
+  log_sweep || :
   installed="$STATE/installed-release.json"
   old_cli_src=$src; old_mac_src=$src
   if present "$installed"; then
@@ -2097,7 +2170,7 @@ install_main() {
 }
 
 usage() {
-  echo "usage: $0 <new Hylla.app> <new hylla program> <log file> <release receipt> <expected team>" >&2
+  echo "usage: $0 <new Hylla.app> <new hylla program> <log file, or \"\"> <release receipt> <expected team>" >&2
   echo "       $0 --recover" >&2
   echo "       $0 --clean-only [--offer-unmarked]" >&2
 }

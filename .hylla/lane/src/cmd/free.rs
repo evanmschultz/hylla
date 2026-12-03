@@ -5,6 +5,7 @@ use camino::Utf8Path;
 
 use crate::cmd::land::only_clean_merges;
 use crate::free::{POLICY, RealEdge, Scope, free_lane};
+use crate::lane_lock::hold_or_fail;
 use crate::lanes::{Here, Repo};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
@@ -20,6 +21,7 @@ pub fn run(cwd: &Utf8Path, name: &str, path: &Utf8Path) -> Result<Done> {
         return Err(Refusal::FreeGateOrMain.into());
     }
     let git = lane.git();
+    let _hold = hold_or_fail(&git, &lane.path, "free")?;
     // Untracked files count, as for lane release: what is not committed has not landed.
     if !git.is_clean(true)? {
         return Err(Refusal::Dirty {

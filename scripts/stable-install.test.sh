@@ -3470,6 +3470,180 @@ t_k_live_failed_query_on_the_backup_copy_holds_nothing() (
   want_out "BACKUP NOT HELD: the check could not judge the data, so the next passed install removes this backup: $BK/stable-$S1"
 )
 
+
+# ---- M: the install's log ----
+
+# fake_home: HOME is a folder of this test's own, never the person's.
+fake_home() {
+  export HOME="$CASE/home"
+  case "$HOME" in
+    "$ROOT"/?*) ;;
+    *) echo "REFUSING: HOME is outside $ROOT"; exit 99 ;;
+  esac
+  mkdir -p -- "$HOME" || exit 99
+  LOGS="$HOME/Library/Logs/Hylla/stable-install"
+}
+
+# aged <path> <days>: the path, or the link itself, was last written (its modification time) that
+# many days ago.
+aged() { touch -h -t "$(command date -v-"$2"d +%Y%m%d%H%M.%S)" -- "$1" || fail "aged $1"; }
+
+# run_install_logged <log word>: run_install with that word as the log. Standard error goes to OUT
+# and standard output to STDOUT, so a test can see that the line naming the log is on standard
+# error. The signing stand-in writes to standard output, so STDOUT is not empty.
+run_install_logged() {
+  guard
+  RC=0
+  STDOUT="$CASE/stdout"
+  (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$1" "$CASE/release.json" "$team") </dev/null > "$STDOUT" 2> "$OUT" || RC=$?
+}
+want_log_line_on_stderr() { ! grep -qF 'The log of this install' "$STDOUT" || fail 'standard output names the log'; }
+
+# The name of every own-named log in the log folder, one a line.
+own_logs() {
+  local p
+  for p in "$LOGS"/*.log; do
+    present "$p" || continue
+    [[ ${p##*/} =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\.log$ ]] && printf '%s\n' "${p##*/}"
+  done
+}
+
+# With an empty log word the log goes to ~/Library/Logs/Hylla/stable-install/<install id>.log, in
+# a folder made with mode 700, and one line on standard error says where. A log of its own name
+# last written 31 days ago goes once the install holds the lock.
+t_m_empty_log_word_logs_under_library_logs() (
+  setup
+  fake_home
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  mkdir -p -- "${LOGS%/*}" && mkdir -m 700 -- "$LOGS" || fail mkdir
+  printf 'old\n' > "$LOGS/$ID9.log"; aged "$LOGS/$ID9.log" 31
+  run_install_logged ''
+  want_rc "$RC" 0
+  test "$(stat -f %Lp -- "$LOGS")" = 700 || fail "the log folder's mode is $(stat -f %Lp -- "$LOGS")"
+  want_gone "$LOGS/$ID9.log"
+  local names
+  names="$(own_logs)"
+  test "$(printf '%s\n' "$names" | grep -c .)" = 1 || fail "the log folder holds [$names], wanted one log"
+  grep -qF "LIVE CHECK PASSED" "$LOGS/$names" || fail 'the log does not hold the install'
+  grep -qF "Removed an old log: $ID9.log" "$LOGS/$names" || fail 'the log does not name the removed old log'
+  test "$(grep -c "^The log of this install: $LOGS/$names$" "$OUT")" = 1 || fail 'the terminal does not say where the log is, once'
+  want_log_line_on_stderr
+  want_gone "$CASE/install.log"
+)
+
+# The log folder is made with mode 700 even when the folders above it are missing.
+t_m_log_folder_is_made_with_mode_700() (
+  setup
+  fake_home
+  INSTALL_ID=$ID1
+  log_place '' || fail "log_place refused: $WHY"
+  test "$LOG" = "$LOGS/$ID1.log" || fail "the log is $LOG"
+  test -d "$LOGS" && ! test -L "$LOGS" || fail 'no log folder'
+  test "$(stat -f %Lp -- "$LOGS")" = 700 || fail "the log folder's mode is $(stat -f %Lp -- "$LOGS")"
+)
+
+# The sweep removes, in the log folder only, regular files of its own log name last written (their
+# modification time) more than 30 days ago. It never removes a foreign file, a sub-folder, a link or what a link names, or
+# anything outside the folder.
+t_m_sweep_removes_only_its_own_old_logs() (
+  setup
+  fake_home
+  local lower=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+  mkdir -p -- "$LOGS/sub" "$CASE/outside" || fail mkdir
+  printf 'x' > "$LOGS/$ID1.log"; aged "$LOGS/$ID1.log" 31
+  printf 'x' > "$LOGS/$lower.log"; aged "$LOGS/$lower.log" 40
+  printf 'x' > "$LOGS/$ID2.log"; aged "$LOGS/$ID2.log" 29
+  printf 'x' > "$LOGS/notes.txt"; aged "$LOGS/notes.txt" 400
+  printf 'x' > "$LOGS/install.log"; aged "$LOGS/install.log" 400
+  printf 'x' > "$LOGS/$ID3.log.bak"; aged "$LOGS/$ID3.log.bak" 400
+  printf 'x' > "$LOGS/$ID3.log"; aged "$LOGS/$ID3.log" 2
+  mkdir -- "$LOGS/$ID9.log" || fail mkdir; aged "$LOGS/$ID9.log" 400
+  printf 'x' > "$LOGS/sub/$ID1.log"; aged "$LOGS/sub/$ID1.log" 400; aged "$LOGS/sub" 400
+  local far=12345678-1234-1234-1234-123456789012
+  printf 'x' > "$CASE/outside/$far.log"; aged "$CASE/outside/$far.log" 400
+  ln -s -- "$CASE/outside/$far.log" "$LOGS/$far.log" || fail ln; aged "$LOGS/$far.log" 400
+  printf 'x' > "$HOME/Library/Logs/Hylla/$ID1.log"; aged "$HOME/Library/Logs/Hylla/$ID1.log" 400
+  LOG_DIR="$LOGS" LOG="$CASE/sweep.log"; : > "$LOG"
+  log_sweep || fail "the sweep failed: $(cat -- "$LOG")"
+  want_gone "$LOGS/$ID1.log"
+  want_gone "$LOGS/$lower.log"
+  for p in "$LOGS/$ID2.log" "$LOGS/notes.txt" "$LOGS/install.log" "$LOGS/$ID3.log.bak" "$LOGS/$ID3.log" \
+    "$LOGS/$ID9.log" "$LOGS/sub/$ID1.log" "$LOGS/$far.log" "$CASE/outside/$far.log" "$HOME/Library/Logs/Hylla/$ID1.log"; do
+    want_here "$p"
+  done
+  test -L "$LOGS/$far.log" || fail 'the link was changed'
+  test "$(grep -c 'Removed an old log: ' "$LOG")" = 2 || fail "the log names [$(grep 'Removed an old log' "$LOG")]"
+)
+
+# A caller-named log still wins: the install writes there and makes no log folder.
+t_m_caller_named_log_wins() (
+  setup
+  fake_home
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  run_install_logged "$CASE/install.log"
+  want_rc "$RC" 0
+  grep -qF "LIVE CHECK PASSED" "$CASE/install.log" || fail 'the named log does not hold the install'
+  want_gone "$LOGS"
+  test "$(grep -c "^The log of this install: $CASE/install.log$" "$OUT")" = 1 || fail 'the terminal does not say where the log is, once'
+  want_log_line_on_stderr
+)
+
+# A run refused after its log is placed removes no old log: the lock is another run's, or an
+# earlier install is unfinished. Neither run asks the app to quit.
+t_m_refused_run_removes_no_old_log() (
+  setup
+  fake_home
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  mkdir -p -- "${LOGS%/*}" && mkdir -m 700 -- "$LOGS" || fail mkdir
+  printf 'old\n' > "$LOGS/$ID9.log"; aged "$LOGS/$ID9.log" 31
+  local name want
+  for name in lock-held unfinished-install; do
+    case "$name" in
+      lock-held) mkdir -- "$BK/$LOCK_NAME" || fail "$name"; want=7 ;;
+      unfinished-install)
+        rmdir -- "$BK/$LOCK_NAME" && { test -d "$STATE" || mkdir -m 700 -- "$STATE"; } && : > "$STATE/.install-pending" || fail "$name"
+        want=6 ;;
+    esac
+    run_install_logged ''
+    test "$RC" = "$want" || fail "$name: exit code $RC, wanted $want: $(<"$OUT")"
+    grep -qF 'The log of this install: ' "$OUT" || fail "$name: the run stopped before its log was placed"
+    present "$LOGS/$ID9.log" || fail "$name: the old log was removed"
+    test -f "$CASE/running" || fail "$name: the app was asked to quit"
+  done
+)
+
+# A log folder that is a link stops the install before any step, with a clear line, and nothing
+# behind the link is touched, with an empty log word and with a named log alike.
+t_m_log_folder_that_is_a_link_refuses() (
+  setup
+  fake_home
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  mkdir -p -- "${LOGS%/*}" "$CASE/elsewhere" || fail mkdir
+  printf 'x' > "$CASE/elsewhere/$ID1.log"; aged "$CASE/elsewhere/$ID1.log" 400
+  ln -s -- "$CASE/elsewhere" "$LOGS" || fail ln
+  local word
+  for word in '' "$CASE/install.log"; do
+    run_install_logged "$word"
+    want_rc "$RC" 2
+    want_out "ABORT: the log folder $LOGS is a link; nothing done"
+    want_here "$CASE/elsewhere/$ID1.log"
+    test -f "$CASE/running" || fail 'the app was asked to quit'
+    test "$(<"$APP_BIN")" = old-app || fail 'the old app was moved'
+    want_names ""
+    for p in "$CASE/elsewhere"/* "$CASE/elsewhere"/.*; do
+      case "${p##*/}" in . | .. | "$ID1.log") ;; *) ! present "$p" || fail "a log was written behind the link: ${p##*/}" ;; esac
+    done
+  done
+)
+
 FAILS=0
 COUNT=0
 for t in $(declare -F | awk '{ print $3 }' | grep '^t_'); do

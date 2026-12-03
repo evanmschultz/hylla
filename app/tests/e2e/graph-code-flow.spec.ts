@@ -1253,6 +1253,51 @@ test.describe("the graph pane's Flow layout", () => {
     }
   });
 
+  test("on a narrow drawing, Tab goes from the selected box to the strip's Open source, and Enter asks for that box's source", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await openGraph(page);
+    // The standalone route mounts no editor, so it offers no source: the
+    // case gives it one, from the page's own module.
+    await page.evaluate(async () => {
+      const opener = (await import(
+        "/src/modules/editor/lib/sourceOpener.ts" as string
+      )) as {
+        setSourceOpener(
+          open: (path: string, from: number, to: number) => void,
+        ): void;
+      };
+      opener.setSourceOpener(() => {});
+    });
+    const answer = await flowOf(page, "discounted_total");
+    await box(page, "build").click();
+    await expect(box(page, "build")).toHaveAttribute("aria-current", "true");
+    await expect(box(page, "build")).toBeFocused();
+    const strip = drawing(page).locator(".flow-strip-row");
+    await expect(strip.locator(".flow-strip")).toHaveText("Selected: build");
+    const button = strip.getByRole("button", {
+      name: "Open source",
+      exact: true,
+    });
+    await expect(button).toBeVisible();
+    const size = await rectOf(button);
+    expect(size.width).toBeGreaterThanOrEqual(44);
+    expect(size.height).toBeGreaterThanOrEqual(44);
+    // Past the boxes after the selected one on the page, the strip's name
+    // takes no focus: the button is the next stop.
+    await tabInto(page, strip);
+    await expect(button).toBeFocused();
+    const asked = page.waitForRequest(
+      (r) =>
+        r.method() === "POST" && new URL(r.url()).pathname === "/node_source",
+      { timeout: 30_000 },
+    );
+    await page.keyboard.press("Enter");
+    const body = (await asked).postDataJSON() as { id: string };
+    expect(body.id).toBe(idOf(answer, "build"));
+  });
+
   test("the Flow layout with the pin strip open has no WCAG A/AA violations", async ({
     page,
   }, testInfo) => {
