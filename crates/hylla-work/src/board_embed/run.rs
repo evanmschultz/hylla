@@ -122,6 +122,10 @@ impl TurnLog {
             Turn::Paused { reason, .. } => format!("hylla: board embedding is paused: {reason}"),
             Turn::NoKey { .. } => "hylla: board embedding waits for its provider's key".to_owned(),
             Turn::Unusable { reason } => format!("hylla: board embedding waits: {reason}"),
+            Turn::NoLease {
+                owner,
+                lease_until_ms,
+            } => return self.no_lease(owner.as_deref(), *lease_until_ms),
             Turn::Published { .. }
             | Turn::Closed { .. }
             | Turn::Filled { .. }
@@ -136,6 +140,24 @@ impl TurnLog {
         }
         self.last = Some(line.clone());
         Some(line)
+    }
+
+    /// The line for a claim another worker's live lease refused. Its holder
+    /// renews, so the lease's end moves: only a new holder is said again.
+    fn no_lease(&mut self, owner: Option<&str>, lease_until_ms: Option<i64>) -> Option<String> {
+        let said = format!("no lease: {owner:?}");
+        if self.last.as_deref() == Some(said.as_str()) {
+            return None;
+        }
+        self.last = Some(said);
+        let until = lease_until_ms.map_or_else(
+            || "an unknown time".to_owned(),
+            |until| format!("{until} ms after the UNIX epoch"),
+        );
+        Some(format!(
+            "hylla: board embedding waits for the lease: {} holds it until {until}",
+            owner.unwrap_or("an unknown owner")
+        ))
     }
 }
 
@@ -210,6 +232,31 @@ mod tests {
         assert!(
             log.line(&Turn::NoKey { wait_ms: 10 }).is_some(),
             "a new kind"
+        );
+    }
+
+    #[test]
+    fn a_lasting_no_lease_is_said_once_with_its_holder_and_its_end() {
+        let mut log = TurnLog::default();
+        let no_lease = |owner: &str, until: i64| Turn::NoLease {
+            owner: Some(owner.to_owned()),
+            lease_until_ms: Some(until),
+        };
+
+        let first = log.line(&no_lease("w1", 1_000)).expect("said");
+        assert!(first.contains("w1") && first.contains("1000"), "{first}");
+        assert_eq!(log.line(&no_lease("w1", 1_000)), None, "the same lease");
+        assert_eq!(
+            log.line(&no_lease("w1", 2_000)),
+            None,
+            "renewed by its holder"
+        );
+        let next = log.line(&no_lease("w2", 3_000)).expect("a new holder");
+        assert!(next.contains("w2") && next.contains("3000"), "{next}");
+        assert_eq!(log.line(&Turn::Idle { wait_ms: 10 }), None);
+        assert!(
+            log.line(&no_lease("w2", 3_000)).is_some(),
+            "said again after a quiet turn"
         );
     }
 
