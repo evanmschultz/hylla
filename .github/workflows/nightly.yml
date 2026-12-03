@@ -35,7 +35,7 @@
 # "Save the build cache", are the hosted job's, line for line (`if:` and comments aside); a test
 # in xtask/src/gate_map/push_base.rs holds them equal. When the suites did not pass, `mac-tauri`
 # drops what they build at run time and its Build step does not, before the save. `mac-crates`
-# drops nothing: its Build step builds the scripted agents its tests ask for. The pull requests
+# drops nothing: its Build step builds the stand-in programs its tests ask for. The pull requests
 # that run those jobs build from the night's build; every other job builds from a clean checkout.
 #
 # EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with its release beside
@@ -488,10 +488,10 @@ jobs:
             # The test programs are built in a step of their own, with the Tests step's packages,
             # features and lock flag, so the Tests step rebuilds nothing. The cache is saved when this
             # build passed, whatever the tests then say: a red test leaves a whole build, and without
-            # the save every pull request of the next day builds from an older night. The scripted
-            # agents the tests ask for (`build_bin` in crates/hylla-test-support/src/lib.rs) are
-            # binaries of hylla-test-support, a package of the plan with integration tests, so this
-            # build makes them too, and a red test leaves no older agent to drop before the save.
+            # the save every pull request of the next day builds from an older night. The stand-in
+            # programs the tests start (`STAND_INS` in crates/hylla-test-support/src/lib.rs) are
+            # built here too, with the very command a test asks cargo for
+            # (xtask/src/stand_ins.rs), so the hosted job's own stand-ins step finds them built.
             - name: Build
               id: build
               env:
@@ -504,6 +504,7 @@ jobs:
                   fi
                   # shellcheck disable=SC2046,SC2086
                   cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --no-run
+                  cargo xtask stand-ins
 
             # PARTITIONS is `gate_map::TEST_PARTITIONS`.
             - name: Tests
@@ -706,7 +707,8 @@ jobs:
 
             # The builds of `ci-job tauri-suites` (xtask/src/ci_job.rs), with its very commands and
             # flags, in a step of their own, so the Tauri suites step rebuilds nothing: the root
-            # lock's fetch, then each Tauri crate's clippy and test programs. The cache is saved when
+            # lock's fetch, then each Tauri crate's clippy and test programs, and the stand-in
+            # programs the app's tests start (xtask/src/stand_ins.rs). The cache is saved when
             # this build passed, whatever the suites then say: a red suite leaves a whole build, and
             # without the save every pull request of the next day builds from an older one.
             - name: Build
@@ -718,6 +720,7 @@ jobs:
                   cargo nextest run --locked --manifest-path mobile/src-tauri/Cargo.toml --no-run
                   cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
                   cargo nextest run --locked --manifest-path app/src-tauri/Cargo.toml --no-run
+                  cargo xtask stand-ins --manifest-path app/src-tauri/Cargo.toml
 
             - name: Tauri suites
               id: suites

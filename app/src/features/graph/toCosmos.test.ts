@@ -1,5 +1,6 @@
 import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 import { describe, expect, it, vi } from "vitest";
+import { chainIndexOf, edgeLit, walkChain } from "./chain";
 import {
   applySelectionFocus,
   legendClassName,
@@ -8,6 +9,7 @@ import {
 } from "./GraphCanvas";
 import {
   FALLBACK_GRAPH_COLORS,
+  type GraphColors,
   graphColors,
   HUE_FALLBACK,
   HUES,
@@ -29,7 +31,7 @@ import {
   toCosmos,
   visiblePointIndex,
 } from "./toCosmos";
-import { toGraphology } from "./toGraphology";
+import { type HyllaGraph, toGraphology } from "./toGraphology";
 
 /** A theme as the graph reads it, with every colour it uses set. */
 function themeOf(mode: "light" | "dark") {
@@ -1139,6 +1141,68 @@ describe("toCosmos pin shows only the chain", () => {
   });
 });
 
+/** A small seeded generator (mulberry32), so a random graph is the same on
+ * every run. */
+function seeded(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * `hoverLinks` as one walk over every edge of the graph per call: the
+ * reference the table-driven lookup must match exactly. The alphas and widths
+ * are toCosmos's lit and off-chain values.
+ */
+function walkEveryEdge(
+  graph: HyllaGraph,
+  input: CosmosInput,
+  id: string,
+  colors: GraphColors,
+): { linkColors: Float32Array; linkWidths: Float32Array } | null {
+  if (input.lit !== null || input.pinned) return null;
+  const at = visiblePointIndex(input, id);
+  if (at === undefined) return null;
+  const chainIndex = chainIndexOf(graph);
+  const chain = walkChain(chainIndex, at);
+  const [mr, mg, mb] = colors.muted;
+  const [pr, pg, pb] = colors.primary;
+  const linkColors = new Float32Array(input.linkCount * 4);
+  const linkWidths = new Float32Array(input.linkCount);
+  let link = 0;
+  let edgeIndex = -1;
+  let fits = true;
+  graph.forEachEdge((_edge, _attrs, source, target) => {
+    edgeIndex += 1;
+    const s = input.idToIndex.get(source);
+    const t = input.idToIndex.get(target);
+    if (s === undefined || t === undefined) return;
+    if (!(input.pointSizes[s] > 0) || !(input.pointSizes[t] > 0)) return;
+    if (link >= input.linkCount) {
+      fits = false;
+      return;
+    }
+    const onChain = edgeLit(
+      chain,
+      chainIndex.edgeUpper[edgeIndex],
+      chainIndex.edgeLower[edgeIndex],
+    );
+    const o = link * 4;
+    linkColors[o] = onChain ? pr : mr;
+    linkColors[o + 1] = onChain ? pg : mg;
+    linkColors[o + 2] = onChain ? pb : mb;
+    linkColors[o + 3] = onChain ? 1 : 0.03;
+    linkWidths[link] = onChain ? 3.5 : 1;
+    link += 1;
+  });
+  return fits && link === input.linkCount ? { linkColors, linkWidths } : null;
+}
+
 describe("hoverLinks lights a hovered node's chain as a selection does", () => {
   // A uses B, B uses C, D uses A, K contains X, B uses X, X uses C; E stands alone.
   const graph = () =>
@@ -1185,6 +1249,125 @@ describe("hoverLinks lights a hovered node's chain as a selection does", () => {
         expect(Array.from(lit?.linkWidths ?? []), name).toEqual(
           Array.from(selected.linkWidths),
         );
+      }
+    }
+  });
+
+  it("gives what a walk over every edge gives, link for link", () => {
+    // A tree by `contains` plus random `depends_on` edges, from a fixed seed.
+    const rand = seeded(20261203);
+    const nodes: GraphNode[] = [];
+    const edges: GraphViewEdge[] = [];
+    const n = 3000;
+    for (let i = 0; i < n; i += 1)
+      nodes.push(node(`n${i}`, { hasChildren: true }));
+    for (let i = 1; i < n; i += 1)
+      edges.push(edge(`n${Math.floor(rand() * i)}`, `n${i}`));
+    while (edges.length < 2 * n) {
+      const a = Math.floor(rand() * n);
+      const b = Math.floor(rand() * n);
+      if (a !== b) edges.push(edge(`n${a}`, `n${b}`, "depends_on"));
+    }
+    const big = toGraphology(view(nodes, edges));
+    const bigHidden = new Set<string>();
+    for (let i = 0; i < n; i += 1) if (rand() < 0.1) bigHidden.add(`n${i}`);
+    const g = graph();
+    const other = toGraphology(
+      view([node("A"), node("B"), node("C")], [edge("A", "B"), edge("B", "C")]),
+    );
+    // The same nodes and edges as `g`, the edges in another order.
+    const reordered = toGraphology(
+      view(
+        ["A", "B", "C", "D", "E", "K", "X"].map((id) =>
+          node(id, { hasChildren: id === "K" }),
+        ),
+        [
+          edge("K", "X"),
+          edge("B", "X", "depends_on"),
+          edge("X", "C", "depends_on"),
+          edge("A", "B", "depends_on"),
+          edge("B", "C", "depends_on"),
+          edge("D", "A", "depends_on"),
+        ],
+      ),
+    );
+    const cases: [string, HyllaGraph, CosmosInput, string[]][] = [
+      [
+        "nothing folded",
+        g,
+        toCosmos(g, new Set(), null, LIGHT),
+        ["A", "B", "C", "D", "E", "K", "X"],
+      ],
+      [
+        "X folded: links to X are not drawn",
+        g,
+        toCosmos(g, new Set(["X"]), null, DARK),
+        ["A", "B", "C", "K", "X"],
+      ],
+      [
+        "K and X folded",
+        g,
+        toCosmos(g, new Set(["K", "X"]), null, LIGHT),
+        ["A", "B", "K"],
+      ],
+      [
+        "an input made by hand",
+        g,
+        { ...toCosmos(g, new Set(["X"]), null, LIGHT) },
+        ["B", "K"],
+      ],
+      ["a selection is lit", g, toCosmos(g, new Set(), "A", LIGHT), ["B"]],
+      [
+        "a pin is held",
+        g,
+        toCosmos(g, new Set(), "A", LIGHT, true),
+        ["A", "B"],
+      ],
+      [
+        "the input of another graph",
+        g,
+        toCosmos(other, new Set(), null, LIGHT),
+        ["A", "B"],
+      ],
+      [
+        "a graph of the same size, its edges in another order",
+        reordered,
+        toCosmos(g, new Set(["X"]), null, LIGHT),
+        ["A", "B", "D"],
+      ],
+      [
+        "a graph with an edge more",
+        other,
+        toCosmos(g, new Set(), null, LIGHT),
+        ["A", "B"],
+      ],
+      [
+        "a big graph, nothing folded",
+        big,
+        toCosmos(big, new Set(), null, LIGHT),
+        ["n0", "n7", "n1500", "n2999"],
+      ],
+      [
+        "a big graph, some folded",
+        big,
+        toCosmos(big, bigHidden, null, DARK),
+        [...nodes.slice(0, 40).map((x) => x.id), "n2999"],
+      ],
+    ];
+    for (const [name, on, input, ids] of cases) {
+      for (const colors of [LIGHT, DARK]) {
+        for (const id of ids) {
+          const want = walkEveryEdge(on, input, id, colors);
+          const got = hoverLinks(on, input, id, colors);
+          expect(got === null, `${name}, ${id}`).toBe(want === null);
+          if (got === null || want === null) continue;
+          expect(Array.from(got.linkColors), `${name}, ${id}`).toEqual(
+            Array.from(want.linkColors),
+          );
+          expect(Array.from(got.linkWidths), `${name}, ${id}`).toEqual(
+            Array.from(want.linkWidths),
+          );
+        }
       }
     }
   });
