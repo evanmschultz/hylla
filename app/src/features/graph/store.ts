@@ -40,6 +40,14 @@ export interface GraphRead {
   overdue?: string;
 }
 
+/** One node picked by {@link GraphState.select}: a search hit, a row of the
+ * info box, or a box in the flow. `seq` counts the picks, so the same node
+ * picked twice is two picks. */
+export interface NodePick {
+  readonly id: NodeId | null;
+  readonly seq: number;
+}
+
 /** The graph window's observable state + its (hook-only) mutators. */
 export interface GraphState {
   /** Active view scope; `null` before bootstrap. `"Corpus"` = whole store. */
@@ -48,6 +56,11 @@ export interface GraphState {
   selection: NodeId | null;
   /** The selection is pinned: the canvas draws only its chain. */
   pinned: boolean;
+  /** The last pick made by `select`, or `null` before the first. A new
+   * object at each pick, so a reader sees the same node picked again. The
+   * flow's own box clicks count too: the flow tells its own picks apart. The
+   * canvas's stage is no pick. */
+  nodePick: NodePick | null;
   /** The flow layout is shown. The flow selects nodes the map's view may not
    * hold, so a new view keeps a selection it lacks. */
   flowShown: boolean;
@@ -162,6 +175,7 @@ export const useGraphStore = create<GraphState>((set) => ({
   scope: null,
   selection: null,
   pinned: false,
+  nodePick: null,
   flowShown: false,
   list: null,
   isDrawn: () => false,
@@ -211,7 +225,10 @@ export const useGraphStore = create<GraphState>((set) => ({
     })),
   hide: () => set({ status: "loading", error: null }),
   select: (id) =>
-    set((state) => outsidePick(stageOf(state), id, state.isDrawn)),
+    set((state) => ({
+      ...outsidePick(stageOf(state), id, state.isDrawn),
+      nodePick: { id, seq: (state.nodePick?.seq ?? 0) + 1 },
+    })),
   setStage: (stage) =>
     set({
       selection: stage.selection,

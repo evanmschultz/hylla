@@ -354,3 +354,33 @@ describe("useGraphStore while the flow layout is shown", () => {
     expect(useGraphStore.getState().selection).toBe("x");
   });
 });
+
+describe("useGraphStore node picks from outside the canvas", () => {
+  beforeEach(() => {
+    useGraphStore.setState(useGraphStore.getInitialState(), true);
+  });
+
+  it("counts each outside pick as its own event, the same node picked twice too", () => {
+    const s = useGraphStore.getState();
+    expect(useGraphStore.getState().nodePick).toBeNull();
+    s.select("x");
+    const first = useGraphStore.getState().nodePick;
+    expect(first).toEqual({ id: "x", seq: 1 });
+    s.select("x");
+    const second = useGraphStore.getState().nodePick;
+    expect(second).toEqual({ id: "x", seq: 2 });
+    expect(second).not.toBe(first);
+    expect(useGraphStore.getState().selection).toBe("x");
+    s.select(null);
+    expect(useGraphStore.getState().nodePick).toEqual({ id: null, seq: 3 });
+  });
+
+  it("counts no pick for a stage the canvas wrote", () => {
+    const s = useGraphStore.getState();
+    s.select("x");
+    const before = useGraphStore.getState().nodePick;
+    s.setStage({ selection: "y", pinned: false, list: null });
+    expect(useGraphStore.getState().selection).toBe("y");
+    expect(useGraphStore.getState().nodePick).toBe(before);
+  });
+});
