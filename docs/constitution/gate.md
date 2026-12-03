@@ -1117,13 +1117,15 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   process under the old two locks as `cargo xtask heavy-run --holder check-mine --wait` takes them,
   because the service's sealed environment does not carry `RUSTDOCFLAGS`: it needs
   `.hylla/heavy-run.toml` (a FAIL that says so when it is missing), builds in the lane's own build
-  folder as a plain cargo does, and its result line says "route 2". It holds the lane's lock
-  (`lane.lock` in the lane's git folder, the lock a lane command takes) from before its plan to
-  its end, so a sync after a landing waits for it and then skips the lane; when another command
-  holds the lock, it waits 60 s as the lane tool does and then ends with `FAIL lane-lock`,
-  naming the holder, before any check runs (`--list` takes no lock). It reads HEAD, a merge in
-  progress and the tracked files' state at the start and at the end, and when they differ its
-  last check line is `FAIL head-unmoved`, since the result then describes no single commit. The
+  folder as a plain cargo does, and its result line says "route 2". It takes the lane's own lock (`lane.lock` in the lane's git folder) for its whole run, so a
+  `lane sync` skips that lane and a `lane commit` there waits 60 s and refuses. When another
+  command holds the lock, it waits 60 s as the lane tool does and then ends with `FAIL lane-lock`,
+  naming the holder; no plan is made, and no LEFT count is claimed. A wrong `--only` name and a
+  missing merge-base are refused before the lock; `--list` takes no lock. At the start and at the
+  end it compares what the tree holds: the head, an open merge, the status of tracked and untracked
+  files, the bytes of `git diff HEAD`, and the size and time of each untracked file. A difference
+  is `FAIL head-unmoved` and names the first changed path. A new file that git does not ignore
+  counts. A git failure is `FAIL lane-git`. The
   last line counts passed, failed, skipped and left. A check skipped because its tool is missing
   here (no `app/node_modules` or `mobile/node_modules`, no cargo-shear) makes the run exit
   non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
