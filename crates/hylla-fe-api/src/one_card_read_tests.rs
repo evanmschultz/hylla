@@ -264,8 +264,8 @@ const fn cost(calls: usize, rows: u64, order_rows: usize) -> Taken {
 /// cannot move the opened card, so only that edge read is added, and no row of
 /// the decision or of `done` is read, however many cards sit there. On the
 /// third the decided card shares the opened card's column, so the decision is
-/// read in full: the edge read, then its request's reads (4 calls) and 2
-/// payload rows. A decided card whose order row is read costs no read of its
+/// read in full: the edge read, then its request's reads (3 calls: the edge
+/// read already holds its card) and 2 payload rows. A decided card whose order row is read costs no read of its
 /// facts.
 const EXPECTED_COST: [(&str, Opened); 3] = [
     (
@@ -289,7 +289,7 @@ const EXPECTED_COST: [(&str, Opened); 3] = [
         Opened {
             card: cost(20, 4, 1_000),
             now: cost(24, 4, 1_000),
-            decided: cost(29, 6, 1_000),
+            decided: cost(28, 6, 1_000),
         },
     ),
 ];
