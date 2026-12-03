@@ -1660,22 +1660,38 @@ impl Drop for Claim {
         if !self.remove_copy {
             return;
         }
-        // Read under the lock, right before the rename: a copy is never
-        // renamed while a process runs from it, since the kernel then names
-        // that process's file by the new name, and no drop matches it as its
-        // own any more ([`Proc::capture_in`]).
-        match process_table() {
-            Ok(table) if runs_from(&table, &self.copy) => eprintln!(
+        match remove_unused_copy(&self.copy, &self.id, &mut process_table) {
+            Swept::Removed => {}
+            Swept::InUse => eprintln!(
                 "{}: a process still runs from it; the copy is kept for the next run's sweep",
                 self.copy.display()
             ),
-            Ok(_) => {
-                if let Err(why) = remove_copy(&self.copy, &self.id) {
-                    eprintln!("{why}");
-                }
-            }
-            Err(why) => eprintln!("{}: {why}; the copy is kept", self.copy.display()),
+            Swept::Failed(why) => eprintln!("{}: {why}; the copy is kept", self.copy.display()),
+            other => eprintln!("{}: {other:?}; the copy is kept", self.copy.display()),
         }
+    }
+}
+
+/// What a claim's drop does with its copy `copy` of `id`: removes it
+/// ([`remove_copy`]) when the table `read_table` gives shows nothing runs
+/// from it. The table is read under the claim, right before the rename: a copy
+/// is never renamed while a process runs from it, since the kernel then names
+/// that process's file by the new name, and no drop matches it as its own any
+/// more ([`Proc::capture_in`]). [`Swept::InUse`] when a process runs from it;
+/// [`Swept::Failed`] when the table cannot be read or the removal fails. Every
+/// outcome but [`Swept::Removed`] keeps the copy.
+pub fn remove_unused_copy(
+    copy: &Path,
+    id: &str,
+    read_table: &mut dyn FnMut() -> Result<Vec<(u32, String)>, String>,
+) -> Swept {
+    match read_table() {
+        Ok(table) if runs_from(&table, copy) => Swept::InUse,
+        Ok(_) => match remove_copy(copy, id) {
+            Ok(_) => Swept::Removed,
+            Err(why) => Swept::Failed(why),
+        },
+        Err(why) => Swept::Failed(format!("no process table: {why}")),
     }
 }
 
@@ -1793,8 +1809,12 @@ pub enum Swept {
     Removed,
     /// Another run holds its claim: left.
     Held,
-    /// A process still runs from it, as an abandoned or killed run's app
-    /// does: left for that id's next launch to end and replace.
+    /// A process still runs from it, as an abandoned or killed run's app or
+    /// terminal daemon does: left. The next launch of that id ends a leftover
+    /// app, and with it every process that runs from the copy, then replaces
+    /// the copy in place. A daemon that runs from it with no app beside it is
+    /// not ended by that launch, so the copy stays, and each sweep says so
+    /// again, until that daemon ends.
     InUse,
     /// No lock file beside it, so no claim can show it is unused: left.
     NoLock,
@@ -1890,6 +1910,8 @@ pub fn sweep_copies(dir: &Path, in_use: &mut dyn FnMut(&Path) -> bool) -> Vec<(S
                         }
                         Err(_) => Swept::NotOurs,
                     },
+                    // Another run removed it after the listing: nothing to judge.
+                    Ok(()) if wrapper.symlink_metadata().is_err() => continue,
                     Ok(()) if !own_copy(&wrapper, id) => Swept::NotOurs,
                     Ok(()) if in_use(&wrapper) => Swept::InUse,
                     Ok(()) => match remove_copy(&wrapper, id) {
@@ -1913,8 +1935,9 @@ pub fn sweep_copies(dir: &Path, in_use: &mut dyn FnMut(&Path) -> bool) -> Vec<(S
                 wrapper.display()
             ),
             Swept::InUse => eprintln!(
-                "sweep: {} kept: a process still runs from it; the next launch of its id ends \
-                 that process and replaces the copy",
+                "sweep: {} kept: a process still runs from it. The next launch of its id ends a \
+                 leftover app and what runs from the copy with it; a terminal daemon left with no \
+                 app is not ended, and the copy stays until it ends",
                 wrapper.display()
             ),
             Swept::Failed(why) => eprintln!("sweep: {} left: {why}", wrapper.display()),
@@ -1976,9 +1999,16 @@ pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
         let holder = std::fs::read_to_string(&path).unwrap_or_default();
         let holder = holder.trim();
         if started.elapsed() >= wait {
+            // A claim of an id this process holds itself waits too, as two
+            // launchers in one test process must take turns.
+            let who = if holder.starts_with(&format!("pid {} ", std::process::id())) {
+                "this test process holds it itself: a launch or wrap of this id in it has not \
+                 dropped its claim, and this claim waits behind it"
+            } else {
+                "another run of this test holds it, in another lane or in this process"
+            };
             return Err(format!(
-                "{id} is still held after {}s by another run of this test ({holder}): a lane \
-                 runs it there. Refusing to launch beside it",
+                "{id} is still held after {}s ({holder}): {who}. Refusing to launch beside it",
                 wait.as_secs_f32()
             ));
         }
@@ -3057,17 +3087,29 @@ fn data_dir_in(env: &[(&str, String)]) -> Option<PathBuf> {
     std::fs::canonicalize(dir).ok()
 }
 
-/// TERM the instance `found`, wait up to 10s for it to go, then KILL it, each
-/// bound to that instance. It does not wait after the KILL; a caller that
-/// needs it gone waits on [`Proc::alive`] itself.
+/// TERM the instance `found`, wait up to 10s for it to go, then KILL it and
+/// wait up to 10s more for it to leave the process table, each bound to that
+/// instance: a claim's drop that still saw it would keep the copy it ran from.
+/// One that outlives the KILL is said, not signalled again.
 fn end_pid(found: &Proc) {
     found.signal(Signal::Term);
     let deadline = Instant::now() + Duration::from_secs(10);
     while found.alive() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
+    if !found.alive() {
+        return;
+    }
+    found.signal(Signal::Kill);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while found.alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     if found.alive() {
-        found.signal(Signal::Kill);
+        eprintln!(
+            "ENDING: pid {} still runs 10s after SIGKILL; its copy is kept until it is gone",
+            found.pid
+        );
     }
 }
 
