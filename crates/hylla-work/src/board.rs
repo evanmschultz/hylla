@@ -738,10 +738,13 @@ impl<'a> Board<'a> {
         column: &str,
         position: Option<usize>,
     ) -> impl Future<Output = Result<MoveOutcome, BoardControlError>> {
-        // Plain, as `place_outcome` is, for the same reason.
-        self.place_outcome_after_read(card, by, speaks_for, column, position, || {
-            std::future::ready(())
-        })
+        // Plain, as `place_outcome` is, and boxed, so a move's callers up to the IPC command
+        // hold a pointer rather than copies of its whole state.
+        Box::pin(
+            self.place_outcome_after_read(card, by, speaks_for, column, position, || {
+                std::future::ready(())
+            }),
+        )
     }
 
     /// [`Self::place_outcome_speaking`], with `after_read` run once, after the first
@@ -1465,16 +1468,16 @@ impl<'a> Board<'a> {
     /// [`WorkError::EmptyTitle`], [`WorkError::BadTitle`] or
     /// [`WorkError::TooLong`] under `limits`, [`WorkError::NotABoardCard`],
     /// [`WorkError::Drift`], or storage failure.
-    pub async fn edit(
+    pub fn edit(
         &self,
         card: &WorkNode,
         by: &Author,
         title: Option<String>,
         body: Option<String>,
         limits: &WorkLimits,
-    ) -> Result<WorkNode, BoardControlError> {
+    ) -> impl Future<Output = Result<WorkNode, BoardControlError>> {
+        // Plain, as `edit_with_links` is, for the same reason.
         self.edit_with_links(card, by, title, body, None, limits)
-            .await
     }
 
     /// [`edit`](Self::edit), with the links the card's new text makes, which
@@ -1493,7 +1496,7 @@ impl<'a> Board<'a> {
     /// [`BoardControlError::LinkDropOpen`], and
     /// [`SettingsError::Undeclared`] when a card link is left out on a board
     /// that declares no settled columns.
-    pub async fn edit_with_links(
+    pub fn edit_with_links(
         &self,
         card: &WorkNode,
         by: &Author,
@@ -1501,9 +1504,10 @@ impl<'a> Board<'a> {
         body: Option<String>,
         links: Option<crate::ItemLinks>,
         limits: &WorkLimits,
-    ) -> Result<WorkNode, BoardControlError> {
-        self.edit_links_as(card, by, title, body, links.map(LinkEdit::Replace), limits)
-            .await
+    ) -> impl Future<Output = Result<WorkNode, BoardControlError>> {
+        // A plain function over a boxed edit: an edit's caller holds a pointer, not copies of
+        // its whole state, which in a debug build pass a 2 MiB worker stack.
+        Box::pin(self.edit_links_as(card, by, title, body, links.map(LinkEdit::Replace), limits))
     }
 
     /// Changes `card`'s title, text and links by key, as one write: each key
@@ -3040,5 +3044,147 @@ mod tests {
             "where the rival put it"
         );
         assert_eq!(now.author, orchestrator(), "the queue wrote nothing on it");
+    }
+
+    /// The stack each worker of the app's runtime gets: tokio's default.
+    const WORKER_STACK: usize = 2 * 1024 * 1024;
+
+    /// A nested card's move, and a ticket's move into the queue's declared column with a free
+    /// card under it, each fit a worker's stack. This crate's tests build at opt-level 1, whose
+    /// frames are several times smaller than an unoptimised build's, so this fails only when
+    /// these chains grow many times over; the app crate's
+    /// `each_deep_card_write_fits_a_worker_stack` measures them with the app's own frames.
+    #[test]
+    fn a_nested_move_and_a_move_into_running_fit_a_worker_stack() {
+        std::thread::Builder::new()
+            .stack_size(WORKER_STACK)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("a runtime")
+                    .block_on(nested_and_entering_moves());
+            })
+            .expect("the moves' thread")
+            .join()
+            .expect("the moves land");
+    }
+
+    /// The two moves [`a_nested_move_and_a_move_into_running_fit_a_worker_stack`] runs, each
+    /// checked to have taken its path.
+    async fn nested_and_entering_moves() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cascade = hylla_config::Cascade::new();
+        for definition in [
+            hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
+            hylla_config::WORK_LIMITS_DEFAULTS_TOML,
+        ] {
+            cascade.push(hylla_config::Layer::defaults(definition).expect("definition"));
+        }
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&path, &cascade).await.expect("work.db");
+        let settings = SettingsDb::open(path.with_file_name("settings.db"))
+            .await
+            .expect("settings.db");
+        settings
+            .seed_default_board_queue()
+            .await
+            .expect("the queue");
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        let queue = hylla_settings::shipped_board_queue().expect("the seed");
+        let names = settings.board_names().await.expect("names");
+        let sight = Sight::new(Reader::Agent, BTreeSet::new());
+        let columns = board_columns(&settings).await.expect("columns");
+        let settled = board_settled(&settings).await.expect("settled");
+        let declared = columns.declared().expect("declared");
+        let card = |key: &str, column: &str| NewCard {
+            key: key.into(),
+            author: orchestrator(),
+            title: key.into(),
+            column: column.into(),
+            body: "body".into(),
+            to: Vec::new(),
+        };
+        let board = Board::new(&work, &settings);
+
+        // A card with a parent above it and a card under it moves alone.
+        let parent = work
+            .create_card(card("parent", "ready"), &declared)
+            .await
+            .expect("parent");
+        let child = work
+            .create_card_referencing(
+                card("child", "ready"),
+                &declared,
+                &limits,
+                Vec::new(),
+                &[],
+                Some(&parent.id),
+            )
+            .await
+            .expect("child");
+        work.create_card_referencing(
+            card("grandchild", "backlog"),
+            &declared,
+            &limits,
+            Vec::new(),
+            &[],
+            Some(&child.id),
+        )
+        .await
+        .expect("grandchild");
+        let moved = board
+            .place_outcome(&child, &orchestrator(), "backlog", None)
+            .await
+            .expect("the nested card moves");
+        assert_eq!(moved.card.column.as_deref(), Some("backlog"));
+
+        // A ticket entering the queue's column takes its free card in the same write.
+        let ticket = work
+            .create_card(card("ticket", "backlog"), &declared)
+            .await
+            .expect("ticket");
+        let free = work
+            .create_card_referencing(
+                card("free", "backlog"),
+                &declared,
+                &limits,
+                Vec::new(),
+                &[],
+                Some(&ticket.id),
+            )
+            .await
+            .expect("free");
+        work.assignment_set(
+            crate::AssignmentSet {
+                card: free.id.clone(),
+                duty: None,
+                owner: Some("orch".into()),
+                assignee: Some("b-an1".into()),
+                rank: Some(1),
+                state: queue.states[0].name.clone(),
+                blocked_by: Vec::new(),
+                scope: "scope".into(),
+                author: Author::new("orch").expect("author"),
+            },
+            None,
+            QueueRules {
+                queue: &queue,
+                sight: &sight,
+                names: &names,
+                columns: &columns,
+                settled: &settled,
+            },
+            &["b-an1".to_owned()],
+            &limits,
+        )
+        .await
+        .expect("the free card's row");
+        let into = queue.moves_into.clone().expect("the queue's column");
+        let moved = board
+            .place_outcome(&ticket, &orchestrator(), &into, None)
+            .await
+            .expect("the ticket moves");
+        assert_eq!(moved.entered, vec![free.id.clone()], "{moved:?}");
     }
 }

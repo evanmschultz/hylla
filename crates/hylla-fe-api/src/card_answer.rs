@@ -684,7 +684,20 @@ impl CardAnswerRunner {
     }
 
     /// [`decide`](Self::decide), with no catch-up after it.
-    async fn decide_once(
+    fn decide_once(
+        &self,
+        card_id: &str,
+        question_id: &str,
+        decision: CardDecision,
+        text: &str,
+        to: Option<Vec<String>>,
+    ) -> impl Future<Output = Result<CardAnswerOutcome, CardAnswerError>> {
+        // Boxed, as `answer_once` is, for the same reason.
+        Box::pin(self.decision_written(card_id, question_id, decision, text, to))
+    }
+
+    /// [`decide_once`](Self::decide_once), unboxed.
+    async fn decision_written(
         &self,
         card_id: &str,
         question_id: &str,
@@ -900,7 +913,22 @@ impl CardAnswerRunner {
     }
 
     /// [`answer_to`](Self::answer_to), with no catch-up after it.
-    async fn answer_once(
+    fn answer_once(
+        &self,
+        card_id: &str,
+        question_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        to: Option<Vec<String>>,
+        links: Vec<crate::dto::LinkRequest>,
+    ) -> impl Future<Output = Result<CardAnswerOutcome, CardAnswerError>> {
+        // Boxed, so each caller up to the IPC command holds a pointer rather than copies of
+        // the answer's whole state: in a debug build those copies pass a 2 MiB worker stack.
+        Box::pin(self.answer_written(card_id, question_id, text, attachments, to, links))
+    }
+
+    /// [`answer_once`](Self::answer_once), unboxed.
+    async fn answer_written(
         &self,
         card_id: &str,
         question_id: &str,
