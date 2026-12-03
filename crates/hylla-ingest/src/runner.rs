@@ -15,7 +15,7 @@ use hylla_storage::BlobStore;
 use thiserror::Error;
 
 use crate::builder::code::{BuildError, CodeBuilder};
-use crate::builder::doc::{DocBuildError, DocBuilder, MarkdownSection};
+use crate::builder::doc::{DocBuildError, DocBuilder, HtmlAnchor, MarkdownSection};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::plain::{self, TextRouteError};
 use crate::builder::registry::NodeLookup;
@@ -360,12 +360,13 @@ pub(crate) enum ParsedBage {
         parsed: Box<ParsedFile>,
         facts: Option<FileFacts>,
     },
-    /// Markdown's bytes and the heading sections and links read off its one
-    /// parse.
+    /// Markdown's bytes and the heading sections, links and HTML anchors
+    /// read off its one parse.
     Section {
         src: Vec<u8>,
         sections: Vec<MarkdownSection>,
         links: Vec<Link>,
+        html_anchors: Vec<HtmlAnchor>,
     },
 }
 
@@ -388,14 +389,17 @@ impl ParsedBage {
     }
 }
 
-/// The heading sections and the links of the Markdown `src` at `path`, read
-/// off one tree parsed through `parser`, so it is counted with every other the
-/// ingest builds.
+/// The heading sections, the links and the HTML anchors of one Markdown file.
+type MarkdownParts = (Vec<MarkdownSection>, Vec<Link>, Vec<HtmlAnchor>);
+
+/// The [`MarkdownParts`] of the Markdown `src` at `path`, read off one tree
+/// parsed through `parser`, so it is counted with every other the ingest
+/// builds.
 fn markdown_read<RE>(
     parser: &FileParser,
     path: &Utf8Path,
     src: &[u8],
-) -> Result<(Vec<MarkdownSection>, Vec<Link>), DocBuildError<RE>>
+) -> Result<MarkdownParts, DocBuildError<RE>>
 where
     RE: std::error::Error + Send + Sync + 'static,
 {
@@ -406,6 +410,7 @@ where
             source,
         })?;
     let sections = crate::builder::doc::sections_of_tree(&tree, src);
+    let html_anchors = crate::builder::doc::html_anchors_of_tree(&tree, src, &sections);
     let opened = OpenedFile {
         path: path.to_string(),
         lang: Lang::Markdown,
@@ -417,7 +422,7 @@ where
             source,
         })?
         .links;
-    Ok((sections, links))
+    Ok((sections, links, html_anchors))
 }
 
 /// The heading sections of the Markdown `src`, read through `parser` so the
@@ -461,11 +466,12 @@ where
                     path: walked.path.clone(),
                     source,
                 })?;
-            let (sections, links) = markdown_read(parser, &walked.path, &src)?;
+            let (sections, links, html_anchors) = markdown_read(parser, &walked.path, &src)?;
             Ok(ParsedBage::Section {
                 src,
                 sections,
                 links,
+                html_anchors,
             })
         }
         FileBuilder::Code => {
@@ -516,13 +522,20 @@ where
             src,
             sections,
             links,
+            html_anchors,
         } => {
             let out = DocBuilder::new(code_reader)
                 .build_sections(artifact, version, &walked.path, src, sections)
                 .await?;
             let file_id = crate::builder::code::file_node_id(artifact, walked.path.as_str());
-            let doc_links =
-                DocLinks::read(&walked.path, &file_id, sections, &out.section_ids, links);
+            let doc_links = DocLinks::read(
+                &walked.path,
+                &file_id,
+                sections,
+                &out.section_ids,
+                links,
+                html_anchors,
+            );
             Ok(FileBuildOutput {
                 nodes: out.nodes,
                 edges: out.edges,

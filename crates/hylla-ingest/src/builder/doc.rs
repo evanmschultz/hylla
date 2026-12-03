@@ -331,6 +331,350 @@ pub(crate) fn sections_of_tree(tree: &Tree, src: &[u8]) -> Vec<MarkdownSection> 
     sections
 }
 
+/// Which attribute of an `<a>` element names an [`HtmlAnchor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnchorAttribute {
+    /// `<a id="…">`.
+    Id,
+    /// `<a name="…">`.
+    Name,
+}
+
+/// One HTML anchor written in a Markdown file: a non-empty `id` or `name`
+/// attribute of an `<a>` element, which GitHub keeps and a fragment link
+/// scrolls to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HtmlAnchor {
+    /// Which attribute holds the value.
+    pub(crate) attribute: AnchorAttribute,
+    /// The attribute's value as written.
+    pub(crate) value: String,
+    /// The byte whose block the anchor names: the first byte of the heading
+    /// it stands directly above, or else the anchor's own first byte.
+    pub(crate) marks: usize,
+}
+
+/// Every HTML anchor of `tree`, the Markdown `src` parsed, in source order;
+/// `sections` are its heading sections, as [`sections_of_tree`] reads them.
+///
+/// The block grammar gives raw HTML two homes: an `html_block` node, and the
+/// text of an `inline` node (or a table cell), where inline HTML stays plain
+/// bytes. Both are read here, and nothing else, so an anchor inside a fenced
+/// or indented code block is never seen. In inline text a code span is
+/// skipped, and so is a backslash-escaped `<`; an HTML comment is skipped in
+/// both.
+///
+/// An anchor marks the heading below it when only blank lines and other
+/// `<a>` tags stand between them and nothing but `<a>` tags precede it on
+/// its own line: the usual way to give a heading a lasting name.
+pub(crate) fn html_anchors_of_tree(
+    tree: &Tree,
+    src: &[u8],
+    sections: &[MarkdownSection],
+) -> Vec<HtmlAnchor> {
+    let mut tags = Vec::new();
+    collect_anchor_tags(&tree.root, src, &mut tags);
+    let mut out = Vec::new();
+    for tag in tags {
+        let marks = heading_below(src, sections, tag.start, tag.end).unwrap_or(tag.start);
+        out.extend(
+            tag.anchors
+                .into_iter()
+                .map(|(attribute, value)| HtmlAnchor {
+                    attribute,
+                    value,
+                    marks,
+                }),
+        );
+    }
+    out
+}
+
+/// One `<a>` opening tag that holds at least one anchor, by its bytes.
+struct AnchorTag {
+    start: usize,
+    end: usize,
+    anchors: Vec<(AnchorAttribute, String)>,
+}
+
+fn collect_anchor_tags(node: &MdNode, src: &[u8], out: &mut Vec<AnchorTag>) {
+    match node.kind.as_str() {
+        // A table cell holds its inline content directly.
+        "inline" | "pipe_table_cell" => scan_node(node, src, true, out),
+        "html_block" => scan_node(node, src, false, out),
+        _ => {
+            for child in &node.children {
+                collect_anchor_tags(child, src, out);
+            }
+        }
+    }
+}
+
+/// Scans the bytes of `node` without its named children (a block quote's
+/// `>` or a list item's indent on each line after the first), so a code span
+/// or a tag that runs across such a line still reads whole.
+fn scan_node(node: &MdNode, src: &[u8], inline: bool, out: &mut Vec<AnchorTag>) {
+    let mut text = Vec::new();
+    // (offset in `text`, offset in `src`) where each kept piece starts.
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    let mut keep = |start: usize, end: usize| {
+        if let Some(bytes) = src.get(start..end).filter(|b| !b.is_empty()) {
+            pieces.push((text.len(), start));
+            text.extend_from_slice(bytes);
+        }
+    };
+    let mut at = node.start_byte;
+    for child in node.children.iter().filter(|c| c.named) {
+        keep(at, child.start_byte);
+        at = child.end_byte;
+    }
+    keep(at, node.end_byte);
+    let to_src = |offset: usize| {
+        let piece = pieces
+            .partition_point(|&(t, _)| t <= offset)
+            .saturating_sub(1);
+        pieces.get(piece).map_or(offset, |&(t, s)| s + offset - t)
+    };
+    for tag in scan_anchor_tags(&text, inline) {
+        out.push(AnchorTag {
+            start: to_src(tag.start),
+            end: to_src(tag.end - 1) + 1,
+            anchors: tag.anchors,
+        });
+    }
+}
+
+/// Every `<a>` opening tag of `text` that holds an anchor, by offsets in
+/// `text`. `inline` is true for Markdown inline text, where a
+/// code span and a backslash escape hide what they hold; raw HTML has
+/// neither.
+fn scan_anchor_tags(text: &[u8], inline: bool) -> Vec<AnchorTag> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        match text[at] {
+            b'\\' if inline && text.get(at + 1).is_some_and(u8::is_ascii_punctuation) => at += 2,
+            b'`' if inline => at = past_code_span(text, at),
+            b'<' if text[at..].starts_with(b"<!--") => {
+                at = find(text, at + 4, b"-->").map_or(text.len(), |end| end + 3);
+            }
+            b'<' => match html_tag(text, at) {
+                Some(tag) => {
+                    let anchors = tag.anchors();
+                    if !anchors.is_empty() {
+                        out.push(AnchorTag {
+                            start: at,
+                            end: tag.end,
+                            anchors,
+                        });
+                    }
+                    at = tag.end;
+                }
+                None => at += 1,
+            },
+            _ => at += 1,
+        }
+    }
+    out
+}
+
+/// Where the code span opening at `at` ends: past the next backtick run of
+/// the same length, or past the opening run alone when none closes it, which
+/// then reads as plain backticks (CommonMark's rule).
+fn past_code_span(text: &[u8], at: usize) -> usize {
+    let run = |from: usize| text[from..].iter().take_while(|&&b| b == b'`').count();
+    let open = run(at);
+    let mut from = at + open;
+    while let Some(next) = text[from..]
+        .iter()
+        .position(|&b| b == b'`')
+        .map(|p| from + p)
+    {
+        let close = run(next);
+        if close == open {
+            return next + close;
+        }
+        from = next + close;
+    }
+    at + open
+}
+
+fn find(text: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    text.get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| from + p)
+}
+
+/// One HTML tag as CommonMark reads raw HTML: an opening tag with its
+/// attributes, or a closing tag.
+struct HtmlTag<'t> {
+    end: usize,
+    name: &'t [u8],
+    closing: bool,
+    attributes: Vec<(&'t [u8], Option<&'t [u8]>)>,
+}
+
+impl HtmlTag<'_> {
+    /// The anchors an `<a>` opening tag holds, in attribute order. A
+    /// repeated attribute keeps its first value and an empty value names
+    /// nothing, as a browser reads them.
+    fn anchors(&self) -> Vec<(AnchorAttribute, String)> {
+        if self.closing || !self.name.eq_ignore_ascii_case(b"a") {
+            return Vec::new();
+        }
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        for &(name, value) in &self.attributes {
+            let attribute = if name.eq_ignore_ascii_case(b"id") {
+                AnchorAttribute::Id
+            } else if name.eq_ignore_ascii_case(b"name") {
+                AnchorAttribute::Name
+            } else {
+                continue;
+            };
+            if seen.contains(&attribute) {
+                continue;
+            }
+            seen.push(attribute);
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                out.push((attribute, String::from_utf8_lossy(value).into_owned()));
+            }
+        }
+        out
+    }
+}
+
+fn is_html_space(b: &u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+}
+
+/// The HTML tag that opens at `at` (a `<`), or `None` when the bytes there
+/// are no tag, by CommonMark's grammar of an open tag and a closing tag.
+fn html_tag(text: &[u8], at: usize) -> Option<HtmlTag<'_>> {
+    let mut i = at + 1;
+    let closing = text.get(i) == Some(&b'/');
+    if closing {
+        i += 1;
+    }
+    let name_start = i;
+    if !text.get(i)?.is_ascii_alphabetic() {
+        return None;
+    }
+    while text
+        .get(i)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-')
+    {
+        i += 1;
+    }
+    let name = &text[name_start..i];
+    let mut attributes = Vec::new();
+    loop {
+        let gap = i;
+        while text.get(i).is_some_and(is_html_space) {
+            i += 1;
+        }
+        match text.get(i)? {
+            b'>' => {
+                return Some(HtmlTag {
+                    end: i + 1,
+                    name,
+                    closing,
+                    attributes,
+                });
+            }
+            b'/' if !closing && text.get(i + 1) == Some(&b'>') => {
+                return Some(HtmlTag {
+                    end: i + 2,
+                    name,
+                    closing,
+                    attributes,
+                });
+            }
+            _ if closing || i == gap => return None,
+            b if b.is_ascii_alphabetic() || matches!(b, b'_' | b':') => {}
+            _ => return None,
+        }
+        let attribute_start = i;
+        while text
+            .get(i)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+        {
+            i += 1;
+        }
+        let attribute = &text[attribute_start..i];
+        let after_name = i;
+        while text.get(i).is_some_and(is_html_space) {
+            i += 1;
+        }
+        if text.get(i) != Some(&b'=') {
+            i = after_name;
+            attributes.push((attribute, None));
+            continue;
+        }
+        i += 1;
+        while text.get(i).is_some_and(is_html_space) {
+            i += 1;
+        }
+        let value = match *text.get(i)? {
+            quote @ (b'"' | b'\'') => {
+                let start = i + 1;
+                let len = text.get(start..)?.iter().position(|&b| b == quote)?;
+                i = start + len + 1;
+                &text[start..start + len]
+            }
+            _ => {
+                let start = i;
+                while text.get(i).is_some_and(|b| {
+                    !is_html_space(b) && !matches!(b, b'"' | b'\'' | b'=' | b'<' | b'>' | b'`')
+                }) {
+                    i += 1;
+                }
+                if i == start {
+                    return None;
+                }
+                &text[start..i]
+            }
+        };
+        attributes.push((attribute, Some(value)));
+    }
+}
+
+/// The first byte of the heading the anchor tag at `start..end` stands
+/// directly above, or `None` when other text stands between them or before
+/// the tag on its line.
+fn heading_below(
+    src: &[u8],
+    sections: &[MarkdownSection],
+    start: usize,
+    end: usize,
+) -> Option<usize> {
+    let line_start = src[..start]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |newline| newline + 1);
+    let heading = sections.iter().find(|s| s.start_byte >= end)?.start_byte;
+    (only_anchor_markup(&src[line_start..start]) && only_anchor_markup(&src[end..heading]))
+        .then_some(heading)
+}
+
+/// Whether `text` holds nothing but white space and `<a>` tags, opening or
+/// closing.
+fn only_anchor_markup(text: &[u8]) -> bool {
+    let mut at = 0;
+    while at < text.len() {
+        if is_html_space(&text[at]) {
+            at += 1;
+            continue;
+        }
+        match html_tag(text, at) {
+            Some(tag) if tag.name.eq_ignore_ascii_case(b"a") => at = tag.end,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// One Markdown heading section discovered by [`collect_sections`]: its
 /// containment parent (index into the same output `Vec`, or `None` for a
 /// top-level section), its title text, its byte/line span (the WHOLE
@@ -508,5 +852,126 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> 
         veracity: None,
         span: None,
         version: SnapshotWindow::open(version),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// The anchors of `src` as `id=value` or `name=value`, in source order.
+    fn anchors(src: &str) -> Vec<String> {
+        let tree = Adapter::new()
+            .parse(Lang::Markdown, src.as_bytes())
+            .expect("parse");
+        let sections = sections_of_tree(&tree, src.as_bytes());
+        html_anchors_of_tree(&tree, src.as_bytes(), &sections)
+            .into_iter()
+            .map(|a| match a.attribute {
+                AnchorAttribute::Id => format!("id={}", a.value),
+                AnchorAttribute::Name => format!("name={}", a.value),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_html_anchor_is_an_id_or_name_of_an_a_element_outside_code() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("double quotes", "<a id=\"x\"></a>\n", &["id=x"]),
+            ("single quotes", "<a id='x'></a>\n", &["id=x"]),
+            ("unquoted", "<a id=x></a>\n", &["id=x"]),
+            ("name", "<a name=\"x\"></a>\n", &["name=x"]),
+            (
+                "name and id on one tag, in attribute order",
+                "<a name=\"n\" id=\"i\"></a>\n",
+                &["name=n", "id=i"],
+            ),
+            ("tag and attribute case", "<A ID=\"x\"></A>\n", &["id=x"]),
+            (
+                "another attribute first",
+                "<a href=\"#y\" class=c id=\"x\">y</a>\n",
+                &["id=x"],
+            ),
+            ("self-closing", "<a id=\"x\"/>\n", &["id=x"]),
+            (
+                "inline in a paragraph",
+                "Text <a id=\"x\"></a> more.\n",
+                &["id=x"],
+            ),
+            (
+                "two on one line",
+                "<a id=\"a\"></a><a name=\"b\"></a>\n",
+                &["id=a", "name=b"],
+            ),
+            ("in a heading", "## <a id=\"h\"></a>Title\n", &["id=h"]),
+            (
+                "in an HTML block",
+                "<div>\n<a id=\"x\"></a>\n</div>\n",
+                &["id=x"],
+            ),
+            (
+                "in a table cell",
+                "| a |\n|---|\n| <a id=\"x\"></a> |\n",
+                &["id=x"],
+            ),
+            ("in a block quote", "> <a id=\"q\"></a>\n", &["id=q"]),
+            (
+                "a value keeps its case",
+                "<a id=\"Mixed\"></a>\n",
+                &["id=Mixed"],
+            ),
+            (
+                "a repeated attribute keeps its first value",
+                "<a id=\"a\" id=\"b\"></a>\n",
+                &["id=a"],
+            ),
+            (
+                "an unclosed backtick is plain text",
+                "`<a id=\"x\"></a>\n",
+                &["id=x"],
+            ),
+            (
+                "a fenced code block hides it",
+                "```\n<a id=\"x\"></a>\n```\n",
+                &[],
+            ),
+            (
+                "a tilde fence hides it",
+                "~~~html\n<a id=\"x\"></a>\n~~~\n",
+                &[],
+            ),
+            (
+                "an indented code block hides it",
+                "Text.\n\n    <a id=\"x\"></a>\n",
+                &[],
+            ),
+            ("a code span hides it", "`<a id=\"x\"></a>`\n", &[]),
+            (
+                "a double-backtick code span hides it",
+                "`` <a id=\"x\"> ` ``\n",
+                &[],
+            ),
+            ("a backslash escape hides it", "\\<a id=\"x\"></a>\n", &[]),
+            (
+                "an HTML comment hides it",
+                "<!-- <a id=\"x\"></a> -->\n",
+                &[],
+            ),
+            (
+                "an inline comment hides it",
+                "Text <!-- <a id=\"x\"></a> --> more.\n",
+                &[],
+            ),
+            ("an id on another element", "<span id=\"x\"></span>\n", &[]),
+            ("a longer tag name", "<abbr id=\"x\">X</abbr>\n", &[]),
+            ("an empty id", "<a id=\"\"></a>\n", &[]),
+            ("an id with no value", "<a id></a>\n", &[]),
+            ("an unclosed quote is no tag", "<a id=\"x></a>\n", &[]),
+        ];
+        for (name, src, want) in cases {
+            assert_eq!(anchors(src), *want, "{name}");
+        }
     }
 }

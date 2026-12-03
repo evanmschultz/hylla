@@ -1538,7 +1538,8 @@ pub struct DocLinkReport {
     pub with_scheme: u64,
     /// Links to the very block that holds them: an edge may not loop.
     pub self_links: u64,
-    /// Links whose fragment names no heading of the target file. Each still
+    /// Links whose fragment names no heading and no HTML anchor (`<a id>`,
+    /// `<a name>`) of the target file. Each still
     /// has its edge, to the file. The fragment itself is not kept: an edge has
     /// no stored field for it, so this count is the only trace of the miss.
     pub anchor_misses: u64,
