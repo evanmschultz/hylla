@@ -198,6 +198,27 @@ fn the_main_checkout_is_never_a_slot() {
 }
 
 #[test]
+fn a_main_checkout_with_an_include_file_gets_no_missing_file_warning() {
+    let fx = Fixture::new();
+    fx.write(&fx.main, ".worktreeinclude", "node_modules/\n");
+    let args = ["cut", "--as", "orch", "--for", "astra5c", "feat/new-m"];
+    let out = fx.lane(&fx.main, &args);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(
+        !stderr(&out).contains(".worktreeinclude"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        fx.wt_calls()
+            .iter()
+            .any(|c| c.contains("copy-ignored") && c.contains("--require-include")),
+        "{:?}",
+        fx.wt_calls()
+    );
+}
+
+#[test]
 fn without_a_slot_worktrunk_makes_the_lane_from_origin_main() {
     let fx = Fixture::new();
     let tip = fx.advance_origin("c.txt", "c\n");
@@ -218,9 +239,14 @@ fn without_a_slot_worktrunk_makes_the_lane_from_origin_main() {
     );
     assert!(
         calls.contains(&format!(
-            "-C {main} step copy-ignored --from main --to feat/new-n --format json"
+            "-C {main} step copy-ignored --from main --to feat/new-n --require-include --format json"
         )),
         "{calls:?}"
+    );
+    assert!(
+        stderr(&out).contains("has no .worktreeinclude"),
+        "{}",
+        stderr(&out)
     );
     let lane = fx.lanes_dir("wt-feat-new-n");
     assert_eq!(fx.head(&lane), tip);

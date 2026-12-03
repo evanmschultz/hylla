@@ -63,6 +63,7 @@ impl Wt {
     }
 
     /// Copies the ignored files of `from`'s worktree into `to`'s; files already there are kept.
+    /// `--require-include` makes a missing `.worktreeinclude` copy nothing, never every ignored file.
     pub fn copy_ignored(&self, from: &str, to: &str) -> Result<serde_json::Value> {
         self.json(&[
             "step",
@@ -71,6 +72,7 @@ impl Wt {
             from,
             "--to",
             to,
+            "--require-include",
             "--format",
             "json",
         ])
