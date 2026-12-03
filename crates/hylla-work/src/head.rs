@@ -1676,17 +1676,34 @@ impl WorkGraph {
         self.places_in_columns_at(columns, ahead, at).await
     }
 
-    /// Where the one card whose facts are `card` shows, with `ahead` laid over
-    /// the order, reading only what that place can depend on. A decision takes
-    /// its card out of the column it sits in and puts it into
-    /// [`DecisionsAhead::column`]; it changes no other column. So the decided
-    /// column's order rows can move this card only when it shows there: when it
-    /// sits there, which its own column reads, or when a decision moves it there
-    /// (a card that is not archived and holds a column of its own; a run's card
-    /// keeps its step's column). Otherwise they are not read, and the answer's
-    /// list of that column holds only the cards the decisions name.
+    /// The columns the one card whose facts are `card` can show in with `ahead`
+    /// laid over the order. A decision takes its card out of the column it sits
+    /// in and puts it into [`DecisionsAhead::column`]; it changes no other
+    /// column. So the decided column's order rows can move this card only when
+    /// it shows there: when it sits there, which its own column gives, or when a
+    /// decision moves it there (a card that is not archived and holds a column
+    /// of its own; a run's card keeps its step's column). An archived card shows
+    /// in no column.
     ///
     /// [`DecisionsAhead::column`]: crate::settings_request::DecisionsAhead::column
+    pub(crate) fn card_columns(
+        card: &[hylla_storage::WorkCardFacts],
+        ahead: &crate::settings_request::DecisionsAhead,
+    ) -> BTreeSet<String> {
+        let mut columns = columns_of(card);
+        let moved_here = card.iter().any(|fact| {
+            !fact.archived && fact.column.is_some() && ahead.on_card(&fact.id).is_some()
+        });
+        if moved_here {
+            columns.extend(ahead.column.iter().cloned());
+        }
+        columns
+    }
+
+    /// Where the one card whose facts are `card` shows, with `ahead` laid over
+    /// the order, reading only the columns [`card_columns`](Self::card_columns)
+    /// names. When the decided column is not among them, the answer's list of
+    /// that column holds only the cards the decisions name.
     ///
     /// # Errors
     /// As [`board_places_around_at`](Self::board_places_around_at).
@@ -1696,14 +1713,49 @@ impl WorkGraph {
         ahead: &crate::settings_request::DecisionsAhead,
         at: Snapshot,
     ) -> Result<BoardOrder, WorkError> {
-        let mut columns = columns_of(card);
-        let moved_here = card.iter().any(|fact| {
-            !fact.archived && fact.column.is_some() && ahead.on_card(&fact.id).is_some()
-        });
-        if moved_here {
-            columns.extend(ahead.column.iter().cloned());
-        }
-        Ok(self.places_in_columns_at(columns, ahead, at).await?.0)
+        let columns = Self::card_columns(card, ahead);
+        let listed: Vec<String> = columns.iter().cloned().collect();
+        let orders = self.card_orders_in_columns_at(&listed, at).await?;
+        self.card_place_in(card, &columns, &orders, ahead, at).await
+    }
+
+    /// Where the one card whose facts are `card` shows, with `ahead` laid over
+    /// the order, given what each card of `columns` gives their order. A card a
+    /// decision names is read in full only when neither `orders` nor `card`
+    /// holds it, which no read is made for when none is missing.
+    ///
+    /// # Errors
+    /// As [`board_places_around_at`](Self::board_places_around_at).
+    pub(crate) async fn card_place_in(
+        &self,
+        card: &[hylla_storage::WorkCardFacts],
+        columns: &BTreeSet<String>,
+        orders: &[hylla_storage::WorkCardOrder],
+        ahead: &crate::settings_request::DecisionsAhead,
+        at: Snapshot,
+    ) -> Result<BoardOrder, WorkError> {
+        let decided = ahead.cards();
+        let held: HashSet<&NodeId> = orders
+            .iter()
+            .map(|order| &order.id)
+            .chain(card.iter().map(|fact| &fact.id))
+            .collect();
+        let missing: Vec<NodeId> = decided
+            .iter()
+            .filter(|id| !held.contains(id))
+            .cloned()
+            .collect();
+        let read = if missing.is_empty() {
+            Vec::new()
+        } else {
+            self.card_facts_of_at(&missing, at).await?
+        };
+        let known = card.iter().filter(|fact| decided.contains(&fact.id));
+        let columns: Vec<String> = columns.iter().cloned().collect();
+        Ok(self
+            .places_of_orders(&columns, orders, known.chain(&read), ahead, at)
+            .await?
+            .0)
     }
 
     /// "Your order" of `columns`, with `ahead` laid over it, and their saved
@@ -1720,18 +1772,33 @@ impl WorkGraph {
         let orders = self.card_orders_in_columns_at(&columns, at).await?;
         let moved: Vec<NodeId> = ahead.cards().into_iter().collect();
         let moved = self.card_facts_of_at(&moved, at).await?;
+        self.places_of_orders(&columns, &orders, &moved, ahead, at)
+            .await
+    }
+
+    /// "Your order" of `columns` from what each of their cards gives it, with
+    /// `ahead` laid over it, and their saved orders. `moved` holds the facts of
+    /// the cards a decision names that `orders` may not hold.
+    async fn places_of_orders<'a>(
+        &self,
+        columns: &[String],
+        orders: &'a [hylla_storage::WorkCardOrder],
+        moved: impl IntoIterator<Item = &'a hylla_storage::WorkCardFacts>,
+        ahead: &crate::settings_request::DecisionsAhead,
+        at: Snapshot,
+    ) -> Result<(BoardOrder, SavedOrders), WorkError> {
         let mut entries: BTreeMap<&NodeId, OrderEntry<'_>> = BTreeMap::new();
-        for order in &orders {
+        for order in orders {
             let entry = OrderEntry::try_from(order)?;
             entries.insert(entry.id, entry);
         }
         // A card a decision sends can sit in a column read above.
-        for fact in &moved {
+        for fact in moved {
             entries
                 .entry(&fact.id)
                 .or_insert_with(|| OrderEntry::from(fact));
         }
-        let rows = self.column_orders_head_at(&columns, at).await?;
+        let rows = self.column_orders_head_at(columns, at).await?;
         let mut order = rows.order_of(entries.values().copied())?;
         ahead.reorder_from_entries(&entries, &mut order)?;
         Ok((order, rows.saved_orders(None)?))
