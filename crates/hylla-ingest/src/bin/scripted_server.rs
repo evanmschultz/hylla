@@ -33,6 +33,14 @@
 //! `--log PATH` appends one JSON line per message the server reads, in order:
 //! its method, id, document and position.
 //!
+//! `--hold HOLD` holds back the replies to one method's requests, those asked
+//! on a line holding a text, and writes each declared group of them together
+//! once the group is full: a test then knows those requests were outstanding
+//! at once, whatever the machine's timing. A group is written last-read
+//! first, so a client that paired replies by arrival instead of by id would
+//! pair them wrongly. The log gains one `{"released": [ID, ...]}` line per
+//! group, its ids in the order written.
+//!
 //! `relay` runs PROGRAM, passes both streams through, and sends NOTES after
 //! each message of PROGRAM's that holds TEXT, as gopls says more after its load.
 
@@ -80,6 +88,20 @@ struct Script {
     names: Option<Names>,
     /// The file each message read is logged to; empty logs nothing.
     log: String,
+    /// The replies written a declared group at a time; `None` holds none.
+    hold: Option<Hold>,
+}
+
+/// Which replies are held back, and how many are written together.
+#[derive(Debug, Clone, PartialEq)]
+struct Hold {
+    /// The method of the requests whose replies are held.
+    method: String,
+    /// Text the asked line must hold; empty: any line.
+    at: String,
+    /// The size of each group, in order. A reply past the last group is
+    /// written at once, so the requests a test does not count never wait.
+    groups: Vec<usize>,
 }
 
 /// What a loaded server would answer, declared by name.
@@ -109,6 +131,7 @@ impl Default for Script {
             refuse_with: "needed [compiler-tool] missing".to_owned(),
             names: None,
             log: String::new(),
+            hold: None,
         }
     }
 }
@@ -167,7 +190,48 @@ const OPTIONS: &[(&str, Setter)] = &[
         s.log = v;
         Ok(())
     }),
+    ("--hold", |s, v| hold(&v).map(|h| s.hold = Some(h))),
 ];
+
+/// A JSON object `{"method", "at", "groups"}`: `at` may be left out, and
+/// `groups` lists one size or more, none of them zero.
+fn hold(value: &str) -> Result<Hold, String> {
+    let hold: Value =
+        serde_json::from_str(value).map_err(|e| format!("{value:?} is no JSON object: {e}"))?;
+    if let Some(key) = hold.as_object().and_then(|keys| {
+        keys.keys()
+            .find(|key| !["method", "at", "groups"].contains(&key.as_str()))
+    }) {
+        return Err(format!("the hold {value} has an unknown key {key:?}"));
+    }
+    let method = hold["method"]
+        .as_str()
+        .ok_or_else(|| format!("the hold {value} names no method"))?;
+    let at = match &hold["at"] {
+        Value::Null => "",
+        Value::String(at) => at,
+        _ => return Err(format!("the hold {value} has an `at` that is no string")),
+    };
+    let groups = hold["groups"]
+        .as_array()
+        .and_then(|groups| {
+            groups
+                .iter()
+                .map(|n| {
+                    n.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|&n| n > 0)
+                })
+                .collect::<Option<Vec<usize>>>()
+        })
+        .filter(|groups| !groups.is_empty())
+        .ok_or_else(|| format!("the hold {value} declares no list of group sizes above zero"))?;
+    Ok(Hold {
+        method: method.to_owned(),
+        at: at.to_owned(),
+        groups,
+    })
+}
 
 /// A JSON object naming each key's list of names.
 fn table(value: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
@@ -212,6 +276,15 @@ fn parse(args: &[String]) -> Result<Script, String> {
     if positionals.len() == POSITIONALS.len() {
         return Err("LOAD_MS is required".to_owned());
     }
+    if let Some(hold) = &script.hold
+        && !script.mute.is_empty()
+        && hold.method == script.mute
+    {
+        return Err(format!(
+            "the hold's method {} is muted, so its groups never fill",
+            hold.method
+        ));
+    }
     Ok(script)
 }
 
@@ -225,6 +298,10 @@ struct State {
     reports_status: bool,
     /// The workspace root `initialize` named, as a path.
     root: Option<PathBuf>,
+    /// The replies of the declared hold's current group, in the order read.
+    held: Vec<Value>,
+    /// How many of the hold's groups have been written.
+    released: usize,
 }
 
 struct Server {
@@ -303,7 +380,11 @@ impl Server {
             );
         if refused {
             let error = json!({"code": -32603, "message": self.script.refuse_with});
-            self.write(&json!({"jsonrpc": "2.0", "id": id, "error": error}))?;
+            self.reply(
+                method,
+                &params,
+                json!({"jsonrpc": "2.0", "id": id, "error": error}),
+            )?;
         } else if method != Some(self.script.mute.as_str()) {
             let reply = match self.answer(method, &params) {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -312,9 +393,39 @@ impl Server {
                 Err(message) => json!({"jsonrpc": "2.0", "id": id,
                                        "error": {"code": -32603, "message": message}}),
             };
-            self.write(&reply)?;
+            self.reply(method, &params, reply)?;
         }
         Ok(true)
+    }
+
+    /// Writes `reply` to a `method` request, unless the declared hold takes
+    /// it: then it waits until its group is full, and the whole group is
+    /// written last-read first, after one `released` line in the log.
+    fn reply(&self, method: Option<&str>, params: &Value, reply: Value) -> io::Result<()> {
+        let group = {
+            let mut state = lock(&self.state);
+            let size = self.script.hold.as_ref().and_then(|hold| {
+                let size = hold.groups.get(state.released).copied()?;
+                asks_at(method, params, &hold.method, &hold.at, &state.docs).then_some(size)
+            });
+            let Some(size) = size else {
+                drop(state);
+                return self.write(&reply);
+            };
+            state.held.push(reply);
+            if state.held.len() < size {
+                return Ok(());
+            }
+            state.released += 1;
+            let mut group = std::mem::take(&mut state.held);
+            group.reverse();
+            group
+        };
+        if let Some(log) = &self.log {
+            let ids: Vec<&Value> = group.iter().map(|reply| &reply["id"]).collect();
+            writeln!(lock(log), "{}", json!({"released": ids}))?;
+        }
+        group.iter().try_for_each(|reply| self.write(reply))
     }
 
     fn answer(self: &Arc<Self>, method: Option<&str>, params: &Value) -> Result<Value, String> {
@@ -1169,6 +1280,32 @@ mod tests {
             ("request log", &["0", "--log", "/tmp/requests.jsonl"], |s| {
                 s.log = "/tmp/requests.jsonl".to_owned();
             }),
+            (
+                "hold at a line",
+                &[
+                    "0",
+                    "--hold",
+                    r#"{"method": "textDocument/definition", "at": "pub mod", "groups": [4, 1]}"#,
+                ],
+                |s| {
+                    s.hold = Some(Hold {
+                        method: "textDocument/definition".to_owned(),
+                        at: "pub mod".to_owned(),
+                        groups: vec![4, 1],
+                    });
+                },
+            ),
+            (
+                "hold of any line",
+                &["0", "--hold", r#"{"method": "m", "groups": [2]}"#],
+                |s| {
+                    s.hold = Some(Hold {
+                        method: "m".to_owned(),
+                        at: String::new(),
+                        groups: vec![2],
+                    });
+                },
+            ),
         ];
         for (name, args, expect) in cases {
             let mut want = Script::default();
@@ -1197,6 +1334,32 @@ mod tests {
             (
                 &["0", "--resolve", r#"{"a": 1}"#],
                 "no JSON object of strings",
+            ),
+            (&["0", "--hold", "[]"], "names no method"),
+            (&["0", "--hold", "{"], "no JSON object"),
+            (
+                &["0", "--hold", r#"{"method": "m", "at": 1, "groups": [1]}"#],
+                "no string",
+            ),
+            (
+                &["0", "--hold", r#"{"method": "m"}"#],
+                "no list of group sizes",
+            ),
+            (
+                &["0", "--hold", r#"{"method": "m", "groups": []}"#],
+                "no list of group sizes",
+            ),
+            (
+                &["0", "--hold", r#"{"method": "m", "groups": [2, 0]}"#],
+                "no list of group sizes",
+            ),
+            (
+                &["0", "--hold", r#"{"method": "m", "group": [2]}"#],
+                "unknown key \"group\"",
+            ),
+            (
+                &["0", "m", "--hold", r#"{"method": "m", "groups": [2]}"#],
+                "is muted",
             ),
         ];
         for (args, needle) in cases {
@@ -1530,6 +1693,85 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 5, "result": null}),
                 json!({"jsonrpc": "2.0", "id": 6, "result": []}),
                 json!({"jsonrpc": "2.0", "id": 7, "result": null}),
+            ]
+        );
+    }
+
+    /// Under a declared hold, the replies it takes wait until their group is
+    /// full and are written together last-read first, a refusal among them;
+    /// a reply it does not take, and one past its last group, is written at
+    /// once. The log names each group released, after the request that filled it.
+    #[test]
+    fn held_replies_are_written_together_once_their_group_is_full() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let log = dir.path().join("requests.jsonl");
+        let uri = "file:///w/lib.rs";
+        let text =
+            "pub fn caller() -> i32 {\n    callee()\n}\n\npub fn callee() -> i32 {\n    1\n}\n";
+        let at = |line: u32, character: u32| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}});
+        let definition = |id: u32, line: u32, character: u32| json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/definition", "params": at(line, character)});
+        let input = framed(&[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+            json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                   "params": {"textDocument": {"uri": uri, "text": text}}}),
+            definition(2, 1, 6),
+            definition(3, 0, 8),
+            definition(4, 4, 8),
+            definition(5, 1, 6),
+            json!({"jsonrpc": "2.0", "id": 6, "method": "shutdown"}),
+            json!({"jsonrpc": "2.0", "method": "exit"}),
+        ]);
+        let script = parse(&strings(&[
+            "0",
+            "--refuse-on",
+            "textDocument/definition",
+            "--refuse-at",
+            "pub fn callee",
+            "--hold",
+            r#"{"method": "textDocument/definition", "at": "callee()", "groups": [2]}"#,
+            "--log",
+            log.to_str().expect("UTF-8"),
+        ]))
+        .expect("parses");
+        let found = |id: u32, line: u32, character: u32| json!({"jsonrpc": "2.0", "id": id, "result": [{"uri": uri, "range": span(line, character, character)}]});
+        assert_eq!(
+            replies(script, &input),
+            [
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {
+                    "definitionProvider": true, "callHierarchyProvider": true,
+                    "implementationProvider": true, "typeHierarchyProvider": true,
+                    "hoverProvider": true}}}),
+                found(3, 0, 8),
+                json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -32603,
+                    "message": "needed [compiler-tool] missing"}}),
+                found(2, 1, 6),
+                found(5, 1, 6),
+                json!({"jsonrpc": "2.0", "id": 6, "result": null}),
+            ]
+        );
+        let logged: Vec<Value> = std::fs::read_to_string(&log)
+            .expect("the log")
+            .lines()
+            .map(|line| {
+                let entry: Value = serde_json::from_str(line).expect("one JSON line");
+                entry
+                    .get("released")
+                    .cloned()
+                    .unwrap_or_else(|| entry["id"].clone())
+            })
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                json!(1),
+                Value::Null,
+                json!(2),
+                json!(3),
+                json!(4),
+                json!([4, 2]),
+                json!(5),
+                json!(6),
+                Value::Null,
             ]
         );
     }
