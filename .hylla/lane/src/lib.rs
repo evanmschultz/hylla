@@ -11,6 +11,7 @@
 pub mod cmd;
 pub mod free;
 pub mod git;
+pub mod lane_lock;
 pub mod lanes;
 pub mod log;
 pub mod machine;

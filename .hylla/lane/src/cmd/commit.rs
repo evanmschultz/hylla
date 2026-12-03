@@ -4,6 +4,7 @@
 use camino::Utf8Path;
 
 use crate::cmd::few;
+use crate::lane_lock::hold_or_fail;
 use crate::lanes::{Here, Repo, lane_relative, owner_of};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
@@ -31,6 +32,7 @@ pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<(Done, String)> {
         return Err(Refusal::OnMain.into());
     }
     decide(&name, Cmd::Commit, owner_of(git, &branch)?.as_deref())?;
+    let _hold = hold_or_fail(git, &here.top, "commit")?;
     match git.operation()? {
         Some("merge") => {
             return Err(Refusal::MergeInProgress {
@@ -113,6 +115,7 @@ pub fn conclude(cwd: &Utf8Path, name: &str) -> Result<(Done, String)> {
     if here.top == repo.main {
         return Err(Refusal::OnMain.into());
     }
+    let _hold = hold_or_fail(git, &here.top, "commit --conclude-merge")?;
     if git.operation()? != Some("merge") {
         return Err(Refusal::NoMerge {
             path: here.top.clone(),
