@@ -11,7 +11,7 @@
 //! reads), `deps-security`, the `build` job and the tests of the packages that compile the version
 //! in, and no clippy or doc (`version_only_partition` in `xtask/src/ci_job.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -42,7 +42,8 @@ pub struct Bump {
 /// [`prove`] for the change since `base` in the checkout at `root`: each file at `base`
 /// against the working tree. `Err` says why the change is not a bump alone.
 pub fn prove_since(root: &Path, base: &str, changed: &[String]) -> Result<Bump, String> {
-    prove(changed, &|path: &str| {
+    let own = own_version_packages(root)?;
+    prove(changed, &own, &|path: &str| {
         let old = ci_job::git(root, &["show", &format!("{base}:{path}")])
             .map_err(|e| format!("{path}: {e:#}"))?
             .ok_or_else(|| format!("{path} is absent at the base"))?;
@@ -52,9 +53,48 @@ pub fn prove_since(root: &Path, base: &str, changed: &[String]) -> Result<Bump, 
     })
 }
 
+/// The names of the workspace members that write their own `version` and so do not inherit the
+/// shared one, read from the manifests in the tree at `root`.
+fn own_version_packages(root: &Path) -> Result<BTreeSet<String>, String> {
+    let text = std::fs::read_to_string(root.join(ROOT_MANIFEST))
+        .map_err(|e| format!("the root {ROOT_MANIFEST} cannot be read in the tree: {e}"))?;
+    let mut dirs = Vec::new();
+    for member in members(&text)? {
+        match member.strip_suffix("/*") {
+            Some(parent) => {
+                let entries = std::fs::read_dir(root.join(parent))
+                    .map_err(|e| format!("{parent} cannot be listed: {e}"))?;
+                dirs.extend(entries.flatten().map(|e| e.path()));
+            }
+            None => dirs.push(root.join(member)),
+        }
+    }
+    let mut own = BTreeSet::new();
+    for dir in dirs {
+        let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        let doc = toml_table(&text, &format!("the manifest in {}", dir.display()))?;
+        let package = doc.get("package").and_then(|p| p.as_table());
+        let name = package.and_then(|p| p.get("name")).and_then(|n| n.as_str());
+        let literal = package
+            .and_then(|p| p.get("version"))
+            .is_some_and(|v| v.is_str());
+        if let (Some(name), true) = (name, literal) {
+            own.insert(name.to_owned());
+        }
+    }
+    Ok(own)
+}
+
 /// Whether the change of `changed` paths, each read as `(old, new)` by `read`, moves the
-/// shared version and nothing else. `Err` names the first thing that is not a bump.
-pub fn prove(changed: &[String], read: &dyn Fn(&str) -> Sides) -> Result<Bump, String> {
+/// shared version and nothing else. `own` names the members that write their own version: they
+/// do not move with it. `Err` names the first thing that is not a bump.
+pub fn prove(
+    changed: &[String],
+    own: &BTreeSet<String>,
+    read: &dyn Fn(&str) -> Sides,
+) -> Result<Bump, String> {
     if !changed.iter().any(|p| p == ROOT_MANIFEST) {
         return Err(format!(
             "the root {ROOT_MANIFEST} is not in the change, so no shared version moved"
@@ -91,7 +131,7 @@ pub fn prove(changed: &[String], read: &dyn Fn(&str) -> Sides) -> Result<Bump, S
         {
             manifest(&old, &new, &bump)
         } else if path == "Cargo.lock" || *path == format!("{APP_SHELL}/Cargo.lock") {
-            lock(&old, &new, &bump)
+            lock(&old, &new, &bump, own)
         } else if SHARED_VERSION_JSON.contains(&path.as_str()) {
             json(&old, &new, &bump)
         } else {
@@ -247,9 +287,10 @@ fn first_difference(old: &toml::Table, new: &toml::Table) -> String {
 }
 
 /// A lock may move only the `version` of its path packages (no `source`), each from the shared
-/// version to the new one; every path package at the shared version moves. Every other entry, and
-/// everything outside the entries, stays the same.
-fn lock(old: &str, new: &str, bump: &Bump) -> Result<(), String> {
+/// version to the new one; every path package at the shared version moves, except the `own` ones
+/// that write their own version and stay as they are. Every other entry, and everything outside
+/// the entries, stays the same.
+fn lock(old: &str, new: &str, bump: &Bump, own: &BTreeSet<String>) -> Result<(), String> {
     let mut old = toml_table(old, "the base lock")?;
     let mut new = toml_table(new, "the head lock")?;
     let (old_pkgs, new_pkgs) = (packages(&mut old)?, packages(&mut new)?);
@@ -277,7 +318,7 @@ fn lock(old: &str, new: &str, bump: &Bump) -> Result<(), String> {
     for (name, o) in &old_ours {
         let mut n = new_ours[name].clone();
         let was = o.get("version").and_then(|v| v.as_str()).unwrap_or("");
-        if was == bump.from {
+        if was == bump.from && !own.contains(name) {
             if n.get("version").and_then(|v| v.as_str()) != Some(bump.to.as_str()) {
                 return Err(format!(
                     "{name} does not move from {} to {}",
@@ -408,8 +449,12 @@ mod tests {
     }
 
     fn judge(files: &Files) -> Result<Bump, String> {
+        judge_with(files, &BTreeSet::new())
+    }
+
+    fn judge_with(files: &Files, own: &BTreeSet<String>) -> Result<Bump, String> {
         let changed: Vec<String> = files.keys().cloned().collect();
-        prove(&changed, &|path: &str| {
+        prove(&changed, own, &|path: &str| {
             files
                 .get(path)
                 .cloned()
@@ -557,6 +602,62 @@ mod tests {
             let got = judge(&files).expect_err(what);
             assert!(got.starts_with(want), "{what}: {got}");
         }
+    }
+
+    /// A bump from 0.0.1 to 0.0.2 with three members that write their own version `0.0.1`: the
+    /// lock's entries of those stay, and only the members that inherit the shared version move.
+    fn own_version_bump(inheriting_moves: bool) -> Files {
+        let root = |v: &str| {
+            format!(
+                "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nversion = \"{v}\"\n"
+            )
+        };
+        let lock = |a: &str| {
+            let entry = |name: &str, v: &str| {
+                format!("[[package]]\nname = \"{name}\"\nversion = \"{v}\"\n\n")
+            };
+            format!(
+                "version = 4\n\n{}{}{}{}",
+                entry("hylla-model", a),
+                entry("hylla-recovery", "0.0.1"),
+                entry("hylla-remote-link", "0.0.1"),
+                entry("mapeq", "0.0.1"),
+            )
+        };
+        let json = |v: &str| format!("{{\"version\": \"{v}\"}}");
+        let pair = |a: String, b: String| (a, b);
+        let moved = if inheriting_moves { "0.0.2" } else { "0.0.1" };
+        BTreeMap::from([
+            ("Cargo.toml".to_owned(), pair(root("0.0.1"), root("0.0.2"))),
+            ("Cargo.lock".to_owned(), pair(lock("0.0.1"), lock(moved))),
+            (
+                "app/package.json".to_owned(),
+                pair(json("0.0.1"), json("0.0.2")),
+            ),
+            (
+                "app/src-tauri/tauri.conf.json".to_owned(),
+                pair(json("0.0.1"), json("0.0.2")),
+            ),
+        ])
+    }
+
+    /// Members that write their own version do not move with the shared one; one that inherits
+    /// it and stays behind is still refused.
+    #[test]
+    fn members_with_their_own_version_stay_while_inheriting_ones_move() {
+        let own: BTreeSet<String> = ["hylla-recovery", "hylla-remote-link", "mapeq"]
+            .map(str::to_owned)
+            .into();
+        let want = Bump {
+            from: "0.0.1".to_owned(),
+            to: "0.0.2".to_owned(),
+        };
+        assert_eq!(judge_with(&own_version_bump(true), &own), Ok(want));
+        let got = judge_with(&own_version_bump(false), &own).unwrap_err();
+        assert_eq!(
+            got,
+            "Cargo.lock: hylla-model does not move from 0.0.1 to 0.0.2"
+        );
     }
 
     /// A file outside the bump's own kinds, the phone's version files and a manifest of no
