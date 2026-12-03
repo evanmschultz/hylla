@@ -34,11 +34,11 @@ pub const MAX_FLOW_HOPS: u32 = 3;
 /// Nodes the answer holds, the focus included, when the request names no limit.
 pub const DEFAULT_FLOW_NODES: u32 = 200;
 /// The most nodes an answer holds; a larger request is clamped to it.
-pub const MAX_FLOW_NODES: u32 = 2_000;
+pub const MAX_FLOW_NODES: u32 = 500;
 /// Edges a hop takes from one node, per side, when the request names no cap.
 pub const DEFAULT_FLOW_EDGES_PER_NODE: u32 = 40;
 /// The largest per-node edge cap; a larger request is clamped to it.
-pub const MAX_FLOW_EDGES_PER_NODE: u32 = 200;
+pub const MAX_FLOW_EDGES_PER_NODE: u32 = 100;
 /// The most walks one flow runs. The first gives each side half of the node
 /// limit. When one side's half cut a node and the other side's left room, a
 /// second walk shares the limit; it ends with nothing cut or with no room left,
@@ -1362,13 +1362,13 @@ mod tests {
             ),
             (
                 "at the top",
-                [Some(3), Some(3), Some(2_000), Some(200)],
-                (3, 3, nz(2_000), nz(200)),
+                [Some(3), Some(3), Some(500), Some(100)],
+                (3, 3, nz(500), nz(100)),
             ),
             (
                 "past the top",
-                [Some(4), Some(99), Some(2_001), Some(201)],
-                (3, 3, nz(2_000), nz(200)),
+                [Some(4), Some(99), Some(501), Some(101)],
+                (3, 3, nz(500), nz(100)),
             ),
             (
                 "inside",
