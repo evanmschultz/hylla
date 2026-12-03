@@ -11288,6 +11288,10 @@ mod queue_tests;
 mod patch_tests;
 
 #[cfg(test)]
+#[path = "card_stack_tests.rs"]
+mod stack_tests;
+
+#[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;
     use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};

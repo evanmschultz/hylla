@@ -1419,9 +1419,20 @@ impl HyllaServer {
     }
 
     /// Gates then dispatches one call. Every refusal here is an `Err` the
-    /// audit wrapper in `call_tool` records, so a refused call is never
+    /// audit wrapper in `call_tool_recorded` records, so a refused call is never
     /// invisible to the audit stream.
-    async fn gate_and_dispatch(
+    fn gate_and_dispatch(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> impl Future<Output = Result<rmcp::model::CallToolResult, rmcp::ErrorData>> + Send + '_
+    {
+        // Boxed, as `call_tool` is, for the same reason.
+        Box::pin(self.gated_dispatch(request, context))
+    }
+
+    /// [`gate_and_dispatch`](Self::gate_and_dispatch), unboxed.
+    async fn gated_dispatch(
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
@@ -1668,6 +1679,77 @@ fn result_digest(bytes: &[u8]) -> Result<String, rmcp::ErrorData> {
         .map_err(|err| audit_write_failed(&err.to_string()))
 }
 
+impl HyllaServer {
+    /// [`call_tool`](rmcp::ServerHandler::call_tool), unboxed.
+    async fn call_tool_recorded(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let Some(audit) = self.audit.as_ref() else {
+            return self
+                .gate_and_dispatch(request, context)
+                .await
+                .map(Into::into);
+        };
+        let started = std::time::Instant::now();
+        let tool = request.name.to_string();
+        let run_id = self.live_run_id(audit, &context).await?;
+        let run_took = started.elapsed();
+        let recorded = audited_arguments(request.name.as_ref(), request.arguments.as_ref())?;
+        let args_json =
+            serde_json::to_string(&recorded).map_err(|err| audit_write_failed(&err.to_string()))?;
+        let pending = audit
+            .start_live_tool_call(
+                &run_id,
+                &hylla_audit::LiveToolCallStart {
+                    ts_ms: epoch_ms()?,
+                    tool_name: request.name.to_string(),
+                    args_json,
+                },
+            )
+            .await
+            .map_err(|err| audit_write_failed(&err.to_string()))?;
+        let opened_took = started.elapsed();
+
+        let outcome = self.gate_and_dispatch(request, context).await;
+        let dispatched_took = started.elapsed();
+
+        let (payload, is_error) = match &outcome {
+            Ok(result) => (serde_json::to_vec(result), result.is_error == Some(true)),
+            Err(error) => (serde_json::to_vec(error), true),
+        };
+        let payload = payload.map_err(|err| audit_write_failed(&err.to_string()))?;
+        let result_bytes =
+            i64::try_from(payload.len()).map_err(|err| audit_write_failed(&err.to_string()))?;
+        audit
+            .finish_live_tool_call(
+                &run_id,
+                pending.record.seq,
+                &hylla_audit::LiveToolCallFinish {
+                    result_digest: result_digest(&payload)?,
+                    result_bytes,
+                    is_error,
+                },
+            )
+            .await
+            .map_err(|err| audit_write_failed(&err.to_string()))?;
+        let took = started.elapsed();
+        if took >= SLOW_CALL {
+            // Each mark is the time since the call began.
+            tracing::warn!(
+                tool,
+                run_id = ?run_took,
+                audit_opened = ?opened_took,
+                dispatched = ?dispatched_took,
+                audited = ?took,
+                "a tool call was slow"
+            );
+        }
+        outcome.map(Into::into)
+    }
+}
+
 // `call_tool`/`list_tools` are hand-written below (rather than left to
 // `#[tool_handler]`'s own default codegen) to close the tool-identity
 // gate: rmcp-macros' generated defaults are bare
@@ -1773,72 +1855,16 @@ impl rmcp::ServerHandler for HyllaServer {
     /// With an `audit.db` wired, the call is recorded Pending BEFORE any gate
     /// runs and finished with the exact outcome after, so refusals land in the
     /// stream too.
-    async fn call_tool(
+    fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        let Some(audit) = self.audit.as_ref() else {
-            return self
-                .gate_and_dispatch(request, context)
-                .await
-                .map(Into::into);
-        };
-        let started = std::time::Instant::now();
-        let tool = request.name.to_string();
-        let run_id = self.live_run_id(audit, &context).await?;
-        let run_took = started.elapsed();
-        let recorded = audited_arguments(request.name.as_ref(), request.arguments.as_ref())?;
-        let args_json =
-            serde_json::to_string(&recorded).map_err(|err| audit_write_failed(&err.to_string()))?;
-        let pending = audit
-            .start_live_tool_call(
-                &run_id,
-                &hylla_audit::LiveToolCallStart {
-                    ts_ms: epoch_ms()?,
-                    tool_name: request.name.to_string(),
-                    args_json,
-                },
-            )
-            .await
-            .map_err(|err| audit_write_failed(&err.to_string()))?;
-        let opened_took = started.elapsed();
-
-        let outcome = self.gate_and_dispatch(request, context).await;
-        let dispatched_took = started.elapsed();
-
-        let (payload, is_error) = match &outcome {
-            Ok(result) => (serde_json::to_vec(result), result.is_error == Some(true)),
-            Err(error) => (serde_json::to_vec(error), true),
-        };
-        let payload = payload.map_err(|err| audit_write_failed(&err.to_string()))?;
-        let result_bytes =
-            i64::try_from(payload.len()).map_err(|err| audit_write_failed(&err.to_string()))?;
-        audit
-            .finish_live_tool_call(
-                &run_id,
-                pending.record.seq,
-                &hylla_audit::LiveToolCallFinish {
-                    result_digest: result_digest(&payload)?,
-                    result_bytes,
-                    is_error,
-                },
-            )
-            .await
-            .map_err(|err| audit_write_failed(&err.to_string()))?;
-        let took = started.elapsed();
-        if took >= SLOW_CALL {
-            // Each mark is the time since the call began.
-            tracing::warn!(
-                tool,
-                run_id = ?run_took,
-                audit_opened = ?opened_took,
-                dispatched = ?dispatched_took,
-                audited = ?took,
-                "a tool call was slow"
-            );
-        }
-        outcome.map(Into::into)
+    ) -> impl Future<Output = Result<rmcp::model::CallToolResponse, rmcp::ErrorData>>
+    + rmcp::service::MaybeSendFuture
+    + '_ {
+        // Boxed, so rmcp's request loop holds a pointer rather than copies of a call's whole
+        // state: in a debug build those copies pass a 2 MiB worker stack.
+        Box::pin(self.call_tool_recorded(request, context))
     }
 
     /// Filters the router's full tool set down to the ones this server's
