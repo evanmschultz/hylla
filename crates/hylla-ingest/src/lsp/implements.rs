@@ -463,12 +463,15 @@ type Known = HashMap<String, HashMap<(u32, u32), Vec<SymbolLocation>>>;
 /// positions fails every query that reads it: pairing them up would hand a
 /// site another site's answer.
 ///
-/// A chunk whose implementation answers hold a failure that is no refusal
-/// follows no site: the chunk fails either way, so a server that went silent
-/// costs one `query_deadline`, not two. A refusal still lets the sites before
-/// it be followed, since a refusal at one of them is the failure the chunk
-/// names. When bage stopped a batch, the pass fails with the deadline of the
-/// ask that ran out ([`symbols::ran_out`]).
+/// A chunk whose implementation answers hold a failure that is no refusal,
+/// at any ask, follows no site: the chunk fails either way, so a server that
+/// went silent costs one `query_deadline`, not two. That holds when the call
+/// timeout is at least the query deadline. A refusal alone still lets the
+/// sites before it be followed, since a refusal at one of them is the failure
+/// the chunk names. When bage stopped a batch, the pass fails with the
+/// deadline of the ask that ran out ([`symbols::ran_out`]). When bage cannot
+/// write the cancel of a stopped ask, that ask ends with the transport error
+/// instead of `BatchStopped`.
 fn follow<'d>(
     root: &Utf8Path,
     chunk: &[Ask<'_>],
@@ -492,11 +495,14 @@ fn follow<'d>(
     let mut sites: Vec<Site<'d>> = Vec::new();
     let mut steps: Vec<Result<Vec<Step>, LspError>> = Vec::with_capacity(queries.len());
     let mut stopped = false;
-    // A first-hop failure that is no refusal fails the chunk whatever the
-    // sites would answer.
+    // A first-hop failure that is no refusal, at any ask of the chunk, fails
+    // the chunk whatever the sites would answer: a refusal followed by a
+    // silent server's deadline is still one deadline spent.
     let mut failed = false;
+    let fails_the_chunk = |e: &LspError| !matches!(e, LspError::Refused { .. });
     for (query, answer) in queries.iter().zip(send(Hop::Implementation, &asked)) {
         if stopped {
+            failed |= answer.as_ref().is_err_and(fails_the_chunk);
             steps.push(Ok(Vec::new()));
             continue;
         }
@@ -504,7 +510,7 @@ fn follow<'d>(
             Ok(answer) => answer,
             Err(e) => {
                 unsupported |= matches!(e, LspError::Unsupported { .. });
-                failed = !matches!(e, LspError::Refused { .. });
+                failed |= fails_the_chunk(&e);
                 stopped = true;
                 steps.push(Err(e));
                 continue;
@@ -549,14 +555,12 @@ fn follow<'d>(
     }
 
     // On a silent server each batch costs a whole deadline, so no site is
-    // followed for a chunk that fails anyway. No query before the failure
-    // holds an unplaceable site: that would have stopped the loop first.
+    // followed for a chunk that fails anyway. A query that named an
+    // unplaceable site keeps that failure: it stopped the loop, so it is the
+    // chunk's first.
     if failed {
         return Followed {
-            per_query: steps
-                .into_iter()
-                .map(|steps| steps.map(|_| Vec::new()))
-                .collect(),
+            per_query: unfollowed(steps),
             unsupported,
             site_refusal: None,
         };
@@ -686,6 +690,25 @@ fn follow<'d>(
         unsupported,
         site_refusal,
     }
+}
+
+/// Each query's answer when its chunk's sites are not followed: its failure,
+/// or its unplaceable site's, else nothing found.
+fn unfollowed(steps: Vec<Result<Vec<Step>, LspError>>) -> Vec<Result<Vec<Implementor>, LspError>> {
+    steps
+        .into_iter()
+        .map(|steps| {
+            steps.and_then(|steps| {
+                steps
+                    .into_iter()
+                    .find_map(|step| match step {
+                        Step::Unplaceable(e) => Some(e),
+                        Step::Follow(_) => None,
+                    })
+                    .map_or(Ok(Vec::new()), Err)
+            })
+        })
+        .collect()
 }
 
 /// One site's copy of the answer at its position. The first site to read a
@@ -1144,12 +1167,13 @@ mod tests {
     }
 
     /// The first chunk's definition batch follows the sites of the queries
-    /// before its first failure, unless that failure fails the chunk anyway:
-    /// a refusal is followed past, since a refusal at an earlier site is the
-    /// one the chunk names, but after a deadline or a closed server no
-    /// definition batch goes out, so a silent server costs one deadline, not
-    /// two. A batch the server stopped fails the pass with the deadline of the
-    /// ask that ran out. With nothing failing every site is followed.
+    /// before its first failure, unless the chunk fails anyway: a refusal
+    /// alone is followed past, since a refusal at an earlier site is the one
+    /// the chunk names, but after a deadline or a closed server anywhere in
+    /// the chunk, a refusal's later asks too, no definition batch goes out,
+    /// so a silent server costs one deadline, not two. A batch the server
+    /// stopped fails the pass with the deadline of the ask that ran out. With
+    /// nothing failing every site is followed.
     #[test]
     fn no_definition_batch_follows_a_failure_that_fails_the_chunk() {
         struct Case {
@@ -1217,6 +1241,26 @@ mod tests {
                 followed: &[],
                 failure: Some(format!("Server({:?})", ran_out(2))),
             },
+            Case {
+                name: "a refusal, then the server went silent",
+                one: Some(|| LspError::Refused {
+                    method: "textDocument/implementation".to_owned(),
+                    code: Some(0),
+                    message: "no identifier found".to_owned(),
+                }),
+                rest: Some((
+                    || LspError::BatchStopped {
+                        method: "textDocument/implementation".to_owned(),
+                        path: "/root/src/lib.rs:2".to_owned(),
+                        sent: true,
+                        at: 3,
+                        cause: Box::new(ran_out(3)),
+                    },
+                    || ran_out(3),
+                )),
+                followed: &[],
+                failure: Some("Refused".to_owned()),
+            },
         ];
         let world = World::new();
         for case in cases {
@@ -1255,6 +1299,53 @@ mod tests {
                     answered.map(|a| a.found.len())
                 ),
             }
+        }
+    }
+
+    /// A chunk whose sites are not followed still fails each query that
+    /// failed, or that named a site outside its file, and finds nothing for
+    /// the rest: a ran-out chunk never reads as an empty success.
+    #[test]
+    fn an_unfollowed_chunk_keeps_every_failure() {
+        type Case = (
+            &'static str,
+            Result<Vec<Step>, LspError>,
+            Result<(), LspError>,
+        );
+        let closed = || LspError::Closed {
+            method: "textDocument/implementation".to_owned(),
+        };
+        let outside = || LspError::MalformedUtf8(7);
+        let cases: [Case; 5] = [
+            ("nothing named", Ok(Vec::new()), Ok(())),
+            (
+                "sites to follow",
+                Ok(vec![Step::Follow(0), Step::Follow(1)]),
+                Ok(()),
+            ),
+            (
+                "a site outside its file",
+                Ok(vec![Step::Follow(0), Step::Unplaceable(outside())]),
+                Err(outside()),
+            ),
+            ("a failed ask", Err(closed()), Err(closed())),
+            ("a refused ask", Err(refused()), Err(refused())),
+        ];
+        for (name, steps, want) in cases {
+            let got = unfollowed(vec![steps]);
+            let got: Vec<Result<usize, String>> = got
+                .into_iter()
+                .map(|answer| {
+                    answer
+                        .map(|found| found.len())
+                        .map_err(|e| format!("{e:?}"))
+                })
+                .collect();
+            assert_eq!(
+                got,
+                [want.map(|()| 0).map_err(|e| format!("{e:?}"))],
+                "{name}"
+            );
         }
     }
 

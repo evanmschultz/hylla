@@ -563,6 +563,7 @@ pub(crate) fn fold(
                 failed,
                 session_call_timeout,
                 query_bounds,
+                root,
             )
         })?;
         unplaced.extend(placed_nowhere);
@@ -672,6 +673,42 @@ fn failed_at<T>(
     about(&query.path)(error)
 }
 
+/// The answers of a call batch, `batch`, asked about `asked` in the same
+/// order. A batch with more or fewer answers than asks fails, named at the
+/// first ask's file, as a short batch fails the symbol passes
+/// ([`symbols::short_batch`]): pairing them up would hand an ask another
+/// ask's answer, or none.
+fn whole<T>(
+    asked: &[&symbols::Query],
+    batch: Vec<Result<Vec<T>, LspError>>,
+) -> Result<Vec<Result<Vec<T>, LspError>>, Failed> {
+    if batch.len() == asked.len() {
+        return Ok(batch);
+    }
+    let path = asked
+        .first()
+        .map_or(Utf8Path::new(""), |query| query.path.as_path());
+    Err(about(path)(symbols::short_batch(
+        "calls",
+        path,
+        asked.len(),
+        batch.len(),
+    )))
+}
+
+/// The answer of the ask at `at` of a whole call batch, `batch`, asked about
+/// `asked`; the batch's failure ([`failed_at`]) when that ask failed.
+fn answer_at<T>(
+    asked: &[&symbols::Query],
+    batch: &mut [Result<Vec<T>, LspError>],
+    at: usize,
+) -> Result<Vec<T>, Failed> {
+    match std::mem::replace(&mut batch[at], Ok(Vec::new())) {
+        Ok(found) => Ok(found),
+        Err(e) => Err(failed_at(asked, batch, at, e)),
+    }
+}
+
 /// Says, at each twentieth of the declared ready deadline, which servers are
 /// still loading their projects and how much of the deadline has gone, until
 /// none is: a warm-up that runs for minutes otherwise reads as a hang.
@@ -709,13 +746,27 @@ fn still_loading(
     })
 }
 
+/// The root-relative file `cause`, the deadline that stopped a batch, was
+/// asked about, when it names one inside `root`.
+fn cause_file(root: &Utf8Path, cause: &LspError) -> Option<Utf8PathBuf> {
+    let (LspError::QueryDeadline { path, .. } | LspError::NotReadyDeadline { path, .. }) = cause
+    else {
+        return None;
+    };
+    Utf8Path::new(path)
+        .strip_prefix(root)
+        .ok()
+        .map(Utf8Path::to_owned)
+}
+
 /// The typed refusal for one server's failure: an expired declared bound is
 /// told apart from every other cause, because only it is cured by time, and a
 /// server that stayed not ready is told apart from one that stayed silent.
 ///
 /// A call question a silent server's batch gave up (`BatchStopped`) is
 /// refused as the deadline that stopped the batch: the same timeout, with the
-/// same `query_deadline_ms` hint, as the ask that ran out.
+/// same `query_deadline_ms` hint and file, as the ask that ran out. A file
+/// the deadline names outside `root` leaves the given ask's file.
 fn refusal_with_hint(
     language: &str,
     command: &str,
@@ -723,11 +774,12 @@ fn refusal_with_hint(
     failed: Failed,
     session_call_timeout: Duration,
     own: Option<crate::lsp::detect::QueryBounds>,
+    root: &Utf8Path,
 ) -> CallEdgeError {
     let NotReady { path, source } = failed;
-    let source = match *source {
-        LspError::BatchStopped { cause, .. } => cause,
-        source => Box::new(source),
+    let (path, source) = match *source {
+        LspError::BatchStopped { cause, .. } => (cause_file(root, &cause).unwrap_or(path), cause),
+        source => (path, Box::new(source)),
     };
     if let Some(missing) =
         crate::lsp::session::MissingServerExecutable::of(language, command, install_hint, &source)
@@ -881,8 +933,12 @@ fn keep_declared<'q>(
 /// way, and the report names it.
 ///
 /// A server that goes silent stops a batch about one `query_deadline` after
-/// its last answer. The pass then fails at the file of the ask that ran out,
-/// with its deadline ([`failed_at`]), and no later batch is sent.
+/// its last answer, when the call timeout is at least the query deadline.
+/// The pass then fails at the file of the ask that ran out, with its deadline
+/// ([`failed_at`]), and no later batch is sent. When bage cannot write the
+/// cancel of a stopped ask, that ask ends with the transport error instead of
+/// `BatchStopped`. A batch with more or fewer answers than asks fails the
+/// pass ([`whole`]).
 fn outgoing(
     client: &mut Client,
     root: &Utf8Path,
@@ -905,30 +961,18 @@ fn outgoing(
         let mut asking: Vec<&symbols::Query> = Vec::new();
         let mut targets: Vec<CallTarget> = Vec::new();
         let all: Vec<&symbols::Query> = chunk.iter().collect();
-        let mut prepared = prepare(client, root, &all, in_flight);
+        let mut prepared = whole(&all, prepare(client, root, &all, in_flight))?;
         for (at, query) in all.iter().enumerate() {
-            let Some(answer) = prepared.get_mut(at) else {
-                break;
-            };
-            let found = match std::mem::replace(answer, Ok(Vec::new())) {
-                Ok(found) => found,
-                Err(e) => return Err(failed_at(&all, &mut prepared, at, e)),
-            };
+            let found = answer_at(&all, &mut prepared, at)?;
             if found.is_empty() {
                 unplaced.push(query.node.clone());
             } else {
                 keep_declared(query, found, root, &mut asking, &mut targets)?;
             }
         }
-        let mut answers = client.outgoing_calls_many(&targets, in_flight);
+        let mut answers = whole(&asking, client.outgoing_calls_many(&targets, in_flight))?;
         for (at, query) in asking.iter().enumerate() {
-            let Some(answer) = answers.get_mut(at) else {
-                break;
-            };
-            let calls = match std::mem::replace(answer, Ok(Vec::new())) {
-                Ok(calls) => calls,
-                Err(e) => return Err(failed_at(&asking, &mut answers, at, e)),
-            };
+            let calls = answer_at(&asking, &mut answers, at)?;
             let failed = about(&query.path);
             let caller = query.document.as_ref();
             for call in calls {
@@ -1665,6 +1709,7 @@ class K {
             not_ready_deadline(Some(signal)),
             Duration::from_secs(30),
             None,
+            Utf8Path::new("/root"),
         );
         let CallEdgeError::NotReady(not_ready) = &refused else {
             panic!("expected the not-ready refusal, got {refused:?}");
@@ -1714,6 +1759,7 @@ class K {
             not_ready_deadline(None),
             Duration::from_secs(30),
             None,
+            Utf8Path::new("/root"),
         );
         let CallEdgeError::NotReady(not_ready) = &refused else {
             panic!("expected the not-ready refusal, got {refused:?}");
@@ -1752,6 +1798,7 @@ class K {
             expired,
             Duration::from_secs(120),
             own,
+            Utf8Path::new("/root"),
         );
         let CallEdgeError::TimedOut(timed) = &refused else {
             panic!("expected the time-bound refusal, got {refused:?}");
@@ -1775,6 +1822,7 @@ class K {
             not_ready_deadline(None),
             Duration::from_secs(120),
             own,
+            Utf8Path::new("/root"),
         );
         assert!(
             not_ready
@@ -1803,6 +1851,7 @@ class K {
             probe,
             Duration::from_secs(120),
             own,
+            Utf8Path::new("/root"),
         );
         assert!(
             loading
@@ -1813,8 +1862,9 @@ class K {
     }
 
     /// A call question a silent server's batch gave up is refused as the
-    /// timeout of the ask that ran out: the same request, bound, setting and
-    /// words, under the session's bounds or the server's own.
+    /// timeout of the ask that ran out: the same request, bound, setting,
+    /// words and file, under the session's bounds or the server's own, though
+    /// the ask the batch gave up was about another file.
     #[test]
     fn a_stopped_batch_is_refused_as_the_deadline_that_stopped_it() {
         let deadline = || LspError::QueryDeadline {
@@ -1825,7 +1875,7 @@ class K {
         };
         let stopped = || LspError::BatchStopped {
             method: "textDocument/prepareCallHierarchy".to_owned(),
-            path: "/root/src/lib.rs".to_owned(),
+            path: "/root/src/early.rs".to_owned(),
             sent: false,
             at: 3,
             cause: Box::new(deadline()),
@@ -1835,27 +1885,28 @@ class K {
             query_deadline: Duration::from_secs(600),
         });
         for (name, bounds) in [("session bounds", None), ("own bounds", own)] {
-            let refused = |source: LspError| {
+            let refused = |path: &str, source: LspError| {
                 refusal_with_hint(
                     "rust",
                     "rust-analyzer",
                     None,
                     NotReady {
-                        path: Utf8PathBuf::from("src/late.rs"),
+                        path: Utf8PathBuf::from(path),
                         source: Box::new(source),
                     },
                     Duration::from_secs(120),
                     bounds,
+                    Utf8Path::new("/root"),
                 )
             };
-            let from_stop = refused(stopped());
+            let from_stop = refused("src/early.rs", stopped());
             assert!(
                 matches!(&from_stop, CallEdgeError::TimedOut(timed) if timed.bound == "query_deadline_ms"),
                 "{name}: {from_stop:?}"
             );
             assert_eq!(
                 format!("{from_stop:?}"),
-                format!("{:?}", refused(deadline())),
+                format!("{:?}", refused("src/late.rs", deadline())),
                 "{name}"
             );
         }
@@ -1917,6 +1968,53 @@ class K {
         }
     }
 
+    /// A call batch is read only when it holds one answer per ask: a batch
+    /// with fewer or more answers fails, named at the first ask's file, with
+    /// the symbol passes' failure for a short batch.
+    #[test]
+    fn a_call_batch_with_more_or_fewer_answers_than_asks_fails() {
+        let queries: Vec<symbols::Query> = ["a.rs", "b.rs", "c.rs"]
+            .into_iter()
+            .map(|path| symbols::Query {
+                path: path.into(),
+                ..query()
+            })
+            .collect();
+        let asked: Vec<&symbols::Query> = queries.iter().collect();
+        let batch = |answers: usize| -> Vec<Result<Vec<u32>, LspError>> {
+            (0..answers).map(|n| Ok(vec![n as u32])).collect()
+        };
+        let short = |answered: usize| {
+            format!(
+                "{:?}",
+                symbols::short_batch("calls", "a.rs", asked.len(), answered)
+            )
+        };
+        let cases: [(&str, usize, Option<String>); 4] = [
+            ("one answer per ask", 3, None),
+            ("one answer short", 2, Some(short(2))),
+            ("no answer", 0, Some(short(0))),
+            ("one answer too many", 4, Some(short(4))),
+        ];
+        for (name, answers, want) in cases {
+            match (whole(&asked, batch(answers)), want) {
+                (Ok(read), None) => {
+                    let read: Vec<Vec<u32>> = read
+                        .into_iter()
+                        .map(|answer| answer.expect("an answer"))
+                        .collect();
+                    assert_eq!(read, [vec![0], vec![1], vec![2]], "{name}");
+                }
+                (Err(failed), Some(want)) => assert_eq!(
+                    (failed.path.as_str(), format!("{:?}", failed.source)),
+                    ("a.rs", want),
+                    "{name}"
+                ),
+                (got, want) => panic!("{name}: {:?}, want {want:?}", got.map(|read| read.len())),
+            }
+        }
+    }
+
     /// A ready server's refusal of a call question fails the pass naming the
     /// file and the server's own words, never as a timeout.
     #[test]
@@ -1935,6 +2033,7 @@ class K {
             },
             Duration::from_secs(120),
             None,
+            Utf8Path::new("/root"),
         );
         let CallEdgeError::Query { cause, .. } = &refused else {
             panic!("expected the query refusal, got {refused:?}");
@@ -2029,6 +2128,7 @@ class K {
             },
             Duration::from_secs(5),
             None,
+            Utf8Path::new("/root"),
         );
         assert!(matches!(&error, CallEdgeError::MissingExecutable(missing)
             if missing.command == "custom-server" && missing.executable == "compiler-tool"));
