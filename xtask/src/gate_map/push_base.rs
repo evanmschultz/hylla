@@ -615,7 +615,8 @@ mod tests {
     /// A pull request that changes the plan's own code or the workflow does not let that code
     /// judge itself: before the plan's outputs are written, plain git reads the changed paths, and
     /// any of those paths, or a git error, runs the plan of every job with nothing carried and
-    /// checks that each selection is `true`. xtask files the plan does not run are not in the list.
+    /// checks that each selection is `true`. xtask files no hosted command runs, and test code, are
+    /// not in the list (`hosted_reach::the_plan_guard_names_every_reached_file`).
     #[test]
     fn a_pull_request_that_changes_the_plans_own_code_runs_every_job() {
         let root = crate::workspace_root().unwrap();
@@ -631,7 +632,15 @@ mod tests {
             step.find(text)
                 .unwrap_or_else(|| panic!("the Plan step lacks: {text}"))
         };
-        let pattern = "plan_code='^(\\.github/|\\.cargo/config\\.toml$|xtask/Cargo\\.toml$|xtask/src/(main\\.rs|gate_map\\.rs|gate_map/|ci_job\\.rs|ci_job/|cargo_delta\\.rs|ts_imports\\.rs))'";
+        let pattern: String = step
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim();
+                l.strip_prefix("plan_code='")
+                    .or_else(|| l.strip_prefix("plan_code+='"))
+                    .and_then(|rest| rest.strip_suffix('\''))
+            })
+            .collect();
         let read = at(
             "if mb=\"$(git merge-base \"$BASE_SHA\" HEAD)\" && changed=\"$(git diff --name-only --no-renames \"$mb\" HEAD)\"; then",
         );
@@ -644,21 +653,18 @@ mod tests {
         );
         let carry = at("--carry \"$HEAD_SHA\"");
         let written = at("cat \"$RUNNER_TEMP/plan\" >> \"$GITHUB_OUTPUT\"");
-        assert!(at(pattern) < read && read < unread && unread < every);
+        assert!(at("plan_code='") < read && read < unread && unread < every);
         assert!(every < check && check < carry && carry < written);
-        let re = |path: &str| {
-            let body = pattern
-                .trim_start_matches("plan_code='")
-                .trim_end_matches('\'');
-            grep_finds(body, path)
-        };
+        let re = |path: &str| grep_finds(&pattern, path);
         for path in [
             ".github/workflows/hosted-gate.yml",
             ".cargo/config.toml",
             "xtask/Cargo.toml",
             "xtask/src/main.rs",
+            "xtask/src/lib.rs",
             "xtask/src/gate_map.rs",
             "xtask/src/gate_map/carry.rs",
+            "xtask/src/gate_stamp.rs",
             "xtask/src/ci_job.rs",
             "xtask/src/ci_job/reruns.rs",
             "xtask/src/cargo_delta.rs",
@@ -667,8 +673,10 @@ mod tests {
             assert!(re(path), "{path} is the plan's own code");
         }
         for path in [
-            "xtask/src/nightly_timer.rs",
+            "xtask/src/check_mine.rs",
             "xtask/src/heavy_run.rs",
+            "xtask/src/heavy_queue/request.rs",
+            "xtask/src/gate_map/hosted_reach.rs",
             "xtask/tests/it/main.rs",
             "xtask/src/gate_map_notes.md",
             "Cargo.lock",
