@@ -41,6 +41,9 @@
 //!   doc-foundation
 //!              the constitution's detail files and the plan state the ingest model and
 //!              its credit, minus superseded text
+//!   self-ingest-shape
+//!              the tree holds every path hylla-ingest's self-ingest test builds, and no
+//!              `.ignore` leaves out an app crate's Rust (self_ingest_shape.rs)
 //!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
 //!              cargo metadata and pnpm; `--check` fails when the committed file is stale
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
@@ -157,6 +160,7 @@ mod owned_pins;
 mod pinned_python;
 mod reclaim;
 mod scratch;
+mod self_ingest_shape;
 mod size;
 mod test_doubles_guard;
 #[cfg(test)]
@@ -213,6 +217,7 @@ fn main() -> Result<()> {
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
+        Some("self-ingest-shape") => self_ingest_shape::check(&workspace_root()?),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
         Some("licences") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -291,7 +296,7 @@ fn main() -> Result<()> {
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
-                 |owned-pins\
+                 |owned-pins|self-ingest-shape\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |ci-job <job|all|changed|release-check|list>\
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
@@ -331,6 +336,7 @@ fn ci_steps() -> Vec<CiStep> {
         ("duplicate-deps", dep_hygiene::duplicates),
         ("doc-counts", doc_counts::check),
         ("doc-foundation", doc_foundation::check),
+        ("self-ingest-shape", self_ingest_shape::check),
         ("constitution check", constitution::check),
         ("fmt --check", fmt_gate::check),
         ("clippy -D warnings", |_| {

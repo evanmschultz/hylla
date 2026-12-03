@@ -306,6 +306,7 @@ jobs:
                   plan_code+='|xtask/src/licences\.rs$|xtask/src/nightly_timer\.rs$'
                   plan_code+='|xtask/src/no_fonts\.rs$|xtask/src/object_prune\.rs$'
                   plan_code+='|xtask/src/owned_pins\.rs$|xtask/src/pinned_python\.rs$'
+                  plan_code+='|xtask/src/self_ingest_shape\.rs$'
                   plan_code+='|xtask/src/tauri_crates\.rs$|xtask/src/test_doubles_guard\.rs$'
                   plan_code+='|xtask/src/tree_leaks\.rs$|xtask/src/ts_imports\.rs$'
                   plan_code+='|xtask/src/version_bump\.rs$'
