@@ -7,11 +7,12 @@
 //! package's own integration tests, with that run's features (`--all-features` in every hosted
 //! job), and a Tauri crate is a workspace of its own. So without this step the first test that
 //! needs a stand-in compiles its dependency tree inside its own time limit, which a cold build on
-//! a small runner can pass. Here cargo builds them into the same folder with the same command, so
-//! that test's ask is a no-op.
+//! a small runner can pass. Here cargo builds them into the same folder with the same command and
+//! environment, so that test's ask is a no-op: the stand-ins' own build folder,
+//! `<target>/stand-ins` (`hylla_test_support::stand_ins_target_dir`).
 //!
-//! With no argument it builds them for the workspace's tests, into the folder cargo builds the
-//! workspace in. With the desktop app's manifest it builds them for that crate's tests, into the
+//! With no argument it builds them for the workspace's tests, inside the folder cargo builds the
+//! workspace in. With the desktop app's manifest it builds them for that crate's tests, inside the
 //! folder its tests build in: the `-tauri` sibling of a declared `CARGO_TARGET_DIR`, as
 //! `ci-job tauri-suites` gives it, else the folder cargo picks for that manifest.
 //!
@@ -36,6 +37,9 @@ const NAMES: [&str; 4] = [
     "recording_lsp_server",
     "refusing_board_mcp",
 ];
+
+/// The stand-ins' own build folder inside a test build's: `hylla_test_support::STAND_INS_DIR`.
+const STAND_INS_DIR: &str = "stand-ins";
 
 /// The desktop app's manifest: the one crate outside the workspace whose tests start a stand-in.
 pub const APP_MANIFEST: &str = "app/src-tauri/Cargo.toml";
@@ -70,7 +74,7 @@ pub fn app(root: &Path) -> Result<()> {
     build(root, APP_MANIFEST, declared, &root.join("app/src-tauri"))
 }
 
-/// Builds each stand-in into the folder the tests of `callers` build in, from `cwd`, the
+/// Builds each stand-in for the build folder the tests of `callers` build in, from `cwd`, the
 /// folder those tests run in, so cargo reads the same config files they do.
 fn build(root: &Path, callers: &str, declared: Option<PathBuf>, cwd: &Path) -> Result<()> {
     let target = target_directory(root, callers, declared.as_deref())?;
@@ -119,12 +123,13 @@ fn target_directory(root: &Path, manifest: &str, declared: Option<&Path>) -> Res
 }
 
 /// The arguments a test's ask of cargo for `name` has when its test program sits in
-/// `<target_dir>/debug`, where cargo puts every test build's programs.
+/// `<target_dir>/debug`, where cargo puts every test build's programs: a build in
+/// `<target_dir>/stand-ins`.
 fn cargo_build_args(manifest: &Path, name: &str, target_dir: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["build".into(), "--locked".into(), "--manifest-path".into()];
     args.push(manifest.into());
     args.extend(["--bin".into(), name.into(), "--target-dir".into()]);
-    args.push(target_dir.into());
+    args.push(target_dir.join(STAND_INS_DIR).into());
     args.extend(["--profile".into(), "test".into()]);
     args
 }
@@ -133,20 +138,31 @@ fn cargo_build_args(manifest: &Path, name: &str, target_dir: &Path) -> Vec<OsStr
 mod tests {
     use std::path::Path;
 
-    use super::{NAMES, cargo_build_args};
+    use super::{NAMES, STAND_INS_DIR, cargo_build_args};
 
     /// The build here is the build a test asks for: the same stand-ins, and for each the same
     /// arguments as `hylla_test_support` gives cargo for a test program in a test build's
-    /// `debug` folder.
+    /// `debug` folder, in the same build folder of their own.
     #[test]
     fn the_stand_ins_and_their_build_are_the_ones_a_test_asks_for() {
         assert_eq!(NAMES, hylla_test_support::STAND_INS);
+        assert_eq!(STAND_INS_DIR, hylla_test_support::STAND_INS_DIR);
         let manifest = Path::new("/w/crates/hylla-test-support/Cargo.toml");
         let target = Path::new("/t");
         for name in NAMES {
             assert_eq!(
                 cargo_build_args(manifest, name, target),
                 hylla_test_support::cargo_build_args(manifest, name, target, "debug"),
+                "{name}"
+            );
+            let args = cargo_build_args(manifest, name, target);
+            let dir = args
+                .iter()
+                .position(|a| a == "--target-dir")
+                .map(|i| &args[i + 1]);
+            assert_eq!(
+                dir.map(Path::new),
+                Some(Path::new("/t/stand-ins")),
                 "{name}"
             );
         }
