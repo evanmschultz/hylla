@@ -7,7 +7,8 @@ use crate::settings::Settings;
 pub enum Turn {
     /// Board embedding is off; no lease is kept.
     Off,
-    /// Another worker holds the lease: its owner and when it ends, as the
+    /// A live lease refused the claim, whether it is another worker's or
+    /// this worker's own older one: its owner and when it ends, as the
     /// store read them after the claim.
     NoLease {
         owner: Option<String>,

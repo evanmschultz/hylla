@@ -142,8 +142,8 @@ impl TurnLog {
         Some(line)
     }
 
-    /// The line for a claim another worker's live lease refused. Its holder
-    /// renews, so the lease's end moves: only a new holder is said again.
+    /// The line for a claim a live lease refused, another worker's or this
+    /// worker's own older one. Its holder renews, so the lease's end moves: only a new holder is said again.
     fn no_lease(&mut self, owner: Option<&str>, lease_until_ms: Option<i64>) -> Option<String> {
         let said = format!("no lease: {owner:?}");
         if self.last.as_deref() == Some(said.as_str()) {
