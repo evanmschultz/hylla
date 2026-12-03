@@ -271,6 +271,13 @@ impl RemoteServer {
         self.held().iter().all(|(_, task)| !task.is_finished())
     }
 
+    /// What the last held phone's wait has come to, so a test waits on the hold itself
+    /// rather than guessing with the clock.
+    #[cfg(test)]
+    pub(crate) fn park_seen(&self) -> watch::Receiver<Option<ParkSeen>> {
+        self.shared.park_seen.subscribe()
+    }
+
     /// Ends every serve task as a fault would, leaving this value in place.
     #[cfg(test)]
     pub(crate) fn kill_listener(&self) {
@@ -507,6 +514,9 @@ pub(super) struct Shared {
     /// a machine that has since changed. Bounded by the enrolled devices,
     /// through `forget_unenrolled`.
     faults: Mutex<HashMap<[u8; KEY_LEN], DeviceFault>>,
+    /// What [`park`] last did, for tests only.
+    #[cfg(test)]
+    park_seen: watch::Sender<Option<ParkSeen>>,
     /// The declared frame bound, [`MAX_FRAME_BYTES_KEY`].
     max_frame: usize,
     buckets: RecordBuckets,
@@ -593,6 +603,8 @@ impl Shared {
             failures: Mutex::default(),
             auto_revoked: Mutex::default(),
             faults: Mutex::default(),
+            #[cfg(test)]
+            park_seen: watch::Sender::new(None),
             max_frame,
             buckets,
             keystrokes,
@@ -1838,10 +1850,24 @@ async fn park(
                 return Unparked::Removed;
             }
             if !shared.paused.load(Ordering::SeqCst) {
+                // Only a phone already waiting is let in by the Resume; one that never waited
+                // was simply not paused.
+                #[cfg(test)]
+                shared.park_seen.send_if_modified(|seen| {
+                    let woken = *seen == Some(ParkSeen::Waiting);
+                    if woken {
+                        *seen = Some(ParkSeen::LetInByResume);
+                    }
+                    woken
+                });
                 return shared
                     .admit_epoch(&store)
                     .map_or(Unparked::Ended, Unparked::Admit);
             }
+            // Under the store lock the pause flips under, so a Resume a test sends after
+            // seeing this reaches the `changed` below.
+            #[cfg(test)]
+            shared.park_seen.send_replace(Some(ParkSeen::Waiting));
         }
         tokio::select! {
             changed = epoch.changed() => {
@@ -1849,9 +1875,26 @@ async fn park(
                     return Unparked::Ended;
                 }
             }
-            () = tokio::time::sleep_until(until.into()) => return Unparked::StillPaused,
+            () = tokio::time::sleep_until(until.into()) => {
+                #[cfg(test)]
+                shared.park_seen.send_replace(Some(ParkSeen::HeldToTheBound));
+                return Unparked::StillPaused;
+            }
         }
     }
+}
+
+/// What [`park`] last did with a held phone. Tests read it to wait for the hold
+/// and to tell a Resume's wake from the bound running out.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParkSeen {
+    /// Proven, held, and waiting on a Resume or the bound.
+    Waiting,
+    /// A Resume woke the wait and let the phone in.
+    LetInByResume,
+    /// The bound ran out first; the phone is told it is still paused.
+    HeldToTheBound,
 }
 
 /// How long a paused desktop holds a proven phone before telling it it is still
