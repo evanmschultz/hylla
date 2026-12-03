@@ -2898,3 +2898,34 @@ fn pushed_head_on_a_lane_whose_own_head_main_holds_names_that_head_landed() {
     assert_eq!(l.origin_ref("feat-l").as_deref(), Some(r.as_str()));
     assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
 }
+
+#[test]
+fn a_wait_survives_a_fetch_that_lost_a_ref_lock_after_it_and_still_lands() {
+    let l = Land::new();
+    let h = &l.head;
+    l.fx.stub_git();
+    // The first look is pending; the fetch right after the wait's green look loses to another
+    // session's fetch once.
+    l.proof_at(
+        1,
+        &format!("gate-proof: hosted-pending {h}: the gate check is in_progress; run {RUN}"),
+        3,
+    );
+    l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
+    l.fx.fetch_fails(2, common::LOST_REF_LOCK);
+    let out = l.land(&["--as", "orch", "--hosted", "--wait"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    let waited = text
+        .find("hosted gate: the gate check is in_progress")
+        .unwrap_or_else(|| panic!("no wait: {text}"));
+    let retried: Vec<_> = text
+        .match_indices("fetch --quiet origin: another fetch held a ref lock (try 1 of 4: error: cannot lock ref")
+        .collect();
+    assert_eq!(retried.len(), 1, "{text}");
+    assert!(retried[0].0 > waited, "the retry is after the wait: {text}");
+    assert!(l.in_origin_main(h));
+    assert_eq!(l.pr_state(1), "MERGED");
+    assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, h); 3]);
+    assert!(l.fx.fetch_calls() >= 4, "{}", l.fx.fetch_calls());
+}

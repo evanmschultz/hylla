@@ -137,7 +137,7 @@ pub fn sync_lanes(
     lanes: &[&Lane],
     keep_conflict: bool,
 ) -> Result<Vec<(Utf8PathBuf, Outcome)>> {
-    repo.main_git().run(&["fetch", "--quiet", REMOTE])?;
+    repo.main_git().fetch(REMOTE)?;
     let base = format!("{REMOTE}/{DEFAULT_BRANCH}");
     let pause = crate::machine::test_step().unwrap_or(LOCK_PAUSE);
     let mut outcomes = Vec::new();
