@@ -271,10 +271,10 @@ impl RemoteServer {
         self.held().iter().all(|(_, task)| !task.is_finished())
     }
 
-    /// What the last held phone's wait has come to, so a test waits on the hold itself
-    /// rather than guessing with the clock.
+    /// What each held phone's latest wait has come to, by its key, so a test waits on the
+    /// hold itself rather than guessing with the clock.
     #[cfg(test)]
-    pub(crate) fn park_seen(&self) -> watch::Receiver<Option<ParkSeen>> {
+    pub(crate) fn park_seen(&self) -> watch::Receiver<HashMap<[u8; KEY_LEN], ParkSeen>> {
         self.shared.park_seen.subscribe()
     }
 
@@ -514,9 +514,9 @@ pub(super) struct Shared {
     /// a machine that has since changed. Bounded by the enrolled devices,
     /// through `forget_unenrolled`.
     faults: Mutex<HashMap<[u8; KEY_LEN], DeviceFault>>,
-    /// What [`park`] last did, for tests only.
+    /// What [`park`] last did with each phone, by its key, for tests only.
     #[cfg(test)]
-    park_seen: watch::Sender<Option<ParkSeen>>,
+    park_seen: watch::Sender<HashMap<[u8; KEY_LEN], ParkSeen>>,
     /// The declared frame bound, [`MAX_FRAME_BYTES_KEY`].
     max_frame: usize,
     buckets: RecordBuckets,
@@ -604,7 +604,7 @@ impl Shared {
             auto_revoked: Mutex::default(),
             faults: Mutex::default(),
             #[cfg(test)]
-            park_seen: watch::Sender::new(None),
+            park_seen: watch::Sender::new(HashMap::new()),
             max_frame,
             buckets,
             keystrokes,
@@ -825,6 +825,29 @@ impl Shared {
     fn admit_epoch(&self, _store: &MutexGuard<'_, LinkStore>) -> Option<watch::Receiver<u64>> {
         let closed = self.stopped.load(Ordering::SeqCst) || self.paused.load(Ordering::SeqCst);
         (!closed).then(|| self.epoch.subscribe())
+    }
+
+    /// Records how `public`'s wait in [`park`] stands, for tests only.
+    #[cfg(test)]
+    fn park_saw(&self, public: &[u8; KEY_LEN], seen: ParkSeen) {
+        self.park_seen.send_modify(|book| {
+            book.insert(*public, seen);
+        });
+    }
+
+    /// Records a parked phone let in: by the Resume when its wait was seen, else
+    /// unwaited. Called once [`park`] has handed back the admission, so it is certain.
+    #[cfg(test)]
+    fn park_let_in(&self, public: &[u8; KEY_LEN]) {
+        self.park_seen.send_modify(|book| {
+            let woken = book.get(public) == Some(&ParkSeen::Waiting);
+            let seen = if woken {
+                ParkSeen::LetInByResume
+            } else {
+                ParkSeen::LetInUnwaited
+            };
+            book.insert(*public, seen);
+        });
     }
 
     /// Subscribed under the same lock the device was checked under. A pause is
@@ -1622,11 +1645,22 @@ async fn admission<S, F>(
         let public = *session.remote_static();
         match park(&shared, epoch, &public, (started + park_bound(), arrived)).await {
             Unparked::Admit(fresh) => {
+                #[cfg(test)]
+                shared.park_let_in(&public);
                 log::info!("remote: {path} a parked phone is let in on resume");
                 shared.authenticated(&public);
                 epoch = fresh;
             }
             outcome => {
+                #[cfg(test)]
+                shared.park_saw(
+                    &public,
+                    match outcome {
+                        Unparked::StillPaused => ParkSeen::HeldToTheBound,
+                        Unparked::Removed => ParkSeen::Removed,
+                        Unparked::Admit(_) | Unparked::Ended => ParkSeen::Ended,
+                    },
+                );
                 // Only a phone that proved its key reaches here, so it may be told the desktop
                 // is paused, or that it was unpaired: the post-admission close tells it the same.
                 let (code, reason) = match outcome {
@@ -1850,16 +1884,6 @@ async fn park(
                 return Unparked::Removed;
             }
             if !shared.paused.load(Ordering::SeqCst) {
-                // Only a phone already waiting is let in by the Resume; one that never waited
-                // was simply not paused.
-                #[cfg(test)]
-                shared.park_seen.send_if_modified(|seen| {
-                    let woken = *seen == Some(ParkSeen::Waiting);
-                    if woken {
-                        *seen = Some(ParkSeen::LetInByResume);
-                    }
-                    woken
-                });
                 return shared
                     .admit_epoch(&store)
                     .map_or(Unparked::Ended, Unparked::Admit);
@@ -1867,7 +1891,7 @@ async fn park(
             // Under the store lock the pause flips under, so a Resume a test sends after
             // seeing this reaches the `changed` below.
             #[cfg(test)]
-            shared.park_seen.send_replace(Some(ParkSeen::Waiting));
+            shared.park_saw(public, ParkSeen::Waiting);
         }
         tokio::select! {
             changed = epoch.changed() => {
@@ -1875,26 +1899,29 @@ async fn park(
                     return Unparked::Ended;
                 }
             }
-            () = tokio::time::sleep_until(until.into()) => {
-                #[cfg(test)]
-                shared.park_seen.send_replace(Some(ParkSeen::HeldToTheBound));
-                return Unparked::StillPaused;
-            }
+            () = tokio::time::sleep_until(until.into()) => return Unparked::StillPaused,
         }
     }
 }
 
 /// What [`park`] last did with a held phone. Tests read it to wait for the hold
-/// and to tell a Resume's wake from the bound running out.
+/// and to tell a Resume's wake from the bound running out. Every way a wait ends
+/// is recorded where its outcome is acted on, so the admission is already certain.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParkSeen {
     /// Proven, held, and waiting on a Resume or the bound.
     Waiting,
-    /// A Resume woke the wait and let the phone in.
+    /// Waiting, then let in when a Resume woke the wait.
     LetInByResume,
+    /// Let in with no wait: the pause had lifted before the first check.
+    LetInUnwaited,
     /// The bound ran out first; the phone is told it is still paused.
     HeldToTheBound,
+    /// Unpaired before or during the wait; the phone is told it was removed.
+    Removed,
+    /// Stopped, or its network taken away; the phone gets the uniform refusal.
+    Ended,
 }
 
 /// How long a paused desktop holds a proven phone before telling it it is still
