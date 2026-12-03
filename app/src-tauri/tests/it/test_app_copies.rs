@@ -27,12 +27,15 @@ fn own_copy(dir: &Path, id: &str) -> PathBuf {
 /// which would wait for the lock.
 fn free(dir: &Path, id: &str) -> bool {
     let path = background::claim_path(dir, id);
-    let Ok(file) = std::fs::OpenOptions::new()
+    let file = match std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(&path)
-    else {
-        return true;
+    {
+        Ok(file) => file,
+        // No lock file: no claim was ever taken here.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(e) => panic!("open {}: {e}", path.display()),
     };
     match file.try_lock() {
         Ok(()) => true,
@@ -126,6 +129,59 @@ fn a_claim_removes_its_copy_only_when_told_and_only_its_own() {
     }
 }
 
+/// A claim's drop removes its copy only when the process table shows nothing
+/// runs from it; a process that runs from it, or a table that cannot be read,
+/// keeps the copy. The table is a hand-written fake, never the machine's.
+#[test]
+fn a_claims_drop_removes_its_copy_only_when_nothing_runs_from_it() {
+    enum Table {
+        Empty,
+        AppInCopy,
+        Elsewhere,
+        Fails,
+    }
+    // (case, the table the drop reads, its copy still there after)
+    let cases = [
+        ("nothing runs from the copy: removed", Table::Empty, false),
+        ("its app runs from it: kept", Table::AppInCopy, true),
+        ("a process runs elsewhere: removed", Table::Elsewhere, false),
+        ("ps fails: kept", Table::Fails, true),
+    ];
+    for (n, (case, table, kept)) in cases.into_iter().enumerate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("resolve the tempdir");
+        let id = format!("app.hylla.test.bg-drop-decides-{n}");
+        let wrapper = own_copy(&root, &id);
+        let app = wrapper
+            .join("Contents/MacOS/hylla-app")
+            .display()
+            .to_string();
+        let mut reads = 0;
+        let got = background::remove_unused_copy(&wrapper, &id, &mut || {
+            reads += 1;
+            match table {
+                Table::Empty => Ok(Vec::new()),
+                Table::AppInCopy => Ok(vec![(4242, app.clone())]),
+                Table::Elsewhere => Ok(vec![(4242, "/usr/bin/true".to_owned())]),
+                Table::Fails => Err("ps ended 1".to_owned()),
+            }
+        });
+        assert_eq!(reads, 1, "{case}: the table was read {reads} times");
+        let expected_kind = match table {
+            Table::Empty | Table::Elsewhere => matches!(got, Swept::Removed),
+            Table::AppInCopy => matches!(got, Swept::InUse),
+            Table::Fails => matches!(got, Swept::Failed(_)),
+        };
+        assert!(expected_kind, "{case}: got {got:?}");
+        assert_eq!(
+            wrapper.symlink_metadata().is_ok(),
+            kept,
+            "{case}: the copy is wrongly {}",
+            if kept { "gone" } else { "still there" }
+        );
+    }
+}
+
 /// The sweep removes each copy no run holds and nothing runs from, keeping its
 /// lock file, and leaves a held copy, one in use, one with no lock file, and
 /// anything this suite did not make.
@@ -137,27 +193,34 @@ fn the_sweep_removes_only_copies_no_run_holds() {
     let lock = |name: &str| {
         std::fs::write(background::claim_path(dir.path(), &id(name)), "").expect("a lock file");
     };
-    // (name, what the sweep must do, its copy still there after)
-    let mut expected: Vec<(String, Swept, bool)> = Vec::new();
+    // (name, what the sweep must do, none when it skips the name, its copy
+    // still there after)
+    let mut expected: Vec<(String, Option<Swept>, bool)> = Vec::new();
 
     own_copy(dir.path(), &id("unheld"));
     lock("unheld");
-    expected.push((id("unheld"), Swept::Removed, false));
+    expected.push((id("unheld"), Some(Swept::Removed), false));
 
     own_copy(dir.path(), &id("held"));
     let held = background::claim(dir.path(), &id("held"), Duration::ZERO).expect("hold it");
-    expected.push((id("held"), Swept::Held, true));
+    expected.push((id("held"), Some(Swept::Held), true));
 
     own_copy(dir.path(), &id("running"));
     lock("running");
-    expected.push((id("running"), Swept::InUse, true));
+    expected.push((id("running"), Some(Swept::InUse), true));
+
+    // Listed, then removed by another run before its lock is taken: the
+    // judging of `running`, which sorts before it, removes it.
+    let vanished = own_copy(dir.path(), &id("vanished"));
+    lock("vanished");
+    expected.push((id("vanished"), None, false));
 
     own_copy(dir.path(), &id("no-lock"));
-    expected.push((id("no-lock"), Swept::NoLock, true));
+    expected.push((id("no-lock"), Some(Swept::NoLock), true));
 
     copy_with(dir.path(), &id("other-plist"), "someone else's plist");
     lock("other-plist");
-    expected.push((id("other-plist"), Swept::NotOurs, true));
+    expected.push((id("other-plist"), Some(Swept::NotOurs), true));
 
     #[cfg(unix)]
     {
@@ -165,30 +228,35 @@ fn the_sweep_removes_only_copies_no_run_holds() {
         std::os::unix::fs::symlink(&target, dir.path().join(format!("{}.app", id("link"))))
             .expect("a link");
         lock("link");
-        expected.push((id("link"), Swept::NotOurs, true));
+        expected.push((id("link"), Some(Swept::NotOurs), true));
     }
 
     // Stripped of one `.app` only: `<id>.app` is no launch id.
     let double = format!("{}.app", id("double"));
     copy_with(dir.path(), &double, &background::info_plist(&id("double")));
     lock("double");
-    expected.push((double, Swept::NotOurs, true));
+    expected.push((double, Some(Swept::NotOurs), true));
 
     let foreign = "com.example.someone.app";
     std::fs::create_dir_all(dir.path().join(foreign)).expect("a foreign app");
     expected.push((
         foreign.trim_end_matches(".app").to_owned(),
-        Swept::NotOurs,
+        Some(Swept::NotOurs),
         true,
     ));
 
     let running = dir.path().join(format!("{}.app", id("running")));
-    let swept = background::sweep_copies(dir.path(), &mut |wrapper| wrapper == running);
+    let swept = background::sweep_copies(dir.path(), &mut |wrapper| {
+        if wrapper == running {
+            std::fs::remove_dir_all(&vanished).expect("remove the vanished copy");
+        }
+        wrapper == running
+    });
 
     for (stem, what, kept) in &expected {
         let name = format!("{stem}.app");
         let got = swept.iter().find(|(n, _)| *n == name).map(|(_, s)| s);
-        assert_eq!(got, Some(what), "{name}: swept {swept:?}");
+        assert_eq!(got, what.as_ref(), "{name}: swept {swept:?}");
         assert_eq!(
             dir.path().join(&name).symlink_metadata().is_ok(),
             *kept,
@@ -196,7 +264,14 @@ fn the_sweep_removes_only_copies_no_run_holds() {
             if *kept { "gone" } else { "still there" }
         );
     }
-    assert_eq!(swept.len(), expected.len(), "swept {swept:?}");
+    assert_eq!(
+        swept.len(),
+        expected
+            .iter()
+            .filter(|(_, what, _)| what.is_some())
+            .count(),
+        "swept {swept:?}"
+    );
     for name in ["unheld", "held", "running", "other-plist"] {
         assert!(
             background::claim_path(dir.path(), &id(name)).is_file(),
