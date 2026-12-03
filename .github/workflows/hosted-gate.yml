@@ -87,8 +87,8 @@
 # THE BUILD CACHE. Each Rust job restores a cache of ~/.cargo's downloads and its build folders
 # (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
-# then of any. Only a push to main saves one (`SAVE_CACHE`), so a pull request always starts from
-# main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
+# then of any. Only a push to main (`SAVE_CACHE`) and nightly.yml's mac-crates and mac-tauri jobs
+# save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
 # keeps its newest entry, which the fallback key finds. A job saves only when its own build or
 # test step succeeded (the step its save names): a failed or cancelled step can stop a build half
 # done, and a half-built target/ recorded as built on its commit would test stale code, since
@@ -539,8 +539,12 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
+            # The key leaves the developer's own machine tools out of lint's workspace clippy and
+            # rustdoc check (`ci_job::LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`): nothing here runs them.
             - name: Lint
               id: lint
+              env:
+                  XTASK_LINT_LEAVES_OUT_LOCAL_TOOLS: "1"
               run: cargo xtask ci-job lint
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
