@@ -1783,6 +1783,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 // The gate map sends a constitution edit here, not to the test tiers, so its digest
                 // and budget are checked wherever it can change.
                 task("constitution check", crate::constitution::check),
+                task("self-ingest shape", crate::self_ingest_shape::check),
             ]);
             // Unused and duplicate dependencies, every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build

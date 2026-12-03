@@ -2785,6 +2785,7 @@ mod tests {
                 "lint-constitution-check",
                 "lint-env-guard",
                 "lint-team-id",
+                "lint-self-ingest-shape",
                 "unused-deps-workspace",
             ],
             lacks: &[
