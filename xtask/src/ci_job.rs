@@ -3640,7 +3640,8 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     let before = crate::gate_stamp::pin_tested_base(root, observed)?;
     let (label, base) = ("--base", resolved);
     let pkgs = gate_map::Packages::load(root)?;
-    let (_, files, mut plan) = gate_map::plan_since(root, &pkgs, Some(&base))?;
+    let (_, files, mut plan) =
+        gate_map::plan_since(root, &pkgs, Some(&base), gate_map::Target::Local)?;
     println!(
         "ci-job changed: {} file(s) differ from {} ({label})",
         files.len(),
@@ -5477,7 +5478,8 @@ pub(crate) mod tests {
     #[test]
     fn a_rounds_lint_pass_and_a_lanes_full_one_never_stand_for_each_other() {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let (_, _, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        let (_, _, plan) =
+            gate_map::plan_since(&root(), &pkgs, None, gate_map::Target::Local).unwrap();
         let packages = gate_map::test_packages(&pkgs, &plan);
         let scope_in = |checkout: &Path| {
             ledger_scope_of(
@@ -5521,7 +5523,8 @@ pub(crate) mod tests {
     #[test]
     fn the_docs_key_reaches_the_ledger_scope_and_never_the_recipes() {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let (_, _, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        let (_, _, plan) =
+            gate_map::plan_since(&root(), &pkgs, None, gate_map::Target::Local).unwrap();
         let packages = gate_map::test_packages(&pkgs, &plan);
         let recipe = ledger_scope();
         for gate in [true, false] {
@@ -5682,7 +5685,9 @@ pub(crate) mod tests {
         git(&["commit", "-qam", "changed fixture"]);
         let before = crate::gate_stamp::completion_identity(root).unwrap();
         let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
-        let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
+        let (_, files, plan) =
+            gate_map::plan_since(root, &pkgs, Some("origin/main"), gate_map::Target::Local)
+                .unwrap();
         assert_eq!(files, vec!["README.md"]);
         let decisions = gate_map::local_decisions(&plan, &Default::default(), None);
         let (selected, _) = partition(&plan);
@@ -5859,7 +5864,9 @@ pub(crate) mod tests {
         std::fs::write(root.join(".git/info/exclude"), "app/node_modules/\n").unwrap();
         let before = crate::gate_stamp::completion_identity(root).unwrap();
         let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
-        let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
+        let (_, files, plan) =
+            gate_map::plan_since(root, &pkgs, Some("origin/main"), gate_map::Target::Local)
+                .unwrap();
         assert_eq!(files, ["app/src/App.tsx"]);
         let (selected, _) = partition(&plan);
         assert!(selected.iter().any(|j| j.name == "frontend-static"));
@@ -6397,7 +6404,8 @@ pub(crate) mod tests {
         assert!(steps(lint, &root()).iter().any(|s| s.label == suite));
         assert!(steps_not_selected(lint, None).is_empty());
         let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let (_, files, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        let (_, files, plan) =
+            gate_map::plan_since(&root(), &pkgs, None, gate_map::Target::Local).unwrap();
         assert!(files.is_empty());
         let packages = gate_map::test_packages(&pkgs, &plan);
         let selection = mapped(&packages, &plan);
@@ -8748,7 +8756,8 @@ pub(crate) mod tests {
     #[test]
     fn a_gate_round_leaves_only_the_workspace_docs_out_of_lint_and_names_them() {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let (_, _, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        let (_, _, plan) =
+            gate_map::plan_since(&root(), &pkgs, None, gate_map::Target::Local).unwrap();
         let packages = gate_map::test_packages(&pkgs, &plan);
         let gate = gate_checkout::tests::checkout(true);
         let lane = gate_checkout::tests::checkout(false);
