@@ -87,23 +87,30 @@
 # xtask/src/gate_map/push_base.rs holds the rule and its tests.
 # THE MERGED PULL REQUEST. A push to main skips `mac-crates` or `mac-tauri` when the run of the
 # pull request it merged already passed that job on the same files. The changes job reads, with
-# the same token, the pushed head M and this workflow's completed pull request runs of M's second
-# parent H, and skips a job the push's plan selects only when all of these hold. M is a merge of
-# exactly two parents; M's first parent is an ancestor of H; M's tree is H's tree (main takes no
-# force push, so the pull request's run tested H's own tree). Every such run of H is this
-# repository's own and names the same head branch; a run's `pull_requests`, which GitHub empties
-# once the pull request is merged, names when not empty one pull request into main with head H
-# on M's first parent. In the newest of them the job passed on its first attempt and on its
-# latest, and `gate` passed on its latest: a job green only by a rerun runs again. For
-# `mac-crates`, which runs only the plan's packages and hand-over tests, THE PUSH's green base is
-# also M's first parent, or the plan of the change from it to M's first parent selects neither the
-# job nor its hand-over tests: an earlier merge's macOS work that no run of main passed is never
-# hidden behind this one; with no green base it runs. A job the pull request's run did not run
-# runs as the push's plan says. A merge that brings a file of the plan's own code (the Plan step's
-# `plan_code`), or whose changed paths git cannot read, skips nothing. Any doubt runs the job: a
+# the same token, the pushed head M and this workflow's pull request runs of M's second parent H,
+# in every status, and skips a job the push's plan selects only when all of these hold. THE PUSH
+# found a green base G, and no path changed from G to M is the plan's own code (the Plan step's
+# `plan_code`, which merged.rs reads from this file): with no green base nothing is skipped. M is
+# a merge of exactly two parents; M's first parent is an ancestor of H; M's tree is H's tree (main
+# takes no force push, so the pull request's run tested H's own tree). Every run of H is completed,
+# is this repository's own and names the same head branch, and the newest by id is the newest by
+# creation time: a run still queued or running, a rerun included, runs the job. A run's
+# `pull_requests`, which GitHub empties once the pull request is merged, names when not empty one
+# pull request into main with head H on M's first parent. In the newest run the job passed on its
+# first attempt and on its latest, and `gate` passed on its latest: a job green only by a rerun
+# runs again. For `mac-crates`, which runs only the plan's packages and hand-over tests, two more.
+# That run was created strictly after every push run of main for M's first parent (every push to
+# main starts one; none, an unreadable time or an equal one runs the job), so its base was M's first
+# parent and its own plan covered the change to M; this assumes GitHub forms a run from main as it
+# stood at the event, created after it. And G is M's first parent, or the plan of the change from
+# G to M's first parent selects neither the job nor its hand-over tests: an earlier merge's macOS
+# work that no run of main passed is never hidden behind this one. `mac-tauri` needs neither: it
+# runs both Tauri crates whole, so the tested tree alone decides it. A job the pull request's run
+# did not run runs as the push's plan says. Before any plan code runs, a merge that itself brings a
+# file of the plan's own code, or whose changed paths git cannot read, skips nothing (the Plan
+# step's guard); merged.rs refuses such a file anywhere from G to M. Any doubt runs the job: a
 # failed or partial read, a missing field, runs that disagree. `gate` names each skipped job in
-# the run's summary with H and the run. xtask/src/gate_map/merged.rs holds the
-# rule and its tests.
+# the run's summary with H and the run. xtask/src/gate_map/merged.rs holds the rule and its tests.
 #
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
 # coverage and the foundation ratchet. nightly.yml runs some of them; the local gate runs the rest.
@@ -258,7 +265,7 @@ jobs:
             #   xtask/src/main.rs, lib.rs         the crate's roots and the `gate-plan` command;
             #   every other file below            each non-test file a hosted `cargo xtask` command
             #                                     reaches, the map, the carry, the push base and the
-#                                     merged skip among
+            #                                     merged skip among
             #                                     them. xtask's test `the_plan_guard_names_every_reached_file`
             #                                     holds this list to that reach. The four run-service
             #                                     files the gate's code names (heavy_queue/config,
@@ -304,8 +311,9 @@ jobs:
                   plan_code+='|xtask/src/version_bump\.rs$'
                   plan_code+=')'
                   own=
-                  # A push skips no macOS job by the merged pull request's run when the merge brings
-                  # a file of the plan's own code (THE MERGED PULL REQUEST), or git cannot tell.
+                  # A push skips no macOS job by the merged pull request's run when the merge itself
+                  # brings a file of the plan's own code, or git cannot tell, before that code runs;
+                  # merged.rs refuses one changed anywhere since the green base (THE MERGED PULL REQUEST).
                   merged=()
                   if [ "$EVENT" = push ]; then
                       if changed="$(git diff --name-only --no-renames HEAD^1 HEAD)"; then
@@ -1556,8 +1564,13 @@ jobs:
                   check rust-tests "$(selected "$TEST")"
                   check frontend "$frontend"
                   check mac-crates "$(selected "$MAC")"
+                  # When the merged pull request's run passed mac-crates, the flag is that of the merges
+                  # before it since the green run of main (THE MERGED PULL REQUEST).
                   if [ "$MAC_IN_NIGHTLY" = true ]; then
-                      echo "::notice::mac crates did not run: this change touches no file with macOS-specific code. It runs in the nightly. Developer's ruling on card 8ea1e833."
+                      case " ${CARRIED:-} " in
+                          *" mac-crates:"*) echo "::notice::mac crates did not run: the merged pull request's run passed it on the same files, and the merges before it since the green run of main touch no file with macOS-specific code in the macOS packages they reach. Those run in the nightly. Developer's ruling on card 8ea1e833." ;;
+                          *) echo "::notice::mac crates did not run: this change touches no file with macOS-specific code. It runs in the nightly. Developer's ruling on card 8ea1e833." ;;
+                      esac
                   fi
                   check mac-tauri "$(selected "$TAURI")"
                   exit "$failed"

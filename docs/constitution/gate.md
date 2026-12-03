@@ -1177,22 +1177,32 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   verdict and no green base. GitHub keeps one waiting push run and replaces it with a newer one,
   which plans from the last green run and so covers every merge between. A run by hand has a
   group of its own. A push to main skips `mac-crates` or `mac-tauri` when the run of the pull
-  request it merged already passed that job on the same files (`xtask/src/gate_map/merged.rs`):
-  the pushed head is a merge of exactly two parents, its first parent is an ancestor of its second,
-  the pull request's head, and its tree is that head's tree. Main takes no force push, so the pull
-  request's run tested that same tree. Every completed pull request run of that head is this
-  repository's own and names the same head branch; a run's `pull_requests` list, which GitHub
-  empties once the pull request is merged, names when not empty one pull request into main with
-  that head on the merge's first parent. In the newest of them the job passed on its first attempt
-  and on its latest, and `gate` passed on its latest, so a job green only by a rerun runs again.
-  `mac-crates` runs only the plan's packages and hand-over tests, so it is skipped only when the
-  push's green base is the merge's first parent, or the plan of the change from that base to the
-  first parent selects neither the job nor its hand-over tests: an earlier merge's macOS work that
-  no run of main passed is never hidden behind a later one. With no green base it runs. A job the
-  pull request's run did not run runs as the push's plan says. A merge that brings a file of the
-  plan's own code, or whose changed paths git cannot read, skips nothing; any doubt (a failed or
-  partial read, a missing field, runs that disagree) runs the job. `gate` names each skipped job,
-  the head and the run in the run's summary. Build caches are restored in every run and saved only by a push to main, for
+  request it merged already passed that job on the same files (`xtask/src/gate_map/merged.rs`).
+  The push must have a green base, and no path changed since that base may be the plan's own
+  code (the workflow Plan step's `plan_code`, the one list, which `merged.rs` reads from the
+  workflow); with no green base nothing is skipped. The pushed head is a merge of exactly two
+  parents, its first parent is an ancestor of its second, the pull request's head, and its tree
+  is that head's tree. Main takes no force push, so the pull request's run tested that same tree.
+  Every pull request run of that head, in every status, is completed, is this repository's own
+  and names the same head branch, and the newest by id is the newest by creation time: a run
+  still queued or running, a rerun included, runs the job. A run's `pull_requests` list, which
+  GitHub empties once the pull request is merged, names when not empty one pull request into main
+  with that head on the merge's first parent. In the newest run the job passed on its first
+  attempt and on its latest, and `gate` passed on its latest, so a job green only by a rerun runs
+  again. `mac-crates` runs only the plan's packages and hand-over tests, so two more rules hold
+  for it. That run was created strictly after every push run of main for the merge's first parent
+  (every push to main starts one; none, an unreadable time or an equal one runs the job), so its
+  base was that first parent and its own plan covered the change to the merge; what stays assumed
+  is that GitHub forms a run from main as it stood at the event that starts it. And the push's
+  green base is the merge's first parent, or the plan of the change from that base to the first
+  parent selects neither the job nor its hand-over tests: an earlier merge's macOS work that no
+  run of main passed is never hidden behind a later one. `mac-tauri` needs neither rule: it runs
+  both Tauri crates whole, so the tested tree alone decides it. A job the pull request's run did
+  not run runs as the push's plan says. Before any plan code runs, a merge that itself brings a
+  file of the plan's own code, or whose changed paths git cannot read, skips nothing; `merged.rs`
+  refuses such a file changed anywhere since the green base. Any doubt (a failed or partial read,
+  a missing field, runs that disagree) runs the job. `gate` names each skipped job, the head and
+  the run in the run's summary. Build caches are restored in every run and saved only by a push to main, for
   the jobs it runs (so `mac-tauri`'s cache comes mainly from the nightly), and by the nightly's `mac-crates` and `mac-tauri` (above), and only when that job's own build or test step passed: a red or cancelled job
   saves none, since its half-built cache recorded as built on its commit would test stale code. A
   job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the

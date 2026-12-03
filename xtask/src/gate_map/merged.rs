@@ -7,28 +7,46 @@
 //! the pull request it merged. A macOS job the push's plan selects is skipped, and named in the
 //! `carried` output as the carry names its jobs ([`super::carry`]), only when all of these hold:
 //!
+//! - The push has a green base G ([`super::push_base`]), and no path changed from G to M is the
+//!   plan's own code: the workflow Plan step's `plan_code`, read from the workflow at M and
+//!   parsed here ([`plan_code`]), the one list of those paths. So the gate's own code never
+//!   judges a change to itself that no green run of main passed. The Plan step's plain-git guard
+//!   refuses `--merged` before any plan code runs when the merge itself (M's first parent to M)
+//!   brings such a path. A plan-code change in the earlier merges, G to M's first parent, is caught
+//!   here, by plan code that holds that change; its own pull request ran every job, since the pull
+//!   request plan's guard runs every job for it.
 //! - M is a merge of exactly two parents; the pull request's head H is M's second parent.
 //! - M's first parent, main before the merge, is an ancestor of H, and M's tree is H's tree.
 //!   Main takes no force push (its ruleset), so the base the pull request's run merged H into was
 //!   an ancestor of M's first parent and so of H: that run tested H's own tree, which is M's.
-//! - The newest completed pull request run of the hosted gate for H is from this repository, as
-//!   is every such run, and they agree on the head branch. The workflow runs on pull requests into
-//!   main only. GitHub empties a run's `pull_requests` once its pull request is merged; when the
-//!   list is not empty, it must hold one pull request into main with head H whose base is M's
-//!   first parent.
-//! - In that run the job concluded `success` on the first attempt and on the latest, and `gate`
-//!   concluded `success` on the latest. A job green only by a rerun runs again.
-//! - For `mac crates`, which runs only the plan's packages and hand-over scope: the push's
-//!   green base G ([`super::push_base`]) is M's first parent, or the plan of the change from G to M's
-//!   first parent selects neither the job nor its hand-over tests. So an earlier merge's macOS work
-//!   that no run of main has passed yet is never hidden behind this one. With no green base it
-//!   runs. A skipped job leaves to the nightly what that change leaves there (`mac_in_nightly`).
-//!   `mac tauri` runs both Tauri crates whole in every run, so the same tree is enough for it.
+//! - Every pull request run of the hosted gate for H, in every status, is completed, from this
+//!   repository, and names the same head branch; the newest by id is also the newest by creation
+//!   time. A run still queued or running, a rerun included, runs the job. The workflow runs on
+//!   pull requests into main only. GitHub empties a run's `pull_requests` once its pull request
+//!   is merged; when the list is not empty, it must hold one pull request into main with head H
+//!   whose base is M's first parent.
+//! - In the newest run the job concluded `success` on the first attempt and on the latest, and
+//!   `gate` concluded `success` on the latest. A job green only by a rerun runs again.
+//! - For `mac crates`, which runs only the plan's packages and hand-over scope, two more:
+//!   - That run was created strictly after main reached M's first parent: after the creation of
+//!     every push run of the hosted gate on main whose head is M's first parent. Every push to main
+//!     starts such a run (the workflow's push trigger has no path filter); with none (a push that
+//!     skipped its checks), an unreadable time or an equal one, the job runs. Main stayed at its
+//!     first parent from then until M, so the run's base was M's first parent, and the pull
+//!     request's change, which its run planned, is the change from M's first parent to M.
+//!     What remains assumed: GitHub creates a pull request run after the event that starts it, from
+//!     main as it stood at that event, with no delay that spans a move of main.
+//!   - G is M's first parent, or the plan of the change from G to M's first parent selects neither
+//!     the job nor its hand-over tests. So an earlier merge's macOS work that no run of main has
+//!     passed yet is never hidden behind this one. A skipped job leaves to the nightly what that
+//!     change leaves there (`mac_in_nightly`), and the gate's summary says so of those merges.
+//! - `mac tauri` needs neither of those two: it runs both Tauri crates whole in every run, so its
+//!   verdict depends only on the tree it tested, and the pull request's run tested M's tree
+//!   whatever base it merged into (above).
 //!
 //! A job the pull request's run did not run (not selected there, or carried) runs as the push's
-//! plan says. The workflow passes `--merged` only when the merge changed no file the plan is built
-//! from (its Plan step's `plan_code`), so the gate's own code never judges itself. Any doubt runs
-//! the job: a failed or partial read, a missing field, runs that disagree.
+//! plan says. Any doubt runs the job: a failed or partial read, a missing field, runs that
+//! disagree.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -37,10 +55,11 @@ use anyhow::{Context, Result, bail};
 
 use super::carry::{
     self, Carried, GROUPS, Group, Job, Outcome, carried_line, gh_api, hosted_gate_runs,
-    is_ancestor, is_commit_id, jobs_from, main_selects, parse, run_jobs, since_selects,
+    is_ancestor, is_commit_id, jobs_from, main_selects, parse, run_jobs, since_selects, utc_day,
 };
 use super::{
-    Packages, READS, Target, delta_for, github_output, hosted_mac_paths, mac_rule, plan_with, short,
+    HOSTED_GATE_WORKFLOW, Packages, READS, Target, delta_for, github_output, hosted_mac_paths,
+    mac_rule, plan_with, short,
 };
 use crate::ci_job;
 
@@ -67,10 +86,15 @@ pub struct Pull {
     pub head_sha: Option<String>,
 }
 
-/// One completed pull request run of the hosted gate for the merged head.
+/// One pull request run of the hosted gate for the merged head, in any status.
 #[derive(Clone, Debug)]
 pub struct PrRun {
     pub id: u64,
+    /// The run's status is `completed`.
+    pub completed: bool,
+    /// When GitHub created the run, in seconds since 1970-01-01 UTC; `None` when the page does
+    /// not give it in GitHub's form. A rerun keeps its run's creation time.
+    pub created: Option<i64>,
     /// The run and its head both belong to this repository: no fork's run.
     pub own: bool,
     /// The pull request's head branch.
@@ -78,8 +102,8 @@ pub struct PrRun {
     pub pulls: Vec<Pull>,
 }
 
-/// What the skip reads: git in the checkout of the pushed head, GitHub's runs and jobs, and the
-/// plan of a change between two commits.
+/// What the skip reads: git in the checkout of the pushed head, GitHub's runs and jobs, the
+/// plan's own code, and the plan of a change between two commits.
 pub trait Merge {
     /// The pushed head's parents, in order.
     fn parents(&self) -> Result<Vec<String>>;
@@ -87,15 +111,78 @@ pub trait Merge {
     fn tree(&self, rev: &str) -> Result<String>;
     /// Whether `commit` is an ancestor of `of`, or `of` itself.
     fn ancestor(&self, commit: &str, of: &str) -> Result<bool>;
-    /// Every completed pull request run of the hosted gate whose head is `head`.
+    /// Every pull request run of the hosted gate whose head is `head`, in every status.
     fn runs(&self, head: &str) -> Result<Vec<PrRun>>;
+    /// The creation times, in seconds since 1970-01-01 UTC, of the hosted gate's push runs on
+    /// main whose head is `commit`.
+    fn main_reached(&self, commit: &str) -> Result<Vec<i64>>;
     /// The jobs of run `run` on its first attempt.
     fn first_jobs(&self, run: u64) -> Result<Vec<Job>>;
     /// The jobs of run `run` on its latest attempt.
     fn latest_jobs(&self, run: u64) -> Result<Vec<Job>>;
+    /// The pieces of the plan's own code ([`plan_code`]) in the pushed head's workflow.
+    fn plan_code(&self) -> Result<Vec<String>>;
     /// The `--github-output` lines of the change from `from` to `to`, each changed file read in
-    /// the pushed head's working tree and at `from`.
+    /// the pushed head's working tree and at `from`. A file that differs between `to` and the pushed
+    /// head is in the merged pull request's own change, which its run planned, once that run's base
+    /// is shown to be `to` (the creation-time rule above); every other file reads the same there.
     fn gap(&self, from: &str, to: &str) -> Result<Vec<String>>;
+}
+
+/// The push's green base: its head and the paths changed from it to the pushed head.
+#[derive(Clone, Copy)]
+pub struct Green<'a> {
+    pub head: &'a str,
+    pub changed: &'a [String],
+}
+
+/// The pieces of the hosted gate's `plan_code` in `workflow`'s text, the paths whose change runs every
+/// job and carries nothing: its `plan_code='…'` and `plan_code+='…'` lines joined, the alternation split
+/// as plain text, each piece unescaped. A file piece is a whole path; a folder piece ends in `/`.
+/// Anything else in the pattern is refused, so the plain-git guard's `grep -E` and [`is_plan_code`]
+/// read the same list.
+pub fn plan_code(workflow: &str) -> Result<Vec<String>> {
+    let code: String = workflow
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("plan_code='")
+                .or_else(|| l.strip_prefix("plan_code+='"))
+                .and_then(|rest| rest.strip_suffix('\''))
+        })
+        .collect();
+    let alternation = code
+        .strip_prefix("^(")
+        .and_then(|c| c.strip_suffix(')'))
+        .with_context(|| format!("plan_code is no ^(…) alternation: {code:?}"))?;
+    alternation
+        .split('|')
+        .map(|piece| {
+            let plain = piece.replace("\\.", ".");
+            let body = plain.strip_suffix('$').unwrap_or(&plain);
+            let shaped = (piece.ends_with('$') || piece.ends_with('/'))
+                && !body.is_empty()
+                && body
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+                && !piece.replace("\\.", "").contains('.');
+            if !shaped {
+                bail!("plan_code: {piece} is neither a whole file nor a folder");
+            }
+            Ok(body.to_owned())
+        })
+        .collect()
+}
+
+/// Whether `path` is one of the plan's own code `pieces`, as the anchored pattern matches it.
+pub fn is_plan_code(pieces: &[String], path: &str) -> bool {
+    pieces.iter().any(|p| {
+        if p.ends_with('/') {
+            path.starts_with(p.as_str())
+        } else {
+            path == p
+        }
+    })
 }
 
 /// The merged pull request's run that may stand for this push's.
@@ -105,6 +192,8 @@ struct Merged {
     /// The pull request's head: M's second parent.
     head: String,
     run: u64,
+    /// When GitHub created the run, in seconds since 1970-01-01 UTC.
+    created: i64,
     first: Vec<Job>,
     latest: Vec<Job>,
 }
@@ -114,6 +203,16 @@ fn conclusion<'a>(jobs: &'a [Job], name: &str) -> Option<&'a str> {
     jobs.iter()
         .find(|j| j.name == name)
         .and_then(|j| j.conclusion.as_deref())
+}
+
+/// A GitHub time stamp, `YYYY-MM-DDTHH:MM:SSZ`, as seconds since 1970-01-01 UTC; `None` for any
+/// other form or a time that does not exist.
+fn utc_seconds(stamp: &str) -> Option<i64> {
+    let day = utc_day(stamp)?;
+    let part = |at: std::ops::Range<usize>, below: i64| {
+        stamp[at].parse::<i64>().ok().filter(|v| *v < below)
+    };
+    Some(day * 86_400 + part(11..13, 24)? * 3_600 + part(14..16, 60)? * 60 + part(17..19, 60)?)
 }
 
 /// The merged pull request's run for the pushed head, or why there is none to stand for it.
@@ -143,11 +242,15 @@ fn merged_run(edges: &dyn Merge) -> Result<Result<Merged, String>> {
     }
     let runs = edges.runs(head)?;
     let Some(newest) = runs.iter().max_by_key(|r| r.id) else {
+        return Ok(Err(format!("no pull request run for {}", short(head))));
+    };
+    if let Some(r) = runs.iter().find(|r| !r.completed) {
         return Ok(Err(format!(
-            "no completed pull request run for {}",
+            "run {} for {} is not completed",
+            r.id,
             short(head)
         )));
-    };
+    }
     if let Some(r) = runs.iter().find(|r| !r.own) {
         return Ok(Err(format!(
             "run {} for {} is not this repository's own",
@@ -162,6 +265,20 @@ fn merged_run(edges: &dyn Merge) -> Result<Result<Merged, String>> {
         return Ok(Err(format!(
             "the runs for {} disagree on, or lack, the head branch",
             short(head)
+        )));
+    }
+    let Some(created) = newest.created else {
+        return Ok(Err(format!(
+            "run {} has no readable creation time",
+            newest.id
+        )));
+    };
+    if let Some(r) = runs.iter().find(|r| r.created.is_none_or(|c| c > created)) {
+        return Ok(Err(format!(
+            "run {} for {} has no readable creation time, or is newer than run {}",
+            r.id,
+            short(head),
+            newest.id
         )));
     }
     match newest.pulls.as_slice() {
@@ -190,9 +307,36 @@ fn merged_run(edges: &dyn Merge) -> Result<Result<Merged, String>> {
         before: before.clone(),
         head: head.clone(),
         run: newest.id,
+        created,
         first,
         latest,
     }))
+}
+
+/// Why mac-crates runs although the merged run passed it, unless that run was created strictly
+/// after main reached M's first parent, so its base was that commit.
+fn base_rule(edges: &dyn Merge, merged: &Merged) -> Result<(), String> {
+    let reached = edges.main_reached(&merged.before).map_err(|e| {
+        format!(
+            "when main reached {} cannot be read: {e:#}",
+            short(&merged.before)
+        )
+    })?;
+    let Some(reached) = reached.into_iter().max() else {
+        return Err(format!(
+            "no push run of main for {}: when main reached it is unknown",
+            short(&merged.before)
+        ));
+    };
+    if merged.created > reached {
+        Ok(())
+    } else {
+        Err(format!(
+            "run {} was not created after main reached {}: its base may be older",
+            merged.run,
+            short(&merged.before)
+        ))
+    }
 }
 
 /// Why mac-crates runs although the merged run passed it, from the change between the push's green
@@ -200,12 +344,9 @@ fn merged_run(edges: &dyn Merge) -> Result<Result<Merged, String>> {
 fn gap_rule(
     edges: &dyn Merge,
     g: &Group,
-    green: Option<&str>,
+    green: &str,
     before: &str,
 ) -> Result<BTreeMap<String, String>, String> {
-    let Some(green) = green else {
-        return Err("no green run of main to plan from".to_owned());
-    };
     if green == before {
         return Ok(BTreeMap::new());
     }
@@ -243,9 +384,27 @@ fn gap_rule(
         .collect())
 }
 
+/// The push's green base, or why nothing is skipped: there is none, a path of the plan's own code
+/// changed since it, or the plan's own code cannot be read.
+fn green_rule<'a>(edges: &dyn Merge, green: Option<Green<'a>>) -> Result<Green<'a>, String> {
+    let Some(green) = green else {
+        return Err("no green run of main to plan from".to_owned());
+    };
+    let pieces = edges
+        .plan_code()
+        .map_err(|e| format!("the plan's own code cannot be read: {e:#}"))?;
+    match green.changed.iter().find(|p| is_plan_code(&pieces, p)) {
+        Some(path) => Err(format!(
+            "{path}, the plan's own code, changed since the green base {}",
+            short(green.head)
+        )),
+        None => Ok(green),
+    }
+}
+
 /// The push's plan `main`, less each macOS job the merged pull request's run passed on the
-/// same files. `green` is the head of the push's green base, `None` when every job runs.
-pub fn skip(edges: &dyn Merge, green: Option<&str>, main: &[String]) -> Outcome {
+/// same files. `green` is the push's green base, `None` when every job runs.
+pub fn skip(edges: &dyn Merge, green: Option<Green<'_>>, main: &[String]) -> Outcome {
     let main_out = parse(main);
     let groups: Vec<&Group> = GROUPS
         .iter()
@@ -261,6 +420,10 @@ pub fn skip(edges: &dyn Merge, green: Option<&str>, main: &[String]) -> Outcome 
     if groups.is_empty() {
         return as_today("the plan selects none".to_owned());
     }
+    let green = match green_rule(edges, green) {
+        Ok(g) => g,
+        Err(why) => return as_today(why),
+    };
     let merged = match merged_run(edges) {
         Ok(Ok(m)) => m,
         Ok(Err(why)) => return as_today(why),
@@ -282,8 +445,12 @@ pub fn skip(edges: &dyn Merge, green: Option<&str>, main: &[String]) -> Outcome 
             ));
             continue;
         }
+        // mac-tauri needs no base rule: it runs both Tauri crates whole, so its verdict is the
+        // tested tree's, and that tree is M's whatever base the run merged into.
         let from_gap = if g.jobs.contains(&MAC_CRATES) {
-            match gap_rule(edges, g, green, &merged.before) {
+            match base_rule(edges, &merged)
+                .and_then(|()| gap_rule(edges, g, green.head, &merged.before))
+            {
                 Ok(v) => v,
                 Err(why) => {
                     notes.push(format!("merged: {jobs}: runs: {why}"));
@@ -317,9 +484,9 @@ pub fn skip(edges: &dyn Merge, green: Option<&str>, main: &[String]) -> Outcome 
     }
 }
 
-/// The completed pull request runs for `head` on one `workflow_runs` page of `repo`
-/// (`owner/name`). A page that lists fewer runs than it counts, or a run with no id or no
-/// `pull_requests` list, is refused.
+/// The pull request runs for `head`, in every status, on one `workflow_runs` page of `repo`
+/// (`owner/name`). A page that lists fewer runs than it counts, or a run with no id, no status or
+/// no `pull_requests` list, is refused.
 fn runs_from(page: &serde_json::Value, repo: &str, head: &str) -> Result<Vec<PrRun>> {
     let list = page["workflow_runs"]
         .as_array()
@@ -332,11 +499,12 @@ fn runs_from(page: &serde_json::Value, repo: &str, head: &str) -> Result<Vec<PrR
         );
     }
     list.iter()
-        .filter(|r| {
-            r["event"] == "pull_request" && r["status"] == "completed" && r["head_sha"] == head
-        })
+        .filter(|r| r["event"] == "pull_request" && r["head_sha"] == head)
         .map(|r| {
             let id = r["id"].as_u64().context("a run has no id")?;
+            let status = r["status"]
+                .as_str()
+                .with_context(|| format!("run {id} has no status"))?;
             let pulls = r["pull_requests"]
                 .as_array()
                 .with_context(|| format!("run {id} has no pull_requests list"))?
@@ -352,11 +520,43 @@ fn runs_from(page: &serde_json::Value, repo: &str, head: &str) -> Result<Vec<PrR
                 .collect();
             Ok(PrRun {
                 id,
+                completed: status == "completed",
+                created: r["created_at"].as_str().and_then(utc_seconds),
                 own: r["repository"]["full_name"] == repo
                     && r["head_repository"]["full_name"] == repo,
                 branch: r["head_branch"].as_str().map(str::to_owned),
                 pulls,
             })
+        })
+        .collect()
+}
+
+/// The creation times of the push runs on main for `commit` on one `workflow_runs` page of `repo`.
+/// A page that lists fewer runs than it counts, or such a run with no readable creation time, is
+/// refused; a run of another event, branch, head or repository is left out.
+fn reached_from(page: &serde_json::Value, repo: &str, commit: &str) -> Result<Vec<i64>> {
+    let list = page["workflow_runs"]
+        .as_array()
+        .context("the runs page has no workflow_runs list")?;
+    if page["total_count"].as_u64() != Some(list.len() as u64) {
+        bail!(
+            "the runs page lists {} of {} runs",
+            list.len(),
+            page["total_count"]
+        );
+    }
+    list.iter()
+        .filter(|r| {
+            r["event"] == "push"
+                && r["head_branch"] == MAIN
+                && r["head_sha"] == commit
+                && r["repository"]["full_name"] == repo
+        })
+        .map(|r| {
+            r["created_at"]
+                .as_str()
+                .and_then(utc_seconds)
+                .with_context(|| format!("push run {} has no readable creation time", r["id"]))
         })
         .collect()
 }
@@ -392,12 +592,24 @@ impl Merge for GitHub<'_> {
             &self.repo,
             &[
                 "event=pull_request".to_owned(),
-                "status=completed".to_owned(),
                 format!("head_sha={head}"),
                 format!("per_page={RUNS_LISTED}"),
             ],
         )?;
         runs_from(&page, &self.repo, head)
+    }
+
+    fn main_reached(&self, commit: &str) -> Result<Vec<i64>> {
+        let page = hosted_gate_runs(
+            &self.repo,
+            &[
+                "event=push".to_owned(),
+                format!("branch={MAIN}"),
+                format!("head_sha={commit}"),
+                format!("per_page={RUNS_LISTED}"),
+            ],
+        )?;
+        reached_from(&page, &self.repo, commit)
     }
 
     fn first_jobs(&self, run: u64) -> Result<Vec<Job>> {
@@ -410,6 +622,13 @@ impl Merge for GitHub<'_> {
 
     fn latest_jobs(&self, run: u64) -> Result<Vec<Job>> {
         run_jobs(&self.repo, run)
+    }
+
+    fn plan_code(&self) -> Result<Vec<String>> {
+        let path = self.root.join(HOSTED_GATE_WORKFLOW);
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        plan_code(&text)
     }
 
     fn gap(&self, from: &str, to: &str) -> Result<Vec<String>> {
@@ -426,7 +645,6 @@ impl Merge for GitHub<'_> {
         Ok(github_output(self.root, self.pkgs, &p, &rule))
     }
 }
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -444,6 +662,13 @@ mod tests {
     const OLDER: u64 = 3;
     /// The merged pull request's run.
     const RUN: u64 = 70;
+    /// When main reached main before the merge, in seconds; every run of the head is created later.
+    const REACHED: i64 = 500;
+
+    /// When run `id` was created, in seconds: a newer id, a later time.
+    fn created(id: u64) -> i64 {
+        1_000 + i64::try_from(id).unwrap()
+    }
 
     /// Which read fails.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -452,6 +677,8 @@ mod tests {
         Parents,
         Tree,
         Ancestor,
+        /// Only the check that the green base is an ancestor of main before the merge.
+        GreenAncestor,
         Runs,
         Jobs,
     }
@@ -464,6 +691,12 @@ mod tests {
         /// (commit, of) pairs that are no ancestry.
         not_ancestors: BTreeSet<(String, String)>,
         runs: Vec<PrRun>,
+        /// The creation times of main's push runs of main before the merge; `None`: the read fails.
+        reached: Option<Vec<i64>>,
+        /// The plan's own code; `None`: it cannot be read.
+        plan_code: Option<Vec<String>>,
+        /// The paths changed since the push's green base.
+        since: Vec<String>,
         /// Each job's conclusion on the first and on the latest attempt.
         jobs: Vec<(&'static str, &'static str, &'static str)>,
         /// The gap plan's lines; `None`: it cannot be measured.
@@ -474,6 +707,8 @@ mod tests {
     fn run(id: u64) -> PrRun {
         PrRun {
             id,
+            completed: true,
+            created: Some(created(id)),
             own: true,
             branch: Some("a-branch".to_owned()),
             pulls: Vec::new(),
@@ -511,6 +746,12 @@ mod tests {
                 trees: ("t", "t"),
                 not_ancestors: BTreeSet::new(),
                 runs: vec![run(RUN), run(RUN - 10)],
+                reached: Some(vec![REACHED]),
+                plan_code: Some(vec![
+                    ".github/".to_owned(),
+                    "xtask/src/gate_map.rs".to_owned(),
+                ]),
+                since: vec!["crates/hylla-core/src/lib.rs".to_owned()],
                 jobs: vec![
                     ("mac crates", "success", "success"),
                     ("mac tauri", "success", "success"),
@@ -573,6 +814,9 @@ mod tests {
         }
         fn ancestor(&self, commit: &str, of: &str) -> Result<bool> {
             self.fail(Fails::Ancestor)?;
+            if commit == sha(OLDER) {
+                self.fail(Fails::GreenAncestor)?;
+            }
             Ok(!self
                 .not_ancestors
                 .contains(&(commit.to_owned(), of.to_owned())))
@@ -581,6 +825,19 @@ mod tests {
             self.fail(Fails::Runs)?;
             assert_eq!(head, sha(HEAD), "the runs of the second parent are read");
             Ok(self.runs.clone())
+        }
+        fn main_reached(&self, commit: &str) -> Result<Vec<i64>> {
+            assert_eq!(
+                commit,
+                sha(BEFORE),
+                "main reaching its commit before the merge is read"
+            );
+            self.reached.clone().context("the push runs cannot be read")
+        }
+        fn plan_code(&self) -> Result<Vec<String>> {
+            self.plan_code
+                .clone()
+                .context("the workflow cannot be read")
         }
         fn first_jobs(&self, run: u64) -> Result<Vec<Job>> {
             self.jobs_of(run, true)
@@ -630,6 +887,14 @@ mod tests {
         };
         let fails = |fails: Fails| Fake {
             fails,
+            ..Fake::default()
+        };
+        let reached = |times: Vec<i64>| Fake {
+            reached: Some(times),
+            ..Fake::default()
+        };
+        let since = |paths: &[&str]| Fake {
+            since: paths.iter().map(|p| (*p).to_owned()).collect(),
             ..Fake::default()
         };
         let no_handover_line = Fake {
@@ -696,11 +961,156 @@ mod tests {
                 TAURI,
             ),
             (
-                "no green base: mac crates runs, mac tauri needs only the same tree",
+                "no green base: nothing is skipped",
                 d.clone(),
                 None,
                 mac,
+                NONE,
+            ),
+            (
+                "a file of the plan's own code changed since the green base: nothing is skipped",
+                since(&["crates/hylla-core/src/lib.rs", "xtask/src/gate_map.rs"]),
+                Some(OLDER),
+                mac,
+                NONE,
+            ),
+            (
+                "a path under a folder of the plan's own code changed since the green base",
+                since(&[".github/workflows/nightly.yml"]),
+                Some(BEFORE),
+                mac,
+                NONE,
+            ),
+            (
+                "paths beside the plan's own code are no part of it",
+                since(&[
+                    "xtask/src/gate_map/hosted_reach.rs",
+                    "xtask/src/gate_map.rs.orig",
+                    ".githubx",
+                ]),
+                Some(OLDER),
+                mac,
+                BOTH,
+            ),
+            (
+                "the plan's own code cannot be read: nothing is skipped",
+                Fake {
+                    plan_code: None,
+                    ..Fake::default()
+                },
+                Some(BEFORE),
+                mac,
+                NONE,
+            ),
+            (
+                "the run was created before main reached its first parent: mac crates runs",
+                reached(vec![created(RUN) + 1]),
+                Some(BEFORE),
+                mac,
                 TAURI,
+            ),
+            (
+                "the run was created in the same second main reached its first parent: mac crates runs",
+                reached(vec![created(RUN)]),
+                Some(BEFORE),
+                mac,
+                TAURI,
+            ),
+            (
+                "the latest push run of the first parent counts",
+                reached(vec![REACHED, created(RUN) + 5]),
+                Some(BEFORE),
+                mac,
+                TAURI,
+            ),
+            (
+                "no push run of main for the first parent: mac crates runs",
+                reached(Vec::new()),
+                Some(BEFORE),
+                mac,
+                TAURI,
+            ),
+            (
+                "main's push runs cannot be read: mac crates runs",
+                Fake {
+                    reached: None,
+                    ..Fake::default()
+                },
+                Some(BEFORE),
+                mac,
+                TAURI,
+            ),
+            (
+                "the ancestry of the green base cannot be read: mac crates runs",
+                fails(Fails::GreenAncestor),
+                Some(OLDER),
+                mac,
+                TAURI,
+            ),
+            (
+                "a newer run of the head is still in progress",
+                runs(vec![
+                    run(RUN - 10),
+                    PrRun {
+                        completed: false,
+                        ..run(RUN + 1)
+                    },
+                ]),
+                Some(BEFORE),
+                mac,
+                NONE,
+            ),
+            (
+                "the newest run is being run again",
+                runs(vec![
+                    PrRun {
+                        completed: false,
+                        ..run(RUN)
+                    },
+                    run(RUN - 10),
+                ]),
+                Some(BEFORE),
+                mac,
+                NONE,
+            ),
+            (
+                "an older id was created later than the newest",
+                runs(vec![
+                    run(RUN),
+                    PrRun {
+                        created: Some(created(RUN) + 1),
+                        ..run(RUN - 10)
+                    },
+                ]),
+                Some(BEFORE),
+                mac,
+                NONE,
+            ),
+            (
+                "the newest run has no readable creation time",
+                runs(vec![
+                    PrRun {
+                        created: None,
+                        ..run(RUN)
+                    },
+                    run(RUN - 10),
+                ]),
+                Some(BEFORE),
+                mac,
+                NONE,
+            ),
+            (
+                "an older run has no readable creation time",
+                runs(vec![
+                    run(RUN),
+                    PrRun {
+                        created: None,
+                        ..run(RUN - 10)
+                    },
+                ]),
+                Some(BEFORE),
+                mac,
+                NONE,
             ),
             (
                 "the plan selects neither job",
@@ -803,7 +1213,7 @@ mod tests {
                 NONE,
             ),
             (
-                "no completed run for the head",
+                "no run for the head",
                 runs(Vec::new()),
                 Some(BEFORE),
                 mac,
@@ -931,9 +1341,13 @@ mod tests {
             ),
         ];
         for (name, fake, green, on, want) in cases {
-            let green = green.map(sha);
+            let head = green.map(sha);
+            let green = head.as_deref().map(|head| Green {
+                head,
+                changed: &fake.since,
+            });
             let main = out(on);
-            let got = skip(&fake, green.as_deref(), &main);
+            let got = skip(&fake, green, &main);
             let skipped: Vec<&str> = got.carried.iter().map(|c| c.job).collect();
             assert_eq!(skipped, want, "{name}: {:?}", got.notes);
             for c in &got.carried {
@@ -971,7 +1385,12 @@ mod tests {
             gap: Some(out(&["mac_in_nightly"])),
             ..Fake::default()
         };
-        let got = skip(&fake, Some(&sha(OLDER)), &out(&["mac_crates"]));
+        let older = sha(OLDER);
+        let green = Green {
+            head: &older,
+            changed: &fake.since,
+        };
+        let got = skip(&fake, Some(green), &out(&["mac_crates"]));
         for line in ["mac_crates=false", "mac_in_nightly=true"] {
             assert!(
                 got.lines.iter().any(|l| l == line),
@@ -981,8 +1400,9 @@ mod tests {
         }
     }
 
-    /// Only completed pull request runs of the head are read; a partial page, or a run with no id
-    /// or no `pull_requests` list, is refused; a run of a fork's head is marked so.
+    /// The pull request runs of the head are read in every status, with their creation time; a
+    /// partial page, or a run with no id, no status or no `pull_requests` list, is refused; a run of a
+    /// fork's head is marked so.
     #[test]
     fn the_runs_page_is_read_strictly() {
         let repo = "o/r";
@@ -990,6 +1410,7 @@ mod tests {
         let r = |id: u64, event: &str, status: &str, h: &str, head_repo: &str| {
             serde_json::json!({
                 "id": id, "event": event, "status": status, "head_sha": h,
+                "created_at": "2026-12-03T04:19:11Z",
                 "head_branch": "b", "repository": {"full_name": repo},
                 "head_repository": {"full_name": head_repo},
                 "pull_requests": [{"base": {"ref": "main", "sha": sha(BEFORE)}, "head": {"sha": h}}]
@@ -1008,9 +1429,15 @@ mod tests {
             &head,
         )
         .unwrap();
-        let got: Vec<(u64, bool, usize)> =
-            read.iter().map(|r| (r.id, r.own, r.pulls.len())).collect();
-        assert_eq!(got, vec![(1, true, 1), (2, false, 1)]);
+        let got: Vec<(u64, bool, bool, usize)> = read
+            .iter()
+            .map(|r| (r.id, r.completed, r.own, r.pulls.len()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![(1, true, true, 1), (2, true, false, 1), (4, false, true, 1)]
+        );
+        assert_eq!(read[0].created, Some(1_796_271_551), "2026-12-03T04:19:11Z");
         assert_eq!(
             read[0].pulls[0].base_sha.as_deref(),
             Some(sha(BEFORE).as_str())
@@ -1020,7 +1447,11 @@ mod tests {
             "workflow_runs": [r(1, "pull_request", "completed", &head, repo)]
         });
         assert!(runs_from(&partial, repo, &head).is_err(), "a partial page");
-        for field in ["pull_requests", "id"] {
+        let mut odd = r(1, "pull_request", "completed", &head, repo);
+        odd["created_at"] = serde_json::json!("2026-12-03 04:19:11");
+        let read = runs_from(&page(vec![odd]), repo, &head).unwrap();
+        assert_eq!(read[0].created, None, "a time in another form");
+        for field in ["pull_requests", "id", "status"] {
             let mut run = r(1, "pull_request", "completed", &head, repo);
             run.as_object_mut().unwrap().remove(field);
             assert!(
@@ -1029,6 +1460,82 @@ mod tests {
             );
         }
         assert!(runs_from(&serde_json::json!({"message": "Not Found"}), repo, &head).is_err());
+    }
+
+    /// When main reached a commit is the creation time of each push run of main for it; a partial
+    /// page, or such a run with no readable time, is refused; other runs are left out.
+    #[test]
+    fn main_reaching_a_commit_is_read_strictly() {
+        let repo = "o/r";
+        let commit = sha(BEFORE);
+        let r = |event: &str, branch: &str, h: &str, owner: &str, at: &str| {
+            serde_json::json!({
+                "id": 1, "event": event, "head_branch": branch, "head_sha": h,
+                "repository": {"full_name": owner}, "created_at": at
+            })
+        };
+        let page = |runs: Vec<serde_json::Value>| serde_json::json!({"total_count": runs.len(), "workflow_runs": runs});
+        let at = "2026-12-03T04:28:12Z";
+        let read = reached_from(
+            &page(vec![
+                r("push", "main", &commit, repo, at),
+                r("push", "main", &commit, repo, "2026-12-03T04:28:13Z"),
+                r("workflow_dispatch", "main", &commit, repo, at),
+                r("push", "next", &commit, repo, at),
+                r("push", "main", &sha(9), repo, at),
+                r("push", "main", &commit, "fork/r", at),
+            ]),
+            repo,
+            &commit,
+        )
+        .unwrap();
+        assert_eq!(read, vec![1_796_272_092, 1_796_272_093]);
+        for bad in ["2026-12-03T24:28:12Z", "not a time"] {
+            let page = page(vec![r("push", "main", &commit, repo, bad)]);
+            assert!(reached_from(&page, repo, &commit).is_err(), "{bad}");
+        }
+        let partial = serde_json::json!({
+            "total_count": 2,
+            "workflow_runs": [r("push", "main", &commit, repo, at)]
+        });
+        assert!(
+            reached_from(&partial, repo, &commit).is_err(),
+            "a partial page"
+        );
+        assert_eq!(
+            reached_from(&page(Vec::new()), repo, &commit).unwrap(),
+            Vec::<i64>::new()
+        );
+    }
+
+    /// The plan's own code is read from the workflow as whole files and folders, as its anchored
+    /// pattern matches them; a piece of any other shape is refused.
+    #[test]
+    fn the_plans_own_code_is_read_from_the_workflow() {
+        let root = crate::workspace_root().unwrap();
+        let yml = std::fs::read_to_string(root.join(super::super::HOSTED_GATE_WORKFLOW)).unwrap();
+        let pieces = plan_code(&yml).unwrap();
+        for (path, own) in [
+            (".github/workflows/nightly.yml", true),
+            (".cargo/config.toml", true),
+            ("xtask/src/gate_map/merged.rs", true),
+            ("xtask/src/gate_map.rs", true),
+            ("xtask/src/gate_map/hosted_reach.rs", false),
+            ("xtask/src/gate_map.rs.orig", false),
+            ("a/.github/x", false),
+            ("crates/hylla-core/src/lib.rs", false),
+        ] {
+            assert_eq!(is_plan_code(&pieces, path), own, "{path}");
+        }
+        for bad in [
+            "plan_code='^(a\\.rs$|b.rs$)'",
+            "plan_code='^(a\\.rs)'",
+            "plan_code='^(xtask/.*$)'",
+            "plan_code='(a\\.rs$)'",
+            "no pattern here",
+        ] {
+            assert!(plan_code(bad).is_err(), "{bad}");
+        }
     }
 
     /// The workflow wires the skip: on a push, plain git reads the merge's changed paths and passes
@@ -1062,6 +1569,7 @@ mod tests {
             "elif [ \"$2\" = false ] && [ \"$result\" != success ] && [ \"$result\" != skipped ]; then",
             "check mac-crates \"$(selected \"$MAC\")\"",
             "check mac-tauri \"$(selected \"$TAURI\")\"",
+            "*\" mac-crates:\"*) echo \"::notice::mac crates did not run: the merged pull request's run passed it on the same files, and the merges before it since the green run of main touch no file with macOS-specific code in the macOS packages they reach. Those run in the nightly. Developer's ruling on card 8ea1e833.\" ;;",
         ] {
             assert!(yml.contains(line), "hosted-gate.yml lacks: {line}");
         }

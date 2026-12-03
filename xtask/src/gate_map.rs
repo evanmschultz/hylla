@@ -3359,6 +3359,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         None => "push_base=".to_owned(),
     });
     let green_head = green.as_ref().map(|g| g.head.clone());
+    let green_changed = green.as_ref().map(|g| g.changed.clone());
     let target = if github {
         Target::Hosted
     } else {
@@ -3521,7 +3522,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             lines = push_base::select_day_bound(lines);
         }
         if merged_skip_on {
-            lines = merged_skip(root, &pkgs, green_head.as_deref(), &lines);
+            let green = green_head
+                .as_deref()
+                .zip(green_changed.as_deref())
+                .map(|(head, changed)| merged::Green { head, changed });
+            lines = merged_skip(root, &pkgs, green, &lines);
         }
         lines.extend(push_base_line);
         for line in lines {
@@ -3562,9 +3567,14 @@ fn carried(root: &Path, pkgs: &Packages, head: String, lines: &[String]) -> Vec<
 }
 
 /// The push's `lines` less each macOS job the merged pull request's run passed on the same files
-/// (`merged`). `green` is the head of the push's green base. The repository comes from the job's
-/// `GITHUB_REPOSITORY`; with it missing, every macOS job runs as the plan says.
-fn merged_skip(root: &Path, pkgs: &Packages, green: Option<&str>, lines: &[String]) -> Vec<String> {
+/// (`merged`). `green` is the push's green base and the paths changed since it. The repository
+/// comes from the job's `GITHUB_REPOSITORY`; with it missing, every macOS job runs as the plan says.
+fn merged_skip(
+    root: &Path,
+    pkgs: &Packages,
+    green: Option<merged::Green<'_>>,
+    lines: &[String],
+) -> Vec<String> {
     let Some(repo) = std::env::var("GITHUB_REPOSITORY")
         .ok()
         .filter(|v| !v.is_empty())
