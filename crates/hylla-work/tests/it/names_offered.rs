@@ -490,8 +490,8 @@ async fn names_offered_a_readable_board_says_nothing_went_unread() {
 
 /// The real lock read in a folder: no lock file is not offered, a lock this
 /// process takes is, a released one (a free lock file) is not, and a folder
-/// that is not there cannot be read, so the window's session is offered. The
-/// lock read answers only on macOS.
+/// that is not there means nobody holds any name, so it reads as no lock file
+/// and offers what an empty folder offers. The lock read answers only on macOS.
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn names_offered_read_the_board_name_locks_in_the_folder() {
@@ -516,8 +516,8 @@ async fn names_offered_read_the_board_name_locks_in_the_folder() {
             .await
             .expect("read")
             .offered,
-        names(&["orch", DEVELOPER]),
-        "a sessions folder that is not there reads nothing, so it offers as a send stores"
+        names(&[DEVELOPER]),
+        "a sessions folder that is not there reads as no lock file, as an empty one does"
     );
 }
 
