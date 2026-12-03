@@ -46,22 +46,28 @@ pub use warm_up::warm_up;
 /// build a dependency package's binaries at all — so a test in another crate has no way to reach
 /// this one's agent. Building it here is the only route.
 ///
-/// The build is skipped only when the binary is strictly NEWER than its source, which is the same
-/// question cargo asks — but asked without taking cargo's package-cache lock, which concurrent
-/// lanes hold long enough to blow a test timeout. Serving a stale binary would make a mutation of
-/// the agent invisible to the test that exists to catch it, so the check is a freshness test and
-/// never a mere existence test. It is sound because the agent's only inputs are its own source and
-/// `serde_json`.
+/// Where cargo built the tests in this build folder, cargo is asked on the first call in each test
+/// process, and it alone decides whether the agent is fresh: it rebuilds only when an input
+/// changed (the agent's source, the library and the dependencies it links, the toolchain, the
+/// profile). A file-time check of the source alone would serve a stale agent after any other input
+/// changed, and a restored build cache makes old files look new; a stale agent hides a change from
+/// the test that exists to catch it. Later calls in the same process reuse that answer; nextest
+/// runs each test in its own process, so there each such test asks once.
+///
+/// Where the run's programs come prebuilt (`hylla_config::test_programs_env`), as in a run from
+/// a nextest archive, which holds the agent beside the test programs but no cargo build state,
+/// cargo is never started: the agent is used as it is.
 ///
 /// `reference_bin` is any `CARGO_BIN_EXE_*` path from the calling crate; the profile directory it
 /// sits in is where the agent must land so both binaries come from one build.
 ///
 /// # Panics
-/// If cargo cannot be run, the build fails, or the reference path has no profile directory — every
-/// one of which would otherwise surface as a missing-program spawn error much later.
+/// If cargo cannot be run, the build fails, the reference path has no profile directory, or the
+/// programs come prebuilt and the agent is not among them — every one of which would otherwise
+/// surface as a missing-program spawn error much later.
 #[must_use]
 pub fn build_scripted_enrichment_agent(reference_bin: &std::path::Path) -> std::path::PathBuf {
-    build_bin(reference_bin, "scripted_enrichment_agent")
+    build_bin(reference_bin, SCRIPTED_ENRICHMENT_AGENT)
 }
 
 /// Build `scripted_node_agent` and return its path, on the same terms as
@@ -71,7 +77,7 @@ pub fn build_scripted_enrichment_agent(reference_bin: &std::path::Path) -> std::
 /// As [`build_scripted_enrichment_agent`].
 #[must_use]
 pub fn build_scripted_node_agent(reference_bin: &std::path::Path) -> std::path::PathBuf {
-    build_bin(reference_bin, "scripted_node_agent")
+    build_bin(reference_bin, SCRIPTED_NODE_AGENT)
 }
 
 /// Build `recording_lsp_server` beside the calling test binary and return its path, on the same
@@ -83,7 +89,7 @@ pub fn build_scripted_node_agent(reference_bin: &std::path::Path) -> std::path::
 /// `<profile>/deps`.
 #[must_use]
 pub fn build_recording_lsp_server() -> std::path::PathBuf {
-    build_in(&own_profile_dir(), "recording_lsp_server")
+    build_in(&own_profile_dir(), RECORDING_LSP_SERVER)
 }
 
 /// Build `refusing_board_mcp` beside the calling test binary and return its path, on the same
@@ -93,8 +99,25 @@ pub fn build_recording_lsp_server() -> std::path::PathBuf {
 /// As [`build_recording_lsp_server`].
 #[must_use]
 pub fn build_refusing_board_mcp() -> std::path::PathBuf {
-    build_in(&own_profile_dir(), "refusing_board_mcp")
+    build_in(&own_profile_dir(), REFUSING_BOARD_MCP)
 }
+
+const SCRIPTED_ENRICHMENT_AGENT: &str = "scripted_enrichment_agent";
+const SCRIPTED_NODE_AGENT: &str = "scripted_node_agent";
+const RECORDING_LSP_SERVER: &str = "recording_lsp_server";
+const REFUSING_BOARD_MCP: &str = "refusing_board_mcp";
+
+/// Every stand-in program the `build_*` functions above build, by binary name. A job whose tests
+/// cargo builds runs `cargo xtask stand-ins` first, which builds each of these with
+/// [`cargo_build_args`], so the first test that starts one finds cargo's answer ready and compiles
+/// nothing inside its time limit. A test in xtask holds its copy of this list and of those
+/// arguments equal to these.
+pub const STAND_INS: [&str; 4] = [
+    SCRIPTED_ENRICHMENT_AGENT,
+    SCRIPTED_NODE_AGENT,
+    RECORDING_LSP_SERVER,
+    REFUSING_BOARD_MCP,
+];
 
 /// The profile directory of the running test binary, which cargo puts in `<profile>/deps`; for
 /// a crate whose tests have no `CARGO_BIN_EXE_*` to name it by.
@@ -114,34 +137,248 @@ fn build_bin(reference_bin: &std::path::Path, name: &str) -> std::path::PathBuf 
 }
 
 fn build_in(profile_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let agent = profile_dir.join(name);
+    let prebuilt = hylla_config::test_programs_env::test_programs_prebuilt();
+    match how_to_get(prebuilt, &agent, agent.is_file()) {
+        Ok(Get::AsItIs) => return agent,
+        Ok(Get::AskCargo) => {}
+        Err(missing) => panic!("{missing}"),
+    }
     let target_dir = profile_dir
         .parent()
         .unwrap_or_else(|| panic!("{profile_dir:?} has no target directory"));
+    let folder = profile_dir
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_else(|| panic!("{profile_dir:?} has no profile folder name"));
 
-    let agent = profile_dir.join(name);
-    let package = hylla_config::source_root::active_workspace_root()
-        .expect("scripted agent requires an active Hylla workspace")
-        .join("crates/hylla-test-support");
-    let source = package.join("src/bin").join(format!("{name}.rs"));
-    let modified = |path: &std::path::Path| path.metadata().and_then(|meta| meta.modified()).ok();
-    if let (Some(built), Some(edited)) = (modified(&agent), modified(&source))
-        && built > edited
-    {
-        return agent;
-    }
-
-    let mut cargo = std::process::Command::new(env!("CARGO"));
-    cargo.args(["build", "--manifest-path"]);
-    cargo.arg(package.join("Cargo.toml"));
-    cargo.args(["--bin", name, "--target-dir"]);
-    cargo.arg(target_dir);
-    if profile_dir.file_name().and_then(std::ffi::OsStr::to_str) == Some("release") {
-        cargo.arg("--release");
-    }
-    let status = cargo
-        .status()
-        .unwrap_or_else(|e| panic!("run cargo build for {name}: {e}"));
-    assert!(status.success(), "building {name} failed");
-
+    static BUILT: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    build_once(&BUILT, &agent, || {
+        let manifest = hylla_config::source_root::active_workspace_root()
+            .expect("scripted agent requires an active Hylla workspace")
+            .join("crates/hylla-test-support/Cargo.toml");
+        let status = std::process::Command::new(env!("CARGO"))
+            .args(cargo_build_args(&manifest, name, target_dir, folder))
+            .status()
+            .unwrap_or_else(|e| panic!("run cargo build for {name}: {e}"));
+        assert!(status.success(), "building {name} failed");
+    });
     agent
+}
+
+/// How a stand-in program is got.
+#[derive(Debug, PartialEq, Eq)]
+enum Get {
+    /// The run's programs come prebuilt: the program is used as it is, and nothing is compiled.
+    AsItIs,
+    /// Cargo built the tests here, so cargo decides whether the program is rebuilt.
+    AskCargo,
+}
+
+/// Whether `program` is used as it is or asked of cargo, or the one sentence that fails the test
+/// when the run's programs come prebuilt and `program` is not among them.
+fn how_to_get(prebuilt: bool, program: &std::path::Path, present: bool) -> Result<Get, String> {
+    match (prebuilt, present) {
+        (false, _) => Ok(Get::AskCargo),
+        (true, true) => Ok(Get::AsItIs),
+        (true, false) => Err(format!(
+            "{} is set, so this run compiles nothing, but {} is not there: the build that made \
+             this run's test programs did not build it",
+            hylla_config::test_programs_env::TEST_PROGRAMS_PREBUILT_VAR,
+            program.display()
+        )),
+    }
+}
+
+/// The cargo profile whose output lands in the profile folder `folder`. A test build (`cargo
+/// test`, nextest) builds every target, its binaries too, with the `test` profile, whose output
+/// is `debug`; asking for that profile lets cargo reuse what the test build made. Every other
+/// profile's folder carries its own name.
+fn cargo_profile(folder: &str) -> &str {
+    match folder {
+        "debug" => "test",
+        other => other,
+    }
+}
+
+/// Runs `build` for `program` unless an earlier call in this process already built it. The lock
+/// is held across the build, so two threads never ask cargo for the same program at once. A build
+/// that panicked records nothing, so the next call asks cargo again.
+fn build_once(
+    built: &std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>,
+    program: &std::path::Path,
+    build: impl FnOnce(),
+) {
+    let mut built = built
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if built.contains(program) {
+        return;
+    }
+    build();
+    built.insert(program.to_path_buf());
+}
+
+/// The `cargo build` arguments that put `name` into the profile folder `folder` under
+/// `target_dir`, from the lock file as it is: the build a test asks cargo for, and the one
+/// `cargo xtask stand-ins` runs before the tests ([`STAND_INS`]).
+#[must_use]
+pub fn cargo_build_args(
+    manifest: &std::path::Path,
+    name: &str,
+    target_dir: &std::path::Path,
+    folder: &str,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> =
+        vec!["build".into(), "--locked".into(), "--manifest-path".into()];
+    args.push(manifest.into());
+    args.extend(["--bin".into(), name.into(), "--target-dir".into()]);
+    args.push(target_dir.into());
+    args.extend(["--profile".into(), cargo_profile(folder).into()]);
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use super::{Get, build_once, cargo_build_args, how_to_get};
+
+    #[test]
+    fn the_cargo_arguments_follow_the_profile_folder() {
+        let cases = [
+            (
+                "a test build's folder is the test profile's",
+                "debug",
+                "test",
+            ),
+            ("release", "release", "release"),
+            (
+                "a custom profile builds in its own folder",
+                "debugging",
+                "debugging",
+            ),
+        ];
+        for (case, folder, profile) in cases {
+            let args = cargo_build_args(
+                Path::new("/w/Cargo.toml"),
+                "scripted_node_agent",
+                Path::new("/t"),
+                folder,
+            );
+            let expected = [
+                "build",
+                "--locked",
+                "--manifest-path",
+                "/w/Cargo.toml",
+                "--bin",
+                "scripted_node_agent",
+                "--target-dir",
+                "/t",
+                "--profile",
+                profile,
+            ];
+            assert_eq!(args, expected, "{case}");
+        }
+    }
+
+    /// Each stand-in is a binary of this package, so `cargo build --bin` of it here builds it.
+    #[test]
+    fn every_stand_in_is_a_binary_of_this_package() {
+        let bins = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin");
+        for name in super::STAND_INS {
+            assert!(
+                bins.join(format!("{name}.rs")).is_file(),
+                "{name} is no binary of hylla-test-support"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prebuilt_run_never_asks_cargo() {
+        let program = Path::new("/t/debug/a");
+        let cases = [
+            (
+                "built here, present: cargo decides",
+                false,
+                true,
+                Ok(Get::AskCargo),
+            ),
+            (
+                "built here, missing: cargo builds it",
+                false,
+                false,
+                Ok(Get::AskCargo),
+            ),
+            (
+                "prebuilt and present: used as it is",
+                true,
+                true,
+                Ok(Get::AsItIs),
+            ),
+            (
+                "prebuilt and missing: the test fails",
+                true,
+                false,
+                Err("/t/debug/a is not there"),
+            ),
+        ];
+        for (case, prebuilt, present, expected) in cases {
+            let got = how_to_get(prebuilt, program, present);
+            match (got, expected) {
+                (Ok(got), Ok(want)) => assert_eq!(got, want, "{case}"),
+                (Err(said), Err(want)) => {
+                    assert!(said.contains(want), "{case}: {said}");
+                    assert!(
+                        said.contains("TEST_PROGRAMS_PREBUILT is set"),
+                        "{case}: {said}"
+                    );
+                }
+                (got, _) => panic!("{case}: {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn cargo_is_asked_once_per_program_in_a_process() {
+        let built = Mutex::new(BTreeSet::new());
+        let calls = Mutex::new(Vec::new());
+        let asks: [(&str, &str, &[&str]); 3] = [
+            ("the first call builds", "/t/debug/a", &["a"]),
+            (
+                "a second call for the same program asks nothing",
+                "/t/debug/a",
+                &["a"],
+            ),
+            (
+                "another program builds on its own",
+                "/t/debug/b",
+                &["a", "b"],
+            ),
+        ];
+        for (case, program, expected) in asks {
+            build_once(&built, Path::new(program), || {
+                calls
+                    .lock()
+                    .unwrap()
+                    .push(program.rsplit('/').next().unwrap());
+            });
+            assert_eq!(*calls.lock().unwrap(), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_build_that_panicked_is_asked_again() {
+        let built = Mutex::new(BTreeSet::new());
+        let program = Path::new("/t/debug/a");
+        let failed =
+            std::panic::catch_unwind(|| build_once(&built, program, || panic!("no cargo")));
+        assert!(failed.is_err());
+        let mut asked = false;
+        build_once(&built, program, || asked = true);
+        assert!(asked, "the next call asks cargo again");
+    }
 }
