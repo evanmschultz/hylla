@@ -89,6 +89,12 @@ impl Mode {
             Self::Hosted => ("hosted", "not-hosted"),
         }
     }
+
+    /// Whether a landing in this mode merges with no verdict of the hosted gate, so the hosted
+    /// run GitHub started for its pull request proves nothing once it is merged.
+    fn leaves_a_dead_run(self) -> bool {
+        matches!(self, Self::DocsOnly | Self::InstallScript | Self::Tooling)
+    }
 }
 
 /// How long `--hosted` waits for the hosted gate's verdict; `None` does not wait.
@@ -275,13 +281,16 @@ pub fn run(
         // A run whose reply was lost may have ended before the work after the merge; it is
         // repeated, and finds done what was done.
         let done = match &landed.merge {
-            Some(merge) => free_landed(
-                &here,
-                &main,
-                keep_build,
-                kept(&head),
-                after_merge(&here, &main, merge, &head, kept(&head)),
-            ),
+            Some(merge) => {
+                cancel_dead_runs(&gh, mode, &branch, &head);
+                free_landed(
+                    &here,
+                    &main,
+                    keep_build,
+                    kept(&head),
+                    after_merge(&here, &main, merge, &head, kept(&head)),
+                )
+            }
             None => done,
         };
         return Ok((done, landed));
@@ -292,6 +301,7 @@ pub fn run(
     if head == local && only_clean_merges(git, &local, &base)? {
         return Ok(match landed_under(&gh, git, &branch, &local, &base)? {
             Some((landed_head, landed)) => {
+                cancel_dead_runs(&gh, mode, &branch, &landed_head);
                 let merge = landed.merge.clone().unwrap_or_default();
                 let kept = Kept::CleanMerges(&local);
                 let done = after_merge(&here, &main, &merge, &landed_head, kept);
@@ -482,6 +492,7 @@ pub fn run(
 
     let merge = verify(&gh, &main_git, git, number, &head, &base, proven.as_deref())?;
     println!("landed {head} as {merge} (#{number})");
+    cancel_dead_runs(&gh, mode, &branch, &head);
     let done = after_merge(&here, &main, &merge, &head, kept(&head));
     let done = free_landed(&here, &main, keep_build, kept(&head), done);
     Ok((
@@ -839,6 +850,73 @@ fn unfinished_jobs(jobs: &[Job], now: u64) -> Option<String> {
         })
         .collect();
     (!words.is_empty()).then(|| words.join("; "))
+}
+
+/// The hosted gate's workflow file, as `gh run list --workflow` names it.
+const HOSTED_WORKFLOW: &str = "hosted-gate.yml";
+
+/// One run of the hosted gate, as `gh run list --json=databaseId,status,headSha,headBranch,event`
+/// reads it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Run {
+    database_id: u64,
+    status: String,
+    head_sha: String,
+    head_branch: String,
+    event: String,
+}
+
+/// The ids of the pull request runs of `head` from `branch` among `runs` that have not completed.
+/// A run of another commit, branch or event is never one of them, whatever gh's filter let
+/// through: another branch's open pull request with the same head still needs its run as proof.
+fn live_runs(runs: &[Run], branch: &str, head: &str) -> Vec<u64> {
+    runs.iter()
+        .filter(|r| {
+            r.head_sha == head
+                && r.head_branch == branch
+                && r.event == "pull_request"
+                && r.status != "completed"
+        })
+        .map(|r| r.database_id)
+        .collect()
+}
+
+/// After a merge of `head` that a mode with no hosted verdict made or found, cancels each hosted
+/// gate run of `head`'s pull request from `branch` that has not completed, one line each: it only
+/// holds GitHub's runners. A completed run is never asked to cancel, so a second run does no harm.
+/// A failed read or cancel prints why and changes nothing else: the merge is done, and a run left
+/// alone ends by itself. `--hosted` never comes here, since its run is the proof.
+fn cancel_dead_runs(gh: &Gh<'_>, mode: Mode, branch: &str, head: &str) {
+    if !mode.leaves_a_dead_run() {
+        return;
+    }
+    let why = |e: Error| {
+        let text = e.to_string();
+        one_sentence(text.lines().next().unwrap_or_default())
+    };
+    let runs = match gh.runs(head) {
+        Ok(runs) => runs,
+        Err(e) => {
+            println!(
+                "hosted gate: the runs of {head} could not be read, so none was cancelled: {}",
+                why(e)
+            );
+            return;
+        }
+    };
+    for id in live_runs(&runs, branch, head) {
+        let id = id.to_string();
+        match gh.run(&["run", "cancel", &id]) {
+            Ok(_) => println!(
+                "hosted gate: cancelled run {id} of {head}: its pull request is merged, so the run proves nothing more"
+            ),
+            Err(e) => println!(
+                "hosted gate: run {id} of {head} not cancelled: {}; it runs on and proves nothing",
+                why(e)
+            ),
+        }
+    }
 }
 
 /// The name of the hosted gate's fan-in job, whose verdict is the check `gate`.
@@ -2101,6 +2179,23 @@ impl Gh<'_> {
         let text = self.run(&["run", "view", run, "--json=attempt,jobs"])?;
         serde_json::from_str(&text).map_err(|e| Error::Parse {
             what: format!("gh run view {run} --json=attempt,jobs"),
+            detail: e.to_string(),
+        })
+    }
+
+    /// The pull request runs of the hosted gate for `head`, read once.
+    fn runs(&self, head: &str) -> Result<Vec<Run>> {
+        let text = self.run(&[
+            "run",
+            "list",
+            &format!("--workflow={HOSTED_WORKFLOW}"),
+            "--event=pull_request",
+            &format!("--commit={head}"),
+            "--limit=100",
+            "--json=databaseId,status,headSha,headBranch,event",
+        ])?;
+        serde_json::from_str(&text).map_err(|e| Error::Parse {
+            what: "gh run list".into(),
             detail: e.to_string(),
         })
     }
