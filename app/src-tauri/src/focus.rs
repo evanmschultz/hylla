@@ -211,17 +211,23 @@ pub enum Policy {
     Regular,
 }
 
-/// What [`hold_at_launch`] and [`release_after_launch`] set on a built app.
-/// A trait for the same reason as [`Window`].
+/// What [`hold_at_launch`] sets on a built app. A trait for the same reason
+/// as [`Window`].
 pub trait Activation {
     /// The policy the runtime applies as AppKit finishes the launch. Only
     /// before the event loop runs.
     fn policy_at_launch(&mut self, policy: Policy);
+}
+
+/// What [`try_release`] asks of the running app. A trait for the same reason
+/// as [`Window`].
+pub trait Release {
     /// The policy, applied at once. Only once the launch has finished.
+    /// `position` names the try in the native-policy log line.
     ///
     /// # Errors
     /// The runtime could not be told, or AppKit refused the policy.
-    fn policy_now(&self, policy: Policy) -> Result<(), ReleaseError>;
+    fn policy_now(&self, policy: Policy, position: &str) -> Result<(), ReleaseError>;
     /// What AppKit itself reports of the app now.
     ///
     /// # Errors
@@ -301,15 +307,22 @@ impl<R: tauri::Runtime> Activation for tauri::App<R> {
         #[cfg(not(target_os = "macos"))]
         let _ = policy; // WHY: only macOS activates an app as its launch finishes.
     }
-    fn policy_now(&self, policy: Policy) -> Result<(), ReleaseError> {
+}
+
+/// AppKit itself, called on the main thread: the running app [`try_release`]
+/// works on, in setup and on each later turn alike.
+pub struct AppKit;
+
+impl Release for AppKit {
+    fn policy_now(&self, policy: Policy, position: &str) -> Result<(), ReleaseError> {
         #[cfg(target_os = "macos")]
         {
             // One native call preserves its BOOL while readback proves the policy.
-            appkit_policy_now(policy, "release-in-setup")
+            appkit_policy_now(policy, position)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = policy; // WHY: as in `policy_at_launch`.
+            let _ = (policy, position); // WHY: only macOS holds an app through its launch.
             Ok(())
         }
     }
@@ -354,8 +367,9 @@ fn appkit_read_back() -> Result<ReadBack, String> {
     }
 }
 
-/// Readback proves the requested policy. Keep the setter result for diagnosis;
-/// do not repeat the setter or bring the app forward.
+/// One call of the setter, then a read back: the read back proves the policy,
+/// the BOOL is kept for diagnosis only. Never brings the app forward. A caller
+/// that tries again calls this again, on a later run-loop turn.
 #[cfg(target_os = "macos")]
 fn appkit_policy_now(policy: Policy, position: &str) -> Result<(), ReleaseError> {
     use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -471,23 +485,72 @@ pub fn hold_at_launch(app: &mut impl Activation, identifier: &str) -> bool {
     true
 }
 
-/// Makes a build [`hold_at_launch`] held a regular app again, with its Dock
-/// icon. Call first thing in setup: tao runs setup on the main thread right
-/// after its launch-time activation, within the same
-/// `applicationDidFinishLaunching`. The native setter runs on the main thread
-/// before any window shows (config windows are created hidden just before
-/// setup), and its BOOL reports acceptance. The policy is then read back from
-/// AppKit with the menu bar: an app left held has no Dock icon and an empty
-/// menu bar. Returns whether it changed anything.
-///
-/// # Errors
-/// The runtime could not be told, or AppKit read back no regular app with a
-/// main menu.
-pub fn release_after_launch(app: &impl Activation, identifier: &str) -> Result<bool, ReleaseError> {
-    if may_activate(identifier) {
-        return Ok(false);
+/// How many times a held build asks AppKit to make it regular before it ends:
+/// once in setup, then on later run-loop turns [`RELEASE_GAP`] apart, about
+/// two seconds in all. A launch that is not settled yet settles within a few
+/// turns; a refusal still there after two seconds is a lasting one, and the
+/// app ends well inside the deadlines of the suites that launch it.
+pub const RELEASE_TRIES: u32 = 40;
+
+/// The wait between two later tries, spent on the helper thread, never on the
+/// main thread.
+pub const RELEASE_GAP: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// What one try of [`try_release`] left.
+#[derive(Debug)]
+pub enum Step {
+    /// The app is regular with a menu bar; whether this build was held at all.
+    Released(bool),
+    /// AppKit still reads back a policy other than regular: try again on a
+    /// later turn.
+    Retry,
+    /// The app cannot be released: it must end.
+    Failed(ReleaseError),
+}
+
+/// The `position` of try `attempt` in the native-policy log line: setup's
+/// try, then each later one with its number.
+fn release_position(attempt: u32) -> String {
+    if attempt == 0 {
+        "release-in-setup".to_owned()
+    } else {
+        format!("release-retry attempt={attempt}")
     }
-    app.policy_now(Policy::Regular)?;
+}
+
+/// One try at making a build [`hold_at_launch`] held a regular app again, with
+/// its Dock icon and menu bar. `attempt` 0 is setup's try. A build that may
+/// activate was never held and is left alone.
+///
+/// Setup runs inside AppKit's `applicationDidFinishLaunching`, right after tao
+/// held the app again there; under load AppKit refuses the switch in that same
+/// callback and reads back the held policy. So a read back of any policy but
+/// regular asks for another try, up to [`RELEASE_TRIES`] in all. Anything else
+/// that fails (AppKit unreadable, a regular app with no menu bar) fails at
+/// once.
+pub fn try_release(app: &impl Release, identifier: &str, attempt: u32) -> Step {
+    if may_activate(identifier) {
+        return Step::Released(false);
+    }
+    let failed = match release_once(app, identifier, &release_position(attempt)) {
+        Ok(()) => return Step::Released(true),
+        Err(e) => e,
+    };
+    let not_regular = app.read_back().is_ok_and(|read| read.policy != 0);
+    if !not_regular {
+        return Step::Failed(failed);
+    }
+    let tries = attempt + 1;
+    if tries < RELEASE_TRIES {
+        return Step::Retry;
+    }
+    Step::Failed(ReleaseError::NotRegular(format!(
+        "{failed}; still not a regular app after {tries} tries"
+    )))
+}
+
+fn release_once(app: &impl Release, identifier: &str, position: &str) -> Result<(), ReleaseError> {
+    app.policy_now(Policy::Regular, position)?;
     let read = app.read_back().map_err(|e| {
         ReleaseError::NotRegular(format!(
             "focus: {identifier}: AppKit could not be read: {e}"
@@ -500,7 +563,73 @@ pub fn release_after_launch(app: &impl Activation, identifier: &str) -> Result<b
         )));
     }
     log::info!("{line}");
-    Ok(true)
+    Ok(())
+}
+
+/// Makes a build [`hold_at_launch`] held a regular app again. Call first thing
+/// in setup, before any window shows (config windows are created hidden just
+/// before setup). When AppKit still reads back the held policy, setup goes on
+/// and a helper thread posts each later try to the main thread; once
+/// [`RELEASE_TRIES`] are spent it logs why and calls `end`, which must end the
+/// app with a non-zero status.
+///
+/// # Errors
+/// Setup's try failed in a way no later try can mend.
+pub fn release_after_launch<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    identifier: &str,
+    end: fn(&tauri::AppHandle<R>),
+) -> Result<(), ReleaseError> {
+    match try_release(&AppKit, identifier, 0) {
+        Step::Released(_) => Ok(()),
+        Step::Failed(e) => Err(e),
+        Step::Retry => {
+            retry_on_later_turns(app.handle().clone(), identifier.to_owned(), end);
+            Ok(())
+        }
+    }
+}
+
+/// The thin shell around [`try_release`]: the wait runs here, each try on the
+/// main thread. Posted from this thread, a try runs on a later turn of the
+/// event loop, after the launch has finished.
+fn retry_on_later_turns<R: tauri::Runtime>(
+    handle: tauri::AppHandle<R>,
+    identifier: String,
+    end: fn(&tauri::AppHandle<R>),
+) {
+    let (on_spawn_failure, id_on_spawn_failure) = (handle.clone(), identifier.clone());
+    let spawned = std::thread::Builder::new()
+        .name("focus-release".to_owned())
+        .spawn(move || {
+            for attempt in 1..RELEASE_TRIES {
+                std::thread::sleep(RELEASE_GAP);
+                let (done, finished) = std::sync::mpsc::sync_channel(1);
+                let on_main = handle.clone();
+                let id = identifier.clone();
+                let posted = handle.run_on_main_thread(move || {
+                    let step = try_release(&AppKit, &id, attempt);
+                    let more = matches!(step, Step::Retry);
+                    if let Step::Failed(e) = step {
+                        log::error!("focus: {id}: the held app could not be released: {e}");
+                        eprintln!("focus: {id}: the held app could not be released: {e}");
+                        end(&on_main);
+                    }
+                    let _ = done.send(more); // WHY: a gone receiver means the thread already left.
+                });
+                // An error, or a try dropped unrun, means the event loop has
+                // ended: the app is quitting and nothing is left to release.
+                if posted.is_err() || !finished.recv().unwrap_or(false) {
+                    return;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        let id = id_on_spawn_failure;
+        log::error!("focus: {id}: no thread to release the held app: {e}");
+        eprintln!("focus: {id}: no thread to release the held app: {e}");
+        end(&on_spawn_failure);
+    }
 }
 
 #[cfg(test)]
@@ -566,13 +695,18 @@ mod tests {
     }
 
     /// A built app that records each policy it is given, and when, and reads
-    /// back `read`, else a regular app with a menu of five items.
+    /// back `read`, else a regular app with a menu of five items. With
+    /// `answers`, each try takes the next one: the setter's BOOL and what
+    /// AppKit reads back after it.
     #[derive(Default)]
     struct Held {
         calls: RefCell<Vec<(&'static str, Policy)>>,
+        positions: RefCell<Vec<String>>,
         fail_now: bool,
         native_accepted: Option<bool>,
         read: Option<Result<ReadBack, String>>,
+        answers: RefCell<std::collections::VecDeque<(bool, ReadBack)>>,
+        answered: RefCell<Option<ReadBack>>,
     }
 
     const REGULAR_WITH_MENU: ReadBack = ReadBack {
@@ -580,25 +714,59 @@ mod tests {
         menu_items: Some(5),
     };
 
+    const HELD_WITH_MENU: ReadBack = ReadBack {
+        policy: 2,
+        menu_items: Some(6),
+    };
+
     impl Activation for Held {
         fn policy_at_launch(&mut self, policy: Policy) {
             self.calls.borrow_mut().push(("at launch", policy));
         }
-        fn policy_now(&self, policy: Policy) -> Result<(), ReleaseError> {
+    }
+
+    impl Release for Held {
+        fn policy_now(&self, policy: Policy, position: &str) -> Result<(), ReleaseError> {
             self.calls.borrow_mut().push(("now", policy));
+            self.positions.borrow_mut().push(position.to_owned());
             if self.fail_now {
                 return Err(ReleaseError::Runtime(tauri::Error::FailedToReceiveMessage));
             }
-            native_policy_result(
-                policy,
-                "release-in-setup",
-                self.native_accepted.unwrap_or(true),
-                self.read_back(),
-            )
+            let answer = self.answers.borrow_mut().pop_front();
+            let accepted = match answer {
+                Some((accepted, read)) => {
+                    *self.answered.borrow_mut() = Some(read);
+                    accepted
+                }
+                None => self.native_accepted.unwrap_or(true),
+            };
+            native_policy_result(policy, position, accepted, self.read_back())
         }
         fn read_back(&self) -> Result<ReadBack, String> {
+            if let Some(read) = *self.answered.borrow() {
+                return Ok(read);
+            }
             self.read.clone().unwrap_or(Ok(REGULAR_WITH_MENU))
         }
+    }
+
+    /// What the shell does, with no thread and no wait: setup's try, then each
+    /// later one while [`try_release`] asks for it. Returns the outcome and
+    /// the number of tries.
+    fn release(app: &Held, identifier: &str) -> (Result<bool, ReleaseError>, u32) {
+        let mut attempt = 0;
+        loop {
+            match try_release(app, identifier, attempt) {
+                Step::Released(held) => return (Ok(held), attempt + 1),
+                Step::Failed(e) => return (Err(e), attempt + 1),
+                Step::Retry => attempt += 1,
+            }
+            assert!(attempt < RELEASE_TRIES, "asked for a try past the bound");
+        }
+    }
+
+    fn released(app: &Held, identifier: &str) -> Result<bool, ReleaseError> {
+        release(app, identifier).0
     }
 
     fn strs(v: &[&str]) -> Vec<String> {
@@ -757,11 +925,7 @@ mod tests {
         for unseen in UNSEEN {
             let mut app = Held::default();
             assert!(hold_at_launch(&mut app, unseen), "{unseen}");
-            assert_eq!(
-                release_after_launch(&app, unseen).ok(),
-                Some(true),
-                "{unseen}"
-            );
+            assert_eq!(released(&app, unseen).ok(), Some(true), "{unseen}");
             assert_eq!(
                 app.calls.into_inner(),
                 [("at launch", Policy::Prohibited), ("now", Policy::Regular)],
@@ -776,11 +940,7 @@ mod tests {
         for shown in SHOWN {
             let mut app = Held::default();
             assert_eq!(hold_at_launch(&mut app, shown), driven, "{shown}");
-            assert_eq!(
-                release_after_launch(&app, shown).ok(),
-                Some(driven),
-                "{shown}"
-            );
+            assert_eq!(released(&app, shown).ok(), Some(driven), "{shown}");
             let want: &[(&str, Policy)] = if driven {
                 &[("at launch", Policy::Prohibited), ("now", Policy::Regular)]
             } else {
@@ -798,7 +958,7 @@ mod tests {
             ..Held::default()
         };
         assert!(matches!(
-            release_after_launch(&app, LANE),
+            released(&app, LANE),
             Err(ReleaseError::Runtime(_))
         ));
     }
@@ -810,7 +970,7 @@ mod tests {
             read: Some(Ok(REGULAR_WITH_MENU)),
             ..Held::default()
         };
-        release_after_launch(&app, LANE).expect("the requested policy is in effect");
+        released(&app, LANE).expect("the requested policy is in effect");
         assert_eq!(app.calls.into_inner(), [("now", Policy::Regular)]);
     }
 
@@ -824,7 +984,7 @@ mod tests {
             })),
             ..Held::default()
         };
-        assert!(release_after_launch(&app, LANE).is_err());
+        assert!(released(&app, LANE).is_err());
     }
 
     #[test]
@@ -837,14 +997,63 @@ mod tests {
             })),
             ..Held::default()
         };
-        assert!(matches!(
-            release_after_launch(&app, LANE),
-            Err(ReleaseError::Native(_))
-        ));
+        let error = released(&app, LANE).expect_err("never regular");
+        assert!(matches!(error, ReleaseError::NotRegular(_)), "{error:?}");
+        assert!(
+            error
+                .to_string()
+                .ends_with(&format!("after {RELEASE_TRIES} tries")),
+            "{error}"
+        );
     }
 
-    /// A released build AppKit reads back held, as an accessory, with no main
-    /// menu or an empty one, or not at all, fails setup.
+    /// AppKit refuses the switch `refused` times, then makes the app regular.
+    /// Each refusal is followed by one later try, logged at its own position,
+    /// until the bound is spent.
+    #[test]
+    fn a_refused_release_is_tried_again_up_to_the_bound() {
+        let n = RELEASE_TRIES;
+        for (name, refused, accepted_while_refused, want_tries, want_released) in [
+            ("released in setup", 0, false, 1, true),
+            ("refused once", 1, false, 2, true),
+            ("refused all but the last", n - 1, false, n, true),
+            ("refused every time", n, false, n, false),
+            ("BOOL yes but read back held", 3, true, 4, true),
+        ] {
+            let app = Held::default();
+            for _ in 0..refused {
+                app.answers
+                    .borrow_mut()
+                    .push_back((accepted_while_refused, HELD_WITH_MENU));
+            }
+            app.answers
+                .borrow_mut()
+                .push_back((true, REGULAR_WITH_MENU));
+            let (outcome, tries) = release(&app, LANE);
+            assert_eq!(tries, want_tries, "{name}");
+            let positions = app.positions.into_inner();
+            let mut want = vec!["release-in-setup".to_owned()];
+            want.extend((1..want_tries).map(|k| format!("release-retry attempt={k}")));
+            assert_eq!(positions, want, "{name}");
+            if want_released {
+                assert_eq!(outcome.ok(), Some(true), "{name}");
+            } else {
+                let error = outcome.expect_err(name);
+                assert!(matches!(error, ReleaseError::NotRegular(_)), "{name}");
+                let text = error.to_string();
+                assert!(
+                    text.starts_with(&format!(
+                        "focus: release-retry attempt={}: requested Regular (0), read back 2",
+                        n - 1
+                    )) && text.ends_with(&format!("; still not a regular app after {n} tries")),
+                    "{name}: {text}"
+                );
+            }
+        }
+    }
+
+    /// A released build AppKit reads back held or as an accessory until the
+    /// bound is spent, with no main menu or an empty one, or not at all, fails.
     #[test]
     fn a_release_appkit_reads_back_wrong_is_passed_up() {
         for (name, read) in [
@@ -878,17 +1087,25 @@ mod tests {
             ),
             ("unreadable", Err("no AppKit".to_owned())),
         ] {
-            let policy_matches = read.as_ref().is_ok_and(|read| read.policy == 0);
+            let readable = read.is_ok();
             let app = Held {
                 read: Some(read),
                 ..Held::default()
             };
-            let error = release_after_launch(&app, LANE).expect_err(name);
-            if policy_matches {
+            let (error, tries) = release(&app, LANE);
+            let error = error.expect_err(name);
+            if readable {
                 assert!(matches!(error, ReleaseError::NotRegular(_)), "{name}");
             } else {
                 assert!(matches!(error, ReleaseError::Native(_)), "{name}");
             }
+            // Only a policy other than regular is worth another try.
+            let want = if name == "held" || name == "accessory" {
+                RELEASE_TRIES
+            } else {
+                1
+            };
+            assert_eq!(tries, want, "{name}");
         }
     }
 

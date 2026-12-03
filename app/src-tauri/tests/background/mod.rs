@@ -1099,9 +1099,19 @@ fn policy_record(line: &str) -> Option<String> {
             "{prefix} identifier={identifier} main_thread={main} read={read}"
         ));
     }
-    if !matches!(position, "hold-before-run" | "release-in-setup") {
-        return None;
-    }
+    // A later try of the release names its number: 1 and up.
+    let (prefix, rest) = match position {
+        "hold-before-run" | "release-in-setup" => (prefix, rest),
+        "release-retry" => {
+            let (attempt, rest) = rest.strip_prefix("attempt=")?.split_once(' ')?;
+            let attempt: u32 = attempt.parse().ok()?;
+            if attempt == 0 {
+                return None;
+            }
+            (format!("{prefix} attempt={attempt}"), rest)
+        }
+        _ => return None,
+    };
     let rest = rest.strip_prefix("requested=")?;
     let (requested, rest) = rest.split_once(' ')?;
     if !matches!(requested, "Prohibited" | "Regular") {
