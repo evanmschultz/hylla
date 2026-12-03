@@ -1144,15 +1144,22 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 - **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
   night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
   or a pull request. It has eight jobs, each on a free standard runner: `docs` (`cargo doc` with
-  warnings denied, the two machine tools left out), `hook-suites`, `timing`, `browser-build` and
-  `browser` on `ubuntu-24.04`, and `real-app`, `mac-crates` and `mac-tauri` on `macos-26`. Each
+  warnings denied, the two machine tools left out), `hook-suites` and `timing` on `ubuntu-24.04`,
+  and `real-app`, `mac-crates`, `mac-tauri`, `browser-build` and `browser` on `macos-26`. The two
+  browser jobs run on macOS because the product runs only there for now: elsewhere every board
+  write warns that Hylla could not check who holds a name (`crates/hylla-work/src/queue_holder.rs`),
+  and the board specs fail. Each
   job but `docs`, `mac-crates` and `browser-build` calls `cargo xtask ci-job <job>`, the entry
   point a local run uses; `docs` calls `cargo doc` directly. `browser-build` builds the three
   programs the browser suite starts (`E2E_BINARY_BUILDS` in `xtask/src/ci_job.rs`, the config's own
   build arguments, which a test holds to that step) once, as an artifact. `browser` runs
-  `ci-job e2e-full` as six Playwright shards side by side (`fail-fast: false`, 90 minutes each),
-  each pinning those programs (`HYLLA_E2E_PREBUILT_DIR`) after installing Chromium and WebKit with
-  their system libraries; it restores the hosted `frontend` job's xtask cache and saves none. Each
+  `ci-job e2e-full` as six Playwright shards (`fail-fast: false`, 120 minutes each, the suite
+  step 100), at most two at once (`max-parallel: 2`): GitHub runs at most five macOS jobs of an
+  account at once, and two shards leave three runners to the night's other macOS jobs and to
+  pull requests. Each shard has one Playwright worker, the
+  default of half the runner's 3 cores. Each pins those programs (`HYLLA_E2E_PREBUILT_DIR`) after
+  installing Chromium and WebKit. Both jobs restore the hosted `mac-crates` job's cache, read
+  only, and save none. Each
   shard writes its red cases to the run summary and, when it is red or has a flake, uploads its
   evidence (gate-flakes' reports and ledger, the kept timeout evidence and Playwright's traces) as
   `browser-evidence-<i>-of-6`, kept one day. `mac-crates` runs the hosted gate's job of that name for every package of
