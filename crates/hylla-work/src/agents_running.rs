@@ -13,7 +13,7 @@
 //!   name's lock is not held is not listed. A starting agent shows once its serve takes the lock.
 //! - A lock that cannot be read is not listed, and [`AgentsRunning::unread`] says why for the
 //!   first such name, so a client tells its reader the list may be short
-//!   ([`AGENTS_UNREAD_NOTE`]). With no sessions folder every name is unread.
+//!   ([`AGENTS_UNREAD_NOTE`]). With no sessions folder given every name is unread; a folder that is not there reads as no lock file, so nothing is listed.
 //! - An agent pinned to a card takes no lock, so it is never listed ([`PINNED_NOT_LISTED`]). Its
 //!   serve binds no name and saves no record; nothing this crate reads proves it alive.
 //! - The person ([`crate::DEVELOPER`] under any of its names) is not an agent and is not listed.
