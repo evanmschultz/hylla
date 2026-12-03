@@ -817,10 +817,15 @@ impl WorkGraph {
         }
         let mut freed = Cause::new(QueueTrigger::Released, &by, Some(source));
         if means == QueueStateMeans::Finished && !was_finished {
-            write.release(&own, &mut freed)?;
+            write.release(&own, &mut freed).await?;
         }
         write.hand_over_stopped(&mut freed)?;
         let written = write.row(&own)?;
+        // A finish that frees a card moves it, so the write lands with the node of the
+        // column it enters.
+        let guard = write.target_guard().await?;
+        let writer = Author::new(rules.queue.writes_as.as_str())?;
+        let guard = guard.as_ref().map(|guard| (guard, &writer));
         let (revisions, mut riders) = write.into_parts()?;
 
         // A first write is made only on a card read above as on the board, so
@@ -829,7 +834,7 @@ impl WorkGraph {
         // than leave the edge on a closed card.
         let to_card = [(WorkEdgeKind::DutyOf, set.card.clone())];
         let landed = if read.is_some() {
-            self.land_revisions(revisions, riders, None, None).await
+            self.land_revisions(revisions, riders, None, guard).await
         } else if revisions.is_empty() {
             let key = assignment_key(&set.card, set.duty.as_deref());
             return match self
@@ -851,7 +856,7 @@ impl WorkGraph {
                     links: to_card.to_vec(),
                 },
             );
-            self.land_revisions(revisions, riders, None, None).await
+            self.land_revisions(revisions, riders, None, guard).await
         };
         match landed {
             Ok(()) => Ok(assignment_of(written)?),

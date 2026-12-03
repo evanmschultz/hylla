@@ -251,6 +251,12 @@ pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[
                 value: ValueWords::Plain,
             },
             FieldLabel {
+                id: "boardQueueMovesInto",
+                field: "value.moves_into",
+                name: "Column a freed card moves into; with none, no card moves",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
                 id: "boardQueueQuietSeconds",
                 field: "value.quiet_seconds",
                 name: "Seconds before an owner counts as quiet",
@@ -1059,6 +1065,10 @@ mod tests {
             (
                 "value.released_columns",
                 "Columns that release waiting work",
+            ),
+            (
+                "value.moves_into",
+                "Column a freed card moves into; with none, no card moves",
             ),
             (
                 "value.quiet_seconds",

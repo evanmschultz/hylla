@@ -224,10 +224,14 @@ where
     let rows = match &queue {
         Some(queue) => {
             queue.check_names(&names)?;
+            let columns = crate::board_columns(settings).await?;
+            let settled = crate::board_settled(settings).await?;
             let rules = QueueRules {
                 queue,
                 sight,
                 names: &names,
+                columns: &columns,
+                settled: &settled,
             };
             let (head, current) = work.current_rows(&held, rules).await?;
             current

@@ -1317,6 +1317,17 @@ fn follows(edge: &Edge) -> bool {
     })
 }
 
+/// The card each `ChildOf` edge in `edges` points at that is not in `known` yet, once
+/// each, now added to `known`.
+fn cards_above(edges: &[Edge], known: &mut BTreeSet<NodeId>) -> Vec<NodeId> {
+    edges
+        .iter()
+        .filter(|edge| edge.relation_kind.as_deref() == Some(WorkEdgeKind::ChildOf.as_str()))
+        .filter(|edge| known.insert(edge.to.clone()))
+        .map(|edge| edge.to.clone())
+        .collect()
+}
+
 /// A bad row a facts read names is a row failure, whichever read met it.
 fn facts_error(error: StorageError) -> WorkError {
     match error {
@@ -1841,6 +1852,69 @@ impl WorkGraph {
             .try_collect()
             .await?;
         Ok(added_order(edges.iter()))
+    }
+
+    /// Each card directly under any of `cards` at one pin, with the card it is under, in
+    /// one read of the edges alone.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn cards_under_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                cards,
+                true,
+                &[WorkEdgeKind::ChildOf.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let pairs = edges.into_iter().map(|edge| (edge.from, edge.to));
+        Ok(pairs.collect())
+    }
+
+    /// A view at one pin holding only the rows of `cards`, and the edge that places a run's
+    /// card among them: what judges the place of a card that only groups others. One read of
+    /// the rows, and one of edges only when one of them stands on no column of its own.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn grouping_cards_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, cards, at)
+            .try_collect()
+            .await?;
+        let unplaced: Vec<NodeId> = rows
+            .iter()
+            .filter(|row| decode(row).is_ok_and(|node| node.column.is_none()))
+            .map(|row| row.core.id.clone())
+            .collect();
+        let edges: Vec<Edge> = if unplaced.is_empty() {
+            Vec::new()
+        } else {
+            self.storage
+                .edges_by_ids_at(
+                    &self.scope,
+                    &unplaced,
+                    false,
+                    &[WorkEdgeKind::StepOf.as_str().to_owned()],
+                    at,
+                )
+                .try_collect()
+                .await?
+        };
+        Ok(self.view_of(rows.into_iter(), edges.into_iter(), at))
     }
 
     /// The one card row `id` names at a pin, and nothing that hangs off it: what
@@ -2532,6 +2606,32 @@ impl WorkGraph {
         ids: Vec<NodeId>,
         at: Snapshot,
     ) -> Result<WorkHead, WorkError> {
+        self.narrow_head_with(rows, ids, at, false).await
+    }
+
+    /// [`Self::narrow_head`], also holding the edge from each card above a card it holds to
+    /// the card above that, at any depth: a queue write that moves a card judges the cards
+    /// under it through a card that only groups them. A card with nothing above it costs no
+    /// more read.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn narrow_head_up(
+        &self,
+        rows: Vec<Node>,
+        ids: Vec<NodeId>,
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        self.narrow_head_with(rows, ids, at, true).await
+    }
+
+    async fn narrow_head_with(
+        &self,
+        rows: Vec<Node>,
+        ids: Vec<NodeId>,
+        at: Snapshot,
+        up: bool,
+    ) -> Result<WorkHead, WorkError> {
         let mut named: Vec<Node> = self
             .storage
             .nodes_by_ids_at(&self.scope, &ids, at)
@@ -2568,6 +2668,25 @@ impl WorkGraph {
             .await?;
         named.extend(cards);
         outgoing.extend(card_edges);
+        if up {
+            let mut known: BTreeSet<NodeId> = found.iter().cloned().collect();
+            let mut level = cards_above(&outgoing, &mut known);
+            while !level.is_empty() {
+                let above: Vec<Edge> = self
+                    .storage
+                    .edges_by_ids_at(
+                        &self.scope,
+                        &level,
+                        false,
+                        &[WorkEdgeKind::ChildOf.as_str().to_owned()],
+                        at,
+                    )
+                    .try_collect()
+                    .await?;
+                level = cards_above(&above, &mut known);
+                outgoing.extend(above);
+            }
+        }
         let answers: Vec<Edge> = self
             .storage
             .edges_by_ids_at(
