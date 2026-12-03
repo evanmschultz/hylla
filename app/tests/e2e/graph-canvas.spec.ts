@@ -788,6 +788,76 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(await mapStill(page, points)).toEqual(before);
   });
 
+  test("a pointer already resting where the map appears shows its box from the place its arrival gives, with no move", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+    // A point that shows a box is found first; the mouse then leaves the map,
+    // so the box it showed goes.
+    const target = await pickCandidateNode(page, "connected");
+    expect(target, "a hoverable node must be found").not.toBeNull();
+    if (target === null) return;
+    const hover = page.getByRole("tooltip");
+    await toEmptyStage(page);
+    await expect(hover).toHaveCount(0);
+    // WebKit tells of a mouse under a new element by its arrival alone, with
+    // its place and no move; Chromium waits for a move, so the arrival is
+    // sent here once, as WebKit sends it.
+    await page.evaluate(
+      ({ x, y }) => {
+        const canvas = document.querySelector(
+          '[data-testid="cosmos-graph"] canvas',
+        );
+        if (canvas === null) throw new Error("no renderer canvas");
+        const init: PointerEventInit = {
+          pointerType: "mouse",
+          pointerId: 1,
+          isPrimary: true,
+          buttons: 0,
+          clientX: x,
+          clientY: y,
+          composed: true,
+        };
+        canvas.dispatchEvent(
+          new PointerEvent("pointerover", { ...init, bubbles: true }),
+        );
+        canvas.dispatchEvent(new PointerEvent("pointerenter", init));
+      },
+      { x: target.sx, y: target.sy },
+    );
+    await expect(hover).toBeVisible();
+  });
+
+  test("a window resize while the map's hover box shows takes the box away: no box is left where the point was", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+    const target = await pickCandidateNode(page, "connected");
+    expect(target, "a hoverable node must be found").not.toBeNull();
+    if (target === null) return;
+    const hover = page.getByRole("tooltip");
+    await expect(hover).toBeVisible();
+    const size = page.viewportSize();
+    if (size === null) throw new Error("no viewport size");
+    await page.setViewportSize({
+      width: Math.round(size.width * 0.8),
+      height: Math.round(size.height * 0.8),
+    });
+    await expect(hover).toHaveCount(0);
+  });
+
   test("an Esc from a field outside the canvas is the field's: the hover box stays", async ({
     page,
   }) => {

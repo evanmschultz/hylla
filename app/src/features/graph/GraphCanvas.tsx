@@ -10,7 +10,7 @@
 import { Button } from "@/components/ui/button";
 import { Fold } from "@/components/ui/fold-bar";
 import { Kbd } from "@/components/ui/kbd";
-import { hoverPlace, hoverTakesEsc } from "@/features/flow/flowHover";
+import { hoverTakesEsc } from "@/features/flow/flowHover";
 import { HoverBox } from "@/features/flow/HoverBox";
 import { Graph } from "@cosmos.gl/graph";
 import {
@@ -42,7 +42,13 @@ import {
   useGraphLayout,
 } from "./graphLayout";
 import { isPinnedLabel } from "./labelPin";
-import { createMapHover, type MapHoverPoint, mapHoverWords } from "./mapHover";
+import {
+  createMapHover,
+  type MapHoverPoint,
+  mapHoverPlace,
+  mapHoverWords,
+  moveFromOver,
+} from "./mapHover";
 import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
 import {
@@ -1007,6 +1013,8 @@ export function GraphCanvas({
     /** The point's square on screen, in the canvas's own pixels. */
     target: { left: number; top: number; right: number; bottom: number };
     room: { w: number; h: number };
+    /** The info box over the canvas, in the canvas's own pixels, if open. */
+    cover: { left: number; top: number; right: number; bottom: number } | null;
   } | null>(null);
   const [mapHover] = useState(() =>
     createMapHover(
@@ -1027,6 +1035,10 @@ export function GraphCanvas({
           (cosmos.getPointRadiusByIndex(point.index) ?? 0) / 2,
         );
         const radius = Number.isFinite(r) ? r : 0;
+        // A new selection is new data and ends the box, so the info box
+        // measured here stays where it is while the box shows.
+        const hostBox = host.getBoundingClientRect();
+        const info = sheetRef.current?.current?.getBoundingClientRect();
         setHoverShown({
           point,
           ...words,
@@ -1037,6 +1049,15 @@ export function GraphCanvas({
             bottom: y + radius,
           },
           room: { w: host.clientWidth, h: host.clientHeight },
+          cover:
+            info === undefined
+              ? null
+              : {
+                  left: info.left - hostBox.left,
+                  top: info.top - hostBox.top,
+                  right: info.right - hostBox.left,
+                  bottom: info.bottom - hostBox.top,
+                },
         });
       },
       () => projectionReadyRef.current && settledRef.current,
@@ -1407,6 +1428,20 @@ export function GraphCanvas({
         capture: true,
         passive: true,
       });
+    // The renderer finds the point under the pointer from moves alone, so a
+    // pointer already resting where the map appears is sent on as a move at
+    // the spot the browser gives with its arrival (moveFromOver).
+    const sendOver = (event: PointerEvent): void => {
+      const canvas = event.target;
+      if (!(canvas instanceof HTMLCanvasElement)) return;
+      const move = moveFromOver(event);
+      if (move !== null)
+        canvas.dispatchEvent(new PointerEvent("pointermove", move));
+    };
+    host.addEventListener("pointerover", sendOver, {
+      capture: true,
+      passive: true,
+    });
     host.addEventListener("wheel", stopSheetWait, {
       capture: true,
       passive: true,
@@ -1475,6 +1510,7 @@ export function GraphCanvas({
       host.removeEventListener("pointerleave", endHover);
       for (const type of ["pointermove", "pointerdown", "pointerup"] as const)
         host.removeEventListener(type, notePointer, { capture: true });
+      host.removeEventListener("pointerover", sendOver, { capture: true });
       host.removeEventListener("wheel", stopSheetWait, { capture: true });
       mapHover.clear();
       if (sheetTimerRef.current !== null) {
@@ -2649,11 +2685,12 @@ export function GraphCanvas({
     hoverShown === null
       ? undefined
       : {
-          ...hoverPlace(
+          ...mapHoverPlace(
             hoverShown.target,
             hoverSize,
             hoverShown.room,
             HOVER_GAP_PX,
+            hoverShown.cover,
           ),
           // Above the names, below the panels.
           zIndex: 6,
