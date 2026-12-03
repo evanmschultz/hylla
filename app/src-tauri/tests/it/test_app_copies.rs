@@ -24,7 +24,7 @@ fn own_copy(dir: &Path, id: &str) -> PathBuf {
 
 /// Whether the lock of the claim on `id` in `dir` is free: taken at once
 /// and let go. Probed by a lock of its own, never [`background::claim`],
-/// which refuses an id this process holds before it looks at the lock.
+/// which would wait for the lock.
 fn free(dir: &Path, id: &str) -> bool {
     let path = background::claim_path(dir, id);
     let Ok(file) = std::fs::OpenOptions::new()
@@ -437,28 +437,23 @@ fn a_wrap_waiting_for_another_run_blocks_no_other_launch() {
     drop(background::take_wrapped(dir.path(), id).expect("the wrap's claim"));
 }
 
-/// An id this process already holds is refused at once, naming this process,
-/// by a claim and by a wrap: a wait would be on its own lock.
+/// A second claim of an id this process holds waits its turn, as a second
+/// lane's would: two launchers in one test process take turns on the lock.
 #[test]
-fn an_id_this_process_holds_is_refused_at_once() {
+fn a_second_claim_in_this_process_waits_its_turn() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let bins = tempfile::tempdir().expect("tempdir");
-    let bin = fake_bin(bins.path());
     let id = "app.hylla.test.bg-self-held";
     let held = background::claim(dir.path(), id, Duration::ZERO).expect("hold it");
-    let started = std::time::Instant::now();
-    let refused = background::claim(dir.path(), id, background::CLAIM_WAIT)
-        .err()
-        .expect("a second claim of a held id was taken");
-    assert!(refused.contains("this test process"), "{refused}");
-    let wrapped = std::panic::catch_unwind(|| background::wrap_at(&bin, dir.path(), id));
-    assert!(wrapped.is_err(), "a wrap of a held id went on");
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "the refusals waited {:?}",
-        started.elapsed()
-    );
+    let second = {
+        let dir = dir.path().to_path_buf();
+        std::thread::spawn(move || background::claim(&dir, id, background::CLAIM_WAIT))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!second.is_finished(), "the second claim did not wait");
     drop(held);
-    let again = background::claim(dir.path(), id, Duration::ZERO);
-    assert!(again.is_ok(), "{:?}", again.err());
+    let taken = second.join().expect("the second claim's thread");
+    assert!(taken.is_ok(), "{:?}", taken.err());
+    assert!(!free(dir.path(), id), "the second claim does not hold");
+    drop(taken);
+    assert!(free(dir.path(), id), "the second claim was not let go");
 }

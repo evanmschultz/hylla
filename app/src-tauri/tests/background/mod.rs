@@ -1229,17 +1229,8 @@ impl Drop for Reaped {
             while ours.iter().any(Proc::alive) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            match process_table() {
-                Ok(table) if !runs_from(&table, wrapper) => {
-                    if let Some(claim) = self.claim.as_mut() {
-                        claim.remove_copy_on_drop();
-                    }
-                }
-                Ok(_) => eprintln!(
-                    "reaping {id}: a process still runs from {}; the copy is kept",
-                    wrapper.display()
-                ),
-                Err(why) => eprintln!("reaping {id}: {why}; the copy is kept"),
+            if let Some(claim) = self.claim.as_mut() {
+                claim.remove_copy_on_drop();
             }
             forget_bundle_state(&self.home, id);
         }
@@ -1613,9 +1604,6 @@ pub fn shared_dir() -> &'static Path {
 /// when the claim drops or its process dies, however it dies.
 pub struct Claim {
     file: std::fs::File,
-    /// The lock file, as [`claim_path`] names it: this process's entry in
-    /// [`HELD_HERE`].
-    lock: PathBuf,
     /// The copy the claim covers, `<dir>/<id>.app`, and its id.
     copy: PathBuf,
     id: String,
@@ -1625,9 +1613,10 @@ pub struct Claim {
 
 impl Claim {
     /// Has the drop remove the copy this claim covers while the lock still
-    /// holds, so no other run can be using it then. A claim that passes to a
-    /// relaunch ([`Reaped::hand_over`]) is never told to: the relaunch runs
-    /// from that copy.
+    /// holds, so no other run can be using it then, once a process table read
+    /// then shows nothing runs from it. A claim that passes to a relaunch
+    /// ([`Reaped::hand_over`]) is never told to: the relaunch runs from that
+    /// copy.
     pub fn remove_copy_on_drop(&mut self) {
         self.remove_copy = true;
     }
@@ -1636,37 +1625,25 @@ impl Claim {
 impl Drop for Claim {
     fn drop(&mut self) {
         // `file`, and with it the lock, drops only after this body.
-        if self.remove_copy {
-            if let Err(why) = remove_copy(&self.copy, &self.id) {
-                eprintln!("{why}");
-            }
+        if !self.remove_copy {
+            return;
         }
-        held_here_set(&self.lock, false);
-    }
-}
-
-/// The lock files this process holds a [`Claim`] on. A second claim of the
-/// same id in the same process would wait on its own lock, so [`claim`]
-/// refuses it at once by this list.
-static HELD_HERE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
-
-/// Whether this process holds the claim whose lock file is `lock`.
-fn held_here(lock: &Path) -> bool {
-    HELD_HERE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .any(|held| held == lock)
-}
-
-/// Adds `lock` to [`HELD_HERE`], or takes it out.
-fn held_here_set(lock: &Path, held: bool) {
-    let mut list = HELD_HERE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    list.retain(|entry| entry != lock);
-    if held {
-        list.push(lock.to_path_buf());
+        // Read under the lock, right before the rename: a copy is never
+        // renamed while a process runs from it, since the kernel then names
+        // that process's file by the new name, and no drop matches it as its
+        // own any more ([`Proc::capture_in`]).
+        match process_table() {
+            Ok(table) if runs_from(&table, &self.copy) => eprintln!(
+                "{}: a process still runs from it; the copy is kept for the next run's sweep",
+                self.copy.display()
+            ),
+            Ok(_) => {
+                if let Err(why) = remove_copy(&self.copy, &self.id) {
+                    eprintln!("{why}");
+                }
+            }
+            Err(why) => eprintln!("{}: {why}; the copy is kept", self.copy.display()),
+        }
     }
 }
 
@@ -1739,6 +1716,41 @@ pub fn remove_copy(wrapper: &Path, id: &str) -> Result<bool, String> {
     std::fs::remove_dir_all(&removing)
         .map(|()| true)
         .map_err(|e| format!("remove the copy {}: {e}", removing.display()))
+}
+
+/// Removes `wrapper`, a copy of `id`, where it is, for [`wrap_in`] to copy
+/// anew at the same path: first any leftover of an earlier removal
+/// ([`finish_removal`]). Never renamed: a relaunch replaces the copy while
+/// its terminal daemon still runs from it, and a rename has the kernel name
+/// that daemon's file by the new name, so the drop no longer matches it as its
+/// own ([`Proc::capture_in`]). The executables go first and the `Info.plist`
+/// last, so a removal cut short leaves a copy the next wrap still knows as
+/// ours ([`own_copy`]). The caller holds the claim on `id`.
+///
+/// # Errors
+/// Something else is at the path, or the removal failed; it is left as it is.
+fn replace_in_place(wrapper: &Path, id: &str) -> Result<(), String> {
+    let dir = wrapper
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", wrapper.display()))?;
+    finish_removal(dir, id)?;
+    if wrapper.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    if !own_copy(wrapper, id) {
+        return Err(format!(
+            "{} exists and is not a copy this suite made for {id}",
+            wrapper.display()
+        ));
+    }
+    let macos = wrapper.join("Contents/MacOS");
+    match std::fs::remove_dir_all(&macos) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("remove {}: {e}", macos.display()));
+        }
+        _ => {}
+    }
+    std::fs::remove_dir_all(wrapper).map_err(|e| format!("remove {}: {e}", wrapper.display()))
 }
 
 /// What [`sweep_copies`] did with one `.app` in the shared folder.
@@ -1922,13 +1934,6 @@ pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
     let started = Instant::now();
     let mut said: Option<Instant> = None;
     loop {
-        if held_here(&path) {
-            return Err(format!(
-                "{id} is already held by this test process (a live launch of it, an id handed \
-                 over to a relaunch, or an earlier wrap of it): a second claim would wait on its \
-                 own lock. End that launch, or launch from the hand-over, first"
-            ));
-        }
         match file.try_lock() {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) => {}
@@ -1966,14 +1971,12 @@ pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
     let _ = file
         .set_len(0)
         .and_then(|()| write!(file, "pid {} from {}", std::process::id(), exe.display()));
-    held_here_set(&path, true);
     // A removal cut short by a killed run is this holder's to finish.
     if let Err(why) = finish_removal(dir, id) {
         eprintln!("{why}");
     }
     Ok(Claim {
         file,
-        lock: path,
         copy: dir.join(format!("{id}.app")),
         id: id.to_owned(),
         remove_copy: false,
@@ -2266,8 +2269,8 @@ pub fn wrap(bin: &Path, id: &str) -> PathBuf {
 /// locked, so a wait for another run blocks no other launch of this process.
 ///
 /// # Panics
-/// This process already holds `id` otherwise (a live launch or a hand-over),
-/// at once; another run still holds it after [`CLAIM_WAIT`].
+/// Another holder of `id`, in this process or another, still holds it after
+/// [`CLAIM_WAIT`].
 pub fn wrap_at(bin: &Path, dir: &Path, id: &str) -> PathBuf {
     assert!(is_launch_id(id), "{id:?} is not a launch's own bundle id");
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
@@ -3135,7 +3138,7 @@ pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
         .parent()
         .expect("a binary has a parent")
         .join(DAEMON_PROGRAM);
-    remove_copy(&wrapper, id).unwrap_or_else(|why| panic!("{why}; refusing to wrap"));
+    replace_in_place(&wrapper, id).unwrap_or_else(|why| panic!("{why}; refusing to wrap"));
     std::fs::create_dir_all(&macos).expect("create the wrapper");
     // Written before the executable, so a copy that fails part way leaves a
     // wrapper the next launch knows as ours and replaces, never one that
