@@ -556,6 +556,97 @@ async fn a_saved_start_of_a_record_of_an_earlier_boot_takes_it_over_and_says_so(
     );
 }
 
+/// `--saved` of a name held by a living record of an earlier boot of this Mac: `--preview`
+/// shows the take-over and changes no record; a save of the edited call with `--start` saves
+/// the call, then takes the name over as the launch alone does, and the program gets the
+/// edited call in the record's start folder.
+///
+/// Red: in `save_call` in `crates/hylla-runtime/src/launch.rs`, change
+/// `SavedFound::Starting(record) | SavedFound::OfAnEarlierBoot(record) => record,` to
+/// `SavedFound::Starting(record) => record,` and
+/// `SavedFound::OfAnEarlierBoot(record) => starting_only(record, name)?,`: the save is refused
+/// as not starting. Also red: in `launch_preview` there, change
+/// `SavedFound::OfAnEarlierBoot(record) => (record, true),` to
+/// `SavedFound::OfAnEarlierBoot(record) => (starting_only(record, name)?, false),`.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_record_of_an_earlier_boot_is_previewed_and_its_call_saved_then_started() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let old = root.living_record_of_an_earlier_boot("ana").await;
+    let previewed = root.run(&["launch", "--saved=ana", "--preview"]);
+    assert_eq!(
+        previewed.status.code(),
+        Some(0),
+        "{}",
+        stderr_of(&previewed)
+    );
+    let shown = String::from_utf8(previewed.stdout).expect("utf8");
+    let take_back = format!(
+        "name ana is held by agent record aaaaaa, of an earlier boot of this Mac: the start takes \
+         the name back, ends that record and keeps it, and its conversation is lost. It starts a \
+         new agent with a new short id, of type builder, in {}, with the call shown below",
+        root.start().display()
+    );
+    assert!(shown.contains(&take_back), "{shown}");
+    let (given, kept) = root.records().await;
+    assert_eq!((given, kept.len()), (1, 1), "{kept:?}");
+    assert_eq!(
+        (kept[0].state, kept[0].holds_name),
+        (AgentState::Living, true)
+    );
+
+    let launched = root.run(&[
+        "launch",
+        "--saved=ana",
+        "--word=6.2=plan",
+        "--save-profile=mine",
+        "--start",
+    ]);
+    let stderr = stderr_of(&launched);
+    assert_eq!(launched.status.code(), Some(0), "{stderr}");
+    let profile = format!(
+        "hylla launch: saved start profile \"mine\" for project {}\n",
+        project_of(&root)
+    );
+    let took_over = "hylla launch: took over the name ana from agent record aaaaaa, of an earlier \
+                     boot of this Mac: that record is ended, and its conversation was lost.";
+    let at = |line: &str| {
+        stderr
+            .find(line)
+            .unwrap_or_else(|| panic!("{line:?} in {stderr}"))
+    };
+    assert!(
+        at(&profile) < at(took_over),
+        "the save is said first: {stderr}"
+    );
+    let (given, kept) = root.records().await;
+    assert_eq!((given, kept.len()), (2, 2), "{kept:?}");
+    for record in &kept {
+        assert_eq!(record.state, AgentState::Ended, "{record:?}");
+        assert_eq!(record.agent.name, "ana", "{record:?}");
+    }
+    assert!(kept.iter().any(|record| record.agent.short_id == old));
+    let got: Vec<String> = root
+        .written("args")
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect();
+    let mode = got
+        .iter()
+        .position(|word| word == "--permission-mode")
+        .expect("the permission mode flag");
+    assert_eq!(
+        got.get(mode + 1).map(String::as_str),
+        Some("plan"),
+        "{got:?}"
+    );
+    assert_eq!(
+        root.written("folder").trim_end(),
+        root.start().to_str().expect("utf8")
+    );
+}
+
 /// A launch that took the name over and then stopped prints, with the stop, the core's line
 /// that the record of the earlier boot stays ended and the name is free: here the prompt file
 /// is refused, after the save.
