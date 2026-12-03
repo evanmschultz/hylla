@@ -24,13 +24,14 @@
 //! floor on each volume (the fixed slots' own checks, [`Slots::hold_on`]), fewer runs live than
 //! the config's `max_runs_beside_job` while the service says a beside operator job is live (the
 //! cap the service passes to [`Slots::take_on`]), a slot is free, no run was admitted within the
-//! settle time, the 1-minute load average is under `max_load_1m`, the kernel's memory pressure
-//! level is under the config's `hold_pressure` (warn by default, so warn and critical hold), and,
-//! while that level is not normal, swap is less full than `max_swap_pct` of its total. A take
-//! runs every check again just before its first folder creation. A reading that cannot be taken
-//! holds admission: doubt never admits a run. Swap is the one exception: it is read only while
-//! pressure is not normal, since pages stay swapped out long after the pressure is gone, and a
-//! swap total of 0 never holds. The weight cap is the service's own check, asked after these
+//! settle time, the 1-minute load average is under `max_load_1m`, and memory has room. Memory
+//! pressure critical always holds. Pressure warn holds only while some run is live, since with
+//! nothing live a hold frees nothing: under `hold_pressure = "warn"` (the default) warn itself
+//! holds, so swap is never read; under `hold_pressure = "critical"` warn holds only while swap is
+//! `max_swap_pct` of its total full or more. A take runs every check again just before its first
+//! folder creation. A reading that cannot be taken holds admission: doubt never admits a run.
+//! Swap is the one exception: it is read only at warn under `"critical"` with a run live, since
+//! pages stay swapped out long after the pressure is gone, and a swap total of 0 never holds. The weight cap is the service's own check, asked after these
 //! ([`super::weight`]).
 //!
 //! The settle time exists because the 1-minute load is a moving average and a run adds load only
@@ -704,11 +705,14 @@ impl MeasuredSlots {
         if let Some(hold) = hold {
             return Err(with_line(hold, &line));
         }
+        // With no run live, a hold at warn frees nothing the service controls.
+        let idle = matches!(snapshot.live, Ok(0));
         let hold = match (&snapshot.pressure, self.limits.hold_pressure) {
             (Err(e), _) => Hold::with_detail(PRESSURE_UNREAD, e.to_string()),
             (Ok(Pressure::Critical), _) => Hold::new(PRESSURE_CRITICAL),
-            (Ok(Pressure::Warn), HoldPressure::Warn) => Hold::new(PRESSURE_WARN),
             (Ok(Pressure::Normal), _) => return Ok(line),
+            (Ok(Pressure::Warn), _) if idle => return Ok(line),
+            (Ok(Pressure::Warn), HoldPressure::Warn) => Hold::new(PRESSURE_WARN),
             (Ok(Pressure::Warn), HoldPressure::Critical) => match &snapshot.swap {
                 Err(e) => Hold::with_detail(SWAP_UNREAD, e.to_string()),
                 Ok(swap) if self.limits.swap_full(*swap) => Hold::with_detail(
@@ -1071,25 +1075,53 @@ mod tests {
         let (full, roomy) = (swap(29 * GIB / 2, 15 * GIB), swap(5 * GIB, 15 * GIB));
         let (none, at_total) = (swap(0, 0), swap(15 * GIB, 15 * GIB));
         // A case name, the kernel's pressure level, the swap read (`None` fails it), the
-        // `hold_pressure` and `max_swap_pct` settings, and the hold's reason, or none when the
-        // run is admitted.
+        // `hold_pressure` and `max_swap_pct` settings, the lock folders live (another holder's
+        // folder), and the hold's reason, or none when the run is admitted.
         let cases = [
-            ("normal admits", 1, roomy, Warn, 90, None),
+            ("normal admits", 1, roomy, Warn, 90, 1, None),
             (
                 "warn holds under warn",
                 2,
                 roomy,
                 Warn,
                 90,
+                1,
                 Some(PRESSURE_WARN),
             ),
-            ("warn admits under critical", 2, roomy, Critical, 90, None),
+            (
+                "warn admits under warn with nothing live",
+                2,
+                roomy,
+                Warn,
+                90,
+                0,
+                None,
+            ),
+            (
+                "warn admits under critical",
+                2,
+                roomy,
+                Critical,
+                90,
+                1,
+                None,
+            ),
             (
                 "critical holds under warn",
                 4,
                 roomy,
                 Warn,
                 90,
+                1,
+                Some(PRESSURE_CRITICAL),
+            ),
+            (
+                "critical holds with nothing live",
+                4,
+                roomy,
+                Warn,
+                90,
+                0,
                 Some(PRESSURE_CRITICAL),
             ),
             (
@@ -1098,6 +1130,7 @@ mod tests {
                 roomy,
                 Critical,
                 90,
+                1,
                 Some(PRESSURE_CRITICAL),
             ),
             (
@@ -1106,17 +1139,37 @@ mod tests {
                 full,
                 Critical,
                 90,
+                1,
                 Some(SWAP_FULL),
             ),
-            ("full swap at normal admits", 1, full, Critical, 90, None),
-            ("roomy swap at warn admits", 2, roomy, Critical, 90, None),
-            ("no swap file never holds", 2, none, Critical, 90, None),
+            (
+                "full swap at warn admits with nothing live",
+                2,
+                full,
+                Critical,
+                90,
+                0,
+                None,
+            ),
+            (
+                "full swap at critical holds with nothing live",
+                4,
+                full,
+                Critical,
+                90,
+                0,
+                Some(PRESSURE_CRITICAL),
+            ),
+            ("full swap at normal admits", 1, full, Critical, 90, 1, None),
+            ("roomy swap at warn admits", 2, roomy, Critical, 90, 1, None),
+            ("no swap file never holds", 2, none, Critical, 90, 1, None),
             (
                 "a swap at its total admits at 100",
                 2,
                 at_total,
                 Critical,
                 100,
+                1,
                 None,
             ),
             (
@@ -1125,6 +1178,7 @@ mod tests {
                 at_total,
                 Critical,
                 99,
+                1,
                 Some(SWAP_FULL),
             ),
             (
@@ -1133,7 +1187,17 @@ mod tests {
                 None,
                 Critical,
                 90,
+                1,
                 Some(SWAP_UNREAD),
+            ),
+            (
+                "a failed swap read at warn admits with nothing live",
+                2,
+                None,
+                Critical,
+                90,
+                0,
+                None,
             ),
             (
                 "a failed swap read at normal admits",
@@ -1141,6 +1205,7 @@ mod tests {
                 None,
                 Critical,
                 90,
+                1,
                 None,
             ),
             (
@@ -1149,14 +1214,19 @@ mod tests {
                 None,
                 Critical,
                 90,
+                1,
                 Some(PRESSURE_CRITICAL),
             ),
         ];
         let p = place();
-        for (case, level, swap, hold_pressure, max_swap_pct, want) in cases {
+        let occupant = p.locks.join(slot_name(2));
+        for (case, level, swap, hold_pressure, max_swap_pct, live, want) in cases {
             let fake = Fake::calm();
             fake.set_level(Some(level));
             fake.set_swap(swap);
+            if live == 1 {
+                fs::create_dir(&occupant).unwrap();
+            }
             let set = limits(2).with_memory(hold_pressure, max_swap_pct).unwrap();
             let s = MeasuredSlots::new(&p.config, p.locks.clone(), set)
                 .with_probe(probe(hundred))
@@ -1172,13 +1242,17 @@ mod tests {
                     "{case}: {detail}"
                 );
                 assert_eq!(s.take("ada run=r1"), Ok(None), "{case}");
-                assert_eq!(made(&p), 0, "{case}");
+                assert_eq!(made(&p), live, "{case}");
             } else {
                 let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
                 s.release(&slot, &line).unwrap();
             }
+            if live == 1 {
+                fs::remove_dir(&occupant).unwrap();
+            }
         }
         // The swap the decision read is in the readings line, and a failed read shows unknown.
+        fs::create_dir(&occupant).unwrap();
         let fake = Fake::calm();
         fake.set_level(Some(2));
         fake.set_swap(full);
@@ -1197,6 +1271,7 @@ mod tests {
             detail.contains(" swap_gib=unknown; vm.swapusage failed"),
             "{detail}"
         );
+        fs::remove_dir(&occupant).unwrap();
         for pct in [0, 101] {
             let err = set.with_memory(Warn, pct).unwrap_err();
             assert!(err.contains("max_swap_pct"), "{pct}: {err}");

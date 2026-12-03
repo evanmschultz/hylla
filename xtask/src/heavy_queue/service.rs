@@ -2544,8 +2544,13 @@ impl Shared {
     /// `max_weight`, with [`WEIGHT_FULL`]; a live count that cannot be read holds too, with
     /// [`WEIGHT_UNCOUNTED`], so doubt never admits a run. A run the queue no longer holds weighs
     /// [`weight::HEAVY`]. The detail is `weight=<live>/<cap> run=<its own>`. Only new admissions
-    /// wait. A count that panics is an error, as the slots' hold check's is.
+    /// wait. A count that panics is an error, as the slots' hold check's is. With no run of this
+    /// service live the cap holds nothing: no end of ours would ever lift it, and the slots' own
+    /// count (`max_runs`) still counts every other lock.
     fn weight_hold(&self, inner: &Inner, id: RunId) -> std::result::Result<Option<Hold>, String> {
+        if inner.live_claims.is_empty() {
+            return Ok(None);
+        }
         let run = inner.admitted.get(&id).map_or(weight::HEAVY, |queued| {
             weight::weight_of(&queued.request.argv)
         });

@@ -9,10 +9,12 @@
 //! | [`FEW_CRATES`] 4 | the same with two or three `-p`; a `--manifest-path` (a Tauri crate); `playwright` |
 //! | [`HEAVY`] 6 | `--workspace`; no `-p`; four or more `-p`; any `cargo xtask ci-job`; anything else |
 //!
-//! `-p` and `--package` both count, with the name after them or inline (`--package=name`). A
-//! test filter does not lower the weight: every named crate is still compiled. A lock folder the
-//! service did not take itself (a route-2 lock, or a slot a restart left) weighs [`FOREIGN`]: what
-//! runs under it is not known.
+//! `-p` and `--package` both count, with the name after them or attached (`-pname`,
+//! `--package=name`). A test filter does not lower the weight: every named crate is still
+//! compiled. A lock folder the service did not take itself (a route-2 lock, or a slot a restart
+//! left, even when that run's record names its argv) weighs [`FOREIGN`]: what runs under it is
+//! not known. The service counts such folders only while a run of its own is live, since with
+//! none live no end of its own would ever lift the hold.
 
 /// `cargo fmt` and `knip`: they compile nothing.
 pub const LIGHT: u32 = 1;
@@ -30,8 +32,8 @@ pub const FOREIGN: u32 = HEAVY;
 pub const DEFAULT_MAX_WEIGHT: u32 = 12;
 /// The lowest cap a config may set: the heaviest run can still start alone.
 pub const MAX_WEIGHT_MIN: u32 = HEAVY;
-/// The highest cap a config may set: past it the cap no longer holds anything that
-/// `max_runs` does not.
+/// The highest cap a config may set: eight heavy runs. At it the cap still holds what `max_runs`
+/// may not: sixteen runs, the most `max_runs` admits, weigh up to 96.
 pub const MAX_WEIGHT_MAX: u32 = 48;
 
 // The heaviest run can start alone under every cap a config may set, the default among them.
@@ -75,6 +77,7 @@ fn cargo_weight(args: &[&str]) -> u32 {
                 args.next();
             }
             _ if arg.starts_with("--package=") => packages += 1,
+            _ if arg.len() > 2 && arg.starts_with("-p") => packages += 1,
             _ if arg.starts_with("--manifest-path=") => manifest = true,
             _ => {}
         }
@@ -160,6 +163,16 @@ mod tests {
                 FEW_CRATES,
             ),
             ("build, one crate", "cargo build --locked -p a", ONE_CRATE),
+            (
+                "one crate, attached",
+                "cargo check --locked -pfoo",
+                ONE_CRATE,
+            ),
+            (
+                "two crates, attached",
+                "cargo check --locked -pfoo -pbar",
+                FEW_CRATES,
+            ),
             (
                 "doc, workspace and a crate",
                 "cargo doc --locked -p a --workspace",

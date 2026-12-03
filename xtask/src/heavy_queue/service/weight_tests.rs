@@ -2,8 +2,9 @@
 //! the default cap of 12 and a light third waits with the fixed reason, audited once with the
 //! weights in its detail, and starts once one of the two ends; a heavy head the cap holds keeps
 //! its place, so a light run behind it waits too and the heavy run is never starved; a lock
-//! folder the service did not take weighs six; a live count that cannot be read holds; and each
-//! admission's audit line names the weight its decision read.
+//! folder the service did not take weighs six, but holds by weight only while a run of ours lives;
+//! a live count that cannot be read holds; and each admission's audit line names the weight its
+//! decision read.
 
 use std::collections::BTreeMap;
 
@@ -131,37 +132,40 @@ fn a_heavy_head_held_by_weight_keeps_its_place_and_a_light_run_behind_it_waits()
 }
 
 #[test]
-fn a_lock_the_service_did_not_take_weighs_six_and_a_count_not_read_holds() {
+fn foreign_locks_hold_by_weight_only_while_a_run_of_ours_lives() {
     let (h, slots) = harness();
     slots.state.lock().unwrap().old_route = 2;
-    let a = submit(&h, "ada", FMT);
-    held_with(&h, "ada", WEIGHT_FULL);
-    assert_eq!(held_details(&h, WEIGHT_FULL), ["weight=12/12 run=1"]);
-    assert!(
-        h.runner.starts().is_empty(),
-        "two foreign locks fill the cap"
-    );
-    slots.state.lock().unwrap().old_route = 1;
-    assert_eq!(h.wait_starts(1), vec![a]);
-    let b = submit(&h, "bo", WORKSPACE);
+    // Two foreign locks fill the cap, but no end of ours would lift that hold: the run starts.
+    let a = submit(&h, "ada", ONE);
+    assert_eq!(h.wait_starts(1), vec![a], "nothing of ours lives");
+    assert_eq!(admitted_weight(&h, a), "weight=12/12 run=2");
+    let b = submit(&h, "bo", FMT);
     held_with(&h, "bo", WEIGHT_FULL);
-    assert_eq!(h.runner.starts(), vec![a], "6 and 1 and 6 is over the cap");
+    assert_eq!(held_details(&h, WEIGHT_FULL), ["weight=14/12 run=1"]);
+    assert_eq!(
+        h.runner.starts(),
+        vec![a],
+        "ours lives, so the foreign locks count"
+    );
+    h.runner.finish(a);
+    assert_eq!(h.wait_starts(2), vec![a, b], "the hold ends with our run");
     {
         let mut state = slots.state.lock().unwrap();
         state.old_route = 0;
         state.unreadable = true;
     }
-    // Doubt holds: the count cannot be read, so nothing is admitted.
-    held_with(&h, "bo", WEIGHT_UNCOUNTED);
+    // Doubt holds while a run of ours lives: the count cannot be read, so nothing is admitted.
+    let c = submit(&h, "cy", WORKSPACE);
+    held_with(&h, "cy", WEIGHT_UNCOUNTED);
     let uncounted = held_details(&h, WEIGHT_UNCOUNTED);
     assert_eq!(
         uncounted,
         ["the live runs cannot be counted: made-up unreadable lock"]
     );
-    assert_eq!(h.runner.starts(), vec![a]);
+    assert_eq!(h.runner.starts(), vec![a, b]);
     slots.state.lock().unwrap().unreadable = false;
-    assert_eq!(h.wait_starts(2), vec![a, b]);
-    for run in [a, b] {
+    assert_eq!(h.wait_starts(3), vec![a, b, c]);
+    for run in [b, c] {
         h.runner.finish(run);
     }
 }

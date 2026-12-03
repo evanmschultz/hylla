@@ -116,14 +116,15 @@ pub struct Config {
     /// that names it, as an unknown field: add the key only after the binary swap.
     #[serde(default = "default_max_weight")]
     pub max_weight: u32,
-    /// The memory pressure level at or over which nothing is admitted: `"warn"` or
-    /// `"critical"`, [`HoldPressure::Warn`] when absent. Added only after the binary swap, as
-    /// `max_weight` is.
+    /// Which memory pressure holds admission: `"warn"` or `"critical"`, [`HoldPressure::Warn`]
+    /// when absent. Critical always holds; warn holds only while a run or lock is live. Added
+    /// only after the binary swap, as `max_weight` is.
     #[serde(default)]
     pub hold_pressure: HoldPressure,
-    /// How full swap may be, in percent of its total, before nothing is admitted while memory
-    /// pressure is not normal: 1 to 100, [`DEFAULT_MAX_SWAP_PCT`] when absent; `100` turns the
-    /// swap hold off. A swap total of 0 never holds. Added only after the binary swap, as
+    /// How full swap may be, in percent of its total, before pressure warn holds under
+    /// `hold_pressure = "critical"` while a run or lock is live; under `"warn"` it is never read,
+    /// since warn holds by itself. 1 to 100, [`DEFAULT_MAX_SWAP_PCT`] when absent; `100` turns
+    /// the swap hold off. A swap total of 0 never holds. Added only after the binary swap, as
     /// `max_weight` is.
     #[serde(default = "default_max_swap_pct")]
     pub max_swap_pct: u32,
@@ -338,10 +339,11 @@ impl RunEnv {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HoldPressure {
-    /// Warn or critical holds: a busy Mac reads warn when load is near or over its limit.
+    /// Warn or critical holds, warn only while a run or lock is live: a busy Mac reads warn when
+    /// load is near or over its limit.
     #[default]
     Warn,
-    /// Only critical holds.
+    /// Critical holds; warn holds only while a run or lock is live and swap is full.
     Critical,
 }
 
