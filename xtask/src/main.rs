@@ -35,6 +35,10 @@
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
+//!   test-apps-left
+//!              fail on any running test app (`app.hylla.test.*`, by `lsappinfo list`) whose
+//!              lock no live run holds; reports only, ends nothing; the last check of the
+//!              tauri-suites and real-app jobs before tree-leaks (test_apps_left.rs)
 //!   exact-pins deny a dependency requirement that admits more than one version, in the
 //!              Cargo tree AND the package.json tree
 //!   doc-counts the crate table (docs/constitution/crates.md) must match the workspace
@@ -158,6 +162,7 @@ mod pinned_python;
 mod reclaim;
 mod scratch;
 mod size;
+mod test_apps_left;
 mod test_doubles_guard;
 #[cfg(test)]
 mod test_programs;
@@ -200,6 +205,7 @@ fn main() -> Result<()> {
         Some("env-guard") => env_guard::check(&workspace_root()?),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
         Some("tree-leaks") => tree_leaks::check(&workspace_root()?),
+        Some("test-apps-left") => test_apps_left::check("by hand"),
         Some("exact-pins") => exact_pins::check(&workspace_root()?),
         Some("no-fonts") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -289,7 +295,7 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks\
+                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks|test-apps-left\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
                  |owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
