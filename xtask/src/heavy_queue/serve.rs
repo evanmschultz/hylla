@@ -53,6 +53,7 @@ use super::operator_job::{self, Form};
 use super::protocol::{self, exit};
 use super::service::{self, Completion, Parts, Runner, Slots, StartError, StartRun};
 use super::store::RunId;
+use super::weight;
 
 use prepared::{Prepared, Raised, prepare};
 
@@ -356,8 +357,9 @@ mod prepared {
     ) -> Result<Prepared, ConfigRefusal> {
         let refused = |e: String| ConfigRefusal(format!("{} {e}", path.display()));
         let config = Config::parse(text).map_err(refused)?;
-        let limits =
-            Limits::new(config.max_runs, f64::from(config.max_load_1m)).map_err(refused)?;
+        let limits = Limits::new(config.max_runs, f64::from(config.max_load_1m))
+            .and_then(|limits| limits.with_memory(config.hold_pressure, config.max_swap_pct))
+            .map_err(refused)?;
         let open_files = raise_open_files(config.open_files, ops).map_err(ConfigRefusal)?;
         Ok(Prepared {
             config,
@@ -407,12 +409,13 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
         ),
         format!(
             "heavy: admits up to {} runs, the plain heavy-run locks counted, while the 1-minute \
-             load is under {}, memory pressure is not critical, {} and the build volume of the \
+             load is under {}, memory pressure is under {}, {} and the build volume of the \
              run's own build folder ({}) each have {} GiB free, the same floor on each volume, \
              and {} is absent or at least {}s old by its modified time; past that limit it no \
              longer holds and stays in place",
             config.max_runs,
             config.max_load_1m,
+            config.hold_pressure.word(),
             config.disk.display(),
             config
                 .build_volumes()
@@ -423,6 +426,17 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             config.floor_gib,
             config.gate_marker.display(),
             config.gate_marker_limit_secs()
+        ),
+        format!(
+            "heavy: admits a run only while the live runs' weight and its own stay within {}: a \
+             run weighs {} to {} by what it builds, and a lock this service did not take weighs \
+             {}; while memory pressure is not normal, swap {}% full or more holds too (100 is \
+             off)",
+            config.max_weight,
+            weight::LIGHT,
+            weight::HEAVY,
+            weight::FOREIGN,
+            config.max_swap_pct,
         ),
         run_limit_line(config.max_run_secs),
         warns,

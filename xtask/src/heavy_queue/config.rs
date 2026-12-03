@@ -1,6 +1,7 @@
 //! The typed, exact parse of the main checkout's untracked `.hylla/heavy-queue.toml`.
 //!
-//! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits,
+//! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits (with the
+//! weight cap and the memory holds),
 //! `max_run_secs`, `waiting_limit_secs`, `run_warn_secs`, `leftover_warn_secs`,
 //! `leftover_stop_secs`, `operator_warn_secs`, `open_files`, `run_env` and the operator tables
 //! (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is required and no other
@@ -25,6 +26,7 @@ use serde::Deserialize;
 
 use super::operator_job::{self, OperatorJob};
 use super::request::{valid_holder, valid_key};
+use super::weight;
 
 /// The config file, relative to the main checkout.
 pub const CONFIG_FILE: &str = ".hylla/heavy-queue.toml";
@@ -108,6 +110,23 @@ pub struct Config {
     /// The 1-minute load average at or over which nothing is admitted.
     #[serde(default = "default_max_load_1m")]
     pub max_load_1m: u32,
+    /// The most weight the live runs may hold together, the new run's own weight counted
+    /// ([`super::weight`]): [`weight::MAX_WEIGHT_MIN`] to [`weight::MAX_WEIGHT_MAX`],
+    /// [`weight::DEFAULT_MAX_WEIGHT`] when absent. A binary older than this key refuses a config
+    /// that names it, as an unknown field: add the key only after the binary swap.
+    #[serde(default = "default_max_weight")]
+    pub max_weight: u32,
+    /// The memory pressure level at or over which nothing is admitted: `"warn"` or
+    /// `"critical"`, [`HoldPressure::Warn`] when absent. Added only after the binary swap, as
+    /// `max_weight` is.
+    #[serde(default)]
+    pub hold_pressure: HoldPressure,
+    /// How full swap may be, in percent of its total, before nothing is admitted while memory
+    /// pressure is not normal: 1 to 100, [`DEFAULT_MAX_SWAP_PCT`] when absent; `100` turns the
+    /// swap hold off. A swap total of 0 never holds. Added only after the binary swap, as
+    /// `max_weight` is.
+    #[serde(default = "default_max_swap_pct")]
+    pub max_swap_pct: u32,
     /// The most runs admitted at once while an operator job declared `beside` is live, counted
     /// as `max_runs` counts them: 1 to `max_runs`. Read it through
     /// [`Config::max_runs_beside_job`]: absent means [`DEFAULT_MAX_RUNS_BESIDE_JOB`], or
@@ -199,6 +218,8 @@ pub const DEFAULT_GATE_MARKER_LIMIT_SECS: u64 = 4 * 3600;
 /// The load limit a config that names none gets: this Mac's 1-minute load sits near 37 with the
 /// gate and one app build running, so a lower limit would admit nothing.
 pub const DEFAULT_MAX_LOAD_1M: u32 = 48;
+/// The swap share a config that names none holds at: swap nearly full while memory pressure is up.
+pub const DEFAULT_MAX_SWAP_PCT: u32 = 90;
 
 /// The shortest `max_run_secs` a config may set: a shorter limit would stop an honest build.
 pub const MAX_RUN_SECS_MIN: u64 = 60;
@@ -251,6 +272,14 @@ fn default_max_load_1m() -> u32 {
     DEFAULT_MAX_LOAD_1M
 }
 
+fn default_max_weight() -> u32 {
+    weight::DEFAULT_MAX_WEIGHT
+}
+
+fn default_max_swap_pct() -> u32 {
+    DEFAULT_MAX_SWAP_PCT
+}
+
 fn default_waiting_limit_secs() -> u64 {
     DEFAULT_WAITING_LIMIT_SECS
 }
@@ -301,6 +330,27 @@ impl RunEnv {
         match self {
             RunEnv::Sealed => "sealed",
             RunEnv::Operator => "operator",
+        }
+    }
+}
+
+/// The memory pressure level at or over which admission holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HoldPressure {
+    /// Warn or critical holds: a busy Mac reads warn when load is near or over its limit.
+    #[default]
+    Warn,
+    /// Only critical holds.
+    Critical,
+}
+
+impl HoldPressure {
+    /// The word a config writes for it, and the start line shows.
+    pub fn word(self) -> &'static str {
+        match self {
+            HoldPressure::Warn => "warn",
+            HoldPressure::Critical => "critical",
         }
     }
 }
@@ -455,6 +505,23 @@ impl Config {
         }
         if self.max_load_1m == 0 {
             return Err("has `max_load_1m` 0, which admits nothing".into());
+        }
+        if !(weight::MAX_WEIGHT_MIN..=weight::MAX_WEIGHT_MAX).contains(&self.max_weight) {
+            return Err(format!(
+                "has `max_weight` {}, which is not a whole number from {} to {}; leave it out \
+                 for {}",
+                self.max_weight,
+                weight::MAX_WEIGHT_MIN,
+                weight::MAX_WEIGHT_MAX,
+                weight::DEFAULT_MAX_WEIGHT
+            ));
+        }
+        if !(1..=100).contains(&self.max_swap_pct) {
+            return Err(format!(
+                "has `max_swap_pct` {}, which is not a whole number from 1 to 100; leave it out \
+                 for {DEFAULT_MAX_SWAP_PCT}",
+                self.max_swap_pct
+            ));
         }
         if let Some(secs) = self.max_run_secs
             && !(MAX_RUN_SECS_MIN..=MAX_RUN_SECS_MAX).contains(&secs)
@@ -789,6 +856,59 @@ lane_notice_card = "lanes-card"
         }
         let err = Config::parse(&format!("run_env = \"open\"\n{GOOD}")).unwrap_err();
         assert!(err.contains("run_env"), "{err}");
+    }
+
+    #[test]
+    fn the_weight_cap_and_the_memory_holds_default_and_are_checked() {
+        let config = Config::parse(GOOD).unwrap();
+        assert_eq!(
+            (config.max_weight, config.hold_pressure, config.max_swap_pct),
+            (12, HoldPressure::Warn, 90),
+            "absent keys give the defaults"
+        );
+        // A case name, the config line, and the error's key, or none when the line parses.
+        let cases = [
+            (
+                "a cap under the heaviest run",
+                "max_weight = 5",
+                Some("max_weight"),
+            ),
+            ("the heaviest run alone", "max_weight = 6", None),
+            ("the largest cap", "max_weight = 48", None),
+            (
+                "a cap over the range",
+                "max_weight = 49",
+                Some("max_weight"),
+            ),
+            ("only critical holds", "hold_pressure = \"critical\"", None),
+            ("warn holds", "hold_pressure = \"warn\"", None),
+            (
+                "not a level",
+                "hold_pressure = \"bad\"",
+                Some("hold_pressure"),
+            ),
+            ("no swap at all", "max_swap_pct = 0", Some("max_swap_pct")),
+            ("the swap hold off", "max_swap_pct = 100", None),
+            ("over a whole", "max_swap_pct = 101", Some("max_swap_pct")),
+        ];
+        for (case, line, refused) in cases {
+            let parsed = Config::parse(&format!("{line}\n{GOOD}"));
+            match refused {
+                Some(key) => {
+                    let err = parsed.unwrap_err();
+                    assert!(err.contains(key), "{case}: {err}");
+                }
+                None => assert!(parsed.is_ok(), "{case}: {parsed:?}"),
+            }
+        }
+        let set = Config::parse(&format!(
+            "max_weight = 20\nhold_pressure = \"critical\"\nmax_swap_pct = 75\n{GOOD}"
+        ))
+        .unwrap();
+        assert_eq!(
+            (set.max_weight, set.hold_pressure, set.max_swap_pct),
+            (20, HoldPressure::Critical, 75)
+        );
     }
 
     #[test]
