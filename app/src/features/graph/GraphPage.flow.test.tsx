@@ -644,3 +644,84 @@ describe("the info box's room and the selected box", () => {
     }
   });
 });
+
+describe("Go in, the info box's way into a box", () => {
+  const goInButton = () => screen.queryByRole("button", { name: "Go in" });
+  /** The box named `name`. */
+  const flowBox = (name: string) => {
+    const el = [
+      ...document.querySelectorAll<HTMLElement>("[data-flow-node]"),
+    ].find((b) => (b.getAttribute("aria-label") ?? "").split(",")[0] === name);
+    if (el === undefined) throw new Error(`no box ${name}`);
+    return el;
+  };
+
+  it("is offered for a box the flow can go in to, never for the box it is in", async () => {
+    render(<GraphPage />);
+    await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+    expect(useGraphStore.getState().selection).toBe("big@main/root");
+    expect(goInButton()).toBeNull();
+    fireEvent.click(flowBox("leaf"), { detail: 1 });
+    expect(useGraphStore.getState().selection).toBe("big@main/leaf");
+    expect(goInButton()).not.toBeNull();
+  });
+
+  it("goes in to the selected box as a double click on it does", async () => {
+    const ways = [
+      {
+        name: "a double click",
+        goIn: () => {
+          fireEvent.click(flowBox("leaf"), { detail: 2 });
+          fireEvent.doubleClick(flowBox("leaf"));
+        },
+      },
+      {
+        name: "Go in",
+        goIn: () => fireEvent.click(goInButton() as HTMLElement),
+      },
+    ];
+    const after: unknown[] = [];
+    for (const way of ways) {
+      useGraphStore.setState(useGraphStore.getInitialState(), true);
+      useGraphStore.setState({ selection: "big@main/root" });
+      desktop.flows.length = 0;
+      render(<GraphPage />);
+      await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+      // The first tap or click selects the box.
+      fireEvent.click(flowBox("leaf"), { detail: 1 });
+      way.goIn();
+      await waitFor(() => expect(desktop.flows).toHaveLength(2), {
+        timeout: 2000,
+      });
+      await act(async () => {});
+      const state = useGraphStore.getState();
+      after.push({
+        asked: desktop.flows.map(
+          (f) =>
+            (f as { query: { request: { focus: string } } }).query.request
+              .focus,
+        ),
+        selection: state.selection,
+        // In the box it went in to, nothing is offered to go in to.
+        offered: goInButton() !== null,
+      });
+      // jsdom moves no focus on a pointer's press, so only Go in is checked:
+      // it hands the keys to the flow, where a double click leaves them.
+      if (way.name === "Go in")
+        expect(
+          screen
+            .getByTestId("graph-flow-root")
+            .contains(document.activeElement),
+        ).toBe(true);
+      cleanup();
+      for (const view of desktop.views) view.answer({ nodes: [], edges: [] });
+      await act(async () => {});
+    }
+    expect(after[0], ways[0].name).toEqual({
+      asked: ["big@main/root", "big@main/leaf"],
+      selection: "big@main/leaf",
+      offered: false,
+    });
+    expect(after[1], ways[1].name).toEqual(after[0]);
+  });
+});
