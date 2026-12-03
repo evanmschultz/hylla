@@ -165,6 +165,7 @@ use super::store::{
     Change, Limits, Meta, RunId, RunSpec, Runs, SlotEvidence, State, Store, SubmitError, Submitted,
     Unreadable,
 };
+use super::weight;
 
 mod console;
 pub(crate) use console::ATTESTED_STOP_LIMIT;
@@ -266,6 +267,14 @@ const AUDIT_DETAIL_MAX: usize = 4096;
 /// Once the scheduler has stopped: every submit's denial, every list's and the console's
 /// scheduler note, and the start of the end reason of each queued run the stop cancels.
 const SCHEDULER_DOWN: &str = "the scheduler is not running";
+
+/// The hold while the live runs' weight and the head's own would pass `max_weight`.
+pub const WEIGHT_FULL: &str = "the live runs' weight leaves no room for this run";
+
+/// The hold while the live runs cannot be counted for the weight cap.
+pub const WEIGHT_UNCOUNTED: &str =
+    "the live runs' weight cannot be counted, so nothing is admitted";
+
 /// What a submit's denial says, after the key, when its key record names a set-aside run: one
 /// whose record cannot be read or does not parse. The `denied` audit line keeps the read's error.
 const SET_ASIDE_KEY: &str = "names a run whose record does not parse, so its state is unknown; \
@@ -2181,6 +2190,8 @@ struct LiveClaim {
     /// Whether its record marked it an operator job's run, or a run beside the slots.
     job: bool,
     beside: bool,
+    /// Its weight ([`weight::weight_of`]), which the weight cap counts while it lives.
+    weight: u32,
 }
 
 /// A run whose end kept its slot while its record was gone or could not be read: its live claim,
@@ -2527,6 +2538,53 @@ impl Shared {
     fn slots_hold_on(&self, volume: &Path) -> std::result::Result<Option<Hold>, String> {
         panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold_on(volume)))
             .map_err(|_| "the slots' hold check panicked".to_string())
+    }
+
+    /// The hold on queued run `id` while the live runs' weight and its own pass the config's
+    /// `max_weight`, with [`WEIGHT_FULL`]; a live count that cannot be read holds too, with
+    /// [`WEIGHT_UNCOUNTED`], so doubt never admits a run. A run the queue no longer holds weighs
+    /// [`weight::HEAVY`]. The detail is `weight=<live>/<cap> run=<its own>`. Only new admissions
+    /// wait. A count that panics is an error, as the slots' hold check's is. With no run of this
+    /// service live the cap holds nothing: no end of ours would ever lift it, and the slots' own
+    /// count (`max_runs`) still counts every other lock.
+    fn weight_hold(&self, inner: &Inner, id: RunId) -> std::result::Result<Option<Hold>, String> {
+        if inner.live_claims.is_empty() {
+            return Ok(None);
+        }
+        let run = inner.admitted.get(&id).map_or(weight::HEAVY, |queued| {
+            weight::weight_of(&queued.request.argv)
+        });
+        let cap = self.config.max_weight;
+        let live = panic::catch_unwind(AssertUnwindSafe(|| self.live_weight(inner)))
+            .map_err(|_| "the slots' live count panicked".to_string())?;
+        Ok(match live {
+            Ok(live) if live.saturating_add(run) <= cap => None,
+            Ok(live) => Some(Hold::with_detail(
+                WEIGHT_FULL,
+                format!("weight={live}/{cap} run={run}"),
+            )),
+            Err(e) => Some(Hold::with_detail(
+                WEIGHT_UNCOUNTED,
+                format!("the live runs cannot be counted: {e}"),
+            )),
+        })
+    }
+
+    /// The weight the live runs hold now ([`weight::live_weight`]): each run this service admitted
+    /// and still holds weighs its own, and each other lock folder the slots count (a route-2 lock,
+    /// a slot a restart or a kept end left) weighs [`weight::FOREIGN`]. Slots that do not count
+    /// give the live runs' own alone.
+    fn live_weight(&self, inner: &Inner) -> std::result::Result<u32, String> {
+        let own: Vec<u32> = inner
+            .live_claims
+            .values()
+            .map(|claim| claim.weight)
+            .collect();
+        let counted = match self.slots.live() {
+            None => u32::try_from(own.len()).unwrap_or(u32::MAX),
+            Some(read) => read?,
+        };
+        Ok(weight::live_weight(&own, counted))
     }
 
     /// The build volume queued run `id`'s own build folder lies on, as its submit check found
@@ -3122,10 +3180,11 @@ impl Shared {
         }))
     }
 
-    /// Whether an operator job, the gate's job for a Tauri run, a beside job's run limit or the
-    /// slots' hold keeps head `id` waiting. The job's hold is asked first, so its text is the one
-    /// shown when both hold; the run limit's text is shown over the slots' unless every slot is
-    /// busy, and either goes through [`Shared::with_slots_wait_at`]. A hold check that panics
+    /// Whether an operator job, the gate's job for a Tauri run, a beside job's run limit, the
+    /// slots' hold or the weight cap ([`Shared::weight_held_at`]) keeps head `id` waiting. The
+    /// job's hold is asked first, so its text is the one shown when both hold; the run limit's
+    /// text is shown over the slots' unless every slot is busy, and either goes through
+    /// [`Shared::with_slots_wait_at`]. The weight cap is asked last. A hold check that panics
     /// stops the scheduler, which holds the head too.
     fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
         self.head_held_at(inner, id, unix_now())
@@ -3171,6 +3230,25 @@ impl Shared {
                 if self.promote_past_volume(inner, &volume) {
                     return true;
                 }
+                let hold = self.with_slots_wait_at(inner, hold, now);
+                self.set_hold(inner, id, hold);
+                true
+            }
+            Ok(None) => self.weight_held_at(inner, id, now),
+            Err(why) => {
+                self.scheduler_stopped(inner, why);
+                true
+            }
+        }
+    }
+
+    /// Whether the weight cap ([`Shared::weight_hold`]) keeps head `id` waiting, asked last, so
+    /// every other hold's text, and the lost slots and other holders' locks judged under it, come
+    /// first. It never moves the head: a light run behind a heavy head waits, so the heavy run is
+    /// never starved.
+    fn weight_held_at(&self, inner: &mut Inner, id: RunId, now: u64) -> bool {
+        match self.weight_hold(inner, id) {
+            Ok(Some(hold)) => {
                 let hold = self.with_slots_wait_at(inner, hold, now);
                 self.set_hold(inner, id, hold);
                 true
@@ -3242,6 +3320,7 @@ impl Shared {
             self.cancel_queued(inner, id, &reason, None);
             return Admission::Next;
         }
+        let run_weight = weight::weight_of(&queued.request.argv);
         let admitted = queued.admitted;
         let now = unix_now();
         let meta = match inner
@@ -3258,6 +3337,12 @@ impl Shared {
         // Under the lock that just asked [`Shared::head_held`], so the take counts against the same
         // limit the hold check read.
         let cap = self.beside_cap(inner);
+        // Read before the take, as the readings are, so it shows what the decision read.
+        let live = panic::catch_unwind(AssertUnwindSafe(|| self.live_weight(inner)));
+        let weighed = match live {
+            Ok(Ok(live)) => format!("weight={live}/{} run={run_weight}", self.config.max_weight),
+            _ => format!("weight=unknown/{} run={run_weight}", self.config.max_weight),
+        };
         let volume = admitted.build_volume.clone();
         let take = || self.slots.take_on(&holder, cap, &volume);
         let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(take)) else {
@@ -3339,6 +3424,7 @@ impl Shared {
                 "slot": slot.to_string_lossy(),
                 "lock_line": cut_to(&line, AUDIT_DETAIL_MAX),
                 "readings": self.slots.admitted_readings(&line),
+                "weight": weighed,
                 "run_env": self.config.run_env.word(),
             }),
         );
@@ -3360,6 +3446,7 @@ impl Shared {
             child: None,
             job: meta.job,
             beside: meta.beside,
+            weight: run_weight,
         };
         inner.live_claims.insert(id, claim);
         let run = StartRun {
@@ -5714,6 +5801,10 @@ mod keep_tests {
 // operator job tests' setups.
 #[cfg(test)]
 mod beside_limit_tests;
+
+// The weight cap, over the admission tests' harness and the beside limit tests' slots.
+#[cfg(test)]
+mod weight_tests;
 
 #[cfg(test)]
 mod tests {
