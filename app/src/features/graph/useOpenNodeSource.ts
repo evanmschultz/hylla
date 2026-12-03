@@ -43,4 +43,6 @@ export const NO_SOURCE_WORDS: Record<NoSourceReason, string> = {
   no_locator: "No source: this node is not part of a file.",
   no_root: "No source: no folder on this computer holds this node's file.",
   outside_root: "No source: this node's file is outside its folder.",
+  unreachable_path:
+    "Can't reach this node's file: a link on its path leads nowhere or cannot be read.",
 };
