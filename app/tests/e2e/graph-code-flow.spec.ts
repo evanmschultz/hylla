@@ -463,6 +463,44 @@ async function boxRects(page: Page): Promise<Record<string, number[]>> {
     );
 }
 
+/** Closes the node info box, which takes the selection with it. */
+async function closeInfoBox(page: Page): Promise<void> {
+  await page
+    .getByRole("region", { name: "Node detail" })
+    .getByRole("button", { name: "Close node detail" })
+    .click();
+  await expect(page.getByTestId("graph-flow-frame")).toHaveAttribute(
+    "data-detail-room",
+    "none",
+  );
+}
+
+/** An element's screen rect; it must be on the page. */
+async function rectOf(target: Locator): Promise<{
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}> {
+  const r = await target.boundingBox();
+  if (r === null) throw new Error("not on the page");
+  return r;
+}
+
+/** The drawing's visible part: the view that clips its boxes. */
+const viewRect = (page: Page) => rectOf(drawing(page).locator(".flow-view"));
+
+/** The names of the lit boxes, sorted. */
+async function litNames(page: Page): Promise<string[]> {
+  return drawing(page)
+    .locator("[data-flow-node][data-lit]")
+    .evaluateAll((els) =>
+      els
+        .map((el) => (el.getAttribute("aria-label") ?? "").split(", ")[0])
+        .sort(),
+    );
+}
+
 /** Tabs until focus is inside `group`; bounded. */
 async function tabInto(
   page: Page,
@@ -906,6 +944,146 @@ test.describe("the graph pane's Flow layout", () => {
       "true",
     );
     expect(await boxRects(page)).toEqual(rects);
+  });
+
+  test("a box clicked where the info box's room opens is brought whole into view, by one jump", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    await flowOf(page, "discounted_total");
+    const frame = page.getByTestId("graph-flow-frame");
+    await closeInfoBox(page);
+    await boxesStill(page);
+    const before = reads.length;
+    // `apply` drawn whole in the right 320 px of the drawing, where the
+    // room opens.
+    const view = await viewRect(page);
+    const was = await rectOf(box(page, "apply"));
+    const right = view.x + view.width - 24;
+    await page.mouse.move(view.x + 8, view.y + 8);
+    await page.mouse.wheel(was.x + was.width - right, 0);
+    await expect
+      .poll(async () => {
+        const r = await rectOf(box(page, "apply"));
+        return Math.round(r.x + r.width - right);
+      })
+      .toBe(0);
+    await boxesStill(page);
+    const under = await rectOf(box(page, "apply"));
+    expect(under.x).toBeGreaterThanOrEqual(view.x);
+    expect(under.x + under.width).toBeGreaterThan(view.x + view.width - 320);
+
+    const motion = await recordMotion(page, "apply");
+    await box(page, "apply").click();
+    await expect(box(page, "apply")).toHaveAttribute("aria-current", "true");
+    await expect(frame).toHaveAttribute("data-detail-room", "side");
+    await boxesStill(page);
+    const { started, places } = await motion();
+    expect(started).toEqual([]);
+    // Where it stood, then where one jump put it.
+    expect(places).toBeLessThanOrEqual(2);
+    const shown = await rectOf(box(page, "apply"));
+    const drawn = await viewRect(page);
+    const info = await rectOf(
+      page.getByRole("region", { name: "Node detail" }),
+    );
+    expect(drawn.width).toBeLessThan(view.width);
+    expect(shown.x).toBeGreaterThanOrEqual(drawn.x);
+    expect(shown.y).toBeGreaterThanOrEqual(drawn.y);
+    expect(shown.x + shown.width).toBeLessThanOrEqual(drawn.x + drawn.width);
+    expect(shown.y + shown.height).toBeLessThanOrEqual(drawn.y + drawn.height);
+    expect(shown.x + shown.width).toBeLessThanOrEqual(info.x);
+    expect(reads).toHaveLength(before);
+  });
+
+  test("a box picked from search where the info box's room opens stays put until its own drawing comes", async ({
+    page,
+  }) => {
+    await openGraph(page);
+    await flowOf(page, "discounted_total");
+    const frame = page.getByTestId("graph-flow-frame");
+    await closeInfoBox(page);
+    await boxesStill(page);
+    // `apply` drawn whole in the right 320 px of the drawing, where the
+    // room opens.
+    const view = await viewRect(page);
+    const was = await rectOf(box(page, "apply"));
+    const right = view.x + view.width - 24;
+    await page.mouse.move(view.x + 8, view.y + 8);
+    await page.mouse.wheel(was.x + was.width - right, 0);
+    await expect
+      .poll(async () => {
+        const r = await rectOf(box(page, "apply"));
+        return Math.round(r.x + r.width - right);
+      })
+      .toBe(0);
+    await boxesStill(page);
+    const under = await rectOf(box(page, "apply"));
+    expect(under.x + under.width).toBeGreaterThan(view.x + view.width - 320);
+    /** Where `apply` stands in the drawing's view, which a strip may push. */
+    const inView = async () => {
+      const r = await rectOf(box(page, "apply"));
+      const v = await viewRect(page);
+      return { x: r.x - v.x, y: r.y - v.y, width: r.width, height: r.height };
+    };
+    const placed = await inView();
+
+    // The pick is a new focus: the drawing it replaces does not move while
+    // the read is out.
+    const held = await holdFlowReads(page);
+    const answer = nextAnswer(page);
+    await searchPick(page, "apply");
+    await expect(frame).toHaveAttribute("data-detail-room", "side");
+    await boxesStill(page);
+    expect(await inView()).toEqual(placed);
+    held.release();
+    await drawnFor(page, await answer);
+    await boxesStill(page);
+    const shown = await rectOf(box(page, "apply"));
+    const drawn = await viewRect(page);
+    expect(shown.x).toBeGreaterThanOrEqual(drawn.x);
+    expect(shown.x + shown.width).toBeLessThanOrEqual(drawn.x + drawn.width);
+  });
+
+  test("a pointer resting on a box with nothing selected shows its hover box and lights its chain, and moves and reads nothing", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    await closeInfoBox(page);
+    await boxesStill(page);
+    const before = reads.length;
+    const rects = await boxRects(page);
+    await expect(drawing(page).locator('[aria-current="true"]')).toHaveCount(0);
+    await box(page, "build").hover();
+    const hover = page.getByRole("tooltip");
+    await expect(hover).toBeVisible();
+    await expect(hover.locator(".flow-hover-title")).toHaveText("build");
+    await expect
+      .poll(() => litNames(page))
+      .toEqual(chainNames(answer, "build"));
+    await expect(drawing(page).locator('[aria-current="true"]')).toHaveCount(0);
+    expect(await boxRects(page)).toEqual(rects);
+    expect(reads).toHaveLength(before);
+  });
+
+  test("a pointer that leaves the box takes its hover box and its lit chain away", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    await flowOf(page, "discounted_total");
+    await closeInfoBox(page);
+    await boxesStill(page);
+    const before = reads.length;
+    const rects = await boxRects(page);
+    await box(page, "build").hover();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.getByTestId("flow-status").hover();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await expect.poll(() => litNames(page)).toEqual([]);
+    await expect(drawing(page).locator('[aria-current="true"]')).toHaveCount(0);
+    expect(await boxRects(page)).toEqual(rects);
+    expect(reads).toHaveLength(before);
   });
 
   test("a second click on the selected box pins it: the strip names it and only its chain is drawn", async ({
