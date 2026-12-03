@@ -9,7 +9,8 @@
 #   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
 #               change, the same map the local gate uses: on a pull request the change from its
 #               base, less what THE CARRY below takes from an earlier run; on a push to main the
-#               change since the newest green push run of main (THE PUSH below). A run by hand
+#               change since the newest green push run of main (THE PUSH below), less the macOS
+#               jobs the merged pull request's run passed (THE MERGED PULL REQUEST below). A run by hand
 #               runs every job (`--event` other than `pull_request` and `push`). A change to
 #               local tools alone (the map's `LocalTool` rules) selects only the checks that
 #               still read them: lint, xtask's tests and the phone suite's team-id search.
@@ -36,12 +37,15 @@
 #               Mac, before the pull request, and the nightly runs the job whole. A push is
 #               judged on the change since its base (THE PUSH), or, when every other job runs,
 #               on `before..HEAD` itself; a `before` that names no commit runs every package.
-#               Otherwise nightly.yml's mac-crates job runs it, for every package (the
+#               A push skips it when the merged pull request's run passed it on the same files
+#               (THE MERGED PULL REQUEST). Otherwise nightly.yml's mac-crates job runs it, for every package (the
 #               developer's ruling on card 8ea1e833). What no file check can see goes to the
 #               nightly too: a change outside a gated file that breaks code inside a gate
 #               elsewhere, and the platform's run-time checks. A run by hand runs it for every
 #               package.
-#   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here.
+#   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here. A
+#               push skips it when the merged pull request's run passed it on the same files
+#               (THE MERGED PULL REQUEST).
 #   gate        The fan-in.
 # THE CARRY. A push to a pull request runs only what changed since an earlier run passed it. The
 # changes job reads, with its own token (`actions: read`), this workflow's completed runs of the
@@ -56,7 +60,8 @@
 # nor is a lint pass from a run that started on an earlier UTC day, since lint fails an advisory
 # ignore whose date has come. A carried job is skipped, and `gate` names it, or its half, in the
 # run's summary with E and the run. A job that runs runs its whole pull request scope. Never carried: `quick` (its scans judge advisories that
-# change with the world, and it takes a minute), anything on a push to main or a run by hand, and
+# change with the world, and it takes a minute), anything on a run by hand, anything on a push to
+# main but the macOS jobs THE MERGED PULL REQUEST names, and
 # anything after a change to this file, to the gate's own code in xtask or to a path the map
 # cannot place, since the map
 # selects every job for those. The plan is the pull request's own code, so the map's word is not
@@ -80,6 +85,25 @@
 # that names no commit or is no ancestor (a force push), a failed API read, no green run among
 # the twenty, a change that cannot be measured. `gate` names the base in the run's summary.
 # xtask/src/gate_map/push_base.rs holds the rule and its tests.
+# THE MERGED PULL REQUEST. A push to main skips `mac-crates` or `mac-tauri` when the run of the
+# pull request it merged already passed that job on the same files. The changes job reads, with
+# the same token, the pushed head M and this workflow's completed pull request runs of M's second
+# parent H, and skips a job the push's plan selects only when all of these hold. M is a merge of
+# exactly two parents; M's first parent is an ancestor of H; M's tree is H's tree (main takes no
+# force push, so the pull request's run tested H's own tree). Every such run of H is this
+# repository's own and names the same head branch; a run's `pull_requests`, which GitHub empties
+# once the pull request is merged, names when not empty one pull request into main with head H
+# on M's first parent. In the newest of them the job passed on its first attempt and on its
+# latest, and `gate` passed on its latest: a job green only by a rerun runs again. For
+# `mac-crates`, which runs only the plan's packages and hand-over tests, THE PUSH's green base is
+# also M's first parent, or the plan of the change from it to M's first parent selects neither the
+# job nor its hand-over tests: an earlier merge's macOS work that no run of main passed is never
+# hidden behind this one; with no green base it runs. A job the pull request's run did not run
+# runs as the push's plan says. A merge that brings a file of the plan's own code (the Plan step's
+# `plan_code`), or whose changed paths git cannot read, skips nothing. Any doubt runs the job: a
+# failed or partial read, a missing field, runs that disagree. `gate` names each skipped job in
+# the run's summary with H and the run. xtask/src/gate_map/merged.rs holds the
+# rule and its tests.
 #
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
 # coverage and the foundation ratchet. nightly.yml runs some of them; the local gate runs the rest.
@@ -89,7 +113,9 @@
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
 # then of any. Only a push to main (`SAVE_CACHE`) and nightly.yml's mac-crates and mac-tauri jobs
 # save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
-# keeps its newest entry, which the fallback key finds. A job saves only when its own build or
+# keeps its newest entry, which the fallback key finds. A push skips mac-tauri when the merged pull
+# request's run passed it (THE MERGED PULL REQUEST), so nightly.yml's mac-tauri, which saves every
+# night, is that cache's main saver. A job saves only when its own build or
 # test step succeeded (the step its save names): a failed or cancelled step can stop a build half
 # done, and a half-built target/ recorded as built on its commit would test stale code, since
 # "Source times" then gives an old time to the sources of a crate that run never rebuilt. For the
@@ -231,7 +257,8 @@ jobs:
             #   xtask/Cargo.toml                  the plan program's dependencies and features;
             #   xtask/src/main.rs, lib.rs         the crate's roots and the `gate-plan` command;
             #   every other file below            each non-test file a hosted `cargo xtask` command
-            #                                     reaches, the map, the carry and the push base among
+            #                                     reaches, the map, the carry, the push base and the
+#                                     merged skip among
             #                                     them. xtask's test `the_plan_guard_names_every_reached_file`
             #                                     holds this list to that reach. The four run-service
             #                                     files the gate's code names (heavy_queue/config,
@@ -265,7 +292,7 @@ jobs:
                   plan_code+='|xtask/src/fmt_gate\.rs$|xtask/src/foundation\.rs$'
                   plan_code+='|xtask/src/gate_checkout\.rs$|xtask/src/gate_flakes\.rs$'
                   plan_code+='|xtask/src/gate_map\.rs$|xtask/src/gate_map/carry\.rs$'
-                  plan_code+='|xtask/src/gate_map/mac_scope\.rs$'
+                  plan_code+='|xtask/src/gate_map/mac_scope\.rs$|xtask/src/gate_map/merged\.rs$'
                   plan_code+='|xtask/src/gate_map/push_base\.rs$|xtask/src/gate_run\.rs$'
                   plan_code+='|xtask/src/gate_stamp\.rs$|xtask/src/incremental_cap\.rs$'
                   plan_code+='|xtask/src/job_log\.rs$|xtask/src/job_times\.rs$'
@@ -277,6 +304,21 @@ jobs:
                   plan_code+='|xtask/src/version_bump\.rs$'
                   plan_code+=')'
                   own=
+                  # A push skips no macOS job by the merged pull request's run when the merge brings
+                  # a file of the plan's own code (THE MERGED PULL REQUEST), or git cannot tell.
+                  merged=()
+                  if [ "$EVENT" = push ]; then
+                      if changed="$(git diff --name-only --no-renames HEAD^1 HEAD)"; then
+                          mine="$(grep -E -m 1 "$plan_code" <<< "$changed" || true)"
+                          if [ -n "$mine" ]; then
+                              echo "::notice::every macOS job runs as the plan says: the merge brings $mine, the plan's own code"
+                          else
+                              merged=(--merged)
+                          fi
+                      else
+                          echo "::notice::every macOS job runs as the plan says: git cannot read the merge's changed paths"
+                      fi
+                  fi
                   if [ "$EVENT" = pull_request ]; then
                       if mb="$(git merge-base "$BASE_SHA" HEAD)" && changed="$(git diff --name-only --no-renames "$mb" HEAD)"; then
                           own="$(grep -E -m 1 "$plan_code" <<< "$changed" || true)"
@@ -293,7 +335,7 @@ jobs:
                   elif [ "$EVENT" = pull_request ]; then
                       cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" --carry "$HEAD_SHA" > "$RUNNER_TEMP/plan"
                   elif [ "$EVENT" = push ]; then
-                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" --since-green > "$RUNNER_TEMP/plan"
+                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" --since-green "${merged[@]}" > "$RUNNER_TEMP/plan"
                   else
                       cargo xtask gate-plan --github-output --event "$EVENT" > "$RUNNER_TEMP/plan"
                   fi
@@ -1475,7 +1517,11 @@ jobs:
                   fi
                   # `<job>:<commit>:<run>` per carried job, space-separated.
                   if [ -n "${CARRIED:-}" ]; then
-                      echo "### Carried from an earlier run of this pull request" >> "$GITHUB_STEP_SUMMARY"
+                      if [ "$EVENT" = push ]; then
+                          echo "### Passed by the merged pull request's run on the same files" >> "$GITHUB_STEP_SUMMARY"
+                      else
+                          echo "### Carried from an earlier run of this pull request" >> "$GITHUB_STEP_SUMMARY"
+                      fi
                       for item in $CARRIED; do
                           job="${item%%:*}"
                           rest="${item#*:}"

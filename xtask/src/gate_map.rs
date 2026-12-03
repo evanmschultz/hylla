@@ -30,6 +30,7 @@ use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
 
 mod carry;
 pub mod mac_scope;
+mod merged;
 mod push_base;
 
 /// One tier of the local gate recipe. Each name is the word the recipe passes to `runs`.
@@ -3064,7 +3065,7 @@ fn untracked_warning(path: &str) -> String {
 
 const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
      [--shell [--heavy <tier,...|all>] [--no-stamps] \
-     | --github-output [--event <github event>] [--carry <pull request head> | --since-green]] \
+     | --github-output [--event <github event>] [--carry <pull request head> | --since-green [--merged]]] \
      | --backend [--path <p>...] \
      | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...> --scope <JSON> --head <commit> \
      --flakes <the run's flake dir>";
@@ -3122,8 +3123,10 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// plans the change from the head of the newest green push run of main to HEAD, as a pull request
 /// is planned, and adds the `push_base` line, `<head>:<run>`, empty when every job runs
 /// (`push_base`); a base run that did not start today also selects the day-bound jobs
-/// (`push_base::day_bound`). `mac-crates` follows [`MacRule`]: `pull_request` judges the change from its
-/// merge-base, a push planned from a green run judges the change since its head, and any other
+/// (`push_base::day_bound`); `--merged` with it also skips each macOS job the merged pull
+/// request's run passed on the same files (`merged`). `mac-crates` follows [`MacRule`]:
+/// `pull_request` judges the change from its merge-base, a push planned from a green run judges
+/// the change since its head, and any other
 /// `push` with `--base` naming main's commit before the push judges `<base>..HEAD` itself
 /// ([`push_mac_rule`]); every other event, or a push whose base does not resolve, runs every
 /// macOS package.
@@ -3149,6 +3152,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut flakes_run: Option<PathBuf> = None;
     let mut carry_head: Option<String> = None;
     let mut since_green = false;
+    let mut merged_skip_on = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -3230,6 +3234,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 )
             }
             "--since-green" => since_green = true,
+            "--merged" => merged_skip_on = true,
             "--backend" => backend = true,
             other => bail!("gate-plan: unexpected argument '{other}'\n{USAGE}"),
         }
@@ -3294,6 +3299,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         bail!(
             "gate-plan: --since-green plans a push to main from its newest green run, with \
              --github-output --event push --base <before> and no --path\n{USAGE}"
+        );
+    }
+    if merged_skip_on && !since_green {
+        bail!(
+            "gate-plan: --merged skips the macOS jobs the merged pull request's run passed, on a \
+             push planned with --since-green\n{USAGE}"
         );
     }
     if backend {
@@ -3509,6 +3520,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             eprintln!("gate-plan: push: {} run: {why}", jobs.join(" and "));
             lines = push_base::select_day_bound(lines);
         }
+        if merged_skip_on {
+            lines = merged_skip(root, &pkgs, green_head.as_deref(), &lines);
+        }
         lines.extend(push_base_line);
         for line in lines {
             println!("{line}");
@@ -3544,6 +3558,35 @@ fn carried(root: &Path, pkgs: &Packages, head: String, lines: &[String]) -> Vec<
         eprintln!("gate-plan: {note}");
     }
     eprintln!("gate-plan: carry: {} job(s) carried", outcome.carried.len());
+    outcome.lines
+}
+
+/// The push's `lines` less each macOS job the merged pull request's run passed on the same files
+/// (`merged`). `green` is the head of the push's green base. The repository comes from the job's
+/// `GITHUB_REPOSITORY`; with it missing, every macOS job runs as the plan says.
+fn merged_skip(root: &Path, pkgs: &Packages, green: Option<&str>, lines: &[String]) -> Vec<String> {
+    let Some(repo) = std::env::var("GITHUB_REPOSITORY")
+        .ok()
+        .filter(|v| !v.is_empty())
+    else {
+        eprintln!(
+            "gate-plan: merged: every macOS job as the plan says: GITHUB_REPOSITORY is unset"
+        );
+        return lines
+            .iter()
+            .cloned()
+            .chain(["carried=".to_owned()])
+            .collect();
+    };
+    let edges = merged::GitHub { root, pkgs, repo };
+    let outcome = merged::skip(&edges, green, lines);
+    for note in &outcome.notes {
+        eprintln!("gate-plan: {note}");
+    }
+    eprintln!(
+        "gate-plan: merged: {} macOS job(s) skipped",
+        outcome.carried.len()
+    );
     outcome.lines
 }
 

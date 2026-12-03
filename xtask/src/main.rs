@@ -76,13 +76,15 @@
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
 //!              data and backups folders (board_db_report.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
-//!              [--event <e>] [--carry <pull request head> | --since-green]]: the one change
+//!              [--event <e>] [--carry <pull request head> | --since-green [--merged]]]: the one change
 //!              map — which gate tiers and ci-job jobs the change set since the merge-base can
 //!              affect, every skip named; `--path` asks about named paths instead; `--shell`
 //!              prints the assignments the gate recipe evaluates; `--github-output` prints the
 //!              job selection as key=value; `--carry` leaves out what an earlier run of the same
 //!              pull request passed (gate_map/carry.rs); `--since-green` plans a push to main
-//!              from its newest green run (gate_map/push_base.rs);
+//!              from its newest green run (gate_map/push_base.rs), and `--merged` skips the
+//!              macOS jobs the merged pull request's run passed on the same files
+//!              (gate_map/merged.rs);
 //!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
 //!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
