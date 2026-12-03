@@ -396,7 +396,7 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         ).toBeLessThanOrEqual(256);
         expect(at.display, evidence).not.toBe("none");
         // Too narrow for the words beside the title: the state's colour and
-        // name stay in the one bar (DL-607), and "Move to…" changes it.
+        // name stay in the one bar, and "Move to…" changes it.
         expect(at.state, evidence).toBe(state);
         expect(at.stateVisible, evidence).toBe(true);
         expect(at.shortShown, evidence).toBe(true);
@@ -647,6 +647,17 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
       await wd.type(box, `Nested grandchild ${stamp} `);
       const grand = `[data-column-strip] ${tileOf(ids.grandchild)}`;
       await wd.until("the grandchild as a result", () => wd.find(grand));
+      // The grandchild's own title shows it at once, and the count says
+      // "Searching more…" until the board search answers, a pause after the
+      // last key; the count read is the settled one.
+      await wd.until("the board search's answer in the count", async () => {
+        const count = await wd.run<string | null>(
+          "return document.querySelector('[data-testid=\"kanban-shown\"]')?.textContent ?? null",
+        );
+        return count !== null && !count.endsWith("Searching more…")
+          ? count
+          : null;
+      });
       const seen = await wd.run<{
         within: string | null;
         label: string | null;
