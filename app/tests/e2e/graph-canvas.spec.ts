@@ -114,6 +114,63 @@ async function hudCount(page: Page, testid: string): Promise<number> {
   return Number(/:\s*(\d+)/.exec(t)?.[1] ?? "NaN");
 }
 
+/**
+ * What must hold still while a pointer rests: the camera, where several
+ * points lie, and each name on the canvas with its place.
+ */
+async function mapStill(page: Page, ids: readonly string[]): Promise<unknown> {
+  const labels = await page.getByTestId("graph-label").evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return [el.textContent, r.x, r.y, r.width, r.height];
+    }),
+  );
+  const renderer = await page.evaluate((points) => {
+    const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
+    return {
+      camera: seam?.getCamera() ?? null,
+      points: points.map((id) => [id, seam?.getPointPosition(id) ?? null]),
+    };
+  }, ids);
+  return { ...renderer, labels };
+}
+
+/**
+ * Moves the pointer onto empty stage: the top centre of the canvas, which no
+ * panel covers at any size and the camera's fit leaves bare.
+ */
+async function toEmptyStage(page: Page): Promise<void> {
+  const root = await page.getByTestId("graph-canvas-root").boundingBox();
+  if (root === null) throw new Error("no canvas on the page");
+  await page.mouse.move(root.x + root.width * 0.5, root.y + 6);
+}
+
+/** Up to eight points the renderer draws in view now. */
+async function somePoints(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    (
+      (
+        window as unknown as CosmosWindow
+      ).__hyllaCosmos?.getVisiblePointCandidates("connected") ?? []
+    )
+      .slice(0, 8)
+      .map((c) => c.id),
+  );
+}
+
+/** The alpha of a link at `id` as the renderer draws it now. */
+async function incidentLinkAlpha(
+  page: Page,
+  id: string,
+): Promise<number | null> {
+  return page.evaluate((nodeId) => {
+    const style = (
+      window as unknown as CosmosWindow
+    ).__hyllaCosmos?.readSelectionStyle(nodeId);
+    return style?.incidentLink?.color[3] ?? null;
+  }, id);
+}
+
 /** Snapshots live renderer identity/layout invariants for one semantic id. */
 async function livePointInvariant(
   page: Page,
@@ -200,6 +257,12 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
     const invariantBefore = await livePointInvariant(page, pick.id);
     const linkAlpha = NEUTRAL_LINK_ALPHA[await pageMode(page)];
+    // The resting picture is read with no pointer on a node: a pointer that
+    // rests on one lights its links. Top centre is empty stage (below).
+    await page.mouse.move(rootBox.x + rootBox.width * 0.5, rootBox.y + 6);
+    await expect
+      .poll(async () => (await incidentLinkAlpha(page, pick.id)) ?? -1)
+      .toBeCloseTo(linkAlpha);
     const initialNeutralStyle = await page.evaluate(
       (id) =>
         (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
@@ -639,9 +702,12 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(childMatches).toBe(candidates.length);
   });
 
-  // Nothing happens on hover: the pointer passing over a node changes no
-  // label, while the seam still names the node a click there would pick.
-  test("pointer over a node changes no label", async ({ page }) => {
+  // Nothing moves on hover. A pointer that rests on a node shows its hover
+  // box beside it and lights its chain's links while nothing is selected;
+  // no point, label or camera moves, and nothing is selected.
+  test("a pointer resting on a node shows its hover box and lights its links, and moves nothing", async ({
+    page,
+  }) => {
     test.setTimeout(90_000);
 
     await page.goto(GRAPH_URL);
@@ -649,27 +715,169 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
-
-    const shownLabels = () => page.getByTestId("graph-label").allTextContents();
-    const before = await shownLabels();
+    const points = await somePoints(page);
+    expect(points.length).toBeGreaterThan(0);
+    const before = await mapStill(page, points);
 
     const target = await pickCandidateNode(page, "connected");
     expect(target, "a hoverable node must be found").not.toBeNull();
     if (target === null) return;
-    await page.mouse.move(target.sx, target.sy);
-    await awaitHoverPick(page);
-
-    const hovered = await page.evaluate(
-      () =>
-        (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
-        null,
+    const hover = page.getByRole("tooltip");
+    await expect(hover).toBeVisible();
+    await expect(hover.locator(".flow-hover-title")).not.toHaveText("");
+    await expect(hover.locator(".flow-hover-detail")).not.toHaveText("");
+    // Beside the point, never over it.
+    const box = await hover.boundingBox();
+    expect(box).not.toBeNull();
+    if (box === null) return;
+    expect(
+      target.sx >= box.x &&
+        target.sx <= box.x + box.width &&
+        target.sy >= box.y &&
+        target.sy <= box.y + box.height,
+    ).toBe(false);
+    // Its links are lit as a selection lights them.
+    await expect
+      .poll(async () => (await incidentLinkAlpha(page, target.id)) ?? -1)
+      .toBe(LIT_ALPHA);
+    expect(await mapStill(page, points)).toEqual(before);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      "selected: none",
     );
-    expect(hovered).toBe(target.id);
-    expect(await shownLabels()).toEqual(before);
-    // No selection exists, so a hover pins no label.
     await expect(
       page.locator('[data-testid="graph-label"][data-pinned="true"]'),
     ).toHaveCount(0);
+  });
+
+  test("the hover box goes when the pointer leaves the node, and on Esc", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+    const points = await somePoints(page);
+    expect(points.length).toBeGreaterThan(0);
+    const before = await mapStill(page, points);
+    const mode = await pageMode(page);
+
+    const target = await pickCandidateNode(page, "connected");
+    expect(target, "a hoverable node must be found").not.toBeNull();
+    if (target === null) return;
+    const hover = page.getByRole("tooltip");
+    await expect(hover).toBeVisible();
+
+    // Leaving the node ends it, and puts the links back as they rest.
+    await toEmptyStage(page);
+    await expect(hover).toHaveCount(0);
+    await expect
+      .poll(async () => (await incidentLinkAlpha(page, target.id)) ?? -1)
+      .toBeCloseTo(NEUTRAL_LINK_ALPHA[mode]);
+
+    // Esc ends it, and steps back from nothing else.
+    await page.mouse.move(target.sx, target.sy);
+    await expect(hover).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(hover).toHaveCount(0);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      "selected: none",
+    );
+    expect(await mapStill(page, points)).toEqual(before);
+  });
+
+  test("an Esc from a field outside the canvas is the field's: the hover box stays", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+    const target = await pickCandidateNode(page, "connected");
+    expect(target, "a hoverable node must be found").not.toBeNull();
+    if (target === null) return;
+    const hover = page.getByRole("tooltip");
+    await expect(hover).toBeVisible();
+
+    // The keys move to the search field with the pointer still on the node.
+    const field = page.getByTestId("search-input");
+    await field.focus();
+    await page.keyboard.press("Escape");
+    await expect(field).toBeFocused();
+    await expect(hover).toBeVisible();
+  });
+
+  test("a pen that rests on a node shows its hover box, and leaving the canvas takes it away", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+    const candidates = await page.evaluate(
+      () =>
+        (
+          window as unknown as CosmosWindow
+        ).__hyllaCosmos?.getVisiblePointCandidates("connected") ?? [],
+    );
+    expect(candidates.length).toBeGreaterThan(0);
+    // A pen as the browser reports it: enter and move on the renderer's
+    // canvas; on leaving, the canvas and then its host are left.
+    const pen = (type: string, x: number, y: number) =>
+      page.evaluate(
+        ({ type, x, y }) => {
+          const host = document.querySelector('[data-testid="cosmos-graph"]');
+          const canvas = host?.querySelector("canvas");
+          if (!host || !canvas) throw new Error("no renderer canvas");
+          const init = (bubbles: boolean): PointerEventInit => ({
+            pointerType: "pen",
+            pointerId: 7,
+            isPrimary: true,
+            buttons: 0,
+            clientX: x,
+            clientY: y,
+            bubbles,
+            composed: true,
+          });
+          if (type === "pointerleave") {
+            canvas.dispatchEvent(new PointerEvent(type, init(false)));
+            host.dispatchEvent(new PointerEvent(type, init(false)));
+            return;
+          }
+          canvas.dispatchEvent(
+            new PointerEvent(type, init(type !== "pointerenter")),
+          );
+        },
+        { type, x, y },
+      );
+    const hover = page.getByRole("tooltip");
+    let rested: { x: number; y: number } | null = null;
+    for (const c of candidates.slice(0, 12)) {
+      await pen("pointerenter", c.x, c.y);
+      await pen("pointermove", c.x, c.y);
+      const shown = await expect(hover)
+        .toBeVisible({ timeout: 2_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      if (shown) {
+        rested = c;
+        break;
+      }
+    }
+    expect(rested, "a pen must rest on a node").not.toBeNull();
+    if (rested === null) return;
+    await pen("pointerleave", rested.x, -10);
+    await expect(hover).toHaveCount(0);
   });
 
   test("keyboard fold control collapses and expands the selected subtree", async ({
@@ -938,4 +1146,50 @@ test.describe("graph canvas render + nav (live devserver)", () => {
   // Durable out-of-process ingest → poll → graph_view refetch coverage lives in
   // active graph.spec.ts. It is serialized there because ingestion holds the
   // write-serialized devserver path; this suite remains navigation-only.
+});
+
+test.describe("graph canvas under a finger", () => {
+  test.use({ hasTouch: true });
+
+  test("a tap shows no hover box; it selects as it always has", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "touch is viewport-agnostic — runs once",
+    );
+    test.setTimeout(90_000);
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+    const candidates = await page.evaluate(
+      () =>
+        (
+          window as unknown as CosmosWindow
+        ).__hyllaCosmos?.getVisiblePointCandidates("connected") ?? [],
+    );
+    expect(candidates.length).toBeGreaterThan(0);
+    const selection = page.getByTestId("graph-selection");
+    let tapped: string | null = null;
+    for (const target of candidates.slice(0, 12)) {
+      await page.touchscreen.tap(target.x, target.y);
+      const landed = await expect(selection)
+        .not.toHaveText("selected: none", { timeout: 2_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      if (landed) {
+        tapped = target.id;
+        break;
+      }
+    }
+    expect(tapped, "a tap must land on a node").not.toBeNull();
+    // Past the rest a pointer would take: a finger never shows the box.
+    await page.waitForTimeout(300);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  });
 });
