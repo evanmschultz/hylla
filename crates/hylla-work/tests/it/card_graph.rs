@@ -22,16 +22,18 @@ use hylla_model::{
     EdgeQuery, Node, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, SearchHit, SearchQuery,
     Snapshot, SnapshotWindow,
 };
-use hylla_settings::{BoardNames, BoardQueue, QueueStateMeans, shipped_board_queue};
+use hylla_settings::{
+    BoardNames, BoardQueue, QueueStateMeans, shipped_board_queue, shipped_board_settled,
+};
 use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, Storage, StorageError, VectorIndex, WorkCardFacts,
 };
 use hylla_storage_sqlite::SqliteStorage;
 use hylla_work::{
-    Assignment, AssignmentSet, Author, BoardGraph, BoardGraphBounds, CardEdge, CardEdgeKind,
-    CardGraph, CardGraphBounds, CardGraphLeftOut, DeclaredColumns, EntryMeta, NewCard, NewWorkNode,
-    QueueRules, Reader, Sight, WaitsOnFocus, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode,
-    WorkNodeKind,
+    Assignment, AssignmentSet, Author, BoardColumns, BoardGraph, BoardGraphBounds, CardEdge,
+    CardEdgeKind, CardGraph, CardGraphBounds, CardGraphLeftOut, DeclaredColumns, EntryMeta,
+    NewCard, NewWorkNode, QueueRules, Reader, Sight, WaitsOnFocus, WorkEdgeKind, WorkGraph,
+    WorkLimits, WorkNode, WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -106,6 +108,8 @@ async fn duty(
     blockers: Vec<NodeId>,
 ) -> Assignment {
     let (declared, sight, names) = (queue(), writer_sight(), BoardNames::default());
+    let columns = BoardColumns::new(["ready", "vault"], &BTreeSet::new());
+    let settled = shipped_board_settled().expect("the seed");
     let waiting = declared
         .states
         .iter()
@@ -130,6 +134,8 @@ async fn duty(
             queue: &declared,
             sight: &sight,
             names: &names,
+            columns: &columns,
+            settled: &settled,
         },
         &["b-an1".to_owned()],
         &limits(),

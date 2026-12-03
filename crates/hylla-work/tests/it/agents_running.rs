@@ -8,19 +8,33 @@ use std::collections::BTreeSet;
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_settings::{
-    AgentState, AgentTypeDeclaration, AgentTypeFreshOrKept, BoardNames, BoardQueue, NewAgentRecord,
-    QueueStateMeans, SettingsDb, ShortId, WhenCutOff, shipped_board_queue,
+    AgentState, AgentTypeDeclaration, AgentTypeFreshOrKept, BoardNames, BoardQueue, BoardSettled,
+    NewAgentRecord, QueueStateMeans, SettingsDb, ShortId, WhenCutOff, shipped_board_queue,
+    shipped_board_settled,
 };
 use hylla_work::queue_holder::{HolderUnknown, NameLock};
 use hylla_work::{
-    AgentsDetail, AgentsRunning, Assignment, AssignmentSet, Author, DEVELOPER, DeclaredColumns,
-    NewCard, QueueRules, Reader, Sight, WorkGraph, WorkLimits, WorkNode,
+    AgentsDetail, AgentsRunning, Assignment, AssignmentSet, Author, BoardColumns, DEVELOPER,
+    DeclaredColumns, NewCard, QueueRules, Reader, Sight, WorkGraph, WorkLimits, WorkNode,
 };
 use time::OffsetDateTime;
 
 /// The column agents may not see. The queue hands work out from it, so a row there can be
 /// current.
 const VAULT: &str = "vault";
+
+/// The columns `declared` hands work out from, with [`VAULT`] the person's alone.
+fn columns(declared: &BoardQueue) -> BoardColumns {
+    BoardColumns::new(
+        declared.eligible_columns.iter().map(String::as_str),
+        &BTreeSet::from([VAULT.to_owned()]),
+    )
+}
+
+/// The shipped settled columns.
+fn settled() -> BoardSettled {
+    shipped_board_settled().expect("the seed")
+}
 
 fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
@@ -228,6 +242,8 @@ impl Board {
                     queue: &declared,
                     sight: &sight,
                     names: &names,
+                    columns: &columns(&declared),
+                    settled: &settled(),
                 },
                 &[who.to_owned()],
                 &limits(),
@@ -254,6 +270,8 @@ impl Board {
                     queue: &declared,
                     sight: &sight,
                     names: &names,
+                    columns: &columns(&declared),
+                    settled: &settled(),
                 },
                 &limits(),
             )

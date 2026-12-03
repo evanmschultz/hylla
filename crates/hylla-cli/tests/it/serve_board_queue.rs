@@ -1740,6 +1740,45 @@ fn a_failed_push_leaves_the_write_standing_and_says_so() {
     assert!(answered["queue_push_failed"].is_string(), "{answered}");
 }
 
+/// The command line's move says what the queue left undone beside it: here, a card it
+/// freed stays, since the queue's declared column takes no card.
+/// Red: in `card_change`, delete the `queue_warning` arm of the move.
+#[test]
+fn a_move_says_what_the_queue_left_undone_on_the_command_line() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    bind(dir, &["b-x"]);
+    create(dir, "gate", "backlog");
+    create(dir, "waits", "ready");
+    let mut queue = hylla_settings::shipped_board_queue().expect("the shipped queue");
+    queue.eligible_columns.push("nowhere".to_owned());
+    queue.moves_into = Some("nowhere".to_owned());
+    on_settings(dir, async |db| {
+        db.setting_set(
+            "board.queue",
+            &serde_json::to_value(&queue).expect("the queue"),
+        )
+        .await
+        .expect("write the row");
+    });
+    let mut blocked = assigned_to("waits", "b-x", 1);
+    blocked["blocked_by"] = json!(["gate"]);
+    ok(dir, SET, blocked);
+
+    let output = settings_rows::hylla(dir)
+        .args(["--json", "board", "card", "move", "gate", "done"])
+        .output()
+        .expect("hylla board card move");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(printed.contains("queue_warning"), "{printed}");
+    assert!(printed.contains("moves_into"), "{printed}");
+}
+
 /// The delete tool ends the duties on the card and names them. A duty left open on
 /// a gone card reads as gone and takes only the write that finishes it. A private
 /// card is not gone: that write reads as a key naming nothing.
@@ -3158,6 +3197,8 @@ fn both_reads_carry_a_board_of_realistic_size_over_stdio() {
         let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
         let names = hylla_settings::BoardNames::default();
         let columns = DeclaredColumns::new(["ready"]).expect("columns");
+        let board = hylla_work::BoardColumns::new(["ready", "running"], &Default::default());
+        let settled = hylla_settings::shipped_board_settled().expect("the seed");
         let orch = Author::new("orch").expect("author");
         for index in 0..DUTIES {
             let card = work
@@ -3191,6 +3232,8 @@ fn both_reads_carry_a_board_of_realistic_size_over_stdio() {
                     queue: &queue,
                     sight: &sight,
                     names: &names,
+                    columns: &board,
+                    settled: &settled,
                 },
                 &["b-x".to_owned()],
                 &limits,

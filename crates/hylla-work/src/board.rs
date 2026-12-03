@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::NodeId;
 use hylla_settings::{
-    BoardColumnDecl, BoardNames, BoardTags, SettingsDb, SettingsError, shown_column,
+    BoardColumnDecl, BoardNames, BoardSettled, BoardTags, SettingsDb, SettingsError, shown_column,
 };
 
 use crate::assignment::Assignment;
@@ -210,6 +210,28 @@ pub struct BoardColumns {
 }
 
 impl BoardColumns {
+    /// Columns named in display order, each one in `private` the person's alone, with no
+    /// label, colour or row id: for a caller that holds no `settings.db`, such as a test.
+    #[must_use]
+    pub fn new<'a>(names: impl IntoIterator<Item = &'a str>, private: &BTreeSet<String>) -> Self {
+        Self {
+            list: names
+                .into_iter()
+                .enumerate()
+                .map(|(at, name)| BoardColumnDecl {
+                    name: name.to_owned(),
+                    label: None,
+                    position: i64::try_from(at).unwrap_or(i64::MAX),
+                    needs_human: false,
+                    hidden: false,
+                    private: private.contains(name),
+                    colour: None,
+                    uuid: String::new(),
+                })
+                .collect(),
+        }
+    }
+
     /// Every column, in display order.
     #[must_use]
     pub fn list(&self) -> &[BoardColumnDecl] {
@@ -248,6 +270,13 @@ impl BoardColumns {
         self.list.iter().any(|c| c.name == name && c.private)
     }
 
+    /// Whether `name`'s cards wait on the person (declared `needs_human`): his to move once
+    /// he has answered. An undeclared column does not.
+    #[must_use]
+    pub fn needs_human(&self, name: &str) -> bool {
+        self.list.iter().any(|c| c.name == name && c.needs_human)
+    }
+
     /// The names of every column whose cards are the person's alone.
     #[must_use]
     pub fn private(&self) -> BTreeSet<String> {
@@ -280,6 +309,16 @@ pub async fn board_columns(settings: &SettingsDb) -> Result<BoardColumns, Settin
     Ok(BoardColumns {
         list: settings.vocab_column_list(None).await?.items,
     })
+}
+
+/// The declared settled columns. A board that declares none settles no column.
+///
+/// # Errors
+/// A stored row that does not read, or storage failure.
+pub async fn board_settled(settings: &SettingsDb) -> Result<BoardSettled, SettingsError> {
+    Ok(settings.board_settled().await?.unwrap_or(BoardSettled {
+        settled_columns: Vec::new(),
+    }))
 }
 
 /// "Your order" of every column, with the archived cards, read at one write.
@@ -410,15 +449,55 @@ pub struct MoveOutcome {
     /// The duties this move finished in its own write, in id order: its mover's
     /// own work on the card, moved into a releasing column by that work's assignee.
     pub finished: Vec<NodeId>,
+    /// The cards under this card that its move into the queue's declared column moved
+    /// there in its own write, in the order they moved: every free card under it, at any
+    /// depth.
+    pub entered: Vec<NodeId>,
+    /// What the queue left undone beside this move, which stands: its declared column takes
+    /// no card ([`crate::QueueRules::moves_into_fault`]), so a card this move frees or a
+    /// card under it stays where it is, or the free cards under the card could not be moved
+    /// with it, and why. `None` when nothing was left undone.
+    pub queue_warning: Option<String>,
 }
 
 /// What a move writes on its card: the change, the column orders it touches, its
-/// thread line, and the columns it goes by.
+/// thread line, the columns it goes by, and the pin the move read at.
 struct Landing<'c> {
     change: CardChange,
     orders: Vec<OrderWrite>,
     line: ChangeLine,
     columns: &'c BoardColumns,
+    at: hylla_model::Snapshot,
+}
+
+/// What a move's own write landed: the card as moved, the duties it finished, the cards
+/// under it that it moved, and what the queue left undone beside it.
+struct Landed {
+    card: WorkNode,
+    finished: Vec<NodeId>,
+    entered: Vec<NodeId>,
+    warning: Option<String>,
+}
+
+/// The queue's part a move lands in its own write.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Joined {
+    /// The mover's own duties on the card, which a move into a releasing column finishes.
+    Finish,
+    /// The free cards under the card, which a move into the queue's declared column starts.
+    Enter,
+}
+
+/// What released the node a push follows, which says whether a card it frees moves.
+#[derive(Clone, Copy)]
+enum Freed<'c> {
+    /// The event released the node itself, as an answer does.
+    Itself,
+    /// The event released nothing new, as an archive or a restore does.
+    InPlace,
+    /// The card moved from `from` to `to`: it released the card only when `to` releases
+    /// work and `from` does not.
+    Moved { from: &'c str, to: &'c str },
 }
 
 /// What [`Board::delete_card`] did.
@@ -634,6 +713,17 @@ impl<'a> Board<'a> {
     /// else while that session has unfinished work on the card. Every other move,
     /// one with no `speaks_for` among them, stops what it stops as before.
     ///
+    /// A move by anyone of a card that is not archived into the queue's declared column
+    /// (`moves_into` of `board.queue`) moves every free card under it there too, at any
+    /// depth, in the move's own write, and hands their agents what they do next; the
+    /// outcome lists them in [`MoveOutcome::entered`]. A card with work on it is free
+    /// when one of its rows waits on nothing open, as a release that frees it would move
+    /// it; a card with no work on it only groups others and stays, and the cards under it
+    /// are judged the same way. A queue with no declared column, or one that hands out
+    /// nothing on a release, moves none. A declared column that takes no card moves none
+    /// either, and [`MoveOutcome::queue_warning`] says so. It says why too when starting the
+    /// cards under the card fails: the card then moves alone.
+    ///
     /// # Errors
     /// As [`Self::place`]; [`WorkError::BadAssignment`] when a duty cannot finish or
     /// `by` is not `speaks_for` while that session has unfinished work on the card;
@@ -654,8 +744,8 @@ impl<'a> Board<'a> {
     }
 
     /// [`Self::place_outcome_speaking`], with `after_read` run once, after the first
-    /// read of the duties a move finishes and before it lands: where a rival can
-    /// land unseen by that read.
+    /// read of the duties a move finishes, or of the cards it moves under it, and before
+    /// it lands: where a rival can land unseen by that read.
     async fn place_outcome_after_read<F, Fut>(
         &self,
         card: &WorkNode,
@@ -675,6 +765,8 @@ impl<'a> Board<'a> {
             changed,
             queue_push_failed: None,
             finished: Vec::new(),
+            entered: Vec::new(),
+            queue_warning: None,
         };
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
@@ -688,6 +780,7 @@ impl<'a> Board<'a> {
         // new list is anchored on what it was made from. This move costs what the
         // columns it touches hold: only a place in one needs that column's cards.
         let at = self.work.high_water().await?;
+        let pin = at;
         let target = vec![column.to_owned()];
         let touched = if from == column {
             target.clone()
@@ -814,7 +907,7 @@ impl<'a> Board<'a> {
             author: by.clone(),
             body,
             change: BoardChange::Moved {
-                from,
+                from: from.clone(),
                 to: column.to_owned(),
                 position: at,
                 revealed,
@@ -841,28 +934,50 @@ impl<'a> Board<'a> {
             orders,
             line,
             columns: &columns,
+            at: pin,
         };
-        let (card, finished) = self
+        let Landed {
+            card,
+            finished,
+            entered,
+            warning,
+        } = self
             .land_move(card, by, speaks_for, landing, after_read)
             .await?;
         let queue_push_failed = self
-            .release(&card.id, by)
+            .release_after(
+                &card.id,
+                by,
+                Freed::Moved {
+                    from: &from,
+                    to: column,
+                },
+            )
             .await
             .err()
             .map(|e| e.to_string());
         Ok(MoveOutcome {
             queue_push_failed,
             finished,
+            entered,
+            queue_warning: warning,
             ..outcome(card, true)
         })
     }
 
     /// Lands a move of `card` as `landing` says. A move that speaks for a session
     /// with unfinished duties on the card, into a releasing column, finishes them in
-    /// the same write ([`WorkGraph::finish_on_move`]), built again when a rival
-    /// changed one of those rows first; a rival on the card refuses it. Answers the
-    /// card as moved and the duties it finished. A queue whose names do not check
-    /// finishes nothing here, and the release after the move says why.
+    /// the same write ([`WorkGraph::finish_on_move`]). A move of a card that is not
+    /// archived into the queue's declared column moves every free card under it there in
+    /// the same write ([`WorkGraph::enter_on_move`]). Either part is built again when a
+    /// rival changed one of its rows first; a rival on the card, or on a card under it that
+    /// it moves, refuses it. Answers the card as moved, the duties it finished and the cards
+    /// under it that it moved. A queue whose names do not check adds nothing here, and the
+    /// release after the move says why. A move that speaks for no session moves the card
+    /// alone when the queue cannot be read, and so does a move that would only start the
+    /// cards under it when its names do not check; when the settled columns or those cards
+    /// cannot be read, or starting them fails, it moves the card alone and its warning says
+    /// why. A queue whose declared column takes no card is warned of too.
     async fn land_move<F, Fut>(
         &self,
         card: &WorkNode,
@@ -870,7 +985,7 @@ impl<'a> Board<'a> {
         speaks_for: Option<&Author>,
         landing: Landing<'_>,
         after_read: F,
-    ) -> Result<(WorkNode, Vec<NodeId>), BoardControlError>
+    ) -> Result<Landed, BoardControlError>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
@@ -880,42 +995,137 @@ impl<'a> Board<'a> {
             orders,
             line,
             columns,
+            at,
         } = landing;
+        let plain = |card, warning| Landed {
+            card,
+            finished: Vec::new(),
+            entered: Vec::new(),
+            warning,
+        };
         let into = change.column.clone().unwrap_or_default();
-        let queue = match speaks_for {
-            Some(_) => self
-                .settings
-                .board_queue()
-                .await?
-                .filter(|queue| queue.released_columns.contains(&into)),
-            None => None,
+        // A move that speaks for no one stands without the queue: the release after it
+        // says why the queue could not be read.
+        let queue = match self.settings.board_queue().await {
+            Ok(queue) => queue,
+            Err(error) if speaks_for.is_some() => return Err(error.into()),
+            Err(_) => None,
         };
-        let (Some(speaks_for), Some(queue)) = (speaks_for, queue) else {
-            let card = self.write(card, change, orders, line, columns).await?;
-            return Ok((card, Vec::new()));
-        };
-        let names = self.settings.board_names().await?;
-        if queue.check_names(&names).is_err() {
-            let card = self.write(card, change, orders, line, columns).await?;
-            return Ok((card, Vec::new()));
+        // A move whose release would move a card it frees, or that would start a card under
+        // it, says so when the queue's declared column takes no card.
+        let mut fault = None;
+        if let Some(queue) = &queue {
+            let releases = |column: &str| queue.released_columns.iter().any(|c| c == column);
+            let frees = releases(&into) && !card.column.as_deref().is_some_and(releases);
+            let starts = !card.archived && queue.moves_into.as_deref() == Some(into.as_str());
+            if (frees || starts)
+                && queue
+                    .triggers
+                    .contains(&hylla_settings::QueueTrigger::Released)
+                && let Some(why) = crate::queue::moves_into_fault(queue, columns)
+                && self
+                    .work
+                    .move_would_start_work(&card.id, queue, (frees, starts), at)
+                    .await
+            {
+                fault = Some(why);
+            }
         }
+        let joined = queue.as_ref().and_then(|queue| {
+            if speaks_for.is_some() && queue.released_columns.contains(&into) {
+                Some(Joined::Finish)
+            } else if !card.archived && queue.moves_into.as_deref() == Some(into.as_str()) {
+                Some(Joined::Enter)
+            } else {
+                None
+            }
+        });
+        let (Some(joined), Some(queue)) = (joined, queue) else {
+            let card = self.write(card, change, orders, line, columns).await?;
+            return Ok(plain(card, fault));
+        };
+        // Starting the cards under the card never stops its move: on any failure of that
+        // part the card moves alone, and the outcome says why the cards under it stayed.
+        let alone = |error: &dyn std::fmt::Display| {
+            fault.clone().or_else(|| {
+                Some(format!(
+                    "the card moved, but the free cards under it stayed where they are, since \
+                     moving them into {} failed: {error}",
+                    columns.shown(&into)
+                ))
+            })
+        };
+        // A move that finishes duties fails on what it cannot read. A move that only starts
+        // the cards under its card stands without them, and a card with none reads no more.
+        let read = async {
+            let under = match joined {
+                Joined::Enter => {
+                    let under = self
+                        .work
+                        .cards_under_at(std::slice::from_ref(&card.id), at)
+                        .await?;
+                    if under.is_empty() {
+                        return Ok(None);
+                    }
+                    under
+                }
+                Joined::Finish => Vec::new(),
+            };
+            let names = self.settings.board_names().await?;
+            if queue.check_names(&names).is_err() {
+                return Ok(None);
+            }
+            let settled = board_settled(self.settings).await?;
+            let declared = columns.declared()?;
+            Ok::<_, BoardControlError>(Some((under, names, settled, declared)))
+        };
+        let (under, names, settled, declared) = match read.await {
+            Ok(Some(read)) => read,
+            Err(error) if joined == Joined::Finish => return Err(error),
+            Ok(None) => {
+                let card = self.write(card, change, orders, line, columns).await?;
+                return Ok(plain(card, fault));
+            }
+            Err(error) => {
+                let warning = alone(&error);
+                let card = self.write(card, change, orders, line, columns).await?;
+                return Ok(plain(card, warning));
+            }
+        };
         let sight = Sight::of(Reader::Agent, columns);
         let rules = QueueRules {
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns,
+            settled: &settled,
         };
-        let declared = columns.declared()?;
         let retry = crate::WriteRetry::new(self.work.lock);
         let mut after_read = Some(after_read);
         loop {
-            let Some(finish) = self
-                .work
-                .finish_on_move(&card.id, by.as_str(), speaks_for.as_str(), rules)
-                .await?
-            else {
+            let built = match (joined, speaks_for) {
+                (Joined::Finish, Some(speaks_for)) => self
+                    .work
+                    .finish_on_move(&card.id, by.as_str(), speaks_for.as_str(), rules)
+                    .await?
+                    .map(|finish| (finish.parts, finish.finished, Vec::new())),
+                (Joined::Enter, _) => match self
+                    .work
+                    .enter_on_move(&card.id, &under, by.as_str(), at, rules)
+                    .await
+                {
+                    Ok(entry) => entry.map(|entry| (entry.parts, Vec::new(), entry.entered)),
+                    Err(error) => {
+                        let warning = alone(&error);
+                        let card = self.write(card, change, orders, line, columns).await?;
+                        return Ok(plain(card, warning));
+                    }
+                },
+                (Joined::Finish, None) => None,
+            };
+            let Some((parts, finished, entered)) = built else {
                 let card = self.write(card, change, orders, line, columns).await?;
-                return Ok((card, Vec::new()));
+                return Ok(plain(card, fault));
             };
             if let Some(after_read) = after_read.take() {
                 after_read().await;
@@ -929,15 +1139,28 @@ impl<'a> Board<'a> {
                     line.clone(),
                     &declared,
                     None,
-                    finish.parts,
+                    parts,
                 )
                 .await;
             match landed {
-                Ok(moved) => return Ok((moved, finish.finished)),
+                Ok(moved) => {
+                    return Ok(Landed {
+                        card: moved,
+                        finished,
+                        entered,
+                        warning: fault,
+                    });
+                }
                 // A rival on a duty leaves the card's own read standing.
                 Err(WorkError::Drift { id, .. })
                     if WorkNodeKind::of_id(&id) == Some(WorkNodeKind::Assignment)
                         && retry.again() => {}
+                // The card moves alone, and its own write says what refuses it.
+                Err(other) if joined == Joined::Enter => {
+                    let warning = alone(&other);
+                    let card = self.write(card, change, orders, line, columns).await?;
+                    return Ok(plain(card, warning));
+                }
                 Err(other) => return Err(other.into()),
             }
         }
@@ -956,23 +1179,44 @@ impl<'a> Board<'a> {
         blocker: &NodeId,
         by: &Author,
     ) -> Result<Vec<Assignment>, BoardControlError> {
+        self.release_after(blocker, by, Freed::Itself).await
+    }
+
+    /// As [`Self::release`], after an event that `freed` says: a card it freed moves only
+    /// when the event itself released `blocker`.
+    async fn release_after(
+        &self,
+        blocker: &NodeId,
+        by: &Author,
+        freed: Freed<'_>,
+    ) -> Result<Vec<Assignment>, BoardControlError> {
         let Some(queue) = self.settings.board_queue().await? else {
             return Ok(Vec::new());
+        };
+        let releases = |column: &str| queue.released_columns.iter().any(|c| c == column);
+        let moves = match freed {
+            Freed::Itself => true,
+            Freed::InPlace => false,
+            Freed::Moved { from, to } => releases(to) && !releases(from),
         };
         let names = self.settings.board_names().await?;
         queue.check_names(&names)?;
         let columns = board_columns(self.settings).await?;
+        let settled = board_settled(self.settings).await?;
         let sight = Sight::of(Reader::Agent, &columns);
         Ok(self
             .work
-            .queue_released(
+            .queue_released_moving(
                 blocker,
                 by.as_str(),
                 QueueRules {
                     queue: &queue,
                     sight: &sight,
                     names: &names,
+                    columns: &columns,
+                    settled: &settled,
                 },
+                moves,
             )
             .await?)
     }
@@ -1045,11 +1289,14 @@ impl<'a> Board<'a> {
         let names = self.settings.board_names().await?;
         queue.check_names(&names)?;
         let columns = board_columns(self.settings).await?;
+        let settled = board_settled(self.settings).await?;
         let sight = Sight::of(Reader::Agent, &columns);
         let rules = QueueRules {
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns: &columns,
+            settled: &settled,
         };
         Ok(self
             .work
@@ -1128,6 +1375,8 @@ impl<'a> Board<'a> {
                 changed: false,
                 queue_push_failed: None,
                 finished: Vec::new(),
+                entered: Vec::new(),
+                queue_warning: None,
             });
         }
         let columns = board_columns(self.settings).await?;
@@ -1155,7 +1404,7 @@ impl<'a> Board<'a> {
             .write(card, card_change, Vec::new(), line, &columns)
             .await?;
         let queue_push_failed = self
-            .release(&card.id, by)
+            .release_after(&card.id, by, Freed::InPlace)
             .await
             .err()
             .map(|e| e.to_string());
@@ -1165,6 +1414,8 @@ impl<'a> Board<'a> {
             changed: true,
             queue_push_failed,
             finished: Vec::new(),
+            entered: Vec::new(),
+            queue_warning: None,
         })
     }
 
@@ -2575,10 +2826,14 @@ mod tests {
         let queue = hylla_settings::shipped_board_queue().expect("the seed");
         let names = settings.board_names().await.expect("names");
         let sight = Sight::new(Reader::Agent, BTreeSet::new());
+        let columns = board_columns(&settings).await.expect("columns");
+        let settled = board_settled(&settings).await.expect("settled");
         let rules = QueueRules {
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns: &columns,
+            settled: &settled,
         };
         let state = |means| {
             queue
@@ -2685,5 +2940,115 @@ mod tests {
             .expect("r2");
         assert_eq!(freed.record.rank, Some(2), "the rival stands");
         assert!(freed.record.offer.is_some(), "handed over, once rebuilt");
+    }
+
+    /// A card under a ticket that changes after the ticket's move read it fails only the
+    /// move of the cards under the ticket: the ticket moves alone, no card under it moves,
+    /// and the outcome says why they stayed.
+    /// Red: in `land_move`, delete the `Err(other) if joined == Joined::Enter` arm.
+    #[tokio::test]
+    async fn a_card_under_a_ticket_changed_meanwhile_leaves_the_ticket_moved_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cascade = hylla_config::Cascade::new();
+        for definition in [
+            hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
+            hylla_config::WORK_LIMITS_DEFAULTS_TOML,
+        ] {
+            cascade.push(hylla_config::Layer::defaults(definition).expect("definition"));
+        }
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&path, &cascade).await.expect("work.db");
+        let settings = SettingsDb::open(path.with_file_name("settings.db"))
+            .await
+            .expect("settings.db");
+        settings
+            .seed_default_board_queue()
+            .await
+            .expect("the queue");
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        let queue = hylla_settings::shipped_board_queue().expect("the seed");
+        let names = settings.board_names().await.expect("names");
+        let sight = Sight::new(Reader::Agent, BTreeSet::new());
+        let columns = board_columns(&settings).await.expect("columns");
+        let settled = board_settled(&settings).await.expect("settled");
+        let rules = QueueRules {
+            queue: &queue,
+            sight: &sight,
+            names: &names,
+            columns: &columns,
+            settled: &settled,
+        };
+        let declared = columns.declared().expect("declared");
+        let card = |key: &str| NewCard {
+            key: key.into(),
+            author: orchestrator(),
+            title: key.into(),
+            column: "backlog".into(),
+            body: "body".into(),
+            to: Vec::new(),
+        };
+        let ticket = work
+            .create_card(card("ticket"), &declared)
+            .await
+            .expect("ticket");
+        let under = work
+            .create_card_referencing(
+                card("under"),
+                &declared,
+                &limits,
+                Vec::new(),
+                &[],
+                Some(&ticket.id),
+            )
+            .await
+            .expect("under");
+        work.assignment_set(
+            crate::AssignmentSet {
+                card: under.id.clone(),
+                duty: None,
+                owner: Some("orch".into()),
+                assignee: Some("b-an1".into()),
+                rank: Some(1),
+                state: queue.states[0].name.clone(),
+                blocked_by: Vec::new(),
+                scope: "scope".into(),
+                author: Author::new("orch").expect("author"),
+            },
+            None,
+            rules,
+            &["b-an1".to_owned()],
+            &limits,
+        )
+        .await
+        .expect("the row");
+        let board = Board::new(&work, &settings);
+        let (graph, rival, into) = (&work, &under, &declared);
+        let moved = board
+            .place_outcome_after_read(
+                &ticket,
+                &orchestrator(),
+                None,
+                "running",
+                None,
+                || async move {
+                    graph
+                        .move_card(rival, orchestrator(), "ready", into)
+                        .await
+                        .expect("the rival lands");
+                },
+            )
+            .await
+            .expect("the ticket moves");
+        assert_eq!(moved.card.column.as_deref(), Some("running"));
+        assert!(moved.entered.is_empty(), "{:?}", moved.entered);
+        let warned = moved.queue_warning.expect("a warning");
+        assert!(warned.contains("stayed where they are"), "{warned}");
+        let now = work.node(&under.id).await.expect("under");
+        assert_eq!(
+            now.column.as_deref(),
+            Some("ready"),
+            "where the rival put it"
+        );
+        assert_eq!(now.author, orchestrator(), "the queue wrote nothing on it");
     }
 }

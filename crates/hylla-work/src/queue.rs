@@ -29,16 +29,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::NodeId;
-use hylla_settings::{BoardNames, BoardQueue, QueueState, QueueStateMeans, QueueTrigger};
+use hylla_settings::{
+    BoardNames, BoardQueue, BoardSettled, QueueState, QueueStateMeans, QueueTrigger,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::assignment::{Assignment, AssignmentRecord, assignment_of};
+use crate::board::BoardColumns;
 use crate::head::WorkHead;
 use crate::sight::{Place, Reader, Sight, Subject};
 use crate::{
-    Author, Rider, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
-    WriteRetry, now_rfc3339,
+    Author, BoardChange, ChangeLine, ColumnGuard, Rider, WorkEdgeKind, WorkError, WorkGraph,
+    WorkLimits, WorkNode, WorkNodeKind, WriteRetry, now_rfc3339,
 };
 
 /// What the queue goes by for one call.
@@ -50,6 +53,10 @@ pub struct QueueRules<'a> {
     pub sight: &'a Sight,
     /// Who each name means now, so a stored or given alias means its session.
     pub names: &'a BoardNames,
+    /// The declared columns.
+    pub columns: &'a BoardColumns,
+    /// The columns whose cards are settled.
+    pub settled: &'a BoardSettled,
 }
 
 impl QueueRules<'_> {
@@ -78,6 +85,64 @@ impl QueueRules<'_> {
     fn state_of(&self, record: &AssignmentRecord) -> Option<&QueueState> {
         self.queue.state(&record.state)
     }
+
+    /// Why the queue's declared column (`moves_into` of `board.queue`) takes no card: it is
+    /// not a column the board declares, or its cards are the person's alone. `None` when it
+    /// takes cards or none is declared. The queue then moves no card, and the work a release
+    /// frees is handed over where its card stands, so a badly set column never stops work
+    /// from finishing; whoever reported or moved hears this warning in its outcome.
+    #[must_use]
+    pub fn moves_into_fault(&self) -> Option<String> {
+        moves_into_fault(self.queue, self.columns)
+    }
+
+    /// [`Self::moves_into_fault`], for a write that leaves row `row` in `state`, when that
+    /// write would have moved a card had the column been sound: `state` finishes the row, it
+    /// was not finished in `before`, the board as read before the write, a release hands out
+    /// work, and a row waiting to start waits on it there. A row in `before` that cannot be
+    /// read is passed over. `None` otherwise.
+    #[must_use]
+    pub fn finish_fault(&self, before: &WorkHead, row: &NodeId, state: &str) -> Option<String> {
+        let means = |state: &str| self.queue.state(state).map(|declared| declared.means);
+        if means(state) != Some(QueueStateMeans::Finished)
+            || !self.queue.triggers.contains(&QueueTrigger::Released)
+        {
+            return None;
+        }
+        let fault = self.moves_into_fault()?;
+        let rows: Vec<AssignmentRecord> = before
+            .ids_of(WorkNodeKind::Assignment)
+            .into_iter()
+            .filter_map(|id| Some(assignment_of(before.node(&id).ok()?).ok()?.record))
+            .collect();
+        let was_finished = before
+            .node(row)
+            .ok()
+            .and_then(|node| node.assignment)
+            .is_some_and(|record| means(&record.state) == Some(QueueStateMeans::Finished));
+        let frees = rows.iter().any(|record| {
+            means(&record.state) == Some(QueueStateMeans::Waiting)
+                && record.blocked_by.contains(row)
+        });
+        (!was_finished && frees).then_some(fault)
+    }
+}
+
+/// [`QueueRules::moves_into_fault`] for `queue` over `columns`.
+pub(crate) fn moves_into_fault(queue: &BoardQueue, columns: &BoardColumns) -> Option<String> {
+    let into = queue.moves_into.as_deref()?;
+    let why = if columns.get(into).is_err() {
+        "which is not a column the board declares"
+    } else if columns.is_private(into) {
+        "whose cards are the person's alone"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "board.queue moves_into names {into}, {why}, so the queue moves no card into it: the \
+         work a release frees is handed over where its card stands. Change moves_into in \
+         board.queue"
+    ))
 }
 
 /// The refusal of a line to `to`, the name the queue writes as.
@@ -117,9 +182,10 @@ pub struct QueueEvent {
     /// When, RFC 3339 in UTC.
     pub at: String,
     /// The node version that was the event. Absent for an agent's word that it
-    /// is free and for its serve's own look, which are about no node, and for a node
-    /// deleted, which has no version left to name. A read withholds it from a reader
-    /// who may not see that node now, because its id embeds its card's key.
+    /// is free and for its serve's own look, which are about no node, for a node
+    /// deleted, which has no version left to name, and for a card's move that starts the
+    /// cards under it, whose new version that same write makes. A read withholds it from
+    /// a reader who may not see that node now, because its id embeds its card's key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<QueueEventSource>,
 }
@@ -231,11 +297,47 @@ pub enum NextWork {
 }
 
 /// The board as one read or one write leaves it: `rows` holds every assignment,
-/// each as that write would make it.
+/// each as that write would make it, and `entered` every card that write moves.
 struct View<'a> {
     head: &'a WorkHead,
     rules: QueueRules<'a>,
     rows: &'a BTreeMap<NodeId, Assignment>,
+    entered: Option<&'a BTreeMap<NodeId, Entered>>,
+}
+
+impl View<'_> {
+    /// The column `card` stands in as this view leaves it.
+    fn column_of(&self, card: &NodeId) -> Result<Option<String>, WorkError> {
+        if let Some(entered) = self.entered.and_then(|moved| moved.get(card)) {
+            return Ok(Some(entered.into.clone()));
+        }
+        self.head.column_of(card)
+    }
+
+    /// Whether the reader sees `card` where this view leaves it; `None` when it is not on
+    /// the board.
+    fn sees_card(&self, card: &NodeId) -> Result<Option<bool>, WorkError> {
+        if !self.head.ids_contains(card) {
+            return Ok(None);
+        }
+        let column = self.column_of(card)?;
+        Ok(Some(self.rules.sight.sees_place(Place::Card {
+            column: column.as_deref(),
+        })))
+    }
+}
+
+/// A card one write moves into the queue's declared column: the card as that write read
+/// it, the column it leaves and the column it enters. `outside` marks a card the write
+/// this one lands inside moves itself: this write reads it there and writes nothing for it.
+/// `with_ticket` marks a card that moves only because the card it is under entered the
+/// column.
+struct Entered {
+    read: WorkNode,
+    from: String,
+    into: String,
+    outside: bool,
+    with_ticket: bool,
 }
 
 /// Whether `record` stands in a state its assignee has begun.
@@ -265,7 +367,7 @@ fn released(view: &View<'_>, blocker: &NodeId) -> Result<bool, WorkError> {
         if !head.ids_contains(card) {
             return Ok(false);
         }
-        Ok(head
+        Ok(view
             .column_of(card)?
             .is_some_and(|column| queue.released_columns.contains(&column)))
     };
@@ -377,7 +479,7 @@ fn place_wait(view: &View<'_>, record: &AssignmentRecord) -> Result<Option<Queue
     if head.node(&record.card)?.archived {
         return Ok(Some(QueueWait::Archived));
     }
-    let column = head.column_of(&record.card)?;
+    let column = view.column_of(&record.card)?;
     if !column
         .as_ref()
         .is_some_and(|c| queue.eligible_columns.contains(c))
@@ -388,6 +490,54 @@ fn place_wait(view: &View<'_>, record: &AssignmentRecord) -> Result<Option<Queue
         return Ok(Some(QueueWait::NoRank));
     }
     open_blockers(view, record)
+}
+
+/// Whether `card` is archived or in a column that releases or settles work, as this view
+/// leaves it. A card the view does not hold is judged closed: what cannot be read cannot say
+/// it is open, so nothing under it is started.
+fn closed(view: &View<'_>, card: &NodeId) -> Result<bool, WorkError> {
+    if !view.head.ids_contains(card) {
+        return Ok(true);
+    }
+    if view.head.node(card)?.archived {
+        return Ok(true);
+    }
+    Ok(view.column_of(card)?.is_some_and(|column| {
+        view.rules.queue.released_columns.contains(&column)
+            || view.rules.settled.settled_columns.contains(&column)
+    }))
+}
+
+/// Whether a release that freed `record` moves its card into the queue's declared column:
+/// the row waits to start, a line can reach its assignee, it has a place in the queue and
+/// nothing it waits on is open, and its card is on the board, not archived, in the reader's
+/// sight, and in a column that neither releases nor settles work nor waits on the person
+/// (declared `needs_human`): a card there is the person's to move once he has answered. A
+/// card already in the declared column is left where it is by [`QueueWrite::enter`].
+fn frees_its_card(view: &View<'_>, record: &AssignmentRecord) -> Result<bool, WorkError> {
+    let rules = view.rules;
+    if rules.state_of(record).map(|state| state.means) != Some(QueueStateMeans::Waiting)
+        || record
+            .assignee
+            .as_deref()
+            .is_none_or(|who| rules.is_queue_name(who))
+        || record.rank.is_none()
+        || !view.head.ids_contains(&record.card)
+        || view.head.node(&record.card)?.archived
+        || view.sees_card(&record.card)? != Some(true)
+    {
+        return Ok(false);
+    }
+    let Some(column) = view.column_of(&record.card)? else {
+        return Ok(false);
+    };
+    if rules.queue.released_columns.contains(&column)
+        || rules.settled.settled_columns.contains(&column)
+        || rules.columns.needs_human(&column)
+    {
+        return Ok(false);
+    }
+    Ok(open_blockers(view, record)?.is_none())
 }
 
 /// What stops `assignment` being handed over or gone on with, or `None` when
@@ -473,12 +623,7 @@ fn next_among(view: &View<'_>, who: &str, bad: BadCard) -> Result<NextWork, Work
         {
             continue;
         }
-        let Some(seen) = bad.judge(sees_card(
-            view.rules.sight,
-            view.head,
-            &assignment.record.card,
-        ))?
-        else {
+        let Some(seen) = bad.judge(view.sees_card(&assignment.record.card))? else {
             held |= in_hand(assignment);
             continue;
         };
@@ -674,6 +819,21 @@ pub(crate) struct QueueWrite<'a> {
     stopped: BTreeMap<String, Option<hylla_model::Snapshot>>,
     /// Who [`Self::hand_over_stopped`] tells to stop.
     halted: Vec<Halted>,
+    /// Each card this write moves into the queue's declared column. Every view the write
+    /// builds reads the card there.
+    moves: BTreeMap<NodeId, Entered>,
+    /// The cards this write moved itself, in the order it moved them.
+    order: Vec<NodeId>,
+    /// The cards whose children this write has judged, so a stored loop ends.
+    looked: BTreeSet<NodeId>,
+    /// Whether each card that only groups others, read by [`Self::read_grouping`] because
+    /// this write's view does not hold it, is closed ([`closed`]). One that cannot be read
+    /// is closed.
+    grouping: BTreeMap<NodeId, bool>,
+    /// Whether this write may move a card. A write that lands inside another card's own
+    /// move leaves every other card where it is: the queue's write after that move moves
+    /// what it freed.
+    may_move: bool,
 }
 
 impl<'a> QueueWrite<'a> {
@@ -716,6 +876,11 @@ impl<'a> QueueWrite<'a> {
             offered: Vec::new(),
             stopped: BTreeMap::new(),
             halted: Vec::new(),
+            moves: BTreeMap::new(),
+            order: Vec::new(),
+            looked: BTreeSet::new(),
+            grouping: BTreeMap::new(),
+            may_move: true,
         };
         (write, unreadable)
     }
@@ -745,6 +910,27 @@ impl<'a> QueueWrite<'a> {
             .collect()
     }
 
+    /// The column this write moves a freed card into: `None` when the write may move no
+    /// card, when the queue declares no column, or when that column takes no card
+    /// ([`QueueRules::moves_into_fault`]), so a release only hands over the work.
+    fn target(&self) -> Option<&'a str> {
+        if self.may_move && self.rules.moves_into_fault().is_none() {
+            self.rules.queue.moves_into.as_deref()
+        } else {
+            None
+        }
+    }
+
+    /// The board as this write leaves it, over `rows`, its own cards moved.
+    fn view<'v>(&'v self, rows: &'v BTreeMap<NodeId, Assignment>) -> View<'v> {
+        View {
+            head: self.head,
+            rules: self.rules,
+            rows,
+            entered: Some(&self.moves),
+        }
+    }
+
     /// The snapshot `id` landed at, when it is on the board.
     fn landed_at(&self, id: &NodeId) -> Option<hylla_model::Snapshot> {
         self.head
@@ -769,12 +955,10 @@ impl<'a> QueueWrite<'a> {
     /// be read is left as it stands, as [`BadCard::PassedOver`] says.
     pub(crate) fn settle(&mut self) -> Result<(), WorkError> {
         let rows = self.assignments()?;
-        let view = View {
-            head: self.head,
-            rules: self.rules,
-            rows: &rows,
-        };
         let mut stopped = Vec::new();
+        let mut halts = Vec::new();
+        let mut knew_of = Vec::new();
+        let view = self.view(&rows);
         for row in rows.values() {
             let record = &row.record;
             let runs = self.rules.state_of(record).is_some_and(|state| {
@@ -788,7 +972,7 @@ impl<'a> QueueWrite<'a> {
             }
             let judged = place_wait(&view, record).and_then(|wait| {
                 wait.map(|wait| {
-                    let seen = sees_card(self.rules.sight, self.head, &record.card)?;
+                    let seen = view.sees_card(&record.card)?;
                     Ok((wait, seen == Some(true)))
                 })
                 .transpose()
@@ -808,13 +992,18 @@ impl<'a> QueueWrite<'a> {
                         .state_of(record)
                         .is_some_and(|state| state.means == QueueStateMeans::Active);
                     if running && seen {
-                        self.note_halted(&row.id, &record.card, assignee, wait.said());
+                        halts.push((&row.id, &record.card, assignee, wait.said()));
                     }
-                    let session = self.rules.names.current(assignee).to_owned();
-                    let newest = self.stopped.entry(session).or_default();
-                    *newest = knew.max(*newest);
+                    knew_of.push((self.rules.names.current(assignee).to_owned(), knew));
                 }
             }
+        }
+        for (row, card, assignee, why) in halts {
+            self.note_halted(row, card, assignee, why);
+        }
+        for (session, knew) in knew_of {
+            let newest = self.stopped.entry(session).or_default();
+            *newest = knew.max(*newest);
         }
         for id in stopped {
             let mut node = self.row(&id)?;
@@ -903,15 +1092,7 @@ impl<'a> QueueWrite<'a> {
     /// What `who` does next, as this write would leave the board.
     fn next_of(&self, who: &str) -> Result<NextWork, WorkError> {
         let rows = self.assignments()?;
-        next_among(
-            &View {
-                head: self.head,
-                rules: self.rules,
-                rows: &rows,
-            },
-            who,
-            BadCard::PassedOver,
-        )
+        next_among(&self.view(&rows), who, BadCard::PassedOver)
     }
 
     /// What `who` is owed a line about: what it does next when it was never
@@ -919,42 +1100,39 @@ impl<'a> QueueWrite<'a> {
     /// in its hands while running and it did not start it itself.
     fn owed(&self, who: &str) -> Result<Option<Assignment>, WorkError> {
         let rows = self.assignments()?;
-        let view = View {
-            head: self.head,
-            rules: self.rules,
-            rows: &rows,
-        };
-        Ok(match next_among(&view, who, BadCard::PassedOver)? {
-            NextWork::Next(row) => {
-                let told = self.told_at(&row);
-                let passed_over = told.is_some_and(|told| {
-                    self.stopped
-                        .get(self.rules.names.current(who))
-                        .copied()
-                        .flatten()
-                        .is_some_and(|at| at > told)
-                        || rows.values().any(|other| {
-                            other.id != row.id
-                                && other
-                                    .record
-                                    .assignee
-                                    .as_deref()
-                                    .is_some_and(|name| self.rules.same(name, who))
-                                && self.told_at(other).is_some_and(|at| at > told)
-                        })
-                });
-                (row.record.offer.is_none() || passed_over).then_some(row)
-            }
-            NextWork::Current(row) => {
-                let began = row
-                    .record
-                    .started_by
-                    .as_deref()
-                    .is_some_and(|by| self.rules.same(by, who));
-                (row.record.offer.is_none() && !began).then_some(row)
-            }
-            NextWork::Waiting(_) => None,
-        })
+        Ok(
+            match next_among(&self.view(&rows), who, BadCard::PassedOver)? {
+                NextWork::Next(row) => {
+                    let told = self.told_at(&row);
+                    let passed_over = told.is_some_and(|told| {
+                        self.stopped
+                            .get(self.rules.names.current(who))
+                            .copied()
+                            .flatten()
+                            .is_some_and(|at| at > told)
+                            || rows.values().any(|other| {
+                                other.id != row.id
+                                    && other
+                                        .record
+                                        .assignee
+                                        .as_deref()
+                                        .is_some_and(|name| self.rules.same(name, who))
+                                    && self.told_at(other).is_some_and(|at| at > told)
+                            })
+                    });
+                    (row.record.offer.is_none() || passed_over).then_some(row)
+                }
+                NextWork::Current(row) => {
+                    let began = row
+                        .record
+                        .started_by
+                        .as_deref()
+                        .is_some_and(|by| self.rules.same(by, who));
+                    (row.record.offer.is_none() && !began).then_some(row)
+                }
+                NextWork::Waiting(_) => None,
+            },
+        )
     }
 
     /// The event node of `cause`, written once with the first line it causes.
@@ -1182,42 +1360,92 @@ impl<'a> QueueWrite<'a> {
     /// is owed decides the line, so a release said twice sends one, and work stopped
     /// where it stands is never what it is told of.
     ///
+    /// A row this release leaves waiting on nothing open moves its card into the queue's
+    /// declared column, when `cause`'s event is declared and [`frees_its_card`] says so,
+    /// and every agent with work on a card so moved is handed what it does next. Before such
+    /// a card moves, the cards under it that only group others are read, one read per level,
+    /// as [`Self::read_grouping`] says.
+    ///
     /// A session whose own write released its own row's card made that stop itself, so
     /// it gets no stop line for that row. It still hears of its next work.
-    pub(crate) fn release(&mut self, node: &NodeId, cause: &mut Cause) -> Result<(), WorkError> {
+    ///
+    /// # Errors
+    /// A malformed row; storage failure.
+    pub(crate) async fn release(
+        &mut self,
+        node: &NodeId,
+        cause: &mut Cause,
+    ) -> Result<(), WorkError> {
         let rules = self.rules;
         self.halted
             .retain(|halted| halted.card != *node || !rules.same(&halted.session, &cause.by));
         let rows = self.assignments()?;
-        let view = View {
-            head: self.head,
-            rules: self.rules,
-            rows: &rows,
-        };
-        // A card that cannot be read cannot say it finished.
-        let finished = BadCard::PassedOver
-            .judge(released(&view, node))?
-            .unwrap_or(false);
-        // A duty on `node` that its card's place has released frees what waits on it.
-        let mut freed = Vec::new();
-        for row in rows.values().filter(|row| row.record.card == *node) {
-            if BadCard::PassedOver
-                .judge(released(&view, &row.id))?
-                .unwrap_or(false)
-            {
-                freed.push(row.id.clone());
+        let moving = self.target().is_some() && rules.queue.triggers.contains(&cause.trigger);
+        let mut held: Vec<String> = Vec::new();
+        let mut entering: Vec<NodeId> = Vec::new();
+        {
+            let view = self.view(&rows);
+            // A card that cannot be read cannot say it finished.
+            let finished = BadCard::PassedOver
+                .judge(released(&view, node))?
+                .unwrap_or(false);
+            // A duty on `node` that its card's place has released frees what waits on it.
+            let mut freed = Vec::new();
+            for row in rows.values().filter(|row| row.record.card == *node) {
+                if BadCard::PassedOver
+                    .judge(released(&view, &row.id))?
+                    .unwrap_or(false)
+                {
+                    freed.push(row.id.clone());
+                }
+            }
+            for row in rows.values() {
+                let record = &row.record;
+                let waits_on_released = (finished && record.blocked_by.contains(node))
+                    || record.blocked_by.iter().any(|b| freed.contains(b));
+                // A card the event moved itself stands where it was put: the release of
+                // its own finished duties does not move it back.
+                if waits_on_released
+                    && moving
+                    && record.card != *node
+                    && !entering.contains(&record.card)
+                    && BadCard::PassedOver
+                        .judge(frees_its_card(&view, record))?
+                        .unwrap_or(false)
+                {
+                    entering.push(record.card.clone());
+                }
+                let Some(assignee) = &record.assignee else {
+                    continue;
+                };
+                if waits_on_released || record.card == *node {
+                    let current = rules.names.current(assignee).to_owned();
+                    if !held.contains(&current) {
+                        held.push(current);
+                    }
+                }
             }
         }
-        let mut held: Vec<String> = Vec::new();
-        for row in rows.values() {
-            let record = &row.record;
-            let Some(assignee) = &record.assignee else {
-                continue;
-            };
-            let waits_on_freed = record.blocked_by.iter().any(|b| freed.contains(b));
-            if (finished && record.blocked_by.contains(node))
-                || waits_on_freed
-                || record.card == *node
+        self.read_grouping(&entering).await?;
+        for card in &entering {
+            self.enter(card, false)?;
+        }
+        self.holders_of_moved(&rows, &mut held);
+        for who in held {
+            self.hand_over(&who, cause)?;
+        }
+        Ok(())
+    }
+
+    /// Adds to `held`, once each, every session with work on a card this write moves. A
+    /// card's place holds the work on it, so each of them may have something new to do.
+    fn holders_of_moved(&self, rows: &BTreeMap<NodeId, Assignment>, held: &mut Vec<String>) {
+        for record in rows.values().map(|row| &row.record) {
+            if let Some(assignee) = &record.assignee
+                && self
+                    .moves
+                    .get(&record.card)
+                    .is_some_and(|entered| !entered.outside)
             {
                 let current = self.rules.names.current(assignee).to_owned();
                 if !held.contains(&current) {
@@ -1225,10 +1453,225 @@ impl<'a> QueueWrite<'a> {
                 }
             }
         }
+    }
+
+    /// Moves `card` into the queue's declared column in this write, written as the queue's
+    /// own name, unless this write may move no card, the queue declares no column or one that
+    /// takes no card, or the card is in that column already. `with_ticket` says the card
+    /// moves only because the card it is under entered the column, which its thread line
+    /// says. From then on, every view this write builds reads the card there. The card is not
+    /// given a place in its new column, so it arrives on top. A card it moves takes the free
+    /// cards under it along, as [`Self::enter_children`] says.
+    ///
+    /// # Errors
+    /// A malformed row.
+    fn enter(&mut self, card: &NodeId, with_ticket: bool) -> Result<(), WorkError> {
+        let Some(into) = self.target() else {
+            return Ok(());
+        };
+        if self.moves.contains_key(card) {
+            return Ok(());
+        }
+        let read = self.head.node(card)?;
+        let Some(from) = read.column.clone() else {
+            return Ok(());
+        };
+        if from == into {
+            return Ok(());
+        }
+        let into = into.to_owned();
+        self.moves.insert(
+            card.clone(),
+            Entered {
+                read,
+                from,
+                into,
+                outside: false,
+                with_ticket,
+            },
+        );
+        self.order.push(card.clone());
+        self.descend(card)?;
+        Ok(())
+    }
+
+    /// Moves into the queue's declared column every free card under `parent`, at any
+    /// depth, and answers them in the order they moved. A card under it with work on it
+    /// moves when one of its rows is free, as [`frees_its_card`] says, and takes the free
+    /// cards under it along. A card with no work on it only groups others: it stays where
+    /// it is, and the cards under it are judged the same way, unless it is archived or in a
+    /// column that releases or settles work, since work under a closed card is not started
+    /// by the card above it ([`Self::grouping_closed`]). Any other card stays, with
+    /// everything under it. Only the cards this write's view holds, and the grouping cards
+    /// [`Self::read_grouping`] read, are judged.
+    ///
+    /// # Errors
+    /// A malformed row.
+    pub(crate) fn enter_children(&mut self, parent: &NodeId) -> Result<Vec<NodeId>, WorkError> {
+        let start = self.order.len();
+        self.descend(parent)?;
+        Ok(self.order[start..].to_vec())
+    }
+
+    /// The step of [`Self::enter_children`] under one card, judged once per write.
+    fn descend(&mut self, parent: &NodeId) -> Result<(), WorkError> {
+        if self.target().is_none() || !self.looked.insert(parent.clone()) {
+            return Ok(());
+        }
+        let rows = self.assignments()?;
+        let mut free = Vec::new();
+        let mut grouping = Vec::new();
+        {
+            let view = self.view(&rows);
+            for child in self.head.sources_into(parent, WorkEdgeKind::ChildOf) {
+                let mut has_work = false;
+                let mut frees = false;
+                for row in rows.values().filter(|row| row.record.card == child) {
+                    has_work = true;
+                    frees |= BadCard::PassedOver
+                        .judge(frees_its_card(&view, &row.record))?
+                        .unwrap_or(false);
+                }
+                if frees {
+                    free.push(child);
+                } else if !has_work && !self.grouping_closed(&view, &child)? {
+                    grouping.push(child);
+                }
+            }
+        }
+        for child in &free {
+            self.enter(child, true)?;
+        }
+        for card in &grouping {
+            self.descend(card)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the walk under a ticket stops at `card`, which only groups others: as
+    /// [`closed`] judges it on this write's view, or on the read [`Self::read_grouping`] made
+    /// of it. A card that cannot be read is passed over as closed: nothing under it moves,
+    /// and the rest of the walk goes on.
+    ///
+    /// # Errors
+    /// Any failure other than a card that cannot be read.
+    fn grouping_closed(&self, view: &View<'_>, card: &NodeId) -> Result<bool, WorkError> {
+        if let Some(closed) = self.grouping.get(card) {
+            return Ok(*closed);
+        }
+        Ok(BadCard::PassedOver
+            .judge(closed(view, card))?
+            .unwrap_or(true))
+    }
+
+    /// Reads, at this write's pin, each card that only groups others under `roots`, at any
+    /// depth, that this write's view does not hold, so [`Self::descend`] judges it as a
+    /// person's move of the ticket does. The queue's view holds the edges above every card
+    /// with work, but not the grouping cards' own rows. One read per level that has such a
+    /// card, none when no root has a card under it; a closed one is not looked under.
+    ///
+    /// # Errors
+    /// Storage failure.
+    async fn read_grouping(&mut self, roots: &[NodeId]) -> Result<(), WorkError> {
+        let mut seen: BTreeSet<NodeId> = roots.iter().cloned().collect();
+        let mut level = roots.to_vec();
+        while !level.is_empty() {
+            let mut next = Vec::new();
+            let mut unread = Vec::new();
+            for parent in &level {
+                for child in self.head.sources_into(parent, WorkEdgeKind::ChildOf) {
+                    if !seen.insert(child.clone()) {
+                        continue;
+                    }
+                    let has_work = self.rows.values().any(|row| {
+                        row.assignment
+                            .as_ref()
+                            .is_some_and(|record| record.card == child)
+                    });
+                    if has_work || self.head.ids_contains(&child) {
+                        next.push(child);
+                    } else {
+                        unread.push(child);
+                    }
+                }
+            }
+            if !unread.is_empty() {
+                let read = self
+                    .graph
+                    .grouping_cards_at(&unread, self.head.at())
+                    .await?;
+                let rows = BTreeMap::new();
+                let view = View {
+                    head: &read,
+                    rules: self.rules,
+                    rows: &rows,
+                    entered: None,
+                };
+                for child in unread {
+                    let shut = BadCard::PassedOver
+                        .judge(closed(&view, &child))?
+                        .unwrap_or(true);
+                    if !shut {
+                        next.push(child.clone());
+                    }
+                    self.grouping.insert(child, shut);
+                }
+            }
+            level = next;
+        }
+        Ok(())
+    }
+
+    /// Reads `card` in `into` from now on, as the write this one lands inside moves it
+    /// there. This write writes nothing for that move.
+    ///
+    /// # Errors
+    /// A card this write's view does not hold, or a malformed one.
+    pub(crate) fn moved_outside(&mut self, card: &NodeId, into: &str) -> Result<(), WorkError> {
+        let read = self.head.node(card)?;
+        let from = read.column.clone().unwrap_or_default();
+        self.moves.insert(
+            card.clone(),
+            Entered {
+                read,
+                from,
+                into: into.to_owned(),
+                outside: true,
+                with_ticket: false,
+            },
+        );
+        Ok(())
+    }
+
+    /// Hands every agent with work on a card this write moves what it does next under
+    /// `cause`, by the rule every event uses.
+    ///
+    /// # Errors
+    /// As [`Self::hand_over`].
+    pub(crate) fn hand_over_moved(&mut self, cause: &mut Cause) -> Result<(), WorkError> {
+        let rows = self.assignments()?;
+        let mut held = Vec::new();
+        self.holders_of_moved(&rows, &mut held);
         for who in held {
             self.hand_over(&who, cause)?;
         }
         Ok(())
+    }
+
+    /// The node of the column this write moves cards into, read now, when it moves any: the
+    /// write lands with it, so a removal of that column refuses the write. `None` for a
+    /// write that moves no card, which then waits on no column.
+    ///
+    /// # Errors
+    /// [`WorkError::ColumnGoing`] while a removal is taking that column; a stored name no
+    /// write could have made; a malformed row or storage failure.
+    pub(crate) async fn target_guard(&self) -> Result<Option<ColumnGuard>, WorkError> {
+        let Some(entered) = self.moves.values().find(|entered| !entered.outside) else {
+            return Ok(None);
+        };
+        let declared = self.rules.columns.declared()?;
+        let guard = self.graph.column_guard(&entered.into, &declared).await?;
+        Ok(Some(guard))
     }
 
     /// Hands over what `who`'s report of `id`, already placed in this write in a
@@ -1237,7 +1680,7 @@ impl<'a> QueueWrite<'a> {
     /// finished `id`. `source` is the report's own version, which each line names.
     /// Answers the cause of the release, for [`Self::hand_over_stopped`] to run
     /// once every report of this write is placed and followed.
-    pub(crate) fn follow_report(
+    pub(crate) async fn follow_report(
         &mut self,
         id: &NodeId,
         who: &str,
@@ -1251,7 +1694,7 @@ impl<'a> QueueWrite<'a> {
         }
         let mut freed = Cause::new(QueueTrigger::Released, who, Some(source));
         if means == QueueStateMeans::Finished {
-            self.release(id, &mut freed)?;
+            self.release(id, &mut freed).await?;
         }
         Ok(freed)
     }
@@ -1259,6 +1702,10 @@ impl<'a> QueueWrite<'a> {
     /// Every row this write changed that is already on the board, as its
     /// old and new versions, with what goes with them. A row new with this
     /// write is its caller's to create.
+    ///
+    /// Each card the write moves is among them, written as the queue's own name, with its
+    /// change line, sent to no one. The caller lands them beside
+    /// [`Self::target_guard`]'s node.
     pub(crate) fn into_parts(self) -> Result<WriteParts, WorkError> {
         let mut revisions = Vec::new();
         for id in &self.touched {
@@ -1266,19 +1713,61 @@ impl<'a> QueueWrite<'a> {
                 revisions.push((self.head.node(id)?, self.row(id)?));
             }
         }
-        Ok((revisions, self.riders))
+        let mut riders = self.riders;
+        let (queue, columns) = (self.rules.queue, self.rules.columns);
+        for (card, entered) in self
+            .moves
+            .into_iter()
+            .filter(|(_, entered)| !entered.outside)
+        {
+            let writer = Author::new(queue.writes_as.as_str())?;
+            let mut next = entered.read.clone();
+            next.column = Some(entered.into.clone());
+            next.author = writer.clone();
+            next.uuid = Uuid::new_v4();
+            revisions.push((entered.read, next));
+            let (from, into) = (columns.shown(&entered.from), columns.shown(&entered.into));
+            let line = ChangeLine {
+                author: writer,
+                body: if entered.with_ticket {
+                    format!("Moved from {from} to {into}: its ticket moved to {into}.")
+                } else {
+                    format!("Moved from {from} to {into}: nothing it waits on is open.")
+                },
+                change: BoardChange::Moved {
+                    from: entered.from,
+                    to: entered.into,
+                    position: None,
+                    revealed: false,
+                    concealed: false,
+                },
+                to: Vec::new(),
+            };
+            riders.push(self.graph.change_rider(&card, line)?);
+        }
+        Ok((revisions, riders))
     }
 
-    /// Lands this write, answering each assignment it handed over.
+    /// Lands this write, answering each assignment it handed over. A write that moves a
+    /// card lands with the node of the column it moves into.
     async fn land(self) -> Result<Vec<Assignment>, WorkError> {
         let graph = self.graph;
         let mut offered = Vec::new();
         for id in &self.offered {
             offered.push(assignment_of(self.row(id)?)?);
         }
+        let guard = self.target_guard().await?;
+        let writer = Author::new(self.rules.queue.writes_as.as_str())?;
         let (revisions, riders) = self.into_parts()?;
         if !revisions.is_empty() || !riders.is_empty() {
-            graph.land_revisions(revisions, riders, None, None).await?;
+            graph
+                .land_revisions(
+                    revisions,
+                    riders,
+                    None,
+                    guard.as_ref().map(|guard| (guard, &writer)),
+                )
+                .await?;
         }
         Ok(offered)
     }
@@ -1302,6 +1791,7 @@ impl WorkGraph {
                 head: &head,
                 rules,
                 rows: &rows,
+                entered: None,
             },
             who,
             BadCard::Fails,
@@ -1327,6 +1817,7 @@ impl WorkGraph {
             head: &head,
             rules,
             rows: &rows,
+            entered: None,
         };
         let current = who
             .iter()
@@ -1378,6 +1869,8 @@ impl WorkGraph {
     }
 
     /// [`queue_view`](Self::queue_view) over `stored`, the rows the caller read at `at`.
+    /// It holds the edge above each card it holds, at any depth, as
+    /// [`narrow_head_up`](Self::narrow_head_up) says.
     pub(crate) async fn queue_view_of(
         &self,
         stored: Vec<hylla_model::Node>,
@@ -1392,7 +1885,7 @@ impl WorkGraph {
                 facts.extend(row.record.offer.map(|offer| offer.line));
             }
         }
-        self.narrow_head(stored, facts.into_iter().collect(), at)
+        self.narrow_head_up(stored, facts.into_iter().collect(), at)
             .await
     }
 
@@ -1672,9 +2165,26 @@ impl WorkGraph {
         by: &str,
         rules: QueueRules<'_>,
     ) -> Result<Vec<Assignment>, WorkError> {
+        self.queue_released_moving(blocker, by, rules, true).await
+    }
+
+    /// As [`Self::queue_released`], moving a card only when `moves` holds. `moves` is
+    /// false for an event that did not itself release `blocker`, such as an archive or a
+    /// move between columns that release nothing: what it frees was freed before, so a card
+    /// a person moved since then stays where he put it.
+    ///
+    /// # Errors
+    /// As [`Self::queue_released`].
+    pub(crate) async fn queue_released_moving(
+        &self,
+        blocker: &NodeId,
+        by: &str,
+        rules: QueueRules<'_>,
+        moves: bool,
+    ) -> Result<Vec<Assignment>, WorkError> {
         let retry = WriteRetry::new(self.lock);
         loop {
-            match self.queue_released_once(blocker, by, rules).await {
+            match self.queue_released_once(blocker, by, rules, moves).await {
                 Err(WorkError::Drift { .. }) if retry.again() => {}
                 other => return other,
             }
@@ -1686,6 +2196,7 @@ impl WorkGraph {
         blocker: &NodeId,
         by: &str,
         rules: QueueRules<'_>,
+        moves: bool,
     ) -> Result<Vec<Assignment>, WorkError> {
         rules.check_writes_for_agents()?;
         // A row waiting on a duty on `blocker` is reached through that duty's own row,
@@ -1706,6 +2217,7 @@ impl WorkGraph {
         }
         let head = self.queue_view(std::slice::from_ref(blocker)).await?;
         let (mut write, unreadable) = QueueWrite::of_readable_rows(self, &head, rules);
+        write.may_move = moves;
         write.settle()?;
         let source = if head.ids_contains(blocker) {
             Some(QueueEventSource {
@@ -1716,7 +2228,7 @@ impl WorkGraph {
             None
         };
         let mut cause = Cause::new(QueueTrigger::Released, rules.names.current(by), source);
-        write.release(blocker, &mut cause)?;
+        write.release(blocker, &mut cause).await?;
         write.hand_over_stopped(&mut cause)?;
         let offered = write.land().await?;
         unreadable.into_iter().next().map_or(Ok(offered), Err)
@@ -1819,7 +2331,7 @@ impl WorkGraph {
         write.settle()?;
         let mut cause = Cause::new(QueueTrigger::Released, rules.names.current(by), None);
         for node in closed.iter().chain(&done.ended) {
-            write.release(node, &mut cause)?;
+            write.release(node, &mut cause).await?;
         }
         write.hand_over_stopped(&mut cause)?;
         write.land().await?;
@@ -1962,6 +2474,7 @@ impl WorkGraph {
                 head: &head,
                 rules,
                 rows: &rows,
+                entered: None,
             };
             may_report(&view, who, &record, to)?;
         }
@@ -1982,7 +2495,7 @@ impl WorkGraph {
 
         let mut write = QueueWrite::new(self, &head, rules)?;
         write.place(next);
-        let mut freed = write.follow_report(id, &current, to.means, source)?;
+        let mut freed = write.follow_report(id, &current, to.means, source).await?;
         write.hand_over_stopped(&mut freed)?;
         if let Some(after_read) = after_read {
             after_read().await;
@@ -2062,6 +2575,9 @@ impl WorkGraph {
             })?;
         let head = self.queue_view(&[]).await?;
         let mut write = QueueWrite::new(self, &head, rules)?;
+        // The move's own write lands no other card: the queue's write after it moves what
+        // these finishes free.
+        write.may_move = false;
         let rows = assignments_in(&head)?;
         let mine: Vec<&Assignment> = rows
             .values()
@@ -2074,6 +2590,7 @@ impl WorkGraph {
             head: &head,
             rules,
             rows: &rows,
+            entered: None,
         };
         for row in &mine {
             may_report(&view, by, &row.record, finished)
@@ -2105,7 +2622,11 @@ impl WorkGraph {
         let mut freed = None;
         for source in sources {
             let id = source.node.clone();
-            freed = Some(write.follow_report(&id, &held, QueueStateMeans::Finished, source)?);
+            freed = Some(
+                write
+                    .follow_report(&id, &held, QueueStateMeans::Finished, source)
+                    .await?,
+            );
         }
         if let Some(freed) = &mut freed {
             write.hand_over_stopped(freed)?;
@@ -2116,6 +2637,150 @@ impl WorkGraph {
             finished,
         }))
     }
+
+    /// Whether a move of `card` would have moved a card had the queue's declared column been
+    /// sound, for its warning: with `frees`, a row waiting to start waits on the card or on a
+    /// duty on it; with `starts`, a row waiting to start stands on a card under it, at any
+    /// depth, read at `at`, one read of edges per level. A row that cannot be read is passed
+    /// over. A read that fails answers `true`: the warning is said when in doubt.
+    pub(crate) async fn move_would_start_work(
+        &self,
+        card: &NodeId,
+        queue: &BoardQueue,
+        (frees, starts): (bool, bool),
+        at: hylla_model::Snapshot,
+    ) -> bool {
+        let read = async {
+            let rows: Vec<Assignment> = self
+                .assignment_rows()
+                .await?
+                .into_iter()
+                .filter_map(Result::ok)
+                .collect();
+            let waiting: Vec<&Assignment> = rows
+                .iter()
+                .filter(|row| {
+                    queue
+                        .state(&row.record.state)
+                        .is_some_and(|state| state.means == QueueStateMeans::Waiting)
+                })
+                .collect();
+            if frees {
+                let duties: Vec<&NodeId> = rows
+                    .iter()
+                    .filter(|row| row.record.card == *card)
+                    .map(|row| &row.id)
+                    .collect();
+                let freed = waiting.iter().any(|row| {
+                    row.record
+                        .blocked_by
+                        .iter()
+                        .any(|blocker| blocker == card || duties.contains(&blocker))
+                });
+                if freed {
+                    return Ok(true);
+                }
+            }
+            if starts && !waiting.is_empty() {
+                let mut seen = BTreeSet::from([card.clone()]);
+                let mut level = vec![card.clone()];
+                while !level.is_empty() {
+                    level = self
+                        .cards_under_at(&level, at)
+                        .await?
+                        .into_iter()
+                        .map(|(child, _)| child)
+                        .filter(|child| seen.insert(child.clone()))
+                        .collect();
+                }
+                seen.remove(card);
+                return Ok(waiting.iter().any(|row| seen.contains(&row.record.card)));
+            }
+            Ok::<_, WorkError>(false)
+        };
+        read.await.unwrap_or(true)
+    }
+
+    /// What `by`'s move of `card` into the queue's declared column starts under it: every
+    /// free card under it, at any depth, moves into that column too, as
+    /// [`QueueWrite::enter_children`] says, and every agent with work on a card so moved is
+    /// handed what it does next under the `released` event; the release after the move hands
+    /// over the work on `card` itself. `under` holds the cards directly under `card` at
+    /// `at`, the move's own pin, as [`Self::cards_under_at`] reads them; the cards below
+    /// those are read at `at` too, one read of edges per level. The rows, and the edges they
+    /// are judged by, are read fresh. `None` when no card under it moves, and with no read
+    /// when `under` is empty or the queue moves no card, declares a column that takes no
+    /// card ([`QueueRules::moves_into_fault`], which the move's outcome warns of), or hands
+    /// out nothing on a release.
+    /// Nothing is written: the move lands the parts in its own write. A row that cannot be
+    /// read is passed over, and the release after the move names it.
+    ///
+    /// # Errors
+    /// [`WorkError::BadAssignment`] for a person's sight; a malformed row of what the rule
+    /// reads; storage failure.
+    pub(crate) async fn enter_on_move(
+        &self,
+        card: &NodeId,
+        under: &[(NodeId, NodeId)],
+        by: &str,
+        at: hylla_model::Snapshot,
+        rules: QueueRules<'_>,
+    ) -> Result<Option<MoveEntry>, WorkError> {
+        let Some(into) = rules.queue.moves_into.as_deref() else {
+            return Ok(None);
+        };
+        if under.is_empty()
+            || rules.moves_into_fault().is_some()
+            || !rules.queue.triggers.contains(&QueueTrigger::Released)
+        {
+            return Ok(None);
+        }
+        rules.check_writes_for_agents()?;
+        // Each card with cards under it, so the view holds the edge of every card under
+        // it, with work or not.
+        let mut parents = BTreeSet::new();
+        let mut seen = BTreeSet::from([card.clone()]);
+        let mut under = under.to_vec();
+        loop {
+            let mut level = Vec::new();
+            for (child, parent) in under {
+                parents.insert(parent);
+                if seen.insert(child.clone()) {
+                    level.push(child);
+                }
+            }
+            if level.is_empty() {
+                break;
+            }
+            under = self.cards_under_at(&level, at).await?;
+        }
+        parents.insert(card.clone());
+        let named: Vec<NodeId> = parents.into_iter().collect();
+        let head = self.queue_view(&named).await?;
+        let (mut write, _) = QueueWrite::of_readable_rows(self, &head, rules);
+        write.moved_outside(card, into)?;
+        write.settle()?;
+        let entered = write.enter_children(card)?;
+        if entered.is_empty() {
+            return Ok(None);
+        }
+        let mut cause = Cause::new(QueueTrigger::Released, rules.names.current(by), None);
+        write.hand_over_moved(&mut cause)?;
+        write.hand_over_stopped(&mut cause)?;
+        Ok(Some(MoveEntry {
+            parts: write.into_parts()?,
+            entered,
+        }))
+    }
+}
+
+/// What a card's move into the queue's declared column starts under it, as parts the
+/// move's own write lands.
+pub(crate) struct MoveEntry {
+    /// The moved cards' new versions and what goes with them.
+    pub(crate) parts: WriteParts,
+    /// The cards under it that it moves, in the order they moved.
+    pub(crate) entered: Vec<NodeId>,
 }
 
 /// What a move by a duty's assignee into a releasing column finishes, as
@@ -2189,7 +2854,7 @@ fn cannot_finish(view: &View<'_>, who: &str, row: &Assignment, refused: WorkErro
 mod look_tests {
     use camino::Utf8PathBuf;
     use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-    use hylla_settings::{BoardAliases, shipped_board_queue};
+    use hylla_settings::{BoardAliases, shipped_board_queue, shipped_board_settled};
 
     use super::*;
     use crate::assignment::AssignmentSet;
@@ -2205,6 +2870,8 @@ mod look_tests {
         quiet: BoardQueue,
         sight: Sight,
         names: BoardNames,
+        columns: BoardColumns,
+        settled: BoardSettled,
         limits: WorkLimits,
     }
 
@@ -2213,7 +2880,7 @@ mod look_tests {
     }
 
     fn columns() -> DeclaredColumns {
-        DeclaredColumns::new(["ready", "backlog", "done", "vault"]).expect("columns")
+        DeclaredColumns::new(["ready", "running", "backlog", "done", "vault"]).expect("columns")
     }
 
     impl Look {
@@ -2239,6 +2906,11 @@ mod look_tests {
                     },
                     Vec::new(),
                 ),
+                columns: BoardColumns::new(
+                    ["ready", "running", "backlog", "done", "vault"],
+                    &BTreeSet::new(),
+                ),
+                settled: shipped_board_settled().expect("the seed"),
                 limits: WorkLimits::resolve(&cascade).expect("limits"),
             }
         }
@@ -2248,6 +2920,8 @@ mod look_tests {
                 queue: &self.queue,
                 sight: &self.sight,
                 names: &self.names,
+                columns: &self.columns,
+                settled: &self.settled,
             }
         }
 
@@ -2385,6 +3059,7 @@ mod look_tests {
                 .filter(|node| {
                     node.kind == WorkNodeKind::Comment
                         && node.author.as_str() == self.queue.writes_as
+                        && node.change.is_none()
                 })
                 .collect()
         }
@@ -2421,11 +3096,13 @@ mod look_tests {
                     head: &narrow,
                     rules,
                     rows: &in_narrow,
+                    entered: None,
                 },
                 View {
                     head: &head,
                     rules,
                     rows: &in_head,
+                    entered: None,
                 },
             );
             for row in rows
@@ -2574,7 +3251,10 @@ mod look_tests {
     /// what a settle stops. A question on a private card is seen only through a card no
     /// row names, so this fails on a view that leaves that card out. A session asked for
     /// by an older name, and a row a newer line passed over, each have an answer of their
-    /// own that the two views must both reach, not only agree on.
+    /// own that the two views must both reach, not only agree on. The cards with work under
+    /// each card, which a ticket's move judges, read alike too.
+    /// Red: in `WorkGraph::narrow_head_with`, right after the first `edges_by_ids_at`, add
+    /// `outgoing.retain(|edge| edge.relation_kind.as_deref() != Some("child_of"));`.
     #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn a_queue_view_reads_as_a_head_does_for_every_fact_a_rule_reads() {
@@ -2670,6 +3350,33 @@ mod look_tests {
         let started = l.report("r11", &better_row, QueueStateMeans::Active).await;
         l.report("r11", &started, QueueStateMeans::Finished).await;
 
+        // A ticket with no row: one card under it with work, one without.
+        let ticket = l.card("ticket", "backlog").await;
+        let mut under = Vec::new();
+        for key in ["under-with-work", "under-bare"] {
+            under.push(
+                l.work
+                    .create_card_referencing(
+                        NewCard {
+                            key: key.to_owned(),
+                            author: orch(),
+                            title: key.to_owned(),
+                            column: "backlog".to_owned(),
+                            body: "body".to_owned(),
+                            to: Vec::new(),
+                        },
+                        &columns(),
+                        &l.limits,
+                        Vec::new(),
+                        &[],
+                        Some(&ticket.id),
+                    )
+                    .await
+                    .expect("card"),
+            );
+        }
+        l.row(&under[0], "r13", Vec::new()).await;
+
         // Each told, then one card moved away and one deleted with no release, so a
         // settle stops both. Last, since any queue write settles them itself.
         let told_card = l.ready_card("told-then-moved").await;
@@ -2707,11 +3414,13 @@ mod look_tests {
                 head: &view,
                 rules,
                 rows: &on_view,
+                entered: None,
             },
             View {
                 head: &head,
                 rules,
                 rows: &on_head,
+                entered: None,
             },
         );
         assert!(
@@ -2741,6 +3450,25 @@ mod look_tests {
                     "{blocker}"
                 );
             }
+        }
+        // The cards with work under each card, which a ticket's move judges.
+        let row_cards: BTreeSet<NodeId> = on_head
+            .values()
+            .map(|row| row.record.card.clone())
+            .collect();
+        let with_work = |over: &WorkHead, card: &NodeId| -> Vec<NodeId> {
+            over.sources_into(card, WorkEdgeKind::ChildOf)
+                .into_iter()
+                .filter(|child| row_cards.contains(child))
+                .collect()
+        };
+        assert_eq!(
+            with_work(&head, &ticket.id),
+            vec![under[0].id.clone()],
+            "control: a card with work is under the ticket"
+        );
+        for card in head.ids_of(WorkNodeKind::Card) {
+            assert_eq!(with_work(&view, &card), with_work(&head, &card), "{card}");
         }
         let settled = |over: &WorkHead| {
             let (mut write, _) = QueueWrite::of_readable_rows(&l.work, over, rules);
@@ -2778,6 +3506,7 @@ mod look_tests {
                 head: over,
                 rules,
                 rows,
+                entered: None,
             };
             assert_eq!(
                 l.work
@@ -3380,5 +4109,39 @@ mod look_tests {
         ));
         assert!(BadCard::Fails.judge(unreadable()).is_err());
         assert!(BadCard::Fails.judge(refused()).is_err());
+    }
+
+    /// The version of `running`'s own node, which a write moving a card into it lands with.
+    async fn running_node(l: &Look) -> Option<Uuid> {
+        l.work
+            .read_column_guard("running")
+            .await
+            .expect("the column's node")
+            .read
+            .map(|(node, _)| node.uuid)
+    }
+
+    /// A write that moves no card lands with no column's node, so a card entering that
+    /// column meanwhile cannot refuse it: a finish that frees a row on a card in Running
+    /// leaves Running's node as it was.
+    /// Red: in `QueueWrite::target_guard`, take the column from `self.target()` in place of the
+    /// first entry of `self.moves`.
+    #[tokio::test]
+    async fn a_write_that_moves_no_card_lands_with_no_column_node() {
+        let l = Look::new().await;
+        let a = l.ready_card("a").await;
+        let b = l.card("b", "running").await;
+        let duty = l.row(&a, "a1", Vec::new()).await;
+        l.row(&b, "b1", vec![duty.id.clone()]).await;
+        let started = l.report("a1", &duty, QueueStateMeans::Active).await;
+        let before = running_node(&l).await;
+
+        l.report("a1", &started, QueueStateMeans::Finished).await;
+        assert_eq!(running_node(&l).await, before);
+        assert_eq!(
+            l.work.node(&b.id).await.expect("the card").uuid,
+            b.uuid,
+            "control: the card did not move"
+        );
     }
 }
