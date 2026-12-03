@@ -168,8 +168,7 @@ impl Shared {
         let plan = match assess_claim(self, inner, &meta, false) {
             Ok(plan) => plan,
             Err(why) => {
-                let attest = attest_only(self, inner, &meta);
-                self.leftover_failed(inner, id, "refused", &why, attest);
+                self.refused(inner, &meta, &why);
                 return;
             }
         };
@@ -305,8 +304,7 @@ impl Shared {
         let plan = match assess(self, inner, &meta, false) {
             Ok(plan) => plan,
             Err(why) => {
-                let attest = attest_only(self, inner, &meta);
-                self.leftover_failed(inner, id, "refused", &why, attest);
+                self.refused(inner, &meta, &why);
                 return;
             }
         };
@@ -357,6 +355,17 @@ impl Shared {
         }
     }
 
+    /// Audits that the plain proof refused run `meta`'s claim with `why`. A cause only the attested
+    /// reconcile lifts is audited in its own words, from the one reading that marks it so: the hold
+    /// or output file can change between the proof's reads, and a mark from one reading on the
+    /// words of another would leave that cause with no line of its own.
+    fn refused(&self, inner: &mut Inner, meta: &Meta, why: &str) {
+        match attest_only(self, inner, meta) {
+            Some(attest) => self.leftover_failed(inner, meta.id, "refused", &attest, true),
+            None => self.leftover_failed(inner, meta.id, "refused", why, false),
+        }
+    }
+
     /// Audits that a tick's check of leftover run `id` failed at `step` with `why`, the first
     /// time only; the run stays a candidate, so a cause that passes lets a later tick free it. A
     /// cause only the attested reconcile lifts (`attest`) gets its own line once, even after an
@@ -385,23 +394,22 @@ fn started_without_hold(shared: &Shared, inner: &Inner, meta: &Meta) -> bool {
         .is_some_and(|kept| without_hold_file(shared, meta.id, kept).is_some())
 }
 
-/// Whether no reading can complete the proof of run `meta`'s claim, so only the attested
-/// reconcile frees it: the run was started with no hold file and its kept reason has no older
-/// proof, or its output or hold file is not shown to be the one its child got.
-pub(super) fn attest_only(shared: &Shared, inner: &Inner, meta: &Meta) -> bool {
+/// Why no reading can complete the proof of run `meta`'s claim, so only the attested reconcile
+/// frees it: the run was started with no hold file and its kept reason has no older proof, or its
+/// output or hold file is not shown to be the one its child got. `None` otherwise.
+pub(super) fn attest_only(shared: &Shared, inner: &Inner, meta: &Meta) -> Option<String> {
     let output = inner.store.output_path(meta.id);
-    kept_of(inner, meta, &output).is_some_and(|kept| {
-        matches!(
-            rest_of_proof(shared, meta.id, kept),
-            Err(super::console::Short::Attest(_))
-        )
-    })
+    let kept = kept_of(inner, meta, &output)?;
+    match rest_of_proof(shared, meta.id, kept) {
+        Err(super::console::Short::Attest(why)) => Some(why),
+        _ => None,
+    }
 }
 
 /// Whether the tick may still free run `meta`'s claim on its own: its plain proof applies, and no
 /// reading refuses that proof for good ([`attest_only`]).
 pub(super) fn tick_may_free(shared: &Shared, inner: &Inner, meta: &Meta) -> bool {
-    proof_of(shared, inner, meta).is_some() && !attest_only(shared, inner, meta)
+    proof_of(shared, inner, meta).is_some() && attest_only(shared, inner, meta).is_none()
 }
 
 /// Takes run `id` out of the runs whose output the tick reads, which lifts its holder's refusal.

@@ -557,6 +557,8 @@ pub(super) struct ProcState {
     pub(super) outputs: OutputProbe,
     /// How a run's hold file reads.
     pub(super) holds: HoldProbe,
+    /// How many times a hold file was read.
+    pub(super) hold_reads: usize,
 }
 
 /// How the stand-in table reads a run's output file.
@@ -583,6 +585,9 @@ pub(super) enum HoldProbe {
     Fails(String),
     /// The real probe of the file's lock.
     Real,
+    /// The next `held` reads give held, and every later one fails with `then`: a hold file
+    /// replaced between two reads.
+    HeldThenFails { held: usize, then: String },
 }
 
 impl Processes for FakeProcesses {
@@ -612,12 +617,24 @@ impl Processes for FakeProcesses {
     }
 
     fn hold_free(&self, path: &Path) -> std::result::Result<bool, String> {
-        let holds = self.state.lock().unwrap().holds.clone();
+        let holds = {
+            let mut state = self.state.lock().unwrap();
+            state.hold_reads += 1;
+            match &mut state.holds {
+                HoldProbe::HeldThenFails { held, .. } if *held > 0 => {
+                    *held -= 1;
+                    HoldProbe::Held
+                }
+                HoldProbe::HeldThenFails { then, .. } => HoldProbe::Fails(then.clone()),
+                holds => holds.clone(),
+            }
+        };
         match holds {
             HoldProbe::Free => Ok(true),
             HoldProbe::Held => Ok(false),
             HoldProbe::Fails(e) => Err(e),
             HoldProbe::Real => crate::heavy_queue::command_runner::hold_free_at(path),
+            HoldProbe::HeldThenFails { .. } => unreachable!("read as held or failed above"),
         }
     }
 
