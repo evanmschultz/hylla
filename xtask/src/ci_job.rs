@@ -10865,9 +10865,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// Whether `gap`, the source between two literals, carries the path on: closing brackets
+    /// and one `.join(`. Anything else ends the path, so a literal after it (a message, a path a
+    /// later statement builds) is never joined on.
+    fn joins(gap: &str) -> bool {
+        let gap: String = gap.chars().filter(|c| !c.is_whitespace()).collect();
+        gap.trim_start_matches(')') == ".join("
+    }
+
     /// Reads that leave their crate: `include_str!`/`include_bytes!`/`include!` literals resolved
-    /// against the file, `env!("CARGO_MANIFEST_DIR")` joined with the statement's literals, and
-    /// any other `../` literal resolved against the crate (a test's cwd).
+    /// against the file, `env!("CARGO_MANIFEST_DIR")` joined with the literals of its `.join(`
+    /// chain, and any other `../` literal resolved against the crate (a test's cwd).
     pub(crate) fn out_of_tree_reads(
         root: &Path,
         crate_dirs: &BTreeSet<String>,
@@ -10896,14 +10904,15 @@ pub(crate) mod tests {
                         candidates.push((*pos, file_dir.join(lit), true));
                     } else if lit == "CARGO_MANIFEST_DIR" && t.ends_with("env!(") {
                         consumed.insert(k);
-                        let stmt_end = src[*pos..].find(';').map_or(src.len(), |e| pos + e);
                         let mut joined = crate_rel.to_path_buf();
+                        let mut end = pos + lit.len() + 2;
                         for (m, (p2, seg)) in lits.iter().enumerate().skip(k + 1) {
-                            if *p2 >= stmt_end {
+                            if !joins(&src[end..*p2]) {
                                 break;
                             }
                             consumed.insert(m);
                             joined.push(seg.trim_start_matches('/'));
+                            end = p2 + seg.len() + 2;
                         }
                         candidates.push((*pos, joined, false));
                     }
@@ -10958,6 +10967,50 @@ pub(crate) mod tests {
                 r.at,
                 r.target
             );
+        }
+    }
+
+    /// A path built from `CARGO_MANIFEST_DIR` takes the literals of its `.join(` chain and no
+    /// others: a tail expression with no `;` ends where the chain ends, never at the next `;`.
+    #[test]
+    fn a_manifest_dir_path_takes_only_its_join_chain() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "a tail expression, then a statement that names a folder",
+                "fn root() -> PathBuf {\n    Path::new(env!(\"CARGO_MANIFEST_DIR\"))\n        .join(\"../..\")\n        .canonicalize()\n        .expect(\"repository root\")\n}\nfn f() { g(\"crates\"); }\n",
+                &[""],
+            ),
+            (
+                "one statement",
+                "let p = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../b/seed.json\");",
+                &["crates/b/seed.json"],
+            ),
+            (
+                "a chain a variable ends",
+                "let p = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../b\").join(name).join(\"x.json\");",
+                &["crates/b"],
+            ),
+            (
+                "a message after the path",
+                "read(Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../b/x.json\")).expect(\"the x\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "an argument after the crate's own folder",
+                "open(Path::new(env!(\"CARGO_MANIFEST_DIR\")), \"../changed\");",
+                &["crates/changed"],
+            ),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("crates/a/src")).unwrap();
+        let dirs = BTreeSet::from(["crates/a/".to_owned()]);
+        for (name, src, want) in cases {
+            std::fs::write(tmp.path().join("crates/a/src/lib.rs"), src).unwrap();
+            let got: Vec<String> = out_of_tree_reads(tmp.path(), &dirs)
+                .into_iter()
+                .map(|r| r.target)
+                .collect();
+            assert_eq!(got, *want, "{name}");
         }
     }
 

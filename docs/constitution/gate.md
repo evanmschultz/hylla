@@ -572,8 +572,10 @@ and runs only what it selects.
   workspace doctest run would build every crate's doctests for one change. `cargo test --doc -p`
   instead builds the reached libraries under their own feature set.
 - **Held to the source:** `every_read_out_of_a_package_is_routed_to_its_reader` scans every
-  package for reads out of its own directory and fails when a change to one would not reach the
-  reader. `the_recipe_asks_the_map_about_exactly_its_tiers` holds this recipe to the map's tiers.
+  package for reads out of its own directory, of a file or a whole folder, and fails when a change
+  to one would not reach the reader. A read the map leaves unrouted is named there, with why, in
+  `UNROUTED_READS`. `the_recipe_asks_the_map_about_exactly_its_tiers` holds this recipe to the
+  map's tiers.
 - **What it cannot see:** a read built from a path the scan cannot resolve, and a front-end test's
   `fs` read, which `vitest related` does not follow. The rules route the ones in the tree today.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.

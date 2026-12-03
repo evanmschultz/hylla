@@ -1183,6 +1183,13 @@ pub const VITEST_READS: &[(&str, &str)] = &[
         "app/src/features/flow/flowColors.test.ts",
         "app/src/features/flow/flow.css",
     ),
+    // The phone bundle the bundle check builds starts at this entry, which the check imports
+    // nowhere: its page, `app/mobile.html`, and the Vite config are app files the whole suite
+    // runs for.
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/mobile/main.tsx",
+    ),
     (
         "app/src/mobile/phoneInputs.test.ts",
         "app/src/mobile/phoneInputs.css",
@@ -2627,7 +2634,6 @@ fn force(why: String, everything: &mut Option<String>) {
 }
 
 type Reads = [(&'static str, &'static str)];
-
 /// The workspace package named `name`, for a name the root lock or manifest reached.
 fn workspace_package(pkgs: &Packages, name: &str) -> Option<usize> {
     pkgs.0
@@ -6144,7 +6150,10 @@ GATE_FLAKES=/owned/flakes
     struct ScannedRead {
         reader: usize,
         at: String,
+        /// A file, or a folder with its trailing `/`.
         target: String,
+        /// The tracked files a change to which changes what the read sees.
+        files: Vec<String>,
         compiled: bool,
         /// Seen only by the reader's own tests: in its `tests/` or after its first `#[cfg(test)]`.
         test_only: bool,
@@ -6158,15 +6167,11 @@ GATE_FLAKES=/owned/flakes
             seen += 1;
             let i = r.reader;
             let p = &pkgs.0[i];
-            let plan = plan_with(
-                pkgs,
-                std::slice::from_ref(&r.target),
-                table,
-                &RootDelta::unknown("not compared"),
-                None,
-                Target::Local,
-            );
-            if plan.everything.is_some() {
+            let file = r.at.rsplit_once(':').unwrap().0;
+            if UNROUTED_READS
+                .iter()
+                .any(|(f, t, _)| *f == file && *t == r.target)
+            {
                 continue;
             }
             if p.dir == "xtask/" {
@@ -6181,15 +6186,26 @@ GATE_FLAKES=/owned/flakes
             // A test-only read reaches the reader alone; anything else, and every compiled-in
             // read, reaches its dependents too.
             let test_only = r.test_only && !r.compiled;
-            let ok = if test_only {
-                plan.reached.contains(&i)
-            } else {
-                pkgs.dependents_closure(&BTreeSet::from([i]))
-                    .is_subset(&plan.reached)
+            let routed = |file: &String| {
+                let plan = plan_with(
+                    pkgs,
+                    std::slice::from_ref(file),
+                    table,
+                    &RootDelta::unknown("not compared"),
+                    None,
+                    Target::Local,
+                );
+                plan.everything.is_some()
+                    || if test_only {
+                        plan.reached.contains(&i)
+                    } else {
+                        pkgs.dependents_closure(&BTreeSet::from([i]))
+                            .is_subset(&plan.reached)
+                    }
             };
-            if !ok {
+            if let Some(file) = r.files.iter().find(|f| !routed(f)) {
                 problems.push(format!(
-                    "{} ({}) reads {}, and a change to it does not select {}",
+                    "{} ({}) reads {}, and a change to {} does not select {}",
                     r.at,
                     if test_only {
                         "in its tests"
@@ -6197,6 +6213,7 @@ GATE_FLAKES=/owned/flakes
                         "for its dependents too"
                     },
                     r.target,
+                    if *file == r.target { "it" } else { file },
                     p.name
                 ));
             }
@@ -6204,8 +6221,13 @@ GATE_FLAKES=/owned/flakes
         (seen, problems)
     }
 
-    /// Every read out of a package that names a tracked file, found in source.
+    /// Every read out of a package that names a tracked file or a folder that holds one, found in
+    /// source, less the literals `NOT_READS` names.
     fn scanned_reads(pkgs: &Packages) -> Vec<ScannedRead> {
+        scanned_reads_less(pkgs, NOT_READS)
+    }
+
+    fn scanned_reads_less(pkgs: &Packages, not_reads: &[(&str, &str, &str)]) -> Vec<ScannedRead> {
         let root = root();
         let tracked: BTreeSet<String> = ci_job::git(&root, &["ls-files"])
             .unwrap()
@@ -6213,6 +6235,19 @@ GATE_FLAKES=/owned/flakes
             .lines()
             .map(str::to_owned)
             .collect();
+        // Each folder that holds a tracked file, with its trailing `/`: a test that walks one reads
+        // every file under it.
+        let folders: BTreeSet<String> = tracked
+            .iter()
+            .flat_map(|f| f.match_indices('/').map(move |(at, _)| f[..=at].to_owned()))
+            .collect();
+        let under = |folder: &str| -> Vec<String> {
+            tracked
+                .iter()
+                .filter(|f| f.starts_with(folder))
+                .cloned()
+                .collect()
+        };
         let line_of = |src: &str, pos: usize| src[..pos].matches('\n').count() + 1;
         let mut out = Vec::new();
         for (i, p) in pkgs.0.iter().enumerate() {
@@ -6229,20 +6264,37 @@ GATE_FLAKES=/owned/flakes
                 .filter(|(_, t, _)| root.join(t).is_dir())
                 .map(|(at, _, _)| at.split(':').next().unwrap().to_owned())
                 .collect();
+            for (_, target, _) in &mut reads {
+                if folders.contains(&format!("{target}/")) {
+                    target.push('/');
+                }
+            }
             for file in &wide {
                 let src = std::fs::read_to_string(root.join(file)).unwrap();
                 for (pos, lit) in ci_job::tests::string_literals(&src) {
-                    if tracked.contains(&lit) && !lit.starts_with(&p.dir) {
-                        reads.push((format!("{file}:{}", line_of(&src, pos)), lit, false));
+                    let folder = format!("{}/", lit.trim_end_matches('/'));
+                    let target = if tracked.contains(&lit) {
+                        lit
+                    } else if folders.contains(&folder) {
+                        folder
+                    } else {
+                        continue;
+                    };
+                    if !target.starts_with(&p.dir) {
+                        reads.push((format!("{file}:{}", line_of(&src, pos)), target, false));
                     }
                 }
             }
             for (at, target, compiled) in reads {
-                if !tracked.contains(&target) {
+                let files = if folders.contains(&target) {
+                    under(&target)
+                } else if tracked.contains(&target) {
+                    vec![target.clone()]
+                } else {
                     continue;
-                }
+                };
                 let (file, line) = at.rsplit_once(':').unwrap();
-                if NOT_READS.iter().any(|(f, t, _)| *f == file && *t == target) {
+                if not_reads.iter().any(|(f, t, _)| *f == file && *t == target) {
                     continue;
                 }
                 let src = std::fs::read_to_string(root.join(file)).unwrap();
@@ -6254,6 +6306,7 @@ GATE_FLAKES=/owned/flakes
                     reader: i,
                     at,
                     target,
+                    files,
                     compiled,
                     test_only,
                 });
@@ -6262,8 +6315,30 @@ GATE_FLAKES=/owned/flakes
         out
     }
 
-    /// Literals the scan finds that name a tracked file the source never reads from the tree.
+    /// Literals the scan finds that name a tracked file or folder the source never reads from the
+    /// tree.
     const NOT_READS: &[(&str, &str, &str)] = &[
+        (
+            "crates/hylla-ingest/src/surfaces/lockfile.rs",
+            "app/src-tauri/",
+            "a folder the tests make in a temp repository",
+        ),
+        (
+            "crates/hylla-harness/src/rundir.rs",
+            "crates/hylla-mcp/",
+            "a dependency path the test looks for in its own manifest",
+        ),
+        (
+            "app/src-tauri/src/modules/pty/daemon.rs",
+            "app/",
+            "the bytes a test writes into a stand-in program file",
+        ),
+        (
+            "mobile/src-tauri/src/markup_contract.rs",
+            "app/",
+            "the folder the phone's contract spec runs vitest in: the spec, its imports and \
+             vitest's config select this crate through the contract map",
+        ),
         (
             "crates/hylla-ingest/src/surfaces/lockfile.rs",
             "app/src-tauri/Cargo.lock",
@@ -6280,6 +6355,100 @@ GATE_FLAKES=/owned/flakes
             "a file the tests write into a temp repository",
         ),
     ];
+
+    /// Reads the scan finds that the map does not route to their reader, each with why. Each is a
+    /// hole in the gate, held here so that a new one cannot join it unnamed.
+    const UNROUTED_READS: &[(&str, &str, &str)] = &[
+        (
+            "app/src-tauri/tests/it/shipped_commands.rs",
+            "app/src/",
+            SHIPPED_COMMANDS_WALK,
+        ),
+        (
+            "crates/hylla-work/tests/it/board_open_sites.rs",
+            "crates/",
+            OPEN_SITES_WALK,
+        ),
+        (
+            "crates/hylla-work/tests/it/board_open_sites.rs",
+            "app/src-tauri/src/",
+            OPEN_SITES_WALK,
+        ),
+        (
+            "crates/hylla-work/tests/it/board_open_sites.rs",
+            "mobile/src-tauri/src/",
+            OPEN_SITES_WALK,
+        ),
+        (
+            "crates/hylla-work/tests/it/board_open_sites.rs",
+            "xtask/src/",
+            OPEN_SITES_WALK,
+        ),
+        (
+            "crates/hylla-work/tests/it/board_open_sites.rs",
+            "crates/hylla-cli/src/cmd/common.rs",
+            OPEN_SITES_WALK,
+        ),
+        (
+            "crates/hylla-work/tests/it/board_open_sites.rs",
+            "crates/hylla-fe-api/src/bin/devserver.rs",
+            OPEN_SITES_WALK,
+        ),
+        (
+            "crates/hylla-work/tests/it/board_open_sites.rs",
+            "app/src-tauri/src/hylla.rs",
+            OPEN_SITES_WALK,
+        ),
+        (
+            "crates/hylla-ingest/tests/it/self_ingest_declaration.rs",
+            "app/src-tauri/",
+            SELF_INGEST_WALK,
+        ),
+        (
+            "crates/hylla-ingest/tests/it/self_ingest_declaration.rs",
+            "mobile/src-tauri/",
+            SELF_INGEST_WALK,
+        ),
+        (
+            "crates/hylla-ingest/tests/it/self_ingest_declaration.rs",
+            "mobile/src-tauri/gen/",
+            SELF_INGEST_WALK,
+        ),
+        (
+            "crates/hylla-ingest/tests/it/self_ingest_declaration.rs",
+            "mobile/src-tauri/plugins/hylla-markup/permissions/autogenerated/",
+            SELF_INGEST_WALK,
+        ),
+        (
+            "crates/hylla-ingest/tests/it/self_ingest_declaration.rs",
+            "mobile/src-tauri/plugins/hylla-markup/permissions/schemas/",
+            SELF_INGEST_WALK,
+        ),
+    ];
+    const SHIPPED_COMMANDS_WALK: &str = "the desktop's shipped-command lock walks the front end for \
+        the commands it invokes; routed, every front-end change would run the desktop crate's tests";
+    const OPEN_SITES_WALK: &str = "the board's open-site guard walks every crate's source and the \
+        three shells' source; routed, every crate, shell and xtask change would run hylla-work's \
+        tests, and a Tauri-only or xtask-only change would no longer skip the workspace tiers";
+    const SELF_INGEST_WALK: &str = "the self-ingest test ingests the repository itself; routed, \
+        every change to either app crate would run hylla-ingest's tests";
+
+    /// Every `NOT_READS` and `UNROUTED_READS` row is a literal the scan finds: a row it no longer
+    /// finds would excuse a read written there later.
+    #[test]
+    fn every_not_reads_row_is_a_literal_the_scan_sees() {
+        let pkgs = real();
+        let seen: BTreeSet<(String, String)> = scanned_reads_less(&pkgs, &[])
+            .into_iter()
+            .map(|r| (r.at.rsplit_once(':').unwrap().0.to_owned(), r.target))
+            .collect();
+        for (file, target, _) in NOT_READS.iter().chain(UNROUTED_READS) {
+            assert!(
+                seen.contains(&((*file).to_owned(), (*target).to_owned())),
+                "({file}, {target}) is no literal the scan sees: drop the row"
+            );
+        }
+    }
 
     /// One map: every `ci-job` job is either selected by the map or named as not selected, never
     /// both, and every tier either selects a job or is named as local only. A job or a tier
@@ -7693,9 +7862,34 @@ GATE_FLAKES=/owned/flakes
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+        // `(reader, entry, page)`: a build the reader runs starts at the entry, which the page the
+        // reader names by path loads, so no literal names the entry itself.
+        const BUILT_FROM: &[(&str, &str, &str)] = &[(
+            "app/src/mobile/MobileApp.test.tsx",
+            "app/src/mobile/main.tsx",
+            "app/mobile.html",
+        )];
+        for (r, t, page) in BUILT_FROM {
+            assert!(
+                VITEST_READS.contains(&(*r, *t)),
+                "({r}, {t}) is no VITEST_READS row"
+            );
+            assert!(
+                seen.contains(&((*r).to_owned(), (*page).to_owned())),
+                "{r} reads no {page}"
+            );
+            let loads = format!("\"/{}\"", t.trim_start_matches("app/"));
+            assert!(
+                std::fs::read_to_string(root().join(page))
+                    .unwrap()
+                    .contains(&loads),
+                "{page} loads no {loads}"
+            );
+        }
         for (r, t) in VITEST_READS
             .iter()
             .copied()
+            .filter(|(r, t)| !BUILT_FROM.iter().any(|(br, bt, _)| br == r && bt == t))
             .chain(NOT_APP_READS.iter().map(|(r, t, _)| (*r, *t)))
         {
             assert!(
@@ -7719,6 +7913,7 @@ GATE_FLAKES=/owned/flakes
         let flow = "app/src/features/flow/flowColors.test.ts";
         let readable = "app/src/styles/readable.test.ts";
         let shadcn = "app/src/styles/shadcnVendored.test.ts";
+        let phone = "app/src/mobile/MobileApp.test.tsx";
         let touch = APP_SRC_WALKERS[0];
         // (changed file, the app tests it runs, the app tests it does not, whether it reaches the
         // desktop crate when that is what the case is about). A workspace crate reaches the desktop
@@ -7776,6 +7971,10 @@ GATE_FLAKES=/owned/flakes
                 &[flow],
                 None,
             ),
+            // The phone bundle check builds from the entry, its page and the Vite config.
+            ("app/src/mobile/main.tsx", &[phone, touch], &[client], None),
+            ("app/mobile.html", &[phone], &[], None),
+            ("app/vite.config.ts", &[phone], &[], None),
             (
                 "app/src/features/kanban/BoardColumns.tsx",
                 APP_SRC_WALKERS,
