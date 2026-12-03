@@ -19,8 +19,8 @@
 //! way nothing is written and the caller keeps the writer's text.
 //!
 //! Four limits are stated, not refused:
-//! - A lock that cannot be read (no sessions folder, given or on disk, a
-//!   folder that cannot be verified, a platform with no answer, a failed read)
+//! - A lock that cannot be read (no sessions folder given, a folder that is there
+//!   and cannot be opened or verified, a platform with no answer, a failed read)
 //!   refuses nothing: the message is stored and the sender is told
 //!   [`crate::NOT_READ_NOTE`].
 //! - An agent whose serve is pinned to a card takes no lock, so a pinned agent that has ended can still be messaged, and one that runs under a name whose lock file an earlier serve left is refused; card "launch-19-limit-a-pinned-agent-that-has-ended-can-still-be-messaged-2026-11-25".

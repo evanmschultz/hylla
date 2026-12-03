@@ -203,20 +203,13 @@ describe.skipIf(!declared)("the real desktop app's markup commands", () => {
       ],
     };
     // No board session runs beside this app, so its data folder has no
-    // board-sessions folder: the app cannot read who holds the names the
-    // comment goes to, stores it, and says so. The fake tells nothing.
+    // board-sessions folder: a folder that is not there means nobody holds any
+    // name, so the comment is stored with no note, and the reply has no
+    // `not_held` (the fake tells nothing either).
     expect(
       await wd.invoke("hylla_card_comment", { request }),
       "the comment linking the copy",
-    ).toEqual({
-      ok: {
-        ...(fake.comment(request) as Record<string, unknown>),
-        not_held: {
-          names: [],
-          note: "Hylla could not check who holds these names now; the message is stored",
-        },
-      },
-    });
+    ).toEqual({ ok: fake.comment(request) });
     expect(existsSync(at)).toBe(true);
     const read = (await wd.invoke("hylla_kanban_card", { cardId })) as {
       ok: {

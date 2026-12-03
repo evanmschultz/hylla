@@ -908,6 +908,7 @@ mod tests {
             enum Want {
                 Exactly(NameLock),
                 Unread,
+                OpenDirectoryFault,
             }
             type Make = fn(&Path) -> std::path::PathBuf;
             let open_failed = |code| {
@@ -975,7 +976,7 @@ mod tests {
                     "a dangling symlink in its place",
                     dangling,
                     &["orch"],
-                    open_failed(libc::ENOTDIR),
+                    Want::OpenDirectoryFault,
                 ),
                 (
                     "a symlink to a folder in its place",
@@ -994,6 +995,16 @@ mod tests {
                     Want::Unread => {
                         assert!(matches!(seen, NameLock::Unread(_)), "{case}: {seen:?}");
                     }
+                    Want::OpenDirectoryFault => assert!(
+                        matches!(
+                            seen,
+                            NameLock::Unread(HolderUnknown::Io {
+                                operation: "open directory",
+                                ..
+                            })
+                        ),
+                        "{case}: {seen:?}"
+                    ),
                 }
                 assert_eq!(entries(root.path()), before, "{case}: the read made a file");
             }
@@ -1015,11 +1026,19 @@ mod tests {
             let root = tempfile::tempdir().expect("owned root");
             let dir = root.path().join("board-sessions");
             std::fs::create_dir(&dir).expect("folder");
+            // Restores the mode when dropped, so a panic cannot leave a folder the
+            // test cannot remove.
+            struct Restore(std::path::PathBuf);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ =
+                        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+            let _restore = Restore(dir.clone());
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))
                 .expect("deny the folder");
             let seen = name_lock_read(&dir, &spellings(&["orch"]));
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                .expect("let the temp folder be removed");
             assert_eq!(
                 seen,
                 NameLock::Unread(HolderUnknown::Io {
