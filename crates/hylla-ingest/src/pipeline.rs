@@ -9920,8 +9920,13 @@ mod tests {
             "caller" => "b",
             _ => "c",
         };
+        unit_in(artifact, &format!("rust/src/{file}.rs"), name)
+    }
+
+    /// The id of the function `name` declared at the top of `file`.
+    fn unit_in(artifact: &ArtifactRef, file: &str, name: &str) -> NodeId {
         hylla_model::NodeIdBuilder::new(artifact)
-            .segment(format!("rust/src/{file}.rs"))
+            .segment(file)
             .segment(name)
             .build()
     }
@@ -9933,18 +9938,44 @@ mod tests {
     async fn ingested_again_after(
         edits: &[(&str, String)],
     ) -> (SqliteStorage, Scope, ArtifactRef, BTreeMap<String, Node>) {
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        let mut tree: Vec<(&str, String)> = OWN_BYTES_TREE
+        let tree: Vec<(&str, String)> = OWN_BYTES_TREE
             .iter()
             .map(|(path, body)| (*path, (*body).to_owned()))
             .collect();
+        ingested_twice(
+            tree,
+            &[("user", "shared"), ("caller", "user")],
+            &[
+                ("rust/src/lib.rs", "shared"),
+                ("rust/src/a.rs", "user"),
+                ("rust/src/b.rs", "caller"),
+                ("rust/src/c.rs", "lone"),
+            ],
+            edits,
+        )
+        .await
+    }
+
+    /// Ingests `tree` at snapshot 1 with a warm scripted server answering
+    /// the `declared` calls, summarises each of the `units` (file, function),
+    /// replaces the files `edits` name, and ingests again at snapshot 2 with
+    /// the same server. Every declared call between two units must be an
+    /// edge after the first ingest. Returns the store, its scope, the
+    /// artifact and each unit's open row after the first ingest, by name.
+    async fn ingested_twice(
+        mut tree: Vec<(&str, String)>,
+        declared: &[(&str, &str)],
+        units: &[(&str, &str)],
+        edits: &[(&str, String)],
+    ) -> (SqliteStorage, Scope, ArtifactRef, BTreeMap<String, Node>) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
         let commit = |tree: &[(&str, String)]| {
             let files: Vec<(&str, &str)> = tree.iter().map(|(p, b)| (*p, b.as_str())).collect();
             commit_files(&root, &files);
         };
         commit(&tree);
-        let server = warm_rust_server(&[&calls(&[("user", "shared"), ("caller", "user")])]);
+        let server = warm_rust_server(&[&calls(declared)]);
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/own-bytes", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -9973,18 +10004,19 @@ mod tests {
             .expect("first ingest");
         let found: BTreeSet<(String, String)> =
             call_edges(&storage, &artifact).await.into_iter().collect();
-        for (from, to) in [("user", "shared"), ("caller", "user")] {
+        let is_unit = |name: &str| units.iter().any(|(_, unit)| *unit == name);
+        for (from, to) in declared.iter().filter(|(f, t)| is_unit(f) && is_unit(t)) {
             assert!(
-                found.contains(&(from.to_owned(), to.to_owned())),
+                found.contains(&((*from).to_owned(), (*to).to_owned())),
                 "the fixture needs {from} -> {to}: {found:?}"
             );
         }
         let mut first = BTreeMap::new();
-        for name in ["shared", "user", "caller", "lone"] {
-            let id = own_bytes_unit(&artifact, name);
+        for (file, name) in units {
+            let id = unit_in(&artifact, file, name);
             summarize(&storage, &scope, &id, &format!("about {name}")).await;
             first.insert(
-                name.to_owned(),
+                (*name).to_owned(),
                 storage.get_node(&scope, &id).await.expect("open row"),
             );
         }
@@ -10124,6 +10156,128 @@ mod tests {
         assert_eq!(
             caller.enrichment.as_ref().map(|e| e.summary.as_str()),
             Some("about caller")
+        );
+    }
+
+    /// The verifier's case through the shipped parser: the doc comment above
+    /// `shared`'s attribute edited. Its span starts at `pub fn`, below both,
+    /// yet what it says changed: it and both its dependants owe new
+    /// summaries, and `lone` does not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_doc_edited_above_an_attribute_restates_the_item_and_its_dependants() {
+        let lib = |doc: &str| {
+            OWN_BYTES_TREE[1].1.replace(
+                "pub fn shared",
+                &format!("/// {doc}\n#[must_use]\npub fn shared"),
+            )
+        };
+        let tree: Vec<(&str, String)> = OWN_BYTES_TREE
+            .iter()
+            .map(|(path, body)| (*path, (*body).to_owned()))
+            .map(|(path, body)| {
+                (
+                    path,
+                    if path == "rust/src/lib.rs" {
+                        lib("Old")
+                    } else {
+                        body
+                    },
+                )
+            })
+            .collect();
+        let (storage, scope, artifact, _) = ingested_twice(
+            tree,
+            &[("user", "shared"), ("caller", "user")],
+            &[
+                ("rust/src/lib.rs", "shared"),
+                ("rust/src/a.rs", "user"),
+                ("rust/src/b.rs", "caller"),
+                ("rust/src/c.rs", "lone"),
+            ],
+            &[("rust/src/lib.rs", lib("New"))],
+        )
+        .await;
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        for name in ["shared", "user", "caller"] {
+            let row = open_row(&storage, &scope, &artifact, name).await;
+            assert_eq!(row.version.snapshot_start, at(2), "{name} owes a new row");
+            assert_eq!(row.enrichment, None, "{name}'s summary read the old doc");
+        }
+        let lone = open_row(&storage, &scope, &artifact, "lone").await;
+        assert_eq!(
+            lone.version.snapshot_start,
+            at(1),
+            "nothing lone needs changed"
+        );
+    }
+
+    /// `use serde_json::to_string` becomes `use toml::to_string` above an
+    /// unchanged `save`: the function it calls lies outside the graph (an
+    /// ignored `vendor` folder), and now in another file. No byte of `save`
+    /// moved, yet what it calls did: it owes a new summary, and `lone` does
+    /// not. The calls pass sets each node's external calls before the
+    /// carry-over reads them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_changed_external_callee_restates_its_caller() {
+        let lib = |krate: &str| {
+            format!(
+                "pub mod c;\n\nuse {krate}::to_string;\n\npub fn save() -> String {{\n    to_string()\n}}\n"
+            )
+        };
+        let vendored =
+            |name: &str| format!("pub fn {name}() -> String {{\n    String::new()\n}}\n");
+        let tree: Vec<(&str, String)> = vec![
+            ("rust/Cargo.toml", OWN_BYTES_TREE[0].1.to_owned()),
+            (".gitignore", "rust/vendor/\n".to_owned()),
+            ("rust/src/lib.rs", lib("serde_json")),
+            ("rust/src/c.rs", OWN_BYTES_TREE[4].1.to_owned()),
+            ("rust/vendor/serde_json.rs", vendored("to_string")),
+            ("rust/vendor/toml.rs", vendored("to_text")),
+        ];
+        let (storage, scope, artifact, first) = ingested_twice(
+            tree,
+            &[("save", "to_string")],
+            &[("rust/src/lib.rs", "save"), ("rust/src/c.rs", "lone")],
+            &[
+                ("rust/src/lib.rs", lib("toml")),
+                ("rust/vendor/serde_json.rs", vendored("to_text")),
+                ("rust/vendor/toml.rs", vendored("to_string")),
+            ],
+        )
+        .await;
+        let called: Vec<&str> = first["save"]
+            .core
+            .external_calls
+            .iter()
+            .map(|call| call.path.as_str())
+            .collect();
+        assert!(
+            called.iter().any(|path| path.ends_with("serde_json.rs")),
+            "the fixture needs save to call out of the graph: {called:?}"
+        );
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        let save = storage
+            .get_node(&scope, &unit_in(&artifact, "rust/src/lib.rs", "save"))
+            .await
+            .expect("open row");
+        assert!(
+            save.core
+                .external_calls
+                .iter()
+                .any(|call| call.path.ends_with("toml.rs")),
+            "{:?}",
+            save.core.external_calls
+        );
+        assert_eq!(save.version.snapshot_start, at(2), "save owes a new row");
+        assert_eq!(save.enrichment, None, "save's summary named the old callee");
+        let lone = storage
+            .get_node(&scope, &unit_in(&artifact, "rust/src/c.rs", "lone"))
+            .await
+            .expect("open row");
+        assert_eq!(
+            lone.version.snapshot_start,
+            at(1),
+            "nothing lone needs changed"
         );
     }
 
