@@ -18,11 +18,28 @@
 //! that notification. It answers an unknown request with a null result and
 //! ends at `exit` or when its input closes.
 //!
+//! Declared NAME-KEYED answers (`--calls`, `--implementations`,
+//! `--resolve`) make the server read the project as a loaded server does:
+//! the files the client opened, and every source file under the workspace root
+//! it was given. A name then resolves to its declaration (a keyword such as
+//! `fn`, `function`, `class` or `trait` before it), in the asked file
+//! first, then in the other files in path order; a name declared nowhere
+//! resolves to itself, and `mod NAME;` to the module's file. A test states
+//! there what the real server answers, beside the assertion that relies on
+//! it. Declared answers are a loaded server's: only a declared reload empties
+//! them. A name in those tables is a bare `NAME` or `PATH#NAME`, PATH relative
+//! to the workspace root.
+//!
+//! `--log PATH` appends one JSON line per message the server reads, in order:
+//! its method, id, document and position.
+//!
 //! `relay` runs PROGRAM, passes both streams through, and sends NOTES after
 //! each message of PROGRAM's that holds TEXT, as gopls says more after its load.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -56,8 +73,25 @@ struct Script {
     /// and the text its asked line must hold (empty: any line).
     refuse_on: String,
     refuse_at: String,
-    /// The error message of that refusal, code -32603.
+    /// The error message of that refusal.
     refuse_with: String,
+    /// The declared name-keyed answers; `None` keeps the server to the opened
+    /// text and its one `caller`.
+    names: Option<Names>,
+    /// The file each message read is logged to; empty logs nothing.
+    log: String,
+}
+
+/// What a loaded server would answer, declared by name.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Names {
+    /// Each caller's callees, in the order the server names them.
+    calls: BTreeMap<String, Vec<String>>,
+    /// Each interface's or trait's implementors.
+    implementations: BTreeMap<String, Vec<String>>,
+    /// A use the server resolves to a declaration other than the first of
+    /// its name: text the asked line holds, and that declaration.
+    resolve: BTreeMap<String, String>,
 }
 
 impl Default for Script {
@@ -73,6 +107,8 @@ impl Default for Script {
             refuse_on: String::new(),
             refuse_at: String::new(),
             refuse_with: "needed [compiler-tool] missing".to_owned(),
+            names: None,
+            log: String::new(),
         }
     }
 }
@@ -116,7 +152,28 @@ const OPTIONS: &[(&str, Setter)] = &[
         s.refuse_with = v;
         Ok(())
     }),
+    ("--calls", |s, v| {
+        table(&v).map(|t| s.names.get_or_insert_default().calls = t)
+    }),
+    ("--implementations", |s, v| {
+        table(&v).map(|t| s.names.get_or_insert_default().implementations = t)
+    }),
+    ("--resolve", |s, v| {
+        serde_json::from_str(&v)
+            .map(|t| s.names.get_or_insert_default().resolve = t)
+            .map_err(|e| format!("{v:?} is no JSON object of strings: {e}"))
+    }),
+    ("--log", |s, v| {
+        s.log = v;
+        Ok(())
+    }),
 ];
+
+/// A JSON object naming each key's list of names.
+fn table(value: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    serde_json::from_str(value)
+        .map_err(|e| format!("{value:?} is no JSON object of name lists: {e}"))
+}
 
 fn millis(value: &str) -> Result<Duration, String> {
     value
@@ -166,12 +223,15 @@ struct State {
     loaded: bool,
     reloading: bool,
     reports_status: bool,
+    /// The workspace root `initialize` named, as a path.
+    root: Option<PathBuf>,
 }
 
 struct Server {
     script: Script,
     state: Mutex<State>,
     out: Mutex<Box<dyn Write + Send>>,
+    log: Option<Mutex<File>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -187,18 +247,40 @@ impl Server {
             .filter(|p| truthy(p))
             .cloned()
             .unwrap_or_else(|| json!({}));
+        if let Some(log) = &self.log {
+            let line = json!({
+                "method": method,
+                "id": msg.get("id"),
+                "uri": params.pointer("/textDocument/uri").or_else(|| params.pointer("/item/uri")),
+                "position": params.get("position"),
+            });
+            writeln!(lock(log), "{line}")?;
+        }
         if method == Some("exit") {
             return Ok(false);
         }
         if method == Some("initialize") {
-            lock(&self.state).reports_status = params
+            let mut state = lock(&self.state);
+            state.reports_status = params
                 .pointer("/capabilities/experimental/serverStatusNotification")
                 .is_some_and(truthy);
+            state.root = params["rootUri"].as_str().map(|uri| uri_path(uri).into());
         }
         if method == Some(self.script.load_on.as_str()) && !lock(&self.state).loading {
             lock(&self.state).loading = true;
             let server = Arc::clone(self);
             thread::spawn(move || server.load());
+        }
+        let closed = matches!(
+            method,
+            Some("textDocument/didClose" | "textDocument/didChange")
+        );
+        if closed && self.script.names.is_some() {
+            // Read from the workspace again until it is opened anew: a test
+            // writes each change to disk, and this server applies no edit.
+            if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
+                lock(&self.state).docs.remove(uri);
+            }
         }
         if method == Some("textDocument/didOpen") {
             let doc = &params["textDocument"];
@@ -223,21 +305,27 @@ impl Server {
             let error = json!({"code": -32603, "message": self.script.refuse_with});
             self.write(&json!({"jsonrpc": "2.0", "id": id, "error": error}))?;
         } else if method != Some(self.script.mute.as_str()) {
-            let result = self.answer(method, &params);
-            self.write(&json!({"jsonrpc": "2.0", "id": id, "result": result}))?;
+            let reply = match self.answer(method, &params) {
+                Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                // A declared answer the project cannot hold: said loudly, so the
+                // test that declared it fails naming it.
+                Err(message) => json!({"jsonrpc": "2.0", "id": id,
+                                       "error": {"code": -32603, "message": message}}),
+            };
+            self.write(&reply)?;
         }
         Ok(true)
     }
 
-    fn answer(self: &Arc<Self>, method: Option<&str>, params: &Value) -> Value {
+    fn answer(self: &Arc<Self>, method: Option<&str>, params: &Value) -> Result<Value, String> {
         if method == Some("initialize") {
-            return json!({"capabilities": {
+            return Ok(json!({"capabilities": {
                 "definitionProvider": true,
                 "callHierarchyProvider": true,
                 "implementationProvider": true,
                 "typeHierarchyProvider": true,
                 "hoverProvider": true,
-            }});
+            }}));
         }
         let reloads = !self.script.reload.is_zero();
         let starts_reload = {
@@ -270,13 +358,19 @@ impl Server {
         let text = state.docs.get(uri).map_or("", String::as_str);
         let line = position(params, "line");
         let character = position(params, "character");
-        match method {
+        if let Some(names) = &self.script.names {
+            if method == Some("textDocument/prepareCallHierarchy") && reloads && !state.loaded {
+                return Ok(json!([]));
+            }
+            return Project::read(&state).answer(names, method, params);
+        }
+        Ok(match method {
             Some("textDocument/definition") => {
                 json!([{"uri": uri, "range": span(line, character, character)}])
             }
             Some("textDocument/prepareCallHierarchy") => {
                 if reloads && !state.loaded {
-                    return json!([]);
+                    return Ok(json!([]));
                 }
                 let name = name_at(text, line, character).unwrap_or_default();
                 json!(
@@ -296,7 +390,7 @@ impl Server {
                 }
             }
             _ => Value::Null,
-        }
+        })
     }
 
     /// The declared load: said not quiescent, then quiescent once it ends,
@@ -406,22 +500,8 @@ fn declaration(text: &str, uri: &str, name: &str) -> Option<Value> {
 
 /// The word touching `character` on `line` of `text`.
 fn name_at(text: &str, line: u64, character: u64) -> Option<String> {
-    let line: Vec<char> = text
-        .split('\n')
-        .nth(usize::try_from(line).ok()?)?
-        .chars()
-        .collect();
-    let character = usize::try_from(character).ok()?;
-    let word = |c: &char| c.is_alphanumeric() || *c == '_';
-    let mut start = 0;
-    while start < line.len() {
-        let end = start + line[start..].iter().take_while(|c| word(c)).count();
-        if end > start && start <= character && character <= end {
-            return Some(line[start..end].iter().collect());
-        }
-        start = end.max(start + 1);
-    }
-    None
+    let line = text.split('\n').nth(usize::try_from(line).ok()?)?;
+    word_at(line, usize::try_from(character).ok()?).map(|(_, word)| word)
 }
 
 /// `caller`'s one outgoing call: the first `callee()` outside a declaration.
@@ -434,6 +514,421 @@ fn outgoing(text: &str, uri: &str) -> Value {
         }
     }
     json!([])
+}
+
+/// The words before a name that make it a declaration.
+const KEYWORDS: &[&str] = &[
+    "fn",
+    "function",
+    "func",
+    "class",
+    "interface",
+    "trait",
+    "struct",
+    "enum",
+    "type",
+    "mod",
+];
+
+/// The source files a project walk reads, by extension.
+const SOURCE: &[&str] = &["rs", "ts", "tsx", "js", "go"];
+
+/// One declaration's name, where it stands.
+#[derive(Debug, Clone, PartialEq)]
+struct Decl {
+    uri: String,
+    line: usize,
+    start: usize,
+    name: String,
+}
+
+impl Decl {
+    fn name_span(&self) -> Value {
+        span(
+            self.line,
+            self.start,
+            self.start + self.name.chars().count(),
+        )
+    }
+}
+
+/// The project as a loaded server reads it: every source file under the
+/// workspace root and every document the client opened, the opened text
+/// winning, by URI.
+struct Project {
+    root: Option<PathBuf>,
+    files: BTreeMap<String, String>,
+}
+
+impl Project {
+    fn read(state: &State) -> Self {
+        let mut files = BTreeMap::new();
+        if let Some(root) = &state.root {
+            walk(root, &mut files);
+        }
+        for (uri, text) in &state.docs {
+            files.insert(uri.clone(), text.clone());
+        }
+        Self {
+            root: state.root.clone(),
+            files,
+        }
+    }
+
+    fn text(&self, uri: &str) -> &str {
+        self.files.get(uri).map_or("", String::as_str)
+    }
+
+    /// `uri`'s path relative to the workspace root.
+    fn relative(&self, uri: &str) -> String {
+        let path = PathBuf::from(uri_path(uri));
+        self.root
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The first declaration of `name` in `uri`.
+    fn declared_in(&self, uri: &str, name: &str) -> Option<Decl> {
+        self.text(uri)
+            .split('\n')
+            .enumerate()
+            .find_map(|(line, text)| {
+                words(text)
+                    .find(|(start, word)| word == name && is_declaration(text, *start))
+                    .map(|(start, _)| Decl {
+                        uri: uri.to_owned(),
+                        line,
+                        start,
+                        name: name.to_owned(),
+                    })
+            })
+    }
+
+    /// The declaration `spec` names: `PATH#NAME` in that file, or a bare
+    /// `NAME` in `near` first, then in the other files in path order.
+    fn locate(&self, spec: &str, near: &str) -> Option<Decl> {
+        if let Some((path, name)) = spec.split_once('#') {
+            let uri = self.files.keys().find(|uri| self.relative(uri) == path)?;
+            return self.declared_in(uri, name);
+        }
+        self.declared_in(near, spec).or_else(|| {
+            self.files
+                .keys()
+                .filter(|uri| *uri != near)
+                .find_map(|uri| self.declared_in(uri, spec))
+        })
+    }
+
+    /// What the name at `line`:`character` of `uri` resolves to: a declared
+    /// use first, then a declaration standing there, then the first
+    /// declaration of the name, else the name itself.
+    fn resolve(&self, names: &Names, uri: &str, line: u64, character: u64) -> Option<Decl> {
+        let line = usize::try_from(line).ok()?;
+        let text = self.text(uri).split('\n').nth(line)?;
+        let (start, word) = word_at(text, usize::try_from(character).ok()?)?;
+        let declared_use = names
+            .resolve
+            .iter()
+            .filter(|(at, spec)| text.contains(at.as_str()) && spec_name(spec) == word)
+            .find_map(|(_, spec)| self.locate(spec, uri));
+        let here = Decl {
+            uri: uri.to_owned(),
+            line,
+            start,
+            name: word.clone(),
+        };
+        if let Some(found) = declared_use {
+            return Some(found);
+        }
+        if is_declaration(text, start) {
+            return Some(here);
+        }
+        Some(self.locate(&word, uri).unwrap_or(here))
+    }
+
+    /// The file `mod NAME;` at `line`:`character` of `uri` declares, as Rust
+    /// finds it: beside a crate root or `mod.rs`, else in the folder named
+    /// after the declaring file.
+    fn module_file(&self, uri: &str, line: u64, character: u64) -> Option<String> {
+        let text = self
+            .text(uri)
+            .split('\n')
+            .nth(usize::try_from(line).ok()?)?;
+        let (start, word) = word_at(text, usize::try_from(character).ok()?)?;
+        let before: String = text.chars().take(start).collect();
+        let after: String = text.chars().skip(start + word.chars().count()).collect();
+        if !before.trim_end().ends_with("mod") || !after.trim_start().starts_with(';') {
+            return None;
+        }
+        let path = PathBuf::from(uri_path(uri));
+        let dir = path.parent()?;
+        let stem = path.file_stem()?.to_str()?;
+        let base = if matches!(stem, "lib" | "main" | "mod") {
+            dir.to_owned()
+        } else {
+            dir.join(stem)
+        };
+        [
+            base.join(format!("{word}.rs")),
+            base.join(&word).join("mod.rs"),
+        ]
+        .into_iter()
+        .map(|path| file_uri(&path.to_string_lossy()))
+        .find(|uri| self.files.contains_key(uri))
+    }
+
+    /// The declared table's entry for the declaration `decl`: by
+    /// `PATH#NAME` first, then by its bare name.
+    fn entry<'t>(&self, table: &'t BTreeMap<String, Vec<String>>, decl: &Decl) -> &'t [String] {
+        table
+            .get(&format!("{}#{}", self.relative(&decl.uri), decl.name))
+            .or_else(|| table.get(&decl.name))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn item(&self, decl: &Decl) -> Value {
+        let (end_line, end) = extent(self.text(&decl.uri), decl);
+        json!({
+            "name": decl.name,
+            "kind": 12,
+            "uri": decl.uri,
+            "range": {"start": {"line": decl.line, "character": decl.start},
+                      "end": {"line": end_line, "character": end}},
+            "selectionRange": decl.name_span(),
+        })
+    }
+
+    fn answer(&self, names: &Names, method: Option<&str>, params: &Value) -> Result<Value, String> {
+        let uri = params
+            .pointer("/textDocument/uri")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let (line, character) = (position(params, "line"), position(params, "character"));
+        Ok(match method {
+            Some("textDocument/definition") => {
+                if let Some(module) = self.module_file(uri, line, character) {
+                    json!([{"uri": module, "range": span(0, 0, 0)}])
+                } else {
+                    let found = self.resolve(names, uri, line, character);
+                    json!(
+                        found
+                            .map(|d| json!({"uri": d.uri, "range": d.name_span()}))
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                    )
+                }
+            }
+            Some("textDocument/prepareCallHierarchy") => json!(
+                self.resolve(names, uri, line, character)
+                    .map(|d| self.item(&d))
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            ),
+            Some("callHierarchy/outgoingCalls") => self.outgoing(names, &params["item"])?,
+            Some("textDocument/implementation") => {
+                let Some(asked) = self.resolve(names, uri, line, character) else {
+                    return Ok(json!([]));
+                };
+                let mut found = Vec::new();
+                for spec in self.entry(&names.implementations, &asked) {
+                    let at = self.locate(spec, &asked.uri).ok_or_else(|| {
+                        format!(
+                            "the declared implementor {spec} is declared nowhere in the project"
+                        )
+                    })?;
+                    found.push(json!({"uri": at.uri, "range": at.name_span()}));
+                }
+                json!(found)
+            }
+            _ => Value::Null,
+        })
+    }
+
+    /// The declared callees of the caller `item` names, each with every site
+    /// in the caller's own span that calls it.
+    fn outgoing(&self, names: &Names, item: &Value) -> Result<Value, String> {
+        let at = |pointer: &str| {
+            item.pointer(pointer)
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or_default()
+        };
+        let caller = Decl {
+            uri: item["uri"].as_str().unwrap_or_default().to_owned(),
+            line: at("/selectionRange/start/line"),
+            start: at("/selectionRange/start/character"),
+            name: item["name"].as_str().unwrap_or_default().to_owned(),
+        };
+        let (first, last) = (at("/range/start/line"), at("/range/end/line"));
+        let text = self.text(&caller.uri);
+        let mut calls = Vec::new();
+        for spec in self.entry(&names.calls, &caller) {
+            let callee = self.locate(spec, &caller.uri).ok_or_else(|| {
+                format!("the declared callee {spec} is declared nowhere in the project")
+            })?;
+            let (name, len) = (callee.name.as_str(), callee.name.chars().count());
+            let sites: Vec<Value> = text
+                .split('\n')
+                .enumerate()
+                .filter(|(line, _)| (first..=last).contains(line))
+                .flat_map(|(line, text)| {
+                    call_sites(text, name).map(move |start| span(line, start, start + len))
+                })
+                .collect();
+            if sites.is_empty() {
+                return Err(format!(
+                    "the declared callee {spec} is never called inside {}",
+                    caller.name
+                ));
+            }
+            calls.push(json!({"to": self.item(&callee), "fromRanges": sites}));
+        }
+        Ok(json!(calls))
+    }
+}
+
+/// Every source file under `dir`, by URI; hidden folders and build output
+/// are not the project's.
+fn walk(dir: &Path, files: &mut BTreeMap<String, String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if path.is_dir() {
+            if !name.starts_with('.') && name != "target" && name != "node_modules" {
+                walk(&path, files);
+            }
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| SOURCE.contains(&e))
+            && let Ok(text) = std::fs::read_to_string(&path)
+        {
+            files.insert(file_uri(&path.to_string_lossy()), text);
+        }
+    }
+}
+
+/// The name a `PATH#NAME` or bare `NAME` spec names.
+fn spec_name(spec: &str) -> &str {
+    spec.rsplit_once('#').map_or(spec, |(_, name)| name)
+}
+
+/// Each word of `line` and the character column it starts at.
+fn words(line: &str) -> impl Iterator<Item = (usize, String)> + '_ {
+    let chars: Vec<char> = line.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < chars.len() && !word(chars[at]) {
+            at += 1;
+        }
+        let start = at;
+        while at < chars.len() && word(chars[at]) {
+            at += 1;
+        }
+        (at > start).then(|| (start, chars[start..at].iter().collect()))
+    })
+}
+
+/// The word touching `character` on `line`, and its start.
+fn word_at(line: &str, character: usize) -> Option<(usize, String)> {
+    words(line).find(|(start, word)| (*start..=start + word.chars().count()).contains(&character))
+}
+
+/// Whether the word starting at `start` on `line` follows a declaring
+/// keyword.
+fn is_declaration(line: &str, start: usize) -> bool {
+    let before: String = line.chars().take(start).collect();
+    let Some(spaced) = before.strip_suffix(' ') else {
+        return false;
+    };
+    words(spaced).last().is_some_and(|(at, word)| {
+        at + word.chars().count() == spaced.chars().count() && KEYWORDS.contains(&word.as_str())
+    })
+}
+
+/// Where a declaration ends: after the brace that closes its body, or its
+/// `;` when it has none. A `;` inside brackets, as in `[u8; 4]`, ends nothing.
+fn extent(text: &str, decl: &Decl) -> (usize, usize) {
+    let mut depth = 0_u32;
+    let mut bracket = 0_u32;
+    let after_name = decl.start + decl.name.chars().count();
+    let (mut line, mut column) = (decl.line, after_name);
+    let rest = text
+        .split('\n')
+        .enumerate()
+        .skip(decl.line)
+        .flat_map(|(number, text)| {
+            let skip = if number == decl.line { after_name } else { 0 };
+            text.chars()
+                .enumerate()
+                .skip(skip)
+                .map(move |(at, c)| (number, at, c))
+        });
+    for (number, at, c) in rest {
+        (line, column) = (number, at + 1);
+        match c {
+            ';' if depth == 0 && bracket == 0 => break,
+            '(' | '[' => bracket += 1,
+            ')' | ']' => bracket = bracket.saturating_sub(1),
+            '{' => depth += 1,
+            '}' if depth == 1 => break,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    (line, column)
+}
+
+/// Where `line` calls `name`: each use of the word followed by `(`, its own
+/// declaration aside.
+fn call_sites<'l>(line: &'l str, name: &'l str) -> impl Iterator<Item = usize> + 'l {
+    words(line).filter_map(move |(start, word)| {
+        let after: String = line.chars().skip(start + word.chars().count()).collect();
+        (word == name && after.trim_start().starts_with('(') && !is_declaration(line, start))
+            .then_some(start)
+    })
+}
+
+/// A path as a `file://` URI, escaped as the client escapes it.
+fn file_uri(path: &str) -> String {
+    let mut uri = String::from("file://");
+    for &b in path.as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/$&+,;=:@!'()*".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
+}
+
+/// A `file://` URI's path, unescaped.
+fn uri_path(uri: &str) -> String {
+    let path = uri.strip_prefix("file://").unwrap_or(uri).as_bytes();
+    let mut out = Vec::with_capacity(path.len());
+    let mut at = 0;
+    while at < path.len() {
+        let escaped = (path[at] == b'%')
+            .then(|| path.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        if let Some(byte) = escaped {
+            out.push(byte);
+            at += 3;
+        } else {
+            out.push(path[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `body` framed for the wire.
@@ -469,10 +964,20 @@ fn read_body(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn serve(script: Script, mut input: impl BufRead, out: Box<dyn Write + Send>) -> io::Result<()> {
+    let log = if script.log.is_empty() {
+        None
+    } else {
+        let file = File::options()
+            .create(true)
+            .append(true)
+            .open(&script.log)?;
+        Some(Mutex::new(file))
+    };
     let server = Arc::new(Server {
         script,
         state: Mutex::default(),
         out: Mutex::new(out),
+        log,
     });
     while let Some(body) = read_body(&mut input)? {
         let msg: Value = serde_json::from_slice(&body)?;
@@ -635,6 +1140,35 @@ mod tests {
                     s.refuse_with = "ordinary query failure".to_owned();
                 },
             ),
+            (
+                "name-keyed answers",
+                &[
+                    "0",
+                    "--calls",
+                    r#"{"caller": ["callee", "src/b.rs#g"]}"#,
+                    "--implementations",
+                    r#"{"Shape": ["Square"]}"#,
+                    "--resolve",
+                    r#"{"b::g(": "src/b.rs#g"}"#,
+                ],
+                |s| {
+                    s.names = Some(Names {
+                        calls: [(
+                            "caller".to_owned(),
+                            vec!["callee".to_owned(), "src/b.rs#g".to_owned()],
+                        )]
+                        .into(),
+                        implementations: [("Shape".to_owned(), vec!["Square".to_owned()])].into(),
+                        resolve: [("b::g(".to_owned(), "src/b.rs#g".to_owned())].into(),
+                    });
+                },
+            ),
+            ("one table alone", &["0", "--calls", "{}"], |s| {
+                s.names = Some(Names::default());
+            }),
+            ("request log", &["0", "--log", "/tmp/requests.jsonl"], |s| {
+                s.log = "/tmp/requests.jsonl".to_owned();
+            }),
         ];
         for (name, args, expect) in cases {
             let mut want = Script::default();
@@ -652,6 +1186,18 @@ mod tests {
             (&["0", "--loud", "x"], "unknown option --loud"),
             (&["0", "", "0", "m", "at", "extra"], "one argument too many"),
             (&["0", "--after-load", "[{}]"], "names no method"),
+            (
+                &["0", "--calls", r#"{"a": "b"}"#],
+                "no JSON object of name lists",
+            ),
+            (
+                &["0", "--implementations", "[]"],
+                "no JSON object of name lists",
+            ),
+            (
+                &["0", "--resolve", r#"{"a": 1}"#],
+                "no JSON object of strings",
+            ),
         ];
         for (args, needle) in cases {
             let error = parse(&strings(args)).expect_err(needle);
@@ -704,6 +1250,235 @@ mod tests {
             .collect()
     }
 
+    /// Every message the server writes while it reads `input`, in order.
+    fn replies(script: Script, input: &[u8]) -> Vec<Value> {
+        let out = Shared::default();
+        serve(script, input, Box::new(out.clone())).expect("serves");
+        let written = lock(&out.0).clone();
+        let mut replies = Vec::new();
+        let mut reader = &written[..];
+        while let Some(body) = read_body(&mut reader).expect("framed") {
+            replies.push(serde_json::from_slice::<Value>(&body).expect("json"));
+        }
+        replies
+    }
+
+    /// A Rust and a TypeScript file the client never opens, beside the one it
+    /// does: declared answers read them from the workspace root.
+    const SHAPES_RS: &str = "pub trait Shape {\n    fn area(&self) -> f64;\n}\npub struct Square;\n\
+        impl Shape for Square {\n    fn area(&self) -> f64 {\n        1.0\n    }\n}\n\
+        pub fn area_sum(sides: &[f64]) -> f64 {\n    sides.iter().sum()\n}\n\
+        pub fn wide(v: f64) -> f64 {\n    v\n}\n";
+    const SHAPES_TS: &str = "export interface Shape {\n  area(): number;\n}\n\
+        export class Tile implements Shape {\n  area(): number {\n    return 1;\n  }\n}\n";
+    const LIB_RS: &str = "mod shapes;\nuse shapes::{Shape, area_sum};\npub fn caller() -> f64 {\n    \
+        area_sum(&[1.0]) + helper() + area_sum(&[2.0])\n}\nfn helper() -> f64 {\n    \
+        shapes::wide(1.0)\n}\npub fn wide() -> f64 {\n    0.0\n}\n";
+
+    /// One framed session under declared name-keyed answers, over a project
+    /// of an opened Rust file and two files read from the workspace root: each
+    /// request is answered from the declaration its name resolves to, a
+    /// declared answer the project cannot hold is refused naming it, and the
+    /// log holds every message read, in order.
+    #[test]
+    fn declared_name_keyed_answers_resolve_across_the_project() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = dir.path().to_str().expect("a UTF-8 temp dir").to_owned();
+        std::fs::create_dir(dir.path().join("web")).expect("web dir");
+        std::fs::write(dir.path().join("shapes.rs"), SHAPES_RS).expect("shapes.rs");
+        std::fs::write(dir.path().join("web/shapes.ts"), SHAPES_TS).expect("shapes.ts");
+        let uri = |path: &str| file_uri(&format!("{root}/{path}"));
+        let (lib, shapes, web) = (uri("lib.rs"), uri("shapes.rs"), uri("web/shapes.ts"));
+        let log = dir.path().join("requests.jsonl");
+        let script = parse(&strings(&[
+            "0",
+            "--calls",
+            r#"{"caller": ["area_sum", "helper"], "helper": ["nowhere"]}"#,
+            "--implementations",
+            r#"{"Shape": ["Square"], "web/shapes.ts#Shape": ["Tile"]}"#,
+            "--resolve",
+            r#"{"shapes::wide(": "shapes.rs#wide"}"#,
+            "--log",
+            log.to_str().expect("UTF-8"),
+        ]))
+        .expect("parses");
+        let at = |uri: &str, line: u32, character: u32| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}});
+        let item = |uri: &str,
+                    name: &str,
+                    (line, start): (u32, u32),
+                    (end_line, end): (u32, u32)| {
+            json!({"name": name, "kind": 12, "uri": uri,
+                   "range": {"start": {"line": line, "character": start},
+                             "end": {"line": end_line, "character": end}},
+                   "selectionRange": span(line, start, start + u32::try_from(name.len()).expect("short"))})
+        };
+        let caller = item(&lib, "caller", (2, 7), (4, 1));
+        let helper = item(&lib, "helper", (5, 3), (7, 1));
+        let request = |id: u32, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let input = framed(&[
+            request(
+                1,
+                "initialize",
+                json!({"rootUri": file_uri(&root), "capabilities": {}}),
+            ),
+            json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+            json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                   "params": {"textDocument": {"uri": lib, "text": LIB_RS}}}),
+            request(2, "textDocument/definition", at(&lib, 1, 15)),
+            request(3, "textDocument/definition", at(&lib, 0, 5)),
+            request(4, "textDocument/prepareCallHierarchy", at(&lib, 2, 8)),
+            request(5, "callHierarchy/outgoingCalls", json!({"item": caller})),
+            request(6, "textDocument/prepareCallHierarchy", at(&lib, 6, 13)),
+            request(7, "textDocument/prepareCallHierarchy", at(&lib, 8, 8)),
+            request(8, "textDocument/implementation", at(&shapes, 0, 11)),
+            request(9, "textDocument/implementation", at(&web, 0, 18)),
+            request(10, "textDocument/definition", at(&lib, 3, 5)),
+            request(11, "callHierarchy/outgoingCalls", json!({"item": helper})),
+            request(12, "shutdown", json!(null)),
+            json!({"jsonrpc": "2.0", "method": "exit"}),
+        ]);
+        let replies: Vec<Value> = replies(script, &input)
+            .into_iter()
+            .filter(|reply| reply.get("id").is_some())
+            .collect();
+        let area_sum = item(&shapes, "area_sum", (9, 7), (11, 1));
+        let result = |id: u32, result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
+        let cases: &[(&str, Value)] = &[
+            (
+                "a use resolves into an unopened file",
+                result(2, json!([{"uri": shapes, "range": span(0, 10, 15)}])),
+            ),
+            (
+                "mod NAME; names the module's file",
+                result(3, json!([{"uri": shapes, "range": span(0, 0, 0)}])),
+            ),
+            (
+                "a declaration prepares to itself, with its body's span",
+                result(4, json!([caller])),
+            ),
+            (
+                "each callee with every site in the caller",
+                result(
+                    5,
+                    json!([
+                        {"to": area_sum, "fromRanges": [span(3, 4, 12), span(3, 34, 42)]},
+                        {"to": helper, "fromRanges": [span(3, 23, 29)]},
+                    ]),
+                ),
+            ),
+            (
+                "a declared use resolves where it says",
+                result(6, json!([item(&shapes, "wide", (12, 7), (14, 1))])),
+            ),
+            (
+                "a homonym in the asked file is its own declaration",
+                result(7, json!([item(&lib, "wide", (8, 7), (10, 1))])),
+            ),
+            (
+                "a bare implementor name, Rust",
+                result(8, json!([{"uri": shapes, "range": span(3, 11, 17)}])),
+            ),
+            (
+                "a path-keyed interface, TypeScript",
+                result(9, json!([{"uri": web, "range": span(3, 13, 17)}])),
+            ),
+            (
+                "a call resolves to its declaration",
+                result(10, json!([{"uri": shapes, "range": span(9, 7, 15)}])),
+            ),
+            (
+                "a callee declared nowhere is refused by name",
+                json!({"jsonrpc": "2.0", "id": 11, "error": {
+                "code": -32603, "message": "the declared callee nowhere is declared nowhere in the project"}}),
+            ),
+        ];
+        let by_id = |id: u64| replies.iter().find(|reply| reply["id"] == id).cloned();
+        for (case, want) in cases {
+            assert_eq!(
+                by_id(want["id"].as_u64().expect("id")).as_ref(),
+                Some(want),
+                "{case}"
+            );
+        }
+        let logged: Vec<(Value, Value)> = std::fs::read_to_string(&log)
+            .expect("the log")
+            .lines()
+            .map(|line| {
+                let entry: Value = serde_json::from_str(line).expect("one JSON line");
+                (entry["method"].clone(), entry["id"].clone())
+            })
+            .collect();
+        let mut want = vec![
+            (json!("initialize"), json!(1)),
+            (json!("initialized"), Value::Null),
+            (json!("textDocument/didOpen"), Value::Null),
+        ];
+        want.extend((2..=12).map(|id| (input_method(&input, id), json!(id))));
+        want.push((json!("exit"), Value::Null));
+        assert_eq!(logged, want);
+        let first: Value = serde_json::from_str(
+            std::fs::read_to_string(&log)
+                .expect("the log")
+                .lines()
+                .nth(3)
+                .expect("a line"),
+        )
+        .expect("json");
+        assert_eq!(
+            first,
+            json!({"method": "textDocument/definition", "id": 2, "uri": lib,
+                   "position": {"line": 1, "character": 15}}),
+            "a request's line names its document and position"
+        );
+    }
+
+    /// The method of request `id` in framed `input`.
+    fn input_method(input: &[u8], id: u64) -> Value {
+        let mut reader = input;
+        while let Some(body) = read_body(&mut reader).expect("framed") {
+            let message: Value = serde_json::from_slice(&body).expect("json");
+            if message["id"] == id {
+                return message["method"].clone();
+            }
+        }
+        panic!("no request {id}")
+    }
+
+    /// Declarations in Rust, TypeScript and Go are found by the keyword before
+    /// their name; a use, a field or a word after another word is not one.
+    #[test]
+    fn a_declaration_is_a_name_after_its_keyword() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("pub fn area_sum(sides: &[f64])", "area_sum", true),
+            ("pub(crate) struct Square;", "Square", true),
+            ("export function wide(seed: number)", "wide", true),
+            ("  class Tile0 implements Shape {", "Tile0", true),
+            ("  class Tile0 implements Shape {", "Shape", false),
+            ("export interface Shape {", "Shape", true),
+            ("func Total(sides []int) int {", "Total", true),
+            ("mod shapes;", "shapes", true),
+            ("    total += area_sum(&[1.0]);", "area_sum", false),
+            ("fn  spaced()", "spaced", false),
+            ("use shapes::area_sum;", "area_sum", false),
+        ];
+        for (line, name, want) in cases {
+            let start = words(line)
+                .find(|(_, word)| word == name)
+                .map(|(start, _)| start)
+                .expect("the name is on the line");
+            assert_eq!(is_declaration(line, start), *want, "{line:?} {name}");
+        }
+        assert_eq!(
+            call_sites(
+                "let a = area_sum(&[x]) + area_sum (&[y]) + area_summed();",
+                "area_sum"
+            )
+            .collect::<Vec<_>>(),
+            [8, 25]
+        );
+        assert_eq!(uri_path(&file_uri("/tmp/a b/ü.rs")), "/tmp/a b/ü.rs");
+    }
+
     /// One framed session: every request is answered in order from the
     /// opened text, the muted one never, the refused one with its error, a
     /// notification never, and nothing after `exit`. No load is asked for, so
@@ -739,14 +1514,7 @@ mod tests {
             "callee()",
         ]))
         .expect("parses");
-        let out = Shared::default();
-        serve(script, &input[..], Box::new(out.clone())).expect("serves");
-        let written = lock(&out.0).clone();
-        let mut replies = Vec::new();
-        let mut reader = &written[..];
-        while let Some(body) = read_body(&mut reader).expect("framed") {
-            replies.push(serde_json::from_slice::<Value>(&body).expect("json"));
-        }
+        let replies = replies(script, &input);
         let callee = span(4, 7, 13);
         assert_eq!(
             replies,
@@ -764,6 +1532,47 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 7, "result": null}),
             ]
         );
+    }
+
+    /// Where each declaration ends, each case named: the brace closing its
+    /// body, or its own `;`, never a `;` inside its signature's brackets.
+    #[test]
+    fn a_declaration_ends_at_its_body_or_its_own_semicolon() {
+        let cases: &[(&str, &str, &str, (usize, usize))] = &[
+            ("a body", "fn f() {\n    1\n}\n", "f", (2, 1)),
+            ("a nested body", "fn f() {\n    {}\n}\n", "f", (2, 1)),
+            ("no body", "mod shapes;\n", "shapes", (0, 11)),
+            (
+                "an array type",
+                "fn f(a: [u8; 4]) {\n    a[0]\n}\n",
+                "f",
+                (2, 1),
+            ),
+            (
+                "a call in brackets",
+                "fn f() {\n    g((1, [2; 3]));\n}\n",
+                "f",
+                (2, 1),
+            ),
+        ];
+        for (case, text, name, want) in cases {
+            let (line, start) = text
+                .split('\n')
+                .enumerate()
+                .find_map(|(line, l)| {
+                    words(l)
+                        .find(|(_, word)| word == name)
+                        .map(|(start, _)| (line, start))
+                })
+                .expect("the name is in the text");
+            let decl = Decl {
+                uri: "u".to_owned(),
+                line,
+                start,
+                name: (*name).to_owned(),
+            };
+            assert_eq!(extent(text, &decl), *want, "{case}");
+        }
     }
 
     /// The text lookups, each case named.

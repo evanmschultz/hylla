@@ -287,21 +287,13 @@ test-group = 'deadline'
 filter = '''package(=hylla-ingest) & kind(lib) & (
     test(=lsp::session::tests::real_gopls_initialize_with_declared_time_is_a_healthy_control)
     | test(=lsp::session::tests::shipped_gopls_missing_tool_and_healthy_control)
-    | test(=pipeline::tests::a_call_in_a_nested_piece_narrower_than_no_outer_piece_is_the_nested_one_s)
-    | test(=pipeline::tests::a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary)
-    | test(=pipeline::tests::a_nested_type_straddling_a_cut_implements_from_its_own_node)
     | test(=pipeline::tests::a_once_signal_holds_through_a_later_gopls_message)
-    | test(=pipeline::tests::a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge)
     | test(=pipeline::tests::a_real_server_not_ready_by_the_declared_deadline_refuses_the_ingest)
     | test(=pipeline::tests::a_real_server_ready_by_the_declared_deadline_ingests_the_same_crate)
-    | test(=pipeline::tests::a_served_language_declaring_no_call_hierarchy_kind_refuses)
-    | test(=pipeline::tests::a_served_language_never_asked_for_implements_is_named_in_the_report)
-    | test(=pipeline::tests::a_split_unit_gets_calls_edges_on_every_piece_that_holds_a_call)
     | test(=pipeline::tests::a_warm_server_answers_from_the_new_head_not_the_file_it_held_open)
     | test(=pipeline::tests::call_hierarchy_builds_calls_edges_between_declared_units)
     | test(=pipeline::tests::external_calls_name_in_tree_callees_relative_to_the_artifact_root)
     | test(=pipeline::tests::go_types_are_not_asked_for_calls_and_calls_still_join)
-    | test(=pipeline::tests::unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it)
 )'''
 threads-required = 2
 test-group = 'real-server'
@@ -314,14 +306,6 @@ filter = '''package(=hylla-ingest) & binary(=it) & (
     | test(/^imports_ask_in_batches::/)
     | test(/^re_exports_ask_in_batches::/)
     | test(=reingest_parity::reingest_with_the_filter_matches_one_without)
-)'''
-threads-required = 2
-test-group = 'real-server'
-
-[[profile.default.overrides]]
-filter = '''package(=hylla-ingest) & binary(=it) & (
-    test(=pipeline::retained_caller_reversioned_target_full_route)
-    | test(=pipeline::retained_caller_reversioned_target_update_route)
 )'''
 threads-required = 2
 test-group = 'real-server'
