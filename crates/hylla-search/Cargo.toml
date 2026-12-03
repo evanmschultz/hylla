@@ -11,7 +11,7 @@ authors.workspace = true
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
-# Topological community detection over the weighted projection (DL-309).
+# Topological community detection over the weighted projection.
 mapeq = { path = "../mapeq" }
 tokio = { workspace = true }
 futures = { workspace = true }

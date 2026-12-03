@@ -5,7 +5,9 @@
 //! artifact's recorded checkout joined to the node's locator. That join lives
 //! here, with the check that keeps it inside the checkout, so no client ever
 //! builds a path. The read is one node row by id and one recorded root: no
-//! edge and no scope scan.
+//! edge and no scope scan. The check looks at what the joined path reaches on
+//! disk, so a link inside the checkout cannot lead the editor out of it; it
+//! reads no file and follows no link to its bytes.
 
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
@@ -68,19 +70,23 @@ pub enum NodeSource {
 pub enum NoSourceReason {
     /// The node is not a span of a file: it carries no locator.
     NoLocator,
-    /// The scope has no checkout on this machine: the corpus has none, and an
-    /// artifact has none until it is ingested here.
+    /// The scope has no checkout on this machine: the corpus has none, an
+    /// artifact has none until it is ingested here, and a recorded checkout
+    /// that is a link to nothing is none.
     NoRoot,
-    /// The locator's path is absolute or climbs out of the checkout, so a join
-    /// would name a file outside the artifact.
+    /// The locator's path is absolute or climbs out of the checkout, or a link
+    /// on its way leads out of the checkout or to nothing, so a join would name
+    /// a file outside the artifact.
     OutsideRoot,
 }
 
 /// Where node `id` of `scope` is on this machine, at the scope's head.
 ///
 /// Reads the one node row ([`Storage::get_node`]) and, for a located node of
-/// an artifact, the one recorded root. The corpus answers
-/// [`NoSourceReason::NoRoot`] before any read.
+/// an artifact, the one recorded root. A node with no locator is
+/// [`NoSourceReason::NoLocator`] in any scope; a located corpus node is
+/// [`NoSourceReason::NoRoot`]. A file that is not on disk is still
+/// [`NodeSource::Found`]: the editor says it is missing.
 ///
 /// # Errors
 /// [`SearchError::Storage`] when the node read fails, a missing node
@@ -97,12 +103,12 @@ where
     R: ArtifactRoots + ?Sized,
 {
     let none = |reason| Ok(NodeSource::NoSource { reason });
-    let Scope::Artifact(artifact) = scope else {
-        return none(NoSourceReason::NoRoot);
-    };
     let node = storage.get_node(scope, id).await?;
     let Some(locator) = node.core.locator else {
         return none(NoSourceReason::NoLocator);
+    };
+    let Scope::Artifact(artifact) = scope else {
+        return none(NoSourceReason::NoRoot);
     };
     let Some(relative) = inside_root(locator.file_path.as_std_path()) else {
         return none(NoSourceReason::OutsideRoot);
@@ -119,13 +125,19 @@ where
             format!("the recorded checkout {} is not absolute", root.display()).into(),
         ));
     }
-    let absolute_path = root
-        .join(relative)
-        .into_os_string()
-        .into_string()
-        .map_err(|bad| {
-            SearchError::ArtifactRoot(format!("the recorded checkout {bad:?} is not UTF-8").into())
-        })?;
+    let file = root.join(relative);
+    let Some(real_root) = real_path(&root).await else {
+        return none(NoSourceReason::NoRoot);
+    };
+    if !real_path(&file)
+        .await
+        .is_some_and(|real| real.starts_with(&real_root))
+    {
+        return none(NoSourceReason::OutsideRoot);
+    }
+    let absolute_path = file.into_os_string().into_string().map_err(|bad| {
+        SearchError::ArtifactRoot(format!("the recorded checkout {bad:?} is not UTF-8").into())
+    })?;
     // A span that ends at column 0 holds nothing of its end line, and an
     // editor selects the last line whole.
     let end_line = if locator.end_col == 0 && locator.end_line > locator.start_line {
@@ -154,6 +166,37 @@ fn inside_root(path: &Path) -> Option<PathBuf> {
     (!below.as_os_str().is_empty()).then_some(below)
 }
 
+/// Where `path` is on disk with every link on its way followed: its deepest
+/// part that exists, resolved, with the parts that do not exist joined on.
+///
+/// A missing part cannot be a link, so the resolved form of what exists
+/// decides where the whole path leads. `None` when a part that exists cannot
+/// be resolved (a link to nothing, a loop of links, a folder this user may not
+/// search), since then no one can say where the path leads. Reads metadata
+/// only.
+async fn real_path(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut at = path;
+    loop {
+        match tokio::fs::symlink_metadata(at).await {
+            Ok(_) => break,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                missing.push(at.file_name()?);
+                at = at.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut real = tokio::fs::canonicalize(at).await.ok()?;
+    real.extend(missing.into_iter().rev());
+    Some(real)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -161,6 +204,7 @@ mod tests {
 
     use hylla_model::{
         ChangeSet, HashHex, Locator, Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
+        corpus_concept_namespace,
     };
     use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
@@ -286,6 +330,13 @@ mod tests {
                 Some(locator("/etc/passwd")),
                 no_source(NoSourceReason::OutsideRoot),
             ),
+            // Ingest writes no absolute locator, so even one that names a
+            // file inside the checkout is refused, never opened as it stands.
+            (
+                "absolute_inside_the_checkout",
+                Some(locator("/work/checkout/src/lib.rs")),
+                no_source(NoSourceReason::OutsideRoot),
+            ),
             (
                 "empty",
                 Some(locator("")),
@@ -313,16 +364,55 @@ mod tests {
         assert_eq!(got, no_source(NoSourceReason::NoRoot));
     }
 
-    /// The corpus has no checkout, so it answers before reading anything.
+    /// A corpus node is asked for by its one row: a concept, which is part of
+    /// no file, says so; a corpus node with a file has no checkout to join it
+    /// to.
     #[tokio::test]
-    async fn the_corpus_has_no_root_and_reads_nothing() {
-        let storage = CountingNodeRows::new(store(Vec::new()).await);
-        let id = node("concept", None).core.id;
-        let got = node_source(&storage, &roots(), &Scope::Corpus, &id)
+    async fn a_corpus_node_names_whether_it_has_a_file() {
+        let corpus_node = |name: &str, locator: Option<Locator>| {
+            let mut node = node(name, locator);
+            node.core.id = NodeIdBuilder::new(&corpus_concept_namespace())
+                .segment(name)
+                .build();
+            node.core.scope = Scope::Corpus;
+            node
+        };
+        let cases = [
+            ("concept", None, no_source(NoSourceReason::NoLocator)),
+            (
+                "located",
+                Some(locator("src/lib.rs")),
+                no_source(NoSourceReason::NoRoot),
+            ),
+        ];
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: cases
+                    .iter()
+                    .map(|(n, l, _)| corpus_node(n, l.clone()))
+                    .collect(),
+                edges: Vec::new(),
+            })
             .await
-            .expect("the read answers");
-        assert_eq!(got, no_source(NoSourceReason::NoRoot));
-        assert_eq!(storage.point_reads.load(Ordering::SeqCst), 0);
+            .expect("apply");
+        let storage = CountingNodeRows::new(storage);
+        for (name, _, want) in cases {
+            let id = corpus_node(name, None).core.id;
+            let before = storage.point_reads.load(Ordering::SeqCst);
+            let got = node_source(&storage, &roots(), &Scope::Corpus, &id)
+                .await
+                .expect("the read answers");
+            assert_eq!(got, want, "case {name}");
+            assert_eq!(
+                storage.point_reads.load(Ordering::SeqCst) - before,
+                1,
+                "case {name}: one node row"
+            );
+        }
     }
 
     /// The read is the one node row by id: no scope scan and no edge.
@@ -409,6 +499,171 @@ mod tests {
             };
             assert_eq!(end_line, want_end, "case {name}");
         }
+    }
+
+    /// A folder under the system's temporary folder, removed with the guard.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(test: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "hylla-search-node-source-{}-{test}",
+                std::process::id()
+            ));
+            // A folder a killed run left behind holds nothing this run needs.
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("make the scratch folder");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The containment check holds on the file the path reaches on disk, not
+    /// only on its text: a link that leads out of the checkout, by the file or
+    /// by a folder on the way, is outside; a link that stays inside is fine; a
+    /// file that is not there keeps its answer, unless a link on the way leads
+    /// out or leads nowhere. The scratch folder sits under the temporary
+    /// folder, which on macOS is itself reached through a link (`/var` is
+    /// `/private/var`), so the root as recorded is not its resolved form.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_check_holds_on_the_file_the_path_reaches_on_disk() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = Scratch::new("reaches");
+        let top = scratch.0.clone();
+        let checkout = top.join("checkout");
+        let outside = top.join("outside");
+        std::fs::create_dir_all(checkout.join("src")).expect("checkout");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::fs::write(checkout.join("src/lib.rs"), "fn a() {}\n").expect("inside file");
+        std::fs::write(outside.join("secret.rs"), "fn b() {}\n").expect("outside file");
+        symlink(outside.join("secret.rs"), checkout.join("src/out.rs")).expect("link out");
+        symlink(checkout.join("src/lib.rs"), checkout.join("src/in.rs")).expect("link in");
+        symlink("src/lib.rs", checkout.join("near.rs")).expect("relative link in");
+        symlink(&outside, checkout.join("linked")).expect("folder link out");
+        symlink(outside.join("gone.rs"), checkout.join("dangling.rs")).expect("link to nothing");
+        symlink(&checkout, top.join("checkout_link")).expect("root link");
+        // A sibling whose name starts with the checkout's: only a compare of
+        // whole path parts tells it is outside.
+        std::fs::create_dir_all(top.join("checkout-evil")).expect("sibling");
+        std::fs::write(top.join("checkout-evil/x.rs"), "fn c() {}\n").expect("sibling file");
+        symlink(top.join("checkout-evil/x.rs"), checkout.join("sib.rs")).expect("sibling link");
+
+        let at = |root: &Path, path: &str| found(root.join(path).to_str().expect("UTF-8"));
+        let outside = || no_source(NoSourceReason::OutsideRoot);
+        let linked_root = top.join("checkout_link");
+        let missing_root = top.join("gone_checkout");
+        let cases = [
+            (
+                "plain",
+                &checkout,
+                "src/lib.rs",
+                at(&checkout, "src/lib.rs"),
+            ),
+            ("file_link_out", &checkout, "src/out.rs", outside()),
+            (
+                "file_link_in",
+                &checkout,
+                "src/in.rs",
+                at(&checkout, "src/in.rs"),
+            ),
+            (
+                "relative_link_in",
+                &checkout,
+                "near.rs",
+                at(&checkout, "near.rs"),
+            ),
+            ("folder_link_out", &checkout, "linked/secret.rs", outside()),
+            (
+                "missing_behind_folder_link_out",
+                &checkout,
+                "linked/none.rs",
+                outside(),
+            ),
+            ("link_to_nothing", &checkout, "dangling.rs", outside()),
+            (
+                "link_to_a_sibling_with_the_same_start",
+                &checkout,
+                "sib.rs",
+                outside(),
+            ),
+            // A file on the way is a folder that is not there, so the path
+            // names a missing file inside the checkout.
+            (
+                "through_a_file",
+                &checkout,
+                "src/lib.rs/x.rs",
+                at(&checkout, "src/lib.rs/x.rs"),
+            ),
+            (
+                "missing_file",
+                &checkout,
+                "src/none.rs",
+                at(&checkout, "src/none.rs"),
+            ),
+            (
+                "missing_folder",
+                &checkout,
+                "gone/none.rs",
+                at(&checkout, "gone/none.rs"),
+            ),
+            (
+                "root_is_a_link",
+                &linked_root,
+                "src/lib.rs",
+                at(&linked_root, "src/lib.rs"),
+            ),
+            (
+                "root_is_a_link_file_link_out",
+                &linked_root,
+                "src/out.rs",
+                outside(),
+            ),
+            (
+                "missing_root",
+                &missing_root,
+                "src/lib.rs",
+                at(&missing_root, "src/lib.rs"),
+            ),
+        ];
+        let storage = store(
+            cases
+                .iter()
+                .map(|(n, _, path, _)| node(n, Some(locator(path))))
+                .collect(),
+        )
+        .await;
+        for (name, root, _, want) in cases {
+            let roots = Roots(HashMap::from([(artifact(), root.clone())]));
+            let id = node(name, None).core.id;
+            let got = node_source(&storage, &roots, &scope(), &id)
+                .await
+                .expect("the read answers");
+            assert_eq!(got, want, "case {name}");
+        }
+    }
+
+    /// A recorded checkout that is a link to nothing is no folder on this
+    /// computer.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recorded_checkout_that_links_to_nothing_has_no_root() {
+        let scratch = Scratch::new("root-to-nothing");
+        let root = scratch.0.join("checkout");
+        std::os::unix::fs::symlink(scratch.0.join("gone"), &root).expect("root link");
+        let located = node("located", Some(locator("src/lib.rs")));
+        let storage = store(vec![located.clone()]).await;
+        let roots = Roots(HashMap::from([(artifact(), root)]));
+        let got = node_source(&storage, &roots, &scope(), &located.core.id)
+            .await
+            .expect("the read answers");
+        assert_eq!(got, no_source(NoSourceReason::NoRoot));
     }
 
     /// The wire shape the app reads.
