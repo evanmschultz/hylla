@@ -211,6 +211,65 @@ describe("the Open source button", () => {
     ).toEqual(expect.arrayContaining(["min-h-11", "min-w-11"]));
   });
 
+  it("is not shown for a node that is part of no file", async () => {
+    setSourceOpener(vi.fn());
+    const detail = (locator: NodeDetail["node"]["core"]["locator"]) =>
+      ({
+        node: {
+          core: {
+            id: "Z",
+            scope: "Corpus",
+            kind: "concept.Concept",
+            name: "Z",
+            locator,
+            content: null,
+          },
+          version: { snapshot_start: 1, snapshot_end: null },
+          enrichment: null,
+        },
+        incoming: [],
+        outgoing: [],
+      }) as NodeDetail;
+    const cases = [
+      { name: "a concept", locator: null, shown: false },
+      {
+        name: "a span of a file",
+        locator: {
+          file_path: "src/z.rs",
+          start_byte: 0,
+          end_byte: 10,
+          start_line: 2,
+          start_col: 0,
+          end_line: 5,
+          end_col: 1,
+          region_hash: "ea797be75ac87c05",
+          file_raw_hash: "ea797be75ac87c05",
+          file_norm_hash: "eff696b098387009",
+        },
+        shown: true,
+      },
+    ];
+    for (const { name, locator, shown } of cases) {
+      const answered = {
+        nodeDetail: () => Promise.resolve(detail(locator)),
+        nodeSource: vi.fn(),
+      } as unknown as HyllaClient;
+      await act(async () => {
+        render(
+          <NodeDetailPanel client={answered} selectedFold={selectedFold} />,
+        );
+      });
+      expect(screen.getByTestId("node-detail-kind").textContent, name).toBe(
+        "concept.Concept",
+      );
+      expect(
+        screen.queryByTestId("node-detail-open-source") !== null,
+        name,
+      ).toBe(shown);
+      cleanup();
+    }
+  });
+
   it("is not shown on the phone build, nor where no editor is mounted", () => {
     const { client } = sourceClient({ kind: "no_source", reason: "no_root" });
     render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
