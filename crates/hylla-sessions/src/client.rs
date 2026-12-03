@@ -19,6 +19,7 @@ use crate::proto::{
     Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename,
     ResetModes, Resize, Tag,
 };
+use crate::proto::{INGEST_IDLE_BOUND, IngestAnswer, IngestAsk, IngestProgress};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -1328,6 +1329,72 @@ fn agent_launch_after(
             Err(AgentLaunchError::NotSent(mismatch))
         }
         Err(e) => Err(sent(e)),
+    }
+}
+
+/// Why [`ingest`] brought back no answer. What splits the first two is whether the ask reached
+/// the daemon whole: only then may an ingest have run.
+#[derive(Debug, thiserror::Error)]
+pub enum IngestAskError {
+    /// The ask was not sent whole, or the daemon refused it unread. Nothing was ingested.
+    #[error("the ingest ask did not reach the session daemon; nothing was ingested: {0}")]
+    NotSent(ClientError),
+    /// The ask was sent whole and no answer came. The ingest may have run, and may still.
+    #[error("the ingest ask was sent and no answer came; the ingest may have run: {0}")]
+    MayHaveRun(ClientError),
+    /// The daemon is too old to read an ingest ask, and ingested nothing.
+    #[error("the session daemon is too old to ingest: {0}")]
+    TooOld(String),
+}
+
+/// Asks the daemon on `socket` to run the ingest `ask` describes, and gives each progress frame
+/// to `progress` as it comes. Each read waits at most [`INGEST_IDLE_BOUND`] with nothing
+/// arriving; the daemon sends a frame at least each [`crate::proto::INGEST_BEAT`]. `connect`
+/// bounds the connection and the sending. It never retries. Closing the connection, as this does
+/// when it returns early, stops the ingest in the daemon.
+pub fn ingest(
+    socket: &Path,
+    ask: &IngestAsk,
+    connect: Duration,
+    mut progress: impl FnMut(IngestProgress),
+) -> Result<IngestAnswer, IngestAskError> {
+    let mut conn = Conn::connect(socket, connect).map_err(IngestAskError::NotSent)?;
+    conn.write_json(Tag::IngestAsk, ask)
+        .map_err(|e| unsent_ingest(too_old(e, Tag::IngestAsk)))?;
+    let sent = IngestAskError::MayHaveRun;
+    proto::unless_peer_closed(conn.stream.set_read_timeout(Some(INGEST_IDLE_BOUND)))
+        .map_err(|e| sent(ClientError::Proto(e.into())))?;
+    conn.timeout = INGEST_IDLE_BOUND;
+    loop {
+        match conn.frame() {
+            Ok((Tag::IngestProgress, body)) => {
+                progress(
+                    proto::parse(Tag::IngestProgress, &body)
+                        .map_err(|e| sent(ClientError::Proto(e)))?,
+                );
+            }
+            Ok((Tag::IngestAnswer, body)) => {
+                return proto::parse(Tag::IngestAnswer, &body)
+                    .map_err(|e| sent(ClientError::Proto(e)));
+            }
+            // A daemon refuses only a connection it did not act on.
+            Ok((Tag::Refused, body)) => {
+                return Err(unsent_ingest(too_old(refused(&body), Tag::IngestAsk)));
+            }
+            Ok((got, _)) => return Err(sent(unexpected(Tag::IngestAnswer, got))),
+            Err(mismatch @ ClientError::ProtocolMismatch { .. }) => {
+                return Err(IngestAskError::NotSent(mismatch));
+            }
+            Err(e) => return Err(sent(e)),
+        }
+    }
+}
+
+/// An error from before the daemon acted on an ingest ask: too old, or not sent.
+fn unsent_ingest(e: ClientError) -> IngestAskError {
+    match e {
+        ClientError::NotSupported(why) => IngestAskError::TooOld(why),
+        other => IngestAskError::NotSent(other),
     }
 }
 
