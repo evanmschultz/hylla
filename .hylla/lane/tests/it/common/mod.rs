@@ -30,6 +30,21 @@ fi
 exec /opt/homebrew/bin/wt "$@"
 "#;
 
+/// The stub `git`, which `stub_git` puts on PATH: it counts each `git -C <dir> fetch` the tool
+/// runs, and the n-th fails with the text of `fetch-fails.<n>` in `$STUB_DIR` when that file
+/// exists, as a fetch that lost to another one does. Every call goes on to the real git.
+const STUB_GIT: &str = r#"#!/bin/sh
+if [ "$1" = -C ] && [ "$3" = fetch ]; then
+  n=$(( $(cat "$STUB_DIR/fetch.count" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$STUB_DIR/fetch.count"
+  [ -f "$STUB_DIR/fetch-fails.$n" ] && { cat "$STUB_DIR/fetch-fails.$n" >&2; exit 1; }
+fi
+exec /opt/homebrew/bin/git "$@"
+"#;
+
+/// Git's words for a fetch that another fetch of the same repository beat to the ref lock.
+pub const LOST_REF_LOCK: &str = "error: cannot lock ref 'refs/remotes/origin/main': is at 296630294b62 but expected 91f972ea57f0";
+
 pub struct Fixture {
     _tmp: tempfile::TempDir,
     pub base: Utf8PathBuf,
@@ -314,6 +329,36 @@ impl Fixture {
             .expect("open gate lock");
         file.try_lock().expect("take gate lock");
         file
+    }
+
+    /// Puts the stub `git` first on PATH and proves it is the one found.
+    pub fn stub_git(&self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = self.bin.join("git");
+        fs::write(&path, STUB_GIT).expect("stub git");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let found = stdout(&run_ok(
+            self.cmd("/bin/sh", &self.base)
+                .args(["-c", "command -v git"]),
+        ));
+        assert_eq!(found.trim(), path.as_str(), "git must be the stub");
+    }
+
+    /// Makes the n-th fetch of the tool fail with `text` on stderr.
+    pub fn fetch_fails(&self, n: u32, text: &str) {
+        fs::write(
+            self.stub.join(format!("fetch-fails.{n}")),
+            format!("{text}\n"),
+        )
+        .expect("fetch knob");
+    }
+
+    /// How many fetches the tool ran under the stub `git`.
+    pub fn fetch_calls(&self) -> u32 {
+        fs::read_to_string(self.stub.join("fetch.count"))
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0)
     }
 
     pub fn lanes_dir(&self, name: &str) -> Utf8PathBuf {

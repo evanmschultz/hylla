@@ -27,7 +27,7 @@ pub fn run(cwd: &Utf8Path, name: &str, path: &Utf8Path) -> Result<Done> {
         }
         .into());
     }
-    repo.main_git().run(&["fetch", "--quiet", REMOTE])?;
+    repo.main_git().fetch(REMOTE)?;
     let base = format!("{REMOTE}/{DEFAULT_BRANCH}");
     // A head that adds only clean merges of main to what landed holds no work main lacks.
     if !git.is_ancestor("HEAD", &base)? && !only_clean_merges(&git, "HEAD", &base)? {
