@@ -4,14 +4,19 @@
 //! what was written since, as every board read moves it. Otherwise the card is
 //! read by its id: the card, its thread and what the thread renders, its run
 //! when the card is a run's step, its first version, and, when its place is
-//! asked, the cards of its column. That read never builds the whole board: it
-//! does not grow with the cards of other columns. It grows with the card's own
-//! column, one small order row per card there, and with each pending decision,
-//! which adds its card's row. The column a decision sends its card to is read
-//! only when the decision moves this card there: no other card's decision can
-//! change this card's place.
+//! asked, the cards of the columns it shows in. That read never builds the
+//! whole board: it does not grow with the cards of other columns. It grows with
+//! the columns it shows in, one small order row per card there. The settings
+//! requests open on the board cost two reads however many there are: their
+//! ids, and the edges that name their cards, with no body. A pending decision
+//! is read in full only when it can change what this card shows: one on this
+//! card or on a card of a column it shows in adds its request's reads. When
+//! this card shows in the column decisions send cards to, every pending
+//! decision can, so each adds its request's reads, and a decided card of
+//! another column adds its own row. That column is read only when this card
+//! shows there: when it sits there, or a decision on it sends it there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use futures::TryStreamExt;
@@ -19,7 +24,7 @@ use hylla_model::{Node, NodeId, Snapshot};
 use hylla_settings::SettingsDb;
 
 use super::{BoardOrder, WorkHead};
-use crate::settings_request::DecisionsAhead;
+use crate::settings_request::{DecisionsAhead, OpenRequests, decided_column};
 use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind, WorkNodeVersion, decode};
 
 /// One card and what its board entry is made of, at one write.
@@ -166,16 +171,25 @@ impl WorkGraph {
         }
         let mut head = self.card_thread_head_at(id, at).await?;
         self.hold_step_run(&mut head, id, at).await?;
-        let ahead = match settings {
-            Some(settings) => DecisionsAhead::read(self, &head, settings).await?,
-            None => DecisionsAhead::default(),
-        };
-        let order = match place {
-            CardPlace::Counted => {
+        let (ahead, order) = match (place, settings) {
+            (CardPlace::Counted, Some(settings)) => {
                 let facts = self.card_facts_of_at(one, at).await?;
-                self.card_place_at(&facts, &ahead, at).await?
+                self.card_place_now(&head, &facts, settings, at).await?
             }
-            CardPlace::NotShown => BoardOrder::default(),
+            (CardPlace::Counted, None) => {
+                let facts = self.card_facts_of_at(one, at).await?;
+                let ahead = DecisionsAhead::default();
+                let order = self.card_place_at(&facts, &ahead, at).await?;
+                (ahead, order)
+            }
+            (CardPlace::NotShown, Some(settings)) => {
+                let mut open = OpenRequests::read(self, at).await?;
+                let mut ahead = DecisionsAhead::default();
+                let own = open.take_on(&BTreeSet::from([id.clone()]));
+                ahead.add_requests(self, &head, settings, own).await?;
+                (ahead, BoardOrder::default())
+            }
+            (CardPlace::NotShown, None) => (DecisionsAhead::default(), BoardOrder::default()),
         };
         Ok(CardBoardRead::Card(Box::new(CardBoard {
             head,
@@ -183,6 +197,54 @@ impl WorkGraph {
             order: Arc::new(order),
             ahead,
         })))
+    }
+
+    /// The decisions `settings` holds that can change what the one card whose
+    /// facts are `card` shows, and its place with them laid over the order. A
+    /// decision moves its card from the column it sits in to the decided
+    /// column and changes no other column, so three kinds can matter: one on
+    /// this card, one on a card of a column it shows in (that card leaves it),
+    /// and, when it shows in the decided column, any other (that card enters
+    /// above it). Which card each open request is on is read first, ids and
+    /// edges alone; the decisions of the first two kinds are then read, and
+    /// those of the third only when the card shows in the decided column. A
+    /// decided column `settings` cannot name reads them all, so the read fails
+    /// where the whole board's would.
+    ///
+    /// # Errors
+    /// As [`DecisionsAhead::read`] and [`card_place_at`](Self::card_place_at).
+    async fn card_place_now(
+        &self,
+        head: &WorkHead,
+        card: &[hylla_storage::WorkCardFacts],
+        settings: &SettingsDb,
+        at: Snapshot,
+    ) -> Result<(DecisionsAhead, BoardOrder), WorkError> {
+        let mut open = OpenRequests::read(self, at).await?;
+        let mut ahead = DecisionsAhead::default();
+        let own: BTreeSet<NodeId> = card.iter().map(|fact| fact.id.clone()).collect();
+        let on_card = open.take_on(&own);
+        ahead.add_requests(self, head, settings, on_card).await?;
+        let columns = Self::card_columns(card, &ahead);
+        let listed: Vec<String> = columns.iter().cloned().collect();
+        let orders = self.card_orders_in_columns_at(&listed, at).await?;
+        let beside: BTreeSet<NodeId> = orders.iter().map(|order| order.id.clone()).collect();
+        let on_beside = open.take_on(&beside);
+        ahead.add_requests(self, head, settings, on_beside).await?;
+        if !open.is_empty() && !columns.is_empty() {
+            let done = match &ahead.column {
+                Some(done) => Some(done.clone()),
+                None => decided_column(settings).await.ok(),
+            };
+            if done.is_none_or(|done| columns.contains(&done)) {
+                let rest = open.take_rest();
+                ahead.add_requests(self, head, settings, rest).await?;
+            }
+        }
+        let order = self
+            .card_place_in(card, &columns, &orders, &ahead, at)
+            .await?;
+        Ok((ahead, order))
     }
 
     /// Adds to `head` the row of the run card `id` is a step of, when it is
@@ -467,6 +529,92 @@ mod tests {
         };
         assert!(read.order.columns.is_empty(), "no column is read");
         assert_eq!(read.order.position("todo", &s.archived), None);
+    }
+
+    /// A decision ahead on `card` alone, which sends it to `done`.
+    fn decided_on(card: &NodeId) -> crate::settings_request::DecisionsAhead {
+        let question: NodeId =
+            serde_json::from_value(serde_json::json!("asks-a-setting")).expect("a node id");
+        let decided = crate::settings_request::DecidedAhead {
+            question: question.clone(),
+            card: card.clone(),
+            asker: "builder-1".to_owned(),
+            to: Vec::new(),
+            answer_id: question.clone(),
+            decision: hylla_settings::DecidedRequest {
+                request: question.as_str().to_owned(),
+                approved: true,
+                comment: None,
+                changed: 1,
+                decided_at: "2026-12-01T10:00:00Z".to_owned(),
+                recipients: None,
+            },
+            answer: String::new(),
+            outcome: String::new(),
+        };
+        crate::settings_request::DecisionsAhead {
+            by_question: [(question, decided)].into(),
+            column: Some("done".to_owned()),
+        }
+    }
+
+    /// A card's place reads the decided column only when the card shows
+    /// there: a decision on the card itself sends it there, on top of the
+    /// cards that column holds; a decision on another card of its column takes
+    /// that card out, and the decided column's list then holds only the
+    /// decided card, as no row of it was read; a decision on an archived card
+    /// or on a run's card moves nothing, so no decided column is read.
+    #[tokio::test]
+    async fn the_decided_column_is_read_only_when_the_card_shows_there() {
+        let s = seeded().await;
+        let work = graph(&s.store).await;
+        let settled = card(&work, "settled", "done").await.id;
+        let at = work.high_water().await.expect("pin");
+        let none = Vec::new();
+        let cases = [
+            (
+                "a decision on the card sends it on top of the decided column",
+                &s.free,
+                &s.free,
+                vec![
+                    ("todo", vec![&s.step, &s.beside]),
+                    ("done", vec![&s.free, &settled]),
+                ],
+            ),
+            (
+                "a decision on another card of its column takes that card out",
+                &s.beside,
+                &s.free,
+                vec![("todo", vec![&s.step, &s.free]), ("done", vec![&s.beside])],
+            ),
+            (
+                "a decision on an archived card",
+                &s.archived,
+                &s.archived,
+                none.clone(),
+            ),
+            (
+                "a decision on a run's card",
+                &s.step,
+                &s.step,
+                vec![("todo", vec![&s.step, &s.free, &s.beside])],
+            ),
+        ];
+        for (name, decided, read, expected) in cases {
+            let facts = work
+                .card_facts_of_at(std::slice::from_ref(read), at)
+                .await
+                .expect("facts");
+            let order = work
+                .card_place_at(&facts, &decided_on(decided), at)
+                .await
+                .expect("place");
+            let expected: std::collections::BTreeMap<String, Vec<NodeId>> = expected
+                .into_iter()
+                .map(|(column, ids)| (column.to_owned(), ids.into_iter().cloned().collect()))
+                .collect();
+            assert_eq!(order.columns, expected, "{name}");
+        }
     }
 
     /// A run's step card is shown with its run, so its read holds the run's
