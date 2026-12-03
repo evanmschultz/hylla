@@ -193,6 +193,8 @@ impl Store for BoardStore {
             .await
             .map_err(storage)?;
         Ok(StoreState {
+            owner: state.owner,
+            lease_until_ms: state.lease_until_ms,
             generation: state.generation,
             vectors_valid: state.vectors_valid,
             phase: phase(state.phase),

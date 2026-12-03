@@ -348,6 +348,8 @@ impl Store for FakeStore {
     async fn state(&self) -> Result<StoreState, PortError> {
         self.call("state", |row, _| {
             Ok(StoreState {
+                owner: row.owner.clone(),
+                lease_until_ms: row.owner.is_some().then_some(row.lease_until_ms),
                 generation: row.generation.clone(),
                 vectors_valid: row.vectors_valid,
                 phase: row.phase,

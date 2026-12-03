@@ -126,6 +126,8 @@ pub struct BoardEmbedState {
     pub owner: Option<String>,
     /// An owner is set and its lease ends after `now_ms`.
     pub lease_live: bool,
+    /// When the lease ends, as stored; `None` with no owner.
+    pub lease_until_ms: Option<i64>,
     pub provider_failure: Option<String>,
     pub provider_failures: u64,
     pub provider_next_probe_ms: Option<i64>,
@@ -333,6 +335,7 @@ fn read_state(
             epoch: 0,
             owner: None,
             lease_live: false,
+            lease_until_ms: None,
             provider_failure: None,
             provider_failures: 0,
             provider_next_probe_ms: None,
@@ -344,6 +347,7 @@ fn read_state(
         phase: BoardEmbedPhase::parse(&phase)?,
         epoch: to_epoch(epoch)?,
         lease_live: owner.is_some() && lease.is_some_and(|until| until > now_ms),
+        lease_until_ms: lease,
         owner,
         provider_failure: failure,
         provider_failures: u64::try_from(failures).map_err(|_| {

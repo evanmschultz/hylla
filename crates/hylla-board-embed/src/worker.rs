@@ -38,7 +38,7 @@ pub struct Worker<S, P, M, T> {
     prepared: Option<String>,
     /// After the model could not be readied, no claim for it before a time.
     no_claim: Option<NoClaim>,
-    /// A claim was sent and its answer has not come back. A host that drops
+    /// A claim was sent and no fence has come back for it. A host that drops
     /// the turn then may leave a lease the store wrote and no fence for it.
     claim_unanswered: bool,
 }
