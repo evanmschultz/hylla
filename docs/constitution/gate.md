@@ -1117,13 +1117,15 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   process under the old two locks as `cargo xtask heavy-run --holder check-mine --wait` takes them,
   because the service's sealed environment does not carry `RUSTDOCFLAGS`: it needs
   `.hylla/heavy-run.toml` (a FAIL that says so when it is missing), builds in the lane's own build
-  folder as a plain cargo does, and its result line says "route 2". It holds the lane's lock
-  (`lane.lock` in the lane's git folder, the lock a lane command takes) from before its plan to
-  its end, so a sync after a landing waits for it and then skips the lane; when another command
-  holds the lock, it waits 60 s as the lane tool does and then ends with `FAIL lane-lock`,
-  naming the holder, before any check runs (`--list` takes no lock). It reads HEAD, a merge in
-  progress and the tracked files' state at the start and at the end, and when they differ its
-  last check line is `FAIL head-unmoved`, since the result then describes no single commit. The
+  folder as a plain cargo does, and its result line says "route 2". It takes the lane's own lock (`lane.lock` in the lane's git folder) for its whole run, so a
+  `lane sync` skips that lane and a `lane commit` there waits 60 s and refuses. When another
+  command holds the lock, it waits 60 s as the lane tool does and then ends with `FAIL lane-lock`,
+  naming the holder; no plan is made, and no LEFT count is claimed. A wrong `--only` name and a
+  missing merge-base are refused before the lock; `--list` takes no lock. At the start and at the
+  end it compares what the tree holds: the head, an open merge, the status of tracked and untracked
+  files, the bytes of `git diff HEAD`, and the size and time of each untracked file. A difference
+  is `FAIL head-unmoved` and names the first changed path. A new file that git does not ignore
+  counts. A git failure is `FAIL lane-git`. The
   last line counts passed, failed, skipped and left. A check skipped because its tool is missing
   here (no `app/node_modules` or `mobile/node_modules`, no cargo-shear) makes the run exit
   non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
@@ -1197,12 +1199,19 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   does not make one: cargo builds a package's binaries only for that package's own tests, with
   that run's features, and the desktop app is a workspace of its own. So three jobs whose tests
   cargo builds first run `cargo xtask stand-ins` (`xtask/src/stand_ins.rs`), which builds every
-  stand-in with the very command a test asks cargo for, and no test of theirs compiles one inside
+  stand-in with the very command a test asks cargo for, into the stand-ins' own build folder
+  inside the tests' (`<build folder>/stand-ins`, so the two builds share no path and no lock),
+  and no test of theirs compiles one inside
   its time limit: `mac-crates` in a step before its tests, `ci-job tauri-suites` before the app's
-  tests (with `--manifest-path app/src-tauri/Cargo.toml`, into that crate's own build folder), and
+  tests (with `--manifest-path app/src-tauri/Cargo.toml`, inside that crate's own build folder), and
   `ci-job test` after its test build. A plain cargo run in a lane, `cargo xtask check-mine` and the
   coverage and timing jobs run no such step: there the first test that needs a stand-in builds it,
-  once for each build folder. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
+  once for each build folder. A test gets a copy of cargo's output named by its bytes
+  (`<program>-<hash>`), made under a lock file that every test process shares, so no test starts
+  a file that the ask of another test is writing; copies that no ask served for a day are removed.
+  The stand-ins' build folder holds its own cargo mark, so a trim of the outer folder skips it:
+  the nightly trims it on its own, and in a lane `cargo xtask build-trim <build folder>/stand-ins
+  --delete` trims it. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
   after another, each with nextest's whole run ceiling. The tests of the crates with macOS code
   (`mac-crates`) run on a pull request or a push to main only when a changed file holds
   macOS-specific code
