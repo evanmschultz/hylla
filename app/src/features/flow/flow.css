@@ -1,8 +1,10 @@
 /*
  * The flow surface. Every colour is a theme variable; the wait edge and the
  * box tones read the surface's computed --flow-* properties first, each with
- * its theme variable behind it. Nothing changes when a pointer passes over
- * anything, and nothing moves by animation: a change of view is a jump.
+ * its theme variable behind it. Nothing moves on hover, and nothing moves by
+ * animation: a change of view is a jump. A :hover rule and a lit rule (a
+ * resting pointer lights a chain) may only colour; a :hover rule sits only
+ * under @media (hover: hover).
  * Every size is in rem, so it follows the reader's text size and zoom; at
  * the default text size one rem is 16 layout px, the size flowView.ts
  * reckons its zoom bands in.
@@ -217,8 +219,14 @@
   outline-offset: 0.5rem;
 }
 
+/* A lit box: the rest border in the lit colour and a second line of it drawn
+   inside, so the ring is as thick as a picked box's while the border keeps
+   its width and nothing in the box moves when a resting pointer lights it. */
 .flow-box[data-lit] {
-  border: 0.125rem solid var(--primary);
+  border-color: var(--primary);
+  box-shadow:
+    inset 0 0 0 1px var(--primary),
+    0 0.0625rem 0.125rem color-mix(in oklab, var(--foreground) 14%, transparent);
 }
 
 /* The selected box: one solid ring in the text colour, off the box. The
@@ -487,6 +495,36 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The hover box: a box's whole title and detail line, beside it, still. It
+   never takes a press, so the pointer reaches the boxes under it. */
+.flow-hover {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(20rem, calc(100% - 1rem));
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: var(--fs-body, 0.75rem);
+  line-height: 1.25;
+  pointer-events: none;
+}
+
+.flow-hover-title {
+  margin: 0;
+  font-size: var(--fs-section, 0.875rem);
+  overflow-wrap: anywhere;
+}
+
+.flow-hover-detail {
+  margin: 0.125rem 0 0;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 
 /* Edges drawn straight or not drawn, gone when there is nothing to say. */

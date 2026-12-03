@@ -3,9 +3,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// Nothing happens on hover in the graph, and a native tooltip is something
-// that happens on hover. A name goes to `aria-label`; a reason or a whole id
-// is shown in words, in sight.
+// The graph shows no native tooltip: the browser's `title` box pops up on its
+// own clock and in its own place. A name goes to `aria-label`; a reason or a
+// whole id is shown in words, in sight.
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The app's `src`, which `@/` names. */
@@ -105,7 +105,7 @@ async function componentSource(
   throw new Error(`no component file for ${name}`);
 }
 
-describe("the graph shows nothing on hover", () => {
+describe("the graph shows no title tooltip", () => {
   it("finds a title attribute where one is written", () => {
     expect(titles('<button\n  title="Pin">')).toEqual([
       { tag: "button", line: 2 },

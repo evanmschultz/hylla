@@ -2,7 +2,9 @@
  * What is picked in a flow view of the board: the selected card, the pinned
  * card, and what a click or a key does to them. Pure: no DOM, no timer. The
  * view lights the chain of the pinned card, else of the selected one, and
- * dims the rest; nothing happens on hover.
+ * dims the rest. Hover picks nothing: a resting pointer only shows a still
+ * box of information, and with nothing picked lights that card's chain
+ * beside the pick (flowHover.ts).
  *
  * - A first click on a card selects it and lights its chain.
  * - A second click on the selected card pins it.

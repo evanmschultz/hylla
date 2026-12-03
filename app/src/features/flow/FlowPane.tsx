@@ -7,6 +7,8 @@
  * Clicks and keys pick nodes by {@link flowPickStep}: a click selects a node
  * and lights its chain, a second click pins it, an arrow key steps to the
  * next node, Enter or a double click goes in by `onOpen`. The surface's key shows the selected node's whole title.
+ * A pointer that rests on a box shows its hover box; with nothing selected
+ * or pinned it lights that box's chain too, beside the pick and never in it.
  * A caller that keeps a selection of its own is told each change by
  * `onSelect`, and passes it back as `selected`; the pin stays the pane's.
  *
@@ -376,7 +378,10 @@ export function FlowPane({
     () => (drawnInput === null ? null : flowLinks(drawnInput)),
     [drawnInput],
   );
-  const focus = pick.pinned ?? pick.selected;
+  // The box the hover box shows: it lights its chain only while nothing is
+  // picked, so a selection or a pin never changes under the pointer.
+  const [hovered, setHovered] = useState<string | null>(null);
+  const focus = pick.pinned ?? pick.selected ?? hovered;
   const chain = useMemo(() => {
     const start = focus === null ? undefined : drawnLinks?.at.get(focus);
     return drawnLinks === null || start === undefined
@@ -542,6 +547,8 @@ export function FlowPane({
               onUnpin={() => act({ kind: "unpin" })}
               onClearSelection={() => act({ kind: "escape" })}
               onBackgroundClick={() => act({ kind: "background" })}
+              onNodeHover={setHovered}
+              onHoverEnd={() => setHovered(null)}
             />
           </div>
         )}
