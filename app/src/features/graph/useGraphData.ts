@@ -3,8 +3,10 @@
  * The ONLY reader of the backend for {@link useGraphStore}. One effect owns the
  * full lifecycle: scope resolution → `graph_view` fetch → cheap `graph_head`
  * poll that refetches the (expensive) view ONLY when the marker moves (F1 seam,
- * `crates/hylla-fe-api/src/api.rs:64-70`). A pick in the artifact picker and
- * the page's Retry button only write the store; this hook sees each and reads.
+ * in `crates/hylla-fe-api/src/api.rs`). The packages field goes out only when on:
+ * an older Mac app refuses a field it does not know. A pick in the artifact picker, the
+ * page's Retry button and the bar's packages switch only write the store; this
+ * hook sees each and reads.
  *
  * Default scope = the LARGEST artifact by `graph_head.node_count` (deterministic;
  * ties → first in listing order), NOT `list_artifacts()[0]` storage-order luck —
@@ -373,8 +375,13 @@ export function useGraphData(client?: HyllaClient): void {
     /** Reads `scope`'s view at `head`, and writes what it read while
      * `scope` is still the store's scope. */
     async function refetchView(scope: Scope, head: GraphHead): Promise<void> {
+      // A view read with packages, or without, is no longer the page's once
+      // the switch moves: the move reads again.
+      const includePackages = store().includePackages;
       const current = () =>
-        !ac.signal.aborted && sameScope(store().scope, scope);
+        !ac.signal.aborted &&
+        sameScope(store().scope, scope) &&
+        store().includePackages === includePackages;
       const { left, stop } = whenLeft(current);
       // The overdue words, once said: each later step of this read keeps them.
       let late: string | undefined;
@@ -386,7 +393,12 @@ export function useGraphData(client?: HyllaClient): void {
         // and one that is not relayed leaves the phone with no concepts, silently.
         const outcome = await readGraphView(
           api,
-          { scope, kinds: [], include_concept_groups: true },
+          {
+            scope,
+            kinds: [],
+            ...(includePackages ? { include_packages: true } : {}),
+            include_concept_groups: true,
+          },
           {
             waiting: (since) => {
               if (current())
@@ -591,7 +603,13 @@ export function useGraphData(client?: HyllaClient): void {
     const unsubscribe = useGraphStore.subscribe((now, before) => {
       // A Retry while this mount waits on a read is served by that read.
       if (now.retries !== before.retries && !reading) readWanted = true;
-      if (now.retries !== before.retries || now.picks !== before.picks) kick();
+      if (now.includePackages !== before.includePackages) readWanted = true;
+      if (
+        now.retries !== before.retries ||
+        now.picks !== before.picks ||
+        now.includePackages !== before.includePackages
+      )
+        kick();
     });
 
     store().setLoading();

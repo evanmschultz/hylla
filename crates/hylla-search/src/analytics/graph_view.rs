@@ -1,7 +1,8 @@
 //! [`graph_view()`] — one scope's drawable graph: every node that passes the
 //! decl-level kind filter and every edge, each slim-projected, with true
 //! totals and an account of what could not be drawn, plus the optional
-//! concept-group overlay.
+//! concept-group overlay. Package and lock file nodes, and their edges, are
+//! left out unless the caller asks for them or names their kind.
 //!
 //! Both reads are cursor-drained to completion, never a bounded page, so the
 //! totals are the scan's own counts. Both are narrow: storage selects only the
@@ -9,7 +10,7 @@
 //! never a row body.
 
 use futures::StreamExt;
-use hylla_model::{EdgeFamily, EdgeQuery, NodeId, NodeQuery, Scope};
+use hylla_model::{EdgeFamily, EdgeQuery, NodeId, NodeQuery, Scope, is_lock_graph_kind};
 use hylla_storage::{Storage, StorageError};
 use serde::Serialize;
 use thiserror::Error;
@@ -40,6 +41,16 @@ pub fn passes_decl_level_filter(kind: &str, allow: &[String]) -> bool {
     } else {
         allow.iter().any(|k| k == kind)
     }
+}
+
+/// Whether a [`GraphView`] leaves `kind` out, with every edge to or from it:
+/// a package or lock file node ([`hylla_model::LOCK_GRAPH_KIND_PREFIXES`])
+/// under the decl-level default (an empty `allow`) while `include_packages`
+/// is off. The developer ruled that they stay in the graph, so the dependency
+/// chain can be walked on request, and stay out of the default view. A caller
+/// that names their kind in `allow` gets them, as a search that names it does.
+pub fn left_out_by_default(kind: &str, allow: &[String], include_packages: bool) -> bool {
+    allow.is_empty() && !include_packages && is_lock_graph_kind(kind)
 }
 
 /// One [`GraphView`] node — the SLIM wire projection the FE graph render
@@ -113,8 +124,9 @@ pub struct GraphViewEdge {
 /// cannot tell a reader whether widening `kinds` would bring the edge back.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GraphExclusions {
-    /// Nodes dropped by the kind filter. `node_total + nodes` equals the
-    /// open-window node count of `scope`.
+    /// Nodes dropped by the kind filter, the package and lock file nodes the
+    /// default leaves out ([`left_out_by_default`]) among them. `node_total +
+    /// nodes` equals the open-window node count of `scope`.
     pub nodes: u64,
     /// The same total split by node kind — the filter's own accounting, never
     /// a re-scan.
@@ -133,6 +145,11 @@ pub struct GraphExclusions {
     /// endpoint is the cause the viewer cannot act on, and the buckets stay
     /// disjoint so their sum is the true undrawable total.
     pub edges_dangling_unresolved: u64,
+    /// Edges to or from a package or lock file node the default leaves out
+    /// ([`left_out_by_default`]). They are NOT in `edges` and NOT in
+    /// `edge_total`: an edge into the dependency chain leads nowhere the view
+    /// draws. Asking for packages brings them back.
+    pub edges_left_out: u64,
 }
 
 /// A [`graph_view()`] result.
@@ -188,6 +205,12 @@ pub enum GraphViewError {
 /// Reads `scope`'s drawable graph: the nodes that pass
 /// [`passes_decl_level_filter`] under `kinds`, every edge, the exclusion
 /// account, and the concept groups when `include_concept_groups` is set.
+/// Package and lock file nodes and their edges are left out unless
+/// `include_packages` is set or `kinds` names them ([`left_out_by_default`]).
+///
+/// Both storage reads are drained whole, with no limit, so the exclusion is
+/// applied here, as each row streams in: no left-out row can take the place
+/// of a drawn one, and every count is the scan's own.
 ///
 /// # Errors
 /// [`GraphViewError::Storage`] when the node or edge read fails;
@@ -196,6 +219,7 @@ pub async fn graph_view(
     storage: &dyn Storage,
     scope: &Scope,
     kinds: &[String],
+    include_packages: bool,
     include_concept_groups: bool,
 ) -> Result<GraphView, GraphViewError> {
     let mut node_stream = storage.graph_nodes(NodeQuery {
@@ -208,9 +232,15 @@ pub async fn graph_view(
     // to tell which number lied.
     let mut excluded = GraphExclusions::default();
     let mut filtered_ids: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+    // The package and lock file nodes left out with their edges.
+    let mut left_out_ids: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
     while let Some(node) = node_stream.next().await {
         let node = node?;
-        if passes_decl_level_filter(&node.kind, kinds) {
+        if left_out_by_default(&node.kind, kinds, include_packages) {
+            excluded.nodes += 1;
+            *excluded.nodes_by_kind.entry(node.kind).or_insert(0) += 1;
+            left_out_ids.insert(node.id);
+        } else if passes_decl_level_filter(&node.kind, kinds) {
             nodes.push(node);
         } else {
             excluded.nodes += 1;
@@ -228,7 +258,12 @@ pub async fn graph_view(
     });
     let mut edges = Vec::new();
     while let Some(edge) = edge_stream.next().await {
-        edges.push(edge?);
+        let edge = edge?;
+        if left_out_ids.contains(&edge.from) || left_out_ids.contains(&edge.to) {
+            excluded.edges_left_out += 1;
+            continue;
+        }
+        edges.push(edge);
     }
 
     let has_children_from: std::collections::HashSet<&NodeId> = edges
@@ -380,7 +415,7 @@ mod tests {
             .await
             .expect("apply");
 
-        let view = graph_view(storage.as_ref(), &scope, &[], false)
+        let view = graph_view(storage.as_ref(), &scope, &[], false, false)
             .await
             .expect("graph_view");
 
@@ -449,7 +484,7 @@ mod tests {
         }
         drop(stream);
 
-        let view = graph_view(storage.as_ref(), &scope, &[], false)
+        let view = graph_view(storage.as_ref(), &scope, &[], false, false)
             .await
             .expect("graph_view");
 
@@ -572,7 +607,7 @@ mod tests {
                 .await
                 .expect("apply");
 
-            let view = graph_view(storage.as_ref(), &scope, &[], false)
+            let view = graph_view(storage.as_ref(), &scope, &[], false, false)
                 .await
                 .expect("graph_view");
 
@@ -627,7 +662,7 @@ mod tests {
             .await
             .expect("apply");
 
-        let view = graph_view(storage.as_ref(), &scope, &[], false)
+        let view = graph_view(storage.as_ref(), &scope, &[], false, false)
             .await
             .expect("graph_view");
 
@@ -767,7 +802,7 @@ mod tests {
 
         for include_concept_groups in [false, true] {
             let before = sqlite.reader_payload_row_count();
-            let view = graph_view(&sqlite, &scope, &[], include_concept_groups)
+            let view = graph_view(&sqlite, &scope, &[], false, include_concept_groups)
                 .await
                 .expect("graph_view reads no broken column");
             assert_eq!(view.node_total, 2);
@@ -834,6 +869,7 @@ mod tests {
         storage: &dyn Storage,
         scope: &Scope,
         kinds: &[String],
+        include_packages: bool,
         include_concept_groups: bool,
     ) -> GraphView {
         use futures::TryStreamExt;
@@ -855,9 +891,17 @@ mod tests {
             .expect("drain edges");
         let mut excluded = GraphExclusions::default();
         let mut filtered_ids = std::collections::HashSet::new();
+        let mut left_out_ids = std::collections::HashSet::new();
         let mut nodes = Vec::new();
         for node in rows {
-            if passes_decl_level_filter(node.core.kind.as_str(), kinds) {
+            if left_out_by_default(node.core.kind.as_str(), kinds, include_packages) {
+                excluded.nodes += 1;
+                *excluded
+                    .nodes_by_kind
+                    .entry(node.core.kind.to_string())
+                    .or_insert(0) += 1;
+                left_out_ids.insert(node.core.id);
+            } else if passes_decl_level_filter(node.core.kind.as_str(), kinds) {
                 nodes.push(node);
             } else {
                 excluded.nodes += 1;
@@ -868,6 +912,16 @@ mod tests {
                 filtered_ids.insert(node.core.id);
             }
         }
+        let edges: Vec<hylla_model::Edge> = edges
+            .into_iter()
+            .filter(|edge| {
+                let left_out = left_out_ids.contains(&edge.from) || left_out_ids.contains(&edge.to);
+                if left_out {
+                    excluded.edges_left_out += 1;
+                }
+                !left_out
+            })
+            .collect();
         let has_children_from: std::collections::HashSet<&NodeId> = edges
             .iter()
             .filter(|e| e.edge_family == EdgeFamily::Contains)
@@ -1078,7 +1132,7 @@ mod tests {
 
         // The fixture holds what each comparison must see, so an empty view
         // on both sides cannot pass for parity.
-        let head = full_row_view(&sqlite, &scope_a, &[], true).await;
+        let head = full_row_view(&sqlite, &scope_a, &[], false, true).await;
         assert_eq!(head.node_total, 4, "file, f1, f2 and T1 are drawn");
         assert_eq!(head.excluded.nodes, 2);
         assert!(head.excluded.edges_dangling_filtered > 0);
@@ -1092,13 +1146,29 @@ mod tests {
         ];
         for scope in [&scope_a, &scope_dev, &scope_b] {
             for kinds in [&[][..], &explicit[..]] {
-                for include_concept_groups in [false, true] {
-                    let case =
-                        format!("{scope:?} kinds {kinds:?} concepts {include_concept_groups}");
-                    let lean = graph_view(&sqlite, scope, kinds, include_concept_groups)
-                        .await
-                        .expect("graph_view");
-                    let full = full_row_view(&sqlite, scope, kinds, include_concept_groups).await;
+                for (include_packages, include_concept_groups) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let case = format!(
+                        "{scope:?} kinds {kinds:?} packages {include_packages} concepts {include_concept_groups}"
+                    );
+                    let lean = graph_view(
+                        &sqlite,
+                        scope,
+                        kinds,
+                        include_packages,
+                        include_concept_groups,
+                    )
+                    .await
+                    .expect("graph_view");
+                    let full = full_row_view(
+                        &sqlite,
+                        scope,
+                        kinds,
+                        include_packages,
+                        include_concept_groups,
+                    )
+                    .await;
                     assert_eq!(
                         serde_json::to_value(&lean).expect("lean view serializes"),
                         serde_json::to_value(&full).expect("full view serializes"),
@@ -1106,6 +1176,129 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Package and lock file nodes stay out of the default view with every edge
+    /// that touches one, and are counted where they are left out; the flag
+    /// brings them back, and a caller that names the kind gets it. Each case
+    /// also equals the view the full rows give.
+    #[tokio::test]
+    async fn graph_view_leaves_packages_and_lock_files_out_by_default() {
+        use hylla_model::EdgeFamily as F;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let main_fn = at_band(node(&artifact, "main.rs#main", "code.Function", "main"), 1);
+        let lock = at_band(
+            node(
+                &artifact,
+                "Cargo.lock",
+                "build.Lockfile.cargo",
+                "Cargo.lock",
+            ),
+            1,
+        );
+        let serde = at_band(
+            node(&artifact, "pkg/serde", "deps.Package.cargo", "serde"),
+            1,
+        );
+        let derive = at_band(
+            node(
+                &artifact,
+                "pkg/serde_derive",
+                "deps.Package.cargo",
+                "serde_derive",
+            ),
+            1,
+        );
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![main_fn.clone(), lock.clone(), serde.clone(), derive.clone()],
+                edges: vec![
+                    edge(&scope, &main_fn, &serde, F::DependsOn, Some("imports"), 1),
+                    edge(&scope, &lock, &serde, F::Contains, None, 1),
+                    edge(&scope, &serde, &derive, F::DependsOn, Some("requires"), 1),
+                ],
+            })
+            .await
+            .expect("apply");
+
+        let named = vec![
+            "code.Function".to_string(),
+            "deps.Package.cargo".to_string(),
+        ];
+        // (case, kinds, include_packages, [node_total, edge_total, excluded
+        // nodes, edges left out, edges dangling filtered])
+        let cases: [(&str, &[String], bool, [u64; 5]); 3] = [
+            ("default", &[], false, [1, 0, 3, 3, 0]),
+            ("packages asked for", &[], true, [4, 3, 0, 0, 0]),
+            ("package kind named", &named, false, [3, 3, 1, 0, 1]),
+        ];
+        for (case, kinds, include_packages, counts) in cases {
+            let [nodes, edges, excluded, left_out, dangling] = counts;
+            let view = graph_view(storage.as_ref(), &scope, kinds, include_packages, false)
+                .await
+                .expect("graph_view");
+            assert_eq!(view.node_total, nodes, "{case}: node_total");
+            assert_eq!(view.nodes.len() as u64, nodes, "{case}: nodes");
+            assert_eq!(view.edge_total, edges, "{case}: edge_total");
+            assert_eq!(view.edges.len() as u64, edges, "{case}: edges");
+            assert_eq!(view.excluded.nodes, excluded, "{case}: excluded nodes");
+            assert_eq!(
+                view.excluded.edges_left_out, left_out,
+                "{case}: edges left out"
+            );
+            assert_eq!(
+                view.excluded.edges_dangling_filtered, dangling,
+                "{case}: dangling filtered"
+            );
+            assert_eq!(
+                view.excluded.edges_dangling_unresolved, 0,
+                "{case}: unresolved"
+            );
+            let full =
+                full_row_view(storage.as_ref(), &scope, kinds, include_packages, false).await;
+            assert_eq!(
+                serde_json::to_value(&view).expect("view serializes"),
+                serde_json::to_value(&full).expect("full view serializes"),
+                "{case}: parity"
+            );
+        }
+
+        let default = graph_view(storage.as_ref(), &scope, &[], false, false)
+            .await
+            .expect("graph_view");
+        assert_eq!(default.nodes[0].id, main_fn.core.id);
+        assert_eq!(
+            default.excluded.nodes_by_kind,
+            std::collections::BTreeMap::from([
+                ("build.Lockfile.cargo".to_string(), 1),
+                ("deps.Package.cargo".to_string(), 2),
+            ]),
+            "the left-out nodes are counted by kind"
+        );
+    }
+
+    #[test]
+    fn only_the_default_view_without_the_flag_leaves_lock_graph_kinds_out() {
+        let named = vec!["deps.Package.cargo".to_string()];
+        let cases: [(&str, &[String], bool, bool); 6] = [
+            ("deps.Package.npm", &[], false, true),
+            ("build.Lockfile.cargo", &[], false, true),
+            ("code.Function", &[], false, false),
+            ("deps.Package.npm", &[], true, false),
+            ("deps.Package.cargo", &named, false, false),
+            ("build.Lockfile.cargo", &named, false, false),
+        ];
+        for (kind, allow, include_packages, expected) in cases {
+            assert_eq!(
+                left_out_by_default(kind, allow, include_packages),
+                expected,
+                "{kind} allow {allow:?} packages {include_packages}"
+            );
         }
     }
 }
