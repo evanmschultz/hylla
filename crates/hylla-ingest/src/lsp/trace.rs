@@ -104,6 +104,26 @@ impl TraceSender {
         }
     }
 
+    /// Sends `line`, waiting for room in the channel instead of failing
+    /// when it is full.
+    async fn send_waiting(&self, line: TraceLine) {
+        let sender = self
+            .sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let sent = match sender {
+            Some(sender) => sender.send(line).await.is_ok(),
+            None => false,
+        };
+        if !sent {
+            self.fail(
+                TraceFailureKind::ChannelClosed,
+                "trace writer is closed".to_owned(),
+            );
+        }
+    }
+
     fn close(&self) {
         self.sender
             .lock()
@@ -126,28 +146,31 @@ struct PhaseSink {
 
 impl RequestTraceSink for PhaseSink {
     fn record(&self, event: &RequestTraceEvent) {
-        let hop = match event.hop {
-            RequestTraceHop::Send => "send".to_owned(),
-            RequestTraceHop::Reply => "reply".to_owned(),
-            RequestTraceHop::Timeout => "timeout".to_owned(),
-            RequestTraceHop::Status => "status".to_owned(),
-            RequestTraceHop::Discarded => "discarded".to_owned(),
-            ref other => format!("{other:?}"),
-        };
-        let line = TraceLine {
-            phase: self.phase,
-            session: event.session.clone(),
-            request_id: event.request_id,
-            method: event.method.clone(),
-            path: event.path.clone(),
-            line: event.line,
-            character: event.character,
-            hop,
-            observed_at: event.observed_at,
-            health: event.health.clone(),
-            quiescent: event.quiescent,
-        };
-        self.sender.send(line);
+        self.sender.send(trace_line(self.phase, event));
+    }
+}
+
+fn trace_line(phase: &'static str, event: &RequestTraceEvent) -> TraceLine {
+    let hop = match event.hop {
+        RequestTraceHop::Send => "send".to_owned(),
+        RequestTraceHop::Reply => "reply".to_owned(),
+        RequestTraceHop::Timeout => "timeout".to_owned(),
+        RequestTraceHop::Status => "status".to_owned(),
+        RequestTraceHop::Discarded => "discarded".to_owned(),
+        ref other => format!("{other:?}"),
+    };
+    TraceLine {
+        phase,
+        session: event.session.clone(),
+        request_id: event.request_id,
+        method: event.method.clone(),
+        path: event.path.clone(),
+        line: event.line,
+        character: event.character,
+        hop,
+        observed_at: event.observed_at,
+        health: event.health.clone(),
+        quiescent: event.quiescent,
     }
 }
 
@@ -215,6 +238,17 @@ impl RunTrace {
 
     pub(crate) fn check(&self) -> Result<(), TraceError> {
         self.sender.as_ref().map_or(Ok(()), TraceSender::check)
+    }
+
+    /// Writes `events`, recorded before this trace opened, under `phase` and
+    /// in order. Each waits for room in the channel: lines held back come in
+    /// one burst, which can be larger than the declared capacity.
+    pub(crate) async fn record_held(&self, phase: &'static str, events: &[RequestTraceEvent]) {
+        if let Some(sender) = &self.sender {
+            for event in events {
+                sender.send_waiting(trace_line(phase, event)).await;
+            }
+        }
     }
 
     /// [`Self::check`] as a value other threads can hold.
