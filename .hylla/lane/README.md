@@ -74,7 +74,18 @@ Nobody commits on `main` or in the main checkout.
   merge needs the index to match HEAD), and is test-merged first with
   `git merge-tree --write-tree`: on a conflict it is named and left untouched, so no
   `merge --abort` runs over its changes. In a lane with no change to a tracked file, a conflict is
-  aborted, so the lane is as it was, and named. Merge commits take git's own message. When git
+  aborted, so the lane is as it was, and named. Merge commits take git's own message. A lane
+  that needs `origin/main` while a cargo build runs in it is skipped, because a build that reads
+  the files while a merge moves them compiles one crate from the old tree and the next from the
+  new one and fails with a false error. The line is `<lane> skipped: a build is running in it
+  (cargo holds <lock file>); sync it again when the run ends`. A build runs while another process
+  holds one of cargo's lock files (`.cargo-lock`, `.cargo-build-lock`, `.cargo-artifact-lock`)
+  in a profile folder of the lane's build folders: the folder `.hylla/cargo-build.toml` names, or
+  `target` in the lane when it names none, each with its `-tauri` and `-mobile` siblings, and the
+  folder `.hylla/cargo-tauri.toml` names. Each lock is tried exclusively without waiting and let
+  go at once; none is made, and a missing folder holds no build. A lock that cannot be tried
+  counts as a build, so a doubt never merges. This sees a run of the run service and a plain cargo
+  alike. A lane already current is never asked. When git
   refuses a lane's merge because another git process holds its index lock (git's `Unable to
   create '<path>/index.lock': File exists.`), git has not begun the merge, so nothing is aborted:
   the sync pauses 2 s and tries that lane again, at most 5 tries in all. Before each new try it
@@ -83,7 +94,8 @@ Nobody commits on `main` or in the main checkout.
   holds its lock; run lane sync --as orch --lane <lane> again`. The sync never removes a lock file.
 - `lane sync --as <orch> --keep-conflict <absolute path>`: the same for that one lane, never
   with `--lane` or `--all`, but a conflict is not aborted: the merge stays in progress and the
-  line names every conflicting file. Resolve and stage each, then run
+  line names every conflicting file. A lane with a live build is skipped as above. Resolve and
+  stage each, then run
   `lane commit --as <orch> --conclude-merge` in the lane. The exit code is 3 while the conflict
   is kept.
 - `lane release --as <orch> <absolute path>`: removes a lane with
@@ -192,7 +204,8 @@ Nobody commits on `main` or in the main checkout.
      auto-merge off with `gh pr merge N --disable-auto` and fails, so nothing lands unproven
      later. Print `landed H as M (#N)`.
   7. Sync every other lane as `lane sync --all` does: the main checkout fast-forwards, each
-     lane gets one line, and the gate's checkout is skipped while its round runs. The lane that
+     lane gets one line, the gate's checkout is skipped while its round runs, and a lane with a
+     live cargo build is skipped as `lane sync` skips it. The lane that
      landed is left out and keeps its HEAD (H, or with `--hosted` at times H plus clean merges
      of `origin/main`, as below), so a second run picks H again and finds its pull request; for a
      lane that is not the gate's checkout, `lane cut --slot` starts its next branch. When M changed `.hylla/constitutions.json` (against its first parent), run the
