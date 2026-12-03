@@ -103,8 +103,9 @@ use serde_json::{Value, json};
 
 use super::config::{
     Config, DEFAULT_LEFTOVER_STOP_SECS, DEFAULT_LEFTOVER_WARN_SECS, DEFAULT_MAX_LOAD_1M,
-    DEFAULT_MAX_RUNS, DEFAULT_OPEN_FILES, DEFAULT_OPERATOR_WARN_SECS, DEFAULT_RUN_WARN_SECS,
-    DEFAULT_WAITING_LIMIT_SECS, RunEnv, check_path, check_tool_path, valid_sha256,
+    DEFAULT_MAX_RUNS, DEFAULT_MAX_SWAP_PCT, DEFAULT_OPEN_FILES, DEFAULT_OPERATOR_WARN_SECS,
+    DEFAULT_RUN_WARN_SECS, DEFAULT_WAITING_LIMIT_SECS, HoldPressure, RunEnv, check_path,
+    check_tool_path, valid_sha256,
 };
 use super::durable;
 use super::facts::GitFactsReader;
@@ -691,6 +692,9 @@ fn prepare(
         git_common_dir: None,
         max_runs: DEFAULT_MAX_RUNS,
         max_load_1m: DEFAULT_MAX_LOAD_1M,
+        max_weight: super::weight::DEFAULT_MAX_WEIGHT,
+        hold_pressure: HoldPressure::Warn,
+        max_swap_pct: DEFAULT_MAX_SWAP_PCT,
         max_runs_beside_job: None,
         max_run_secs: None,
         waiting_limit_secs: DEFAULT_WAITING_LIMIT_SECS,
