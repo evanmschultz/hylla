@@ -6,7 +6,8 @@
 //! name empty — which a pass would read as "calls nothing". So a server is
 //! ready only on an answer that reaches ANOTHER file, at one of several uses
 //! of imported names ([`Client::await_ready_by`]). Uses of names another file
-//! of the project declares are asked first: a loaded server always follows
+//! of the project declares are asked first, unless an import from a runtime's
+//! scheme module (`node:fs`) binds the name: a loaded server always follows
 //! one, while a name from a package the server cannot find never leaves the
 //! file however long it waits.
 //!
@@ -221,12 +222,16 @@ fn declared_names(nodes: &[Node]) -> HashMap<&str, HashSet<&Utf8Path>> {
 
 /// Whether an import `specifier` names its module by a URL scheme
 /// (`node:fs`, `bun:test`): a module the runtime provides, never a file of
-/// the project. A path separator `::` (`std::mem`) is no scheme.
+/// the project. A path separator `::` (`std::mem`) is no scheme, nor is a
+/// Windows drive (`C:\x`), so a scheme has two letters at least; `file:`
+/// names a file, so it is not counted.
 fn names_a_scheme(specifier: &str) -> bool {
     let Some((scheme, rest)) = specifier.split_once(':') else {
         return false;
     };
     !rest.starts_with(':')
+        && scheme.len() >= 2
+        && !scheme.eq_ignore_ascii_case("file")
         && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme
             .chars()
@@ -237,7 +242,7 @@ fn names_a_scheme(specifier: &str) -> bool {
 /// declares, under the name it is used by or the one it is imported as.
 ///
 /// A name an import from a scheme module binds ([`names_a_scheme`]) is the
-/// runtime's whatever a project file of the same name declares: a server
+/// runtime's, even where a project file declares the same name: a server
 /// follows it out of its file only when it has the runtime's type
 /// definitions (`tsc` without `node` in its `types` never does), so it
 /// proves nothing about the project.
@@ -275,10 +280,10 @@ fn from_inside(
 impl ReadyGates {
     /// Plans the gate of every `served` language from its files in path
     /// order: per file, the first use of an imported name another project
-    /// file declares, and the first use of any other imported name, the
-    /// former asked first; else the name (`name_starts`) of the first node
-    /// among `nodes` its language declares a `unit`, or failing one, a
-    /// `container`.
+    /// file declares and no scheme module (`node:fs`) binds, and the first
+    /// use of any other imported name, the former asked first; else the name
+    /// (`name_starts`) of the first node among `nodes` its language declares
+    /// a `unit`, or failing one, a `container`.
     ///
     /// Only a declaration: an import statement carries a name too, and
     /// rust-analyzer answers nothing at a `use` of a crate it cannot find
@@ -687,11 +692,7 @@ mod tests {
     /// project path is the positive control.
     #[test]
     fn a_name_from_a_scheme_module_is_not_from_another_project_file() {
-        let declared = [
-            ("spawn", "src/lib.rs"),
-            ("fs", "src/fs.rs"),
-            ("path", "src/path.ts"),
-        ];
+        let declared = [("spawn", "src/lib.rs"), ("path", "src/path.ts")];
         let cases = [
             (
                 "a named import from node:",
@@ -699,8 +700,8 @@ mod tests {
                 false,
             ),
             (
-                "a namespace import from node:",
-                "import * as fs from \"node:fs\";\n\nexport function read() {\n  return fs.readFileSync(\"a\");\n}\n",
+                "a renamed import from node:",
+                "import { spawn as s } from \"node:child_process\";\n\nexport function run() {\n  return s(\"ls\");\n}\n",
                 false,
             ),
             (
@@ -744,6 +745,10 @@ mod tests {
             ("std::mem", false),
             ("github.com/me/mod", false),
             (":fs", false),
+            ("C:\\x", false),
+            ("C:/x", false),
+            ("file:///srv/a.mjs", false),
+            ("FILE:./a.mjs", false),
             ("", false),
         ];
         for (specifier, scheme) in cases {
