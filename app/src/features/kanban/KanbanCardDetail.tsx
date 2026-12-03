@@ -128,6 +128,7 @@ import {
   type ReactNode,
   type Ref,
   type RefObject,
+  useCallback,
   useEffect,
   useId,
   useImperativeHandle,
@@ -297,6 +298,7 @@ export type DetailCard = KanbanCard | KanbanFreeCard;
 const NO_COLUMNS: readonly KanbanColumn[] = [];
 const NO_CARDS: readonly DetailCard[] = [];
 const NO_NAMES: readonly string[] = [];
+const NO_KINDS: readonly KanbanTag[] = [];
 const NO_ENTRIES: readonly KanbanEntry[] = [];
 const NO_ALIASES: Aliases = {};
 type SentReply = KanbanEntry & { intent: number };
@@ -2738,22 +2740,31 @@ function SubCardTree({
   const [failures, setFailures] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
-  const board = boardCards.filter(isBoardCard);
+  // The rows are kept while their inputs stay the same: a list built anew
+  // draws every row again on each draw of the card. A row reaches the picker
+  // through `openPicker`: a ref read inside the row list stops the compiler
+  // from keeping it.
+  const board = useMemo(() => boardCards.filter(isBoardCard), [boardCards]);
+  const rows = useMemo(
+    () => board.filter((c) => c.parent === card.id && c.id !== card.id),
+    [board, card.id],
+  );
+  const openPicker = useCallback(
+    (child: KanbanFreeCard, chip: HTMLButtonElement) =>
+      picker.current?.open(child, chip),
+    [],
+  );
   const move = (child: KanbanFreeCard, column: string): Promise<void> =>
     moveSubCard(onMove, setMoving, setFailures, child, column);
-  const under = new Map<string, KanbanFreeCard[]>();
-  for (const c of board) {
-    if (c.parent === undefined) continue;
-    under.set(c.parent, [...(under.get(c.parent) ?? []), c]);
-  }
-  const listed = new Set<string>([card.id]);
-  const level = (parent: KanbanFreeCard): ReactElement | null => {
-    const rows = (under.get(parent.id) ?? []).filter((c) => !listed.has(c.id));
-    if (rows.length === 0) return null;
-    for (const c of rows) listed.add(c.id);
-    return (
+  if (rows.length === 0) return null;
+  return (
+    <section
+      data-testid="kanban-card-sub-cards"
+      className="flex flex-col gap-1"
+    >
+      <h3 className="text-section">Sub-cards</h3>
       <ul
-        aria-label={`Sub-cards of ${parent.title}`}
+        aria-label={`Sub-cards of ${card.title}`}
         className="flex flex-col gap-1 border-l-2 border-primary/40 pl-2"
       >
         {rows.map((c) => {
@@ -2767,9 +2778,7 @@ function SubCardTree({
                 columns={columns}
                 kinds={kinds}
                 onOpen={() => requestQuestion(c.id, "card")}
-                onChangeState={
-                  onMove && ((pressed) => picker.current?.open(c, pressed))
-                }
+                onChangeState={onMove && ((pressed) => openPicker(c, pressed))}
                 moving={moving.has(c.id)}
                 moveFailure={failures.get(c.id) ?? null}
                 title={c.title}
@@ -2788,17 +2797,6 @@ function SubCardTree({
           );
         })}
       </ul>
-    );
-  };
-  const tree = level(card);
-  if (tree === null) return null;
-  return (
-    <section
-      data-testid="kanban-card-sub-cards"
-      className="flex flex-col gap-1"
-    >
-      <h3 className="text-section">Sub-cards</h3>
-      {tree}
       {onMove && (
         <SubCardPicker
           ref={picker}
@@ -3528,8 +3526,8 @@ export function KanbanCardDetail({
   goneAs = "unknown",
   writesOff = null,
   focusQuestionId = null,
-  columns = NO_COLUMNS,
-  kinds = [],
+  columns: columnsRead = NO_COLUMNS,
+  kinds: kindsRead = NO_KINDS,
   person = null,
   recipientsDefault = NO_NAMES,
   participants = NO_NAMES,
@@ -3593,8 +3591,30 @@ export function KanbanCardDetail({
   goneAs?: CardGoneAs;
   focusQuestionId?: string | null;
 }): ReactElement | null {
-  // A board read makes the list anew though no card in it changed.
+  // A board read makes these lists anew though nothing in them changed.
   const boardCards = useKept(boardCardsRead, keptItems);
+  const columns = useKept(columnsRead, keptEqual);
+  const kinds = useKept(kindsRead, keptEqual);
+  // One mover for the card's life, reading the newest client and onMoved: a
+  // mover made anew on each draw would draw every sub-card row again, on each
+  // keystroke in the reply box of a card with hundreds of them.
+  const moveWith = useRef({ client, onMoved });
+  useLayoutEffect(() => {
+    moveWith.current = { client, onMoved };
+  });
+  const moveSubCardTo = useCallback(
+    async (child: KanbanFreeCard, column: string): Promise<boolean> => {
+      const { client: desktop, onMoved: moved } = moveWith.current;
+      const outcome = await desktop.kanbanCardMove(
+        child.id,
+        child.version,
+        column,
+      );
+      moved();
+      return outcome.column === column;
+    },
+    [],
+  );
   // The pinned box's text box, whichever question or comment it is on.
   const dockBox = useRef<HTMLTextAreaElement | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -4804,19 +4824,7 @@ export function KanbanCardDetail({
                 boardCards={boardCards}
                 columns={columns}
                 kinds={kinds}
-                onMove={
-                  writesOff === null
-                    ? async (child, column) => {
-                        const outcome = await client.kanbanCardMove(
-                          child.id,
-                          child.version,
-                          column,
-                        );
-                        onMoved();
-                        return outcome.column === column;
-                      }
-                    : undefined
-                }
+                onMove={writesOff === null ? moveSubCardTo : undefined}
               />
             )}
             {/* In the part that scrolls, so it never takes the thread's or the
