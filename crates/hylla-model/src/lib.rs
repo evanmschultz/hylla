@@ -49,7 +49,9 @@ pub use edge::{
     RE_EXPORTS_VERB,
 };
 pub use enrichment::{Enrichment, EnrichmentStatus};
-pub use ids::{NodeId, NodeIdBuilder, escape_name_segment, unescape_name_segment};
+pub use ids::{
+    DEP_PACKAGE_SEGMENT, NodeId, NodeIdBuilder, escape_name_segment, unescape_name_segment,
+};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use never_ingested::{ENV_TEMPLATE_NAME, NEVER_INGESTED_NAME, is_never_ingested};
 pub use node::{

@@ -28,7 +28,8 @@ pub struct ApplyReport {
     /// prior row instead of overwriting it in place).
     pub windows_closed: u64,
     /// Number of file paths whose prior nodes/edges were evicted by this
-    /// batch's `evict_file_paths`.
+    /// batch's `evict_file_paths`. A `deps.Package` id path there closes
+    /// package rows, not a file, and is not counted.
     pub files_evicted: u64,
 }
 
@@ -44,7 +45,15 @@ impl ApplyReport {
             nodes_written: cs.nodes.len() as u64,
             edges_written: cs.edges.len() as u64,
             windows_closed: 0,
-            files_evicted: cs.evict_file_paths.len() as u64,
+            files_evicted: cs
+                .evict_file_paths
+                .iter()
+                .filter(|path| {
+                    path.components()
+                        .next()
+                        .is_none_or(|first| first.as_str() != crate::ids::DEP_PACKAGE_SEGMENT)
+                })
+                .count() as u64,
         }
     }
 }
@@ -105,6 +114,23 @@ mod tests {
         assert_eq!(report.nodes_written, 2);
         assert_eq!(report.edges_written, 0);
         assert_eq!(report.files_evicted, 1);
+    }
+
+    /// A `deps.Package` id path evicts a package row, not a file, so
+    /// `files_evicted` leaves it out.
+    #[test]
+    fn files_evicted_counts_file_paths_only() {
+        let cs = ChangeSet {
+            scope: Scope::Artifact(ArtifactRef::new("github.com/me/foo", "main").unwrap()),
+            evict_file_paths: vec![
+                Utf8PathBuf::from("src/old.rs"),
+                Utf8PathBuf::from("deps-package/cargo/itoa/1.0.0"),
+            ],
+            nodes: vec![node("a")],
+            edges: Vec::new(),
+        };
+
+        assert_eq!(ApplyReport::for_changeset(&cs).files_evicted, 1);
     }
 
     #[test]
