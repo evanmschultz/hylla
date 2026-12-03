@@ -1135,27 +1135,64 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       timeout: 8_000,
     });
 
-    // Regression lock: the `md:static` panel is content-height,
-    // so its own `overflow-y-auto` is inert — the md+ scroll MUST live on the
-    // wrapper (parentElement). Assert the wrapper is a height-pinned scroll
-    // container: `overflow-y: auto` + clientHeight bounded to the viewport (NOT
-    // content-driven), so any taller detail scrolls in place instead of clipping
-    // below GraphBody's `overflow-hidden`. A content-height wrapper (the
-    // regression) would blow clientHeight past the viewport → fail here.
-    const wrap = await page.getByTestId("node-detail-panel").evaluate((el) => {
-      const w = el.parentElement as HTMLElement;
-      const cs = getComputedStyle(w);
-      return {
-        overflowY: cs.overflowY,
-        clientHeight: w.clientHeight,
-        scrollHeight: w.scrollHeight,
-        vh: window.innerHeight,
-      };
+    // The box is pinned to the graph's height, and its own body scrolls under
+    // a header that stays put, so tall detail scrolls in place instead of
+    // growing the box past the viewport and clipping below GraphBody's
+    // `overflow-hidden`. Filler taller than any screen proves it with any
+    // corpus: the box keeps its height, the body scrolls, and the filler's end
+    // is reached.
+    const panel = page.getByTestId("node-detail-panel");
+    const body = page.getByTestId("node-detail-body");
+    const measure = () =>
+      panel.evaluate((el) => {
+        const b = el.querySelector<HTMLElement>(
+          '[data-testid="node-detail-body"]',
+        );
+        if (!b) throw new Error("node-detail-body missing");
+        const box = el.getBoundingClientRect();
+        return {
+          top: box.top,
+          bottom: box.bottom,
+          height: box.height,
+          vh: window.innerHeight,
+          bodyOverflowY: getComputedStyle(b).overflowY,
+          bodyClient: b.clientHeight,
+          bodyScroll: b.scrollHeight,
+        };
+      });
+    const before = await measure();
+    expect(before.bodyOverflowY).toBe("auto");
+    expect(before.top).toBeGreaterThanOrEqual(0);
+    expect(before.bottom).toBeLessThanOrEqual(before.vh);
+
+    await body.evaluate((el) => {
+      const filler = document.createElement("div");
+      filler.dataset.testid = "e2e-tall-filler";
+      filler.style.height = `${window.innerHeight * 3}px`;
+      filler.style.flexShrink = "0";
+      el.appendChild(filler);
     });
-    expect(wrap.overflowY).toBe("auto");
-    expect(wrap.clientHeight).toBeLessThanOrEqual(wrap.vh);
-    // Content fully reachable: either it fits, or the wrapper can scroll to it.
-    expect(wrap.scrollHeight).toBeGreaterThanOrEqual(wrap.clientHeight);
+    const tall = await measure();
+    expect(tall.height, "the box never grows with its content").toBe(
+      before.height,
+    );
+    expect(tall.bottom).toBeLessThanOrEqual(tall.vh);
+    expect(tall.bodyScroll).toBeGreaterThan(tall.bodyClient);
+    const reach = await body.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      const filler = el.querySelector<HTMLElement>(
+        '[data-testid="e2e-tall-filler"]',
+      );
+      if (!filler) throw new Error("filler missing");
+      const end = filler.getBoundingClientRect().bottom;
+      const bodyBottom = el.getBoundingClientRect().bottom;
+      const scrolled = el.scrollTop;
+      filler.remove();
+      return { end, bodyBottom, scrolled };
+    });
+    expect(reach.scrolled).toBeGreaterThan(0);
+    expect(reach.end).toBeLessThanOrEqual(reach.bodyBottom + 1);
+    await expect(page.getByTestId("node-detail-header")).toBeInViewport();
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),
     ).toHaveCount(0);

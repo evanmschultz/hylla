@@ -18,7 +18,14 @@ import {
   prebuildPlan,
 } from "./tests/e2e-bins";
 import { armDeclaredCapture, E2E_TRACE } from "./tests/e2e-failure-evidence";
-import { openRootFor, prepareOpenRoot, sweepRuns } from "./tests/e2e-open-root";
+import {
+  claimRun,
+  openRootFor,
+  prepareOpenRoot,
+  RETAINED_FAILED_RUNS,
+  RETAINED_RUNS,
+  sweepRuns,
+} from "./tests/e2e-open-root";
 import {
   assertSlotsDisjoint,
   cargoTargetDir,
@@ -186,9 +193,6 @@ http.createServer((req, res) => {
 }).listen(${EMBEDDINGS_PORT}, ${JSON.stringify(EMBEDDINGS_HOST)});
 `;
 
-/** Failed and unfinished runs remain available; only proven-green runs are bounded. */
-const RETAINED_RUNS = 5;
-
 /**
  * Where `E2E_PROTOCOL_CAPTURE=1` is declared, every worker this config
  * starts records Playwright's protocol log for its current test, kept only when
@@ -246,7 +250,7 @@ process.env.HYLLA_E2E_OPEN_DIR = openRoot;
 /**
  * Where this run's pinned binaries live. NOT in the run dir: Playwright empties
  * `outputDir` after this file loads and before any server starts, which would
- * delete them. Keyed by run id; unfinished runs stay available to their lane.
+ * delete them. Keyed by run id; the sweep keeps them while their run is kept.
  */
 const pinnedBinsRoot = path.join(runsRoot, "pinned-bins");
 const pinnedBinDir = path.join(pinnedBinsRoot, runId);
@@ -275,19 +279,22 @@ if (prebuild.kind !== "none") {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
   mkdirSync(pinnedBinsRoot, { recursive: true });
-  sweepRuns(runsRoot, RETAINED_RUNS);
-  sweepRuns(pinnedBinsRoot, RETAINED_RUNS);
+  claimRun(runsRoot, runId);
   const prepared = prepareOpenRoot({
     toplevel: checkout.toplevel,
     tmp: tmpdir(),
     runId,
-    retain: RETAINED_RUNS,
   });
   if (prepared !== openRoot) {
     throw new Error(
       `[hylla-e2e] open folder made at ${prepared}, but the run declares ${openRoot}`,
     );
   }
+  // Every way of starting a run loads this config, so the bound holds for all of them.
+  sweepRuns(runsRoot, RETAINED_RUNS, RETAINED_FAILED_RUNS, [
+    pinnedBinsRoot,
+    path.dirname(openRoot),
+  ]);
   console.log(
     `[hylla-e2e] ports: embeddings ${EMBEDDINGS_PORT}, devserver ${DEVSERVER_PORT}, ` +
       `vite ${VITE_PORT} (offset ${PORT_OFFSET}, ${resolvedOffset.source}` +

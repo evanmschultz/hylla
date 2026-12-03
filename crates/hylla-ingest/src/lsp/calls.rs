@@ -627,7 +627,7 @@ fn plan_calls(
     )?;
     // A function expression bound to a name (`const f = () => …`) is found as
     // a callee at that name, and asked about there where its server places it.
-    symbols::admit_bound_names(&mut by_language, names, symbols::named_inside(nodes, names));
+    symbols::admit_bound_names(&mut by_language, symbols::named_inside(nodes, names));
     if let Some(language) = by_language
         .keys()
         .find(|language| !units.declares_call_hierarchy(language))
@@ -652,6 +652,24 @@ fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
         path: path.to_owned(),
         source: Box::new(source),
     }
+}
+
+/// The failure of a call batch, `batch`, asked about `asked` in the same
+/// order, whose ask at `first` is the first that failed, with `error`.
+///
+/// When a silent server stopped the batch, the failure is the deadline of
+/// the ask that ran out, named at that ask's file, never the stop of an ask
+/// before it ([`symbols::ran_out`]). Any other failure names the file of the
+/// ask at `first`.
+fn failed_at<T>(
+    asked: &[&symbols::Query],
+    batch: &mut [Result<Vec<T>, LspError>],
+    first: usize,
+    error: LspError,
+) -> Failed {
+    let (at, error) = symbols::ran_out(error, batch);
+    let query = at.and_then(|at| asked.get(at)).unwrap_or(&asked[first]);
+    about(&query.path)(error)
 }
 
 /// Says, at each twentieth of the declared ready deadline, which servers are
@@ -694,6 +712,10 @@ fn still_loading(
 /// The typed refusal for one server's failure: an expired declared bound is
 /// told apart from every other cause, because only it is cured by time, and a
 /// server that stayed not ready is told apart from one that stayed silent.
+///
+/// A call question a silent server's batch gave up (`BatchStopped`) is
+/// refused as the deadline that stopped the batch: the same timeout, with the
+/// same `query_deadline_ms` hint, as the ask that ran out.
 fn refusal_with_hint(
     language: &str,
     command: &str,
@@ -703,6 +725,10 @@ fn refusal_with_hint(
     own: Option<crate::lsp::detect::QueryBounds>,
 ) -> CallEdgeError {
     let NotReady { path, source } = failed;
+    let source = match *source {
+        LspError::BatchStopped { cause, .. } => cause,
+        source => Box::new(source),
+    };
     if let Some(missing) =
         crate::lsp::session::MissingServerExecutable::of(language, command, install_hint, &source)
     {
@@ -853,6 +879,10 @@ fn keep_declared<'q>(
 /// server's build configuration leaves out. It is returned, to be reported,
 /// not dropped. A server with no declared signal cannot be told apart this
 /// way, and the report names it.
+///
+/// A server that goes silent stops a batch about one `query_deadline` after
+/// its last answer. The pass then fails at the file of the ask that ran out,
+/// with its deadline ([`failed_at`]), and no later batch is sent.
 fn outgoing(
     client: &mut Client,
     root: &Utf8Path,
@@ -875,19 +905,33 @@ fn outgoing(
         let mut asking: Vec<&symbols::Query> = Vec::new();
         let mut targets: Vec<CallTarget> = Vec::new();
         let all: Vec<&symbols::Query> = chunk.iter().collect();
-        for (query, answer) in all.iter().zip(prepare(client, root, &all, in_flight)) {
-            let found = answer.map_err(about(&query.path))?;
+        let mut prepared = prepare(client, root, &all, in_flight);
+        for (at, query) in all.iter().enumerate() {
+            let Some(answer) = prepared.get_mut(at) else {
+                break;
+            };
+            let found = match std::mem::replace(answer, Ok(Vec::new())) {
+                Ok(found) => found,
+                Err(e) => return Err(failed_at(&all, &mut prepared, at, e)),
+            };
             if found.is_empty() {
                 unplaced.push(query.node.clone());
             } else {
                 keep_declared(query, found, root, &mut asking, &mut targets)?;
             }
         }
-        let answers = client.outgoing_calls_many(&targets, in_flight);
-        for (query, calls) in asking.into_iter().zip(answers) {
+        let mut answers = client.outgoing_calls_many(&targets, in_flight);
+        for (at, query) in asking.iter().enumerate() {
+            let Some(answer) = answers.get_mut(at) else {
+                break;
+            };
+            let calls = match std::mem::replace(answer, Ok(Vec::new())) {
+                Ok(calls) => calls,
+                Err(e) => return Err(failed_at(&asking, &mut answers, at, e)),
+            };
             let failed = about(&query.path);
             let caller = query.document.as_ref();
-            for call in calls.map_err(&failed)? {
+            for call in calls {
                 // One callee per SITE: a unit that calls the same callee from
                 // two places may have been split between them, and one row per
                 // callee could only name one of the two pieces.
@@ -1367,13 +1411,16 @@ mod tests {
                 ],
             ),
         );
-        let mut by_language = symbols::ByLanguage::from([("tsx".to_owned(), tsx)]);
         let at = |name: &str| MAIN_TSX.find(name).expect("name") as u64;
         let names = HashMap::from([
             (unit("Main"), at("Main")),
             (unit("panel"), at("panel")),
             (unit("walk"), at("walk")),
         ]);
+        for symbol in tsx.files.values_mut().flat_map(|(_, file)| file) {
+            symbol.binding = symbols::binding_of(&names, &symbol.id, symbol.start);
+        }
+        let mut by_language = symbols::ByLanguage::from([("tsx".to_owned(), tsx)]);
         let declaration = |text: &str, name: &str| {
             let start = MAIN_TSX.find(text).expect("declaration");
             symbols::NamedSpan {
@@ -1385,7 +1432,6 @@ mod tests {
         };
         symbols::admit_bound_names(
             &mut by_language,
-            &names,
             [
                 declaration("const panel = (id: string) => id;", "panel"),
                 declaration(
@@ -1764,6 +1810,111 @@ class K {
                 .contains("lsp.session_bounds.ready_deadline_ms = 120000 ms"),
             "{loading}"
         );
+    }
+
+    /// A call question a silent server's batch gave up is refused as the
+    /// timeout of the ask that ran out: the same request, bound, setting and
+    /// words, under the session's bounds or the server's own.
+    #[test]
+    fn a_stopped_batch_is_refused_as_the_deadline_that_stopped_it() {
+        let deadline = || LspError::QueryDeadline {
+            method: "textDocument/prepareCallHierarchy".to_owned(),
+            path: "/root/src/late.rs".to_owned(),
+            after: Duration::from_secs(600),
+            last: "no response after 600s".to_owned(),
+        };
+        let stopped = || LspError::BatchStopped {
+            method: "textDocument/prepareCallHierarchy".to_owned(),
+            path: "/root/src/lib.rs".to_owned(),
+            sent: false,
+            at: 3,
+            cause: Box::new(deadline()),
+        };
+        let own = Some(crate::lsp::detect::QueryBounds {
+            call_timeout: Duration::from_secs(300),
+            query_deadline: Duration::from_secs(600),
+        });
+        for (name, bounds) in [("session bounds", None), ("own bounds", own)] {
+            let refused = |source: LspError| {
+                refusal_with_hint(
+                    "rust",
+                    "rust-analyzer",
+                    None,
+                    NotReady {
+                        path: Utf8PathBuf::from("src/late.rs"),
+                        source: Box::new(source),
+                    },
+                    Duration::from_secs(120),
+                    bounds,
+                )
+            };
+            let from_stop = refused(stopped());
+            assert!(
+                matches!(&from_stop, CallEdgeError::TimedOut(timed) if timed.bound == "query_deadline_ms"),
+                "{name}: {from_stop:?}"
+            );
+            assert_eq!(
+                format!("{from_stop:?}"),
+                format!("{:?}", refused(deadline())),
+                "{name}"
+            );
+        }
+    }
+
+    /// A call batch a silent server stopped fails named at the file of the
+    /// ask that ran out, with its deadline, though a retried ask before it
+    /// failed first; any other failure is named at the first failed ask.
+    #[test]
+    fn a_stopped_call_batch_names_the_file_that_ran_out() {
+        let deadline = || LspError::QueryDeadline {
+            method: "textDocument/prepareCallHierarchy".to_owned(),
+            path: "/root/c.rs".to_owned(),
+            after: Duration::from_secs(600),
+            last: "no response after 600s".to_owned(),
+        };
+        let stopped = || LspError::BatchStopped {
+            method: "textDocument/prepareCallHierarchy".to_owned(),
+            path: "/root/b.rs".to_owned(),
+            sent: true,
+            at: 2,
+            cause: Box::new(deadline()),
+        };
+        let closed = || LspError::Closed {
+            method: "textDocument/prepareCallHierarchy".to_owned(),
+        };
+        let queries: Vec<symbols::Query> = ["a.rs", "b.rs", "c.rs"]
+            .into_iter()
+            .map(|path| symbols::Query {
+                path: path.into(),
+                ..query()
+            })
+            .collect();
+        let asked: Vec<&symbols::Query> = queries.iter().collect();
+        type Batch = Vec<Result<Vec<u32>, LspError>>;
+        let cases: [(&str, Batch, LspError, &str, LspError); 2] = [
+            (
+                "stopped before the ask that ran out",
+                vec![Ok(vec![0]), Err(stopped()), Err(deadline())],
+                stopped(),
+                "c.rs",
+                deadline(),
+            ),
+            (
+                "a closed server",
+                vec![Ok(vec![0]), Err(closed()), Err(closed())],
+                closed(),
+                "b.rs",
+                closed(),
+            ),
+        ];
+        for (name, mut batch, error, path, want) in cases {
+            let failed = failed_at(&asked, &mut batch, 1, error);
+            assert_eq!(
+                (failed.path.as_str(), format!("{:?}", failed.source)),
+                (path, format!("{want:?}")),
+                "{name}"
+            );
+        }
     }
 
     /// A ready server's refusal of a call question fails the pass naming the

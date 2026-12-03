@@ -126,6 +126,9 @@ struct Unit {
     id: NodeId,
     start: u64,
     end: u64,
+    /// Where the name of its binding stands, before its own bytes
+    /// (`const f = () => …`): what [`bound_or_innermost`] resolves by first.
+    binding: Option<u64>,
     /// Containers above it: what [`innermost`] resolves by.
     depth: u32,
 }
@@ -272,6 +275,7 @@ pub(crate) fn plan(
                     id: node.core.id.clone(),
                     start: locator.start_byte,
                     end: locator.end_byte,
+                    binding: symbols::binding_of(names, &node.core.id, locator.start_byte),
                     depth: depth.of_node(&node.core.id),
                 });
         }
@@ -434,7 +438,7 @@ pub(crate) fn fold(
                     character: definition.character,
                     cause: e.to_string(),
                 })? as u64;
-            let to = innermost(&target.units, byte)
+            let to = bound_or_innermost(&target.units, byte)
                 .map_or_else(|| target.file_id.clone(), |u| u.id.clone());
             pairs.insert((definition.from_file.clone(), target.file_id.clone()));
             if to != target.file_id || definition.from != definition.from_file {
@@ -540,6 +544,11 @@ enum Hop {
 /// connection and a server that never became ready still fail the pass, at the
 /// first query in the order sent whose ask failed, and no query of a later
 /// chunk is asked.
+///
+/// A chunk whose first asks hold such a failure sends no second asks: the
+/// chunk fails either way, so a server that went silent costs one
+/// `query_deadline`, not two. When bage stopped the batch, the pass fails
+/// with the deadline of the ask that ran out ([`symbols::ran_out`]).
 fn reached(
     root: &Utf8Path,
     queries: &[Query],
@@ -600,6 +609,15 @@ fn reached(
                     })
                     .collect()));
             }
+            // A failure that is no refusal fails the chunk whatever the second
+            // asks would answer, and on a silent server each batch costs a
+            // whole deadline: send none.
+            if stopped {
+                return hops
+                    .into_iter()
+                    .map(|hops| hops.map(|_| Vec::new()))
+                    .collect();
+            }
             let mut second: Vec<Option<Result<Vec<SymbolLocation>, LspError>>> = if again.is_empty()
             {
                 Vec::new()
@@ -638,6 +656,16 @@ fn reached(
                 .collect()
         },
     )
+}
+
+/// The unit a definition at `byte` names: a function expression whose binding
+/// stands there (`export const f = () => …`), else the [`innermost`] unit
+/// holding it.
+fn bound_or_innermost(units: &[Unit], byte: u64) -> Option<&Unit> {
+    units
+        .iter()
+        .find(|u| u.binding == Some(byte))
+        .or_else(|| innermost(units, byte))
 }
 
 /// The DEEPEST unit whose span holds `byte`, by containment.
@@ -681,6 +709,7 @@ mod tests {
                 .build(),
             start,
             end,
+            binding: None,
             depth,
         }
     }
@@ -765,6 +794,97 @@ mod tests {
             [0, 1, 2, 3, 30, 4, 5, 6, 7, 8, 9],
             "the second ask follows its chunk's first asks"
         );
+    }
+
+    /// Use 1's first answer is inside its own file, so its second ask follows
+    /// the chunk's first asks, unless use 2's ask already failed the chunk: a
+    /// refusal is none, so the second ask still goes out, but after a failure
+    /// that fails the chunk anyway it does not, and a silent server costs one
+    /// deadline, not two. Nothing failing changes no answer.
+    #[test]
+    fn no_second_ask_follows_a_failure_that_fails_the_chunk() {
+        type Answer = Result<Vec<SymbolLocation>, LspError>;
+        struct Case {
+            name: &'static str,
+            use_two: fn() -> Answer,
+            sent: &'static [u32],
+            failure: Option<&'static str>,
+        }
+        const EVERY_CHUNK: &[u32] = &[0, 1, 2, 3, 30, 4, 5, 6, 7, 8, 9];
+        let cases = [
+            Case {
+                name: "nothing failed",
+                use_two: || Ok(vec![at("/root/src/a.rs", 2)]),
+                sent: EVERY_CHUNK,
+                failure: None,
+            },
+            Case {
+                name: "a refusal is none",
+                use_two: || {
+                    Err(LspError::Refused {
+                        method: "textDocument/definition".to_owned(),
+                        code: Some(0),
+                        message: "no package".to_owned(),
+                    })
+                },
+                sent: EVERY_CHUNK,
+                failure: None,
+            },
+            Case {
+                name: "a deadline fails the chunk",
+                use_two: || {
+                    Err(LspError::QueryDeadline {
+                        method: "textDocument/definition".to_owned(),
+                        path: "/root/src/lib.rs".to_owned(),
+                        after: std::time::Duration::from_secs(600),
+                        last: "no response after 600s".to_owned(),
+                    })
+                },
+                sent: &[0, 1, 2, 3],
+                failure: Some("QueryDeadline"),
+            },
+            Case {
+                name: "a closed server fails the chunk",
+                use_two: || {
+                    Err(LspError::Closed {
+                        method: "textDocument/definition".to_owned(),
+                    })
+                },
+                sent: &[0, 1, 2, 3],
+                failure: Some("Closed"),
+            },
+        ];
+        let queries = queries();
+        for case in cases {
+            let mut sent = Vec::new();
+            let answers = reached_by(&queries, |chunk| {
+                chunk
+                    .iter()
+                    .map(|ask| {
+                        sent.push(ask.line);
+                        match ask.line {
+                            1 => Ok(vec![at("/root/src/lib.rs", 30)]),
+                            2 => (case.use_two)(),
+                            30 => Ok(vec![at("/root/src/a.rs", 40)]),
+                            line => Ok(vec![at("/root/src/a.rs", line)]),
+                        }
+                    })
+                    .collect()
+            });
+            assert_eq!(sent, case.sent, "{}: asks sent", case.name);
+            match (answers, case.failure) {
+                (Ok(answers), None) => {
+                    assert_eq!(answers[1], [at("/root/src/a.rs", 40)], "{}", case.name);
+                    assert_eq!(answers[3], [at("/root/src/a.rs", 3)], "{}", case.name);
+                }
+                (Err(failure), Some(variant)) => assert!(
+                    format!("{failure:?}").starts_with(&format!("Server({variant}")),
+                    "{}: {failure:?}",
+                    case.name
+                ),
+                (answers, want) => panic!("{}: {answers:?}, want {want:?}", case.name),
+            }
+        }
     }
 
     /// The stop rule: a closed server at use 5's ask fails the pass, and no
@@ -1114,5 +1234,58 @@ mod tests {
     fn a_parent_piece_narrower_than_the_child_it_holds_is_not_the_innermost() {
         let units = [unit("outer_1", 100, 150, 1), unit("inner", 120, 400, 2)];
         assert_eq!(innermost(&units, 130).map(|u| u.start), Some(120));
+    }
+
+    /// A definition at a function's binding (`export const panel = () => …`)
+    /// names that function, which spells no name inside its own bytes; a
+    /// definition inside a declaration names the innermost unit holding it,
+    /// and one outside every unit names none.
+    #[tokio::test]
+    async fn a_definition_at_a_binding_names_the_bound_function() {
+        let src = "export const panel = () => 1;\nexport function width() { return 2; }\n";
+        let (_dir, documents, built) = symbols::built_one("a.ts", src).await;
+        let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+        let artifact = ArtifactRef::new("example/symbols", "main").expect("artifact");
+        let plan = plan(
+            &HashSet::from(["typescript".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &names,
+            &[],
+            &artifact,
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+        )
+        .expect("plan");
+        let units = &plan.index[Utf8Path::new("a.ts")].units;
+        let named = |kind: &str, name: &str| {
+            built
+                .nodes
+                .iter()
+                .find(|n| n.core.kind.as_str() == kind && n.core.name == name)
+                .map(|n| n.core.id.clone())
+                .expect("the node exists")
+        };
+        let rows = [
+            (
+                "the binding of an arrow",
+                "panel",
+                Some(named("code.arrow_function", "panel")),
+            ),
+            (
+                "a function's own name",
+                "width",
+                Some(named("code.function_declaration", "width")),
+            ),
+            ("outside every unit", "export", None),
+        ];
+        for (case, at, expected) in rows {
+            let byte = src.find(at).expect("in text") as u64;
+            assert_eq!(
+                bound_or_innermost(units, byte).map(|u| u.id.clone()),
+                expected,
+                "{case}"
+            );
+        }
     }
 }

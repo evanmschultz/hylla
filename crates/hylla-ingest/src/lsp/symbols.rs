@@ -47,8 +47,9 @@ pub(crate) struct Symbol {
     /// it unasked.
     pub(crate) name_at: Option<u64>,
     /// Where the grammar read the name of a function expression's binding,
-    /// before its own bytes (`const f = () => …`): where a server names it as a
-    /// callee ([`bound_at`]). `None` for a declaration that spells its own name.
+    /// before its own bytes (`const f = () => …`): where a server places it, as a
+    /// callee or a definition ([`bound_at`]). `None` for a declaration that
+    /// spells its own name.
     pub(crate) binding: Option<u64>,
     /// Containers standing above it, from [`ContainmentDepth`]: what
     /// [`innermost`] resolves by.
@@ -259,7 +260,7 @@ pub(crate) fn collect(
                 .get(&node.core.id)
                 .copied()
                 .filter(|at| (start..end).contains(at)),
-            binding: None,
+            binding: binding_of(names, &node.core.id, start),
             depth: depth.of_node(&node.core.id),
             queryable: queryable(units, &node.core).map_err(|e| SymbolError::Units(Box::new(e)))?,
         });
@@ -407,6 +408,12 @@ pub(crate) type Answers<T> = Result<Vec<Vec<T>>, PassFailure>;
 /// is read per answer, as `on_refusal` says. A chunk answered with more or
 /// fewer answers than asks also stops the pass: pairing them up would hand
 /// later asks the wrong answers.
+///
+/// A server that goes silent stops bage's batch about one `query_deadline`
+/// after its last answer: the ask that ran out ends as `QueryDeadline`, every
+/// other unfinished ask as `BatchStopped`. The pass then fails with that
+/// deadline, at the ask that really ran out ([`ran_out`]), never with the
+/// stop of a retried ask before it, and no later chunk is sent.
 pub(crate) fn ask_in_chunks<T>(
     pass: &'static str,
     asks: &[Ask<'_>],
@@ -552,8 +559,23 @@ fn ask_in_batches<T>(
                 ),
             ))));
         }
-        for (ask, answer) in chunk.iter().zip(sent) {
-            answers.push(read_answer(pass, ask, on_refusal, answer)?);
+        let mut sent = sent;
+        for (index, ask) in chunk.iter().enumerate() {
+            let answer = std::mem::replace(&mut sent[index], Ok(Vec::new()));
+            match read_answer(pass, ask, on_refusal, answer) {
+                Ok(found) => answers.push(found),
+                Err(PassFailure::Server(error)) => {
+                    let (at, error) = ran_out(error, &mut sent);
+                    let ask = at.map_or(ask, |at| &chunk[at]);
+                    return Err(PassFailure::asked_at(
+                        pass,
+                        ask.path,
+                        ask.line,
+                        ask.character,
+                    )(error));
+                }
+                Err(failure) => return Err(failure),
+            }
         }
         chunk.iter().for_each(|_| progress.tick());
     }
@@ -610,6 +632,50 @@ fn read_answer<T>(
     }
 }
 
+/// The ask a failed batch reports, when `error` failed one of `batch`, a
+/// batch's answers in the order it was sent.
+///
+/// When a silent server lets one ask of a batch run out its deadline, bage
+/// stops the batch: that ask ends as `QueryDeadline`, and every ask not
+/// finished ends as `BatchStopped`, naming it by its index `at` in the
+/// batch. An ask that was retried can end that way before the ask that ran
+/// out, so the first failure in ask order may be a bystander. For a
+/// `BatchStopped` this gives the ask that ran out: its index and its own
+/// failure, when `batch` holds that very deadline at `at`; else no index and
+/// bage's copy of the deadline, which names the method and file itself, for a
+/// `batch` that is not bage's list. Any other failure comes back as it is.
+pub(crate) fn ran_out<T>(
+    error: LspError,
+    batch: &mut [Result<Vec<T>, LspError>],
+) -> (Option<usize>, LspError) {
+    let LspError::BatchStopped { at, cause, .. } = error else {
+        return (None, error);
+    };
+    let held = matches!(
+        (batch.get(at), cause.as_ref()),
+        (
+            Some(Err(LspError::QueryDeadline { method, path, after, last })),
+            LspError::QueryDeadline {
+                method: cause_method,
+                path: cause_path,
+                after: cause_after,
+                last: cause_last,
+            },
+        ) if method == cause_method
+            && path == cause_path
+            && after == cause_after
+            && last == cause_last
+    );
+    match batch
+        .get_mut(at)
+        .filter(|_| held)
+        .map(|answer| std::mem::replace(answer, Ok(Vec::new())))
+    {
+        Some(Err(own)) => (Some(at), own),
+        _ => (None, *cause),
+    }
+}
+
 /// A node whose name the grammar read inside its own bytes: its file, where
 /// that name starts, and its span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -641,47 +707,32 @@ pub(crate) fn named_inside<'n>(
     })
 }
 
-/// Gives each declaration with no name inside its own bytes the name its
-/// grammar read before them, from `names`, as its [`Symbol::binding`]: a
-/// function expression bound to a name (`const f = () => …`). A callee a server
-/// places at that name is that function ([`bound_at`]).
+/// Asks about each function expression bound to a name (its
+/// [`Symbol::binding`], `const f = () => …`) at that name, as its
+/// [`Symbol::name_at`], only where its server places a call item there
+/// ([`placed_at_binding`]). A function not asked stays unnamed; a callee a
+/// server places at its binding is still that function ([`bound_at`]).
 ///
-/// The function is also asked about at that name, as its [`Symbol::name_at`],
-/// only where its server places a call item there ([`placed_at_binding`]). The
-/// declaration that binds it is the one of `declared` named at the same byte
-/// whose bytes hold the function: a variable declaration or a class field. An
+/// The declaration that binds it is one of `declared` whose bytes hold the
+/// name and the function: a variable declaration or a class field named at the
+/// binding, or a `const` list whose later declarator it is ([`Binders`]). An
 /// object key or an assignment binds through no such declaration, so it is
-/// never asked; a function not asked stays unnamed.
+/// never asked.
 pub(crate) fn admit_bound_names<'d>(
     by_language: &mut ByLanguage,
-    names: &HashMap<NodeId, u64>,
     declared: impl IntoIterator<Item = NamedSpan<'d>>,
 ) {
-    // Per file, each binding name with the spans of the declarations named there.
-    let mut binders: HashMap<Utf8PathBuf, HashMap<u64, Vec<(u64, u64)>>> = HashMap::new();
-    for language in by_language.values_mut() {
-        for (path, (_, file_symbols)) in &mut language.files {
-            for symbol in file_symbols.iter_mut().filter(|s| s.name_at.is_none()) {
-                symbol.binding = names
-                    .get(&symbol.id)
-                    .copied()
-                    .filter(|at| *at < symbol.start);
-                if let Some(at) = symbol.binding {
-                    binders
-                        .entry(path.clone())
-                        .or_default()
-                        .entry(at)
-                        .or_default();
-                }
+    let mut binders: HashMap<Utf8PathBuf, Binders> = HashMap::new();
+    for language in by_language.values() {
+        for (path, (_, file_symbols)) in &language.files {
+            if file_symbols.iter().any(|s| s.binding.is_some()) {
+                binders.entry(path.clone()).or_default();
             }
         }
     }
     for named in declared {
-        if let Some(spans) = binders
-            .get_mut(named.path)
-            .and_then(|file| file.get_mut(&named.at))
-        {
-            spans.push((named.start, named.end));
+        if let Some(file) = binders.get_mut(named.path) {
+            file.add(named);
         }
     }
     for language in by_language.values_mut() {
@@ -689,22 +740,264 @@ pub(crate) fn admit_bound_names<'d>(
             let Some(file) = binders.get(path) else {
                 continue;
             };
-            for symbol in file_symbols.iter_mut() {
-                let Some(at) = symbol.binding else {
-                    continue;
-                };
-                let binder = file
-                    .get(&at)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(start, end)| *start <= at && symbol.end <= *end)
-                    .min_by_key(|(start, end)| end - start);
-                if binder.is_some_and(|&(start, _)| {
-                    placed_at_binding(document.text(), start, at, symbol.start, symbol.end)
-                }) {
-                    symbol.name_at = Some(at);
+            for (index, at) in file.admitted(document.text(), file_symbols) {
+                file_symbols[index].name_at = Some(at);
+            }
+        }
+    }
+}
+
+/// The name `names` holds for `id` when it stands before `start`, the
+/// node's own bytes: the binding of a function expression (`const f = () => …`).
+pub(crate) fn binding_of(names: &HashMap<NodeId, u64>, id: &NodeId, start: u64) -> Option<u64> {
+    names.get(id).copied().filter(|at| *at < start)
+}
+
+/// A declaration named inside its own bytes: where its name starts, and its
+/// span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Declared {
+    named: u64,
+    start: u64,
+    end: u64,
+}
+
+impl Declared {
+    fn holds(&self, start: u64, end: u64) -> bool {
+        self.start <= start && end <= self.end
+    }
+}
+
+/// The declarations of one file named inside their own bytes, indexed so each
+/// bound function finds its binder at a cost that does not grow with the
+/// file: a minified file binds thousands of functions in one object or one
+/// `const` list.
+#[derive(Debug, Default)]
+struct Binders {
+    /// Each declaration's span, by where its name starts.
+    by_name: HashMap<u64, Vec<Declared>>,
+    /// Every declaration; only a `const` one holds later declarators.
+    spans: Vec<Declared>,
+}
+
+impl Binders {
+    fn add(&mut self, named: NamedSpan<'_>) {
+        let declared = Declared {
+            named: named.at,
+            start: named.start,
+            end: named.end,
+        };
+        self.by_name.entry(named.at).or_default().push(declared);
+        self.spans.push(declared);
+    }
+
+    /// Each of `symbols` asked about at its binding, by index, with that
+    /// binding.
+    ///
+    /// A binding that does not read `name =` (an object key reads `name:`) is
+    /// rejected before any lookup. The binder is then the narrowest
+    /// declaration named at the binding that holds the function. With none, it
+    /// is the narrowest `const` declaration holding both whose list the
+    /// binding is a later declarator of (`const a = 1, f = () => …`): each list
+    /// is scanned once, from its first name to its last bound name
+    /// ([`DeclaratorList`]).
+    fn admitted(&self, text: &str, symbols: &[Symbol]) -> Vec<(usize, u64)> {
+        let mut admitted = Vec::new();
+        let mut later = Vec::new();
+        for (index, symbol) in symbols.iter().enumerate() {
+            let Some(at) = symbol.binding else {
+                continue;
+            };
+            if !reads_assigned(text, at, symbol.start) {
+                continue;
+            }
+            let exact = self
+                .by_name
+                .get(&at)
+                .into_iter()
+                .flatten()
+                .filter(|d| d.holds(at, symbol.end))
+                .min_by_key(|d| d.end - d.start);
+            match exact {
+                Some(binder) => {
+                    if placed_at_binding(text, binder.start, at, symbol.start, symbol.end) {
+                        admitted.push((index, at));
+                    }
+                }
+                None => later.push((at, index)),
+            }
+        }
+        if later.is_empty() {
+            return admitted;
+        }
+        later.sort_unstable();
+        let mut consts: Vec<Declared> = self
+            .spans
+            .iter()
+            .copied()
+            .filter(|d| is_const_declaration(text, d.start))
+            .collect();
+        consts.sort_unstable_by_key(|d| (d.start, std::cmp::Reverse(d.end)));
+        // Declarations nest, so those open at a byte form a stack, the
+        // narrowest on top: one sweep in byte order finds every holder.
+        let mut open: Vec<Declared> = Vec::new();
+        let mut next = consts.iter().peekable();
+        let mut held: Vec<(Declared, u64, usize)> = Vec::new();
+        for &(at, index) in &later {
+            while let Some(&declared) = next.next_if(|d| d.start <= at) {
+                while open.last().is_some_and(|top| top.end <= declared.start) {
+                    open.pop();
+                }
+                open.push(declared);
+            }
+            while open.last().is_some_and(|top| top.end <= at) {
+                open.pop();
+            }
+            let end = symbols[index].end;
+            if let Some(&binder) = open.iter().rev().find(|d| d.named < at && d.holds(at, end)) {
+                held.push((binder, at, index));
+            }
+        }
+        held.sort_by_key(|&(binder, at, _)| (binder.start, binder.end, at));
+        for list in held.chunk_by(|(a, _, _), (b, _, _)| a == b) {
+            let binder = list[0].0;
+            let mut scan = DeclaratorList::from(binder.named);
+            for &(_, at, index) in list {
+                let symbol = &symbols[index];
+                if scan.later_declarator(text, at)
+                    && placed_at_binding(text, binder.start, at, symbol.start, symbol.end)
+                {
+                    admitted.push((index, at));
                 }
             }
+        }
+        admitted
+    }
+}
+
+/// Whether the declaration starting at `start` is a `const` one, behind
+/// `export` or `declare`: the only list whose later declarators a server
+/// places items at.
+fn is_const_declaration(text: &str, start: u64) -> bool {
+    let Some(mut rest) = usize::try_from(start)
+        .ok()
+        .and_then(|start| text.get(start..))
+    else {
+        return false;
+    };
+    for modifier in ["export", "declare"] {
+        if let Some(after) = strip_word(rest, modifier) {
+            rest = after.trim_start();
+        }
+    }
+    strip_word(rest, "const").is_some()
+}
+
+/// `text` after `word` when it starts with that whole word.
+fn strip_word<'t>(text: &'t str, word: &str) -> Option<&'t str> {
+    text.strip_prefix(word)
+        .filter(|rest| !rest.starts_with(is_name_char))
+}
+
+/// The length of the name `text` starts with.
+fn name_len(text: &str) -> usize {
+    text.find(|c: char| !is_name_char(c)).unwrap_or(text.len())
+}
+
+/// Whether the text from a binding name at `at` to its function at `start`
+/// reads `name =`, past a type and comments. An object key reads `name:`.
+fn reads_assigned(text: &str, at: u64, start: u64) -> bool {
+    let named = usize::try_from(at)
+        .ok()
+        .zip(usize::try_from(start).ok())
+        .and_then(|(at, start)| text.get(at..start));
+    named.is_some_and(|named| {
+        let name = name_len(named);
+        name > 0 && ends_with_past_comments(&named[name..], '=')
+    })
+}
+
+/// One forward scan of a `const` list, from its first declarator's name, that
+/// says of each bound name, in byte order, whether it is a later declarator
+/// of the list. Each call scans only from the name before, so a list of N
+/// declarators costs O(N) in all.
+///
+/// A name is a later declarator when the text before it, from the first name,
+/// opens no bracket it does not close (`const o = { k: … }` keeps one open)
+/// and ends with a comma ([`ends_with_past_comments`]). This is a text scan,
+/// not a parse: a bracket or `//` inside a string, a regular expression or a
+/// comment is read as code. Then a later declarator is missed and not asked
+/// (`const a = ")", f = …`), or a name that is no declarator reads as one and
+/// is asked in vain (`const a = c ? ", //" : h = …`). Neither makes an edge:
+/// an answer only names a unit when its item stands at the asked position or
+/// inside the unit.
+#[derive(Debug)]
+struct DeclaratorList {
+    from: u64,
+    depth: u32,
+    broken: bool,
+}
+
+impl DeclaratorList {
+    fn from(named: u64) -> Self {
+        Self {
+            from: named,
+            depth: 0,
+            broken: false,
+        }
+    }
+
+    fn later_declarator(&mut self, text: &str, at: u64) -> bool {
+        if self.broken {
+            return false;
+        }
+        let between = usize::try_from(self.from)
+            .ok()
+            .zip(usize::try_from(at).ok())
+            .and_then(|(from, at)| text.get(from..at));
+        let Some(between) = between else {
+            return false;
+        };
+        for c in between.chars() {
+            match c {
+                '(' | '[' | '{' => self.depth += 1,
+                ')' | ']' | '}' => {
+                    let Some(less) = self.depth.checked_sub(1) else {
+                        self.broken = true;
+                        return false;
+                    };
+                    self.depth = less;
+                }
+                _ => {}
+            }
+        }
+        self.from = at;
+        self.depth == 0 && ends_with_past_comments(between, ',')
+    }
+}
+
+/// Whether `text` ends with `last` once trailing whitespace and comments are
+/// cut: a comment between a declaration's `=` and its value
+/// (`const f = /* c */ () => …`) changes nothing a server reads.
+///
+/// This is a text scan, not a parse. It cuts from the last `//` of the last
+/// line, even one inside a string, so a binding can read as `=` or `,` when
+/// the code does not (`const f = (// =\n () => 1)` is asked though wrapped,
+/// and finds no item: a gap that is not one). It never makes an edge.
+fn ends_with_past_comments(mut text: &str, last: char) -> bool {
+    loop {
+        text = text.trim_end();
+        if text.ends_with(last) {
+            return true;
+        }
+        if let Some(open) = text.strip_suffix("*/").and_then(|rest| rest.rfind("/*")) {
+            text = &text[..open];
+            continue;
+        }
+        let line = text.rfind('\n').map_or(0, |at| at + 1);
+        match text[line..].find("//") {
+            Some(comment) => text = &text[..line + comment],
+            None => return false,
         }
     }
 }
@@ -731,8 +1024,8 @@ fn placed_at_binding(text: &str, binder: u64, at: u64, start: u64, end: u64) -> 
     ) else {
         return false;
     };
-    let word = |s: &str| -> usize { s.find(|c: char| !is_name_char(c)).unwrap_or(s.len()) };
-    let starts_word = |s: &str, w: &str| s.strip_prefix(w).is_some_and(|rest| word(rest) == 0);
+    let word = name_len;
+    let starts_word = |s: &str, w: &str| strip_word(s, w).is_some();
     if ["let", "var", "using", "await"]
         .iter()
         .any(|w| starts_word(keyword, w))
@@ -743,7 +1036,7 @@ fn placed_at_binding(text: &str, binder: u64, at: u64, start: u64, end: u64) -> 
     if name == 0 || named.starts_with(|c: char| c.is_ascii_digit()) {
         return false;
     }
-    let assigned = named[name..].trim_end().ends_with('=');
+    let assigned = ends_with_past_comments(&named[name..], '=');
     let own = own
         .strip_prefix("async")
         .filter(|rest| word(rest) == 0)
@@ -767,7 +1060,7 @@ fn is_name_char(c: char) -> bool {
 
 /// The declaration a server places at `byte` though its own bytes start
 /// after it: a function expression bound to a name, whose
-/// [`Symbol::binding`] [`admit_bound_names`] read there. A name inside a
+/// [`Symbol::binding`] was read there ([`binding_of`]). A name inside a
 /// declaration's bytes is found by [`innermost`].
 pub(crate) fn bound_at(symbols: &[Symbol], byte: u64) -> Option<&Symbol> {
     symbols.iter().find(|s| s.binding == Some(byte))
@@ -785,6 +1078,41 @@ pub(crate) fn innermost(symbols: &[Symbol], byte: u64) -> Option<&Symbol> {
         .iter()
         .filter(|s| s.start <= byte && byte < s.end)
         .min_by_key(|s| (std::cmp::Reverse(s.depth), s.end - s.start))
+}
+
+/// One file `path` holding `src`, as the parser and builder make it, with
+/// the documents a pass reads it through; the folder lives as long as the
+/// returned guard.
+#[cfg(test)]
+pub(crate) async fn built_one(
+    path: &str,
+    src: &str,
+) -> (
+    tempfile::TempDir,
+    Documents,
+    crate::builder::code::BuildOutput,
+) {
+    use hylla_model::{ArtifactRef, Scope, Snapshot};
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
+    std::fs::write(root.join(path), src).expect("write");
+    let parsed = crate::parser::FileParser::new()
+        .parse_bytes(Utf8Path::new(path), src.as_bytes())
+        .expect("parse");
+    let artifact = ArtifactRef::new("example/symbols", "main").expect("artifact");
+    let store =
+        crate::pipeline::StorageNodeLookup::holding(&Scope::Artifact(artifact.clone()), Vec::new())
+            .await;
+    let built = crate::builder::CodeBuilder::new(&store)
+        .build_file(
+            &artifact,
+            Snapshot::committed(1).expect("snapshot"),
+            &parsed,
+        )
+        .await
+        .expect("build");
+    let documents = Documents::new(Arc::new(SourceTree::dir(root)));
+    (dir, documents, built)
 }
 
 #[cfg(test)]
@@ -872,11 +1200,17 @@ mod tests {
             Utf8PathBuf::from("a.ts"),
             (
                 Arc::new(Document::new(String::new())),
-                vec![bound, own, unnamed, late],
+                [bound, own, unnamed, late]
+                    .into_iter()
+                    .map(|symbol| Symbol {
+                        binding: binding_of(&names, &symbol.id, symbol.start),
+                        ..symbol
+                    })
+                    .collect(),
             ),
         );
         let mut by_language = ByLanguage::from([("typescript".to_owned(), language)]);
-        admit_bound_names(&mut by_language, &names, std::iter::empty());
+        admit_bound_names(&mut by_language, std::iter::empty());
         let read: Vec<(Option<u64>, Option<u64>)> = by_language["typescript"].files
             [Utf8Path::new("a.ts")]
         .1
@@ -947,10 +1281,6 @@ class K {
             .iter()
             .map(|(_, name, own, _)| bound_symbol(name, own))
             .collect();
-        let names: HashMap<NodeId, u64> = symbols
-            .iter()
-            .map(|(symbol, at)| (symbol.id.clone(), *at))
-            .collect();
         let declared = [
             declaration("const f = () => 1;", "f"),
             declaration("let g = () => 2;", "g"),
@@ -962,11 +1292,17 @@ class K {
             Utf8PathBuf::from("bound.ts"),
             (
                 Arc::new(Document::new(BOUND_TS.to_owned())),
-                symbols.iter().map(|(symbol, _)| symbol.clone()).collect(),
+                symbols
+                    .iter()
+                    .map(|(symbol, at)| Symbol {
+                        binding: Some(*at),
+                        ..symbol.clone()
+                    })
+                    .collect(),
             ),
         );
         let mut by_language = ByLanguage::from([("typescript".to_owned(), language)]);
-        admit_bound_names(&mut by_language, &names, declared);
+        admit_bound_names(&mut by_language, declared);
         let file = &by_language["typescript"].files[Utf8Path::new("bound.ts")].1;
         for ((case, _, _, asked), (_, at)) in rows.iter().zip(&symbols) {
             let symbol = file
@@ -1060,6 +1396,43 @@ class K {
                 "function () {}",
                 false,
             ),
+            // Not proven against a real TypeScript server.
+            (
+                "block comment before the function",
+                "const f = /* c */ () => 1;",
+                "const",
+                "f",
+                "() => 1",
+                true,
+            ),
+            // Not proven against a real TypeScript server.
+            (
+                "line comment before the function",
+                "const f = // c\n  () => 1;",
+                "const",
+                "f",
+                "() => 1",
+                true,
+            ),
+            // Not proven against a real TypeScript server.
+            (
+                "typed, with a comment",
+                "const f: () => number = /* c */ () => 1;",
+                "const",
+                "f",
+                "() => 1",
+                true,
+            ),
+            // A text scan cuts from a `//` that opens inside the value, so a
+            // wrapped value reads as `=` and is asked in vain. It makes no edge.
+            (
+                "a line comment opened inside a wrapped value",
+                "const f = (// =\n  () => 1);",
+                "const",
+                "f",
+                "() => 1",
+                true,
+            ),
             ("let", "let f = () => 1;", "let", "f", "() => 1", false),
             (
                 "typed let",
@@ -1097,6 +1470,260 @@ class K {
                 "{case}"
             );
         }
+    }
+
+    /// The symbols of a TypeScript file `a.ts` holding `src`, as the calls
+    /// pass collects them before it admits bound names, with the build they
+    /// come from and its names; the folder lives as long as the guard.
+    async fn collected(
+        src: &str,
+    ) -> (
+        tempfile::TempDir,
+        crate::builder::code::BuildOutput,
+        HashMap<NodeId, u64>,
+        ByLanguage,
+    ) {
+        let (dir, documents, built) = built_one("a.ts", src).await;
+        let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+        let by_language = collect(
+            &HashSet::from(["typescript".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &names,
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+            EmbeddingUnits::is_unit as Select,
+            EmbeddingUnits::asks_call_hierarchy as Select,
+        )
+        .expect("collect");
+        (dir, built, names, by_language)
+    }
+
+    /// Admitting the bound functions of a file costs one pass over its text,
+    /// never one per function: a minified file binds thousands of functions in
+    /// one object (`var e = { 1: function () {…}, … }`) or in one `const`
+    /// list, where a scan from the declaration's name per function is
+    /// quadratic. Both shapes finish far inside the bound a quadratic
+    /// admission (minutes) cannot meet.
+    #[tokio::test]
+    async fn a_minified_file_of_bound_functions_is_admitted_in_linear_time() {
+        const COUNT: usize = 30_000;
+        // Long values make the text a quadratic scan walks large while the
+        // nodes the parser and builder make stay few.
+        let value = format!("\"{}\"", "v".repeat(100));
+        let keys: Vec<String> = (0..COUNT)
+            .map(|n| format!("{n}: function () {{ return {value}; }}"))
+            .collect();
+        let declarators: Vec<String> = (0..COUNT)
+            .map(|n| format!("f{n} = () => {value}"))
+            .collect();
+        let shapes = [
+            (
+                "object keys",
+                format!("var e = {{ {} }};\n", keys.join(", ")),
+                0,
+            ),
+            (
+                "const declarators",
+                format!("const {};\n", declarators.join(", ")),
+                COUNT,
+            ),
+        ];
+        for (case, src, asked) in shapes {
+            let (_dir, built, names, mut by_language) = collected(&src).await;
+            let started = std::time::Instant::now();
+            admit_bound_names(&mut by_language, named_inside(&built.nodes, &names));
+            let took = started.elapsed();
+            let file = &by_language["typescript"].files[Utf8Path::new("a.ts")].1;
+            let bound = file.iter().filter(|s| s.binding.is_some()).count();
+            let admitted = file
+                .iter()
+                .filter(|s| s.name_at.is_some() && s.binding.is_some())
+                .count();
+            assert_eq!((bound, admitted), (COUNT, asked), "{case}");
+            assert!(
+                took < std::time::Duration::from_secs(30),
+                "{case}: {COUNT} bound functions admitted in {took:?}"
+            );
+        }
+    }
+
+    /// Each function expression of a one-line TypeScript file, as the parser
+    /// and builder make it: whether the calls pass asks about it at its
+    /// binding, and the name its binding reads.
+    async fn bound_functions(src: &str) -> Vec<(String, bool, Option<String>)> {
+        let (_dir, built, names, mut by_language) = collected(src).await;
+        admit_bound_names(&mut by_language, named_inside(&built.nodes, &names));
+        let file = &by_language["typescript"].files[Utf8Path::new("a.ts")].1;
+        built
+            .nodes
+            .iter()
+            .filter(|n| {
+                let kind = n.core.kind.as_str();
+                kind.ends_with("arrow_function") || kind.ends_with("function_expression")
+            })
+            .map(|n| {
+                let symbol = file
+                    .iter()
+                    .find(|s| s.id == n.core.id)
+                    .expect("a function is a symbol");
+                let word = |at: u64| {
+                    let rest = &src[at as usize..];
+                    rest[..rest.find(|c: char| !is_name_char(c)).unwrap_or(rest.len())].to_owned()
+                };
+                (
+                    n.core.name.to_string(),
+                    symbol.name_at.is_some(),
+                    symbol.binding.map(word),
+                )
+            })
+            .collect()
+    }
+
+    /// A function bound by a `const` declarator is asked about at its binding
+    /// however the declarator reads: behind a comment, or after another
+    /// declarator of the same list. A function the binding does not name
+    /// (called at once, or bound with `.bind`) gets no binding, and one that
+    /// spells its own name is not asked at the binding.
+    #[tokio::test]
+    async fn a_bound_function_is_asked_however_its_declarator_reads() {
+        let rows: [(&str, &str, &str, bool, Option<&str>); 16] = [
+            ("plain const", "const f = () => 1;\n", "f", true, Some("f")),
+            // Not proven against a real TypeScript server.
+            (
+                "block comment before the function",
+                "const f = /* c */ () => 1;\n",
+                "f",
+                true,
+                Some("f"),
+            ),
+            // Not proven against a real TypeScript server.
+            (
+                "line comment before the function",
+                "const f = // c\n  () => 1;\n",
+                "f",
+                true,
+                Some("f"),
+            ),
+            // Not proven against a real TypeScript server.
+            (
+                "second declarator",
+                "const a = 1, f = () => 2;\n",
+                "f",
+                true,
+                Some("f"),
+            ),
+            // Not proven against a real TypeScript server.
+            (
+                "declarator after an object",
+                "const o = { a: 1 }, f = () => 2;\n",
+                "f",
+                true,
+                Some("f"),
+            ),
+            // Not proven against a real TypeScript server.
+            (
+                "exported list",
+                "export const a = 1, f = () => 2;\n",
+                "f",
+                true,
+                Some("f"),
+            ),
+            // A text scan reads brackets and `//` inside strings, regular
+            // expressions and comments as code: a later declarator is missed,
+            // or a name is asked in vain. Neither makes an edge.
+            (
+                "a bracket in a string before it",
+                "const a = \")\", f = () => 1;\n",
+                "f",
+                false,
+                Some("f"),
+            ),
+            (
+                "a bracket in a regular expression before it",
+                "const re = /[(]/, f = () => 1;\n",
+                "f",
+                false,
+                Some("f"),
+            ),
+            (
+                "a bracket in a comment before it",
+                "const a = 1 /* ( */, f = () => 1;\n",
+                "f",
+                false,
+                Some("f"),
+            ),
+            (
+                "`//` in a string before an assignment",
+                "const a = 1, b = c ? \", //\" : h = () => 1;\n",
+                "h",
+                true,
+                Some("h"),
+            ),
+            (
+                "second let declarator",
+                "let a = 1, f = () => 2;\n",
+                "f",
+                false,
+                Some("f"),
+            ),
+            (
+                "object key after another",
+                "const o = { a: 1, k: () => 2 };\n",
+                "k",
+                false,
+                Some("k"),
+            ),
+            (
+                "assignment in a function",
+                "function g() { let h; h = () => 1; return h; }\n",
+                "h",
+                false,
+                Some("h"),
+            ),
+            (
+                "called at once",
+                "const init = function () { return 1; }();\n",
+                "anonymous",
+                false,
+                None,
+            ),
+            (
+                "bound with bind",
+                "const b = function () { return 1; }.bind(this);\n",
+                "anonymous",
+                false,
+                None,
+            ),
+            (
+                "named function expression",
+                "const f = function g() { return 1; };\n",
+                "f",
+                false,
+                Some("f"),
+            ),
+        ];
+        for (case, src, name, asked, binding) in rows {
+            assert_eq!(
+                bound_functions(src).await,
+                vec![(name.to_owned(), asked, binding.map(str::to_owned))],
+                "{case}"
+            );
+        }
+    }
+
+    /// Each declarator of one `const` list is asked about, however many
+    /// follow the first, and a list nested in a declarator's value is its own.
+    #[tokio::test]
+    async fn every_later_declarator_of_a_list_is_asked() {
+        let src = "const a = 1, f = () => 2, o = { k: 1 }, g = () => { const b = 3, h = () => b; return h; }, i = function () {};\n";
+        let asked: Vec<(Option<String>, bool)> = bound_functions(src)
+            .await
+            .into_iter()
+            .map(|(_, asked, binding)| (binding, asked))
+            .collect();
+        let expected = ["f", "g", "h", "i"].map(|name| (Some(name.to_owned()), true));
+        assert_eq!(asked, expected);
     }
 
     /// Only a name inside a node's own bytes is the node's: a function's
@@ -1175,6 +1802,139 @@ class K {
     }
 
     const FOUR: std::num::NonZeroUsize = std::num::NonZeroUsize::new(4).unwrap();
+
+    /// The deadline of an ask about `path` that a silent server let run out.
+    fn ran_out_at(path: &str) -> LspError {
+        LspError::QueryDeadline {
+            method: "textDocument/definition".to_owned(),
+            path: path.to_owned(),
+            after: std::time::Duration::from_secs(600),
+            last: "no response after 600s".to_owned(),
+        }
+    }
+
+    /// An ask a batch gave up when its ask at `at`, about `path`, ran out.
+    fn stopped_by(at: usize, path: &str) -> LspError {
+        LspError::BatchStopped {
+            method: "textDocument/definition".to_owned(),
+            path: "/root/src/bystander.rs".to_owned(),
+            sent: true,
+            at,
+            cause: Box::new(ran_out_at(path)),
+        }
+    }
+
+    const LATE: &str = "/root/src/late.rs";
+
+    /// A stopped batch reports the ask that ran out: at its index when the
+    /// batch holds that very deadline there, else bage's copy of it. Any other
+    /// failure is unchanged.
+    #[test]
+    fn a_stopped_batch_reports_the_ask_that_ran_out() {
+        struct Case {
+            name: &'static str,
+            error: LspError,
+            batch: Vec<Result<Vec<u32>, LspError>>,
+            at: Option<usize>,
+            want: LspError,
+        }
+        let cases = [
+            Case {
+                name: "the batch holds the deadline at its index",
+                error: stopped_by(2, LATE),
+                batch: vec![
+                    Ok(vec![0]),
+                    Err(stopped_by(2, LATE)),
+                    Err(ran_out_at(LATE)),
+                    Err(stopped_by(2, LATE)),
+                ],
+                at: Some(2),
+                want: ran_out_at(LATE),
+            },
+            Case {
+                name: "the index is past the batch",
+                error: stopped_by(9, LATE),
+                batch: vec![Ok(vec![0]), Err(stopped_by(9, LATE))],
+                at: None,
+                want: ran_out_at(LATE),
+            },
+            Case {
+                name: "another list: an answer at the index",
+                error: stopped_by(0, LATE),
+                batch: vec![Ok(vec![0]), Err(stopped_by(0, LATE))],
+                at: None,
+                want: ran_out_at(LATE),
+            },
+            Case {
+                name: "another list: another deadline at the index",
+                error: stopped_by(0, LATE),
+                batch: vec![Err(ran_out_at("/root/src/early.rs"))],
+                at: None,
+                want: ran_out_at(LATE),
+            },
+            Case {
+                name: "any other failure",
+                error: closed(),
+                batch: vec![Err(closed())],
+                at: None,
+                want: closed(),
+            },
+        ];
+        for case in cases {
+            let mut batch = case.batch;
+            let (at, error) = ran_out(case.error, &mut batch);
+            assert_eq!(
+                (at, format!("{error:?}")),
+                (case.at, format!("{:?}", case.want)),
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    /// A batch a silent server stopped fails the pass with the deadline of
+    /// the ask that ran out, never the stop of a retried ask before it, and no
+    /// ask of the next chunk is sent.
+    #[test]
+    fn a_stopped_batch_fails_the_pass_at_the_ask_that_ran_out() {
+        let asks = ten_asks("x");
+        let mut sent = Vec::new();
+        let mut progress = QueryProgress::new("test", "rust", asks.len());
+        // The second chunk is lines 4 to 7, so line 6 is its ask at index 2.
+        let failure = ask_in_chunks(
+            "imports",
+            &asks,
+            FOUR,
+            OnRefusal::Empty,
+            &mut progress,
+            |chunk| {
+                chunk
+                    .iter()
+                    .map(|ask| {
+                        sent.push(ask.line);
+                        match ask.line {
+                            5 | 7 => Err(stopped_by(2, LATE)),
+                            6 => Err(ran_out_at(LATE)),
+                            line => Ok(vec![line]),
+                        }
+                    })
+                    .collect()
+            },
+        )
+        .expect_err("the deadline fails the pass");
+        assert!(
+            matches!(
+                &failure,
+                PassFailure::Server(LspError::QueryDeadline { path, .. }) if path == LATE
+            ),
+            "{failure:?}"
+        );
+        assert_eq!(
+            sent,
+            (0..8).collect::<Vec<_>>(),
+            "chunk three is never sent"
+        );
+    }
 
     /// Each case's chunks hold every ask once, none longer than its chunk; a
     /// group's later asks go out after the chunk of its first; and a chunk
