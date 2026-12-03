@@ -1176,10 +1176,10 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   "Source times" the same way; a test in `xtask/src/gate_map/push_base.rs` holds each pair equal.
   When the suites did not pass, `mac-tauri` first drops what they build at run time and its
   Build step does not (`app/src-tauri/target/protocol-test`), and the commit is recorded and saved
-  only when that drop and the trim did not fail. `mac-crates` drops nothing: the scripted agents its
-  tests ask for are binaries of `hylla-test-support`, a package of its plan with integration
-  tests, so its Build step builds them; its commit is recorded and saved when the trim did not
-  fail. It holds no merge: a red night is a card. Every job is off while the repository is private, where each runner minute is billed.
+  only when that drop and the trim did not fail. Each Build step also builds the stand-in
+  programs its tests start (`cargo xtask stand-ins`, below), so the saved cache holds them.
+  `mac-crates` drops nothing: its Build step builds all its tests ask for; its commit is
+  recorded and saved when the trim did not fail. It holds no merge: a red night is a card. Every job is off while the repository is private, where each runner minute is billed.
   `cargo xtask ci-job nightly` still runs its five jobs locally, by hand, and the timer and the run
   service's job below still exist.
 - **The hosted gate.** `.github/workflows/hosted-gate.yml` runs on each pull request to main, on each
@@ -1189,7 +1189,19 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   them. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
   lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
   side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
-  a Mac runner. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
+  a Mac runner. The partitions compile nothing: their test step sets `TEST_PROGRAMS_PREBUILT`
+  (`hylla_config::test_programs_env`), so a stand-in program that a test starts through
+  `hylla_test_support` comes from the archive as it is, and a missing one fails its test. Every
+  other run asks cargo, which rebuilds a stand-in only when an input changed. Its own test build
+  does not make one: cargo builds a package's binaries only for that package's own tests, with
+  that run's features, and the desktop app is a workspace of its own. So three jobs whose tests
+  cargo builds first run `cargo xtask stand-ins` (`xtask/src/stand_ins.rs`), which builds every
+  stand-in with the very command a test asks cargo for, and no test of theirs compiles one inside
+  its time limit: `mac-crates` in a step before its tests, `ci-job tauri-suites` before the app's
+  tests (with `--manifest-path app/src-tauri/Cargo.toml`, into that crate's own build folder), and
+  `ci-job test` after its test build. A plain cargo run in a lane, `cargo xtask check-mine` and the
+  coverage and timing jobs run no such step: there the first test that needs a stand-in builds it,
+  once for each build folder. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
   after another, each with nextest's whole run ceiling. The tests of the crates with macOS code
   (`mac-crates`) run on a pull request or a push to main only when a changed file holds
   macOS-specific code
