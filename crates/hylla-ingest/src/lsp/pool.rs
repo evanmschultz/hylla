@@ -160,12 +160,19 @@ pub struct WarmServers {
     pub serving: bool,
 }
 
+/// Told the OS process ids of each set of servers the pool starts, once their
+/// processes run and before their handshake. An owner that can die without
+/// dropping the pool records them here, so whoever comes after it can end
+/// them.
+pub type ServersStarted = Box<dyn Fn(&[u32]) + Send + Sync>;
+
 /// Warm language-server sessions, one entry per [`SessionKey`]. Shared by
 /// every ingest its owner runs, so reuse spans ingests for as long as the
 /// owner holds it.
 #[derive(Default)]
 pub struct LspSessionPool {
     state: Mutex<PoolState>,
+    started: Option<ServersStarted>,
     #[cfg(test)]
     spawned: Mutex<Vec<(u32, Utf8PathBuf)>>,
 }
@@ -175,6 +182,16 @@ impl LspSessionPool {
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// An empty pool that tells `started` the pids of every set of servers it
+    /// starts, from the start of their processes, before their handshake.
+    #[must_use]
+    pub fn watched(started: ServersStarted) -> Arc<Self> {
+        Arc::new(Self {
+            started: Some(started),
+            ..Self::default()
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, PoolState> {
@@ -364,6 +381,9 @@ impl LspSessionPool {
             trace,
         )
         .await?;
+        if let Some(started) = &self.started {
+            started(&sessions.server_pids());
+        }
         #[cfg(test)]
         self.spawned
             .lock()
@@ -1177,5 +1197,30 @@ mod tests {
         drop(pool);
         assert!(!alive(pids[0]));
         assert!(unheld(&checkout), "{}", holders(&checkout));
+    }
+
+    /// A watched pool tells its watch each server it starts, once, with the
+    /// pids the lease then holds; a reuse starts nothing and tells nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_watched_pool_names_each_server_it_starts_once() {
+        let (_dir, _base_dir, root, base) = two_branch_repo();
+        let told: Arc<Mutex<Vec<Vec<u32>>>> = Arc::default();
+        let seen = Arc::clone(&told);
+        let pool = LspSessionPool::watched(Box::new(move |pids| {
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(pids.to_vec());
+        }));
+        let policy = keep(Duration::from_secs(60), 4);
+        let first = lease(&pool, &root, &base, "main", policy).await;
+        let pids = first.server_pids();
+        first.release().await;
+        let again = lease(&pool, &root, &base, "main", policy).await;
+        assert!(again.reused());
+        again.release().await;
+
+        let told = told.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(told, vec![pids]);
+        assert!(pool.close_root(&root).await.is_empty());
     }
 }

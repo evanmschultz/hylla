@@ -17,7 +17,7 @@ mod fixture;
 pub mod handover;
 pub mod ids;
 #[cfg(target_os = "macos")]
-mod instance;
+pub mod instance;
 #[cfg(unix)]
 pub mod launch;
 pub mod modes;

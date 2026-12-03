@@ -38,43 +38,9 @@ pub(crate) fn command(pid: u32) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn first_argument(pid: u32) -> Option<String> {
-    let pid = libc::c_int::try_from(pid).ok()?;
-    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
-    let mut max: libc::c_int = 0;
-    let mut len = std::mem::size_of::<libc::c_int>();
-    // SAFETY: both pointers are to live locals of the sizes given.
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            2,
-            (&raw mut max).cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 {
-        return None;
-    }
-    let mut buf = vec![0u8; usize::try_from(max).ok()?];
-    let mut size = buf.len();
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    // SAFETY: the buffer is live, writable and `size` bytes long.
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            3,
-            buf.as_mut_ptr().cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 {
-        return None;
-    }
+    let buf = crate::instance::procargs(pid)?;
     // argc, the executable's path, padding NULs, then argv.
-    let args = buf.get(std::mem::size_of::<libc::c_int>()..size)?;
+    let args = buf.get(std::mem::size_of::<libc::c_int>()..)?;
     let path_end = args.iter().position(|&b| b == 0)?;
     let rest = &args[path_end..];
     let start = rest.iter().position(|&b| b != 0)?;

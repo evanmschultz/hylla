@@ -4,14 +4,16 @@
 //! reaches that instance or nobody.
 //!
 //! The app's test launcher holds the same three pieces; a product crate cannot
-//! depend on the app's test helpers, so this crate keeps its own copy.
+//! depend on the app's test helpers, so this crate keeps its own copy. The core
+//! daemon's ingest host uses these to end only the language servers it
+//! recorded, so it holds no second way to name a process.
 
 /// One process instance: its audit token. Word 5 is the pid and word 7 the
 /// instance's version, which a new process on the same pid, or an exec,
 /// changes. The kernel compares both before it signals.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Token([u32; 8]);
+pub struct Token([u32; 8]);
 
 /// The pid and the version only: they name the instance, and a log line
 /// needs nothing more.
@@ -22,18 +24,29 @@ impl std::fmt::Debug for Token {
 }
 
 impl Token {
+    /// The token whose eight words are `words`, as [`Self::words`] gave them. A
+    /// token made from words that name no live instance is refused by the kernel
+    /// at [`signal`], so it ends nobody.
+    #[must_use]
+    pub fn from_words(words: [u32; 8]) -> Self {
+        Self(words)
+    }
+
     /// The pid the token names.
-    pub(crate) fn pid(&self) -> u32 {
+    #[must_use]
+    pub fn pid(&self) -> u32 {
         self.0[5]
     }
 
     /// The instance's version on that pid.
-    pub(crate) fn version(&self) -> u32 {
+    #[must_use]
+    pub fn version(&self) -> u32 {
         self.0[7]
     }
 
     /// All eight words, as a handover carries them.
-    pub(crate) fn words(&self) -> [u32; 8] {
+    #[must_use]
+    pub fn words(&self) -> [u32; 8] {
         self.0
     }
 }
@@ -75,7 +88,8 @@ mod kernel {
 
 /// The token of the process `pid` names now; `None` when it names none this
 /// process can see: it is gone, or not ours to see.
-pub(crate) fn token_of(pid: u32) -> Option<Token> {
+#[must_use]
+pub fn token_of(pid: u32) -> Option<Token> {
     let raw = libc::c_int::try_from(pid).ok()?;
     let mut name: kernel::mach_port_name_t = 0;
     // SAFETY: `name` is a valid place for the port the call returns, and the
@@ -104,7 +118,11 @@ pub(crate) fn token_of(pid: u32) -> Option<Token> {
 /// Sends `sig` to the instance `token` names: `Ok(true)` once delivered,
 /// `Ok(false)` when no process is that instance now (the kernel's `ESRCH`),
 /// `Err` for any other refusal.
-pub(crate) fn signal(token: &Token, sig: libc::c_int) -> std::io::Result<bool> {
+///
+/// # Errors
+/// Any refusal of the kernel other than `ESRCH`, such as a process not ours
+/// to signal.
+pub fn signal(token: &Token, sig: libc::c_int) -> std::io::Result<bool> {
     let mut token = *token;
     // SAFETY: `token` is a whole audit token on this stack, which the call
     // only reads.
@@ -120,6 +138,103 @@ pub(crate) fn signal(token: &Token, sig: libc::c_int) -> std::io::Result<bool> {
     } else {
         Err(std::io::Error::from_raw_os_error(code))
     }
+}
+
+/// The whole argument list the process `pid` names now was started with, as
+/// the kernel keeps it: `argv`, in order. `None` when the system will not
+/// say, or an argument is not UTF-8. Read it between two reads of
+/// [`token_of`] to know it belongs to one instance.
+#[must_use]
+pub fn arguments(pid: u32) -> Option<Vec<String>> {
+    let buf = procargs(pid)?;
+    // argc, the executable's path, padding NULs, then argc arguments.
+    let (argc, rest) = buf.split_at_checked(std::mem::size_of::<libc::c_int>())?;
+    let argc = usize::try_from(libc::c_int::from_ne_bytes(argc.try_into().ok()?)).ok()?;
+    let path_end = rest.iter().position(|&b| b == 0)?;
+    let rest = &rest[path_end..];
+    let start = rest.iter().position(|&b| b != 0)?;
+    let mut parts = rest[start..].split(|&b| b == 0);
+    (0..argc)
+        .map(|_| {
+            parts
+                .next()
+                .and_then(|part| String::from_utf8(part.to_vec()).ok())
+        })
+        .collect()
+}
+
+/// When this boot began, in microseconds since the Unix epoch, as the kernel's
+/// `kern.boottime` says; `None` when it will not say. A pid and an instance
+/// version start again at each boot, so a process named before a reboot is
+/// matched only within the same boot.
+#[must_use]
+pub fn boot_time() -> Option<u64> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+    let mut at = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut len = std::mem::size_of::<libc::timeval>();
+    // SAFETY: both pointers are to live locals of the sizes given.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&raw mut at).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len != std::mem::size_of::<libc::timeval>() {
+        return None;
+    }
+    let secs = u64::try_from(at.tv_sec).ok()?;
+    let micros = u64::try_from(at.tv_usec).ok()?;
+    secs.checked_mul(1_000_000)?.checked_add(micros)
+}
+
+/// The kernel's `KERN_PROCARGS2` bytes of the process `pid` names now: argc,
+/// the executable's path, padding NULs, the arguments and the environment.
+/// `None` when the system will not say.
+pub(crate) fn procargs(pid: u32) -> Option<Vec<u8>> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    let mut max: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: both pointers are to live locals of the sizes given.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&raw mut max).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; usize::try_from(max).ok()?];
+    let mut size = buf.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: the buffer is live, writable and `size` bytes long.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    Some(buf)
 }
 
 #[cfg(test)]
@@ -222,6 +337,20 @@ mod tests {
         assert_eq!(ended_by(&mut kids.0[0]), Some(libc::SIGKILL));
         assert!(running(&mut kids.0[1]), "the true token ended the sibling");
         // No token is sent after the reap: the pid is no longer this test's.
+    }
+
+    /// The boot time reads, is the same twice, and lies before now. Catches: a
+    /// read of the wrong size or units, which would make every record of this
+    /// boot look stale.
+    #[test]
+    fn the_boot_time_reads_and_holds() {
+        let boot = boot_time().expect("the kernel names its boot time");
+        assert_eq!(boot_time(), Some(boot));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock after the epoch")
+            .as_micros();
+        assert!(u128::from(boot) < now, "{boot} is not before {now}");
     }
 
     /// A pid with no process has no token. Catches: a token made up from a
