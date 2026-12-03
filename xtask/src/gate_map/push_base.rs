@@ -898,6 +898,40 @@ mod tests {
         );
     }
 
+    /// hylla-test-support keeps integration tests of its own (`tests/it/main.rs`), and every
+    /// stand-in program is one of its found binaries (`src/bin/<name>.rs`, with no `autobins` or
+    /// `autotests` in its manifest). Cargo builds a package's binaries only for that package's own
+    /// tests, so this is why the hosted gate's nextest archive holds each stand-in, which a
+    /// partition under `TEST_PROGRAMS_PREBUILT` takes from it as it is. It is a macOS package, so
+    /// `mac-crates` runs those tests too.
+    #[test]
+    fn hylla_test_support_keeps_its_own_tests_so_the_archive_holds_every_stand_in() {
+        let root = crate::workspace_root().unwrap();
+        let support = "crates/hylla-test-support";
+        assert!(
+            root.join(format!("{support}/tests/it/main.rs")).is_file(),
+            "{support} has no tests/it/main.rs: cargo then builds none of its binaries for the \
+             hosted archive, and a partition finds no stand-in"
+        );
+        let manifest = std::fs::read_to_string(root.join(format!("{support}/Cargo.toml"))).unwrap();
+        assert!(
+            manifest.contains("name = \"hylla-test-support\"")
+                && !manifest.contains("autobins")
+                && !manifest.contains("autotests"),
+            "{support}/Cargo.toml: cargo must find its binaries and its tests by their folders"
+        );
+        for name in hylla_test_support::STAND_INS {
+            assert!(
+                root.join(format!("{support}/src/bin/{name}.rs")).is_file(),
+                "stand-in {name} is no binary of {support}: the hosted archive would not hold it"
+            );
+        }
+        assert!(
+            super::super::MAC_PACKAGES.contains(&"hylla-test-support"),
+            "hylla-test-support is a macOS package"
+        );
+    }
+
     /// Both `mac-crates` jobs build the stand-in programs their tests start before the tests run,
     /// with `cargo xtask stand-ins` (xtask/src/stand_ins.rs): the hosted one in a step before its
     /// Tests step, so no test compiles one inside its time limit, and the nightly one in its Build

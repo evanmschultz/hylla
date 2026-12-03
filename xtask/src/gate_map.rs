@@ -3967,6 +3967,9 @@ pub(crate) fn stamp_scope_with(
         // proves less.
         "PDFIUM_TEST_LIB_DIR",
         "PDFIUM_TEST_REQUIRED",
+        // Tests take the stand-in programs as they are, never asking cargo, so a pass with it set
+        // may have run programs older than the tree.
+        "TEST_PROGRAMS_PREBUILT",
         "NEXTEST_RETRIES",
         "RUSTDOCFLAGS",
     ]
@@ -5176,6 +5179,54 @@ mod tests {
             !scope.to_string().contains("GATE_NEXTEST_PROFILE"),
             "{scope}"
         );
+    }
+
+    /// The stamp scope records each environment key that changes what a pass proves, and a pass
+    /// made with one set serves no run without it: here `TEST_PROGRAMS_PREBUILT`, under which
+    /// tests take stand-in programs as they are and never ask cargo to rebuild them.
+    #[test]
+    fn the_stamp_scope_records_each_environment_key_that_changes_a_pass() {
+        let pkgs = Packages(Vec::new(), Default::default(), Default::default());
+        let p = plan(&pkgs, &[]);
+        let scope_with = |set: Option<&str>| {
+            stamp_scope_with(&pkgs, &p, "base", &|key| {
+                (Some(key) == set).then(|| "1".to_owned())
+            })
+        };
+        let unset = scope_with(None);
+        let keys: Vec<&str> = unset["environment"]
+            .as_object()
+            .expect("an environment map")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut want = vec![
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_BUILD_TARGET",
+            "CARGO_PROFILE_TEST_DEBUG",
+            "CARGO_INCREMENTAL",
+            "NEXTEST_PROFILE",
+            "CI",
+            "XTASK_CI_E2E_SHARD",
+            "XTASK_CI_TEST_SHARD",
+            "XTASK_CI_FRONTEND_UNIT_SHARD",
+            "XTASK_CI_TEST_PACKAGES",
+            "PDFIUM_TEST_LIB_DIR",
+            "PDFIUM_TEST_REQUIRED",
+            "TEST_PROGRAMS_PREBUILT",
+            "NEXTEST_RETRIES",
+            "RUSTDOCFLAGS",
+        ];
+        want.sort_unstable();
+        assert_eq!(keys, want, "the stamp's environment keys");
+        for key in &want {
+            assert_ne!(
+                scope_with(Some(key)),
+                unset,
+                "a pass made with {key} set serves a run without it"
+            );
+        }
     }
 
     /// Every recipe step that runs nextest tests takes the plan's profile, so the gate's checkout
