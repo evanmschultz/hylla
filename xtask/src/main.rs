@@ -13,7 +13,8 @@
 //!
 //! ```text
 //!   ci         env-guard → board-open-sites → test-doubles-guard → exact-pins → unused-deps
-//!              → duplicate-deps → doc-counts → doc-foundation → fmt --check → clippy -D warnings
+//!              → duplicate-deps → doc-counts → doc-foundation → self-ingest-shape
+//!              → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
 //!   fmt-manifest <Cargo.toml>
