@@ -247,7 +247,11 @@ export interface NodeDetail {
 }
 
 /** Why a node has no source on this machine — `hylla_search::analytics::NoSourceReason`. */
-export type NoSourceReason = "no_locator" | "no_root" | "outside_root";
+export type NoSourceReason =
+  | "no_locator"
+  | "no_root"
+  | "outside_root"
+  | "unreachable_path";
 
 /**
  * Where one node's source is on this machine — `hylla_search::analytics::NodeSource`.

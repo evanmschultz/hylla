@@ -5,7 +5,7 @@ import { setSourceOpener } from "@/modules/editor/lib/sourceOpener";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGraphStore } from "./store";
-import { useOpenNodeSource } from "./useOpenNodeSource";
+import { NO_SOURCE_WORDS, useOpenNodeSource } from "./useOpenNodeSource";
 
 const SCOPE = {
   Artifact: { artifact_id: "github.com/me/foo", branch: "main" },
@@ -63,6 +63,12 @@ describe("useOpenNodeSource", () => {
       "no_locator",
     );
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("says a path the core cannot follow is unreachable, not outside", () => {
+    expect(NO_SOURCE_WORDS.unreachable_path).toBe(
+      "Can't reach this node's file: a link on its path leads nowhere or cannot be read.",
+    );
   });
 
   it("offers nothing where no editor is mounted or no scope is chosen", () => {

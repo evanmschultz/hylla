@@ -75,9 +75,13 @@ pub enum NoSourceReason {
     /// that is a link to nothing is none.
     NoRoot,
     /// The locator's path is absolute or climbs out of the checkout, or a link
-    /// on its way leads out of the checkout or to nothing, so a join would name
-    /// a file outside the artifact.
+    /// on its way leads out of the checkout, so a join would name a file
+    /// outside the artifact.
     OutsideRoot,
+    /// A part of the path on disk cannot be followed: a link on its way leads
+    /// to nothing or into a loop, or a folder on its way may not be searched.
+    /// No one can say where the path leads, so no file is named.
+    UnreachablePath,
 }
 
 /// Where node `id` of `scope` is on this machine, at the scope's head.
@@ -129,10 +133,12 @@ where
     let Some(real_root) = real_path(&root).await else {
         return none(NoSourceReason::NoRoot);
     };
-    if !real_path(&file)
-        .await
-        .is_some_and(|real| real.starts_with(&real_root))
-    {
+    // A path that cannot be followed says nothing of where it leads, so it is
+    // told apart from one that leads to a real place outside.
+    let Some(real_file) = real_path(&file).await else {
+        return none(NoSourceReason::UnreachablePath);
+    };
+    if !real_file.starts_with(&real_root) {
         return none(NoSourceReason::OutsideRoot);
     }
     let absolute_path = file.into_os_string().into_string().map_err(|bad| {
@@ -523,17 +529,32 @@ mod tests {
         }
     }
 
+    /// Gives a folder a test locked its rights back, before the scratch folder
+    /// is removed.
+    #[cfg(unix)]
+    struct Unlock(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
     /// The containment check holds on the file the path reaches on disk, not
     /// only on its text: a link that leads out of the checkout, by the file or
     /// by a folder on the way, is outside; a link that stays inside is fine; a
     /// file that is not there keeps its answer, unless a link on the way leads
-    /// out or leads nowhere. The scratch folder sits under the temporary
+    /// out. A path no one can follow (a link to nothing, a loop of links, a
+    /// folder this user may not search) is unreachable, not outside. The scratch folder sits under the temporary
     /// folder, which on macOS is itself reached through a link (`/var` is
     /// `/private/var`), so the root as recorded is not its resolved form.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_check_holds_on_the_file_the_path_reaches_on_disk() {
-        use std::os::unix::fs::symlink;
+        use std::fs::Permissions;
+        use std::os::unix::fs::{PermissionsExt, symlink};
 
         let scratch = Scratch::new("reaches");
         let top = scratch.0.clone();
@@ -548,6 +569,13 @@ mod tests {
         symlink("src/lib.rs", checkout.join("near.rs")).expect("relative link in");
         symlink(&outside, checkout.join("linked")).expect("folder link out");
         symlink(outside.join("gone.rs"), checkout.join("dangling.rs")).expect("link to nothing");
+        symlink(
+            checkout.join("src/gone.rs"),
+            checkout.join("dangling_in.rs"),
+        )
+        .expect("link inside to nothing");
+        symlink(checkout.join("loop_b.rs"), checkout.join("loop_a.rs")).expect("loop a");
+        symlink(checkout.join("loop_a.rs"), checkout.join("loop_b.rs")).expect("loop b");
         symlink(&checkout, top.join("checkout_link")).expect("root link");
         // A sibling whose name starts with the checkout's: only a compare of
         // whole path parts tells it is outside.
@@ -557,9 +585,18 @@ mod tests {
 
         let at = |root: &Path, path: &str| found(root.join(path).to_str().expect("UTF-8"));
         let outside = || no_source(NoSourceReason::OutsideRoot);
+        let unreachable = || no_source(NoSourceReason::UnreachablePath);
         let linked_root = top.join("checkout_link");
         let missing_root = top.join("gone_checkout");
-        let cases = [
+        let locked = checkout.join("locked");
+        std::fs::create_dir_all(&locked).expect("locked folder");
+        std::fs::write(locked.join("x.rs"), "fn d() {}\n").expect("locked file");
+        std::fs::set_permissions(&locked, Permissions::from_mode(0o000)).expect("lock");
+        let _unlock = Unlock(locked.clone());
+        // A user who may search any folder (root) passes the lock, so the
+        // case cannot say what it means to.
+        let lock_holds = std::fs::symlink_metadata(locked.join("x.rs")).is_err();
+        let mut cases = vec![
             (
                 "plain",
                 &checkout,
@@ -586,7 +623,21 @@ mod tests {
                 "linked/none.rs",
                 outside(),
             ),
-            ("link_to_nothing", &checkout, "dangling.rs", outside()),
+            ("link_to_nothing", &checkout, "dangling.rs", unreachable()),
+            (
+                "link_inside_to_nothing",
+                &checkout,
+                "dangling_in.rs",
+                unreachable(),
+            ),
+            ("link_loop", &checkout, "loop_a.rs", unreachable()),
+            (
+                "through_a_link_loop",
+                &checkout,
+                "loop_a.rs/x.rs",
+                unreachable(),
+            ),
+            ("unreadable_folder", &checkout, "locked/x.rs", unreachable()),
             (
                 "link_to_a_sibling_with_the_same_start",
                 &checkout,
@@ -632,6 +683,12 @@ mod tests {
                 at(&missing_root, "src/lib.rs"),
             ),
         ];
+        if !lock_holds {
+            eprintln!(
+                "skipped case unreadable_folder: this user may search a folder locked to everyone"
+            );
+            cases.retain(|(name, ..)| *name != "unreadable_folder");
+        }
         let storage = store(
             cases
                 .iter()
@@ -679,6 +736,7 @@ mod tests {
             (NoSourceReason::NoLocator, "no_locator"),
             (NoSourceReason::NoRoot, "no_root"),
             (NoSourceReason::OutsideRoot, "outside_root"),
+            (NoSourceReason::UnreachablePath, "unreachable_path"),
         ] {
             assert_eq!(
                 serde_json::to_value(no_source(reason)).unwrap(),
