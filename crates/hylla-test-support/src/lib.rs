@@ -43,13 +43,14 @@ pub use warm_up::warm_up;
 /// Build `scripted_enrichment_agent` and return its path.
 ///
 /// Cargo defines `CARGO_BIN_EXE_*` only for a package's OWN integration tests, and it does not
-/// build a dependency package's binaries at all — so a test in another crate has no way to reach
-/// this one's agent. Building it here is the only route.
+/// build another package's binaries at all — so a test in another crate has no way to reach the
+/// agent. Building it here is the only route.
 ///
 /// Where cargo built the tests in this build folder, cargo is asked on the first call in each test
 /// process, and it builds the agent in a build folder of its own, [`stand_ins_target_dir`]: the
-/// test build and this ask build the package with different features, and in one folder each
-/// would link its copy over the other's, and the ask would wait on the test build's lock. Cargo
+/// test build and this ask build the package with different resolved dependency features, and in
+/// one folder each would link its copy over the other's, and the ask would wait on the test
+/// build's lock. Cargo
 /// alone decides whether the agent is fresh: it rebuilds only when an input
 /// changed (the agent's source, the dependencies it links, the toolchain, the
 /// profile). A file-time check of the source alone would serve a stale agent after any other input
