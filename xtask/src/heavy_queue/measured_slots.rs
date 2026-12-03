@@ -25,14 +25,17 @@
 //! the config's `max_runs_beside_job` while the service says a beside operator job is live (the
 //! cap the service passes to [`Slots::take_on`]), a slot is free, no run was admitted within the
 //! settle time, the 1-minute load average is under `max_load_1m`, and memory has room. Memory
-//! pressure critical always holds. Pressure warn holds only while some run is live, since with
-//! nothing live a hold frees nothing: under `hold_pressure = "warn"` (the default) warn itself
-//! holds, so swap is never read; under `hold_pressure = "critical"` warn holds only while swap is
-//! `max_swap_pct` of its total full or more. A take runs every check again just before its first
-//! folder creation. A reading that cannot be taken holds admission: doubt never admits a run.
-//! Swap is the one exception: it is read only at warn under `"critical"` with a run live, since
-//! pages stay swapped out long after the pressure is gone, and a swap total of 0 never holds. The weight cap is the service's own check, asked after these
-//! ([`super::weight`]).
+//! pressure critical always holds. Pressure warn holds only while a run of the service's own is
+//! live (its `own_live`, passed to [`Slots::hold_on`] and [`Slots::take_on`]) and some lock
+//! folder stands. With none of its own live a hold frees nothing: a lock the service did not take
+//! (a route-2 lock, a slot a restart left) may never go, so it alone never holds the queue at warn.
+//! Under `hold_pressure = "warn"` (the default) warn itself holds, so swap is never read; under
+//! `hold_pressure = "critical"` warn holds only while swap is `max_swap_pct` of its total full or
+//! more. A take runs every check again just before its first folder creation. A reading that
+//! cannot be taken holds admission: doubt never admits a run. Swap is the one exception: it is
+//! read only at warn under `"critical"` with a run of the service's own live, since pages stay
+//! swapped out long after the pressure is gone, and a swap total of 0 never holds. The weight cap
+//! is the service's own check, asked after these ([`super::weight`]).
 //!
 //! The settle time exists because the 1-minute load is a moving average and a run adds load only
 //! once its children spawn. Without it, every run queued behind the first would read the same calm
@@ -614,12 +617,13 @@ impl MeasuredSlots {
     }
 
     /// Takes a free slot for `holder` while every check of [`MeasuredSlots::admission`] with
-    /// `cap` on `volume` passes, read again just before the take.
+    /// `cap` on `volume` and `own_live` passes, read again just before the take.
     fn take_capped(
         &self,
         holder: &str,
         cap: Option<u32>,
         volume: &Path,
+        own_live: bool,
     ) -> Result<Option<(PathBuf, String)>, TakeError> {
         if !heavy_run::valid_name(holder) {
             return Err(TakeError::Refused(format!(
@@ -628,7 +632,7 @@ impl MeasuredSlots {
         }
         // The service reads the hold again and shows it, so a hold that set since its check
         // takes nothing here.
-        let Ok(readings) = self.admission(cap, volume) else {
+        let Ok(readings) = self.admission(cap, volume, own_live) else {
             return Ok(None);
         };
         let taken = lock_slots::take_from(&self.dirs(), holder, &self.ops)?;
@@ -652,9 +656,10 @@ impl MeasuredSlots {
     /// The readings line when admission is open for a run whose own build folder lies on
     /// `volume`, or why it is held: the fixed slots' checks on that volume first, then, with
     /// `cap`, the run limit beside a live beside operator job, then a free slot, the settle time,
-    /// the load and the memory pressure. Every hold's detail starts with the readings line, its
-    /// free space read on `volume`.
-    fn admission(&self, cap: Option<u32>, volume: &Path) -> Result<String, Hold> {
+    /// the load and the memory pressure, which holds at warn only while `own_live` says a run of
+    /// the service's own is live. Every hold's detail starts with the readings line, its free
+    /// space read on `volume`.
+    fn admission(&self, cap: Option<u32>, volume: &Path, own_live: bool) -> Result<String, Hold> {
         let with_line = |hold: Hold, line: &str| {
             let detail = match hold.detail {
                 Some(own) => format!("{line}; {own}"),
@@ -705,8 +710,9 @@ impl MeasuredSlots {
         if let Some(hold) = hold {
             return Err(with_line(hold, &line));
         }
-        // With no run live, a hold at warn frees nothing the service controls.
-        let idle = matches!(snapshot.live, Ok(0));
+        // With no run of the service's own live, a hold at warn frees nothing the service
+        // controls: another holder's lock may never go.
+        let idle = !own_live || matches!(snapshot.live, Ok(0));
         let hold = match (&snapshot.pressure, self.limits.hold_pressure) {
             (Err(e), _) => Hold::with_detail(PRESSURE_UNREAD, e.to_string()),
             (Ok(Pressure::Critical), _) => Hold::new(PRESSURE_CRITICAL),
@@ -731,12 +737,13 @@ impl Slots for MeasuredSlots {
         MeasuredSlots::admitted_readings(self, lock_line)
     }
 
+    /// Not told whether a run of the service's own is live, so warn holds while any lock stands.
     fn hold(&self) -> Option<Hold> {
-        self.admission(None, &self.disk).err()
+        self.admission(None, &self.disk, true).err()
     }
 
-    fn hold_on(&self, volume: &Path) -> Option<Hold> {
-        self.admission(None, volume).err()
+    fn hold_on(&self, volume: &Path, own_live: bool) -> Option<Hold> {
+        self.admission(None, volume, own_live).err()
     }
 
     fn every_slot_busy(&self) -> bool {
@@ -744,11 +751,11 @@ impl Slots for MeasuredSlots {
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
-        self.take_capped(holder, None, &self.disk)
+        self.take_capped(holder, None, &self.disk, true)
     }
 
     fn take_within(&self, holder: &str, cap: u32) -> Result<Option<(PathBuf, String)>, TakeError> {
-        self.take_capped(holder, Some(cap), &self.disk)
+        self.take_capped(holder, Some(cap), &self.disk, true)
     }
 
     fn take_on(
@@ -756,8 +763,9 @@ impl Slots for MeasuredSlots {
         holder: &str,
         cap: Option<u32>,
         volume: &Path,
+        own_live: bool,
     ) -> Result<Option<(PathBuf, String)>, TakeError> {
-        self.take_capped(holder, cap, volume)
+        self.take_capped(holder, cap, volume, own_live)
     }
 
     fn live(&self) -> Option<Result<u32, String>> {
@@ -961,7 +969,12 @@ mod tests {
     /// A hold, checked to name no path of the owned folder and no measured value in its reason,
     /// and to carry the readings line in its detail.
     fn hold_of(p: &Place, s: &MeasuredSlots) -> Option<Hold> {
-        let hold = s.hold()?;
+        checked(p, s.hold())
+    }
+
+    /// `hold`, checked as [`hold_of`] checks it.
+    fn checked(p: &Place, hold: Option<Hold>) -> Option<Hold> {
+        let hold = hold?;
         assert!(
             !hold.reason.contains(p.root.to_str().unwrap()),
             "the reason names a path: {}",
@@ -1071,21 +1084,30 @@ mod tests {
     #[test]
     fn memory_pressure_and_swap_hold_by_the_settings() {
         use HoldPressure::{Critical, Warn};
+        use Live::{Nothing, Ours, Theirs};
+        /// What stands live as the hold is read.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Live {
+            Nothing,
+            Theirs,
+            Ours,
+        }
         let swap = |used: u64, total: u64| Some(Swap { used, total });
         let (full, roomy) = (swap(29 * GIB / 2, 15 * GIB), swap(5 * GIB, 15 * GIB));
         let (none, at_total) = (swap(0, 0), swap(15 * GIB, 15 * GIB));
         // A case name, the kernel's pressure level, the swap read (`None` fails it), the
-        // `hold_pressure` and `max_swap_pct` settings, the lock folders live (another holder's
-        // folder), and the hold's reason, or none when the run is admitted.
+        // `hold_pressure` and `max_swap_pct` settings, what is live (nothing; another holder's
+        // lock folder alone; or a run of the service's own, whose lock folder stands), and the
+        // hold's reason, or none when the run is admitted.
         let cases = [
-            ("normal admits", 1, roomy, Warn, 90, 1, None),
+            ("normal admits", 1, roomy, Warn, 90, Ours, None),
             (
                 "warn holds under warn",
                 2,
                 roomy,
                 Warn,
                 90,
-                1,
+                Ours,
                 Some(PRESSURE_WARN),
             ),
             (
@@ -1094,7 +1116,16 @@ mod tests {
                 roomy,
                 Warn,
                 90,
-                0,
+                Nothing,
+                None,
+            ),
+            (
+                "warn admits under warn with only a lock not ours",
+                2,
+                roomy,
+                Warn,
+                90,
+                Theirs,
                 None,
             ),
             (
@@ -1103,7 +1134,7 @@ mod tests {
                 roomy,
                 Critical,
                 90,
-                1,
+                Ours,
                 None,
             ),
             (
@@ -1112,7 +1143,7 @@ mod tests {
                 roomy,
                 Warn,
                 90,
-                1,
+                Ours,
                 Some(PRESSURE_CRITICAL),
             ),
             (
@@ -1121,7 +1152,16 @@ mod tests {
                 roomy,
                 Warn,
                 90,
-                0,
+                Nothing,
+                Some(PRESSURE_CRITICAL),
+            ),
+            (
+                "critical holds with only a lock not ours",
+                4,
+                roomy,
+                Warn,
+                90,
+                Theirs,
                 Some(PRESSURE_CRITICAL),
             ),
             (
@@ -1130,7 +1170,7 @@ mod tests {
                 roomy,
                 Critical,
                 90,
-                1,
+                Ours,
                 Some(PRESSURE_CRITICAL),
             ),
             (
@@ -1139,7 +1179,7 @@ mod tests {
                 full,
                 Critical,
                 90,
-                1,
+                Ours,
                 Some(SWAP_FULL),
             ),
             (
@@ -1148,7 +1188,16 @@ mod tests {
                 full,
                 Critical,
                 90,
-                0,
+                Nothing,
+                None,
+            ),
+            (
+                "full swap at warn admits with only a lock not ours",
+                2,
+                full,
+                Critical,
+                90,
+                Theirs,
                 None,
             ),
             (
@@ -1157,19 +1206,43 @@ mod tests {
                 full,
                 Critical,
                 90,
-                0,
+                Nothing,
                 Some(PRESSURE_CRITICAL),
             ),
-            ("full swap at normal admits", 1, full, Critical, 90, 1, None),
-            ("roomy swap at warn admits", 2, roomy, Critical, 90, 1, None),
-            ("no swap file never holds", 2, none, Critical, 90, 1, None),
+            (
+                "full swap at normal admits",
+                1,
+                full,
+                Critical,
+                90,
+                Ours,
+                None,
+            ),
+            (
+                "roomy swap at warn admits",
+                2,
+                roomy,
+                Critical,
+                90,
+                Ours,
+                None,
+            ),
+            (
+                "no swap file never holds",
+                2,
+                none,
+                Critical,
+                90,
+                Ours,
+                None,
+            ),
             (
                 "a swap at its total admits at 100",
                 2,
                 at_total,
                 Critical,
                 100,
-                1,
+                Ours,
                 None,
             ),
             (
@@ -1178,7 +1251,7 @@ mod tests {
                 at_total,
                 Critical,
                 99,
-                1,
+                Ours,
                 Some(SWAP_FULL),
             ),
             (
@@ -1187,7 +1260,7 @@ mod tests {
                 None,
                 Critical,
                 90,
-                1,
+                Ours,
                 Some(SWAP_UNREAD),
             ),
             (
@@ -1196,7 +1269,7 @@ mod tests {
                 None,
                 Critical,
                 90,
-                0,
+                Nothing,
                 None,
             ),
             (
@@ -1205,7 +1278,7 @@ mod tests {
                 None,
                 Critical,
                 90,
-                1,
+                Ours,
                 None,
             ),
             (
@@ -1214,7 +1287,7 @@ mod tests {
                 None,
                 Critical,
                 90,
-                1,
+                Ours,
                 Some(PRESSURE_CRITICAL),
             ),
         ];
@@ -1224,7 +1297,8 @@ mod tests {
             let fake = Fake::calm();
             fake.set_level(Some(level));
             fake.set_swap(swap);
-            if live == 1 {
+            let (lock, own) = (live != Nothing, live == Ours);
+            if lock {
                 fs::create_dir(&occupant).unwrap();
             }
             let set = limits(2).with_memory(hold_pressure, max_swap_pct).unwrap();
@@ -1232,7 +1306,7 @@ mod tests {
                 .with_probe(probe(hundred))
                 .with_readings(Arc::clone(&fake) as Arc<dyn Readings>)
                 .with_settle(Duration::ZERO);
-            let hold = hold_of(&p, &s);
+            let hold = checked(&p, s.hold_on(&p.config.disk, own));
             assert_eq!(hold.as_ref().map(|h| h.reason.as_str()), want, "{case}");
             if let Some(hold) = hold {
                 let detail = hold.detail.unwrap();
@@ -1241,13 +1315,20 @@ mod tests {
                     detail.contains(&format!("pressure={word}")),
                     "{case}: {detail}"
                 );
-                assert_eq!(s.take("ada run=r1"), Ok(None), "{case}");
-                assert_eq!(made(&p), live, "{case}");
+                assert_eq!(
+                    s.take_on("ada run=r1", None, &p.config.disk, own),
+                    Ok(None),
+                    "{case}"
+                );
+                assert_eq!(made(&p), usize::from(lock), "{case}");
             } else {
-                let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+                let (slot, line) = s
+                    .take_on("ada run=r1", None, &p.config.disk, own)
+                    .unwrap()
+                    .unwrap();
                 s.release(&slot, &line).unwrap();
             }
-            if live == 1 {
+            if lock {
                 fs::remove_dir(&occupant).unwrap();
             }
         }
@@ -1349,7 +1430,7 @@ mod tests {
             free_bytes: gate_scarce,
             device: two_mounted,
         });
-        let hold = s.hold_on(&gate).unwrap();
+        let hold = s.hold_on(&gate, false).unwrap();
         assert_eq!(
             hold.reason,
             "free space on the build volume gate is below the service's floor"
@@ -1359,12 +1440,12 @@ mod tests {
             detail.contains("free_gib=24.9"),
             "the volume judged: {detail}"
         );
-        assert_eq!(s.take_on("ada run=r1", None, &gate), Ok(None));
+        assert_eq!(s.take_on("ada run=r1", None, &gate, false), Ok(None));
         assert_eq!(made(&p), 0, "nothing was made");
-        assert!(s.hold_on(&p.config.disk).is_none());
+        assert!(s.hold_on(&p.config.disk, false).is_none());
         assert!(reason_of(&p, &s).is_none(), "the plain hold judges disk");
         let (slot, line) = s
-            .take_on("bo run=r2", None, &p.config.disk)
+            .take_on("bo run=r2", None, &p.config.disk, false)
             .unwrap()
             .unwrap();
         let readings = s.admitted_readings(&line).unwrap();
@@ -1728,7 +1809,7 @@ mod tests {
             "the cap is reached"
         );
         assert_eq!(made(&p), 2, "nothing more was made");
-        let hold = s.admission(Some(2), &p.config.disk).unwrap_err();
+        let hold = s.admission(Some(2), &p.config.disk, true).unwrap_err();
         assert_eq!(hold.reason, operator_job::beside_job_hold(2));
         let detail = hold.detail.unwrap();
         assert!(detail.starts_with("load1="), "{detail}");
@@ -1756,7 +1837,7 @@ mod tests {
             .into_iter()
             .map(|holder| full.take_within(holder, 2).unwrap().unwrap())
             .collect();
-        let hold = full.admission(Some(2), &p.config.disk).unwrap_err();
+        let hold = full.admission(Some(2), &p.config.disk, true).unwrap_err();
         assert_eq!(hold.reason, lock_slots::all_busy(2).reason);
         for (slot, line) in taken {
             full.release(&slot, &line).unwrap();
