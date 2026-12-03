@@ -111,15 +111,15 @@ pub struct Found {
 
 /// The step a ci-job runs after the tests of a job that launches test apps.
 pub fn step(_: &Path) -> Result<()> {
-    check("this job's tests")
+    check("after this job's tests")
 }
 
 /// The hand command and the step: lists the running test apps and fails naming each one no live
-/// run holds. `after` names what ran before, for the message.
-pub fn check(after: &str) -> Result<()> {
+/// run holds. `when` says when the look runs, for the message.
+pub fn check(when: &str) -> Result<()> {
     let lines = judge(
         cfg!(target_os = "macos"),
-        after,
+        when,
         &mut list_apps,
         &mut |app| {
             let path = app.path.as_deref().map(Path::new);
@@ -136,17 +136,18 @@ pub fn check(after: &str) -> Result<()> {
 /// The look itself, over a listing, a lock reader and a sleeper a test can fake. Returns the lines
 /// to print when no leftover runs; off macOS, only the line that names the skip.
 ///
-/// A first look that finds a leftover looks again every [`SETTLE_STEP`], up to
-/// [`SETTLE_WAITS`] times, and stops at the first look that finds none. The last look decides:
-/// an app that left the list, or whose lock a run took, meanwhile is not counted, and an app that
-/// came back under a new pid is judged as the new one.
+/// A first look that finds a leftover, or a test app whose owner it cannot tell, looks again every
+/// [`SETTLE_STEP`], up to [`SETTLE_WAITS`] times, and stops at the first look that finds
+/// neither. The last look decides both: an app that left the list, or whose lock a run took or
+/// became readable, meanwhile is judged as that look sees it, and an app that came back under a
+/// new pid is judged as the new one.
 ///
 /// # Errors
 /// A leftover runs at the last look (each named with its pid, the path it runs from and what to
 /// end), any look's listing failed, or a test app's owner could not be told: never a silent pass.
 pub fn judge(
     macos: bool,
-    after: &str,
+    when: &str,
     list: &mut dyn FnMut() -> Result<String, String>,
     lock: &mut dyn FnMut(&App) -> Result<Lock, String>,
     wait: &mut dyn FnMut(Duration),
@@ -154,15 +155,15 @@ pub fn judge(
     if !macos {
         return Ok(vec![SKIPPED.to_owned()]);
     }
-    let mut found = look(after, list, lock)?;
+    let mut found = look(when, list, lock)?;
     let mut waits = 0;
     // A settle before the judgement, not a retry of a test: LaunchServices drops an ended app's
     // record, its helpers end and its run lets go of its lock a moment after the process the
     // harness waits for has gone.
-    while !found.leftovers.is_empty() && waits < SETTLE_WAITS {
+    while !(found.leftovers.is_empty() && found.unread.is_empty()) && waits < SETTLE_WAITS {
         wait(SETTLE_STEP);
         waits += 1;
-        found = look(after, list, lock)?;
+        found = look(when, list, lock)?;
     }
     let settled = if waits == 0 {
         String::new()
@@ -196,7 +197,7 @@ pub fn judge(
     }));
     if found.leftovers.is_empty() && found.unread.is_empty() {
         lines.push(format!(
-            "test-apps-left (after {after}): ok{settled}, no test app runs that a live run does \
+            "test-apps-left ({when}): ok{settled}, no test app runs that a live run does \
              not hold"
         ));
         return Ok(lines);
@@ -207,7 +208,7 @@ pub fn judge(
     }
     if !found.leftovers.is_empty() {
         text.push_str(&format!(
-            "test-apps-left (after {after}): {} test app(s) still run and no live run holds \
+            "test-apps-left ({when}): {} test app(s) still run and no live run holds \
              them{settled}:",
             found.leftovers.len()
         ));
@@ -222,12 +223,13 @@ pub fn judge(
         }
         text.push_str(
             "\nThe run that left it running is the fault to fix: a test must end every app it \
-             starts.",
+             starts. It may be older than this run: a leftover of any run fails this check until \
+             it is ended.",
         );
     }
     for why in &found.unread {
         text.push_str(&format!(
-            "\ntest-apps-left (after {after}): cannot tell whether a live run holds {why}"
+            "\ntest-apps-left ({when}): cannot tell whether a live run holds {why}{settled}"
         ));
     }
     bail!("{text}")
@@ -235,17 +237,17 @@ pub fn judge(
 
 /// One listing, each test app sorted by who owns it.
 fn look(
-    after: &str,
+    when: &str,
     list: &mut dyn FnMut() -> Result<String, String>,
     lock: &mut dyn FnMut(&App) -> Result<Lock, String>,
 ) -> Result<Found> {
     let listed = match list() {
         Ok(text) => text,
-        Err(why) => bail!("test-apps-left (after {after}): no list of running apps: {why}"),
+        Err(why) => bail!("test-apps-left ({when}): no list of running apps: {why}"),
     };
     let apps = match parse(&listed) {
         Ok(apps) => apps,
-        Err(why) => bail!("test-apps-left (after {after}): {why}"),
+        Err(why) => bail!("test-apps-left ({when}): {why}"),
     };
     let mut found = Found::default();
     for app in apps
@@ -521,7 +523,10 @@ mod tests {
                     "pid 4242",
                     "/s/hylla-test-apps/app.hylla.test.bg-opens-a-card-0000beef-0.app/Contents/MacOS/hylla-app",
                     "Quit the named app",
-                    "after the tests",
+                    "(after the tests)",
+                    "a test must end every app it starts",
+                    "It may be older than this run: a leftover of any run fails this check until \
+                     it is ended.",
                 ],
             },
             Case {
@@ -620,7 +625,7 @@ mod tests {
             let mut asked = Vec::new();
             let got = judge(
                 case.macos,
-                "the tests",
+                "after the tests",
                 &mut || case.listed.map(str::to_owned).map_err(str::to_owned),
                 &mut |app| {
                     asked.push(app.id.clone());
@@ -655,10 +660,12 @@ mod tests {
     /// only counts.
     #[test]
     fn the_settle_over_a_case_table() {
-        /// What one look lists: the test app under a pid and its lock, nothing, or a failed list.
+        /// What one look lists: the test app under a pid and its lock, the test app under a pid
+        /// with a lock that cannot be read, nothing, or a failed list.
         #[derive(Clone, Copy)]
         enum Seen {
             Runs(u32, Lock),
+            Unread(u32),
             Nothing,
             ListFails,
         }
@@ -671,7 +678,7 @@ mod tests {
             says: &'static [&'static str],
             never_says: &'static [&'static str],
         }
-        use Seen::{ListFails, Nothing, Runs};
+        use Seen::{ListFails, Nothing, Runs, Unread};
         let cases = [
             Case {
                 name: "nothing on look 1: no second look",
@@ -727,6 +734,26 @@ mod tests {
                 never_says: &["pid 4242"],
             },
             Case {
+                name: "unread on look 1, readable and gone on look 2",
+                looks: &[Unread(4242), Nothing],
+                passes: true,
+                waits: 1,
+                says: &["ok after 2 looks over 0.25 s of settle"],
+                never_says: &[TEST_ID, "cannot tell"],
+            },
+            Case {
+                name: "unread to the end",
+                looks: &[Unread(4242)],
+                passes: false,
+                waits: SETTLE_WAITS,
+                says: &[
+                    "cannot tell whether a live run holds",
+                    "pid 4242: lock /x: denied",
+                    "after 41 looks over 10.00 s of settle",
+                ],
+                never_says: &["still run and no live run holds"],
+            },
+            Case {
                 name: "the listing fails during the settle",
                 looks: &[Runs(4242, Lock::Free), ListFails],
                 passes: false,
@@ -741,12 +768,12 @@ mod tests {
             let mut waited = Vec::new();
             let got = judge(
                 true,
-                "the tests",
+                "after the tests",
                 &mut || {
                     let s = seen();
                     at.set(at.get() + 1);
                     match s {
-                        Runs(pid, _) => Ok(LISTED.replace("4242", &pid.to_string())),
+                        Runs(pid, _) | Unread(pid) => Ok(LISTED.replace("4242", &pid.to_string())),
                         Nothing => Ok(ONLY_STABLE.to_owned()),
                         ListFails => Err("lsappinfo gone".to_owned()),
                     }
@@ -755,6 +782,7 @@ mod tests {
                     // The listing moved `at` on already; this look's lock is the look before it.
                     match case.looks[(at.get() - 1).min(case.looks.len() - 1)] {
                         Runs(_, lock) => Ok(lock),
+                        Unread(_) => Err("lock /x: denied".to_owned()),
                         _ => unreachable!("a lock asked with no app listed"),
                     }
                 },
@@ -833,7 +861,7 @@ mod tests {
         ] {
             let e = judge(
                 true,
-                "the tests",
+                "after the tests",
                 &mut || Ok(listed.clone()),
                 &mut |_| Ok(Lock::Free),
                 &mut |_| {},

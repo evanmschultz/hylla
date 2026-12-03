@@ -220,7 +220,7 @@ fn main() -> Result<()> {
         Some("board-open-sites") => board_open_sites::check(&workspace_root()?),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
         Some("tree-leaks") => tree_leaks::check(&workspace_root()?),
-        Some("test-apps-left") => test_apps_left::check("by hand"),
+        Some("test-apps-left") => test_apps_left::check("run by hand"),
         Some("exact-pins") => exact_pins::check(&workspace_root()?),
         Some("no-fonts") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
