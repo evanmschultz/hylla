@@ -23,7 +23,13 @@ use hylla_llm::{
 };
 use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
 
+#[cfg(test)]
+use crate::LanguageServers;
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
+#[cfg(test)]
+use std::collections::BTreeMap;
+#[cfg(test)]
+use tempfile::TempDir;
 
 /// Real git repositories built object by object, for tests that read files
 /// at a commit.
@@ -394,6 +400,198 @@ pub fn pdfium_loader_or_skip(test: &str) -> Option<&'static hylla_doc::PdfiumDoc
         .expect("caps fit usize");
         hylla_doc::PdfiumDocLoader::bind_at(&lib_dir, caps).expect("bind native pdfium library")
     }))
+}
+
+/// A server whose load takes a declared time and which, like
+/// rust-analyzer, resolves a declaration to itself and answers every call
+/// hierarchy EMPTY until that load ends. It reports the end as a status
+/// notification only when asked to. A script, because how long a real
+/// server loads depends on the machine and this one's load is an argument.
+#[cfg(test)]
+pub(crate) const LOADING_SERVER: &str = r#"
+import json, re, sys, threading, time
+
+load_seconds = int(sys.argv[1]) / 1000
+mute = sys.argv[2] if len(sys.argv) > 2 else None
+# rust-analyzer reloading its workspace mid-pass: the first call-hierarchy
+# question starts a reload of this long, announced as not quiescent, and is
+# answered empty, as is every one until the reload ends.
+reload_seconds = int(sys.argv[3]) / 1000 if len(sys.argv) > 3 else 0
+# Which question starts the reload: its method, and text its asked line must
+# hold, so one pass's question starts it and no earlier pass's does.
+reload_on = sys.argv[4] if len(sys.argv) > 4 else "textDocument/prepareCallHierarchy"
+reload_at = sys.argv[5] if len(sys.argv) > 5 else ""
+out = threading.Lock()
+docs = {}
+loaded = threading.Event()
+reloading = threading.Event()
+reports_status = False
+
+
+def read():
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+    return json.loads(sys.stdin.buffer.read(length))
+
+
+def write(msg):
+    body = json.dumps(msg).encode()
+    with out:
+        sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        sys.stdout.buffer.flush()
+
+
+def status(quiescent):
+    if reports_status:
+        write({"jsonrpc": "2.0", "method": "experimental/serverStatus",
+               "params": {"health": "ok", "quiescent": quiescent}})
+
+
+def load():
+    status(False)
+    time.sleep(load_seconds)
+    loaded.set()
+    status(True)
+
+
+def reload():
+    time.sleep(reload_seconds)
+    loaded.set()
+    status(True)
+
+
+def span(line, start, end):
+    return {"start": {"line": line, "character": start},
+            "end": {"line": line, "character": end}}
+
+
+def declaration(uri, name):
+    for number, line in enumerate(docs[uri].split("\n")):
+        at = line.find("fn " + name + "(")
+        if at >= 0:
+            here = span(number, at + 3, at + 3 + len(name))
+            return {"name": name, "kind": 12, "uri": uri,
+                    "range": here, "selectionRange": here}
+    return None
+
+
+def name_at(uri, position):
+    line = docs[uri].split("\n")[position["line"]]
+    for found in re.finditer(r"\w+", line):
+        if found.start() <= position["character"] <= found.end():
+            return found.group()
+    return None
+
+
+def outgoing(item):
+    if not loaded.is_set() or item["name"] != "caller":
+        return []
+    uri = item["uri"]
+    for number, line in enumerate(docs[uri].split("\n")):
+        at = line.find("callee()")
+        if at >= 0 and "fn " not in line:
+            return [{"to": declaration(uri, "callee"),
+                     "fromRanges": [span(number, at, at + 6)]}]
+    return []
+
+
+def starts_reload(method, params):
+    if method != reload_on:
+        return False
+    if not reload_at:
+        return True
+    at = params.get("position") or {}
+    lines = docs.get(params["textDocument"]["uri"], "").split("\n")
+    line = at.get("line", len(lines))
+    return line < len(lines) and reload_at in lines[line]
+
+
+def answer(method, params):
+    if method == "initialize":
+        return {"capabilities": {"definitionProvider": True,
+                                 "callHierarchyProvider": True,
+                                 "implementationProvider": True,
+                                 "typeHierarchyProvider": True}}
+    if reload_seconds and not reloading.is_set() and starts_reload(method, params):
+        reloading.set()
+        loaded.clear()
+        status(False)
+        threading.Thread(target=reload, daemon=True).start()
+    if method == "textDocument/definition":
+        at = params["position"]
+        return [{"uri": params["textDocument"]["uri"],
+                 "range": span(at["line"], at["character"], at["character"])}]
+    if method == "textDocument/prepareCallHierarchy":
+        if reload_seconds and not loaded.is_set():
+            return []
+        uri = params["textDocument"]["uri"]
+        found = declaration(uri, name_at(uri, params["position"]) or "")
+        return [found] if found else []
+    if method == "callHierarchy/outgoingCalls":
+        return outgoing(params["item"])
+    return None
+
+
+while True:
+    msg = read()
+    if msg is None:
+        break
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "exit":
+        break
+    if method == "initialize":
+        experimental = (params.get("capabilities") or {}).get("experimental") or {}
+        reports_status = bool(experimental.get("serverStatusNotification"))
+    if method == "initialized":
+        threading.Thread(target=load, daemon=True).start()
+    if method == "textDocument/didOpen":
+        doc = params["textDocument"]
+        docs[doc["uri"]] = doc["text"]
+    if "id" in msg and method != mute:
+        write({"jsonrpc": "2.0", "id": msg["id"], "result": answer(method, params)})
+"#;
+
+/// The source text [`LOADING_SERVER`] ingests in the loading-server tests: one caller and the callee it names.
+#[cfg(test)]
+pub(crate) const LOADING_LIB: &str =
+    "pub fn caller() -> i32 {\n    callee()\n}\n\npub fn callee() -> i32 {\n    1\n}\n";
+
+/// The shipped language declaration, for a test that declares its own
+/// server candidates.
+#[cfg(test)]
+pub(crate) fn shipped_requirements() -> BTreeMap<String, bool> {
+    hylla_settings::shipped_language_requirements().expect("shipped seed parses")
+}
+
+/// [`LOADING_SERVER`] run with `args`, declared as the rust server.
+#[cfg(test)]
+pub(crate) fn scripted_server(
+    dir: &TempDir,
+    args: &[String],
+    declare: impl FnOnce(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
+) -> LanguageServers {
+    let script = dir.path().join("loading_server.py");
+    std::fs::write(&script, LOADING_SERVER).expect("write server script");
+    let argv = ["-B".to_owned(), script.to_string_lossy().into_owned()]
+        .into_iter()
+        .chain(args.iter().cloned())
+        .collect();
+    LanguageServers::new([(
+        "rust".to_owned(),
+        vec![declare(crate::lsp::detect::ServerCandidate::new(
+            "python3", argv,
+        ))],
+    )])
+    .with_language_requirements(shipped_requirements())
 }
 
 #[cfg(test)]
