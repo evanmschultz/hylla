@@ -44,8 +44,9 @@ pub struct LaunchArgs {
     /// The new agent's name. Without it the name is drawn by the type's naming rule.
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
-    /// Starts the agent whose starting record holds this name, saved before by a workflow. The
-    /// core types this; a person names a new agent with TYPE and --name.
+    /// Starts the agent whose starting record holds this name, saved before by a workflow; a
+    /// record of an earlier boot that holds the name is taken back. The core types this; a
+    /// person names a new agent with TYPE and --name.
     #[arg(long, value_name = "NAME", conflicts_with_all = ["agent_type", "name"])]
     pub saved: Option<String>,
     /// The first prompt. The program gets it as one argument.

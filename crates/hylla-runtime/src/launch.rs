@@ -245,7 +245,8 @@ pub struct LaunchPreview {
     /// and on a saved start.
     pub given_name: Option<String>,
     /// On a saved start of a name held by a record of an earlier boot, the record the launch
-    /// would take the name back from; `None` on every other preview.
+    /// would take the name back from, or would leave as it was when no program is found;
+    /// `None` on every other preview.
     pub takes_back: Option<TakeBack>,
 }
 
@@ -979,7 +980,7 @@ impl KeptStartFolderFault {
     fn advice(&self) -> &'static str {
         match self {
             Self::Missing | Self::NotAFolder => "Restore the folder and run the same command again",
-            Self::Unchecked(_) => "Make the folder readable and run the same command again",
+            Self::Unchecked(_) => "Fix the cause in brackets and run the same command again",
         }
     }
 }
@@ -1883,8 +1884,10 @@ impl LaunchPreview {
     }
 
     /// The lines a person reads, in order: the type and its naming rule or the name given,
-    /// the take-back of a name from a record of an earlier boot when there is one, the start
-    /// profile, where each row came from, every word with the row it came from, each wrapper word tagged so and each word this
+    /// the take-back of a name from a record of an earlier boot when there is one (or, with no
+    /// program found, that the launch stops before it and leaves that record as it was), the
+    /// start profile, where each row came from, every word with the row it came from, each
+    /// wrapper word tagged so and each word this
     /// launch's own call changed tagged `changed for this launch`, each part of the stored line
     /// that call took out whole tagged `taken out for this launch`, where the extra words go,
     /// what the save makes, the prompt's file when one holds it, and the program.
@@ -1921,13 +1924,22 @@ impl LaunchPreview {
             start_folder,
         }) = &self.takes_back
         {
-            lines.push(format!(
-                "name {name} is held by agent record {from}, of an earlier boot of this Mac: the \
-                 start takes the name back, ends that record and keeps it, and its conversation \
-                 is lost. It starts a new agent with a new short id, of type {}, in \
-                 {start_folder}, with the call shown below",
-                self.type_name
-            ));
+            // With no program the launch stops before it takes the name back.
+            lines.push(if matches!(self.program, PreviewProgram::NoProgram(_)) {
+                format!(
+                    "name {name} is held by agent record {from}, of an earlier boot of this Mac. \
+                     No program was found, so the start stops before it takes the name back, and \
+                     that record is left as it was."
+                )
+            } else {
+                format!(
+                    "name {name} is held by agent record {from}, of an earlier boot of this Mac: \
+                     the start takes the name back, ends that record and keeps it, and its \
+                     conversation is lost. It starts a new agent with a new short id, of type {}, \
+                     in {start_folder}, with the call shown below",
+                    self.type_name
+                )
+            });
         }
         lines.extend([profile, self.rows_line()]);
         let wrappers = self
@@ -2038,8 +2050,10 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// and its type, name and short id fill the line. A record the launch would take the name
 /// back from, one of an earlier boot, is only read: the preview says so in
 /// [`LaunchPreview::takes_back`], shows the short id as a stand-in, and checks the start folder
-/// the record keeps as the launch checks it. On [`LaunchWho::Type`] a given name is checked first, as the launch
-/// checks it, and fills the line; the short id is a stand-in, and so is the name when none is
+/// the record keeps as the launch checks it, after the program: when no program is found the
+/// launch stops before that check, so the preview skips it. On [`LaunchWho::Type`] a given
+/// name is checked first, as the launch checks it, and fills the line; the short id is a
+/// stand-in, and so is the name when none is
 /// given. Whether a given name is taken is decided only by the launch's save, so the preview
 /// never says it. The board entry's path is a stand-in on both, and so is a prompt that comes
 /// from a file: the preview never reads or removes that file, and checks only that the line has
@@ -2054,7 +2068,9 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// [`LaunchError`] at [`LaunchStep::Record`] when the saved record cannot be read, is missing,
 /// or is not starting and not one the launch would take the name back from
 /// ([`LaunchFault::NotStarting`]), or for such a record whose kept start folder is missing,
-/// is not a folder, or cannot be checked ([`LaunchFault::KeptStartFolder`]); at [`LaunchStep::Line`] for a given name that is not a board name
+/// is not a folder, or cannot be checked when a program is found
+/// ([`LaunchFault::KeptStartFolder`]); at [`LaunchStep::Line`] for a given name that is not a
+/// board name
 /// or starts with a hyphen ([`LaunchFault::Draw`] with
 /// [`AgentStartError::GivenNameInvalid`] or [`AgentStartError::GivenNameHyphen`]), a start
 /// folder that is
@@ -2103,8 +2119,12 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
                 .map_err(as_found(LaunchStep::Line))?;
             let program = preview_program(&line, ask).map_err(as_found(LaunchStep::Line))?;
             let takes_back = if earlier {
-                kept_start_folder(&record, &line.agent_type.declaration.name)
-                    .map_err(as_found(LaunchStep::Record))?;
+                // The launch stops at the program check before it reads the kept start folder,
+                // so with no program the preview does not read it either.
+                if !matches!(program, PreviewProgram::NoProgram(_)) {
+                    kept_start_folder(&record, &line.agent_type.declaration.name)
+                        .map_err(as_found(LaunchStep::Record))?;
+                }
                 Some(TakeBack {
                     name: record.agent.name.clone(),
                     from: record.agent.short_id.clone(),
@@ -8538,6 +8558,7 @@ mod tests {
             ALoopOfLinks,
         }
         const RESTORE: &str = "Restore the folder and run the same command again";
+        const FIX_CAUSE: &str = "Fix the cause in brackets and run the same command again";
         for kept in [Kept::Gone, Kept::AFile, Kept::ALoopOfLinks] {
             let case = &format!("{kept:?}");
             let f = fixture().await;
@@ -8553,10 +8574,7 @@ mod tests {
                     // A link to itself is a path no one can read, whoever runs the test.
                     std::os::unix::fs::symlink(&work, &work).expect("a link to itself");
                     let err = std::fs::metadata(&work).expect_err("a loop of links");
-                    (
-                        format!("could not be checked ({err})"),
-                        "Make the folder readable and run the same command again",
-                    )
+                    (format!("could not be checked ({err})"), FIX_CAUSE)
                 }
             };
             f.ana_of_an_earlier_boot(&work).await;
@@ -8586,6 +8604,87 @@ mod tests {
                 .expect_err(case);
             assert_eq!(previewed.to_string(), words, "{case}: the preview");
             assert_eq!(records_seen(&f).await, before, "{case}: no record changed");
+        }
+    }
+
+    /// A preview of a name held by a record of an earlier boot follows the launch's order when no
+    /// program is found: the launch stops at the program check before it reads the kept start
+    /// folder or takes the name back, so the preview checks no folder and says the record is
+    /// left as it was, in place of the take-back. The preview and the launch speak of the
+    /// program, whether the kept start folder is there or not, and change no record.
+    ///
+    /// Red: in `launch_preview`, check the kept start folder whatever the program, and in
+    /// `LaunchPreview::lines` print the take-back line whatever the program: the preview with
+    /// the folder gives the take-back line, and the one without it is refused for the folder.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_preview_of_a_take_over_with_no_program_checks_no_folder_and_takes_nothing_back() {
+        #[derive(Debug, Clone, Copy)]
+        enum Kept {
+            There,
+            Gone,
+        }
+        for kept in [Kept::Gone, Kept::There] {
+            let case = &format!("{kept:?}");
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let work = f.temp.path().join("work");
+            if matches!(kept, Kept::There) {
+                std::fs::create_dir_all(&work).expect("the kept start folder");
+            }
+            f.ana_of_an_earlier_boot(&work).await;
+            let before = records_seen(&f).await;
+            let missing = LaunchFault::ProgramNotFound {
+                word: "codex".to_owned(),
+            }
+            .to_string();
+            let mut ask = f.ask(saved_ana(), None);
+            ask.search_path = None;
+            let previewed = launch_preview(&ask).await.expect(case);
+            assert_eq!(
+                previewed.program,
+                PreviewProgram::NoProgram(missing.clone()),
+                "{case}"
+            );
+            let lines = previewed.lines();
+            let left = "name ana is held by agent record aaaaaa, of an earlier boot of this \
+                        Mac. No program was found, so the start stops before it takes the name \
+                        back, and that record is left as it was.";
+            assert_eq!(
+                lines.get(1).map(String::as_str),
+                Some(left),
+                "{case}: {lines:#?}"
+            );
+            assert!(
+                !lines
+                    .iter()
+                    .any(|line| line.contains("takes the name back, ends")),
+                "{case}: no take-back line: {lines:#?}"
+            );
+            assert_eq!(previewed.exit_status(), 1, "{case}");
+            assert_eq!(
+                records_seen(&f).await,
+                before,
+                "{case}: the preview changed a record"
+            );
+            let mut ask = f.ask(saved_ana(), None);
+            ask.search_path = None;
+            let mut started = false;
+            let err = launch_agent(ask, noting(&mut started))
+                .await
+                .expect_err(case);
+            assert_eq!(
+                (err.step, &err.record, err.source.to_string()),
+                (LaunchStep::Program, &RecordState::LeftAsFound, missing),
+                "{case}: {err}"
+            );
+            assert_eq!(err.took_over, None, "{case}");
+            assert!(!started, "{case}: nothing started");
+            assert_eq!(
+                records_seen(&f).await,
+                before,
+                "{case}: the launch changed a record"
+            );
         }
     }
 
