@@ -277,6 +277,10 @@ pub enum LaunchReport {
         /// name again. `None` for every other stop.
         #[serde(skip)]
         name_taken: Option<String>,
+        /// The core's line when the launch took the name over from a record of an earlier boot
+        /// before it stopped: that record stays ended. `None` when it took over none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        took_over: Option<String>,
     },
 }
 
@@ -358,7 +362,12 @@ impl LaunchReport {
                 .collect::<Vec<_>>()
                 .join("\n"),
             Self::Ended { words, .. } => format!("hylla launch: {words}"),
-            Self::Stopped { stop, .. } => format!("hylla launch: {stop}"),
+            Self::Stopped {
+                stop, took_over, ..
+            } => match took_over {
+                Some(line) => format!("hylla launch: {stop}\nhylla launch: {line}"),
+                None => format!("hylla launch: {stop}"),
+            },
         }
     }
 }
@@ -385,6 +394,7 @@ pub async fn run(env: &HostEnv, args: LaunchArgs) -> anyhow::Result<LaunchReport
             stop: NAME_NEEDS_TYPE.to_owned(),
             exit: 2,
             name_taken: None,
+            took_over: None,
         });
     }
     if args.agent_type.is_none() && args.saved.is_none() {
@@ -623,6 +633,7 @@ pub(crate) mod unix {
             stop: err.to_string(),
             exit: err.exit_status(),
             name_taken: err.name_taken(),
+            took_over: err.took_over_line(),
         }
     }
 }
