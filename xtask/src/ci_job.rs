@@ -8274,7 +8274,7 @@ pub(crate) mod tests {
     /// The hosted nightly's `browser` job runs `ci-job e2e-full` in [`E2E_FULL_SHARDS`] shards,
     /// none of which stops another, on binaries built once by `browser-build` with the very
     /// arguments the Playwright config builds them with ([`E2E_BINARY_BUILDS`]), locked. Both run
-    /// on macOS, where the product runs, and the shards take at most three of GitHub's five macOS
+    /// on macOS, where the product runs, and the shards take at most two of GitHub's five macOS
     /// runners. It holds no merge: the hosted gate names neither job.
     #[test]
     fn the_hosted_nightly_runs_the_whole_browser_matrix_in_shards() {
@@ -8318,7 +8318,7 @@ pub(crate) mod tests {
         for want in [
             "needs: browser-build\n".to_owned(),
             "fail-fast: false\n".to_owned(),
-            "max-parallel: 3\n".to_owned(),
+            "max-parallel: 2\n".to_owned(),
             format!("shard: [{}]\n", shards.join(", ")),
             format!("{E2E_SHARD_ENV}: ${{{{ matrix.shard }}}}/{E2E_FULL_SHARDS}\n"),
             format!("run: cargo xtask ci-job {E2E_FULL}\n"),

@@ -1125,8 +1125,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   programs the browser suite starts (`E2E_BINARY_BUILDS` in `xtask/src/ci_job.rs`, the config's own
   build arguments, which a test holds to that step) once, as an artifact. `browser` runs
   `ci-job e2e-full` as six Playwright shards (`fail-fast: false`, 120 minutes each, the suite
-  step 100), at most three at once (`max-parallel: 3`): GitHub runs at most five macOS jobs of an
-  account at once, and the night has three more. Each shard has one Playwright worker, the
+  step 100), at most two at once (`max-parallel: 2`): GitHub runs at most five macOS jobs of an
+  account at once, and two shards leave three runners to the night's other macOS jobs and to
+  pull requests. Each shard has one Playwright worker, the
   default of half the runner's 3 cores. Each pins those programs (`HYLLA_E2E_PREBUILT_DIR`) after
   installing Chromium and WebKit. Both jobs restore the hosted `mac-crates` job's cache, read
   only, and save none. Each

@@ -874,8 +874,9 @@ jobs:
         strategy:
             # A red shard stops no other: each holds other tests.
             fail-fast: false
-            # GitHub runs at most 5 macOS jobs of an account at once, and the night has three more.
-            max-parallel: 3
+            # GitHub runs at most 5 macOS jobs of an account at once; two shards at a time leave
+            # three runners to the night's other macOS jobs and to pull requests.
+            max-parallel: 2
             matrix:
                 shard: [1, 2, 3, 4, 5, 6]
         env:
