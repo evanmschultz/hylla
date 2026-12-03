@@ -19,7 +19,7 @@ use crate::proto::{
     Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename,
     ResetModes, Resize, Tag,
 };
-use crate::proto::{INGEST_IDLE_BOUND, IngestAnswer, IngestAsk, IngestProgress};
+use crate::proto::{INGEST_IDLE_BOUND, IngestAnswered, IngestAsk, IngestProgress};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -1348,7 +1348,9 @@ pub enum IngestAskError {
 }
 
 /// Asks the daemon on `socket` to run the ingest `ask` describes, and gives each progress frame
-/// to `progress` as it comes. Each read waits at most [`INGEST_IDLE_BOUND`] with nothing
+/// to `progress` as it comes. The daemon runs an ask from any build; its answer names its own
+/// build beside the outcome, and [`IngestAnswered::other_build_line`] gives the line to print
+/// when that build is not this one. Each read waits at most [`INGEST_IDLE_BOUND`] with nothing
 /// arriving; the daemon sends a frame at least each [`crate::proto::INGEST_BEAT`]. `connect`
 /// bounds the connection and the sending. It never retries. Closing the connection, as this does
 /// when it returns early, stops the ingest in the daemon.
@@ -1357,7 +1359,7 @@ pub fn ingest(
     ask: &IngestAsk,
     connect: Duration,
     mut progress: impl FnMut(IngestProgress),
-) -> Result<IngestAnswer, IngestAskError> {
+) -> Result<IngestAnswered, IngestAskError> {
     let mut conn = Conn::connect(socket, connect).map_err(IngestAskError::NotSent)?;
     conn.write_json(Tag::IngestAsk, ask)
         .map_err(|e| unsent_ingest(too_old(e, Tag::IngestAsk)))?;

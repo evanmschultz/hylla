@@ -15,14 +15,11 @@ use hylla_ingest::{CancelToken, LspSessionPool};
 use hylla_sessions::ingest::{
     INGEST_PANICKED_CODE, IngestHandler, IngestReply, IngestStop, ProgressSink,
 };
-use hylla_sessions::{IngestAnswer, IngestAsk, IngestAskMode, NOT_HOSTED_CODE};
+use hylla_sessions::{INGEST_BUILD, IngestAnswer, IngestAsk, IngestAskMode, NOT_HOSTED_CODE};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
 use crate::ingest_host::IngestHost;
-
-/// The code of the refusal of an ask from another build than the daemon's.
-pub const BUILD_MISMATCH_CODE: &str = "ingest-build-mismatch";
 
 /// The code of the refusal of an ask whose ingest needs the embedding key.
 pub const NEEDS_A_KEY_CODE: &str = "ingest-needs-a-key";
@@ -64,7 +61,8 @@ pub trait IngestRunner: Send + Sync {
 
 /// What a runner is given for one ask.
 pub struct IngestJob {
-    /// The ask, checked: it is from this daemon's build and needs no key.
+    /// The ask, checked: it needs no key. It may come from another build than this daemon's,
+    /// which runs it with its own ingest code.
     pub ask: IngestAsk,
     /// The pool every ingest of this daemon shares; the pipeline takes it with
     /// `IngestPipeline::with_session_pool`.
@@ -75,26 +73,6 @@ pub struct IngestJob {
     pub stopped: watch::Receiver<bool>,
     /// Where the ingest says how it goes. It never waits on the asker.
     pub progress: ProgressSink,
-}
-
-/// Whether an ask from build `client` may run on this daemon's build `daemon`: only the same
-/// build may, since ingest code of another build can write other edges. The one place this
-/// rule is decided, so a ruling to warn instead changes this function only.
-///
-/// # Errors
-/// The refusal, coded [`BUILD_MISMATCH_CODE`], naming both builds.
-pub fn check_build(client: &str, daemon: &str) -> Result<(), IngestAnswer> {
-    if client == daemon {
-        return Ok(());
-    }
-    Err(refused(
-        BUILD_MISMATCH_CODE,
-        format!(
-            "this ingest was asked by build {client} and the daemon runs build {daemon}; ingest \
-             code of another build can write other edges, so nothing was ingested; restart the \
-             daemon from this build to ingest through it"
-        ),
-    ))
 }
 
 /// Whether an ingest in `mode` can run in the daemon: one that needs the embedding key cannot
@@ -147,26 +125,19 @@ pub struct IngestAsks {
     pool: Weak<LspSessionPool>,
     runtime: Handle,
     runner: Arc<dyn IngestRunner>,
-    build: String,
     busy: Busy,
     say: fn(&str),
 }
 
 impl IngestAsks {
-    /// The handler of a daemon whose ingest host is `host`, whose build is `build` and whose
-    /// ingests `runner` runs. Each thing it reports is one line to `say`.
+    /// The handler of a daemon whose ingest host is `host` and whose ingests `runner` runs.
+    /// Each thing it reports is one line to `say`.
     #[must_use]
-    pub fn new(
-        host: &IngestHost,
-        runner: Arc<dyn IngestRunner>,
-        build: impl Into<String>,
-        say: fn(&str),
-    ) -> Self {
+    pub fn new(host: &IngestHost, runner: Arc<dyn IngestRunner>, say: fn(&str)) -> Self {
         Self {
             pool: Arc::downgrade(&host.pool()),
             runtime: host.handle(),
             runner,
-            build: build.into(),
             busy: Busy::default(),
             say,
         }
@@ -181,11 +152,18 @@ impl IngestAsks {
     /// stop it. A refused ask is answered before this returns, and nothing runs.
     fn start(&self, ask: IngestAsk, reply: IngestReply) -> IngestStop {
         let nothing: IngestStop = Box::new(|| {});
-        if let Err(refusal) =
-            check_build(&ask.build, &self.build).and_then(|()| check_key(ask.mode))
-        {
+        if let Err(refusal) = check_key(ask.mode) {
             reply.answer(refusal);
             return nothing;
+        }
+        if ask.build != INGEST_BUILD {
+            // The answer names this daemon's build too; this line keeps the difference in the
+            // daemon's own log. The ask's build is cut, so an odd one cannot flood the log.
+            let client: String = ask.build.chars().take(64).collect();
+            (self.say)(&format!(
+                "hylla-core: ingest ask: from build {client}, run by this daemon's build \
+                 {INGEST_BUILD}"
+            ));
         }
         let Some(pool) = self.pool.upgrade() else {
             reply.answer(refused(
@@ -279,28 +257,6 @@ mod tests {
             IngestAnswer::Refused { code, .. } | IngestAnswer::Failed { code, .. } => code,
             IngestAnswer::Done { .. } => "done",
             IngestAnswer::Cancelled { .. } => "cancelled",
-        }
-    }
-
-    /// It fails when the same build is refused, or another build, older or newer, is let
-    /// through or refused without naming both builds.
-    #[test]
-    fn only_the_same_build_passes_the_check() {
-        let cases = [
-            ("same", "0.0.7", "0.0.7", None),
-            ("older daemon", "0.0.8", "0.0.7", Some(BUILD_MISMATCH_CODE)),
-            ("newer daemon", "0.0.7", "0.0.8", Some(BUILD_MISMATCH_CODE)),
-            ("empty client", "", "0.0.7", Some(BUILD_MISMATCH_CODE)),
-        ];
-        for (name, client, daemon, refusal) in cases {
-            let got = check_build(client, daemon);
-            assert_eq!(got.as_ref().err().map(code_of), refusal, "{name}");
-            if let Err(IngestAnswer::Refused { words, .. }) = got {
-                assert!(
-                    words.contains(client) && words.contains(daemon),
-                    "{name}: {words}"
-                );
-            }
         }
     }
 
