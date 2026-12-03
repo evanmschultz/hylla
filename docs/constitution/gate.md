@@ -518,12 +518,17 @@ and runs only what it selects.
   and which jobs the distinct local checkpoint selects.
 - **Guards that read every tracked file** (`lint`, the phone suite's team-id search) run for any
   change that is not prose. A change to this file runs `gate-tests`: xtask's tests read and run the
-  recipe below. xtask's own suite (`gate-tests`) runs for any change that
-  is neither prose nor front end, since it reads every package's source.
+  recipe below. So does a change to `docs/constitution/architecture.md`, `preamble.md`,
+  `crates.md` or `docs/MVP_EXECUTION_PLAN.md`: xtask's doc-foundation and doc-counts tests hold
+  them to the code. None of these five is prose, so none lands as docs only. xtask's own suite
+  (`gate-tests`) runs for any change that is neither prose nor front end, since it reads every
+  package's source.
 - **Narrowing:** `clippy` and `discovery` build `--workspace --all-features`, and so do the `tests`
   partitions, which then run only the reached packages through a nextest filterset
   (`-E 'package(=a) | package(=b)'`). `doctests` take `-p` for the reached libraries.
-  The app's vitest takes `vitest related` when only app code and tests changed.
+  The app's vitest takes `vitest related` when only app code and tests changed. A script anywhere
+  under `app/tests/`, `e2e/` and `real-app/` too, also runs `app/tests/signal-sites.test.ts`:
+  it reads every script there, and no test imports what it reads.
 - **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
