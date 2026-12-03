@@ -4,10 +4,21 @@
 //! tokio's 2 MiB worker stack), so its frames sit above the board's own. Each case is sent as a
 //! JSON-RPC `tools/call` over rmcp's real service loop, in a process of its own, since a stack
 //! overflow aborts the whole process.
+//!
+//! The rows were measured on this Mac only: macOS on aarch64, with the workspace's pinned
+//! toolchain and its test profile. Frame sizes change with the target and with coverage
+//! instrumentation, so the module is compiled only for that target, and under cargo-llvm-cov,
+//! which sets `cfg(coverage)`, both tests are declared skips. Elsewhere no row was measured, so
+//! none is asserted.
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+// `coverage` is cargo-llvm-cov's cfg, which the workspace declares to no check-cfg.
+#![allow(unexpected_cfgs)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
@@ -61,6 +72,18 @@ const SEED_STACK: usize = 8 * 1024 * 1024;
 /// The line a stand-in prints, with its case, once its write has landed, so a run that matched
 /// no test cannot pass.
 const LANDED: &str = "mcp stack case landed:";
+/// The line a stand-in prints, with its case, once its board is seeded, so a failed seed is told
+/// apart from a failed write.
+const SEEDED: &str = "mcp stack case seeded:";
+/// The line a stand-in prints, with its case, when the tool answered with an error.
+const REFUSED: &str = "mcp stack case refused:";
+/// What Rust's stack guard writes to stderr before it aborts on an overflow.
+const OVERFLOWED: &str = "has overflowed its stack";
+
+/// How long one stand-in may run before it is killed. A case takes a few seconds at most here;
+/// a serve that never answers would otherwise hold the test until nextest's slow-timeout ends it
+/// without naming the case.
+const CASE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Every column these tests put a card in.
 const COLUMNS: [&str; 4] = ["backlog", "ready", "running", "done"];
@@ -72,29 +95,88 @@ const COLUMNS: [&str; 4] = ["backlog", "ready", "running", "done"];
 /// sign that the debug build nears 2 MiB. The rows are sized for `[profile.test] opt-level = 1`
 /// in the root `Cargo.toml`: if that profile changes, measure again.
 #[test]
+#[cfg_attr(
+    coverage,
+    ignore = "SKIP: the rows were measured without coverage instrumentation"
+)]
 fn each_deep_card_tool_write_fits_a_worker_stack() {
     for (case, need, tripwire) in STACK_CASES {
-        let (landed, said) = run_stand_in(case, tripwire * 1024);
-        assert!(
-            landed,
-            "{case}: the write did not finish on its tripwire stack of {tripwire} KiB, twice its \
-             measured need of {need} KiB: the tool needs more stack than twice its measured \
-             need: find the new large future (an awaited future held in a caller's frame) and \
-             box it at its boundary, or, if the growth is wanted, measure again and raise this \
-             case's row\n{said}"
-        );
+        let (outcome, said) = run_stand_in(case, tripwire * 1024);
+        match outcome {
+            Outcome::Landed => {}
+            Outcome::Overflowed => panic!(
+                "{case}: the stack overflowed on its tripwire of {tripwire} KiB, twice its \
+                 measured need of {need} KiB: find the new large future (an awaited future held \
+                 in a caller's frame) and box it at its boundary, or, if the growth is wanted, \
+                 measure again and raise this case's row\n{said}"
+            ),
+            other => panic!("{case}: {}\n{said}", other.what()),
+        }
+    }
+}
+
+/// The guard measures: a case at half its measured need overflows. One case only, since each
+/// overflow aborts a process and macOS writes a crash report for it.
+///
+/// Run it by hand after a change to the guard, by route 2:
+/// `cargo nextest run -p hylla-mcp --run-ignored only -E 'test(a_case_at_half_its_need_overflows)'`.
+/// It is not run every time, since the forced overflow leaves one macOS crash report in the
+/// person's Library on every run.
+#[test]
+#[ignore = "run by hand after a change to the guard: the overflow it forces leaves one macOS crash report; card 823c76c3-fa57-47b6-8689-c29705745f79"]
+fn a_case_at_half_its_need_overflows() {
+    let (case, need, _) = STACK_CASES[0];
+    let (outcome, said) = run_stand_in(case, need / 2 * 1024);
+    assert!(
+        matches!(outcome, Outcome::Overflowed),
+        "{case}: at half its measured need of {need} KiB it did not overflow but {}: the \
+         stand-in no longer runs on the stack it is given\n{said}",
+        outcome.what()
+    );
+}
+
+/// How a stand-in ended.
+#[derive(Debug)]
+enum Outcome {
+    /// Its write landed.
+    Landed,
+    /// Rust's stack guard aborted it.
+    Overflowed,
+    /// It ended before its board was seeded.
+    SeedFailed,
+    /// The tool answered the write with an error.
+    Refused,
+    /// It ran past [`CASE_DEADLINE`] and was killed.
+    TimedOut,
+    /// It ended another way after its seed: the write's answer or the check after it failed.
+    Failed,
+}
+
+impl Outcome {
+    /// What happened, in words for a failure message.
+    fn what(&self) -> &'static str {
+        match self {
+            Self::Landed => "the write landed",
+            Self::Overflowed => "the stack overflowed",
+            Self::SeedFailed => "the seed failed before the write was sent: a fixture fault",
+            Self::Refused => "the tool answered the write with an error",
+            Self::TimedOut => "the stand-in ran past its deadline and was killed",
+            Self::Failed => {
+                "the write ended without landing: its answer or the check after it failed"
+            }
+        }
     }
 }
 
 /// Runs the stand-in for `case` in a process of its own, every runtime thread `stack` bytes,
-/// and says whether its write landed, with what it printed. Its folder goes on every path.
-fn run_stand_in(case: &str, stack: usize) -> (bool, String) {
+/// and says how it ended, with what it printed. Its folder goes on every path.
+fn run_stand_in(case: &str, stack: usize) -> (Outcome, String) {
     let name = module_path!()
         .split_once("::")
         .map(|(_, rest)| format!("{rest}::stack_case_stand_in"))
         .expect("a crate-qualified module path");
     let root = tempfile::tempdir().expect("tempdir");
-    let out = std::process::Command::new(std::env::current_exe().expect("this binary"))
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"))
         .args([name.as_str(), "--exact", "--ignored", "--nocapture"])
         .env(CASE_ENV, case)
         .env(STACK_ENV, stack.to_string())
@@ -102,21 +184,66 @@ fn run_stand_in(case: &str, stack: usize) -> (bool, String) {
         // The stack the serve's threads get, not one a runner's setting widened.
         .env_remove("RUST_MIN_STACK")
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .expect("the stand-in starts");
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    // Each pipe is read to its end on a thread of its own, so the deadline below can kill a
+    // stand-in that never ends while this thread still holds it.
+    let (send, done) = mpsc::channel();
+    drain(child.stdout.take().expect("piped"), 0, send.clone());
+    drain(child.stderr.take().expect("piped"), 1, send);
+    let deadline = Instant::now() + CASE_DEADLINE;
+    let mut pipes = [Vec::new(), Vec::new()];
+    let mut timed_out = false;
+    for _ in 0..2 {
+        match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((which, bytes)) => pipes[which] = bytes,
+            Err(_) => {
+                timed_out = true;
+                break;
+            }
+        }
+    }
+    if timed_out {
+        let _ = child.kill();
+    }
+    let status = child.wait().expect("the stand-in is reaped");
+    let [stdout, stderr] = pipes.map(|p| String::from_utf8_lossy(&p).into_owned());
     // At a line's end: a libtest that runs one test at a time prints the test's name with no
     // line break before the test's own output.
-    let landed = out.status.success()
-        && stdout
-            .lines()
-            .any(|l| l.ends_with(&format!("{LANDED} {case}")));
-    let said = format!(
-        "{:?}\n{stdout}\n{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    (landed, said)
+    let printed = |marker: &str| {
+        let line = format!("{marker} {case}");
+        stdout.lines().any(|l| l.ends_with(&line))
+    };
+    let outcome = if timed_out {
+        Outcome::TimedOut
+    } else if status.success() && printed(LANDED) {
+        Outcome::Landed
+    } else if stderr.contains(OVERFLOWED) {
+        Outcome::Overflowed
+    } else if !printed(SEEDED) {
+        Outcome::SeedFailed
+    } else if printed(REFUSED) {
+        Outcome::Refused
+    } else {
+        Outcome::Failed
+    };
+    let said = format!("{status:?}\n{stdout}\n{stderr}");
+    (outcome, said)
+}
+
+/// Reads `pipe` to its end on a thread of its own and sends its bytes, tagged `which`.
+fn drain(
+    mut pipe: impl std::io::Read + Send + 'static,
+    which: usize,
+    send: mpsc::Sender<(usize, Vec<u8>)>,
+) {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        let _ = send.send((which, bytes));
+    });
 }
 
 /// Not a test: the write `each_deep_card_tool_write_fits_a_worker_stack` runs in a process of
@@ -143,6 +270,7 @@ fn stack_case_stand_in() {
         }))
         .expect("the seed ends");
     drop(seeding);
+    println!("{SEEDED} {case}");
 
     let serving = runtime(stack);
     let reply = serving.block_on(async {
@@ -176,10 +304,10 @@ fn stack_case_stand_in() {
         let _ = running.cancel().await;
         reply
     });
-    assert!(
-        reply.get("error").is_none() && reply["result"]["isError"] != json!(true),
-        "{case}: {reply}"
-    );
+    if reply.get("error").is_some() || reply["result"]["isError"] == json!(true) {
+        println!("{REFUSED} {case}");
+        panic!("{case}: {reply}");
+    }
     let text = reply["result"]["content"][0]["text"]
         .as_str()
         .expect("a text result");

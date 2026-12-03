@@ -1419,7 +1419,7 @@ impl HyllaServer {
     }
 
     /// Gates then dispatches one call. Every refusal here is an `Err` the
-    /// audit wrapper in `call_tool` records, so a refused call is never
+    /// audit wrapper in `call_tool_recorded` records, so a refused call is never
     /// invisible to the audit stream.
     fn gate_and_dispatch(
         &self,
