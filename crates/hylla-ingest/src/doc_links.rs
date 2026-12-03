@@ -7,9 +7,13 @@
 //! from bage's reading of the file's bytes and the paths are resolved here by
 //! plain path rules, so each edge is an extracted fact: no model guesses one.
 //!
+//! A fragment names a heading by its GitHub anchor, or else an HTML anchor
+//! (`<a id>`, `<a name>`) written in the target file; see
+//! `DocLinks::anchor` for the order and the block an HTML anchor names.
+//!
 //! A link writes no edge when it names no file of the artifact, has a scheme,
 //! or names the block that holds it; each such link is counted in
-//! [`DocLinkReport`], and so is a fragment that names no heading.
+//! [`DocLinkReport`], and so is a fragment that names no anchor.
 //!
 //! Each file's links are read while the file is built, on the ingest's
 //! workers; [`resolve`] then joins them once per ingest against an index of
@@ -26,19 +30,22 @@ use hylla_model::{
 };
 
 use crate::builder::MarkdownSection;
+use crate::builder::doc::{AnchorAttribute, HtmlAnchor};
 use crate::report::DocLinkReport;
 
 /// What wrote a `links-to` edge.
 pub const DOC_LINKS_PROVENANCE: &str = "hylla-ingest.doc_links@0.1.0";
 
 /// One Markdown file's links, read off its bytes and placed in its blocks, and
-/// its headings by the anchor a link names them with.
+/// its blocks by the anchors a link names them with.
 #[derive(Debug, Clone, Default)]
 pub struct DocLinks {
     /// The file, root-relative.
     path: Utf8PathBuf,
     /// Each heading's GitHub anchor, to its section node.
     anchors: HashMap<String, NodeId>,
+    /// Each HTML anchor's value, to the block it marks.
+    html_anchors: HashMap<String, NodeId>,
     /// Every link, in document order.
     links: Vec<PendingLink>,
 }
@@ -68,13 +75,15 @@ enum Target {
 impl DocLinks {
     /// The links of the Markdown file at root-relative `path`, each placed in
     /// the deepest of `sections` (built as `section_ids`) that holds its first
-    /// byte, or in the file node `file_id` before the first heading.
+    /// byte, or in the file node `file_id` before the first heading; and its
+    /// `html_anchors`, each placed in the block that holds the byte it marks.
     pub(crate) fn read(
         path: &Utf8Path,
         file_id: &NodeId,
         sections: &[MarkdownSection],
         section_ids: &[NodeId],
         links: &[Link],
+        html_anchors: &[HtmlAnchor],
     ) -> Self {
         debug_assert_eq!(sections.len(), section_ids.len(), "one id per section");
         let anchors = github_slugs(sections.iter().map(|s| s.title.as_str()))
@@ -91,6 +100,16 @@ impl DocLinks {
                 .find(|(s, _)| s.start_byte <= at && at < s.end_byte)
                 .map_or_else(|| file_id.clone(), |(_, id)| id.clone())
         };
+        // The HTML standard finds a fragment's element by `id` first and by
+        // an `<a name>` only after, and the first element of a repeated value
+        // wins.
+        let mut html = HashMap::new();
+        for attribute in [AnchorAttribute::Id, AnchorAttribute::Name] {
+            for anchor in html_anchors.iter().filter(|a| a.attribute == attribute) {
+                html.entry(anchor.value.clone())
+                    .or_insert_with(|| holder(anchor.marks));
+            }
+        }
         let links = links
             .iter()
             .map(|link| PendingLink {
@@ -101,8 +120,26 @@ impl DocLinks {
         Self {
             path: path.to_owned(),
             anchors,
+            html_anchors: html,
             links,
         }
+    }
+
+    /// The block `fragment` names in this file, or `None` when it names no
+    /// anchor.
+    ///
+    /// A heading's GitHub anchor is looked up first, in any case. Then an
+    /// HTML anchor (`<a id>`, `<a name>`,
+    /// which GitHub keeps), matched exactly after percent decoding: the HTML
+    /// standard compares a fragment with an `id` case-sensitively. An HTML
+    /// anchor names the heading section that holds it, the section of the
+    /// heading it stands directly above, or the file node before the first
+    /// heading: the same kind of node a heading's anchor names, so a link to
+    /// it writes no new kind of edge.
+    fn anchor(&self, fragment: &str) -> Option<&NodeId> {
+        self.anchors
+            .get(&anchor_key(fragment))
+            .or_else(|| self.html_anchors.get(&percent_decode(fragment)))
     }
 }
 
@@ -128,10 +165,7 @@ pub(crate) fn resolve(
             built.contains(&id).then_some((path.as_path(), id))
         })
         .collect();
-    let anchors: HashMap<&Utf8Path, &HashMap<String, NodeId>> = files
-        .iter()
-        .map(|f| (f.path.as_path(), &f.anchors))
-        .collect();
+    let docs: HashMap<&Utf8Path, &DocLinks> = files.iter().map(|f| (f.path.as_path(), f)).collect();
 
     let scope = Scope::Artifact(artifact.clone());
     let mut report = DocLinkReport::default();
@@ -156,10 +190,8 @@ pub(crate) fn resolve(
         let to = match fragment {
             None => file_id.clone(),
             Some(fragment) => {
-                let heading = anchors
-                    .get(path.as_path())
-                    .and_then(|a| a.get(&anchor_key(fragment)));
-                match heading {
+                let block = docs.get(path.as_path()).and_then(|d| d.anchor(fragment));
+                match block {
                     Some(id) => id.clone(),
                     None => {
                         report.anchor_misses += 1;
@@ -330,10 +362,172 @@ pub fn github_slugs<'t>(titles: impl IntoIterator<Item = &'t str>) -> Vec<String
 mod tests {
     use bage::inspect::open_bytes;
     use bage::markdown::extract_markdown_spans;
-    use bage::parser::Adapter;
+    use bage::parser::{Adapter, Lang, ParserPort};
+    use hylla_model::NodeIdBuilder;
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::builder::doc::{html_anchors_of_tree, sections_of_tree};
+
+    /// The block `fragment` names in the Markdown file `src`: a section by
+    /// its title, `file` for the file node, `None` for a miss.
+    fn named_by(src: &str, fragment: &str) -> Option<String> {
+        let artifact = ArtifactRef::new("github.com/me/anchors", "main").unwrap();
+        let tree = Adapter::new()
+            .parse(Lang::Markdown, src.as_bytes())
+            .unwrap();
+        let sections = sections_of_tree(&tree, src.as_bytes());
+        let html = html_anchors_of_tree(&tree, src.as_bytes(), &sections);
+        let file_id = NodeIdBuilder::new(&artifact).segment("a.md").build();
+        let ids: Vec<NodeId> = (0..sections.len())
+            .map(|i| {
+                NodeIdBuilder::new(&artifact)
+                    .segment("a.md")
+                    .segment(format!("s{i}"))
+                    .build()
+            })
+            .collect();
+        let doc = DocLinks::read(Utf8Path::new("a.md"), &file_id, &sections, &ids, &[], &html);
+        let id = doc.anchor(fragment)?;
+        Some(match ids.iter().position(|s| s == id) {
+            Some(i) => sections[i].title.clone(),
+            None => {
+                assert_eq!(id, &file_id, "an anchor names a block of its file");
+                "file".to_owned()
+            }
+        })
+    }
+
+    #[test]
+    fn a_fragment_names_a_heading_then_an_html_anchor_s_block() {
+        let cases: &[(&str, &str, &str, Option<&str>)] = &[
+            (
+                "a heading's slug wins over an equal HTML id",
+                "<a id=\"beta\"></a>\n# Alpha\n\nText.\n\n# Beta\n",
+                "beta",
+                Some("Beta"),
+            ),
+            (
+                "a heading's slug matches in any case",
+                "# Alpha\n",
+                "ALPHA",
+                Some("Alpha"),
+            ),
+            (
+                "directly above a heading",
+                "# Top\n\nText.\n\n<a id=\"s9\"></a>\n## S9 title\n\nBody.\n",
+                "s9",
+                Some("S9 title"),
+            ),
+            (
+                "a blank line between it and the heading",
+                "# Top\n\nText.\n\n<a id=\"s9\"></a>\n\n## S9 title\n",
+                "s9",
+                Some("S9 title"),
+            ),
+            (
+                "stacked anchors above a heading",
+                "# Top\n\n<a id=\"a\"></a>\n<a id=\"b\"></a>\n\n## Next\n",
+                "a",
+                Some("Next"),
+            ),
+            (
+                "the second of two on one line above a heading",
+                "<a id=\"a\"></a><a name=\"b\"></a>\n# H\n",
+                "b",
+                Some("H"),
+            ),
+            (
+                "directly above the first heading",
+                "<a id=\"s0\"></a>\n# First\n",
+                "s0",
+                Some("First"),
+            ),
+            (
+                "in the middle of a section",
+                "# A\n\nText <a id=\"m\"></a> more.\n\n# B\n",
+                "m",
+                Some("A"),
+            ),
+            (
+                "ending a paragraph's line above a heading stays in its section",
+                "# A\n\nText <a id=\"m\"></a>\n# B\n",
+                "m",
+                Some("A"),
+            ),
+            (
+                "in a heading's own line",
+                "# A\n\n## <a id=\"h\"></a>Sub\n",
+                "h",
+                // A section's title is its heading's text as written.
+                Some("<a id=\"h\"></a>Sub"),
+            ),
+            (
+                "the deepest section that holds it",
+                "# A\n\n## Sub\n\nx <a id=\"d\"></a>\n",
+                "d",
+                Some("Sub"),
+            ),
+            (
+                "before the first heading, in text",
+                "Intro <a id=\"i\"></a> text.\n\n# A\n",
+                "i",
+                Some("file"),
+            ),
+            (
+                "before the first heading, above text",
+                "<a id=\"i\"></a>\nIntro.\n\n# A\n",
+                "i",
+                Some("file"),
+            ),
+            (
+                "a repeated id names its first element",
+                "# A\n\nx <a id=\"d\"></a>\n\n# B\n\nx <a id=\"d\"></a>\n",
+                "d",
+                Some("A"),
+            ),
+            (
+                "an id outranks an earlier name",
+                "# A\n\nx <a name=\"k\"></a>\n\n# B\n\nx <a id=\"k\"></a>\n",
+                "k",
+                Some("B"),
+            ),
+            (
+                "a name alone",
+                "# A\n\nx <a name=\"k\"></a>\n",
+                "k",
+                Some("A"),
+            ),
+            (
+                "an id matches in its own case",
+                "# A\n\nx <a id=\"Mixed\"></a>\n",
+                "Mixed",
+                Some("A"),
+            ),
+            (
+                "an id in another case misses",
+                "# A\n\nx <a id=\"Mixed\"></a>\n",
+                "mixed",
+                None,
+            ),
+            (
+                "a percent-escaped fragment is decoded",
+                "# A\n\nx <a id=\"café\"></a>\n",
+                "caf%C3%A9",
+                Some("A"),
+            ),
+            ("an unknown id misses", "# A\n", "nowhere", None),
+            (
+                "an id in a code block misses",
+                "# A\n\n```\n<a id=\"c\"></a>\n```\n",
+                "c",
+                None,
+            ),
+        ];
+        for (name, src, fragment, want) in cases {
+            assert_eq!(named_by(src, fragment).as_deref(), *want, "{name}");
+        }
+    }
 
     #[test]
     fn a_heading_s_anchor_follows_github_s_slug_rule() {
