@@ -12,6 +12,7 @@ mod embedding_rule_provenance;
 mod evict_inventory_doc_route;
 mod implements_ask_in_batches;
 mod imports_ask_in_batches;
+mod lockfile_reingest;
 mod ni_path_ids_root_relative;
 mod pipeline;
 mod prompt_taxonomy_covers_minted_kinds;
