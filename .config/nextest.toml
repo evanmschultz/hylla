@@ -285,15 +285,10 @@ test-group = 'deadline'
 # server spawns (a project no locate command names) is not here.
 [[profile.default.overrides]]
 filter = '''package(=hylla-ingest) & kind(lib) & (
-    test(/^lsp::pool::tests::/)
-    | test(=lsp::session::tests::real_gopls_initialize_timeout_names_session_and_hop)
-    | test(=lsp::session::tests::real_gopls_initialize_with_declared_time_is_a_healthy_control)
-    | test(=lsp::session::tests::real_gopls_initialize_reaches_declared_jsonl_before_shutdown)
-    | test(=lsp::session::tests::real_gopls_document_timeout_trace_names_path_and_position)
+    test(=lsp::session::tests::real_gopls_initialize_with_declared_time_is_a_healthy_control)
     | test(=lsp::session::tests::shipped_gopls_missing_tool_and_healthy_control)
     | test(=pipeline::tests::a_call_in_a_nested_piece_narrower_than_no_outer_piece_is_the_nested_one_s)
     | test(=pipeline::tests::a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary)
-    | test(=pipeline::tests::a_latest_signal_is_withdrawn_by_a_later_gopls_message)
     | test(=pipeline::tests::a_nested_type_straddling_a_cut_implements_from_its_own_node)
     | test(=pipeline::tests::a_once_signal_holds_through_a_later_gopls_message)
     | test(=pipeline::tests::a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge)
@@ -306,9 +301,6 @@ filter = '''package(=hylla-ingest) & kind(lib) & (
     | test(=pipeline::tests::call_hierarchy_builds_calls_edges_between_declared_units)
     | test(=pipeline::tests::external_calls_name_in_tree_callees_relative_to_the_artifact_root)
     | test(=pipeline::tests::go_types_are_not_asked_for_calls_and_calls_still_join)
-    | test(=pipeline::tests::ready_session_is_closed_when_the_ingest_fails_after_it_opened)
-    | test(=pipeline::tests::real_server_timing_covers_success_and_a_failed_calls_phase)
-    | test(=pipeline::tests::same_branch_reingest_reuses_its_server_at_its_own_checkout)
     | test(=pipeline::tests::unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it)
 )'''
 threads-required = 2
@@ -321,7 +313,7 @@ filter = '''package(=hylla-ingest) & binary(=it) & (
     | test(/^implements_ask_in_batches::/)
     | test(/^imports_ask_in_batches::/)
     | test(/^re_exports_ask_in_batches::/)
-    | test(/^reingest_parity::/)
+    | test(=reingest_parity::reingest_with_the_filter_matches_one_without)
 )'''
 threads-required = 2
 test-group = 'real-server'

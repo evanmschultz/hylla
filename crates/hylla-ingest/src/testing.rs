@@ -23,7 +23,11 @@ use hylla_llm::{
 };
 use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
 
+#[cfg(test)]
+use crate::LanguageServers;
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
+#[cfg(test)]
+use std::collections::BTreeMap;
 
 /// Real git repositories built object by object, for tests that read files
 /// at a commit.
@@ -394,6 +398,113 @@ pub fn pdfium_loader_or_skip(test: &str) -> Option<&'static hylla_doc::PdfiumDoc
         .expect("caps fit usize");
         hylla_doc::PdfiumDocLoader::bind_at(&lib_dir, caps).expect("bind native pdfium library")
     }))
+}
+
+/// The scripted language server, `src/bin/scripted_server.rs`, which these
+/// tests start as a child process: a server whose load takes a declared time
+/// and which, like rust-analyzer, resolves a declaration to itself and
+/// answers every call hierarchy EMPTY until that load ends. Its load is an
+/// argument, because how long a real server loads depends on the machine.
+///
+/// Cargo builds the program beside the package's test programs, one folder
+/// above them, whenever it builds the package's integration tests.
+///
+/// # Panics
+/// When the program is not built, naming it and the build that makes it.
+#[cfg(test)]
+pub(crate) fn scripted_server_program() -> String {
+    let name = format!(
+        "hylla-ingest-scripted-server{}",
+        std::env::consts::EXE_SUFFIX
+    );
+    let test = std::env::current_exe().expect("this test program's own path");
+    let program = test
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(|dir| dir.join(&name))
+        .filter(|program| program.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "the scripted language server {name} is not built beside {}: a run of this \
+                 crate's lib tests alone (`--lib`) does not build it; build it with \
+                 `cargo build --locked -p hylla-ingest --features test-doubles --bin \
+                 hylla-ingest-scripted-server`, or run the tests without `--lib`",
+                test.display()
+            )
+        });
+    program
+        .into_os_string()
+        .into_string()
+        .expect("a UTF-8 build folder")
+}
+
+/// The source text the scripted server ingests in the loading-server tests: one caller and the callee it names.
+#[cfg(test)]
+pub(crate) const LOADING_LIB: &str =
+    "pub fn caller() -> i32 {\n    callee()\n}\n\npub fn callee() -> i32 {\n    1\n}\n";
+
+/// The shipped language declaration, for a test that declares its own
+/// server candidates.
+#[cfg(test)]
+pub(crate) fn shipped_requirements() -> BTreeMap<String, bool> {
+    hylla_settings::shipped_language_requirements().expect("shipped seed parses")
+}
+
+/// The [scripted server](scripted_server_program) run with `args` as a bare
+/// candidate.
+#[cfg(test)]
+pub(crate) fn loading_server_candidate(args: &[String]) -> crate::lsp::detect::ServerCandidate {
+    crate::lsp::detect::ServerCandidate::new(scripted_server_program(), args.to_vec())
+}
+
+/// The arguments that make the scripted server send `notes`, each a method
+/// and its params, in this order once its load ends.
+#[cfg(test)]
+pub(crate) fn after_load(notes: &[(&str, serde_json::Value)]) -> [String; 2] {
+    let notes: Vec<serde_json::Value> = notes
+        .iter()
+        .map(|(method, params)| serde_json::json!({"method": method, "params": params}))
+        .collect();
+    [
+        "--after-load".to_owned(),
+        serde_json::Value::Array(notes).to_string(),
+    ]
+}
+
+/// The arguments that make the scripted server start its load when the first
+/// `method` message arrives rather than at `initialized`.
+#[cfg(test)]
+pub(crate) fn load_on(method: &str) -> [String; 2] {
+    ["--load-on".to_owned(), method.to_owned()]
+}
+
+/// The arguments that make the scripted server answer each `method` request
+/// asked on a line holding `at` (any line when `at` is empty) with the error
+/// `message`, code -32603.
+#[cfg(test)]
+pub(crate) fn refuse(method: &str, at: &str, message: &str) -> [String; 6] {
+    [
+        "--refuse-on".to_owned(),
+        method.to_owned(),
+        "--refuse-at".to_owned(),
+        at.to_owned(),
+        "--refuse-with".to_owned(),
+        message.to_owned(),
+    ]
+}
+
+/// The [scripted server](scripted_server_program) run with `args`, declared
+/// as the rust server.
+#[cfg(test)]
+pub(crate) fn scripted_server(
+    args: &[String],
+    declare: impl FnOnce(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
+) -> LanguageServers {
+    LanguageServers::new([(
+        "rust".to_owned(),
+        vec![declare(loading_server_candidate(args))],
+    )])
+    .with_language_requirements(shipped_requirements())
 }
 
 #[cfg(test)]
