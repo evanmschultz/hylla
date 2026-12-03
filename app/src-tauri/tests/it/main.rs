@@ -47,6 +47,8 @@ mod real_app_parked_frames;
 #[cfg(target_os = "macos")]
 mod real_app_phone_smoke;
 mod real_app_private_webkit_call;
+#[cfg(target_os = "macos")]
+mod real_app_saved_board_refresh;
 mod real_app_settings_request;
 #[cfg(target_os = "macos")]
 mod real_app_terminal_drop;

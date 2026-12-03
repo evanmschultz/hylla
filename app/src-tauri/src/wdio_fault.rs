@@ -22,6 +22,8 @@ const RELEASE_COMMENT_EVENT: &str = "wdio-release-comment-confirmation";
 #[path = "wdio_comment_hold.rs"]
 mod comment_hold;
 use comment_hold::CommentHold;
+#[path = "wdio_board_refresh.rs"]
+pub(crate) mod board_refresh;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,6 +144,7 @@ static FAIL_NEXT_SHELLS_READ: AtomicBool = AtomicBool::new(false);
 
 /// Listens for the page's arming for the life of the app.
 pub fn install(app: &AppHandle) {
+    board_refresh::install(app);
     let transport_app = app.clone();
     app.listen_any("wdio-drop-comment-before-write", move |event| {
         let card = match serde_json::from_str::<String>(event.payload()) {
