@@ -219,8 +219,28 @@ fn declared_names(nodes: &[Node]) -> HashMap<&str, HashSet<&Utf8Path>> {
     declared
 }
 
+/// Whether an import `specifier` names its module by a URL scheme
+/// (`node:fs`, `bun:test`): a module the runtime provides, never a file of
+/// the project. A path separator `::` (`std::mem`) is no scheme.
+fn names_a_scheme(specifier: &str) -> bool {
+    let Some((scheme, rest)) = specifier.split_once(':') else {
+        return false;
+    };
+    !rest.starts_with(':')
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 /// Whether `use_site`, in `file`, names something another project file
 /// declares, under the name it is used by or the one it is imported as.
+///
+/// A name an import from a scheme module binds ([`names_a_scheme`]) is the
+/// runtime's whatever a project file of the same name declares: a server
+/// follows it out of its file only when it has the runtime's type
+/// definitions (`tsc` without `node` in its `types` never does), so it
+/// proves nothing about the project.
 fn from_inside(
     use_site: &Occurrence,
     file: &FileFacts,
@@ -231,14 +251,25 @@ fn from_inside(
             .get(name)
             .is_some_and(|files| files.iter().any(|f| *f != file.linkage.file_path))
     };
-    elsewhere(&use_site.name)
-        || file
-            .linkage
-            .imports
-            .iter()
-            .flat_map(|import| &import.items)
-            .filter(|item| item.alias.as_deref().unwrap_or(&item.name) == use_site.name)
-            .any(|item| elsewhere(&item.name))
+    let binds_it = |item: &&bage::facts::ImportedItem| {
+        item.alias.as_deref().unwrap_or(&item.name) == use_site.name
+    };
+    let from_a_scheme = file
+        .linkage
+        .imports
+        .iter()
+        .filter(|import| names_a_scheme(&import.source_specifier))
+        .flat_map(|import| &import.items)
+        .any(|item| binds_it(&item));
+    !from_a_scheme
+        && (elsewhere(&use_site.name)
+            || file
+                .linkage
+                .imports
+                .iter()
+                .flat_map(|import| &import.items)
+                .filter(binds_it)
+                .any(|item| elsewhere(&item.name)))
 }
 
 impl ReadyGates {
@@ -646,6 +677,78 @@ mod tests {
             "{:?}",
             gates.by_language
         );
+    }
+
+    /// A name bound by an import from a module named by a URL scheme
+    /// (`node:child_process`) is the runtime's, never a project file's, though
+    /// another file of the project, in any language, declares the same name:
+    /// a server follows it out of its file only when it has the runtime's type
+    /// definitions, so it is never asked first. The same file importing from a
+    /// project path is the positive control.
+    #[test]
+    fn a_name_from_a_scheme_module_is_not_from_another_project_file() {
+        let declared = [
+            ("spawn", "src/lib.rs"),
+            ("fs", "src/fs.rs"),
+            ("path", "src/path.ts"),
+        ];
+        let cases = [
+            (
+                "a named import from node:",
+                "import { spawn } from \"node:child_process\";\n\nexport function run() {\n  return spawn(\"ls\");\n}\n",
+                false,
+            ),
+            (
+                "a namespace import from node:",
+                "import * as fs from \"node:fs\";\n\nexport function read() {\n  return fs.readFileSync(\"a\");\n}\n",
+                false,
+            ),
+            (
+                "a default import from node:",
+                "import path from \"node:path\";\n\nexport function base() {\n  return path.basename(\"a\");\n}\n",
+                false,
+            ),
+            (
+                "a named import from a project path",
+                "import { spawn } from \"./spawner.mjs\";\n\nexport function run() {\n  return spawn(\"ls\");\n}\n",
+                true,
+            ),
+        ];
+        for (name, src, gated) in cases {
+            let (_dir, documents, facts) = world(&[("run.mjs", src)]);
+            let gates = plan_imports("javascript", &facts, &documents, &declared);
+            assert_eq!(
+                matches!(gates.by_language.get("javascript"), Some(Gate::Imported(_))),
+                gated,
+                "{name}: {:?}",
+                gates.by_language
+            );
+        }
+    }
+
+    /// Only a specifier that opens with a URL scheme is one: a path, a
+    /// package, an alias and Rust's `::` are not.
+    #[test]
+    fn a_scheme_is_told_from_a_path_a_package_and_a_rust_path() {
+        let cases = [
+            ("node:fs", true),
+            ("node:child_process", true),
+            ("bun:test", true),
+            ("npm:react@19", true),
+            ("./helpers", false),
+            ("../../page-server.mjs", false),
+            ("@/lib/graph", false),
+            ("@playwright/test", false),
+            ("react", false),
+            ("crate::lsp::ready", false),
+            ("std::mem", false),
+            ("github.com/me/mod", false),
+            (":fs", false),
+            ("", false),
+        ];
+        for (specifier, scheme) in cases {
+            assert_eq!(names_a_scheme(specifier), scheme, "{specifier:?}");
+        }
     }
 
     /// A file reaching another ONLY through a path-qualified call carries no
