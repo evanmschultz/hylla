@@ -181,6 +181,8 @@ pub struct StoreRow {
     /// Writes each claim, then never answers it: a claim whose caller is
     /// stopped while the store writes it.
     pub claim_unanswered: bool,
+    /// Makes the state read fail.
+    pub state_fails: bool,
     /// Each call that names a generation, and the generation it named.
     pub generations: Vec<(String, String)>,
     /// Runs inside each renew.
@@ -347,6 +349,9 @@ impl Store for FakeStore {
 
     async fn state(&self) -> Result<StoreState, PortError> {
         self.call("state", |row, _| {
+            if row.state_fails {
+                return Err(PortError::new("state unreadable"));
+            }
             Ok(StoreState {
                 owner: row.owner.clone(),
                 lease_until_ms: row.owner.is_some().then_some(row.lease_until_ms),
@@ -777,6 +782,7 @@ impl Rig {
                 claims: Vec::new(),
                 releases: 0,
                 claim_unanswered: false,
+                state_fails: false,
                 generations: Vec::new(),
                 on_renew: None,
                 admission_error: None,
