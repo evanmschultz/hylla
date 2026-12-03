@@ -1291,10 +1291,10 @@ fn an_operators_stop_job_after_the_max_secs_sigterm_kills_a_job_that_ignores_it(
     match operator_stops(&h, job) {
         Reply::Acted { text, .. } => {
             assert!(text.contains("already sent, by the max-secs"), "{text}");
-            assert!(
-                text.contains("this act armed one SIGKILL, which follows after the grace of 200"),
-                "{text}"
-            );
+            // The SIGKILL may have fired before the reply was read, so only the clause both
+            // forms share is pinned here; the unit table pins each whole sentence.
+            assert!(text.contains("this act armed one SIGKILL"), "{text}");
+            assert!(text.contains("the grace of 200 ms"), "{text}");
         }
         other => panic!("not acted: {other:?}"),
     }

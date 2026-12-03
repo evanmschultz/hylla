@@ -1223,16 +1223,22 @@ pub(super) fn stop_line(id: RunId, stopped: &Stopped) -> String {
             killed,
         }) => {
             let when = "if it is still this service's unreaped child";
-            let kill = match (*kill_armed, *armed_now) {
-                (true, true) => format!(
+            let kill = if *armed_now && *killed {
+                format!(
+                    "; this act armed one SIGKILL, which was sent to its group after the grace of \
+                     {grace_ms} ms"
+                )
+            } else if *armed_now {
+                format!(
                     "; this act armed one SIGKILL, which follows after the grace of {grace_ms} ms \
                      {when}"
-                ),
-                (true, false) => {
-                    format!("; one SIGKILL is already armed and follows after the grace {when}")
-                }
-                (false, _) if *killed => "; its one SIGKILL was already sent".to_string(),
-                (false, _) => String::new(),
+                )
+            } else if *kill_armed {
+                format!("; one SIGKILL is already armed and follows after the grace {when}")
+            } else if *killed {
+                "; its one SIGKILL was already sent".to_string()
+            } else {
+                String::new()
             };
             format!(
                 "{id}: one SIGTERM was already sent, by the {}; no second SIGTERM was sent{kill}",
@@ -1380,7 +1386,8 @@ impl Shared {
             .filter(|_| stop.sent.is_err() && !stop.tried);
         let intent = actor.intent(json!({ "confirmed": true }));
         self.audit_stop(id, intent, &stop, already);
-        // The control, not this stop's evidence, knows of a SIGKILL an earlier act armed or sent.
+        // This stop's evidence, read under the job's lock, says whether this act armed the
+        // SIGKILL; the control knows of one an earlier act armed or sent.
         let kill_armed = control.is_some_and(|control| control.kill_armed());
         let killed = control.is_some_and(|control| control.killed());
         let armed_now = stop.evidence["sigkill_armed_now"] == true;
@@ -2216,26 +2223,47 @@ mod tests {
     #[test]
     fn a_repeated_stop_says_whether_it_armed_the_sigkill() {
         let id = RunId(7);
-        let line = |kill_armed, armed_now| {
+        let line = |kill_armed, armed_now, killed| {
             let repeat = Repeat {
                 by: StopBy::MaxSecs,
                 kill_armed,
                 armed_now,
                 grace_ms: 30_000,
-                killed: !kill_armed && !armed_now,
+                killed,
             };
             stop_line(id, &Stopped::Already(repeat))
         };
-        let now = line(true, true);
-        assert!(now.contains("already sent, by the max-secs"), "{now}");
-        assert!(
-            now.contains("this act armed one SIGKILL, which follows after the grace of 30000 ms"),
-            "{now}"
-        );
-        let before = line(true, false);
-        assert!(before.contains("one SIGKILL is already armed"), "{before}");
-        let sent = line(false, false);
-        assert!(sent.contains("its one SIGKILL was already sent"), "{sent}");
+        let here = "this act armed one SIGKILL, which follows after the grace of 30000 ms \
+                    if it is still this service's unreaped child";
+        let fired = "this act armed one SIGKILL, which was sent to its group after the grace of \
+                     30000 ms";
+        let before = "one SIGKILL is already armed";
+        let sent = "its one SIGKILL was already sent";
+        // (name, kill_armed, armed_now, killed, the SIGKILL clause, or none)
+        let cases = [
+            ("armed here, waits", true, true, false, Some(here)),
+            ("armed here, grace over", false, true, true, Some(fired)),
+            ("armed before", true, false, false, Some(before)),
+            ("sent before", false, false, true, Some(sent)),
+            ("no SIGKILL", false, false, false, None),
+        ];
+        for (name, kill_armed, armed_now, killed, clause) in cases {
+            let got = line(kill_armed, armed_now, killed);
+            let by = "already sent, by the max-secs";
+            assert!(got.contains(by), "{name}: {got}");
+            match clause {
+                Some(clause) => {
+                    assert!(got.contains(clause), "{name}: {got}");
+                    if clause == fired {
+                        assert!(!got.contains("follows"), "{name}: {got}");
+                    }
+                    for other in [here, fired, before, sent] {
+                        assert!(other == clause || !got.contains(other), "{name}: {got}");
+                    }
+                }
+                None => assert!(!got.contains("SIGKILL"), "{name}: {got}"),
+            }
+        }
     }
 
     #[test]
