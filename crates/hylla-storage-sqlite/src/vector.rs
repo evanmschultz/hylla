@@ -1859,6 +1859,24 @@ impl SqliteStorage {
     ) -> Result<Vec<SearchHit>, SqliteError> {
         let (query, where_clause, scope_params) =
             self.vector_query_parts(conn, embedding, scope)?;
+        // Lock files and their packages are never embedded; a vector an older
+        // build left on one still never answers a search. The clause reads the
+        // kind of the node row the join already fetched, before the `LIMIT`.
+        // Numbered after the scope parameters, since an anonymous `?` here
+        // could be numbered onto `?2`.
+        let mut exclusion = Vec::new();
+        let mut exclusion_params = Vec::new();
+        let mut next = 3 + scope_params.len();
+        for prefix in hylla_model::LOCK_GRAPH_KIND_PREFIXES {
+            exclusion.push(format!(
+                "AND (m.kind IS NULL OR NOT (m.kind >= ?{next} AND m.kind < ?{}))",
+                next + 1
+            ));
+            exclusion_params.push(Value::Text(prefix.to_owned()));
+            exclusion_params.push(Value::Text(format!("{prefix}\u{10FFFF}")));
+            next += 2;
+        }
+        let exclusion = exclusion.join(" ");
 
         // A node holding a content AND a summary vector is ranked once, at its
         // nearer facet, so the `LIMIT` counts nodes rather than rows. `facet`
@@ -1885,7 +1903,7 @@ impl SqliteStorage {
                ON m.scope_kind = scored.scope_kind AND m.artifact_id = scored.artifact_id
               AND m.branch = scored.branch AND m.node_id = scored.node_id
               AND {m_open}
-             WHERE scored.facet_rank = 1
+             WHERE scored.facet_rank = 1 {exclusion}
              ORDER BY scored.distance ASC NULLS LAST, scored.facet ASC,
                       scored.scope_kind ASC, scored.artifact_id ASC, scored.branch ASC,
                       scored.node_id ASC
@@ -1894,6 +1912,7 @@ impl SqliteStorage {
         );
         let mut params: Vec<Value> = vec![Value::Blob(query), Value::Integer(i64::from(k.get()))];
         params.extend(scope_params);
+        params.extend(exclusion_params);
 
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
@@ -8026,6 +8045,66 @@ mod tests {
             ],
             "each hit is projected from its OWN artifact's node row"
         );
+    }
+
+    /// A lock file or package row that still holds a vector, as an older
+    /// build's store may, is left out inside the statement, before its
+    /// `LIMIT`: the nearest rows that remain fill the page.
+    #[tokio::test]
+    async fn a_lock_file_or_package_vector_never_takes_a_place_in_the_top_k() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/lock-graph-vectors", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("committed");
+        let shaped = |segment: &str, kind: &str| {
+            let mut node = hylla_test_support::fixtures::make_node(&artifact, segment, at.value());
+            node.core.kind = kind.into();
+            node
+        };
+        let nodes = vec![
+            shaped("Cargo.lock", "build.Lockfile.Cargo"),
+            shaped("deps-package/cargo/serde@1.0.0", "deps.Package.cargo"),
+            shaped("near.rs", "code.Function"),
+            shaped("nearer.rs", "code.Function"),
+        ];
+        apply_nodes(&storage, scope.clone(), nodes.clone()).await;
+        let leaning = |lean: f32| {
+            let mut embedding = axis(0);
+            embedding[1] = lean;
+            embedding
+        };
+        let planted = [
+            (&nodes[0], EmbeddingFacet::Content, axis(0)),
+            (&nodes[1], EmbeddingFacet::Summary, axis(0)),
+            (&nodes[2], EmbeddingFacet::Content, leaning(0.5)),
+            (&nodes[3], EmbeddingFacet::Content, leaning(0.1)),
+        ];
+        for (node, facet, embedding) in planted {
+            storage
+                .upsert_node_embedding_facet(&scope, &node.core.id, facet, at, &embedding)
+                .await
+                .expect("plant a vector");
+        }
+
+        for scoped in [Some(&scope), None] {
+            let hits = storage
+                .top_k_in(
+                    &axis(0),
+                    NonZeroU32::new(2).expect("2"),
+                    scoped,
+                    VectorSearchMode::Exact,
+                )
+                .await
+                .expect("exact search");
+            assert_eq!(
+                hits.iter()
+                    .map(|hit| hit.name.to_string())
+                    .collect::<Vec<_>>(),
+                vec!["nearer.rs".to_owned(), "near.rs".to_owned()],
+                "scoped={}",
+                scoped.is_some()
+            );
+        }
     }
 
     /// An open vector whose node has no open row is a broken store: the search

@@ -1603,6 +1603,91 @@ fn a_hold_file_replaced_after_a_wait_was_audited_gets_its_own_audit_line_once() 
     assert!(events(&h, "leftover-freed").is_empty());
 }
 
+/// One tick under the service's lock, with the hold probe set as `holds` in the same hold of
+/// it, so the scheduler's own tick reads none of it. Returns the tick's count of hold reads.
+fn tick_reading(h: &Harness, holds: HoldProbe) -> usize {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    let before = {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.holds = holds;
+        procs.hold_reads
+    };
+    shared.free_leftovers(&mut inner);
+    h.processes.state.lock().unwrap().hold_reads - before
+}
+
+#[test]
+fn a_hold_file_replaced_between_two_reads_of_one_tick_is_audited_in_its_own_words() {
+    // How many times one tick reads the hold file of a run held as no-eof.
+    let reads = {
+        let h = ticking();
+        h.processes.state.lock().unwrap().holds = HoldProbe::Held;
+        ended_held(
+            &h,
+            |h, id| h.runner.finish_held(id, fixture::NO_EOF),
+            fixture::NO_EOF,
+        );
+        tick_reading(&h, HoldProbe::Held)
+    };
+    assert!(reads > 1, "one tick reads the hold file {reads} times");
+    // The file is replaced after each of those reads in turn.
+    for held in 0..reads {
+        let h = ticking();
+        h.processes.state.lock().unwrap().holds = HoldProbe::Held;
+        let (a, _) = ended_held(
+            &h,
+            |h, id| h.runner.finish_held(id, fixture::NO_EOF),
+            fixture::NO_EOF,
+        );
+        tick_reading(&h, HoldProbe::Held);
+        let then = HOLD_REPLACED.to_string();
+        tick_reading(&h, HoldProbe::HeldThenFails { held, then });
+        let failed = events(&h, "leftover-check-failed");
+        let newest = failed.last().map(|line| line["error"].to_string());
+        assert!(
+            newest
+                .as_deref()
+                .unwrap_or_default()
+                .contains(HOLD_REPLACED),
+            "replaced after {held} of {reads} reads: {failed:?}"
+        );
+        assert!(meta(&h, a).lock_released_at.is_none());
+    }
+}
+
+#[test]
+fn a_lock_line_not_the_holder_line_is_audited_unmarked_past_a_replaced_hold_file() {
+    let mut h = ticking();
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    // A line with no token is not heavy-run's holder line.
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+        procs.holds = HoldProbe::Fails(HOLD_REPLACED.to_string());
+    }
+    h.restart_after_crash();
+    assert!(meta(&h, a).interrupted.is_some());
+    for _ in 0..3 {
+        tick(&h);
+    }
+    let failed = events(&h, "leftover-check-failed");
+    assert!(!failed.is_empty(), "{failed:?}");
+    for line in &failed {
+        let error = line["error"].as_str().unwrap_or_default();
+        assert!(error.contains("not this run's holder line"), "{failed:?}");
+        assert!(!error.contains(HOLD_REPLACED), "{failed:?}");
+    }
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert_eq!(shared.lock().leftover_erred.get(&a), Some(&false));
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(releases(&h).is_empty());
+    assert!(events(&h, "leftover-freed").is_empty());
+}
+
 #[test]
 fn a_run_kept_for_its_group_whose_output_a_process_holds_is_not_freed_though_its_hold_reads_free() {
     let h = ticking();
