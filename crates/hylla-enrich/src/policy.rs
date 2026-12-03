@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use hylla_model::is_lock_graph_kind;
 use hylla_model::node::{NodeCore, SLOT_ANCHOR_KIND};
 use hylla_model::{NodeId, UnitClass, UnitRuleError, UnitRules, declared_spelling};
 use smol_str::SmolStr;
@@ -335,6 +336,13 @@ impl DeclaredEligibilityPolicy {
         if let Some(fixed) = builder_kind(kind) {
             return Ok(fixed);
         }
+        // The developer ruled that a lock file and the packages it pins are
+        // never summarized, only walked; no kind rule decides it. A rule that
+        // names one is kept, not refused: the rows are user-editable settings,
+        // and refusing one here would stop the daemon from starting.
+        if is_lock_graph_kind(kind) {
+            return Ok(Eligibility::Ineligible(IneligibleReason::GraphOnly));
+        }
         if let Some(summarized) = self.kind_rules.get(kind) {
             return Ok(if *summarized {
                 Eligibility::Summarizable
@@ -607,9 +615,44 @@ mod tests {
             Ok(Eligibility::Summarizable)
         );
         assert!(matches!(
-            policy.classify(&node_with_kind("build.Lockfile.Npm")),
+            policy.classify(&node_with_kind("ci.Pipeline")),
             Err(EligibilityError::UnknownKind { .. })
         ));
+    }
+
+    /// The developer's rule: a lock file and the packages it pins are never
+    /// summarized. It holds with no kind rule, with one that agrees, and with
+    /// one that would summarize it: that rule is accepted and has no effect.
+    #[test]
+    fn lock_files_and_packages_are_never_summarized_whatever_the_kind_rules_say() {
+        const GRAPH_ONLY: Eligibility = Eligibility::Ineligible(IneligibleReason::GraphOnly);
+        let agreeing = fixture_policy()
+            .with_kind_rules([
+                ("build.Lockfile.Cargo".to_string(), false),
+                ("deps.Package.cargo".to_string(), false),
+            ])
+            .expect("a rule that never summarizes is kept");
+        for kind in [
+            "build.Lockfile.Cargo",
+            "build.Lockfile.Npm",
+            "deps.Package.cargo",
+            "deps.Package.pypi",
+        ] {
+            assert_eq!(classify(kind), Ok(GRAPH_ONLY), "no rule: {kind}");
+            assert_eq!(
+                agreeing.classify(&node_with_kind(kind)),
+                Ok(GRAPH_ONLY),
+                "an agreeing rule: {kind}"
+            );
+            let summarizing = fixture_policy()
+                .with_kind_rules([(kind.to_string(), true)])
+                .expect("a rule naming a lock file or package kind is accepted");
+            assert_eq!(
+                summarizing.classify(&node_with_kind(kind)),
+                Ok(GRAPH_ONLY),
+                "a rule that would summarize: {kind}"
+            );
+        }
     }
 
     #[test]

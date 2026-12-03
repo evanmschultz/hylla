@@ -6202,8 +6202,10 @@ mod tests {
 
     /// The developer's rule: a lock file is never embedded. A store an older
     /// build embedded still holds an open vector on its lock file node; an
-    /// ingest that finds the lock file unchanged does not keep that vector, so
-    /// vector search no longer returns the lock file.
+    /// ingest that finds the lock file unchanged closes that vector row. The
+    /// test reads the store's vector rows for the node, not a search: a
+    /// default search leaves lock files out, so it would pass with or without
+    /// the row.
     #[tokio::test]
     async fn a_kept_lock_file_does_not_keep_an_older_builds_vector() {
         use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
@@ -6269,12 +6271,18 @@ mod tests {
             .await
             .expect("plant the vector");
         storage.apply(apply_row(lock)).await.expect("row back");
-        let found = |hits: &[hylla_model::SearchHit]| hits.iter().any(|h| h.id == lock_id);
-        let k = NonZeroU32::new(1_000).unwrap();
-        let before = index.top_k(&vector, k, Some(&scope)).await.expect("search");
-        assert!(
-            found(&before),
-            "the planted vector is searchable: {before:?}"
+        let open_at_head = || {
+            index.vectors_open_at(
+                &scope,
+                std::slice::from_ref(&lock_id),
+                Snapshot::committed(2).unwrap(),
+            )
+        };
+        let before = open_at_head().await.expect("read");
+        assert_eq!(
+            before,
+            vec![lock_id.clone()],
+            "the planted vector row is open on the lock file, and would stay open at the next build"
         );
 
         let second = pipeline()
@@ -6285,20 +6293,11 @@ mod tests {
             second.unchanged.nodes > 0,
             "the unchanged tree keeps its rows: {second:?}"
         );
-        let after = index.top_k(&vector, k, Some(&scope)).await.expect("search");
+        let open = open_at_head().await.expect("read");
         assert!(
-            !found(&after),
-            "vector search skips the lock file: {after:?}"
+            open.is_empty(),
+            "no open vector row on the lock file at HEAD: {open:?}"
         );
-        let open = index
-            .vectors_open_at(
-                &scope,
-                std::slice::from_ref(&lock_id),
-                Snapshot::committed(2).unwrap(),
-            )
-            .await
-            .expect("read");
-        assert!(open.is_empty(), "no open vector on the lock file at HEAD");
     }
 
     /// The files `report` names as left out for `reason`, in report order.

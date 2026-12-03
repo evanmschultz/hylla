@@ -1094,4 +1094,69 @@ mod tests {
             page.items[1].score
         );
     }
+
+    /// The keyword search every client calls, weighted or plain, leaves out
+    /// lock files and packages unless its kind filter names one, and finds the
+    /// code symbol that shares the package's name either way.
+    #[tokio::test]
+    async fn a_keyword_search_leaves_out_lock_files_and_packages_unless_its_kind_names_them() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut lock_file = node(
+            &artifact,
+            "Cargo.lock",
+            "build.Lockfile.Cargo",
+            "Cargo.lock",
+        );
+        lock_file.core.content = Some("name = \"serde\"".into());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    node(&artifact, "serde.rs", "code.function_item", "serde"),
+                    node(
+                        &artifact,
+                        "deps-package/cargo/serde@1.0.0",
+                        "deps.Package.cargo",
+                        "serde",
+                    ),
+                    lock_file,
+                ],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        let asked = |kind: Option<&str>| SearchQuery {
+            query: "serde".to_string(),
+            kind: kind.map(Into::into),
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let cases: [(Option<&str>, &[&str]); 3] = [
+            (None, &["code.function_item"]),
+            (Some("deps.Package.cargo"), &["deps.Package.cargo"]),
+            (Some("build.Lockfile.Cargo"), &["build.Lockfile.Cargo"]),
+        ];
+        for (kind, expected) in cases {
+            let kinds = |page: Page<SearchHit>| {
+                page.items
+                    .iter()
+                    .map(|hit| hit.kind.to_string())
+                    .collect::<Vec<_>>()
+            };
+            let plain = search(&storage, asked(kind)).await.expect("search");
+            assert_eq!(kinds(plain), expected, "plain, kind {kind:?}");
+            let weighted = search_weighted(
+                &storage,
+                asked(kind),
+                &crate::rank::shipped_default_weights(),
+                Snapshot::new(1),
+            )
+            .await
+            .expect("weighted search");
+            assert_eq!(kinds(weighted), expected, "weighted, kind {kind:?}");
+        }
+    }
 }
