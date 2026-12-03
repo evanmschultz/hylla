@@ -62,4 +62,5 @@ mod shipped_commands;
 #[cfg(unix)]
 mod startup_migration;
 mod startup_state_refusal;
+mod test_app_copies;
 mod test_process_refusal;
