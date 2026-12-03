@@ -98,6 +98,7 @@ import type {
   ModelSettingWire,
   NodeDetail,
   NodeId,
+  NodeSource,
   OpenProject,
   Page,
   PromptTemplate,
@@ -770,6 +771,8 @@ export interface HyllaClient {
   search(query: SearchQuery): Promise<Page<SearchHit>>;
   /** One node's full detail (itself + every incoming/outgoing edge). */
   nodeDetail(scope: Scope, id: NodeId): Promise<NodeDetail>;
+  /** Where one node's source is on this machine: its file and lines, or why none. */
+  nodeSource(scope: Scope, id: NodeId): Promise<NodeSource>;
   /** Whole-scope (or whole-store when `null`) aggregate counts. */
   graphStats(scope: Scope | null): Promise<GraphStats>;
   /** Cheap O(1) live-growth poll marker (F1) — poll this, refetch view when it moves. */
@@ -1521,6 +1524,14 @@ class HyllaTransportClient implements HyllaClient {
       incoming: detail.incoming.map(parseEdge),
       outgoing: detail.outgoing.map(parseEdge),
     };
+  }
+
+  async nodeSource(scope: Scope, id: NodeId): Promise<NodeSource> {
+    const t = this.transport;
+    const query = { scope, id };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_node_source", { query })
+      : httpRequest(t.baseUrl, "/node_source", { body: query });
   }
 
   async graphStats(scope: Scope | null): Promise<GraphStats> {

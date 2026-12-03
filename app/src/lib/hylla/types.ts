@@ -246,6 +246,25 @@ export interface NodeDetail {
   outgoing: Edge[];
 }
 
+/** Why a node has no source on this machine — `hylla_search::analytics::NoSourceReason`. */
+export type NoSourceReason = "no_locator" | "no_root" | "outside_root";
+
+/**
+ * Where one node's source is on this machine — `hylla_search::analytics::NodeSource`.
+ * The core joins the artifact's checkout to the node's path; a client opens
+ * the path it is given and builds none.
+ */
+export type NodeSource =
+  | {
+      kind: "found";
+      absolute_path: string;
+      /** First line of the node, 1-based. */
+      start_line: number;
+      /** Last line of the node, 1-based. */
+      end_line: number;
+    }
+  | { kind: "no_source"; reason: NoSourceReason };
+
 /**
  * Search request — `hylla_model::SearchQuery`. `fields`/facets are first-class
  * (not folded into `query`) so a caller expresses "imports of X, lang Y, kind Z"

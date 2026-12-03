@@ -1,7 +1,8 @@
 //! Graphify-parity analytics: global degree/centrality ranking
 //! ([`god_nodes()`]), [`shortest_path()`] lookup, one-call multi-hop
 //! [`neighbourhood()`] subgraphs, the [`flow_view()`] columns of callers and
-//! callees around one node, whole-scope [`graph_stats`] and
+//! callees around one node, [`node_source()`], the file and lines one node
+//! opens at on this machine, whole-scope [`graph_stats`] and
 //! [`enrichment_coverage`] counts, one scope's drawable [`graph_view()`],
 //! concept groups
 //! ([`get_concept_group`] — a concept plus its `expresses` members, NOT
@@ -32,6 +33,7 @@ pub mod folders;
 pub mod god_nodes;
 pub mod graph_view;
 pub mod neighbourhood;
+pub mod node_source;
 pub mod shortest_path;
 pub mod stats;
 
@@ -63,6 +65,7 @@ pub use neighbourhood::{
     CappedHub, Direction, Subgraph, SubgraphNode, TraversalBounds, Truncation, WIDE_EDGE_CAP,
     neighbourhood,
 };
+pub use node_source::{ArtifactRoots, NoSourceReason, NodeSource, RootRead, node_source};
 pub use shortest_path::shortest_path;
 pub use stats::{
     EnrichmentCounts, GraphStats, enrichment_coverage, graph_stats, graph_stats_at_head,

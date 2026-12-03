@@ -36,6 +36,7 @@ import {
   saveActiveEditor,
   useSaveShortcut,
 } from "@/modules/editor/lib/saveShortcut";
+import { setSourceOpener } from "@/modules/editor/lib/sourceOpener";
 import type { FileExplorerHandle } from "@/modules/explorer";
 import type { GitHistorySearchHandle } from "@/modules/git-history";
 import {
@@ -294,16 +295,16 @@ export default function App() {
   tabsRef.current = tabs;
 
   useTerminalNameSync(tabs, setSessionTitles, updateTab);
-  // Every terminal is the desktop's, wherever it was started (DL-645 item 1,
-  // DL-653 item 1): one a phone starts is a tab here at once, and on the
-  // phone the tab that started it mirrors it.
+  // Every terminal is the desktop's, wherever it was started: one a phone
+  // starts is a tab here at once, and on the phone the tab that started it
+  // mirrors it.
   useTerminalsOpenedElsewhere(
     !isPhoneBuild() && booted,
     adoptShellTab,
     tabsRef,
   );
   // A tab here whose shell ended with nobody closing it is listed on every
-  // paired phone too, as this desktop shows it (DL-661).
+  // paired phone too, as this desktop shows it.
   usePublishKeptTabs(!isPhoneBuild() && booted, tabs);
   usePhoneStartsOnDesktop(isPhoneBuild(), mirrorLeafTab);
 
@@ -399,7 +400,7 @@ export default function App() {
 
   // The phone's terminal tab `closingId` is going. The screen showing it lands
   // on another open terminal, which it then names; only with none left does
-  // it land on the board (DL-686 item 2). A space is never left empty either,
+  // it land on the board. A space is never left empty either,
   // and the board needs no terminal.
   const landAfterPhoneTerminal = useCallback(
     (closingId: number) => {
@@ -460,7 +461,7 @@ export default function App() {
     });
   }, [closePaneByLeaf, landAfterPhoneTerminal]);
 
-  // A pane whose terminal a person closed, wherever: it goes (DL-660 item 2).
+  // A pane whose terminal a person closed, wherever: it goes.
   const closeClosedLeaf = useCallback(
     (leafId: number) =>
       closeClosedTerminal(tabsRef.current, leafId, closePaneByLeaf, () =>
@@ -523,7 +524,7 @@ export default function App() {
     Partial<Record<"primary" | "secondary", boolean>>
   >({});
   // Each sidebar drawn open at least once this session: a fold after that is
-  // one the window forced, given back once there is room (DL-606).
+  // one the window forced, given back once there is room.
   const drawnOpen = useRef<Partial<Record<"primary" | "secondary", boolean>>>(
     {},
   );
@@ -790,14 +791,14 @@ export default function App() {
   }, [focusedBeforeTakeover]);
   const isTerminalTab = activeTab?.kind === "terminal";
   // A terminal on screen has been seen: what it said is read, so its count
-  // leaves the phone's bar and the bell (DL-556 item 3).
+  // leaves the phone's bar and the bell.
   const markTabRead = useAgentStore((s) => s.markTabRead);
   useEffect(() => {
     if (isTerminalTab) markTabRead(activeId);
   }, [isTerminalTab, activeId, markTabRead]);
-  // A line about one terminal goes when the person moves to another one
-  // (DL-685 item 5): the phone's lines sit over whatever tab is on screen,
-  // and a close line names the tab it lands on (DL-686 item 2).
+  // A line about one terminal goes when the person moves to another one:
+  // the phone's lines sit over whatever tab is on screen, and a close line
+  // names the tab it lands on.
   const activeName = useTerminalOnScreen(activeId, activeTab);
   const boardNews = useBoardNews(isPhoneBuild(), activeTab?.kind === "kanban");
   const isBlockTab = activeTerminalTab?.blocks === true;
@@ -1347,10 +1348,10 @@ export default function App() {
     (id: number, h: EditorPaneHandle | null) => {
       if (h) {
         editorRefs.current.set(id, h);
-        const line = pendingGotoLine.current.get(id);
-        if (line != null) {
-          pendingGotoLine.current.delete(id);
-          h.gotoLine(line);
+        const reveal = pendingReveal.current.get(id);
+        if (reveal != null) {
+          pendingReveal.current.delete(id);
+          reveal(h);
         }
       } else {
         editorRefs.current.delete(id);
@@ -1454,7 +1455,7 @@ export default function App() {
       } else if (isPhoneBuild()) {
         closePaneByLeaf(leafId);
       } else {
-        // A shell ended with `exit` is a close (DL-685 item 2), said once in
+        // A shell ended with `exit` is a close, said once in
         // the plain words every close is said in.
         closeClosedLeaf(leafId);
       }
@@ -1652,22 +1653,39 @@ export default function App() {
     ],
   );
 
-  const pendingGotoLine = useRef<Map<number, number>>(new Map());
-  const openContentHit = useCallback(
-    (path: string, line: number) => {
+  /** What a tab still loading its editor does once the editor is there. */
+  const pendingReveal = useRef<Map<number, (h: EditorPaneHandle) => void>>(
+    new Map(),
+  );
+  const revealIn = useCallback(
+    (path: string, reveal: (h: EditorPaneHandle) => void) => {
       const id = openFileTab(path, true);
       if (id == null) return;
       const h = editorRefs.current.get(id);
-      if (h) h.gotoLine(line);
-      else pendingGotoLine.current.set(id, line);
+      if (h) reveal(h);
+      else pendingReveal.current.set(id, reveal);
     },
     [openFileTab],
+  );
+  const openContentHit = useCallback(
+    (path: string, line: number) => revealIn(path, (h) => h.gotoLine(line)),
+    [revealIn],
+  );
+  const openSource = useCallback(
+    (path: string, startLine: number, endLine: number) =>
+      revealIn(path, (h) => h.revealLines(startLine, endLine)),
+    [revealIn],
   );
 
   useEffect(() => {
     setLspNavigator({ openFile: openContentHit });
     return () => setLspNavigator(null);
   }, [openContentHit]);
+
+  useEffect(() => {
+    setSourceOpener(openSource);
+    return () => setSourceOpener(null);
+  }, [openSource]);
 
   const insertHistoryCommand = useMemo(
     () =>
@@ -1805,8 +1823,8 @@ export default function App() {
       collapsedSize,
       onResize: (size) => {
         // Folded is what the group says it is: a window narrowing draws an
-        // open sidebar narrower for a frame before its width is given back
-        // (DL-606), and that is never a fold.
+        // open sidebar narrower for a frame before its width is given back,
+        // and that is never a fold.
         const isFolded =
           group.panelRef.current?.isCollapsed() ??
           size.inPixels < SIDEBAR_MIN_WIDTH;
@@ -1819,7 +1837,7 @@ export default function App() {
       },
       // Only the person's own drag or key is their size: a width or a fold
       // the window, a restart or another panel caused is never written over
-      // it (DL-606).
+      // it.
       onSizedByPerson: (size) => {
         const isFolded = sidebarFoldedByPerson(
           group.panelRef.current?.isCollapsed(),
@@ -1830,7 +1848,7 @@ export default function App() {
       },
       wantedPx: () => group.widthRef.current,
       // Open as the person left it, so a fold the window forced is undone
-      // once there is room (DL-606). A window too narrow for both sidebars
+      // once there is room. A window too narrow for both sidebars
       // STARTS the second folded, by design; until it has been drawn open,
       // that start is not a fold to undo.
       openByPerson: () =>
@@ -1866,8 +1884,8 @@ export default function App() {
   const primaryDock = dockFor(sidebarGroups.primary, 0);
   // A narrow window starts the second sidebar folded only where no layout was
   // saved: a saved one is the person's, and a relaunch shows it as they left
-  // it (DL-576). Were the window too narrow for it, the layout folds it as
-  // the window's fold and gives it back with room (DL-606).
+  // it. Were the window too narrow for it, the layout folds it as
+  // the window's fold and gives it back with room.
   const secondaryDock = dockFor(
     sidebarGroups.secondary,
     FOLDED_EDGE_WIDTH,
@@ -1905,7 +1923,7 @@ export default function App() {
               onOpenCommandPalette={() => openCommandPalette("commands")}
               onOpenGraph={openGraphFeature}
               onOpenSettings={() => void openSettingsWindow()}
-              // For global things: beside the settings gear (DL-604).
+              // For global things: beside the settings gear.
               bell={
                 <NotificationBell
                   onActivate={onActivateAgent}
@@ -2045,7 +2063,7 @@ export default function App() {
             </div>
           </main>
 
-          {/* The phone has no status strip (DL-559 item 2): only a terminal's
+          {/* The phone has no status strip: only a terminal's
               own row, or an editor's Save, stands here. */}
           {!zenMode &&
           (!isPhoneBuild() || isTerminalTab || activeEditorDirty) ? (

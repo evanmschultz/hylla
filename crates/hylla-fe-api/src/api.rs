@@ -4,8 +4,9 @@
 //!
 //! The surface is exactly: artifacts list, `graph_view` (decl-level
 //! granularity, folding info, and concept groups), `flow_view` (the callers
-//! and callees around one node, in columns), `search`, node detail,
-//! `graph_stats`, synchronous ingest, enrichment coverage.
+//! and callees around one node, in columns), `search`, node detail, one
+//! node's source file and lines, `graph_stats`, synchronous ingest,
+//! enrichment coverage.
 
 use std::sync::Arc;
 
@@ -25,7 +26,8 @@ use hylla_storage::{GraphHead, IngestCheckpointState, Storage, StorageError};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, FlowView, FlowViewQuery, GraphView,
-    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, SearchRequest, VectorMode,
+    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, NodeSource, NodeSourceQuery,
+    SearchRequest, VectorMode,
 };
 
 /// Fallback blend tuning: `hylla-config`'s shipped defaults layer, used only
@@ -86,6 +88,10 @@ pub trait FeApi: Send + Sync {
 
     /// One node's full detail: itself plus every incoming/outgoing edge.
     async fn node_detail(&self, scope: Scope, id: NodeId) -> Result<NodeDetail, FeError>;
+
+    /// Where one node's source is on this machine:
+    /// [`hylla_search::analytics::node_source()`], forwarded unchanged.
+    async fn node_source(&self, q: NodeSourceQuery) -> Result<NodeSource, FeError>;
 
     /// Whole-scope (or whole-store, if `scope` is `None`) graph counts.
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError>;
@@ -495,6 +501,44 @@ pub trait ArtifactRootSink: Send + Sync {
     ) -> Result<(), FeError>;
 }
 
+/// Where a host reads the checkout an artifact's root-relative paths resolve
+/// against, the row [`ArtifactRootSink`] records.
+///
+/// A port for the same reason the sink is one: the host owns the store.
+#[async_trait]
+pub trait ArtifactRootSource: Send + Sync {
+    /// The ABSOLUTE checkout `artifact` was last ingested from on this
+    /// machine, or `None` when it was never ingested here.
+    async fn artifact_root(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+    ) -> Result<Option<camino::Utf8PathBuf>, Box<dyn std::error::Error + Send + Sync>>;
+}
+
+/// The core's view of a host's [`ArtifactRootSource`]. A host that wired none
+/// refuses the read loudly: answering "no checkout" would blame the artifact
+/// for the host's missing wiring.
+struct CoreRoots<'h>(Option<&'h dyn ArtifactRootSource>);
+
+impl hylla_search::analytics::ArtifactRoots for CoreRoots<'_> {
+    fn artifact_root<'s, 'a, 'f>(
+        &'s self,
+        artifact: &'a ArtifactRef,
+    ) -> hylla_search::analytics::RootRead<'f>
+    where
+        's: 'f,
+        'a: 'f,
+    {
+        Box::pin(async move {
+            let Some(source) = self.0 else {
+                return Err("this host keeps no record of where artifacts are checked out".into());
+            };
+            let root = source.artifact_root(artifact).await?;
+            Ok(root.map(camino::Utf8PathBuf::into_std_path_buf))
+        })
+    }
+}
+
 /// The gate every ingest host owes: the profile this artifact is summarized
 /// under must be able to serve it BEFORE a node is published.
 ///
@@ -747,6 +791,20 @@ impl ArtifactRootSink for hylla_settings::SettingsDb {
     }
 }
 
+/// settings.db is where ingest recorded the root, on both hosts.
+#[cfg(feature = "work-board")]
+#[async_trait]
+impl ArtifactRootSource for hylla_settings::SettingsDb {
+    async fn artifact_root(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+    ) -> Result<Option<camino::Utf8PathBuf>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self
+            .artifact_root_get(artifact.artifact_id.as_str(), artifact.branch.as_str())
+            .await?)
+    }
+}
+
 /// settings.db is the declaration both desktop and devserver hosts hold.
 #[cfg(feature = "work-board")]
 #[async_trait]
@@ -858,6 +916,9 @@ pub struct LiveFeApi {
     /// that supplies none serves no GDD leg either, so there is no reader to
     /// starve.
     artifact_roots: Option<Arc<dyn ArtifactRootSink>>,
+    /// Where the node-source read finds an artifact's checkout on this
+    /// machine.
+    artifact_root_source: Option<Arc<dyn ArtifactRootSource>>,
     /// The profile gate an ingest passes before publishing. A host that supplies
     /// none holds no prompt store either, so there is no profile to check.
     prompt_profiles: Option<Arc<dyn PromptProfileGate>>,
@@ -882,6 +943,7 @@ impl LiveFeApi {
             vector_search: VectorSearchMode::Exact,
             language_servers: None,
             artifact_roots: None,
+            artifact_root_source: None,
             prompt_profiles: None,
             lsp_workspace_root: None,
             lsp_session_pool: hylla_ingest::LspSessionPool::new(),
@@ -936,6 +998,20 @@ impl LiveFeApi {
     #[must_use]
     pub fn artifact_root_sink(&self) -> Option<&dyn ArtifactRootSink> {
         self.artifact_roots.as_deref()
+    }
+
+    /// Takes the store the node-source read finds an artifact's checkout in.
+    /// Without it that read refuses for every artifact.
+    #[must_use]
+    pub fn with_artifact_root_source(mut self, source: Arc<dyn ArtifactRootSource>) -> Self {
+        self.artifact_root_source = Some(source);
+        self
+    }
+
+    /// The source [`Self::with_artifact_root_source`] wired, if any.
+    #[must_use]
+    pub fn artifact_root_source(&self) -> Option<&dyn ArtifactRootSource> {
+        self.artifact_root_source.as_deref()
     }
 
     /// Takes the gate an ingest passes before publishing: the profile this
@@ -1363,6 +1439,17 @@ impl FeApi for LiveFeApi {
             incoming,
             outgoing,
         })
+    }
+
+    async fn node_source(&self, q: NodeSourceQuery) -> Result<NodeSource, FeError> {
+        checked_scope(&q.scope)?;
+        let roots = CoreRoots(self.artifact_root_source.as_deref());
+        hylla_search::analytics::node_source(self.storage.as_ref(), &roots, &q.scope, &q.id)
+            .await
+            .map_err(|error| match error {
+                hylla_search::SearchError::Storage(error) => FeError::Storage(error),
+                other => FeError::Search(other),
+            })
     }
 
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError> {
@@ -2052,7 +2139,16 @@ mod tests {
             ),
             (
                 "node_detail",
-                api.node_detail(scope.clone(), id).await.map(drop),
+                api.node_detail(scope.clone(), id.clone()).await.map(drop),
+            ),
+            (
+                "node_source",
+                api.node_source(NodeSourceQuery {
+                    scope: scope.clone(),
+                    id,
+                })
+                .await
+                .map(drop),
             ),
             (
                 "graph_stats",
@@ -3153,6 +3249,81 @@ mod tests {
             .expect("node_detail");
         assert_eq!(detail_a.outgoing.len(), 1);
         assert_eq!(detail_a.incoming.len(), 0);
+    }
+
+    /// One recorded checkout, as a host's settings store answers it.
+    struct FixedRoot(Option<Utf8PathBuf>);
+
+    #[async_trait]
+    impl ArtifactRootSource for FixedRoot {
+        async fn artifact_root(
+            &self,
+            _artifact: &ArtifactRef,
+        ) -> Result<Option<Utf8PathBuf>, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// The app's request reaches the core's read and its answer comes back as
+    /// the core gave it, in the wire shape the app reads; a host that wired no
+    /// root source refuses rather than calling the node fileless.
+    #[tokio::test]
+    async fn node_source_carries_the_core_answer_and_refuses_with_no_root_source() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut located = node(&artifact, "a.rs", "code.Function", "a");
+        located.core.locator = Some(hylla_model::Locator {
+            file_path: Utf8PathBuf::from("src/a.rs"),
+            start_byte: 0,
+            end_byte: 10,
+            start_line: 4,
+            start_col: 0,
+            end_line: 9,
+            end_col: 1,
+            region_hash: hylla_model::HashHex::parse("ea797be75ac87c05").expect("hex"),
+            file_raw_hash: hylla_model::HashHex::parse("ea797be75ac87c05").expect("hex"),
+            file_norm_hash: hylla_model::HashHex::parse("eff696b098387009").expect("hex"),
+        });
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![located.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        let wire = serde_json::json!({ "scope": scope, "id": located.core.id });
+
+        let api = LiveFeApi::new(storage.clone()).with_artifact_root_source(Arc::new(FixedRoot(
+            Some(Utf8PathBuf::from("/work/checkout")),
+        )));
+        let answer = api
+            .node_source(serde_json::from_value(wire.clone()).expect("the app's request parses"))
+            .await
+            .expect("node_source");
+        assert_eq!(
+            serde_json::to_value(answer).expect("serialize"),
+            serde_json::json!({
+                "kind": "found",
+                "absolute_path": "/work/checkout/src/a.rs",
+                "start_line": 4,
+                "end_line": 9,
+            })
+        );
+
+        let unwired = LiveFeApi::new(storage)
+            .node_source(serde_json::from_value(wire).expect("the app's request parses"))
+            .await
+            .expect_err("no root source is a refusal");
+        assert!(
+            matches!(
+                unwired,
+                FeError::Search(hylla_search::SearchError::ArtifactRoot(_))
+            ),
+            "{unwired:?}"
+        );
     }
 
     #[tokio::test]
