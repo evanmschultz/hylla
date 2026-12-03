@@ -640,6 +640,41 @@ fn html_tag(text: &[u8], at: usize) -> Option<HtmlTag<'_>> {
     }
 }
 
+/// `text`, a heading's inline Markdown, with its raw HTML dropped: each tag
+/// [`html_tag`] reads (opening, closing or self-closing) and each closed HTML
+/// comment. The text between tags stays, and a code span or a backslash
+/// escape is kept as written, so what it holds is never read as a tag. GitHub
+/// makes a heading's anchor from the heading's rendered text, which holds no
+/// tag.
+pub(crate) fn without_inline_html(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let dropped_to = match bytes[at] {
+            b'<' if bytes[at..].starts_with(b"<!--") => {
+                find(bytes, at + 4, b"-->").map(|end| end + 3)
+            }
+            b'<' => html_tag(bytes, at).map(|tag| tag.end),
+            _ => None,
+        };
+        if let Some(end) = dropped_to {
+            at = end;
+            continue;
+        }
+        let kept_to = match bytes[at] {
+            b'\\' if bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) => at + 2,
+            b'`' => past_code_span(bytes, at),
+            _ => at + 1,
+        };
+        out.extend_from_slice(&bytes[at..kept_to]);
+        at = kept_to;
+    }
+    // Every cut falls before a `<` or after a `>`, so the kept bytes are
+    // whole characters.
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The first byte of the heading the anchor tag at `start..end` stands
 /// directly above, or `None` when other text stands between them or before
 /// the tag on its line.
