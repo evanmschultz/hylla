@@ -239,7 +239,15 @@ async fn two_workers_share_one_lease_and_the_second_finishes_when_it_ends() {
     let (mut second, _) = rig.worker();
 
     assert!(matches!(first.turn().await, Turn::Closed { .. }));
-    assert_eq!(second.turn().await, Turn::NoLease, "one lease at a time");
+    let held = first.fence().expect("the first holds it").clone();
+    assert_eq!(
+        second.turn().await,
+        Turn::NoLease {
+            owner: Some(held.owner),
+            lease_until_ms: Some(held.lease_until_ms),
+        },
+        "one lease at a time, and the refusal names its holder"
+    );
     rig.advance(worker_config().lease_ms + 1);
     until_idle(&mut second).await;
     let owner = second.fence().expect("the second holds it").owner.clone();
@@ -483,10 +491,10 @@ async fn stop_releases_the_lease() {
     // hold.
     assert_eq!(rig.state_row().3, None, "the lease is given up");
     let (mut next, _) = rig.worker();
-    assert_ne!(
-        next.turn().await,
-        Turn::NoLease,
-        "the next worker claims at once"
+    let turn = next.turn().await;
+    assert!(
+        !matches!(turn, Turn::NoLease { .. }),
+        "the next worker claims at once: {turn:?}"
     );
 }
 
