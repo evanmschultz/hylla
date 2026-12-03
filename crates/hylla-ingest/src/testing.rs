@@ -411,20 +411,39 @@ pub fn pdfium_loader_or_skip(test: &str) -> Option<&'static hylla_doc::PdfiumDoc
 pub(crate) const LOADING_SERVER: &str = r#"
 import json, re, sys, threading, time
 
-load_seconds = int(sys.argv[1]) / 1000
-mute = sys.argv[2] if len(sys.argv) > 2 else None
+argv = sys.argv[1:]
+
+
+def option(name, default):
+    if name not in argv:
+        return default
+    at = argv.index(name)
+    value = argv[at + 1]
+    del argv[at:at + 2]
+    return value
+
+
+# The notifications, each `{"method", "params"}`, sent in order once the load
+# ends, as gopls says more after its own load message.
+after_load = json.loads(option("--after-load", "[]"))
+# The message whose first arrival starts the load, so a test can order the
+# load after something the client does.
+load_on = option("--load-on", "initialized")
+load_seconds = int(argv[0]) / 1000
+mute = argv[1] if len(argv) > 1 else None
 # rust-analyzer reloading its workspace mid-pass: the first call-hierarchy
 # question starts a reload of this long, announced as not quiescent, and is
 # answered empty, as is every one until the reload ends.
-reload_seconds = int(sys.argv[3]) / 1000 if len(sys.argv) > 3 else 0
+reload_seconds = int(argv[2]) / 1000 if len(argv) > 2 else 0
 # Which question starts the reload: its method, and text its asked line must
 # hold, so one pass's question starts it and no earlier pass's does.
-reload_on = sys.argv[4] if len(sys.argv) > 4 else "textDocument/prepareCallHierarchy"
-reload_at = sys.argv[5] if len(sys.argv) > 5 else ""
+reload_on = argv[3] if len(argv) > 3 else "textDocument/prepareCallHierarchy"
+reload_at = argv[4] if len(argv) > 4 else ""
 out = threading.Lock()
 docs = {}
 loaded = threading.Event()
 reloading = threading.Event()
+loading = threading.Event()
 reports_status = False
 
 
@@ -460,6 +479,8 @@ def load():
     time.sleep(load_seconds)
     loaded.set()
     status(True)
+    for note in after_load:
+        write({"jsonrpc": "2.0", "method": note["method"], "params": note["params"]})
 
 
 def reload():
@@ -519,7 +540,8 @@ def answer(method, params):
         return {"capabilities": {"definitionProvider": True,
                                  "callHierarchyProvider": True,
                                  "implementationProvider": True,
-                                 "typeHierarchyProvider": True}}
+                                 "typeHierarchyProvider": True,
+                                 "hoverProvider": True}}
     if reload_seconds and not reloading.is_set() and starts_reload(method, params):
         reloading.set()
         loaded.clear()
@@ -551,7 +573,8 @@ while True:
     if method == "initialize":
         experimental = (params.get("capabilities") or {}).get("experimental") or {}
         reports_status = bool(experimental.get("serverStatusNotification"))
-    if method == "initialized":
+    if method == load_on and not loading.is_set():
+        loading.set()
         threading.Thread(target=load, daemon=True).start()
     if method == "textDocument/didOpen":
         doc = params["textDocument"]
@@ -570,6 +593,39 @@ pub(crate) const LOADING_LIB: &str =
 #[cfg(test)]
 pub(crate) fn shipped_requirements() -> BTreeMap<String, bool> {
     hylla_settings::shipped_language_requirements().expect("shipped seed parses")
+}
+
+/// [`LOADING_SERVER`] run with `args` as a bare candidate. The script goes
+/// inline, so no file has to outlive the process, and tests that start
+/// several at once never share one.
+#[cfg(test)]
+pub(crate) fn loading_server_candidate(args: &[String]) -> crate::lsp::detect::ServerCandidate {
+    let argv = ["-B".to_owned(), "-c".to_owned(), LOADING_SERVER.to_owned()]
+        .into_iter()
+        .chain(args.iter().cloned())
+        .collect();
+    crate::lsp::detect::ServerCandidate::new("python3", argv)
+}
+
+/// The arguments that make [`LOADING_SERVER`] send `notes`, each a method
+/// and its params, in this order once its load ends.
+#[cfg(test)]
+pub(crate) fn after_load(notes: &[(&str, serde_json::Value)]) -> [String; 2] {
+    let notes: Vec<serde_json::Value> = notes
+        .iter()
+        .map(|(method, params)| serde_json::json!({"method": method, "params": params}))
+        .collect();
+    [
+        "--after-load".to_owned(),
+        serde_json::Value::Array(notes).to_string(),
+    ]
+}
+
+/// The arguments that make [`LOADING_SERVER`] start its load when the first
+/// `method` message arrives rather than at `initialized`.
+#[cfg(test)]
+pub(crate) fn load_on(method: &str) -> [String; 2] {
+    ["--load-on".to_owned(), method.to_owned()]
 }
 
 /// [`LOADING_SERVER`] run with `args`, declared as the rust server.

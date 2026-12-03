@@ -6902,7 +6902,8 @@ mod tests {
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/reuse", "main").unwrap();
         let pool = crate::LspSessionPool::new();
-        let declared = rust_analyzer()
+        let scripts = TempDir::new().expect("tempdir");
+        let declared = loading_server(&scripts, std::time::Duration::ZERO, "")
             .in_workspace_root(workspace)
             .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
             .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
@@ -7115,10 +7116,11 @@ mod tests {
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/closed-on-error", "main").unwrap();
         let (blobs, _bd) = blob_store();
+        let scripts = TempDir::new().expect("tempdir");
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
-                rust_analyzer()
+                loading_server(&scripts, std::time::Duration::ZERO, "")
                     .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -7135,7 +7137,7 @@ mod tests {
         assert_eq!(spawned.len(), 1);
         assert!(
             !alive(spawned[0].0),
-            "rust-analyzer outlived the failed ingest"
+            "the server outlived the failed ingest"
         );
     }
 
@@ -7216,26 +7218,49 @@ mod tests {
         (storage, outcome)
     }
 
+    /// The timings name the warm-up and the calls phase whether the calls
+    /// pass succeeds or fails: one server ends its load and answers, the other
+    /// never ends it and is refused by the declared ready deadline. The load
+    /// starts at the first document the warm-up opens, so the warm-up always
+    /// waits for it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn real_server_timing_covers_success_and_a_failed_calls_phase() {
-        for wired in [false, true] {
-            let (_dir, root) = helpers_crate(wired);
+    async fn server_timing_covers_success_and_a_failed_calls_phase() {
+        let deadline = std::time::Duration::from_millis(300);
+        for ready in [false, true] {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            std::fs::write(root.join("lib.rs"), LOADING_LIB).expect("write fixture");
+            let scripts = TempDir::new().expect("tempdir");
+            let load = if ready {
+                std::time::Duration::from_millis(20)
+            } else {
+                std::time::Duration::from_secs(3600)
+            };
+            let servers = scripted_server(
+                &scripts,
+                &[
+                    [load.as_millis().to_string(), String::new()].as_slice(),
+                    &crate::testing::load_on("textDocument/didOpen"),
+                ]
+                .concat(),
+                quiescent_signal,
+            );
             let artifact = ArtifactRef::new("github.com/me/failed-calls-timing", "main").unwrap();
             let (_ws, workspace) = workspace_base();
             let storage = vector_store(crate::testing::dimension()).await;
             let (blobs, _bd) = blob_store();
-            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-            bounds.ready_deadline = if wired {
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.ready_deadline = if ready {
                 std::time::Duration::from_secs(120)
             } else {
-                std::time::Duration::from_millis(1500)
+                deadline
             };
             let pipeline =
                 IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
                     .with_content_embedding(crate::testing::content_embedding_runtime())
                     .with_embedding_units(crate::testing::shipped_embedding_units())
                     .with_language_servers(
-                        rust_analyzer()
+                        servers
                             .in_workspace_root(workspace)
                             .with_session_bounds(bounds)
                             .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -7267,15 +7292,15 @@ mod tests {
                 warn_close_failures(lease.release().await);
             }
             let summary = timings.summary();
-            if wired {
-                outcome.expect("the declared module opens the real server gate");
+            if ready {
+                outcome.expect("the server ends its load and answers");
                 assert!(summary.lsp_warmup_ms > 0, "{summary:?}");
                 // The questions are proven asked by the edge their answers
                 // made, never by their time: once the server has loaded, they
                 // can all be answered inside one millisecond.
                 assert_eq!(
                     call_edges(&storage, &artifact).await,
-                    [("f".to_owned(), "assist".to_owned())],
+                    [("caller".to_owned(), "callee".to_owned())],
                     "{summary:?}"
                 );
                 assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
@@ -7284,7 +7309,10 @@ mod tests {
                     matches!(outcome, Err(IngestError::CallEdges(_))),
                     "{outcome:?}"
                 );
-                assert!(summary.lsp_warmup_ms >= 1500, "{summary:?}");
+                assert!(
+                    u128::from(summary.lsp_warmup_ms) >= deadline.as_millis(),
+                    "{summary:?}"
+                );
                 assert_untouched(&storage, &artifact).await;
             }
             assert!(
@@ -9906,40 +9934,88 @@ while True:
         );
     }
 
-    /// The control: the same gopls and the same later message, with the
-    /// signal read as `latest`, holds every answer until a bound runs out
-    /// and refuses the ingest naming that signal.
+    /// gopls's shipped load signal, read as `mode`.
+    fn gopls_load_signal(mode: crate::lsp::detect::ReadyMode) -> crate::lsp::detect::ReadySignal {
+        let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
+        let go = shipped
+            .iter()
+            .find(|d| d.language() == "go")
+            .expect("go ships a server");
+        let signal = &go.candidates()[0].ready_signals[0];
+        crate::lsp::detect::ReadySignal {
+            method: signal.method.clone(),
+            when: signal.when.clone(),
+            mode,
+        }
+    }
+
+    /// The server sends gopls's load message, then something else on the same
+    /// method, as gopls may. Read as `latest`, the later message withdraws the
+    /// signal: every answer is held until a bound runs out, and the refusal
+    /// names the signal. The control: read as `once`, the same two messages
+    /// let the ingest answer and its call join.
+    /// [`a_once_signal_holds_through_a_later_gopls_message`] proves that real
+    /// gopls sends the message the signal matches.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_latest_signal_is_withdrawn_by_a_later_gopls_message() {
-        let artifact = ArtifactRef::new("github.com/me/go-says-more-latest", "main").unwrap();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(10);
-        bounds.query_deadline = std::time::Duration::from_secs(5);
-        let (storage, outcome) = ingest_go_saying_more_after_load(
-            hylla_settings::LspReadyMode::Latest,
-            bounds,
-            &artifact,
-        )
-        .await;
-        let error = outcome.expect_err("a `latest` signal is un-met by the later message");
-        assert!(
-            matches!(
-                error,
-                IngestError::CallEdges(CallEdgeError::TimedOut(_) | CallEdgeError::NotReady(_))
+    async fn a_latest_signal_is_withdrawn_by_a_later_message() {
+        let notes = crate::testing::after_load(&[
+            (
+                "window/showMessage",
+                serde_json::json!({"type": 3, "message": "Finished loading packages."}),
             ),
-            "{error:?}"
-        );
-        assert!(
-            error.to_string().contains("window/showMessage"),
-            "the refusal does not name the signal: {error}"
-        );
-        assert!(
-            matches!(
-                Storage::get_artifact(&storage, &artifact).await,
-                Err(StorageError::ArtifactNotFound(_))
+            (
+                "window/showMessage",
+                serde_json::json!({"type": 3, "message": "Something else entirely."}),
             ),
-            "a refused ingest published the artifact"
-        );
+        ]);
+        for latest in [false, true] {
+            let mode = if latest {
+                crate::lsp::detect::ReadyMode::Latest
+            } else {
+                crate::lsp::detect::ReadyMode::Once
+            };
+            let scripts = TempDir::new().expect("tempdir");
+            let servers = scripted_server(
+                &scripts,
+                &[["0".to_owned(), String::new()].as_slice(), &notes].concat(),
+                |candidate| crate::lsp::detect::ServerCandidate {
+                    ready_signals: vec![gopls_load_signal(mode)],
+                    ..candidate
+                },
+            );
+            let artifact = ArtifactRef::new("github.com/me/says-more-after-load", "main").unwrap();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.ready_deadline = std::time::Duration::from_millis(300);
+            bounds.query_deadline = std::time::Duration::from_secs(1);
+            let (storage, outcome) = ingest_with_loading_server(servers, bounds, &artifact).await;
+            if !latest {
+                outcome.expect("a `once` signal is met by the load message");
+                assert_eq!(
+                    call_edges(&storage, &artifact).await,
+                    [("caller".to_owned(), "callee".to_owned())]
+                );
+                continue;
+            }
+            let error = outcome.expect_err("a `latest` signal is un-met by the later message");
+            assert!(
+                matches!(
+                    error,
+                    IngestError::CallEdges(CallEdgeError::TimedOut(_) | CallEdgeError::NotReady(_))
+                ),
+                "{error:?}"
+            );
+            assert!(
+                error.to_string().contains("window/showMessage"),
+                "the refusal does not name the signal: {error}"
+            );
+            assert!(
+                matches!(
+                    Storage::get_artifact(&storage, &artifact).await,
+                    Err(StorageError::ArtifactNotFound(_))
+                ),
+                "a refused ingest published the artifact"
+            );
+        }
     }
 
     /// A real Go ingest under gopls names Go in the report as never asked for
