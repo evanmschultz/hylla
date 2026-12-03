@@ -27,7 +27,7 @@ fn main() {
                     .append(true)
                     .open(&dump)
                     .expect("open the dump");
-                writeln!(file, "{params}").expect("record the params");
+                record(&mut file, &params);
                 write(
                     &mut output,
                     &json!({"jsonrpc": "2.0", "id": id, "result": {"capabilities": {}}}),
@@ -43,6 +43,18 @@ fn main() {
             _ => {}
         }
     }
+}
+
+/// Appends `params` and its newline to `dump` in one write call.
+///
+/// Several servers of one test share the dump. On a file opened to append, each write lands
+/// whole at the end, so one write per record keeps every line one JSON value; formatting the
+/// value straight into the file would write it piece by piece, and the pieces of two servers
+/// would mix.
+fn record(dump: &mut impl Write, params: &Value) {
+    let mut line = params.to_string().into_bytes();
+    line.push(b'\n');
+    dump.write_all(&line).expect("record the params");
 }
 
 /// The next framed message, or `None` when the input has ended.
@@ -72,4 +84,50 @@ fn write(output: &mut impl Write, message: &Value) {
     let body = message.to_string();
     write!(output, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("write a message");
     output.flush().expect("flush a message");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use serde_json::json;
+
+    /// A writer that keeps each write call apart.
+    #[derive(Default)]
+    struct Calls(Vec<Vec<u8>>);
+
+    impl Write for Calls {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.push(buf.to_vec());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_record_is_one_whole_line_in_one_write() {
+        let params =
+            json!({"processId": 1234, "rootUri": "file:///a", "capabilities": {"x": [1, 2]}});
+        let mut dump = Calls::default();
+        super::record(&mut dump, &params);
+        assert_eq!(dump.0.len(), 1, "one write call per record: {:?}", dump.0);
+        let line = dump.0[0].strip_suffix(b"\n").expect("ends in a newline");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(line).expect("one JSON value"),
+            params
+        );
+
+        // Control: formatting the value straight into the writer, as the dump was written
+        // before, takes many write calls, which two servers sharing the dump interleave.
+        let mut piecewise = Calls::default();
+        writeln!(piecewise, "{params}").expect("format");
+        assert!(
+            piecewise.0.len() > 1,
+            "the control no longer splits: {:?}",
+            piecewise.0
+        );
+    }
 }
