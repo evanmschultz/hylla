@@ -1,7 +1,8 @@
 //! Turns stored settings into what an ingest needs: the language servers, the
 //! embedding units and the skip list settings.db declares, as the ingest
-//! crate's own types. The daemon and, until they ask the daemon, the clients
-//! call it, so every host runs an ingest by the rows the user holds.
+//! crate's own types. It sits above hylla-ingest and hylla-settings and below
+//! hylla-core and the client crates, and never depends on a client crate,
+//! hylla-core or hylla-runtime.
 
 use hylla_ingest::settings_translation::{server_candidate, session_bounds};
 use hylla_ingest::skiplist::SkipList;
