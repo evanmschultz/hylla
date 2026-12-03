@@ -558,8 +558,9 @@ and runs only what it selects.
   `fs` read, which `vitest related` does not follow. The rules route the ones in the tree today.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
-**Before a ready call, a builder runs the format check, lint and the tests of the crates it
-changed**, in its own checkout, as AGENTS.md "Heavy runs: which route" says. The hosted gate runs
+**Before a ready call, a builder runs `cargo xtask check-mine`**, plainly in its own checkout, as
+AGENTS.md "Heavy runs: which route" says: it runs what this map says the change reaches and sends
+its own heavy parts through the run service. The hosted gate runs
 the whole-workspace lint and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
 `cargo xtask gate-plan --base main` alone prints what the lane owes without running it.
 
@@ -838,6 +839,9 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # a shipped build must lack it.
 # `real_app_parked_frames` paints the parked main and Settings windows a new colour each round and
 # checks the screenshot shows it, with AppKit's occlusion read beside each round.
+# `real_app_saved_board_refresh` fails the board's refresh through the WebDriver build's fault
+# after a healthy read, needs the open card to stay readable under the saved-board notice, then
+# clears the fault and needs the board to catch up.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
