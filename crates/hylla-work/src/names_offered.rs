@@ -55,9 +55,11 @@ pub struct NamesOffered {
 /// [`crate::names_offered_by`] with the board-name locks in `sessions`, the
 /// folder where each running session holds its name, read as a send reads
 /// them ([`crate::send_locks`]). The locks are looked at off the async
-/// runtime's threads, since each look opens a file. With no folder, or a
-/// folder that is not there, no lock can be read, so every session looked at
-/// is offered, as a send stores a message for it with a note.
+/// runtime's threads, since each look opens a file. With no folder given, no
+/// lock can be read, so every session looked at is offered, as a send stores
+/// a message for it with a note. A folder that is not there holds no lock:
+/// no session has claimed a name, and a session is offered as for a name
+/// with no lock file.
 ///
 /// # Errors
 /// As [`crate::names_offered_by`].
