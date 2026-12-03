@@ -540,6 +540,11 @@ enum Hop {
 /// connection and a server that never became ready still fail the pass, at the
 /// first query in the order sent whose ask failed, and no query of a later
 /// chunk is asked.
+///
+/// A chunk whose first asks hold such a failure sends no second asks: the
+/// chunk fails either way, so a server that went silent costs one
+/// `query_deadline`, not two. When bage stopped the batch, the pass fails
+/// with the deadline of the ask that ran out ([`symbols::ran_out`]).
 fn reached(
     root: &Utf8Path,
     queries: &[Query],
@@ -599,6 +604,15 @@ fn reached(
                         }
                     })
                     .collect()));
+            }
+            // A failure that is no refusal fails the chunk whatever the second
+            // asks would answer, and on a silent server each batch costs a
+            // whole deadline: send none.
+            if stopped {
+                return hops
+                    .into_iter()
+                    .map(|hops| hops.map(|_| Vec::new()))
+                    .collect();
             }
             let mut second: Vec<Option<Result<Vec<SymbolLocation>, LspError>>> = if again.is_empty()
             {
@@ -765,6 +779,97 @@ mod tests {
             [0, 1, 2, 3, 30, 4, 5, 6, 7, 8, 9],
             "the second ask follows its chunk's first asks"
         );
+    }
+
+    /// Use 1's first answer is inside its own file, so its second ask follows
+    /// the chunk's first asks, unless use 2's ask already failed the chunk: a
+    /// refusal is none, so the second ask still goes out, but after a failure
+    /// that fails the chunk anyway it does not, and a silent server costs one
+    /// deadline, not two. Nothing failing changes no answer.
+    #[test]
+    fn no_second_ask_follows_a_failure_that_fails_the_chunk() {
+        type Answer = Result<Vec<SymbolLocation>, LspError>;
+        struct Case {
+            name: &'static str,
+            use_two: fn() -> Answer,
+            sent: &'static [u32],
+            failure: Option<&'static str>,
+        }
+        const EVERY_CHUNK: &[u32] = &[0, 1, 2, 3, 30, 4, 5, 6, 7, 8, 9];
+        let cases = [
+            Case {
+                name: "nothing failed",
+                use_two: || Ok(vec![at("/root/src/a.rs", 2)]),
+                sent: EVERY_CHUNK,
+                failure: None,
+            },
+            Case {
+                name: "a refusal is none",
+                use_two: || {
+                    Err(LspError::Refused {
+                        method: "textDocument/definition".to_owned(),
+                        code: Some(0),
+                        message: "no package".to_owned(),
+                    })
+                },
+                sent: EVERY_CHUNK,
+                failure: None,
+            },
+            Case {
+                name: "a deadline fails the chunk",
+                use_two: || {
+                    Err(LspError::QueryDeadline {
+                        method: "textDocument/definition".to_owned(),
+                        path: "/root/src/lib.rs".to_owned(),
+                        after: std::time::Duration::from_secs(600),
+                        last: "no response after 600s".to_owned(),
+                    })
+                },
+                sent: &[0, 1, 2, 3],
+                failure: Some("QueryDeadline"),
+            },
+            Case {
+                name: "a closed server fails the chunk",
+                use_two: || {
+                    Err(LspError::Closed {
+                        method: "textDocument/definition".to_owned(),
+                    })
+                },
+                sent: &[0, 1, 2, 3],
+                failure: Some("Closed"),
+            },
+        ];
+        let queries = queries();
+        for case in cases {
+            let mut sent = Vec::new();
+            let answers = reached_by(&queries, |chunk| {
+                chunk
+                    .iter()
+                    .map(|ask| {
+                        sent.push(ask.line);
+                        match ask.line {
+                            1 => Ok(vec![at("/root/src/lib.rs", 30)]),
+                            2 => (case.use_two)(),
+                            30 => Ok(vec![at("/root/src/a.rs", 40)]),
+                            line => Ok(vec![at("/root/src/a.rs", line)]),
+                        }
+                    })
+                    .collect()
+            });
+            assert_eq!(sent, case.sent, "{}: asks sent", case.name);
+            match (answers, case.failure) {
+                (Ok(answers), None) => {
+                    assert_eq!(answers[1], [at("/root/src/a.rs", 40)], "{}", case.name);
+                    assert_eq!(answers[3], [at("/root/src/a.rs", 3)], "{}", case.name);
+                }
+                (Err(failure), Some(variant)) => assert!(
+                    format!("{failure:?}").starts_with(&format!("Server({variant}")),
+                    "{}: {failure:?}",
+                    case.name
+                ),
+                (answers, want) => panic!("{}: {answers:?}, want {want:?}", case.name),
+            }
+        }
     }
 
     /// The stop rule: a closed server at use 5's ask fails the pass, and no
