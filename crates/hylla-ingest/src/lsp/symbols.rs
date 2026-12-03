@@ -410,10 +410,12 @@ pub(crate) type Answers<T> = Result<Vec<Vec<T>>, PassFailure>;
 /// later asks the wrong answers.
 ///
 /// A server that goes silent stops bage's batch about one `query_deadline`
-/// after its last answer: the ask that ran out ends as `QueryDeadline`, every
-/// other unfinished ask as `BatchStopped`. The pass then fails with that
-/// deadline, at the ask that really ran out ([`ran_out`]), never with the
-/// stop of a retried ask before it, and no later chunk is sent.
+/// after its last answer, when the call timeout is at least the query
+/// deadline: the ask that ran out ends as `QueryDeadline`, every other
+/// unfinished ask as `BatchStopped`, or as the transport error when bage
+/// cannot write its cancel. The pass then fails with that deadline, at the
+/// ask that really ran out ([`ran_out`]), never with the stop of a retried
+/// ask before it, and no later chunk is sent.
 pub(crate) fn ask_in_chunks<T>(
     pass: &'static str,
     asks: &[Ask<'_>],
@@ -548,16 +550,12 @@ fn ask_in_batches<T>(
     for chunk in asks.chunks(len.max(1)) {
         let sent = send(chunk);
         if sent.len() != chunk.len() {
-            return Err(PassFailure::Server(LspError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "the {pass} pass sent a batch of {asked} asks from {path} and was \
-                     answered {answered} of {asked}",
-                    asked = chunk.len(),
-                    answered = sent.len(),
-                    path = chunk[0].path,
-                ),
-            ))));
+            return Err(PassFailure::Server(short_batch(
+                pass,
+                chunk[0].path,
+                chunk.len(),
+                sent.len(),
+            )));
         }
         let mut sent = sent;
         for (index, ask) in chunk.iter().enumerate() {
@@ -580,6 +578,24 @@ fn ask_in_batches<T>(
         chunk.iter().for_each(|_| progress.tick());
     }
     Ok(answers)
+}
+
+/// The failure of a batch of `asked` asks, the first about `path`, that came
+/// back with `answered` answers: pairing them up would hand an ask another
+/// ask's answer, or none.
+pub(crate) fn short_batch(
+    pass: &str,
+    path: impl std::fmt::Display,
+    asked: usize,
+    answered: usize,
+) -> LspError {
+    LspError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!(
+            "the {pass} pass sent a batch of {asked} asks from {path} and was answered \
+             {answered} of {asked}"
+        ),
+    ))
 }
 
 /// One chunk of go-to-definition asks, each file opened at `root`, up to
