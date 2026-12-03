@@ -2626,6 +2626,16 @@ fn left_by_signal(signal: Option<StopSignal>, taken: Option<TakenStop>) -> Optio
     })
 }
 
+/// The end of the screen when the person left it: the start's own take-over line when the
+/// screen opened again after a start that took a name over and stopped.
+fn left_by_hand(taken: Option<TakenStop>) -> LaunchReport {
+    let mut report = stopped(LEFT);
+    if let LaunchReport::Stopped { took_over, .. } = &mut report {
+        *took_over = taken.and_then(|taken| taken.took_over);
+    }
+    report
+}
+
 /// The core's report of the last start the screen opened again after: its stop words, exit
 /// status and take-over line.
 #[derive(Clone)]
@@ -2675,7 +2685,7 @@ async fn screens(
         }
         let held = on_screen(core, &mut screen, guard, terminal).await?;
         let Some(ask) = held else {
-            return Ok(stopped(LEFT));
+            return Ok(left_by_hand(taken));
         };
         let report = unix::start_after(ask, || heard.heard()).await;
         if let LaunchReport::Stopped {
@@ -3208,8 +3218,9 @@ mod tests {
     use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::{
-        Answer, DROPPED_ROW, Next, Request, RowAt, SAVE_FORMS, SaveAnswer, Screen, Step, breaks,
-        cursor_cell, draw, plain_change, plain_save, row_numbered, wrap,
+        Answer, DROPPED_ROW, LEFT, Next, Request, RowAt, SAVE_FORMS, SCREEN_STOP, SaveAnswer,
+        Screen, Step, TakenStop, breaks, cursor_cell, draw, left_by_hand, plain_change, plain_save,
+        row_numbered, wrap,
     };
     use crate::cmd::launch::LaunchReport;
 
@@ -4699,6 +4710,50 @@ mod tests {
         assert_eq!(screen.step(), Step::Prompt);
         assert!(screen.on_name);
         assert_eq!(screen.note(), Some(format!("{TAKEN} {TOOK}").as_str()));
+    }
+
+    /// A person who leaves the screen after a start that took a name over and stopped for a
+    /// taken name ends with the core's take-over line in the report; leaving before any such
+    /// start carries none.
+    ///
+    /// Red: in `left_by_hand`, give `stopped(LEFT)` for every case.
+    #[test]
+    fn leaving_after_a_take_over_keeps_its_line_in_the_report() {
+        const TOOK: &str = "this launch took over the name ana from agent record aaaaaa, of an \
+                            earlier boot of this Mac, before it stopped: that record is ended \
+                            and stays ended, and its conversation was lost.";
+        let left = format!("stopped: {LEFT}");
+        for (case, taken, want) in [
+            ("no start before", None, None),
+            (
+                "a taken name, no take-over",
+                Some(TakenStop {
+                    stop: "stopped at the agent record".to_owned(),
+                    exit: 1,
+                    took_over: None,
+                }),
+                None,
+            ),
+            (
+                "a taken name after a take-over",
+                Some(TakenStop {
+                    stop: "stopped at the agent record".to_owned(),
+                    exit: 1,
+                    took_over: Some(TOOK.to_owned()),
+                }),
+                Some(TOOK),
+            ),
+        ] {
+            let report = left_by_hand(taken);
+            assert!(
+                matches!(
+                    &report,
+                    LaunchReport::Stopped { stop, exit: SCREEN_STOP, name_taken: None, took_over }
+                        if *stop == left && took_over.as_deref() == want
+                ),
+                "{case}: {report:?}"
+            );
+        }
     }
 
     /// A start that stopped for another reason, or that ran and ended, ends the screen with its
