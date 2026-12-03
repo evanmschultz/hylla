@@ -263,6 +263,15 @@ const WRITES_OFF_ID = "kanban-writes-off";
  */
 const CARD_LINE_ROOM = "px-4 py-1.5 @min-[48rem]:px-6";
 
+/**
+ * A header button in a panel under 20rem, such as the narrowest sidebar: its
+ * icon alone in a 28 px square, so the board's name keeps its whole width on
+ * the header's one line. A phone keeps its 44 pt finger targets.
+ */
+const NARROW_ICON_BUTTON = isPhoneBuild()
+  ? ""
+  : "@max-[20rem]:size-7 @max-[20rem]:px-0";
+
 /** When a saved board last matched the computer, in the reader's own words. */
 function savedLabel(savedAt: string | null): string {
   if (savedAt === null) return "earlier";
@@ -1042,6 +1051,7 @@ export default function KanbanPage({
         variant="outline"
         size={isPhoneBuild() ? "touch" : "sm"}
         data-testid="kanban-new-card-open"
+        className={NARROW_ICON_BUTTON}
         disabled={writesOff !== null}
         aria-describedby={writesOff === null ? undefined : WRITES_OFF_ID}
         onClick={() => {
@@ -1080,6 +1090,7 @@ export default function KanbanPage({
         size={isPhoneBuild() ? "touch" : "sm"}
         data-testid="kanban-columns-open"
         aria-label="Columns"
+        className={`@max-[24rem]:px-2 ${NARROW_ICON_BUTTON}`}
         ref={columnsButtonRef}
         onClick={(e) => openColumns(e.currentTarget)}
       >
@@ -1132,13 +1143,17 @@ export default function KanbanPage({
             // with its Filters at 200% zoom in a short panel scrolls away with
             // the board instead of hiding every card.
             data-sticky={headerSticks ? "" : undefined}
-            className={`${headerSticks ? "sticky top-0 z-10" : ""} -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6`}
+            className={`${headerSticks ? "sticky top-0 z-10" : ""} -mx-4 -mt-4 border-b bg-background px-4 py-2 @max-[20rem]:px-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6`}
           >
-            {/* One line on every width (developer, card "Board UI Fixes"):
-            the buttons keep their size and the board's name gives way. */}
+            {/* One line on every width (developer: "Then header should
+            always be just a single line no matter the device."). In a narrow
+            panel the buttons give way first: New card and Columns show only
+            their icons, the layout choice becomes one small button, and the
+            gaps and side room close up, so the board's name stays whole. Only in a panel
+            too narrow for even that does the name give way. */}
             <div
               data-board-header-row=""
-              className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2"
+              className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2 @max-[20rem]:gap-x-1"
             >
               {creating ? (
                 <BackArrow
@@ -1186,7 +1201,7 @@ export default function KanbanPage({
                   />
                 </div>
               ) : (
-                <div className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2">
+                <div className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2 @max-[20rem]:gap-x-1">
                   {/* The panel's title, the size of every panel's. */}
                   <h1
                     data-panel-title=""
@@ -1210,6 +1225,7 @@ export default function KanbanPage({
                       variant="ghost"
                       size="icon-touch"
                       aria-label="Search cards"
+                      className={NARROW_ICON_BUTTON}
                       aria-expanded={false}
                       data-testid="kanban-search-open"
                       onClick={() => setSearchOpen(true)}

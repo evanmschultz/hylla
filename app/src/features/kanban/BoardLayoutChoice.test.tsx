@@ -63,6 +63,34 @@ describe("BoardLayoutChoice", () => {
     await waitFor(() => expect(document.activeElement).toBe(board));
   });
 
+  // In a narrow panel the group gives way to this one button; the panel's
+  // width picks which shows (`board-header-narrow.spec.ts` checks it).
+  it("is also one small button named Layout that says the layout in use and changes it on a press", () => {
+    const changes: BoardLayout[] = [];
+    render(<Held changes={changes} />);
+    const small = screen.getByRole("button", { name: "Layout" });
+    const inUse = () => {
+      const id = small.getAttribute("aria-describedby");
+      return [
+        small.getAttribute("data-layout"),
+        id === null ? null : document.getElementById(id)?.textContent,
+      ];
+    };
+    // A native button: Enter and Space press it, and it takes the focus ring.
+    expect(small.tagName).toBe("BUTTON");
+    // Two values, not on and off: the layout is said, not pressed.
+    expect(small.hasAttribute("aria-pressed")).toBe(false);
+    expect(small.hasAttribute("title")).toBe(false);
+    expect(inUse()).toEqual(["board", "Board"]);
+    fireEvent.click(small);
+    expect(inUse()).toEqual(["flow", "Flow"]);
+    expect(checked()).toEqual(["Board false", "Flow true"]);
+    fireEvent.click(small);
+    expect(inUse()).toEqual(["board", "Board"]);
+    expect(checked()).toEqual(["Board true", "Flow false"]);
+    expect(changes).toEqual(["flow", "board"]);
+  });
+
   it("takes Tab to the chosen one", async () => {
     render(<Held changes={[]} />);
     fireEvent.click(screen.getByRole("radio", { name: "Flow" }));
