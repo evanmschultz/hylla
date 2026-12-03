@@ -115,6 +115,7 @@ stand_ins() {
   }
   run_install() {
     printf 'install %s\n' "$*" >> "$CALLS"
+    printf 'install-args %s log=[%s]\n' "$#" "$3" >> "$CALLS"
     test -d "$1" && test -f "$2" && test -f "$4" || fail "the install was handed missing parts"
     return "$INSTALL_RC"
   }
@@ -225,6 +226,8 @@ t_main_installs_a_newer_version_and_removes_its_folder() (
   want_rc "$(run_main ABCDE12345 "$CASE/install.log")" 0
   grep -q "^install .*/Hylla.app .*/hylla $CASE/install.log .*/release.json ABCDE12345\$" "$CALLS" ||
     fail "the install was not handed the parts: $(cat "$CALLS")"
+  grep -qxF "install-args 5 log=[$CASE/install.log]" "$CALLS" ||
+    fail "the named log did not reach the install as its third word: $(cat "$CALLS")"
   want_out "installing 0.0.17 over 0.0.16"
   test "$(grep -c '^codesign --verify --strict -R =anchor apple generic ' "$CALLS")" = 3 ||
     fail "the three parts were not checked before the install: $(cat "$CALLS")"
@@ -390,10 +393,33 @@ t_main_removes_its_folder_when_the_download_fails() (
   want_tmp_empty
 )
 
-t_main_takes_a_team_and_a_log_only() (
+# An empty log word, given or left out, reaches the install as an empty third word, so the
+# install keeps its log in its own default place. Nothing is written in the current folder.
+t_main_hands_an_empty_or_left_out_log_to_the_install_as_empty() (
+  setup
+  stand_ins 0.0.17 0.0.16 0
+  mkdir "$CASE/cwd" || exit 99
+  local args
+  for args in given left-out; do
+    : > "$CALLS"
+    if test "$args" = given; then
+      want_rc "$(cd -- "$CASE/cwd" && run_main ABCDE12345 '')" 0
+    else
+      want_rc "$(cd -- "$CASE/cwd" && run_main ABCDE12345)" 0
+    fi
+    grep -qxF "install-args 5 log=[]" "$CALLS" ||
+      fail "$args: the install was not handed an empty third word: $(cat "$CALLS")"
+    want_out "installing 0.0.17 over 0.0.16"
+    test -z "$(ls -A "$CASE/cwd")" || fail "$args: something was written in the current folder: $(ls -A "$CASE/cwd")"
+    want_tmp_empty
+  done
+)
+
+t_main_takes_a_team_and_at_most_a_log() (
   setup
   stand_ins 0.0.17 0.0.16
-  want_rc "$(run_main ABCDE12345)" 64
+  want_rc "$(run_main)" 64
+  want_rc "$(run_main '' "$CASE/install.log")" 64
   want_rc "$(run_main abcde12345 "$CASE/install.log")" 64
   want_rc "$(run_main ABCDE12345 "$CASE/install.log" extra)" 64
   test ! -s "$CALLS" || fail "a usage error reached the download"

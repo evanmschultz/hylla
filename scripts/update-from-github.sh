@@ -10,10 +10,13 @@
 # the signing check against the receipt, the quit, the backup, the swap, the reopen and the live
 # check. The temporary folder goes on every exit.
 #
-#   scripts/update-from-github.sh <team id> <log file>
+#   scripts/update-from-github.sh <team id> [<log file, or "">]
 #
 # The team is the signing team the install requires, as stable-install.sh takes it; it is never
-# read from the download. The log file is stable-install.sh's log. HYLLA_UPDATE_REPO names the
+# read from the download. The log file is stable-install.sh's log, handed to it unchanged. An empty
+# word (""), or none, hands it "", and the install then keeps its log in its own default place
+# (THE LOG in stable-install.sh). This script writes no log of its own: every line it writes goes
+# to standard error. HYLLA_UPDATE_REPO names the
 # repository as owner/name; unset, it is the repository of this checkout as `gh` sees it. `gh`
 # must be signed in: it downloads the release.
 #
@@ -32,7 +35,7 @@
 # one may not know what the new build needs. Update the checkout (git pull on main) when it differs.
 #
 # Exit codes. Before the install, nothing done in each case:
-#   64  usage: not a team id and a log file
+#   64  usage: not a team id and at most one log word (a file, or "")
 #   20  gh is missing, or the temporary folder, the download, its sum or its contents failed
 #   21  the downloaded version is not newer than the installed one, or a version cannot be read
 #       (so on a first install too, with no /Applications/Hylla.app: use stable-install.sh for that)
@@ -68,7 +71,7 @@ say() { printf 'update-from-github: %s\n' "$*" >&2; }
 plain() { test "$1" "$2" && ! test -L "$2"; }
 
 usage() {
-  echo "usage: $0 <team id> <log file>" >&2
+  echo "usage: $0 <team id> [<log file, or \"\">]" >&2
   exit 64
 }
 
@@ -218,10 +221,9 @@ run_install() { /bin/bash "$INSTALL_SCRIPT" "$@"; }
 
 main() {
   local team log new old d rc
-  test "$#" -eq 2 || usage
-  team="$1" log="$2"
+  test "$#" -eq 1 || test "$#" -eq 2 || usage
+  team="$1" log="${2:-}"
   [[ $team =~ ^[A-Z0-9]{10}$ ]] || usage
-  test -n "$log" || usage
   command -v gh >/dev/null || { say "gh is not installed; nothing done"; exit 20; }
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/hylla-update.XXXXXX")" || { WORK=''; say "cannot make a temporary folder; nothing done"; exit 20; }
   trap cleanup EXIT
