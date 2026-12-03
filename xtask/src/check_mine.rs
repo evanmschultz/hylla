@@ -18,6 +18,7 @@
 //! suites' tests, the real-app, WebDriver or browser suites, a whole vitest suite, the macOS job as
 //! such, mutation, coverage or a whole-workspace round.
 
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
@@ -1222,8 +1223,7 @@ pub fn execute(
         edge,
         &mut lane_hold::Unguarded,
         root,
-        derived,
-        salt,
+        |_| Ok((derived, salt.to_owned())),
         fail_fast,
         out,
     )
@@ -1259,18 +1259,35 @@ fn guard_line(
     Ok(result.is_ok())
 }
 
-/// [`execute`] under `guard`: its first line comes before the first check, and a FAIL there ends
-/// the run with the total; its last line comes after the last check, before the LEFT lines.
-#[allow(clippy::too_many_arguments)]
-pub fn execute_guarded(
+/// [`execute`] under `guard`: its first line comes before the plan, and a FAIL there ends the run
+/// with no plan made; its last line comes after the last check, before the LEFT lines. `plan`
+/// gives the checks and the salt of their keys, writing what it planned to `out`.
+pub fn execute_guarded<D: Borrow<Derived>>(
     edge: &mut dyn Edge,
     guard: &mut dyn Guard,
     root: &Path,
-    derived: &Derived,
-    salt: &str,
+    plan: impl FnOnce(&mut dyn Write) -> Result<(D, String)>,
     fail_fast: bool,
     out: &mut dyn Write,
 ) -> Result<i32> {
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    let mut missing: Vec<(String, String)> = Vec::new();
+    let mut online: Option<bool> = None;
+    if let Some(line) = guard.begin()
+        && !guard_line(out, &line, &mut passed, &mut failed)?
+    {
+        // The plan reads the lane's state, so it is made only under the lock: with none, there is
+        // no LEFT line to print and no count of them.
+        writeln!(
+            out,
+            "check-mine: no plan was made, so nothing is counted as left to GitHub below; \
+             GitHub's gate makes its own plan"
+        )?;
+        writeln!(out, "{}", total(passed, failed, skipped, 0))?;
+        return Ok(1);
+    }
+    let (derived, salt) = plan(&mut *out)?;
+    let (derived, salt) = (derived.borrow(), salt.as_str());
     if derived
         .checks
         .iter()
@@ -1278,15 +1295,6 @@ pub fn execute_guarded(
         && !edge.client_ready()
     {
         bail!("check-mine: the run service client is not at {HEAVY_CLIENT}; nothing ran");
-    }
-    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
-    let mut missing: Vec<(String, String)> = Vec::new();
-    let mut online: Option<bool> = None;
-    if let Some(line) = guard.begin()
-        && !guard_line(out, &line, &mut passed, &mut failed)?
-    {
-        writeln!(out, "{}", total(passed, failed, skipped, 0))?;
-        return Ok(1);
     }
     for check in &derived.checks {
         let key = key_for(&check.name, salt);
@@ -1441,19 +1449,139 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         fail_fast,
         only,
     } = parse(args)?;
-    // The lock comes before the plan, so the plan and every check read one head; --list runs
-    // nothing and takes none.
-    let mut guard: Box<dyn Guard> = if list {
-        Box::new(lane_hold::Unguarded)
-    } else {
-        Box::new(lane_hold::take(root))
-    };
-    let mb = ci_job::git(root, &["merge-base", "HEAD", &base])?.with_context(|| {
+    // The cheap refusals come before the lane's lock, so a typo never waits for a held lane.
+    check_names(root, &only)?;
+    merge_base(root, &base)?;
+    let stdout = std::io::stdout();
+    if list {
+        // --list runs nothing and takes no lock.
+        let (derived, salt) = plan(root, &base, &only, &mut stdout.lock())?;
+        for line in list_lines(root, &derived, &salt) {
+            println!("{line}");
+        }
+        return Ok(0);
+    }
+    // The plan runs under the lock, so the plan and every check read one head.
+    let mut guard = lane_hold::take(root);
+    let mut out = stdout.lock();
+    execute_guarded(
+        &mut Real,
+        &mut guard,
+        root,
+        |out| plan(root, &base, &only, out),
+        fail_fast,
+        &mut out,
+    )
+}
+
+/// The merge-base of HEAD and `base`, or the error that names how to get one.
+fn merge_base(root: &Path, base: &str) -> Result<String> {
+    ci_job::git(root, &["merge-base", "HEAD", base])?.with_context(|| {
         format!(
             "check-mine: no merge-base between HEAD and {base}: fetch it (git fetch origin) or \
              name another with --base; nothing ran"
         )
-    })?;
+    })
+}
+
+/// Every name a check of some change can carry, from the same steps and lists [`derive`] names its
+/// checks from. A test holds the two together.
+fn every_name(root: &Path) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = [
+        "clippy",
+        "rustdoc",
+        "tests",
+        "doc-counts",
+        "doc-foundation",
+        "no-font-sources",
+        "licences",
+        "lint-team-id",
+        "vitest-app",
+        "vitest-mobile",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    for (label, _) in ci_job::job_steps(ci_job::FIRST_STEPS, root) {
+        names.insert(first_step_name(&label));
+    }
+    for (label, view) in ci_job::job_steps("lint", root) {
+        if matches!(view, StepView::Task(_)) {
+            names.insert(format!("lint-{}", slug(&label)));
+        }
+    }
+    for args in dep_hygiene::unused_args() {
+        let graph = graph_name(args.last().map_or(".", String::as_str));
+        names.insert(format!("unused-deps-{graph}"));
+    }
+    for args in dep_hygiene::duplicate_args() {
+        names.insert(format!("duplicate-deps-{}", manifest_graph(&args)));
+    }
+    for (_, view) in ci_job::job_steps("frontend-static", root) {
+        let StepView::Cmd { program, args, .. } = view else {
+            continue;
+        };
+        match program.file_name().and_then(|f| f.to_str()) {
+            Some("tsc") => {
+                let config = args
+                    .iter()
+                    .skip_while(|a| *a != "-p")
+                    .nth(1)
+                    .map_or("tsconfig", |c| c.trim_end_matches(".json"));
+                names.insert(format!("typecheck-{}", slug(config)));
+            }
+            Some("biome") => {
+                names.insert(format!(
+                    "biome-{}",
+                    args.first().cloned().unwrap_or_default()
+                ));
+            }
+            _ => {}
+        }
+    }
+    for (_, view) in ci_job::job_steps("deps-security", root) {
+        let StepView::Cmd { program, args, .. } = view else {
+            continue;
+        };
+        names.insert(if program.as_os_str() == "osv-scanner" {
+            "deps-osv".to_owned()
+        } else {
+            format!("deps-deny-{}", manifest_graph(&args))
+        });
+    }
+    for (graph, _) in TAURI_CLIPPY {
+        if let Some((_, manifest)) = gate_map::GRAPHS.iter().find(|(g, _)| *g == graph) {
+            names.insert(format!("clippy-{}", graph_name(manifest)));
+        }
+    }
+    names
+}
+
+/// Refuses an `--only` name no check ever carries; whether this change has that check is known only
+/// from its plan.
+fn check_names(root: &Path, only: &[String]) -> Result<()> {
+    if only.is_empty() {
+        return Ok(());
+    }
+    let every = every_name(root);
+    if let Some(bad) = only.iter().find(|o| !every.contains(o.as_str())) {
+        bail!(
+            "check-mine: --only {bad}: no check has that name; the names are {}; nothing ran",
+            every.into_iter().collect::<Vec<_>>().join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// The change since `base`'s merge-base with HEAD, its checks as `--only` keeps them, and the salt
+/// of their keys; what it planned goes to `out`.
+fn plan(
+    root: &Path,
+    base: &str,
+    only: &[String],
+    out: &mut dyn Write,
+) -> Result<(Derived, String)> {
+    let mb = merge_base(root, base)?;
     let head = ci_job::git(root, &["rev-parse", "HEAD"])?.context("check-mine: no HEAD")?;
     let untracked = gate_map::untracked_paths(root)?;
     let mut set: BTreeSet<String> = gate_map::changed_paths(root, &mb)?.into_iter().collect();
@@ -1482,41 +1610,27 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
     };
     let read = |c: &str| std::fs::read_to_string(root.join(c)).ok();
     let mut derived = derive(root, &pkgs, &p, &changed, &mac, &read);
-    keep_only(&mut derived, &only)?;
+    keep_only(&mut derived, only)?;
 
-    println!(
+    writeln!(
+        out,
         "check-mine: {} changed path(s) since {base} (merge-base {}), {} of them untracked",
         changed.len(),
         &mb[..mb.len().min(12)],
         untracked.len()
-    );
+    )?;
     for (path, what) in &p.routes {
-        println!("  {path} -> {what}");
+        writeln!(out, "  {path} -> {what}")?;
     }
     if let Some(why) = &derived.everything {
-        println!(
+        writeln!(
+            out,
             "check-mine: THE WHOLE GATE IS SELECTED ({why}); this Mac runs the checks of the \
              packages the changed paths are in and the cheap statics, and leaves the rest to GitHub"
-        );
+        )?;
     }
-    let salt = salt(&head);
-    if list {
-        for line in list_lines(root, &derived, &salt) {
-            println!("{line}");
-        }
-        return Ok(0);
-    }
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    execute_guarded(
-        &mut Real,
-        guard.as_mut(),
-        root,
-        &derived,
-        &salt,
-        fail_fast,
-        &mut out,
-    )
+    out.flush()?;
+    Ok((derived, salt(&head)))
 }
 
 mod lane_hold {
@@ -1534,17 +1648,23 @@ mod lane_hold {
     //! (the run service client, a route 2 run, git) inherits the descriptor and keeps the lock alive
     //! after `check-mine` is gone.
     //!
-    //! The head check is the second line of defence: HEAD, a merge in progress and the tracked files'
-    //! state, read at the start and at the end, must agree, or the result describes no single commit.
+    //! The head check is the second line of defence: HEAD, a merge in progress, `git status`'s
+    //! tracked and untracked names, what `git diff HEAD` says the uncommitted tracked files hold, and
+    //! each untracked file's size and modification time, read at the start and at the end, must
+    //! agree, or the result describes no single tree. The untracked files are those the plan counts
+    //! as the change (git's standard excludes): a check's output that git ignores is not among them,
+    //! and a new one that git does not ignore fails the check with its name, as no path a check
+    //! writes by design is named here.
     //!
     //! It lives in this file so that the gate map's rule for `check-mine` reaches it.
 
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs::{File, OpenOptions, TryLockError};
     use std::io::{Seek as _, SeekFrom, Write as _};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use anyhow::{Context as _, Result};
+    use anyhow::{Context as _, Result, bail};
 
     use crate::ci_job;
 
@@ -1560,6 +1680,8 @@ mod lane_hold {
     pub const LOCK_CHECK: &str = "lane-lock";
     /// The check line for the head.
     pub const HEAD_CHECK: &str = "head-unmoved";
+    /// The check line for a lane whose git folder or head cannot be read.
+    pub const GIT_CHECK: &str = "lane-git";
     /// The command this process names in the lock file.
     const ME: &str = "check-mine";
 
@@ -1665,8 +1787,13 @@ mod lane_hold {
         pub head: String,
         /// Whether a merge is in progress (`MERGE_HEAD` exists).
         pub merging: bool,
-        /// `git status`'s lines for tracked files.
-        pub dirty: Vec<String>,
+        /// `git status`'s entries, tracked and untracked, each `XY path`.
+        pub status: Vec<String>,
+        /// `git diff HEAD --binary`: what the uncommitted tracked files hold.
+        pub diff: Vec<u8>,
+        /// Each untracked file's size and modification time in nanoseconds; `None` when it cannot
+        /// be read.
+        pub untracked: BTreeMap<String, Option<(u64, u128)>>,
     }
 
     /// The head edge: the checkout's state now.
@@ -1677,6 +1804,40 @@ mod lane_hold {
     /// The real checkout, read by git.
     pub struct GitTree(pub PathBuf);
 
+    /// `git`'s whole output, untrimmed. No optional locks: this read must not take the index lock a
+    /// lane command may want.
+    fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+        let out = std::process::Command::new("git")
+            .arg("--no-optional-locks")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .with_context(|| format!("failed to spawn `git {}`", args.join(" ")))?;
+        if !out.status.success() {
+            bail!(
+                "`git {}` failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(out.stdout)
+    }
+
+    /// `git status --porcelain=v1 -z`'s entries as `XY path`, a rename's as `XY path <- from`.
+    pub fn status_entries(z: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut it = z.split('\0').filter(|e| !e.is_empty());
+        while let Some(e) = it.next() {
+            // A rename or a copy carries the path it came from as the next entry.
+            let moved = e.bytes().take(2).any(|b| matches!(b, b'R' | b'C'));
+            match if moved { it.next() } else { None } {
+                Some(from) => out.push(format!("{e} <- {from}")),
+                None => out.push(e.to_owned()),
+            }
+        }
+        out
+    }
+
     impl Tree for GitTree {
         fn state(&mut self) -> Result<TreeState> {
             let root = self.0.as_path();
@@ -1684,23 +1845,93 @@ mod lane_hold {
                 ci_job::git(root, &["rev-parse", "HEAD"])?.context("git rev-parse HEAD failed")?;
             let merging =
                 ci_job::git(root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?.is_some();
-            // No optional locks: this read must not take the index lock a lane command may want.
-            let status = ci_job::git(
+            let z = git_bytes(
                 root,
-                &[
-                    "--no-optional-locks",
-                    "status",
-                    "--porcelain=v1",
-                    "--untracked-files=no",
-                ],
-            )?
-            .context("git status failed")?;
+                &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            )?;
+            let status = status_entries(&String::from_utf8_lossy(&z));
+            let diff = git_bytes(
+                root,
+                &["diff", "HEAD", "--binary", "--no-color", "--no-ext-diff"],
+            )?;
+            let untracked = status
+                .iter()
+                .filter_map(|e| e.strip_prefix("?? "))
+                .map(|path| {
+                    let seen = std::fs::symlink_metadata(root.join(path)).ok().map(|m| {
+                        let at = m
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map_or(0, |d| d.as_nanos());
+                        (m.len(), at)
+                    });
+                    (path.to_owned(), seen)
+                })
+                .collect();
             Ok(TreeState {
                 head,
                 merging,
-                dirty: status.lines().map(str::to_owned).collect(),
+                status,
+                diff,
+                untracked,
             })
         }
+    }
+
+    /// The path an entry of [`status_entries`] names.
+    fn entry_path(entry: &str) -> String {
+        let path = entry.get(3..).unwrap_or(entry);
+        path.split(" <- ").next().unwrap_or(path).to_owned()
+    }
+
+    /// Each file's part of a `git diff`, by the path its header names.
+    fn diff_parts(diff: &[u8]) -> BTreeMap<String, &[u8]> {
+        let mut parts = BTreeMap::new();
+        let mut open: Option<(String, usize)> = None;
+        let mut at = 0;
+        for line in diff.split_inclusive(|b| *b == b'\n') {
+            if line.starts_with(b"diff --git ") {
+                if let Some((path, from)) = open.take() {
+                    parts.insert(path, &diff[from..at]);
+                }
+                let header = String::from_utf8_lossy(line);
+                let header = header.trim_end();
+                let path = header.rsplit_once(" b/").map_or(header, |(_, b)| b);
+                open = Some((path.to_owned(), at));
+            }
+            at += line.len();
+        }
+        if let Some((path, from)) = open {
+            parts.insert(path, &diff[from..]);
+        }
+        parts
+    }
+
+    /// The paths whose state differs between `start` and `end`, in order.
+    fn changed_paths(start: &TreeState, end: &TreeState) -> BTreeSet<String> {
+        let mut paths = BTreeSet::new();
+        let (a, b): (BTreeSet<&String>, BTreeSet<&String>) =
+            (start.status.iter().collect(), end.status.iter().collect());
+        paths.extend(a.symmetric_difference(&b).map(|e| entry_path(e)));
+        let (a, b) = (diff_parts(&start.diff), diff_parts(&end.diff));
+        paths.extend(
+            a.keys()
+                .chain(b.keys())
+                .filter(|k| a.get(*k) != b.get(*k))
+                .cloned(),
+        );
+        let (a, b) = (&start.untracked, &end.untracked);
+        paths.extend(
+            a.keys()
+                .chain(b.keys())
+                .filter(|k| a.get(*k) != b.get(*k))
+                .cloned(),
+        );
+        if paths.is_empty() && start.diff != end.diff {
+            paths.insert("the uncommitted diff".to_owned());
+        }
+        paths
     }
 
     /// The PASS or FAIL line of the head check, from the state at the start and at the end.
@@ -1719,18 +1950,23 @@ mod lane_hold {
                 "a merge {what} in the lane during the check at {head}: {AGAIN}"
             ));
         }
-        if start.dirty != end.dirty {
+        let changed = changed_paths(start, end);
+        if let Some(first) = changed.first() {
+            let more = match changed.len() - 1 {
+                0 => String::new(),
+                n => format!(", and {n} more"),
+            };
             return Err(format!(
-                "the lane's tracked files changed during the check at {head} ({} uncommitted at the \
-                 start, {} at the end): {AGAIN}",
-                start.dirty.len(),
-                end.dirty.len()
+                "the lane's files changed during the check at {head} ({first}{more}): the result \
+                 describes no single tree; run it again"
             ));
         }
-        Ok(match start.dirty.len() {
-            0 => format!("{head} at the start and the end, tracked files clean"),
+        Ok(match start.status.len() {
+            0 => format!("{head} at the start and the end, no uncommitted file"),
             n => format!(
-                "{head} at the start and the end, {n} tracked file(s) uncommitted, checked as they stand"
+                "{head} at the start and the end, {n} uncommitted file(s) ({} untracked) unchanged, \
+                 checked as they stand",
+                start.untracked.len()
             ),
         })
     }
@@ -1750,9 +1986,11 @@ mod lane_hold {
         fn end(&mut self) -> Option<GuardLine>;
     }
 
-    /// No guard: a run that adds no line.
+    /// No guard: a run that adds no line, as the tests run the checks.
+    #[cfg(test)]
     pub struct Unguarded;
 
+    #[cfg(test)]
     impl Guard for Unguarded {
         fn begin(&mut self) -> Option<GuardLine> {
             None
@@ -1772,11 +2010,11 @@ mod lane_hold {
     }
 
     impl<H, T: Tree> LaneGuard<H, T> {
-        /// A guard whose lock line is the FAIL `info`: nothing runs.
-        pub fn failed(tree: T, secs: u64, info: String) -> Self {
+        /// A guard whose first line is the FAIL `info` under `name`: nothing runs.
+        pub fn failed(tree: T, name: &'static str, secs: u64, info: String) -> Self {
             Self {
                 begun: GuardLine {
-                    name: LOCK_CHECK,
+                    name,
                     secs,
                     result: Err(info),
                 },
@@ -1799,10 +2037,18 @@ mod lane_hold {
             let got = hold(lock, line, tries, pause, say);
             let secs = started.elapsed().as_secs();
             let held = match got {
-                Err(e) => return Self::failed(tree, secs, format!("cannot lock the lane: {e}")),
+                Err(e) => {
+                    return Self::failed(
+                        tree,
+                        LOCK_CHECK,
+                        secs,
+                        format!("cannot lock the lane: {e}"),
+                    );
+                }
                 Ok(Err(holder)) => {
                     return Self::failed(
                         tree,
+                        LOCK_CHECK,
                         secs,
                         format!(
                             "another command holds this lane's lock ({holder}); still held after {} \
@@ -1816,6 +2062,7 @@ mod lane_hold {
             match tree.state() {
                 Err(e) => Self::failed(
                     tree,
+                    GIT_CHECK,
                     secs,
                     format!("cannot read the lane's head: {e:#}: no check ran"),
                 ),
@@ -1866,6 +2113,7 @@ mod lane_hold {
             Ok(_) => {
                 return LaneGuard::failed(
                     tree,
+                    GIT_CHECK,
                     0,
                     format!(
                         "{} has no git folder (git rev-parse --absolute-git-dir failed): no check ran",
@@ -1874,7 +2122,7 @@ mod lane_hold {
                 );
             }
             Err(e) => {
-                return LaneGuard::failed(tree, 0, format!("{e:#}: no check ran"));
+                return LaneGuard::failed(tree, GIT_CHECK, 0, format!("{e:#}: no check ran"));
             }
         };
         let secs = SystemTime::now()
@@ -1958,7 +2206,42 @@ mod lane_hold {
             TreeState {
                 head: head.to_owned(),
                 merging,
-                dirty: dirty.iter().map(|d| (*d).to_owned()).collect(),
+                status: dirty.iter().map(|d| (*d).to_owned()).collect(),
+                diff: Vec::new(),
+                untracked: BTreeMap::new(),
+            }
+        }
+
+        /// A tracked file's part of a diff, holding `line`.
+        fn diff_of(path: &str, line: &str) -> Vec<u8> {
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n+{line}\n"
+            )
+            .into_bytes()
+        }
+
+        /// `base` with `path` uncommitted, holding `line`.
+        fn edited(base: &TreeState, path: &str, line: &str) -> TreeState {
+            let mut s = base.clone();
+            s.status.push(format!(" M {path}"));
+            s.diff.extend(diff_of(path, line));
+            s
+        }
+
+        /// `base` with the untracked `path` of `size` bytes, written at `at`.
+        fn untracked(base: &TreeState, path: &str, size: u64, at: u128) -> TreeState {
+            let mut s = base.clone();
+            s.status.push(format!("?? {path}"));
+            s.untracked.insert(path.to_owned(), Some((size, at)));
+            s
+        }
+
+        /// A checkout whose state cannot be read.
+        struct BrokenTree;
+
+        impl Tree for BrokenTree {
+            fn state(&mut self) -> Result<TreeState> {
+                bail!("git rev-parse HEAD failed")
             }
         }
 
@@ -2088,29 +2371,38 @@ mod lane_hold {
         }
 
         #[test]
-        fn the_head_check_passes_only_when_head_merge_and_tracked_files_are_as_they_were() {
+        fn the_head_check_passes_only_when_head_merge_and_every_file_are_as_they_were() {
             let a = "1111111111111111111111111111111111111111";
             let b = "2222222222222222222222222222222222222222";
+            let clean = state(a, false, &[]);
+            let one = edited(&clean, "xtask/src/check_mine.rs", "one");
+            let new_file = untracked(&clean, "xtask/src/new.rs", 10, 5);
+            let again = |path: &str| {
+                format!(
+                    "the lane's files changed during the check at {a} ({path}): the result \
+                     describes no single tree; run it again"
+                )
+            };
             // (case, start, end, the line)
             let cases = [
                 (
                     "same head, clean",
-                    state(a, false, &[]),
-                    state(a, false, &[]),
-                    Ok(format!("{a} at the start and the end, tracked files clean")),
+                    clean.clone(),
+                    clean.clone(),
+                    Ok(format!("{a} at the start and the end, no uncommitted file")),
                 ),
                 (
                     "same head, the same uncommitted work",
-                    state(a, false, &["M xtask/src/check_mine.rs"]),
-                    state(a, false, &["M xtask/src/check_mine.rs"]),
+                    untracked(&one, "xtask/src/new.rs", 10, 5),
+                    untracked(&one, "xtask/src/new.rs", 10, 5),
                     Ok(format!(
-                        "{a} at the start and the end, 1 tracked file(s) uncommitted, checked as \
-                         they stand"
+                        "{a} at the start and the end, 2 uncommitted file(s) (1 untracked) \
+                         unchanged, checked as they stand"
                     )),
                 ),
                 (
                     "the head moved",
-                    state(a, false, &[]),
+                    clean.clone(),
                     state(b, false, &[]),
                     Err(format!(
                         "the lane's head moved during the check: {a} to {b}: the result describes \
@@ -2119,7 +2411,7 @@ mod lane_hold {
                 ),
                 (
                     "a merge began",
-                    state(a, false, &[]),
+                    clean.clone(),
                     state(a, true, &["UU app/x.ts"]),
                     Err(format!(
                         "a merge began in the lane during the check at {a}: the result describes no \
@@ -2127,18 +2419,95 @@ mod lane_hold {
                     )),
                 ),
                 (
-                    "the tree became dirty",
-                    state(a, false, &[]),
-                    state(a, false, &["M crates/a/src/lib.rs"]),
+                    "a tracked file became uncommitted",
+                    clean.clone(),
+                    edited(&clean, "crates/a/src/lib.rs", "x"),
+                    Err(again("crates/a/src/lib.rs")),
+                ),
+                (
+                    "a file uncommitted at the start is edited again",
+                    one.clone(),
+                    edited(&clean, "xtask/src/check_mine.rs", "two"),
+                    Err(again("xtask/src/check_mine.rs")),
+                ),
+                (
+                    "an untracked file of the change is edited",
+                    new_file.clone(),
+                    untracked(&clean, "xtask/src/new.rs", 10, 6),
+                    Err(again("xtask/src/new.rs")),
+                ),
+                (
+                    "a new untracked file appears, as a test's snapshot would",
+                    clean.clone(),
+                    untracked(&clean, "app/src/__snapshots__/x.test.ts.snap", 3, 1),
+                    Err(again("app/src/__snapshots__/x.test.ts.snap")),
+                ),
+                (
+                    "two files changed",
+                    clean.clone(),
+                    untracked(&one, "xtask/src/new.rs", 10, 5),
                     Err(format!(
-                        "the lane's tracked files changed during the check at {a} (0 uncommitted at \
-                         the start, 1 at the end): the result describes no single commit; run it again"
+                        "the lane's files changed during the check at {a} (xtask/src/check_mine.rs, \
+                         and 1 more): the result describes no single tree; run it again"
                     )),
                 ),
             ];
             for (case, start, end, want) in cases {
                 assert_eq!(compare(&start, &end), want, "{case}");
             }
+        }
+
+        #[test]
+        fn status_entries_are_read_from_gits_nul_separated_form() {
+            // (case, the output, the entries)
+            let cases = [
+                ("none", "", vec![]),
+                (
+                    "a leading space kept, a space in a name",
+                    " M a\0?? b c\0",
+                    vec![" M a", "?? b c"],
+                ),
+                (
+                    "a rename",
+                    "R  new\0old\0 M z\0",
+                    vec!["R  new <- old", " M z"],
+                ),
+            ];
+            for (case, z, want) in cases {
+                assert_eq!(status_entries(z), want, "{case}");
+                let paths: Vec<String> = status_entries(z).iter().map(|e| entry_path(e)).collect();
+                let want_paths: Vec<&str> = want
+                    .iter()
+                    .map(|e| e[3..].split(" <- ").next().expect("a path"))
+                    .collect();
+                assert_eq!(paths, want_paths, "{case}");
+            }
+        }
+
+        #[test]
+        fn a_lane_whose_head_cannot_be_read_fails_as_lane_git_not_as_its_lock() {
+            let mut lock = FakeLock::busy(0);
+            let released = Rc::clone(&lock.released);
+            let mut guard = LaneGuard::take(&mut lock, BrokenTree, ME_LINE, 1, || {}, |_| {});
+            let begun = guard.begin().expect("a first line");
+            assert_eq!(begun.name, GIT_CHECK);
+            assert_eq!(
+                begun.result,
+                Err(
+                    "cannot read the lane's head: git rev-parse HEAD failed: no check ran"
+                        .to_owned()
+                )
+            );
+            assert!(
+                released.get(),
+                "no lock is kept for a run that never begins"
+            );
+            // The real checkout with no git folder.
+            let tmp = tempfile::tempdir().expect("tmp");
+            let begun = take(tmp.path()).begin().expect("a first line");
+            assert_eq!(begun.name, GIT_CHECK);
+            let words = begun.result.expect_err("a FAIL");
+            assert!(words.contains("has no git folder"), "{words}");
         }
 
         #[test]
@@ -2206,6 +2575,57 @@ mod lane_hold {
                 Some(0),
                 "2: the probe sees no stdin; 3: fd {fd} was inherited"
             );
+        }
+
+        /// The real tree read: an edit to a file already uncommitted, and an edit to an untracked
+        /// file, each change the state; a read changes nothing.
+        #[test]
+        fn the_real_tree_sees_an_edit_to_an_uncommitted_file_and_to_an_untracked_one() {
+            let tmp = tempfile::tempdir().expect("tmp");
+            let root = tmp.path();
+            let git = |args: &[&str]| {
+                let ok = std::process::Command::new("git")
+                    .args([
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@t",
+                        "-c",
+                        "commit.gpgsign=false",
+                    ])
+                    .args(args)
+                    .current_dir(root)
+                    .output()
+                    .expect("git runs")
+                    .status
+                    .success();
+                assert!(ok, "git {args:?}");
+            };
+            let put =
+                |path: &str, text: &str| std::fs::write(root.join(path), text).expect("write");
+            git(&["init", "-q"]);
+            put("a.txt", "zero\n");
+            git(&["add", "a.txt"]);
+            git(&["commit", "-q", "-m", "a"]);
+            let mut tree = GitTree(root.to_path_buf());
+            put("a.txt", "one\n");
+            put("new.txt", "x");
+            let start = tree.state().expect("state");
+            assert_eq!(start.status, [" M a.txt", "?? new.txt"]);
+            assert_eq!(
+                compare(&start, &tree.state().expect("state")).map(|_| ()),
+                Ok(())
+            );
+            // (case, path, its new text)
+            for (case, path, text) in [
+                ("the uncommitted tracked file again", "a.txt", "two\n"),
+                ("the untracked file", "new.txt", "xy"),
+            ] {
+                let before = tree.state().expect("state");
+                put(path, text);
+                let words = compare(&before, &tree.state().expect("state")).expect_err(case);
+                assert!(words.contains(&format!("({path})")), "{case}: {words}");
+            }
         }
 
         /// The real head read: this checkout's HEAD, as git names it.
@@ -2298,7 +2718,16 @@ mod tests {
                 .find(|(f, _)| *f == c)
                 .map(|(_, t)| (*t).to_owned())
         };
-        derive(&root(), pkgs, &p, &changed, &[], &read)
+        let d = derive(&root(), pkgs, &p, &changed, &[], &read);
+        let every = every_name(&root());
+        for c in &d.checks {
+            assert!(
+                every.contains(&c.name),
+                "{}: --only refuses this name before the lock",
+                c.name
+            );
+        }
+        d
     }
 
     fn heavy_of<'a>(d: &'a Derived, name: &str) -> Option<&'a [String]> {
@@ -3186,35 +3615,77 @@ mod tests {
     }
 
     #[test]
-    fn a_held_lane_ends_the_run_before_any_check_with_one_fail_line_and_the_total() {
-        let mut fake = Fake {
-            ready: true,
-            ..Fake::default()
-        };
+    fn a_held_lane_ends_the_run_before_the_plan_with_one_fail_line_and_the_total() {
+        // (case, the run service client is there): a held lane says so, whether or not it is.
+        for (case, ready) in [("client there", true), ("client missing", false)] {
+            let mut fake = Fake {
+                ready,
+                ..Fake::default()
+            };
+            let mut guard = FakeGuard(
+                Some(guard_line(
+                    lane_hold::LOCK_CHECK,
+                    Err("another command holds this lane's lock (sync pid 1 since x); still held"),
+                )),
+                Some(guard_line(lane_hold::HEAD_CHECK, Ok("never asked"))),
+            );
+            let planned = std::cell::Cell::new(false);
+            let d = two_runs();
+            let mut out = Vec::new();
+            let code = execute_guarded(
+                &mut fake,
+                &mut guard,
+                Path::new("/lane"),
+                |_| {
+                    planned.set(true);
+                    Ok((&d, "s1".to_owned()))
+                },
+                false,
+                &mut out,
+            )
+            .expect(case);
+            assert_eq!(code, 1, "{case}");
+            assert_eq!(
+                String::from_utf8(out).expect("utf-8"),
+                "FAIL lane-lock  0s  another command holds this lane's lock (sync pid 1 since x); \
+                 still held\ncheck-mine: no plan was made, so nothing is counted as left to GitHub \
+                 below; GitHub's gate makes its own plan\ncheck-mine: 0 passed, 1 failed, 0 skipped \
+                 (not checked here), 0 left to GitHub\n",
+                "{case}"
+            );
+            assert!(!planned.get(), "{case}: no plan without the lock");
+            assert!(fake.calls.is_empty(), "{case}: no check ran");
+        }
+    }
+
+    #[test]
+    fn a_missing_client_is_named_after_the_lock_is_held_and_nothing_runs() {
+        let mut fake = Fake::default();
         let mut guard = FakeGuard(
-            Some(guard_line(
-                lane_hold::LOCK_CHECK,
-                Err("another command holds this lane's lock (sync pid 1 since x); still held"),
-            )),
+            Some(guard_line(lane_hold::LOCK_CHECK, Ok("held"))),
             Some(guard_line(lane_hold::HEAD_CHECK, Ok("never asked"))),
         );
+        let d = two_runs();
         let mut out = Vec::new();
-        let code = execute_guarded(
+        let err = execute_guarded(
             &mut fake,
             &mut guard,
             Path::new("/lane"),
-            &two_runs(),
-            "s1",
+            |out| {
+                writeln!(out, "planned")?;
+                Ok((&d, "s1".to_owned()))
+            },
             false,
             &mut out,
         )
-        .expect("ran");
-        assert_eq!(code, 1);
+        .expect_err("no client");
+        assert_eq!(
+            err.to_string(),
+            format!("check-mine: the run service client is not at {HEAVY_CLIENT}; nothing ran")
+        );
         assert_eq!(
             String::from_utf8(out).expect("utf-8"),
-            "FAIL lane-lock  0s  another command holds this lane's lock (sync pid 1 since x); \
-             still held\ncheck-mine: 0 passed, 1 failed, 0 skipped (not checked here), 0 left to \
-             GitHub\n"
+            "PASS lane-lock  0s  held\nplanned\n"
         );
         assert!(fake.calls.is_empty(), "no check ran");
     }
@@ -3255,13 +3726,13 @@ mod tests {
                 Some(guard_line(lane_hold::LOCK_CHECK, Ok("held"))),
                 Some(guard_line(lane_hold::HEAD_CHECK, head)),
             );
+            let d = two_runs();
             let mut out = Vec::new();
             let code = execute_guarded(
                 &mut fake,
                 &mut guard,
                 Path::new("/lane"),
-                &two_runs(),
-                "s1",
+                |_| Ok((&d, "s1".to_owned())),
                 false,
                 &mut out,
             )
@@ -3871,14 +4342,68 @@ mod tests {
         .expect_err("unknown check");
         let words = err.to_string();
         assert!(
-            words.contains("--only no-such-check: this change has no such check; it has "),
+            words.contains("--only no-such-check: no check has that name; the names are "),
             "{words}"
         );
         assert!(words.contains("fmt-workspace"), "{words}");
+        // A name some change has, that this one lacks, is refused from the plan.
+        let err = run(
+            &root,
+            &strings(&["--base", "HEAD", "--list", "--only", "vitest-mobile"]),
+        )
+        .expect_err("not this change's check");
+        let words = err.to_string();
+        assert!(
+            words.contains("--only vitest-mobile: this change has no such check; it has "),
+            "{words}"
+        );
         assert_eq!(
             run(&root, &strings(&["--base", "HEAD", "--list"])).expect("lists"),
             0
         );
+    }
+
+    /// A typo or a missing merge-base is refused at once in a lane whose lock another holds: the
+    /// refusal never waits for the lock.
+    #[test]
+    fn a_bad_argument_is_refused_before_the_lanes_lock_is_waited_for() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path();
+        let ok = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .expect("git runs")
+            .success();
+        assert!(ok, "git init");
+        let lock = root.join(".git").join(lane_hold::LOCK_FILE);
+        use lane_hold::Lock as _;
+        let _held = lane_hold::FileLock(lock.clone())
+            .try_hold("sync pid 1 since x\n")
+            .expect("io")
+            .expect("free");
+        // (case, the arguments, the refusal's words)
+        let cases = [
+            (
+                "a typo in --only",
+                vec!["--only", "clipy"],
+                "--only clipy: no check has that name",
+            ),
+            (
+                "no merge-base",
+                vec!["--base", "refs/heads/check-mine-no-such-rev"],
+                "no merge-base between HEAD and refs/heads/check-mine-no-such-rev",
+            ),
+        ];
+        for (case, args, words) in cases {
+            let err = run(root, &strings(&args)).expect_err(case);
+            assert!(err.to_string().contains(words), "{case}: {err}");
+            assert_eq!(
+                std::fs::read_to_string(&lock).expect("the lock file"),
+                "sync pid 1 since x\n",
+                "{case}: the holder's line is untouched"
+            );
+        }
     }
 
     #[test]
