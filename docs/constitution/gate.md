@@ -1206,12 +1206,19 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   does not make one: cargo builds a package's binaries only for that package's own tests, with
   that run's features, and the desktop app is a workspace of its own. So three jobs whose tests
   cargo builds first run `cargo xtask stand-ins` (`xtask/src/stand_ins.rs`), which builds every
-  stand-in with the very command a test asks cargo for, and no test of theirs compiles one inside
+  stand-in with the very command a test asks cargo for, into the stand-ins' own build folder
+  inside the tests' (`<build folder>/stand-ins`, so the two builds share no path and no lock),
+  and no test of theirs compiles one inside
   its time limit: `mac-crates` in a step before its tests, `ci-job tauri-suites` before the app's
-  tests (with `--manifest-path app/src-tauri/Cargo.toml`, into that crate's own build folder), and
+  tests (with `--manifest-path app/src-tauri/Cargo.toml`, inside that crate's own build folder), and
   `ci-job test` after its test build. A plain cargo run in a lane, `cargo xtask check-mine` and the
   coverage and timing jobs run no such step: there the first test that needs a stand-in builds it,
-  once for each build folder. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
+  once for each build folder. A test gets a copy of cargo's output named by its bytes
+  (`<program>-<hash>`), made under a lock file that every test process shares, so no test starts
+  a file that the ask of another test is writing; copies that no ask served for a day are removed.
+  The stand-ins' build folder holds its own cargo mark, so a trim of the outer folder skips it:
+  the nightly trims it on its own, and in a lane `cargo xtask build-trim <build folder>/stand-ins
+  --delete` trims it. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
   after another, each with nextest's whole run ceiling. The tests of the crates with macOS code
   (`mac-crates`) run on a pull request or a push to main only when a changed file holds
   macOS-specific code
