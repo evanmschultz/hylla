@@ -570,6 +570,21 @@ where
     /// writes nothing; every session started is closed.
     #[error(transparent)]
     LanguageServerSession(#[from] LanguageServerSessionError),
+    /// A walked code language has a language server declared and the host
+    /// passed no unit declarations for it. The `calls` pass classes each
+    /// declaration a server names by those kind rules, so without them it
+    /// could only fail once every server had started. Raised before any
+    /// server starts and before any write.
+    #[error(
+        "ingest refused: `{language}` code has a language server declared and the host passed \
+         no unit declarations for `{language}`, so no kind rule says which of its declarations \
+         the `calls` pass may resolve. Nothing was started or written. The host must load the \
+         unit declarations and pass them to the ingest with `with_embedding_units`"
+    )]
+    UnitDeclarationsMissing {
+        /// Parser language name.
+        language: String,
+    },
     /// A ready server could not answer the call hierarchy of the declared
     /// units, so the graph's `calls` edges cannot be built.
     #[error("build `calls` edges from the language servers: {0}")]
@@ -1457,6 +1472,17 @@ where
                         language: first.language.clone(),
                     }
                 })?;
+                // The `calls` pass classes what each server names by its
+                // language's kind rules; a served language with none would fail
+                // there only after every server had started.
+                if let Some(unruled) = detected
+                    .iter()
+                    .find(|served| self.embedding_units.language(&served.language).is_none())
+                {
+                    return Err(IngestError::UnitDeclarationsMissing {
+                        language: unruled.language.clone(),
+                    });
+                }
                 let source_root = std::fs::canonicalize(repo)
                     .map_err(|e| e.to_string())
                     .and_then(|p| {
@@ -7127,7 +7153,8 @@ mod tests {
                     .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_millis(60)))
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
-            );
+            )
+            .with_embedding_units(crate::testing::shipped_embedding_units());
 
         let started = std::time::Instant::now();
         let error = pl
@@ -7256,6 +7283,7 @@ mod tests {
             let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
                 .with_language_servers(crate::testing::serverless_languages())
                 .with_language_servers(declared.clone())
+                .with_embedding_units(crate::testing::shipped_embedding_units())
                 .with_session_pool(pool.clone());
             // `commit_main` writes no index, so git reports the tree dirty.
             let error = pl
@@ -7318,6 +7346,78 @@ mod tests {
             "{error:?}"
         );
         assert!(pl.session_pool.spawned().is_empty());
+    }
+
+    /// A served language the host passed no unit declarations for is refused
+    /// before any server starts and before any write; with the declarations
+    /// the servers start as before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn served_language_without_unit_declarations_refuses_before_any_server_starts() {
+        let without_rust = || {
+            crate::EmbeddingUnits::new(
+                hylla_settings::shipped_unit_rules()
+                    .expect("shipped seed parses")
+                    .into_iter()
+                    .filter(|rules| rules.language() != "rust"),
+            )
+            .expect("one declaration per language")
+        };
+        let cases: [(&str, Option<crate::EmbeddingUnits>, bool); 3] = [
+            ("no unit declarations", None, true),
+            ("declarations without rust", Some(without_rust()), true),
+            (
+                "the shipped declarations",
+                Some(crate::testing::shipped_embedding_units()),
+                false,
+            ),
+        ];
+        for (case, units, refused) in cases {
+            let (_dir, root) = rust_repo();
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/no-units", "main").unwrap();
+            let storage = store().await;
+            let pool = crate::LspSessionPool::new();
+            let (blobs, _bd) = blob_store();
+            let mut pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
+                .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+                .with_session_pool(pool.clone());
+            if let Some(units) = units {
+                pl = pl.with_embedding_units(units);
+            }
+            let error = pl
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await
+                .expect_err("no embedding runtime is declared, so every case refuses");
+            let unit_refusal = matches!(
+                &error,
+                IngestError::UnitDeclarationsMissing { language } if language == "rust"
+            );
+            assert_eq!(unit_refusal, refused, "{case}: {error:?}");
+            assert_eq!(
+                pool.spawned().is_empty(),
+                refused,
+                "{case}: a refused ingest starts no server, an accepted one starts it"
+            );
+            assert!(
+                pool.spawned().iter().all(|(pid, _)| !alive(*pid)),
+                "{case}: a server was left running"
+            );
+            assert!(
+                matches!(
+                    Storage::get_artifact(&storage, &artifact).await,
+                    Err(StorageError::ArtifactNotFound(_))
+                ),
+                "{case}: a refused ingest recorded the artifact"
+            );
+            assert_eq!(
+                all_committed_rows(&storage, &Scope::Artifact(artifact))
+                    .await
+                    .len(),
+                0,
+                "{case}: a refused ingest wrote rows"
+            );
+        }
     }
 
     /// A file of a served language with none of its declared root markers in
@@ -7462,6 +7562,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
                 loading_server(std::time::Duration::ZERO, "")
                     .in_workspace_root(workspace)
@@ -7515,6 +7616,7 @@ mod tests {
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_session_pool(pool.clone());
         let seen = Arc::new(AtomicBool::new(false));
         let (watched, seen_by) = (pl.server_start_ended.subscribe(), Arc::clone(&seen));
@@ -7762,6 +7864,7 @@ mod tests {
         )
         .with_language_servers(crate::testing::serverless_languages())
         .with_language_servers(servers)
+        .with_embedding_units(crate::testing::shipped_embedding_units())
         .with_session_pool(pool.clone());
         match kind {
             AfterStart::Gate => pl = pl.with_plan_gate(Arc::new(RefusingGate)),
@@ -7898,6 +8001,7 @@ mod tests {
         let alone = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(failing(workspace))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(
                 &root,
                 ArtifactRef::new("github.com/me/start-fails", "main").unwrap(),
@@ -7966,6 +8070,7 @@ mod tests {
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest_with_publication_and_trace(
                 &root,
                 ArtifactRef::new("github.com/me/start-traced", "main").unwrap(),
@@ -8009,7 +8114,8 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)));
+            .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+            .with_embedding_units(crate::testing::shipped_embedding_units());
         let artifact = ArtifactRef::new("github.com/me/held-burst", "main").unwrap();
         let source = Arc::new(SourceTree::open(&root, &artifact.branch).expect("source"));
         let walked =
