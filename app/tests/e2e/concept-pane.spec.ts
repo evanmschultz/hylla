@@ -233,7 +233,7 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
   test("reads at this viewport", async ({ page }, testInfo) => {
     await page.getByTestId("concept-row").first().click();
     await page.screenshot({
-      path: `.playwright-mcp/concept-pane-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("concept-pane.png"),
     });
   });
 });

@@ -64,13 +64,13 @@ test.describe("ingest needs no trust (live devserver)", () => {
     );
     await expect(reason).toBeHidden();
     await page.screenshot({
-      path: `.playwright-mcp/ingest-warning-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("ingest-warning.png"),
     });
     // Its words open it, not only its arrow.
     await pressOn(page, warning.getByText("Do not ingest untrusted code."));
     await expect(reason).toBeVisible();
     await page.screenshot({
-      path: `.playwright-mcp/ingest-warning-open-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("ingest-warning-open.png"),
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });

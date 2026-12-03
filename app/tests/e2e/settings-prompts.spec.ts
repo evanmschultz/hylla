@@ -327,7 +327,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     ).toBeUndefined();
 
     await page.screenshot({
-      path: `.playwright-mcp/fe4c-crud-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe4c-crud.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
@@ -363,7 +363,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
       .getByTestId("prompt-field-prompt_group")
       .scrollIntoViewIfNeeded();
     await page.screenshot({
-      path: `.playwright-mcp/fe4c-no-fallback-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe4c-no-fallback.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
@@ -420,7 +420,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     expect(upsertPosts, "invalid submit must issue zero /prompt POST").toBe(0);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe4c-invalid-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe4c-invalid.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
@@ -616,7 +616,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     );
 
     await page.screenshot({
-      path: `.playwright-mcp/fe4c-profile-axis-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe4c-profile-axis.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
@@ -782,7 +782,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     ).toBeUndefined();
 
     await page.screenshot({
-      path: `.playwright-mcp/fe4c-backend-refusal-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe4c-backend-refusal.png"),
       fullPage: true,
     });
     // This case PROVOKES a 400, and Chromium logs every failed resource load as
@@ -870,7 +870,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     await expect(cta).toBeVisible();
 
     await page.screenshot({
-      path: `.playwright-mcp/fe4c-empty-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe4c-empty.png"),
       fullPage: true,
     });
 

@@ -213,7 +213,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     await awaitCosmosReady(page);
 
     await page.screenshot({
-      path: `.playwright-mcp/fe1c-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe1c.png"),
       fullPage: true,
     });
 
@@ -687,7 +687,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       if (stillFoldable) childMatches += 1;
     }
     await page.screenshot({
-      path: `.playwright-mcp/md-41-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("md-41.png"),
       fullPage: true,
     });
     const measured = `viewport=${testInfo.project.name} candidates=${candidates.length} hoverHits=${hoverHits} idMatches=${idMatches} childMatches=${childMatches}`;
