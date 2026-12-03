@@ -284,7 +284,8 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   The name you pass is your honest claim; the tool cannot check it.
   (card q-orch-auto-mode-was-right-about-commits-and-should-git-go-through-the-one-tool-2026-11-29)
 - Orch starts a branch with `lane cut`, records a lane's owner with `lane own`, merges main into
-  lanes with `lane sync` and removes a lane with `lane release`. `lane cut --for <builder>` records
+  lanes with `lane sync` and removes a lane with `lane release`, and gives an existing worktree that
+  worktrunk did not make its build settings with `lane prepare`. `lane cut --for <builder>` records
   the builder as the owner; `--slot <absolute path>` starts the branch in a standing, clean lane.
   `lane sync --all` merges into every lane whose uncommitted and untracked files sit at no path
   main brings, and exits 3 when it skipped or aborted one. `lane land`, after its merge, runs the
@@ -379,7 +380,8 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   Cargo makes the `-tauri` and `-mobile` siblings on first build, unmarked. Removing the worktree
   deletes only a build folder that carries its owner marker.
 - Nothing refuses a build outside the build volume. A worktree made without worktrunk builds into
-  `target/` on the boot disk: never make one.
+  `target/` on the boot disk: never make one. One that exists gets its settings with
+  `lane prepare --as <orch> <its absolute path>`.
 - The main checkout builds in `hylla-build-main` and has no `jobs` cap.
 - Never copy or clone a build folder. Cargo decides by file time, so a clone rebuilds every crate of
   ours anyway, and test programs keep the donor's paths.
