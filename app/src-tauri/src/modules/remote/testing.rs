@@ -1,6 +1,7 @@
 //! Test fixtures: a desktop served over a temp-dir link store, and a phone
 //! driving it through the client the phone itself ships.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::net::SocketAddr;
@@ -19,7 +20,33 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::link_store::{LinkStore, LinkTtls};
-use super::server::{start_if_declared, RemoteError, RemoteServer};
+use super::server::{start_if_declared, ParkSeen, RemoteError, RemoteServer};
+
+/// What each held phone's latest wait has come to, by its key: [`RemoteServer::park_seen`].
+pub(crate) type ParkBook = tokio::sync::watch::Receiver<HashMap<[u8; KEY_LEN], ParkSeen>>;
+
+/// Returns once the dial of the phone holding `public` waits in the pause's hold. A dial
+/// that ends first fails the test with how it ended, so a refusal is named at once.
+pub(crate) async fn held_by_the_pause<T: fmt::Debug>(
+    seen: &mut ParkBook,
+    public: &[u8; KEY_LEN],
+    dial: &mut tokio::task::JoinHandle<T>,
+) {
+    let held = async {
+        tokio::select! {
+            waited = seen.wait_for(|book| book.get(public) == Some(&ParkSeen::Waiting)) => {
+                waited.map(drop).map_err(|_| "the server stopped".to_owned())
+            }
+            ended = &mut *dial => Err(format!("the dial ended before it was held: {ended:?}")),
+        }
+    };
+    // The test's own patience for the dial to reach the hold, not a bound under test.
+    match tokio::time::timeout(Duration::from_secs(10), held).await {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => panic!("{why}"),
+        Err(_) => panic!("the dial was not held within 10 s"),
+    }
+}
 
 pub(crate) const TTLS: LinkTtls = LinkTtls {
     offer: Duration::from_secs(600),
