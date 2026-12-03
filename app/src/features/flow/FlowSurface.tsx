@@ -38,13 +38,16 @@
  * sits in the corner of the view that covers no box at the flow's start,
  * chosen again whenever its size changes, and has nothing to press. On a
  * surface too narrow for it, it folds to one button that opens it, and the
- * selected box's title shows in a one-line strip under the drawing.
+ * selected box's title shows in a one-line strip under the drawing. A caller
+ * may put one control of the selected box's own in the strip, after its
+ * title.
  */
 import "./flow.css";
 
 import {
   type CSSProperties,
   type ReactElement,
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -221,6 +224,9 @@ export interface FlowSurfaceProps {
   readonly onNodeHover?: (id: string) => void;
   /** The hover box went. */
   readonly onHoverEnd?: () => void;
+  /** What the strip under a narrow drawing holds after the selected box's
+   * title, for that box, by its id. */
+  readonly stripAction?: (id: string) => ReactNode;
 }
 
 /** Room round the drawing when it is fitted, in screen px. */
@@ -511,10 +517,11 @@ export function FlowSurface({
   pinShowsChain = false,
   onNodeHover,
   onHoverEnd,
+  stripAction,
 }: FlowSurfaceProps): ReactElement {
   const hostRef = useRef<HTMLElement>(null);
   const keyRef = useRef<HTMLDivElement>(null);
-  const stripRef = useRef<HTMLParagraphElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const stepRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -2080,10 +2087,11 @@ export function FlowSurface({
           )
         )}
       </div>
-      {folded && titleText !== null && (
-        <p ref={stripRef} className="flow-strip">
-          {titleText}
-        </p>
+      {folded && titleText !== null && selected != null && (
+        <div ref={stripRef} className="flow-strip-row">
+          <p className="flow-strip">{titleText}</p>
+          {stripAction?.(selected)}
+        </div>
       )}
     </section>
   );

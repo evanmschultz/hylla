@@ -480,18 +480,29 @@
   outline-offset: -0.125rem;
 }
 
-/* The selected box's title on a narrow surface: one line under the drawing,
-   cut with an ellipsis only when it cannot fit; its whole text stays in the
-   page for a reader. */
-.flow-strip {
+/* The strip under the drawing on a narrow surface: the selected box's title,
+   then any control the caller gives that box. A line a control says wraps
+   below them. */
+.flow-strip-row {
   flex: none;
-  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
   padding: 0.25rem 0.5rem;
   border-top: 1px solid var(--border);
   background: var(--card);
   color: var(--card-foreground);
   font-size: var(--fs-body, 0.75rem);
   line-height: 1.25;
+}
+
+/* The title: one line, cut with an ellipsis only when it cannot fit; its
+   whole text stays in the page for a reader. */
+.flow-strip {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
