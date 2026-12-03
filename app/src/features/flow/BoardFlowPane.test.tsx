@@ -272,11 +272,79 @@ describe("BoardFlowPane", () => {
     );
   });
 
-  it("lights the chain on a first click and pins on the second, never on hover", async () => {
+  it("on a 100 ms rest shows a box and lights the chain, and picks nothing", async () => {
     const { box, marks } = await setup();
-    expect(marks()).toBe("a: b: c: d:");
-    fireEvent.pointerEnter(box("b"));
-    fireEvent.pointerOver(box("b"));
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const tip = () => document.querySelector('[role="tooltip"]');
+    const keyRows = () => document.querySelectorAll(".flow-key-row").length;
+    const before = { laid: laidOut.length, rows: keyRows() };
+    const mouse = { pointerType: "mouse" };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.pointerOver(box("b"), mouse);
+      act(() => vi.advanceTimersByTime(99));
+      expect(tip()).toBeNull();
+      expect(marks()).toBe("a: b: c: d:");
+      act(() => vi.advanceTimersByTime(1));
+      expect(tip()?.querySelector(".flow-hover-title")?.textContent).toBe(
+        "Card b",
+      );
+      // Lit as a click lights it, while nothing is selected or pinned; the
+      // key keeps its rows, so it keeps its corner.
+      expect(marks()).toBe("a:lit b:lit c:lit d:dim");
+      expect(keyRows()).toBe(before.rows);
+      fireEvent.pointerLeave(surface);
+      expect(tip()).toBeNull();
+      expect(marks()).toBe("a: b: c: d:");
+      // A leave before the rest is done shows and lights nothing.
+      fireEvent.pointerOver(box("d"), mouse);
+      act(() => vi.advanceTimersByTime(60));
+      fireEvent.pointerLeave(surface);
+      act(() => vi.advanceTimersByTime(200));
+      expect(tip()).toBeNull();
+      expect(marks()).toBe("a: b: c: d:");
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => {});
+    expect(laidOut).toHaveLength(before.laid);
+  });
+
+  it("with a selection or a pin, hover only shows the box and lights nothing", async () => {
+    const { box, marks } = await setup();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const tip = () => document.querySelector('[role="tooltip"]');
+    const mouse = { pointerType: "mouse" };
+    const restOn = (id: string) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        fireEvent.pointerOver(box(id), mouse);
+        act(() => vi.advanceTimersByTime(100));
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    fireEvent.click(box("b"), { detail: 1 });
+    expect(marks()).toBe("a:lit b:lit,selected c:lit d:dim");
+    restOn("d");
+    expect(tip()?.querySelector(".flow-hover-title")?.textContent).toBe(
+      "Card d",
+    );
+    expect(marks()).toBe("a:lit b:lit,selected c:lit d:dim");
+    fireEvent.pointerLeave(surface);
+    fireEvent.click(box("b"), { detail: 1 });
+    await waitFor(() =>
+      expect(marks()).toBe("a:lit b:lit,selected,pinned c:lit d:hidden"),
+    );
+    restOn("a");
+    expect(tip()?.querySelector(".flow-hover-title")?.textContent).toBe(
+      "Card a",
+    );
+    expect(marks()).toBe("a:lit b:lit,selected,pinned c:lit d:hidden");
+  });
+
+  it("lights the chain on a first click and pins on the second", async () => {
+    const { box, marks } = await setup();
     expect(marks()).toBe("a: b: c: d:");
     fireEvent.click(box("b"), { detail: 1 });
     expect(marks()).toBe("a:lit b:lit,selected c:lit d:dim");

@@ -2,7 +2,8 @@
  * The flow surface's bench: a dev-only page, `graph.html?flowbench=<boxes>x<levels>`,
  * that builds a seeded graph, lays it out on the worker and draws it, so a
  * person or an agent can look at the surface in a browser. Linked from no
- * menu. A first click lights the box's chain and dims the rest; a second
+ * menu. A pointer resting on a box shows its hover box, and with nothing
+ * picked lights its chain. A first click lights the box's chain and dims the rest; a second
  * click on it, or P, pins it; Esc unpins it, and Esc again or a click on the
  * background clears both.
  *
@@ -182,7 +183,8 @@ export default function FlowBench(): ReactElement {
     );
   }, [laid, measure]);
 
-  const focus = pinned ?? selected;
+  const [hovered, setHovered] = useState<string | null>(null);
+  const focus = pinned ?? selected ?? hovered;
   const links = useMemo(
     () => (laid.state === "ready" ? flowAdjacency(laid.bench) : null),
     [laid],
@@ -294,6 +296,8 @@ export default function FlowBench(): ReactElement {
               setPinned(null);
               setSaid("");
             }}
+            onNodeHover={setHovered}
+            onHoverEnd={() => setHovered(null)}
           />
         )}
       </div>

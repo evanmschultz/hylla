@@ -24,8 +24,14 @@
  * it, to the boxes one level edge up or down (left and right in a
  * left-to-right flow, up and down in a top-to-bottom one); across it, to the
  * next box of the same column. A step that reaches several boxes opens a
- * list of their names (FlowStepList.tsx). Shift with an arrow key pans. Nothing happens when a pointer passes over anything. A change of
- * view is a jump, never an animation.
+ * list of their names (FlowStepList.tsx). Shift with an arrow key pans. A
+ * change of view is a jump, never an animation.
+ *
+ * Nothing moves on hover. A mouse or a pen that rests on a box for a moment
+ * (flowHover.ts), or the keys on a box, shows a still box beside it with
+ * the box's whole title and detail line; it picks nothing, moves no box and
+ * no camera, and goes on a leave, a press, a pan, a zoom, Esc or a new
+ * drawing. The caller is told which box it shows, to light its chain.
  *
  * A key, always in view, names each line style the graph draws and what lit
  * means while something is lit, and gives the selected box's whole title. It
@@ -73,6 +79,7 @@ import {
   traceLoop,
   traceStraight,
 } from "./flowDraw";
+import { createFlowHover, hoversWith } from "./flowHover";
 import {
   buildFlowIndex,
   edgeRun,
@@ -198,6 +205,10 @@ export interface FlowSurfaceProps {
   readonly onRevealed?: (seq: number) => void;
   /** A pin draws only the pinned box's chain, so the help says so. */
   readonly pinShowsChain?: boolean;
+  /** The hover box shows for this box: a pointer rested on it, or the keys. */
+  readonly onNodeHover?: (id: string) => void;
+  /** The hover box went. */
+  readonly onHoverEnd?: () => void;
 }
 
 /** Room round the drawing when it is fitted, in screen px. */
@@ -472,6 +483,8 @@ export function FlowSurface({
   reveal,
   onRevealed,
   pinShowsChain = false,
+  onNodeHover,
+  onHoverEnd,
 }: FlowSurfaceProps): ReactElement {
   const hostRef = useRef<HTMLElement>(null);
   const keyRef = useRef<HTMLDivElement>(null);
@@ -479,6 +492,7 @@ export function FlowSurface({
   const paneRef = useRef<HTMLDivElement>(null);
   const stepRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const hoverRef = useRef<HTMLDivElement>(null);
   const markerId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const helpId = `flow-help-${markerId}`;
   const keyListId = `flow-key-${markerId}`;
@@ -548,11 +562,47 @@ export function FlowSurface({
       down: walk("down"),
     };
   }, [index, layout, nodes, edges, edgeEnds]);
+  // The box the hover box shows, once its rest is done. What starts the rest
+  // (a pointer or the keys) is kept, so a blur ends only the keys' own.
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const hoverBy = useRef<"pointer" | "focus">("pointer");
+  const hoverTold = useRef({ onNodeHover, onHoverEnd });
+  hoverTold.current = { onNodeHover, onHoverEnd };
+  const [hover] = useState(() =>
+    createFlowHover((id) => {
+      setHoverId(id);
+      if (id === null) hoverTold.current.onHoverEnd?.();
+      else hoverTold.current.onNodeHover?.(id);
+    }),
+  );
+  useEffect(() => () => hover.clear(), [hover]);
+  // A new drawing ends it before it paints.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new index is a new drawing.
+  useLayoutEffect(() => {
+    hover.clear();
+  }, [hover, index]);
+  // A press that gives a box the keys shows nothing; the keys' own focus does.
+  const pressed = useRef(false);
+  // Focus the browser rings as the keys' own (:focus-visible), so a box
+  // focused by script after a click shows nothing either; where the query
+  // is unknown, every focus but a press's counts.
+  const keyFocus = (el: Element | null) => {
+    if (el === null) return false;
+    try {
+      return el.matches(":focus-visible");
+    } catch {
+      return true;
+    }
+  };
   const loops = useMemo(() => selfLoops(index), [index]);
   const straight = useMemo(() => straightEnds(index), [index]);
   const note = useMemo(() => edgeNotesText(edgeNotes(layout)), [layout]);
+  // A chain lit for the hover box alone adds no row: the key keeps its size
+  // and its corner while a pointer rests.
   const litShown =
-    (litEdges !== null && litEdges.size > 0) || (lit !== null && lit.size > 0);
+    ((litEdges !== null && litEdges.size > 0) ||
+      (lit !== null && lit.size > 0)) &&
+    !(hoverId !== null && selected === null && pinned === null);
   const keyRows = useMemo(() => {
     const rows: (KeyStyle | "lit")[] = keyStyles(layout, edges);
     if (litShown) rows.push("lit");
@@ -664,9 +714,10 @@ export function FlowSurface({
       const cam = whole ? fit : startCamera(s.w, s.h);
       fitRef.current = { index, k: fit.k };
       camRef.current = cam;
+      hover.clear();
       setView({ cam, win: nextWindow(null, cam, s.w, s.h) });
     },
-    [index, layout, startCamera],
+    [index, layout, startCamera, hover],
   );
 
   // The key's size: measured when its words change, and on every resize, so
@@ -745,6 +796,8 @@ export function FlowSurface({
     (next: (cam: Camera) => Camera, now = false) => {
       const base = camRef.current ?? viewRef.current?.cam;
       if (base === undefined || sizeRef.current === null) return;
+      // The hover box stands beside its box: a camera move ends it.
+      hover.clear();
       camRef.current = next(base);
       if (now) {
         if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
@@ -753,7 +806,7 @@ export function FlowSurface({
         frameRef.current = requestAnimationFrame(commit);
       }
     },
-    [commit],
+    [commit, hover],
   );
   useEffect(
     () => () => {
@@ -1288,6 +1341,55 @@ export function FlowSurface({
     return i < 0 ? null : (nodes[i]?.id ?? null);
   };
 
+  // On the canvas no box is an element, so a resting pointer's box is looked
+  // up at most once a frame, and only once the pointer is off the box it
+  // rests on.
+  const hoverPoint = useRef<{ x: number; y: number; type: string } | null>(
+    null,
+  );
+  const hoverFrame = useRef<number | null>(null);
+  const lookHover = useRef(() => {});
+  lookHover.current = () => {
+    hoverFrame.current = null;
+    const p = hoverPoint.current;
+    const pane = paneRef.current;
+    const v = viewRef.current;
+    if (p === null || !overview || pane === null || v === null) return;
+    const over = hover.over();
+    const at = over === null ? undefined : nodeIndex.get(over);
+    if (at !== undefined) {
+      const box = pane.getBoundingClientRect();
+      const lx = (p.x - box.left - v.cam.x) / v.cam.k;
+      const ly = (p.y - box.top - v.cam.y) / v.cam.k;
+      if (
+        lx >= layout.x[at] &&
+        lx <= layout.x[at] + boxWidth[at] &&
+        ly >= layout.y[at] &&
+        ly <= layout.y[at] + boxHeight[at]
+      )
+        return;
+    }
+    const id = nodeAt(null, p.x, p.y);
+    if (id === null) leavePointer();
+    else restOn(id, p.type);
+  };
+  useEffect(
+    () => () => {
+      if (hoverFrame.current !== null) cancelAnimationFrame(hoverFrame.current);
+    },
+    [],
+  );
+  const restOn = (id: string, pointerType: string) => {
+    if (!hoversWith(pointerType) || id === hover.over()) return;
+    hoverBy.current = "pointer";
+    hover.rest(id, pointerType);
+  };
+  // A pointer off every box ends only a pointer's own rest: the keys' box
+  // stays until the keys move.
+  const leavePointer = () => {
+    if (hoverBy.current === "pointer") hover.clear();
+  };
+
   // The key's button, the title strip and the step list take their own
   // presses and keys: a press on one never reaches the surface or a box
   // under it.
@@ -1486,7 +1588,54 @@ export function FlowSurface({
     };
   }
 
+  // The hover box beside its box: after it, else before it, else below or
+  // above it, on the first side where it fits whole in the view; kept inside
+  // the view by its measured size, so it never covers its own box where the
+  // view has room.
+  const hoverAt = hoverId === null ? undefined : nodeIndex.get(hoverId);
+  const hoverNode = hoverAt === undefined ? undefined : nodes[hoverAt];
+  const [hoverSize, setHoverSize] = useState({ w: 0, h: 0 });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new box or new words change its size.
+  useLayoutEffect(() => {
+    const el = hoverRef.current;
+    if (el === null) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    setHoverSize((s) => (s.w === w && s.h === h ? s : { w, h }));
+  }, [hoverNode]);
+  let hoverPlace: CSSProperties | undefined;
+  if (hoverAt !== undefined && view !== null && size !== null) {
+    const { k, x, y } = view.cam;
+    const gap = KEY_INSET;
+    const { w, h } = hoverSize;
+    const bx0 = layout.x[hoverAt] * k + x;
+    const by0 = layout.y[hoverAt] * k + y;
+    const bx1 = bx0 + boxWidth[hoverAt] * k;
+    const by1 = by0 + boxHeight[hoverAt] * k;
+    const clamp = (v: number, room: number) =>
+      Math.max(gap, Math.min(v, room - gap));
+    const left = clamp(bx0, size.w - w);
+    const top = clamp(by0, size.h - h);
+    const sides = [
+      { left: bx1 + gap, top },
+      { left: bx0 - gap - w, top },
+      { left, top: by1 + gap },
+      { left, top: by0 - gap - h },
+    ];
+    const fits = (s: { left: number; top: number }) =>
+      s.left >= gap &&
+      s.left + w <= size.w - gap &&
+      s.top >= gap &&
+      s.top + h <= size.h - gap;
+    const side = sides.find(fits) ?? sides[0];
+    hoverPlace = {
+      left: clamp(side.left, size.w - w),
+      top: clamp(side.top, size.h - h),
+    };
+  }
+
   const endPointer = (e: React.PointerEvent) => {
+    pressed.current = false;
     pointers.current.delete(e.pointerId);
     if (pointers.current.size >= 2 || pinch.current === null) return;
     pinch.current = null;
@@ -1514,6 +1663,16 @@ export function FlowSurface({
       style={style}
       onFocus={(e) => {
         const el = e.target.closest("[data-flow-node]");
+        const byPress = pressed.current;
+        pressed.current = false;
+        const keyed =
+          el === null
+            ? undefined
+            : nodes[Number(el.getAttribute("data-flow-node"))];
+        if (keyed !== undefined && !byPress && keyFocus(el)) {
+          hoverBy.current = "focus";
+          hover.focus(keyed.id);
+        }
         // The surface holding the keys for a box off the page keeps that box.
         if (el === null && parked.current !== null) return;
         setFocusedAt(
@@ -1523,6 +1682,11 @@ export function FlowSurface({
         );
       }}
       onBlur={(e) => {
+        if (
+          hoverBy.current === "focus" &&
+          e.target.closest("[data-flow-node]") !== null
+        )
+          hover.clear();
         const next = e.relatedTarget;
         if (next instanceof Node && e.currentTarget.contains(next)) return;
         const drop = () => {
@@ -1542,6 +1706,7 @@ export function FlowSurface({
         });
       }}
       onKeyDown={(e) => {
+        pressed.current = false;
         // A chord belongs to the app or the system, never to the pan.
         if (e.ctrlKey || e.altKey || e.metaKey) return;
         if (e.key !== "Escape" && inKey(e.target)) return;
@@ -1559,8 +1724,14 @@ export function FlowSurface({
           move((cam) => ({ ...cam, x: cam.x + dx, y: cam.y + dy }), true);
         switch (e.key) {
           case "Escape": {
-            // Esc folds an open key first; then it unpins and keeps the
-            // selection, then clears it; with nothing to clear it is the app's.
+            // Esc closes the hover box first; then it folds an open key; then
+            // it unpins and keeps the selection, then clears it; with nothing
+            // to clear it is the app's.
+            if (hoverId !== null) {
+              hover.clear();
+              break;
+            }
+            hover.clear();
             if (keyOpen) {
               setKeyOpen(false);
               break;
@@ -1619,7 +1790,11 @@ export function FlowSurface({
         e.preventDefault();
       }}
       onPointerDown={(e) => {
+        hover.clear();
+        // A secondary button gives no box the keys, and its release may
+        // never reach the surface.
         if (e.pointerType === "mouse" && e.button !== 0) return;
+        pressed.current = true;
         if (inKey(e.target)) return;
         const cam = camRef.current ?? viewRef.current?.cam;
         if (cam === undefined) return;
@@ -1638,7 +1813,41 @@ export function FlowSurface({
         }
         drag.current = { x: e.clientX, y: e.clientY, cam, moved: false };
       }}
+      onPointerOver={(e) => {
+        if (pointers.current.size > 0) return;
+        const el =
+          e.target instanceof Element && !inKey(e.target)
+            ? e.target.closest("[data-flow-node]")
+            : null;
+        const id =
+          el === null
+            ? undefined
+            : nodes[Number(el.getAttribute("data-flow-node"))]?.id;
+        if (id !== undefined) restOn(id, e.pointerType);
+        // The canvas's boxes are found as the pointer moves over it.
+        else if (e.target !== canvasRef.current) leavePointer();
+      }}
+      onPointerLeave={() => {
+        hoverPoint.current = null;
+        leavePointer();
+      }}
       onPointerMove={(e) => {
+        if (
+          overview &&
+          pointers.current.size === 0 &&
+          e.target === canvasRef.current &&
+          hoversWith(e.pointerType)
+        ) {
+          hoverPoint.current = {
+            x: e.clientX,
+            y: e.clientY,
+            type: e.pointerType,
+          };
+          if (hoverFrame.current === null)
+            hoverFrame.current = requestAnimationFrame(() =>
+              lookHover.current(),
+            );
+        }
         if (!pointers.current.has(e.pointerId)) return;
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         const pz = pinch.current;
@@ -1793,6 +2002,22 @@ export function FlowSurface({
               if (back) goTo(stepOpen.from);
             }}
           />
+        )}
+        {hoverNode !== undefined && hoverPlace !== undefined && (
+          // Not linked to its box by aria-describedby: the box's name already
+          // holds the title, and words that come a moment after the focus
+          // are not read with it.
+          <div
+            ref={hoverRef}
+            className="flow-hover"
+            role="tooltip"
+            style={hoverPlace}
+          >
+            <p className="flow-hover-title">{hoverNode.title}</p>
+            {hoverNode.detail !== undefined && (
+              <p className="flow-hover-detail">{hoverNode.detail}</p>
+            )}
+          </div>
         )}
         {overview ? (
           <canvas ref={canvasRef} className="flow-overview" />
