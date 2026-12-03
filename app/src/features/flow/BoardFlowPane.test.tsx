@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { KanbanBoardGraph, KanbanGraphCard } from "@/lib/hylla";
+import { setSourceOpener } from "@/modules/editor/lib/sourceOpener";
 import {
   act,
   cleanup,
@@ -363,6 +364,20 @@ describe("BoardFlowPane", () => {
     // A background click clears the selection but not the pin.
     fireEvent.click(screen.getByRole("region", { name: "Board flow" }));
     expect(marks()).toBe("a:lit b:lit c:lit,selected,pinned d:hidden");
+  });
+
+  it("offers no Open source in the strip under the drawing: a card has no source", async () => {
+    setSourceOpener(() => {});
+    try {
+      const { box } = await setup(390);
+      fireEvent.click(box("b"), { detail: 1 });
+      const strip = document.querySelector(".flow-strip-row");
+      expect(strip?.textContent).toBe("Selected: Card b");
+      expect(strip?.querySelector("button")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Open source/ })).toBeNull();
+    } finally {
+      setSourceOpener(null);
+    }
   });
 
   it("goes in on a double click and takes back the pin its clicks made", async () => {

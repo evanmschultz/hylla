@@ -203,8 +203,8 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
 - The recipe runs format, clippy, reached Rust and front-end unit tests, typecheck and real-app,
   the last through `cargo xtask ci-job real-app`.
 - `ci-job changed` never runs `real-app` or `e2e`: those run by name and in `ci-job nightly`,
-  and a red one is a card, never a held merge (`OFF_ROUND_JOBS` in `xtask/src/ci_job.rs` holds
-  `e2e`). `tauri-suites` stays in the round, less the Tauri crates' rustdoc check, which runs in
+  and the whole browser matrix that holds `e2e` (`e2e-full`) runs in the hosted nightly's
+  `browser` job. A red one is a card, never a held merge (`OFF_ROUND_JOBS` in `xtask/src/ci_job.rs` holds `e2e`). `tauri-suites` stays in the round, less the Tauri crates' rustdoc check, which runs in
   the nightly's `docs` job.
 - The recipe's default plan can defer `tauri-test`, `mobile-test` and `foundation` to the
   `ci-job changed` run, and `e2e` to `ci-job nightly`. A skip naming pull-request CI is stale
@@ -331,13 +331,17 @@ passes a thread or job count, and the recipe sets none.
   re-run").
 - Every flake becomes a card at once and is fixed: made fast and deterministic. Never raise a
   timeout to hide it.
-- Local `ci-job e2e` uses `webkit-1280x800`; `ci-job e2e-full` runs the full matrix.
+- Local `ci-job e2e` uses `webkit-1280x800`; `ci-job e2e-full` runs the full matrix, through
+  `gate-flakes e2e` (this rule, Playwright's own retry off).
   **Until release, a batch runs only the browser specs the gate map links to its changed paths;
   shared code links to every spec.** Unknown paths run everything.
   Full browser and accessibility coverage remains required at release.
-  Scheduled full-matrix execution and failure reporting are owed, not running. `ci-job nightly`
-  does not run the browser matrix.
-  A retry-only pass fails when the local producer sets `--fail-on-flaky-tests`
+  nightly.yml's `browser` job runs the full matrix each night in six shards (below); `ci-job
+  nightly` runs `e2e`, its one project, and not the matrix. Each shard's run summary lists every red case and
+  every flake, by test (file › titles › project), with its class and its re-runs, and names the
+  artifact that holds its evidence; orch copies each onto its test's card. No workflow step writes
+  to the board.
+  A retry-only pass of `ci-job e2e` fails when the local producer sets `--fail-on-flaky-tests`
   (`E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is not a clean first pass.
 - **The recipe does the re-run itself** for `vitest-app` (its unit run, and its real-programs run
   as the step `vitest-real-programs`, whose inventory `gate-run record` reads with the unit run's),
@@ -366,7 +370,14 @@ passes a thread or job count, and the recipe sets none.
   - **A Playwright re-run declares `E2E_PROTOCOL_CAPTURE=1`**, so a re-run that fails
     keeps its browser protocol capture beside its trace (`app/tests/e2e/README.md`). The first
     run declares nothing: the capture costs every test wall time, and a normal gate tier stays
-    off. No hosted full-matrix run supplies this capture.
+    off. The hosted nightly's `browser` job re-runs through this rule, so its re-runs keep the
+    capture too.
+  - **Playwright's own retry is off in every `gate-flakes e2e` run** (`--retries=0`): the configs
+    retry once where `CI` is set, which would run every failure again, not only a timeout.
+  - **The step lists its cases.** A step that ended red or with a flake writes
+    `<run>/<suite>/reds.tsv` (`REDS` in that file): one line per case, with the test, its class
+    (failed not by a timeout, timed out, did not run, or outside any test), its re-runs alone ("never
+    re-run", or "n of 2 passed alone") and the first line of the reason.
   - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
     read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
     (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the
@@ -381,6 +392,9 @@ passes a thread or job count, and the recipe sets none.
     has been closed") is part of the timeout, and so is a `locator.press` or an `expect(...)` the
     budget cut short: one that names, exactly, the same result's own `Test timeout of <n>ms
     exceeded.` (the expect on a line `Error: Test timeout of <n>ms exceeded.`).
+  - **A web-first assertion reads as a timeout.** `expect(locator)…` retries until its own
+    deadline, so one that kept a wrong value also fails with a `Timeout: <n>ms` line, and the list
+    above re-runs it alone like any timeout.
   - **Not a timeout, so never re-run:** a wrong value; a test's own helper that throws its own
     words (`settings-models.spec.ts` "backend readiness timed out after"); `vi.waitFor` ending with
     its callback's last error; a run-level error (a web server that did not start, global setup, a
@@ -504,12 +518,17 @@ and runs only what it selects.
   and which jobs the distinct local checkpoint selects.
 - **Guards that read every tracked file** (`lint`, the phone suite's team-id search) run for any
   change that is not prose. A change to this file runs `gate-tests`: xtask's tests read and run the
-  recipe below. xtask's own suite (`gate-tests`) runs for any change that
-  is neither prose nor front end, since it reads every package's source.
+  recipe below. So does a change to `docs/constitution/architecture.md`, `preamble.md`,
+  `crates.md` or `docs/MVP_EXECUTION_PLAN.md`: xtask's doc-foundation and doc-counts tests hold
+  them to the code. None of these five is prose, so none lands as docs only. xtask's own suite
+  (`gate-tests`) runs for any change that is neither prose nor front end, since it reads every
+  package's source.
 - **Narrowing:** `clippy` and `discovery` build `--workspace --all-features`, and so do the `tests`
   partitions, which then run only the reached packages through a nextest filterset
   (`-E 'package(=a) | package(=b)'`). `doctests` take `-p` for the reached libraries.
-  The app's vitest takes `vitest related` when only app code and tests changed.
+  The app's vitest takes `vitest related` when only app code and tests changed. A script anywhere
+  under `app/tests/`, `e2e/` and `real-app/` too, also runs `app/tests/signal-sites.test.ts`:
+  it reads every script there, and no test imports what it reads.
 - **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
@@ -1032,9 +1051,13 @@ Local properties that need care:
   distinct `ci-job changed` checkpoint must run it when selected. Hosted CI's `dependencies` job
   runs the same scanners on each pull request and once a day, and holds no merge.
   An open advisory needs a dependency fix or a ruled, dated ignore, never a demoted tier.
-- `e2e-full`: the e2e type-check, then the main, quiet-board and stale-list Playwright configs,
-  each run regardless of the others' results, from `app/node_modules/.bin`.
-  With no shard or narrowing override it runs every Chromium and WebKit project.
+- `e2e-full`: `gate-flakes e2e`, which runs what `pnpm test:e2e` runs: the e2e type-check, then
+  the main, quiet-board, stale-list and warm-entry Playwright configs, each run regardless of the
+  others' results, from `app/node_modules/.bin`, under the load-flake rule above. It runs every
+  Chromium and WebKit project. `XTASK_CI_E2E_SHARD=<i>/<n>` runs that Playwright shard of each
+  browser config and the warm-entry configs whole. It needs `CASCADE_SCRATCH_ROOT`, and
+  `GATE_FLAKES` or a build folder for its ledger. It runs by name and in the hosted nightly's
+  `browser` job.
 - `e2e`: the same type-check, then the exact `webkit-1280x800` project (`E2E_PR_PROJECT`).
   No round runs it: it runs by name, in `all`, `release-check` and `ci-job nightly`.
   Check `app/playwright.config.ts` and `xtask/src/ci_job.rs` together before changing its name.
@@ -1090,11 +1113,19 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   nightly's. No one of these jobs runs before an app update.
 - **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
   night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
-  or a pull request. It has six jobs, each on a free standard runner: `docs` (`cargo doc` with
-  warnings denied, the two machine tools left out) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app`,
-  `mac-crates` and `mac-tauri` on `macos-26`. Each job but `docs` and `mac-crates` calls `cargo xtask ci-job
-  <job>`, the entry point a local run uses; `docs` calls `cargo doc` directly until `ci-job docs`
-  is in main. `mac-crates` runs the hosted gate's job of that name for every package of
+  or a pull request. It has eight jobs, each on a free standard runner: `docs` (`cargo doc` with
+  warnings denied, the two machine tools left out), `hook-suites`, `timing`, `browser-build` and
+  `browser` on `ubuntu-24.04`, and `real-app`, `mac-crates` and `mac-tauri` on `macos-26`. Each
+  job but `docs`, `mac-crates` and `browser-build` calls `cargo xtask ci-job <job>`, the entry
+  point a local run uses; `docs` calls `cargo doc` directly. `browser-build` builds the three
+  programs the browser suite starts (`E2E_BINARY_BUILDS` in `xtask/src/ci_job.rs`, the config's own
+  build arguments, which a test holds to that step) once, as an artifact. `browser` runs
+  `ci-job e2e-full` as six Playwright shards side by side (`fail-fast: false`, 90 minutes each),
+  each pinning those programs (`HYLLA_E2E_PREBUILT_DIR`) after installing Chromium and WebKit with
+  their system libraries; it restores the hosted `frontend` job's xtask cache and saves none. Each
+  shard writes its red cases to the run summary and, when it is red or has a flake, uploads its
+  evidence (gate-flakes' reports and ledger, the kept timeout evidence and Playwright's traces) as
+  `browser-evidence-<i>-of-6`, kept one day. `mac-crates` runs the hosted gate's job of that name for every package of
   `gate_map::MAC_PACKAGES`, and is the only job that saves that job's build cache: it builds the
   test programs in a step of their own and saves when that build passed, even when a test then fails.
   `mac-tauri` runs the hosted gate's job of that name (`ci-job tauri-suites`) and saves that
@@ -1112,8 +1143,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   tests ask for are binaries of `hylla-test-support`, a package of its plan with integration
   tests, so its Build step builds them; its commit is recorded and saved when the trim did not
   fail. It holds no merge: a red night is a card. Every job is off while the repository is private, where each runner minute is billed.
-  `cargo xtask ci-job nightly` still runs the other three jobs locally, by hand (it has no docs
-  job yet), and the timer and the run service's job below still exist.
+  `cargo xtask ci-job nightly` still runs its five jobs locally, by hand, and the timer and the run
+  service's job below still exist.
 - **The hosted gate.** `.github/workflows/hosted-gate.yml` runs on each pull request to main, on each
   push to main and on demand, on free standard runners (`ubuntu-24.04`, and `macos-26` for the two
   Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
