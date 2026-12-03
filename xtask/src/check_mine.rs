@@ -8,9 +8,11 @@
 //! [`gate_map::gate_filterset`]) and takes the single checks out of the jobs' own steps
 //! ([`ci_job::job_steps`]), so neither the map nor a job's commands are copied here.
 //!
-//! Light checks run here: in process, or as a plain command. Every heavy one (clippy, nextest, a
-//! vitest run of folders and named test files) goes through the run service client, one at a
-//! time, each under a new key.
+//! Light checks run here: in process, or as a plain command. Every heavy one runs one at a time.
+//! Clippy, nextest and a vitest run of folders and named test files go through the run service
+//! client, each under a new key. Rustdoc goes by route 2, the old two locks, from this process
+//! ([`How::Locked`]): it needs lint's `RUSTDOCFLAGS`, which the service's sealed environment does
+//! not carry.
 //! Each hosted job, or part of one, that this command does not run is one `LEFT` line with the
 //! reason. It never runs the Tauri suites, the real-app, WebDriver or browser suites, a whole vitest
 //! suite, the macOS job as such, mutation, coverage or a whole-workspace round.
@@ -28,6 +30,7 @@ use anyhow::{Context, Result, bail};
 use crate::ci_job::{self, StepView};
 use crate::gate_map::{self, Graph, Packages, Plan, Vitest};
 use crate::{dep_hygiene, doc_counts, doc_foundation, licences, no_fonts};
+use xtask::heavy_run;
 
 /// The run service client, written out as the rules for heavy runs ask.
 pub const HEAVY_CLIENT: &str = "/Volumes/HyllaBuild/heavy-bin/heavy";
@@ -35,6 +38,12 @@ pub const HEAVY_CLIENT: &str = "/Volumes/HyllaBuild/heavy-bin/heavy";
 const RUNS_DIR: &str = "/Volumes/HyllaBuild/heavy-queue/runs";
 const DEFAULT_BASE: &str = "origin/main";
 const FOUNDATION: &str = "hylla-foundation";
+/// The holder name route 2's lock line carries for a check this command runs under the locks.
+const LOCK_HOLDER: &str = "check-mine";
+/// What a check run by route 2 says in its result line.
+const ROUTE_2: &str = "route 2";
+/// How many of a command's last output lines its FAIL line shows.
+const TAIL_LINES: usize = 20;
 /// The client's exit code for a denial: nothing ran.
 const DENIED_EXIT: i32 = 77;
 /// The two hosts the dependency scans fetch from; either unreachable means offline.
@@ -84,6 +93,17 @@ pub enum How {
     Online(Cmd),
     /// Through the run service: the words after `--`.
     Heavy(Vec<String>),
+    /// By route 2, from this process: the words and the env pairs the program gets, run under
+    /// the old two locks as `cargo xtask heavy-run --wait` runs it. For a check that needs an env
+    /// key the run service's sealed environment does not carry.
+    Locked(Vec<String>, Vec<(String, String)>),
+}
+
+impl How {
+    /// Whether it waits for a heavy slot: a builder hears every other verdict first.
+    fn is_heavy(&self) -> bool {
+        matches!(self, How::Heavy(_) | How::Locked(..))
+    }
 }
 
 pub struct Check {
@@ -214,6 +234,20 @@ pub fn clippy_argv(names: &[String]) -> Vec<String> {
     a
 }
 
+/// The service's words for a rustdoc run over `names`, with every feature as lint's whole-workspace
+/// rustdoc check builds them.
+pub fn rustdoc_argv(names: &[String]) -> Vec<String> {
+    let mut a = words(&["cargo", "doc", "--locked"]);
+    a.extend(dash_p(names));
+    a.extend(words(&["--all-features", "--no-deps"]));
+    a
+}
+
+/// The env lint's rustdoc check runs under, so a run here fails on what fails there.
+pub fn rustdoc_env() -> Vec<(String, String)> {
+    vec![("RUSTDOCFLAGS".to_owned(), ci_job::RUSTDOC_FLAGS.to_owned())]
+}
+
 /// The service's words for one nextest run of `names`, under the gate's own filter, built with
 /// every feature as the hosted test archive is.
 pub fn nextest_argv(names: &[String]) -> Vec<String> {
@@ -293,6 +327,7 @@ pub fn derive(
         .iter()
         .any(|c| c.ends_with(".rs") || is_cargo_input(c));
     let cargo_changed = changed.iter().any(|c| is_cargo_input(c));
+    let mut rustdoc: Option<Check> = None;
     if on("lint") {
         for (label, view) in ci_job::job_steps("lint", root) {
             if first_labels.contains(&label) {
@@ -355,15 +390,20 @@ pub fn derive(
                 name: "clippy".to_owned(),
                 how: How::Heavy(clippy_argv(clippy)),
             });
+            rustdoc = Some(Check {
+                name: "rustdoc".to_owned(),
+                how: How::Locked(rustdoc_argv(clippy), rustdoc_env()),
+            });
         }
         let mut parts: Vec<&str> = Vec::new();
         if let Some(why) = &everything {
-            parts.push(if clippy.is_empty() {
-                "clippy of every workspace package"
+            if clippy.is_empty() {
+                parts.push("clippy of every workspace package");
+                parts.push("the workspace rustdoc check");
             } else {
-                "clippy of every other workspace package"
-            });
-            parts.push("the workspace rustdoc check");
+                parts.push("clippy of every other workspace package");
+                parts.push("rustdoc of every other workspace package");
+            }
             leave(
                 &mut left,
                 "lint",
@@ -378,8 +418,10 @@ pub fn derive(
                     parts.push(
                         "the workspace clippy, which the change reaches through no one package",
                     );
+                    parts.push("the workspace rustdoc check");
+                } else {
+                    parts.push("rustdoc of every other workspace package");
                 }
-                parts.push("the workspace rustdoc check");
             }
             leave(
                 &mut left,
@@ -433,6 +475,9 @@ pub fn derive(
             );
         }
     }
+
+    // After the tests: under --fail-fast a rustdoc fault never hides their verdict.
+    checks.extend(rustdoc);
 
     if everything.is_some()
         || changed.iter().any(|c| {
@@ -618,7 +663,8 @@ pub fn derive(
         leave(
             &mut left,
             "tauri-suites",
-            "the two Tauri crates' clippy and tests: GitHub's macOS runner runs them (mac-tauri)"
+            "the two Tauri crates' clippy and tests: GitHub's macOS runner runs them (mac-tauri); \
+             their rustdoc: only the nightly's docs job builds it"
                 .to_owned(),
         );
     }
@@ -640,10 +686,10 @@ pub fn derive(
             );
         }
     }
-    if checks
-        .iter()
-        .any(|c| matches!(&c.how, How::Heavy(argv) if argv.first().is_some_and(|w| w == "cargo")))
-    {
+    if checks.iter().any(|c| {
+        matches!(&c.how, How::Heavy(argv) | How::Locked(argv, _)
+            if argv.first().is_some_and(|w| w == "cargo"))
+    }) {
         leave(
             &mut left,
             "workspace-features",
@@ -653,7 +699,7 @@ pub fn derive(
         );
     }
     // Light first: a builder hears the cheap verdicts before the queue.
-    checks.sort_by_key(|c| matches!(c.how, How::Heavy(_)));
+    checks.sort_by_key(|c| c.how.is_heavy());
     Derived {
         everything,
         checks,
@@ -770,6 +816,16 @@ pub fn command_line(root: &Path, check: &Check, key: &str) -> String {
             root.display(),
             shell_words(argv)
         ),
+        How::Locked(argv, env) => {
+            let mut line = words(&["cargo", "xtask", "heavy-run", "--holder", LOCK_HOLDER]);
+            line.extend(words(&["--wait", "--"]));
+            if !env.is_empty() {
+                line.push("env".to_owned());
+                line.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
+            }
+            line.extend(argv.iter().cloned());
+            format!("{ROUTE_2}: {}", shell_words(&line))
+        }
     }
 }
 
@@ -785,6 +841,15 @@ pub trait Edge {
         key: &str,
         argv: &[String],
     ) -> Result<(Option<i32>, Vec<String>)>;
+    /// `argv` with `env` added, in `root`, under one of the lock slots `dirs` (route 2), waiting
+    /// for a free one: its exit code and the end of its output.
+    fn locked(
+        &mut self,
+        root: &Path,
+        dirs: &[PathBuf],
+        env: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(i32, String)>;
     /// `cmd` here: whether it passed and the end of its output. `Err` when it could not start.
     fn light(&mut self, cmd: &Cmd) -> std::io::Result<(bool, String)>;
     /// An in-process check.
@@ -831,6 +896,38 @@ impl Edge for Real {
         Ok((status.code(), lines))
     }
 
+    fn locked(
+        &mut self,
+        root: &Path,
+        dirs: &[PathBuf],
+        env: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(i32, String)> {
+        let (reader, writer) = std::io::pipe().context("making the route 2 run's output pipe")?;
+        let setup = heavy_run::Setup {
+            cwd: Some(root.to_path_buf()),
+            env: env.to_vec(),
+            output: Some(writer),
+        };
+        std::thread::scope(|s| {
+            let run = s.spawn(move || heavy_run::run_waiting(dirs, LOCK_HOLDER, argv, setup));
+            // The pipe is read to its end while the run goes on, so a full pipe never stops it.
+            let mut tail: Vec<String> = Vec::new();
+            for line in BufReader::new(reader).split(b'\n').map_while(Result::ok) {
+                let line = String::from_utf8_lossy(&line).into_owned();
+                eprintln!("    {line}");
+                tail.push(line);
+                if tail.len() > TAIL_LINES {
+                    tail.remove(0);
+                }
+            }
+            let code = run
+                .join()
+                .map_err(|_| anyhow::anyhow!("the route 2 run panicked"))??;
+            Ok((code, tail.join("\n")))
+        })
+    }
+
     fn light(&mut self, cmd: &Cmd) -> std::io::Result<(bool, String)> {
         let out = Command::new(&cmd.program)
             .args(&cmd.args)
@@ -840,7 +937,7 @@ impl Edge for Real {
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         let lines: Vec<&str> = text.lines().collect();
-        let tail = lines[lines.len().saturating_sub(20)..].join("\n");
+        let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
         Ok((out.status.success(), tail))
     }
 
@@ -1006,6 +1103,25 @@ fn run_one(
                 Err(e) => Outcome::Fail(format!("cannot start it: {e}"), Vec::new()),
             }
         }
+        How::Locked(argv, env) => match heavy_run::lock_dirs(root) {
+            Err(e) => Outcome::Fail(format!("{ROUTE_2}: {e:#}"), Vec::new()),
+            Ok(dirs) => match edge.locked(root, &dirs, env, argv) {
+                Err(e) => Outcome::Fail(format!("{ROUTE_2}: {e:#}"), Vec::new()),
+                Ok((0, _)) => Outcome::Pass(format!("{ROUTE_2}, under the old two locks")),
+                Ok((heavy_run::STUCK, _)) => Outcome::Fail(
+                    format!(
+                        "{ROUTE_2}: the wait for a lock slot gave up (exit {}); the heavy-run \
+                         lines above name each way out",
+                        heavy_run::STUCK
+                    ),
+                    Vec::new(),
+                ),
+                Ok((code, tail)) => Outcome::Fail(
+                    format!("{ROUTE_2}: exit {code}"),
+                    tail.lines().map(str::to_owned).collect(),
+                ),
+            },
+        },
         How::Heavy(argv) => match edge.heavy(root, key, argv) {
             Err(e) => Outcome::Fail(format!("{e:#}"), Vec::new()),
             Ok((exit, lines)) => match parse_service(exit, &lines) {
@@ -1372,7 +1488,7 @@ mod tests {
             .iter()
             .find(|c| c.name == name)
             .and_then(|c| match &c.how {
-                How::Heavy(argv) => Some(argv.as_slice()),
+                How::Heavy(argv) | How::Locked(argv, _) => Some(argv.as_slice()),
                 _ => None,
             })
     }
@@ -1469,6 +1585,20 @@ mod tests {
                         "--no-fail-fast",
                     ],
                 ),
+                (
+                    "rustdoc",
+                    &[
+                        "cargo",
+                        "doc",
+                        "--locked",
+                        "-p",
+                        "a",
+                        "-p",
+                        "b",
+                        "--all-features",
+                        "--no-deps",
+                    ],
+                ),
             ],
             light: &[(
                 "lint-team-id",
@@ -1524,6 +1654,18 @@ mod tests {
                         "-E",
                         "(package(=a) | package(=xtask)) & not group(=timing)",
                         "--no-fail-fast",
+                    ],
+                ),
+                (
+                    "rustdoc",
+                    &[
+                        "cargo",
+                        "doc",
+                        "--locked",
+                        "-p",
+                        "a",
+                        "--all-features",
+                        "--no-deps",
                     ],
                 ),
             ],
@@ -1630,6 +1772,18 @@ mod tests {
                         "--no-fail-fast",
                     ],
                 ),
+                (
+                    "rustdoc",
+                    &[
+                        "cargo",
+                        "doc",
+                        "--locked",
+                        "-p",
+                        "xtask",
+                        "--all-features",
+                        "--no-deps",
+                    ],
+                ),
             ],
             light: &[],
             left: &[
@@ -1690,6 +1844,20 @@ mod tests {
                         "--no-fail-fast",
                     ],
                 ),
+                (
+                    "rustdoc",
+                    &[
+                        "cargo",
+                        "doc",
+                        "--locked",
+                        "-p",
+                        "a",
+                        "-p",
+                        "b",
+                        "--all-features",
+                        "--no-deps",
+                    ],
+                ),
             ],
             light: &[],
             left: &["lint", "frontend-unit", "workspace-features", "linux-only"],
@@ -1739,7 +1907,7 @@ mod tests {
             let heavy: Vec<&str> = d
                 .checks
                 .iter()
-                .filter(|c| matches!(c.how, How::Heavy(_)))
+                .filter(|c| c.how.is_heavy())
                 .map(|c| c.name.as_str())
                 .collect();
             let want: Vec<&str> = case.heavy.iter().map(|(n, _)| *n).collect();
@@ -1755,12 +1923,9 @@ mod tests {
             let want: BTreeSet<&str> = case.left.iter().copied().collect();
             assert_eq!(left, want, "{what}: {:?}", d.left);
             // A builder hears the light verdicts before the queue.
-            let first_heavy = d.checks.iter().position(|c| matches!(c.how, How::Heavy(_)));
+            let first_heavy = d.checks.iter().position(|c| c.how.is_heavy());
             if let Some(i) = first_heavy {
-                assert!(
-                    d.checks[i..].iter().all(|c| matches!(c.how, How::Heavy(_))),
-                    "{what}"
-                );
+                assert!(d.checks[i..].iter().all(|c| c.how.is_heavy()), "{what}");
             }
         }
     }
@@ -1769,7 +1934,7 @@ mod tests {
     fn the_whole_gate_never_becomes_a_workspace_run_here() {
         let d = derived(&["xtask/src/gate_map.rs"], None);
         for c in &d.checks {
-            if let How::Heavy(argv) = &c.how {
+            if let How::Heavy(argv) | How::Locked(argv, _) = &c.how {
                 assert!(
                     !argv.iter().any(|a| a == "--workspace"),
                     "{}: {argv:?}",
@@ -1783,6 +1948,51 @@ mod tests {
             .find(|(j, _)| j == "test")
             .expect("test is left");
         assert!(why.contains("every other workspace package"), "{why}");
+    }
+
+    #[test]
+    fn rustdoc_runs_on_the_clippy_set_and_lint_leaves_only_the_other_packages_docs() {
+        let cases: [(&str, &[&str], &str); 3] = [
+            (
+                "a leaf crate",
+                &["crates/a/src/lib.rs"],
+                "rustdoc of every other workspace package",
+            ),
+            (
+                "an xtask gate file",
+                &["xtask/src/gate_map.rs"],
+                "rustdoc of every other workspace package",
+            ),
+            (
+                "a root lock change",
+                &["Cargo.lock"],
+                "rustdoc of every other workspace package",
+            ),
+        ];
+        for (what, changed, left_words) in cases {
+            let lock: Option<&[&str]> = (changed == ["Cargo.lock"]).then_some(&["a"]);
+            let d = derived(changed, lock);
+            let packages = |name: &str| -> Vec<String> {
+                let argv = heavy_of(&d, name).unwrap_or_else(|| panic!("{what}: no {name}"));
+                argv.windows(2)
+                    .filter(|w| w[0] == "-p")
+                    .map(|w| w[1].clone())
+                    .collect()
+            };
+            assert_eq!(packages("rustdoc"), packages("clippy"), "{what}");
+            let (_, why) = d
+                .left
+                .iter()
+                .find(|(j, _)| j == "lint")
+                .unwrap_or_else(|| panic!("{what}: lint is not left"));
+            assert!(why.contains(left_words), "{what}: {why}");
+            assert!(
+                !why.contains("the workspace rustdoc check"),
+                "{what}: {why}"
+            );
+        }
+        let d = derived(&["docs/notes.md"], None);
+        assert!(heavy_of(&d, "rustdoc").is_none(), "docs only: no rustdoc");
     }
 
     #[test]
@@ -1803,6 +2013,14 @@ mod tests {
             "/Volumes/HyllaBuild/heavy-bin/heavy run --key cm-tests-s1 --checkout /lane -- \
              cargo nextest run --locked --all-features -p a -p b -p xtask \
              -E '(package(=a) | package(=b) | package(=xtask)) & not group(=timing)' --no-fail-fast"
+        );
+        assert_eq!(
+            line("rustdoc"),
+            format!(
+                "route 2: cargo xtask heavy-run --holder check-mine --wait -- env \
+                 'RUSTDOCFLAGS={}' cargo doc --locked -p a -p b --all-features --no-deps",
+                ci_job::RUSTDOC_FLAGS
+            )
         );
     }
 
@@ -1883,6 +2101,8 @@ mod tests {
         ready: bool,
         online: bool,
         answers: Vec<(Option<i32>, Vec<String>)>,
+        /// The route 2 runs' answers, in order: the exit code and the output.
+        locked_answers: Vec<(i32, String)>,
         failing: Vec<&'static str>,
         /// Programs that are not installed: starting one fails as not found.
         missing: Vec<&'static str>,
@@ -1902,6 +2122,23 @@ mod tests {
         ) -> Result<(Option<i32>, Vec<String>)> {
             self.calls.push(format!("heavy {key} {}", argv.join(" ")));
             Ok(self.answers.remove(0))
+        }
+        fn locked(
+            &mut self,
+            root: &Path,
+            dirs: &[PathBuf],
+            env: &[(String, String)],
+            argv: &[String],
+        ) -> Result<(i32, String)> {
+            let dirs: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+            let env: String = env.iter().map(|(k, v)| format!("{k}={v} ")).collect();
+            self.calls.push(format!(
+                "locked {} {} {env}{}",
+                root.display(),
+                dirs.join(","),
+                argv.join(" ")
+            ));
+            Ok(self.locked_answers.remove(0))
         }
         fn light(&mut self, cmd: &Cmd) -> std::io::Result<(bool, String)> {
             self.calls.push(format!("light {}", cmd.args.join(" ")));
@@ -2033,6 +2270,187 @@ mod tests {
             "{out}"
         );
         assert_eq!(fake.calls.len(), 2, "one call per check: {:?}", fake.calls);
+    }
+
+    /// The rustdoc check of a change to the leaf crate `a`.
+    fn rustdoc_only() -> Derived {
+        let d = derived(&["crates/a/src/lib.rs"], None);
+        let rustdoc = d
+            .checks
+            .into_iter()
+            .find(|c| c.name == "rustdoc")
+            .expect("a leaf crate gets rustdoc");
+        Derived {
+            everything: None,
+            checks: vec![rustdoc],
+            left: Vec::new(),
+        }
+    }
+
+    /// A checkout whose `.hylla/heavy-run.toml` names the checkout itself as the lock root, or
+    /// that has none.
+    fn checkout(with_lock_root: bool) -> tempfile::TempDir {
+        let d = tempfile::tempdir().expect("a temporary checkout");
+        if with_lock_root {
+            let root = d.path().display().to_string();
+            std::fs::create_dir(d.path().join(".hylla")).expect(".hylla");
+            std::fs::write(
+                d.path().join(heavy_run::ROOT_FILE),
+                format!("lock_root = {root:?}\n"),
+            )
+            .expect("heavy-run.toml");
+        }
+        d
+    }
+
+    fn ran_in(fake: &mut Fake, d: &Derived, root: &Path) -> (i32, String) {
+        let mut out = Vec::new();
+        let code = execute(fake, root, d, "s1", false, &mut out).expect("ran");
+        (code, String::from_utf8(out).expect("utf-8"))
+    }
+
+    const RUSTDOC_A_B: &str = "cargo doc --locked -p a -p b --all-features --no-deps";
+
+    #[test]
+    fn rustdoc_goes_by_route_2_with_lints_flags_and_clippy_and_tests_by_the_service() {
+        let d = derived(&["crates/a/src/lib.rs"], None);
+        let how = |name: &str| {
+            &d.checks
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no {name}"))
+                .how
+        };
+        match how("rustdoc") {
+            How::Locked(argv, env) => {
+                assert_eq!(argv.join(" "), RUSTDOC_A_B);
+                assert_eq!(
+                    env,
+                    &[("RUSTDOCFLAGS".to_owned(), ci_job::RUSTDOC_FLAGS.to_owned())]
+                );
+            }
+            _ => panic!("rustdoc is not a route 2 check"),
+        }
+        for name in ["clippy", "tests"] {
+            assert!(
+                matches!(how(name), How::Heavy(_)),
+                "{name} goes through the run service"
+            );
+        }
+        let names: Vec<&str> = d.checks.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names[names.len() - 2..], ["tests", "rustdoc"], "{names:?}");
+    }
+
+    #[test]
+    fn a_route_2_run_ends_as_its_line_says() {
+        let flags = ci_job::RUSTDOC_FLAGS;
+        // (what, a heavy-run.toml, the run's exit code and output, the head of the output)
+        let cases: [(&str, bool, (i32, &str), &str); 4] = [
+            (
+                "a clean doc run",
+                true,
+                (0, "Documenting a"),
+                "PASS rustdoc  0s  route 2, under the old two locks\n",
+            ),
+            (
+                "a doc run that fails",
+                true,
+                (
+                    101,
+                    "Documenting a\nerror: unresolved link to `Nope`\nerror: could not document `a`",
+                ),
+                "FAIL rustdoc  0s  route 2: exit 101\n    Documenting a\n    error: unresolved \
+                 link to `Nope`\n    error: could not document `a`\n",
+            ),
+            (
+                "a wait for a slot that gave up",
+                true,
+                (heavy_run::STUCK, ""),
+                "FAIL rustdoc  0s  route 2: the wait for a lock slot gave up (exit 69); the \
+                 heavy-run lines above name each way out\n",
+            ),
+            (
+                "no heavy-run.toml",
+                false,
+                (0, ""),
+                "FAIL rustdoc  0s  route 2: heavy-run refuses and runs nothing: ",
+            ),
+        ];
+        for (what, with_lock_root, answer, head) in cases {
+            let lane = checkout(with_lock_root);
+            let mut fake = Fake {
+                ready: true,
+                locked_answers: vec![(answer.0, answer.1.to_owned())],
+                ..Fake::default()
+            };
+            let (code, out) = ran_in(&mut fake, &rustdoc_only(), lane.path());
+            assert_eq!(
+                code,
+                i32::from(answer.0 != 0 || !with_lock_root),
+                "{what}: {out}"
+            );
+            assert!(out.starts_with(head), "{what}: {out}");
+            if with_lock_root {
+                let slots = heavy_run::LOCK_DIRS
+                    .map(|n| lane.path().join(n).display().to_string())
+                    .join(",");
+                assert_eq!(
+                    fake.calls,
+                    [format!(
+                        "locked {} {slots} RUSTDOCFLAGS={flags} {RUSTDOC_A_B}",
+                        lane.path().display()
+                    )],
+                    "{what}"
+                );
+            } else {
+                assert!(
+                    out.contains(".hylla/heavy-run.toml is missing"),
+                    "{what}: {out}"
+                );
+                assert!(
+                    fake.calls.is_empty(),
+                    "{what}: nothing ran: {:?}",
+                    fake.calls
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clippy_and_tests_go_to_the_service_and_rustdoc_to_the_locks_after_them() {
+        let lane = checkout(true);
+        let d = derived(&["crates/a/src/lib.rs"], None);
+        let mut fake = Fake {
+            ready: true,
+            answers: vec![
+                (Some(0), strings(&["heavy: r1 ok exit 0"])),
+                (Some(0), strings(&["heavy: r2 ok exit 0"])),
+            ],
+            locked_answers: vec![(0, String::new())],
+            ..Fake::default()
+        };
+        let (code, out) = ran_in(&mut fake, &d, lane.path());
+        assert_eq!(code, 0, "{out}");
+        let heavy: Vec<&str> = fake
+            .calls
+            .iter()
+            .filter(|c| !c.starts_with("light") && *c != "task")
+            .map(|c| c.split_whitespace().take(2).collect::<Vec<_>>())
+            .map(|w| match w[0] {
+                "heavy" => w[1],
+                _ => w[0],
+            })
+            .collect();
+        assert_eq!(
+            heavy,
+            ["cm-clippy-s1", "cm-tests-s1", "locked"],
+            "{:?}",
+            fake.calls
+        );
+        assert!(
+            out.contains("PASS rustdoc  0s  route 2, under the old two locks\n"),
+            "{out}"
+        );
     }
 
     #[test]
