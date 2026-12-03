@@ -8299,7 +8299,12 @@ mod tests {
                 timed.path.as_str(),
                 timed.request.as_str()
             ),
-            ("rust", "rust-analyzer", "src/lib.rs", "the readiness probe")
+            (
+                "rust",
+                "rust-analyzer",
+                "src/lib.rs",
+                "the readiness probe at `assist` at src/lib.rs:4:5"
+            )
         );
         assert_eq!(
             (timed.bound, timed.after),
@@ -8886,15 +8891,15 @@ mod tests {
             (
                 timed.language.as_str(),
                 timed.command.as_str(),
-                timed.path.as_str(),
-                timed.request.as_str()
+                timed.path.as_str()
             ),
-            (
-                "rust",
-                scripted_server_program().as_str(),
-                "lib.rs",
-                "the readiness probe"
-            )
+            ("rust", scripted_server_program().as_str(), "lib.rs")
+        );
+        assert!(
+            timed.request.starts_with("the readiness probe at `")
+                && timed.request.contains(" at lib.rs:"),
+            "the refusal does not name the place it probed: {}",
+            timed.request
         );
         assert_eq!(
             (timed.bound, timed.after),

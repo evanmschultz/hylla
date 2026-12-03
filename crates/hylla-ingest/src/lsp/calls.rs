@@ -133,12 +133,12 @@ impl std::fmt::Display for Meaning<'_> {
                  same branch, so a later ingest loads faster.",
             ),
             "ready_deadline_ms" => f.write_str(
-                "The server never showed that it had loaded a project holding this file: no name \
-                 used there was followed out of the file, or its ready signal never held. Most \
-                 often the file belongs to a project the server was not told to load, such as a \
-                 workspace nested below the ingest root that is not among the server's linked \
-                 projects (`hylla lsp list` shows the declaration); waiting longer does not cure \
-                 that.",
+                "The server never showed that it had loaded a project holding this file: none of \
+                 the probed places led out of its file within the bound. Most often the names \
+                 probed there come from code the server cannot find, such as a package that is \
+                 not installed or a runtime whose type definitions it lacks, or from a project \
+                 it was not told to load (`hylla lsp list` shows the declaration); waiting \
+                 longer does not cure that.",
             ),
             _ => f.write_str(
                 "The server is running but did not answer this request. It may still be \
@@ -652,6 +652,7 @@ fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
     move |source| NotReady {
         path: path.to_owned(),
         source: Box::new(source),
+        probed: Vec::new(),
     }
 }
 
@@ -776,7 +777,21 @@ fn refusal_with_hint(
     own: Option<crate::lsp::detect::QueryBounds>,
     root: &Utf8Path,
 ) -> CallEdgeError {
-    let NotReady { path, source } = failed;
+    let NotReady {
+        path,
+        source,
+        probed,
+    } = failed;
+    // A readiness probe names every place it asked at, so a reader sees
+    // which names never led out of their files.
+    let probe = if probed.is_empty() {
+        "the readiness probe".to_owned()
+    } else {
+        format!(
+            "the readiness probe at {}",
+            crate::lsp::ready::places(&probed)
+        )
+    };
     let (path, source) = match *source {
         LspError::BatchStopped { cause, .. } => (cause_file(root, &cause).unwrap_or(path), cause),
         source => (path, Box::new(source)),
@@ -824,21 +839,13 @@ fn refusal_with_hint(
         // half ran out decides what the refusal says: a signal that never held
         // is a server still loading, a probe that never resolved one that
         // loaded something else.
-        LspError::ReadySignalDeadline { after, .. } => Some((
-            "the readiness probe".to_owned(),
-            "ready_deadline_ms",
-            after,
-            None,
-            true,
-        )),
+        LspError::ReadySignalDeadline { after, .. } => {
+            Some((probe, "ready_deadline_ms", after, None, true))
+        }
         LspError::ReadyProbeDeadline { after, .. }
-        | LspError::ReadyProbesDeadline { after, .. } => Some((
-            "the readiness probe".to_owned(),
-            "ready_deadline_ms",
-            after,
-            None,
-            false,
-        )),
+        | LspError::ReadyProbesDeadline { after, .. } => {
+            Some((probe, "ready_deadline_ms", after, None, false))
+        }
         // A single unanswered call is retried by bage and only ever surfaces
         // as this deadline.
         LspError::QueryDeadline { method, after, .. } => Some((
@@ -1689,6 +1696,7 @@ class K {
                 latest: Some(Box::new(serde_json::json!({"quiescent": false}))),
                 withdrawals: 3,
             }),
+            probed: Vec::new(),
         }
     }
 
@@ -1790,6 +1798,7 @@ class K {
                 after: Duration::from_secs(300),
                 last: "no response".to_owned(),
             }),
+            probed: Vec::new(),
         };
         let refused = refusal_with_hint(
             "rust",
@@ -1843,6 +1852,7 @@ class K {
                 after: Duration::from_secs(120),
                 stderr: bage::lsp::StderrTail::default(),
             }),
+            probed: Vec::new(),
         };
         let loading = refusal_with_hint(
             "rust",
@@ -1893,6 +1903,7 @@ class K {
                     NotReady {
                         path: Utf8PathBuf::from(path),
                         source: Box::new(source),
+                        probed: Vec::new(),
                     },
                     Duration::from_secs(120),
                     bounds,
@@ -2015,6 +2026,83 @@ class K {
         }
     }
 
+    /// A readiness gate that ran out its bound names each place it asked at,
+    /// with the name there, and says none led out of its file; it names no
+    /// cause it did not detect, such as a nested workspace.
+    #[test]
+    fn a_readiness_refusal_names_the_places_it_asked_at() {
+        let place = |path: &str, line, character, name: &str| crate::lsp::ready::Probed {
+            path: Utf8PathBuf::from(path),
+            line,
+            character,
+            name: name.to_owned(),
+        };
+        let tried = |path: &str| bage::lsp::ProbeTried {
+            path: format!("/root/{path}"),
+            line: 3,
+            character: 9,
+            last: bage::lsp::ProbeAnswer::Empty,
+        };
+        let cases = [
+            (
+                "uses of imported names",
+                LspError::ReadyProbesDeadline {
+                    probes: vec![tried("web/run.mjs"), tried("web/counter.ts")],
+                    after: Duration::from_secs(120),
+                    stderr: bage::lsp::StderrTail::default(),
+                },
+                vec![
+                    place("web/run.mjs", 3, 9, "spawn"),
+                    place("web/counter.ts", 3, 9, "twice"),
+                ],
+                "the readiness probe at `spawn` at web/run.mjs:4:10, `twice` at web/counter.ts:4:10",
+            ),
+            (
+                "a declaration's own name",
+                LspError::ReadyProbeDeadline {
+                    path: "/root/src/lib.rs".to_owned(),
+                    line: 3,
+                    character: 9,
+                    after: Duration::from_secs(120),
+                    last: bage::lsp::ProbeAnswer::Empty,
+                    stderr: bage::lsp::StderrTail::default(),
+                },
+                vec![place("src/lib.rs", 3, 9, "run")],
+                "the readiness probe at `run` at src/lib.rs:4:10",
+            ),
+        ];
+        for (name, source, probed, request) in cases {
+            let refused = refusal_with_hint(
+                "javascript",
+                "tsserver",
+                None,
+                NotReady {
+                    path: probed[0].path.clone(),
+                    source: Box::new(source),
+                    probed,
+                },
+                Duration::from_secs(120),
+                None,
+                Utf8Path::new("/root"),
+            );
+            let CallEdgeError::TimedOut(timed) = &refused else {
+                panic!("{name}: expected the time-bound refusal, got {refused:?}");
+            };
+            assert_eq!(timed.request, request, "{name}");
+            let told = refused.to_string();
+            for needle in [
+                request,
+                "none of the probed places led out of its file within the bound",
+            ] {
+                assert!(
+                    told.contains(needle),
+                    "{name}: missing {needle:?} in {told}"
+                );
+            }
+            assert!(!told.contains("nested below"), "{name}: {told}");
+        }
+    }
+
     /// A ready server's refusal of a call question fails the pass naming the
     /// file and the server's own words, never as a timeout.
     #[test]
@@ -2030,6 +2118,7 @@ class K {
                     code: Some(0),
                     message: "X is not a function".to_owned(),
                 }),
+                probed: Vec::new(),
             },
             Duration::from_secs(120),
             None,
@@ -2125,6 +2214,7 @@ class K {
             NotReady {
                 path: Utf8PathBuf::from("lib.rs"),
                 source: Box::new(failure),
+                probed: Vec::new(),
             },
             Duration::from_secs(5),
             None,
