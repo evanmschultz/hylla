@@ -548,7 +548,10 @@ pub fn try_release(app: &impl Release, identifier: &str, attempt: u32) -> Step {
         Ok(()) => return Step::Released(true),
         Err(e) => e,
     };
-    let answered = matches!(failed, ReleaseError::Native(_) | ReleaseError::NotRegular(_));
+    let answered = matches!(
+        failed,
+        ReleaseError::Native(_) | ReleaseError::NotRegular(_)
+    );
     if !answered || !app.read_back().is_ok_and(|read| read.policy != 0) {
         return Step::Failed(failed);
     }
@@ -1250,7 +1253,10 @@ mod tests {
             ..Held::default()
         };
         let (outcome, tries) = release(&app, LANE);
-        assert!(matches!(outcome, Err(ReleaseError::Runtime(_))), "{outcome:?}");
+        assert!(
+            matches!(outcome, Err(ReleaseError::Runtime(_))),
+            "{outcome:?}"
+        );
         assert_eq!(tries, 1);
     }
 
@@ -1267,7 +1273,10 @@ mod tests {
         run(&turns).expect("setup goes on while the later tries run");
         assert_eq!(turns.tries.get(), 2, "the main loop is gone");
         assert_eq!(turns.waits.get(), 3, "a wait before each post");
-        assert!(turns.ended.borrow().is_empty(), "a gone main loop ends nothing");
+        assert!(
+            turns.ended.borrow().is_empty(),
+            "a gone main loop ends nothing"
+        );
         assert_eq!(gone.positions.borrow().len(), 3);
 
         let lasting = Held::default();
@@ -1282,7 +1291,10 @@ mod tests {
             ),
         ]);
         let (outcome, tries) = release(&lasting, LANE);
-        assert!(matches!(outcome, Err(ReleaseError::NotRegular(_))), "{outcome:?}");
+        assert!(
+            matches!(outcome, Err(ReleaseError::NotRegular(_))),
+            "{outcome:?}"
+        );
         assert_eq!(tries, 2);
     }
 
