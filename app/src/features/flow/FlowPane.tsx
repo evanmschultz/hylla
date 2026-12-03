@@ -135,6 +135,13 @@ export const DRAWING_KEPT_WORDS = "the last drawing stays shown.";
 /** The name of the line that says a later read failed. */
 export const FLOW_OLD = "Latest flow unavailable";
 
+/** A way in to the selected box from outside the drawing: `run` goes in to
+ * `id` exactly as a double click on its box does. */
+export interface GoIn {
+  readonly id: string;
+  readonly run: () => void;
+}
+
 export function FlowPane({
   flow,
   words,
@@ -147,6 +154,7 @@ export function FlowPane({
   selected,
   choices,
   room = null,
+  onGoInChange,
 }: {
   readonly flow: FlowState;
   readonly words: FlowPaneWords;
@@ -170,6 +178,9 @@ export function FlowPane({
   /** The room the caller gives a panel beside the pane, by a name of its
    * own, or null when it has none. */
   readonly room?: string | null;
+  /** Told the way in to the selected box, or null when no box is selected
+   * or the selected box is the one the flow is already in. */
+  readonly onGoInChange?: (goIn: GoIn | null) => void;
 }): ReactElement {
   const [layouter] = useState(() => createLevelLayoutClient());
   useEffect(() => () => layouter.dispose(), [layouter]);
@@ -438,6 +449,29 @@ export function FlowPane({
     if (step.pick.selected !== was) onSelect?.(step.pick.selected);
     if (step.open !== null) onOpen(step.open);
   };
+  // A way in from outside is the double click itself, so the two never part.
+  const actRef = useRef(act);
+  actRef.current = act;
+  const goInId =
+    input !== null &&
+    links !== null &&
+    pick.selected !== null &&
+    pick.selected !== input.focus &&
+    links.at.has(pick.selected)
+      ? pick.selected
+      : null;
+  useEffect(() => {
+    if (onGoInChange === undefined) return;
+    onGoInChange(
+      goInId === null
+        ? null
+        : {
+            id: goInId,
+            run: () => actRef.current({ kind: "double", id: goInId }),
+          },
+    );
+    return () => onGoInChange(null);
+  }, [goInId, onGoInChange]);
   // The failure line is built here, so new words for it lay nothing out again.
   const status =
     flow.state !== "ready"

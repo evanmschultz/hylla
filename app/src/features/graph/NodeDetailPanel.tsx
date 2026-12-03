@@ -26,6 +26,8 @@
  * box and the chain are both in view. The wide box already sits at the right
  * from the top. In the flow layout the map is not drawn, so the panel shows
  * no Pin, no fold and no map pin of its own: the flow keeps its own pin.
+ * There it offers Go in for a box the flow can go in to: the flow's own
+ * double click, for a finger, which has none, and for anyone else.
  *
  * The list of next steps (several nodes one edge away, see `stage.ts`) opens
  * at the top of the panel. Esc, Enter and the arrows belong to the canvas's
@@ -42,6 +44,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
+import type { GoIn } from "@/features/flow/FlowPane";
 import {
   createHyllaClient,
   type Edge,
@@ -192,7 +195,11 @@ export interface NodeDetailPanelProps {
   returnFocusTo?: () => HTMLElement | null;
   /** The flow layout is shown: the map's Pin and fold act on nothing there. */
   flow?: boolean;
+  /** The flow's way in to its selected box; null or left out, none. */
+  goIn?: GoIn | null;
 }
+
+export type { GoIn };
 
 /** The name a node is titled by: `name`, or with no name the last part of
  * its id, so a title is never empty. */
@@ -228,6 +235,7 @@ export function NodeDetailPanel({
   sheetRef,
   returnFocusTo,
   flow = false,
+  goIn = null,
 }: NodeDetailPanelProps): React.ReactElement | null {
   const selection = useGraphStore((s) => s.selection);
   const scope = useGraphStore((s) => s.scope);
@@ -429,6 +437,24 @@ export function NodeDetailPanel({
         Open source
       </Button>
     );
+  // Offered only for the node shown, so a stale offer never goes elsewhere.
+  // It goes away once the flow is in the node, so focus goes to the flow, as
+  // after a double click.
+  const goInButton = flow && goIn !== null && goIn.id === selection && (
+    <Button
+      type="button"
+      variant="outline"
+      size={touch ? "touch" : "sm"}
+      onClick={() => {
+        goIn.run();
+        returnFocusRef.current?.()?.focus({ preventScroll: true });
+      }}
+      className={touchClass(touch)}
+      data-testid="node-detail-go-in"
+    >
+      Go in
+    </Button>
+  );
   const notes = (
     <>
       {pinned && (
@@ -494,6 +520,7 @@ export function NodeDetailPanel({
               {shown ? shortKind(shown.node.core.kind) : ""}
             </span>
             {pinButton}
+            {goInButton}
             {sourceButton}
             {closeButton}
           </div>
@@ -524,6 +551,7 @@ export function NodeDetailPanel({
           <div className="flex flex-wrap gap-2">
             {pinButton}
             {foldButton}
+            {goInButton}
             {sourceButton}
           </div>
         </div>
