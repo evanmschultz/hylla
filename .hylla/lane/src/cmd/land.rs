@@ -13,8 +13,9 @@
 //! lands the tip and leaves the newer commits unpushed in the lane, `--push-head` pushes HEAD and
 //! cancels the tip's run, and with neither the landing refuses; any open pull request of the
 //! branch counts, whatever head GitHub shows on it yet, and a closed one for the tip refuses as
-//! above. A tip whose run was refused is worth nothing, so HEAD is pushed in its place with no
-//! flag. Every wait of one run shares the one `--wait` budget, counted from its first wait; the looks again
+//! above. A tip whose run was refused, or whose run in flight has a job other than `gate` that
+//! concluded `failure` or `timed_out`, is worth nothing, so HEAD is pushed in its place with no
+//! flag; jobs that cannot be read refuse as before. Every wait of one run shares the one `--wait` budget, counted from its first wait; the looks again
 //! for a head this run just pushed (at most 4 x 30 s) spend none of it. The proof
 //! is asked again right before the merge. A local proof judges H on origin/main, so origin/main
 //! is read before and after it, and a base that moved in between, or one GitHub shows other than
@@ -396,22 +397,18 @@ pub fn run(
                         BranchPrs::None => false,
                     };
                     // A run that passes or has no verdict yet may still land the pushed head, and
-                    // a push would cancel it; a refused run is worth nothing, so the lane's head
-                    // goes up in its place. Any open pull request of the branch counts, since
-                    // GitHub may still show an older head on it right after a push.
+                    // a push would cancel it; a refused run, or one that a failed job already
+                    // makes red, is worth nothing, so the lane's head goes up in its place. Any
+                    // open pull request of the branch counts, since GitHub may still show an
+                    // older head on it right after a push.
                     let state = if any_open {
-                        match prove(&main, mode, r, &repo) {
-                            Ok(()) => Some("passed".to_owned()),
-                            Err(Error::Pending { state, .. }) => {
-                                Some(format!("has no verdict yet ({state})"))
-                            }
-                            Err(Error::Refused(Refusal::NotHosted { reason, .. })) => {
-                                println!(
-                                    "the pushed head {r} has no passing hosted gate ({reason}); pushing the lane's head {local}, which holds newer commits"
-                                );
+                        let proof = prove(&main, mode, r, &repo);
+                        match over_pushed_head(r, &local, proof, |run| gh.jobs(run))? {
+                            Over::Refuse(state) => Some(state),
+                            Over::Push(line) => {
+                                println!("{line}");
                                 None
                             }
-                            Err(e) => return Err(e),
                         }
                     } else {
                         None
@@ -792,6 +789,10 @@ impl WaitClock {
 struct Job {
     name: String,
     status: String,
+    /// How a completed job ended (`success`, `failure`, `timed_out`, `cancelled`, ...); none
+    /// while it runs.
+    #[serde(default)]
+    conclusion: Option<String>,
     /// When GitHub started the job; for a job still queued, when GitHub queued it.
     #[serde(default)]
     started_at: Option<String>,
@@ -828,6 +829,73 @@ fn unfinished_jobs(jobs: &[Job], now: u64) -> Option<String> {
         })
         .collect();
     (!words.is_empty()).then(|| words.join("; "))
+}
+
+/// The name of the hosted gate's fan-in job, whose verdict is the check `gate`.
+const GATE_JOB: &str = "gate";
+
+/// What `--hosted` with neither flag does over the pushed head R that the lane's head holds real
+/// commits over.
+#[derive(Debug, PartialEq, Eq)]
+enum Over {
+    /// R's run may still land and a push would cancel it: nothing is pushed, and the refusal
+    /// names this state of R's hosted gate.
+    Refuse(String),
+    /// R's run cannot land: this line is printed and the lane's head is pushed.
+    Push(String),
+}
+
+/// What happens over the pushed head `r` that `local` holds real commits over, by `proof`, R's
+/// hosted proof, and `jobs`, one read of the jobs of the run a pending state names. A pending run
+/// with a job that already failed can only end red: the gate job fails every needed job whose
+/// result is `failure`, selected or not, and a timed-out job's result is `failure` too.
+fn over_pushed_head(
+    r: &str,
+    local: &str,
+    proof: Result<()>,
+    jobs: impl FnOnce(&str) -> Result<Vec<Job>>,
+) -> Result<Over> {
+    match proof {
+        Ok(()) => Ok(Over::Refuse("passed".to_owned())),
+        Err(Error::Pending { state, .. }) => {
+            let pending = |more: &str| Over::Refuse(format!("has no verdict yet ({state}{more})"));
+            let Some(run) = run_of(&state) else {
+                return Ok(pending(""));
+            };
+            Ok(match jobs(run) {
+                Ok(jobs) => match failed_jobs(&jobs) {
+                    Some(failed) => Over::Push(format!(
+                        "the pushed head {r}'s hosted run can only end red: {failed}; pushing the lane's head {local}, which holds newer commits, and its push replaces that run"
+                    )),
+                    None => pending(""),
+                },
+                Err(e) => {
+                    let why = e.to_string();
+                    let why = one_sentence(why.lines().next().unwrap_or_default());
+                    pending(&format!("; its run's jobs could not be read: {why}"))
+                }
+            })
+        }
+        Err(Error::Refused(Refusal::NotHosted { reason, .. })) => Ok(Over::Push(format!(
+            "the pushed head {r} has no passing hosted gate ({reason}); pushing the lane's head {local}, which holds newer commits"
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+/// The jobs other than the gate job itself that completed with `failure` or `timed_out`, as
+/// `job lint concluded failure, job mac crates concluded timed_out`; `None` when there are none. A
+/// cancelled, skipped or neutral job does not count.
+fn failed_jobs(jobs: &[Job]) -> Option<String> {
+    let words: Vec<String> = jobs
+        .iter()
+        .filter(|j| j.name != GATE_JOB && j.status == "completed")
+        .filter_map(|j| {
+            let c = j.conclusion.as_deref()?;
+            matches!(c, "failure" | "timed_out").then(|| format!("job {} concluded {c}", j.name))
+        })
+        .collect();
+    (!words.is_empty()).then(|| words.join(", "))
 }
 
 /// `remote`, origin's tip of the branch, when it is a commit this repository holds and
@@ -2024,6 +2092,7 @@ impl Gh<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{EXIT_PENDING, EXIT_REFUSED};
 
     const H: &str = "1111111111111111111111111111111111111111";
 
@@ -3110,12 +3179,164 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_ahead_of_its_pushed_head_pushes_only_over_a_run_that_cannot_end_green() {
+        const R: &str = "2222222222222222222222222222222222222222";
+        const L: &str = "3333333333333333333333333333333333333333";
+        const RUN: &str = "https://github.com/o/r/actions/runs/7";
+        let pending = |state: &str| -> Result<()> {
+            Err(Error::Pending {
+                head: R.into(),
+                state: state.into(),
+            })
+        };
+        let running = format!(
+            "the hosted gate's run is in_progress and its gate check has not started; run {RUN}"
+        );
+        let job = |name: &str, status: &str, conclusion: Option<&str>| Job {
+            name: name.into(),
+            status: status.into(),
+            conclusion: conclusion.map(str::to_owned),
+            started_at: None,
+        };
+        let green = || job("lint", "completed", Some("success"));
+        let mac = || job("mac crates", "in_progress", None);
+        let unreadable =
+            || Error::Failed("gh run view 7 --json=jobs failed (exit 1): HTTP 502\nmore".into());
+        // Each case: its name, R's proof, what the one read of the jobs gives (`None`: no read is
+        // expected), whether the lane's head is pushed, the exit the landing ends with (a push
+        // goes on as a first push does: no verdict yet for the new head, 75), and its words.
+        type Case = (
+            &'static str,
+            Result<()>,
+            Option<Result<Vec<Job>>>,
+            bool,
+            u8,
+            String,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "no run yet",
+                pending(".github/workflows/hosted-gate.yml pull request run for this commit yet"),
+                None,
+                false,
+                EXIT_REFUSED,
+                "has no verdict yet (.github/workflows/hosted-gate.yml pull request run for this commit yet)".into(),
+            ),
+            (
+                "run in progress, every finished job green",
+                pending(&running),
+                Some(Ok(vec![green(), job("rust tests 1/6", "completed", Some("success")), mac()])),
+                false,
+                EXIT_REFUSED,
+                format!("has no verdict yet ({running})"),
+            ),
+            (
+                "run in progress, a needed job failed",
+                pending(&running),
+                Some(Ok(vec![green(), job("rust tests 2/6", "completed", Some("failure")), mac()])),
+                true,
+                EXIT_PENDING,
+                format!("the pushed head {R}'s hosted run can only end red: job rust tests 2/6 concluded failure; pushing the lane's head {L}, which holds newer commits, and its push replaces that run"),
+            ),
+            (
+                "run in progress, a job timed out",
+                pending(&running),
+                Some(Ok(vec![job("lint", "completed", Some("timed_out")), mac()])),
+                true,
+                EXIT_PENDING,
+                "job lint concluded timed_out;".into(),
+            ),
+            (
+                "run in progress, a job cancelled only",
+                pending(&running),
+                Some(Ok(vec![green(), job("frontend", "completed", Some("cancelled")), job("quick", "completed", Some("skipped")), job("x", "completed", Some("neutral")), mac()])),
+                false,
+                EXIT_REFUSED,
+                format!("has no verdict yet ({running})"),
+            ),
+            (
+                "run in progress, only the gate job itself failed",
+                pending(&running),
+                Some(Ok(vec![green(), job("gate", "completed", Some("failure"))])),
+                false,
+                EXIT_REFUSED,
+                format!("has no verdict yet ({running})"),
+            ),
+            (
+                "run in progress, its jobs unreadable",
+                pending(&running),
+                Some(Err(unreadable())),
+                false,
+                EXIT_REFUSED,
+                format!("has no verdict yet ({running}; its run's jobs could not be read: gh run view 7 --json=jobs failed (exit 1): HTTP 502)"),
+            ),
+            (
+                "run completed red",
+                Err(Refusal::NotHosted { head: R.into(), reason: "the gate check concluded failure; failed jobs: lint".into() }.into()),
+                None,
+                true,
+                EXIT_PENDING,
+                format!("the pushed head {R} has no passing hosted gate (the gate check concluded failure; failed jobs: lint); pushing the lane's head {L}, which holds newer commits"),
+            ),
+            (
+                "run passed",
+                Ok(()),
+                None,
+                false,
+                EXIT_REFUSED,
+                "passed".into(),
+            ),
+        ];
+        for (name, proof, mut jobs, pushes, exit, words) in cases {
+            let expects_read = jobs.is_some();
+            let reads = Cell::new(0);
+            let got = over_pushed_head(R, L, proof, |run| {
+                reads.set(reads.get() + 1);
+                assert_eq!(run, "7", "{name}");
+                jobs.take()
+                    .unwrap_or_else(|| panic!("{name}: no read expected"))
+            })
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(reads.get(), u32::from(expects_read), "{name}");
+            // The error the landing ends with: a refusal, or no verdict yet for the pushed head.
+            let (pushed, end, text) = match got {
+                Over::Refuse(state) => {
+                    let text = state.clone();
+                    let end: Error = Refusal::AheadOfPushedHead {
+                        head: R.into(),
+                        local: L.into(),
+                        state,
+                    }
+                    .into();
+                    (false, end, text)
+                }
+                Over::Push(line) => (
+                    true,
+                    Error::Pending {
+                        head: L.into(),
+                        state: "no run yet".into(),
+                    },
+                    line,
+                ),
+            };
+            assert_eq!(pushed, pushes, "{name}: {text}");
+            assert_eq!(end.exit_code(), exit, "{name}");
+            if pushes {
+                assert!(text.contains(&words), "{name}: {text}");
+            } else {
+                assert_eq!(text, words, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn the_job_words_name_each_unfinished_job_with_its_state_and_minutes() {
         // 2026-12-02T20:31:05Z.
         let now = 1_796_243_465;
         let job = |name: &str, status: &str, started_at: Option<&str>| Job {
             name: name.into(),
             status: status.into(),
+            conclusion: None,
             started_at: started_at.map(str::to_owned),
         };
         // Each case: the jobs, and the words.

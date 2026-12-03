@@ -376,7 +376,15 @@ Nobody commits on `main` or in the main checkout.
   head, which cancels the pushed head's run.` A refused proof (a red, cancelled or skipped gate, or a
   finished run with no gate check) is worth nothing: it prints `the pushed head R has no passing
   hosted gate (<reason>); pushing the lane's head L, which holds newer commits` and goes on with
-  HEAD as H, as a builder's fix of a red run needs. With no open pull request but a closed one for
+  HEAD as H, as a builder's fix of a red run needs. A run with no verdict yet is worth nothing
+  too once a job of it other than `gate` completed with `failure` or `timed_out`: the `gate` job
+  fails on every needed job whose result is `failure`, and a timed-out job's result is `failure`.
+  It reads the run's jobs once with `gh run view <run> --json=jobs`, prints `the pushed head R's
+  hosted run can only end red: job <name> concluded <conclusion>; pushing the lane's head L, which
+  holds newer commits, and its push replaces that run` and goes on with HEAD as H, as a first push
+  does (75 with no verdict yet for H). A cancelled, skipped or neutral job does not count. When the
+  jobs cannot be read, it refuses as above, its state ending `; its run's jobs could not be read:
+  <error>`. With no open pull request but a closed one for
   R, it refuses with the closed words above (77, nothing pushed); `--push-head` pushes HEAD to a new
   pull request. With neither, HEAD is pushed as before. `--push-head` pushes HEAD with no look at R and prints `pushing the lane's head L over
   the pushed head R, as --push-head asks; the push cancels the pushed head's hosted run`.
@@ -468,7 +476,7 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
   or runs; the branch is pushed and the pull request open, and nothing failed or was merged. Run
   it again later, or with `--wait` or a longer `--wait-minutes`.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
-  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a lane ahead of a pushed head whose run passed or has no verdict yet (nothing is pushed; `--pushed-head` lands that head, `--push-head` pushes the lane's), `--pushed-head` with no pushed head to land, a main checkout not ready to run the
+  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a lane ahead of a pushed head whose run passed or has no verdict yet and no failed or timed-out job (nothing is pushed; `--pushed-head` lands that head, `--push-head` pushes the lane's), `--pushed-head` with no pushed head to land, a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
   head, several open pull requests from the branch, and, on every route but `--hosted`, an
   `origin/main` that moved during the proof and a GitHub `main` other than the one just proven. The message is one

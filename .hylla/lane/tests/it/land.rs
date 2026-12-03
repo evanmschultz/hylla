@@ -2593,6 +2593,47 @@ fn a_lane_ahead_of_its_pushed_head_pushes_only_over_a_refused_run_or_when_a_flag
 }
 
 #[test]
+fn a_lane_ahead_of_a_pushed_head_whose_run_has_a_failed_job_pushes_its_head() {
+    let l = Land::new();
+    let r = l.head.clone();
+    let local = l.commit_over_pushed_head();
+    let running = "the hosted gate's run is in_progress and its gate check has not started";
+    l.proof_at(
+        1,
+        &format!("gate-proof: hosted-pending {r}: {running}; run {RUN}"),
+        3,
+    );
+    l.proof(
+        &format!("gate-proof: hosted-pending {local}: {running}; run {RUN}"),
+        3,
+    );
+    l.knob(
+        "run-jobs",
+        r#"{"jobs":[{"name":"lint","status":"completed","conclusion":"failure"},{"name":"mac crates","status":"in_progress","conclusion":""}]}"#,
+    );
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    let (o, e) = (stdout(&out), stderr(&out));
+    assert_eq!(code(&out), 75, "{o}\n{e}");
+    assert!(
+        o.contains(&format!(
+            "the pushed head {r}'s hosted run can only end red: job lint concluded failure; pushing the lane's head {local}, which holds newer commits, and its push replaces that run"
+        )),
+        "{o}"
+    );
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(local.as_str()));
+    assert_eq!(
+        l.ref_updates("feat-l"),
+        2,
+        "the push by hand and the lane's head"
+    );
+    assert_eq!(
+        l.cargo_calls(),
+        vec![hosted_proof(&l, &r), hosted_proof(&l, &local)]
+    );
+    assert!(!l.in_origin_main(&local));
+}
+
+#[test]
 fn a_lane_ahead_of_a_pushed_head_with_no_open_pull_request_pushes_its_head_with_no_proof_of_it() {
     let l = Land::new();
     l.push_by_hand(&l.head);

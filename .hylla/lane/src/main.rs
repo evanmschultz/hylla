@@ -50,7 +50,8 @@ folder; 75 land --hosted found \
 no hosted gate verdict yet (no run, its gate check queued or running, or its run in flight \
 again) or --wait ran out, and \
 merged nothing; 77 refused by a rule, land --hosted's refused pushed head and a lane ahead of a \
-pushed head whose run may still land included, with nothing pushed.";
+pushed head whose run may still land (no job of it failed or timed out yet) included, with \
+nothing pushed.";
 
 #[derive(Parser)]
 #[command(name = TOOL, version = version(), about = ABOUT)]
@@ -184,7 +185,8 @@ enum Command {
         /// pushed and the landing refuses (77), so that tip's hosted run stands. When the lane's
         /// head holds real commits over origin's tip and the tip's open pull request has a run
         /// that passed or has no verdict yet, nothing is pushed and the landing refuses (77); a
-        /// tip whose run was refused is replaced by a push of the lane's head.
+        /// tip whose run was refused, or whose run in flight already has a job that concluded
+        /// failure or timed_out, is replaced by a push of the lane's head.
         #[arg(long)]
         hosted: bool,
         /// With --hosted: push the lane's head and judge it in place of origin's tip when the tip
