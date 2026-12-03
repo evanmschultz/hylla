@@ -1470,7 +1470,8 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     ),
     (
         "e2e-full",
-        "by name only: the whole browser matrix, which the recipe's GATE_HEAVY=e2e also runs",
+        "by name, and in the hosted nightly workflow's `browser` job: the whole browser matrix, \
+         which the recipe's GATE_HEAVY=e2e also runs",
     ),
     (
         "real-app",
@@ -1537,7 +1538,8 @@ pub const REAL_APP_LOCAL: &str = "it drives the macOS desktop app, so it stays l
 
 /// The tiers too heavy for the gate recipe. One a `ci-job` job carries ([`TIER_JOBS`]) is
 /// skipped in the recipe and left to that job: in `ci-job changed`, the other local checkpoint,
-/// or for [`ci_job::OFF_ROUND_JOBS`] in `ci-job nightly`; one no job carries stays in the
+/// or for [`ci_job::OFF_ROUND_JOBS`] in `ci-job nightly`, and in the whole matrix
+/// (`ci-job e2e-full`) of the hosted nightly; one no job carries stays in the
 /// recipe, since a check no gate runs is not one. No tier is left to
 /// `ci.yml`, whose jobs run none ([`GITHUB_JOBS`]). `--heavy` runs any of them here on
 /// demand.
@@ -1628,7 +1630,8 @@ pub fn local_decisions(
                         if job == ci_job::E2E {
                             format!(
                                 "; ci-job {job} runs {} only, and the whole matrix runs \
-                                 locally once per batch (GATE_HEAVY=e2e or ci-job {})",
+                                 locally once per batch (GATE_HEAVY=e2e or ci-job {}) and in \
+                                 the hosted nightly",
                                 ci_job::E2E_PR_PROJECT,
                                 ci_job::E2E_FULL
                             )
