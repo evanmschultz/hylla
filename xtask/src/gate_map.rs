@@ -643,7 +643,8 @@ pub const RULES: &[Rule] = &[
         effects: &[PackageAt(".hylla/build-clean/"), LocalTool],
         why: "which ignored files a new worktree copies; the cleaner's hook tests read it",
     },
-    // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
+    // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata;
+    // the root lock feeds neither, so it does not select frontend-static.
     Rule {
         pat: Pat::File("app/src-tauri/Cargo.lock"),
         effects: &[Owner, VitestFull(Project::App), T(Tier::FrontendStatic)],
@@ -8537,6 +8538,42 @@ GATE_FLAKES=/owned/flakes
             Target::Local,
         );
         assert!(p.everything.is_some());
+    }
+
+    /// The About page's licence lists (`licence lists current`, in frontend-static) read the two
+    /// Tauri graphs through `cargo metadata` and the app's npm list, never the root lock: the
+    /// Tauri crates are excluded from the root workspace and resolve from their own locks. So each
+    /// Tauri lock selects frontend-static on GitHub, and a root lock or plain Rust change does not.
+    #[test]
+    fn a_tauri_lock_change_selects_the_licence_check_and_the_root_lock_does_not() {
+        let pkgs = real();
+        // (case, the changed path, frontend_static on GitHub)
+        let cases: &[(&str, &str, bool)] = &[
+            ("the desktop's lock", "app/src-tauri/Cargo.lock", true),
+            ("the phone's lock", "mobile/src-tauri/Cargo.lock", true),
+            ("the root lock", "Cargo.lock", false),
+            (
+                "a plain Rust change",
+                "crates/hylla-model/src/lib.rs",
+                false,
+            ),
+        ];
+        for (case, path, selects) in cases {
+            let p = plan_with(
+                &pkgs,
+                &[(*path).to_owned()],
+                READS,
+                &delta(&["mapeq"], Ok(&[])),
+                None,
+                Target::Hosted,
+            );
+            assert!(p.everything.is_none(), "{case}: {:?}", p.everything);
+            assert_eq!(
+                outputs(&pkgs, &p)["frontend_static"],
+                selects.to_string(),
+                "{case}"
+            );
+        }
     }
 
     /// The delta against a real base: this lane's merge-base with HEAD has the same lock and

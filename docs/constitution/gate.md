@@ -458,7 +458,10 @@ and runs only what it selects.
   inherit it, and their dependents. Any other root `Cargo.toml` change (`[profile]`,
   `[workspace.lints]`, members, `[patch]`, `[workspace.package]`), `rust-toolchain.toml`, or a lock
   that cannot be compared selects everything, and says why. `owned-pins`, `lint` (cargo-deny bans)
-  and local `deps-security` are still selected on any lock change.
+  and local `deps-security` are still selected on any lock change. `frontend-static` and its
+  `licence lists current` are not: the About page's lists read only the two Tauri graphs, which
+  resolve from `app/src-tauri/Cargo.lock` and `mobile/src-tauri/Cargo.lock`, and a change to
+  either of those selects `frontend-static`.
 - **A version bump alone runs only the tests of the code that reads the version.** `ci-job
   changed` first asks whether the change only moves the shared version
   (`xtask/src/version_bump.rs`). It parses each changed file before and after, never its text
