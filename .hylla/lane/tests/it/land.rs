@@ -27,8 +27,9 @@ const URL: &str = "https://github.invalid/o/r.git";
 /// `mergeable` (what `pr view --json=mergeable` says, `MERGEABLE` when absent), `mergeable-fails`
 /// (its text is that read's error), `list-fails.<k>` (its text is the k-th `pr list`'s error),
 /// `run-jobs` (what `run view --json=attempt,jobs` prints, `{"jobs":[]}` when absent), `run-view-fails`
-/// (its text is that read's error); and `prs/<n>/pinned` keeps a pull request's head from
-/// following its branch.
+/// (its text is that read's error), `runs` (what `run list` prints, `[]` when absent),
+/// `run-list-fails` and `run-cancel-fails` (each's text is that call's error); and
+/// `prs/<n>/pinned` keeps a pull request's head from following its branch.
 const GH: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
 case "$*" in *" --repo=github.invalid/o/r") ;; *) echo "stub gh: the last argument is not --repo" >&2; exit 2;; esac
@@ -122,6 +123,12 @@ case "$1 $2" in
 "run view")
   [ -f "$STUB_DIR/run-view-fails" ] && { cat "$STUB_DIR/run-view-fails" >&2; exit 1; }
   if [ -f "$STUB_DIR/run-jobs" ]; then cat "$STUB_DIR/run-jobs"; else echo '{"jobs":[]}'; fi;;
+"run list")
+  [ -f "$STUB_DIR/run-list-fails" ] && { cat "$STUB_DIR/run-list-fails" >&2; exit 1; }
+  if [ -f "$STUB_DIR/runs" ]; then cat "$STUB_DIR/runs"; else echo '[]'; fi;;
+"run cancel")
+  [ -f "$STUB_DIR/run-cancel-fails" ] && { cat "$STUB_DIR/run-cancel-fails" >&2; exit 1; }
+  echo "Request to cancel workflow $3 submitted.";;
 *)
   echo "stub gh: unknown call $*" >&2; exit 2;;
 esac
@@ -878,6 +885,237 @@ fn the_install_script_and_tooling_routes_ask_for_their_own_proof_and_say_so() {
         );
         assert!(l.in_origin_main(h));
     }
+}
+
+/// One run as the stub's `run list` prints it.
+fn run_json(id: u64, status: &str, head: &str, branch: &str, event: &str) -> String {
+    format!(
+        r#"{{"databaseId":{id},"status":"{status}","headSha":"{head}","headBranch":"{branch}","event":"{event}"}}"#
+    )
+}
+
+/// The `run cancel` calls the stub gh saw.
+fn cancels(l: &Land) -> Vec<String> {
+    l.gh_calls()
+        .into_iter()
+        .filter(|c| c.starts_with("run cancel"))
+        .collect()
+}
+
+#[test]
+fn a_landing_with_no_hosted_verdict_cancels_its_pull_requests_hosted_runs_still_going() {
+    let other = "2".repeat(40);
+    // Each case: its name, the flag, the runs `run list` gives as (id, status, head, event)
+    // with `None` for the landed head on the lane's branch, `Some("other")` for another commit and
+    // `Some("other branch")` for the landed head on another branch, the knob that fails a call, the runs cancelled, and the
+    // words of the one hosted-gate line after the merge (`None`: no such line).
+    type Case = (
+        &'static str,
+        &'static str,
+        Vec<(u64, &'static str, Option<&'static str>, &'static str)>,
+        Option<&'static str>,
+        Vec<u64>,
+        Option<&'static str>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "tooling, one queued run",
+            "--tooling",
+            vec![(7, "queued", None, "pull_request")],
+            None,
+            vec![7],
+            Some(
+                "hosted gate: cancelled run 7 of H: its pull request is merged, so the run proves nothing more",
+            ),
+        ),
+        (
+            "tooling, a completed run",
+            "--tooling",
+            vec![(7, "completed", None, "pull_request")],
+            None,
+            vec![],
+            None,
+        ),
+        (
+            "tooling, one in progress and one completed",
+            "--tooling",
+            vec![
+                (8, "in_progress", None, "pull_request"),
+                (9, "completed", None, "pull_request"),
+            ],
+            None,
+            vec![8],
+            Some(
+                "hosted gate: cancelled run 8 of H: its pull request is merged, so the run proves nothing more",
+            ),
+        ),
+        (
+            "tooling, runs of another commit or event",
+            "--tooling",
+            vec![
+                (10, "queued", Some("other"), "pull_request"),
+                (11, "queued", None, "push"),
+            ],
+            None,
+            vec![],
+            None,
+        ),
+        (
+            "tooling, the same head on another branch and on the lane's",
+            "--tooling",
+            vec![
+                (12, "queued", Some("other branch"), "pull_request"),
+                (13, "queued", None, "pull_request"),
+            ],
+            None,
+            vec![13],
+            Some(
+                "hosted gate: cancelled run 13 of H: its pull request is merged, so the run proves nothing more",
+            ),
+        ),
+        (
+            "tooling, the runs cannot be read",
+            "--tooling",
+            vec![(7, "queued", None, "pull_request")],
+            Some("run-list-fails"),
+            vec![],
+            Some("hosted gate: the runs of H could not be read, so none was cancelled: "),
+        ),
+        (
+            "tooling, the cancel fails",
+            "--tooling",
+            vec![(7, "queued", None, "pull_request")],
+            Some("run-cancel-fails"),
+            vec![7],
+            Some("hosted gate: run 7 of H not cancelled: "),
+        ),
+        (
+            "docs only, one queued run",
+            "--docs-only",
+            vec![(7, "queued", None, "pull_request")],
+            None,
+            vec![7],
+            Some(
+                "hosted gate: cancelled run 7 of H: its pull request is merged, so the run proves nothing more",
+            ),
+        ),
+        (
+            "install script, one queued run",
+            "--install-script",
+            vec![(7, "queued", None, "pull_request")],
+            None,
+            vec![7],
+            Some(
+                "hosted gate: cancelled run 7 of H: its pull request is merged, so the run proves nothing more",
+            ),
+        ),
+        (
+            "hosted, one queued run",
+            "--hosted",
+            vec![(7, "queued", None, "pull_request")],
+            None,
+            vec![],
+            None,
+        ),
+    ];
+    for (name, flag, runs, fails, cancelled, line) in cases {
+        let l = Land::new();
+        let h = l.head.clone();
+        let proof = match flag {
+            "--tooling" => format!("gate-proof: tooling {h} 2 path(s)"),
+            "--docs-only" => format!("gate-proof: docs-only {h} 1 path(s)"),
+            "--install-script" => format!("gate-proof: install-script {h} 2 path(s)"),
+            _ => format!("gate-proof: hosted {h} run {RUN}"),
+        };
+        l.proof(&proof, 0);
+        let runs: Vec<String> = runs
+            .iter()
+            .map(|(id, status, head, event)| {
+                let (head, branch) = match head {
+                    None => (h.as_str(), "feat-l"),
+                    Some("other branch") => (h.as_str(), "feat-x"),
+                    Some(_) => (other.as_str(), "feat-l"),
+                };
+                run_json(*id, status, head, branch, event)
+            })
+            .collect();
+        l.knob("runs", &format!("[{}]", runs.join(",")));
+        if let Some(knob) = fails {
+            l.knob(knob, "gh: Server Error (HTTP 502)");
+        }
+        let out = l.land(&["--as", "orch", flag]);
+        let (o, e) = (stdout(&out), stderr(&out));
+        assert_eq!(code(&out), 0, "{name}: {o}\n{e}");
+        assert!(l.in_origin_main(&h), "{name}");
+        let lists: Vec<String> = l
+            .gh_calls()
+            .into_iter()
+            .filter(|c| c.starts_with("run list"))
+            .collect();
+        let want_lists = if flag == "--hosted" {
+            vec![]
+        } else {
+            vec![format!(
+                "run list --workflow=hosted-gate.yml --event=pull_request --commit={h} --limit=100 --json=databaseId,status,headSha,headBranch,event"
+            )]
+        };
+        assert_eq!(lists, want_lists, "{name}");
+        let want: Vec<String> = cancelled
+            .iter()
+            .map(|id| format!("run cancel {id}"))
+            .collect();
+        assert_eq!(cancels(&l), want, "{name}");
+        let said: Vec<&str> = o
+            .lines()
+            .filter(|x| x.starts_with("hosted gate: "))
+            .collect();
+        match line {
+            Some(words) => {
+                let words = words.replace(" H", &format!(" {h}"));
+                assert_eq!(said.len(), 1, "{name}: {o}");
+                assert!(said[0].starts_with(&words), "{name}: {o}");
+                if fails.is_some() {
+                    assert!(
+                        said[0].contains("gh: Server Error (HTTP 502)"),
+                        "{name}: {o}"
+                    );
+                }
+            }
+            None => assert!(said.is_empty(), "{name}: {o}"),
+        }
+    }
+}
+
+#[test]
+fn a_second_tooling_run_after_a_lost_reply_cancels_no_completed_run() {
+    let l = Land::new();
+    let h = l.head.clone();
+    l.proof(&format!("gate-proof: tooling {h} 2 path(s)"), 0);
+    l.knob(
+        "runs",
+        &format!("[{}]", run_json(7, "queued", &h, "feat-l", "pull_request")),
+    );
+    assert_eq!(code(&l.land(&["--as", "orch", "--tooling"])), 0);
+    assert_eq!(cancels(&l), vec!["run cancel 7".to_owned()]);
+    l.knob(
+        "runs",
+        &format!(
+            "[{}]",
+            run_json(7, "completed", &h, "feat-l", "pull_request")
+        ),
+    );
+    let out = l.land(&["--as", "orch", "--tooling"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(
+        first_line(&out).starts_with(&format!("already landed {h} as ")),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        cancels(&l),
+        vec!["run cancel 7".to_owned()],
+        "no second cancel"
+    );
 }
 
 #[test]
