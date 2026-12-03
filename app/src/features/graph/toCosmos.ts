@@ -50,6 +50,7 @@ import {
   oneEdgeAway,
   standIns,
   walkChain,
+  walkChainReused,
 } from "./chain";
 import type { Direction, StepItem } from "./stage";
 import {
@@ -744,12 +745,53 @@ function hoverLinkEdges(
   return table;
 }
 
+/** One hover's link colours and widths, as cosmos takes them. */
+interface HoverOutput {
+  readonly linkColors: Float32Array;
+  readonly linkWidths: Float32Array;
+}
+
+/**
+ * Per input, two sets of hover outputs used in turn, and which one the next
+ * hover writes. This rests on what `@cosmos.gl/graph` 3.3.0 does: it keeps
+ * only the newest arrays handed to `setLinkColors`/`setLinkWidths`, and on
+ * `render` copies them into its own buffers, so the set handed one hover
+ * before is free to write again. An upgrade of cosmos must check this again.
+ */
+const hoverOutputs = new WeakMap<
+  CosmosInput,
+  { sets: [HoverOutput, HoverOutput]; next: 0 | 1 }
+>();
+
+/** The output set the next hover over `input` writes, `count` links long. */
+function nextHoverOutput(input: CosmosInput, count: number): HoverOutput {
+  let kept = hoverOutputs.get(input);
+  if (kept === undefined || kept.sets[0].linkWidths.length !== count) {
+    const fresh = (): HoverOutput => ({
+      linkColors: new Float32Array(count * 4),
+      linkWidths: new Float32Array(count),
+    });
+    kept = { sets: [fresh(), fresh()], next: 0 };
+    hoverOutputs.set(input, kept);
+  }
+  const out = kept.sets[kept.next];
+  kept.next = kept.next === 0 ? 1 : 0;
+  return out;
+}
+
 /**
  * The link colours and widths a selection of `id` would give `input`'s
  * links, and nothing else: the hover box lights the chain of the node a
  * pointer rests on with the selection's own lit links, while every point
  * keeps its size, colour and place and every label stays. Null where the
  * links already show a selection or a pin, or where `id` is not drawn.
+ *
+ * The arrays are written again by the second hover after this one over the
+ * same input: hand them to cosmos and render before then, or copy them. A
+ * hover on every pointer rest would otherwise make new arrays the length of
+ * every link, and their collection pauses the map. This code then allocates
+ * under 1 KB per hover; cosmos itself still copies both arrays on each
+ * render, about 2.6 MB at 130,000 links.
  */
 export function hoverLinks(
   graph: HyllaGraph,
@@ -765,15 +807,14 @@ export function hoverLinks(
   const linkEdge = hoverLinkEdges(graph, input);
   if (linkEdge === null) return null;
   const chainIndex = chainIndexOf(graph);
-  const chain = walkChain(chainIndex, at);
+  // The chain is read in the loop below and dropped, so the walk may reuse
+  // its arrays.
+  const chain = walkChainReused(chainIndex, at);
   const { edgeUpper, edgeLower } = chainIndex;
   const [mr, mg, mb] = colors.muted;
   const [pr, pg, pb] = colors.primary;
   const count = linkEdge.length;
-  // Fresh arrays each time: cosmos keeps the array it is handed and reads it
-  // on a later render, so one it holds is never written again.
-  const linkColors = new Float32Array(count * 4);
-  const linkWidths = new Float32Array(count);
+  const { linkColors, linkWidths } = nextHoverOutput(input, count);
   for (let link = 0; link < count; link += 1) {
     const edgeIndex = linkEdge[link];
     const onChain = edgeLit(chain, edgeUpper[edgeIndex], edgeLower[edgeIndex]);
