@@ -284,6 +284,60 @@ describe("the graph page in the Flow layout", () => {
     expect(useGraphStore.getState().flowShown).toBe(false);
   });
 
+  it("gives the node's detail its own room beside the flow, never over it", async () => {
+    render(<GraphPage />);
+    await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+    const frame = screen.getByTestId("graph-flow-frame");
+    const flow = screen.getByTestId("graph-flow-root");
+    const room = screen.getByTestId("graph-flow-detail-room");
+    const panel = screen.getByTestId("node-detail-panel");
+    expect(flow.parentElement).toBe(frame);
+    expect(room.parentElement).toBe(frame);
+    expect(frame.getAttribute("data-detail-room")).toBe("side");
+    expect(frame.classList.contains("flex-row")).toBe(true);
+    expect(room.classList.contains("w-80")).toBe(true);
+    expect(room.classList.contains("shrink-0")).toBe(true);
+    expect(room.contains(panel)).toBe(true);
+    expect(flow.contains(panel)).toBe(false);
+    expect(flow.classList.contains("flex-1")).toBe(true);
+    // Closed, the room takes no width: the flow has it all again.
+    act(() => useGraphStore.getState().select(null));
+    expect(screen.queryByTestId("node-detail-panel")).toBeNull();
+    expect(frame.getAttribute("data-detail-room")).toBe("none");
+    expect(room.classList.contains("w-80")).toBe(false);
+  });
+
+  it("keeps the sheet's room under the flow where the detail is a sheet", async () => {
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        right: 600,
+        bottom: 700,
+        width: 600,
+        height: 700,
+        toJSON: () => ({}),
+      } as DOMRect);
+    try {
+      render(<GraphPage />);
+      await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+      const frame = screen.getByTestId("graph-flow-frame");
+      const room = screen.getByTestId("graph-flow-detail-room");
+      expect(screen.getByTestId("node-detail-panel").dataset.sheet).toBe(
+        "true",
+      );
+      expect(frame.getAttribute("data-detail-room")).toBe("bottom");
+      expect(frame.classList.contains("flex-col")).toBe(true);
+      expect(room.classList.contains("h-[45%]")).toBe(true);
+      expect(room.contains(screen.getByTestId("node-detail-panel"))).toBe(true);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it("offers the search field, so a node can be picked in Flow", async () => {
     render(<GraphPage />);
     await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
