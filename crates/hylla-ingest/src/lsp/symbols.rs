@@ -407,6 +407,12 @@ pub(crate) type Answers<T> = Result<Vec<Vec<T>>, PassFailure>;
 /// is read per answer, as `on_refusal` says. A chunk answered with more or
 /// fewer answers than asks also stops the pass: pairing them up would hand
 /// later asks the wrong answers.
+///
+/// A server that goes silent stops bage's batch about one `query_deadline`
+/// after its last answer: the ask that ran out ends as `QueryDeadline`, every
+/// other unfinished ask as `BatchStopped`. The pass then fails with that
+/// deadline, at the ask that really ran out ([`ran_out`]), never with the
+/// stop of a retried ask before it, and no later chunk is sent.
 pub(crate) fn ask_in_chunks<T>(
     pass: &'static str,
     asks: &[Ask<'_>],
@@ -552,8 +558,23 @@ fn ask_in_batches<T>(
                 ),
             ))));
         }
-        for (ask, answer) in chunk.iter().zip(sent) {
-            answers.push(read_answer(pass, ask, on_refusal, answer)?);
+        let mut sent = sent;
+        for (index, ask) in chunk.iter().enumerate() {
+            let answer = std::mem::replace(&mut sent[index], Ok(Vec::new()));
+            match read_answer(pass, ask, on_refusal, answer) {
+                Ok(found) => answers.push(found),
+                Err(PassFailure::Server(error)) => {
+                    let (at, error) = ran_out(error, &mut sent);
+                    let ask = at.map_or(ask, |at| &chunk[at]);
+                    return Err(PassFailure::asked_at(
+                        pass,
+                        ask.path,
+                        ask.line,
+                        ask.character,
+                    )(error));
+                }
+                Err(failure) => return Err(failure),
+            }
         }
         chunk.iter().for_each(|_| progress.tick());
     }
@@ -607,6 +628,50 @@ fn read_answer<T>(
             ask.line,
             ask.character,
         )),
+    }
+}
+
+/// The ask a failed batch reports, when `error` failed one of `batch`, a
+/// batch's answers in the order it was sent.
+///
+/// When a silent server lets one ask of a batch run out its deadline, bage
+/// stops the batch: that ask ends as `QueryDeadline`, and every ask not
+/// finished ends as `BatchStopped`, naming it by its index `at` in the
+/// batch. An ask that was retried can end that way before the ask that ran
+/// out, so the first failure in ask order may be a bystander. For a
+/// `BatchStopped` this gives the ask that ran out: its index and its own
+/// failure, when `batch` holds that very deadline at `at`; else no index and
+/// bage's copy of the deadline, which names the method and file itself, for a
+/// `batch` that is not bage's list. Any other failure comes back as it is.
+pub(crate) fn ran_out<T>(
+    error: LspError,
+    batch: &mut [Result<Vec<T>, LspError>],
+) -> (Option<usize>, LspError) {
+    let LspError::BatchStopped { at, cause, .. } = error else {
+        return (None, error);
+    };
+    let held = matches!(
+        (batch.get(at), cause.as_ref()),
+        (
+            Some(Err(LspError::QueryDeadline { method, path, after, last })),
+            LspError::QueryDeadline {
+                method: cause_method,
+                path: cause_path,
+                after: cause_after,
+                last: cause_last,
+            },
+        ) if method == cause_method
+            && path == cause_path
+            && after == cause_after
+            && last == cause_last
+    );
+    match batch
+        .get_mut(at)
+        .filter(|_| held)
+        .map(|answer| std::mem::replace(answer, Ok(Vec::new())))
+    {
+        Some(Err(own)) => (Some(at), own),
+        _ => (None, *cause),
     }
 }
 
@@ -1175,6 +1240,139 @@ class K {
     }
 
     const FOUR: std::num::NonZeroUsize = std::num::NonZeroUsize::new(4).unwrap();
+
+    /// The deadline of an ask about `path` that a silent server let run out.
+    fn ran_out_at(path: &str) -> LspError {
+        LspError::QueryDeadline {
+            method: "textDocument/definition".to_owned(),
+            path: path.to_owned(),
+            after: std::time::Duration::from_secs(600),
+            last: "no response after 600s".to_owned(),
+        }
+    }
+
+    /// An ask a batch gave up when its ask at `at`, about `path`, ran out.
+    fn stopped_by(at: usize, path: &str) -> LspError {
+        LspError::BatchStopped {
+            method: "textDocument/definition".to_owned(),
+            path: "/root/src/bystander.rs".to_owned(),
+            sent: true,
+            at,
+            cause: Box::new(ran_out_at(path)),
+        }
+    }
+
+    const LATE: &str = "/root/src/late.rs";
+
+    /// A stopped batch reports the ask that ran out: at its index when the
+    /// batch holds that very deadline there, else bage's copy of it. Any other
+    /// failure is unchanged.
+    #[test]
+    fn a_stopped_batch_reports_the_ask_that_ran_out() {
+        struct Case {
+            name: &'static str,
+            error: LspError,
+            batch: Vec<Result<Vec<u32>, LspError>>,
+            at: Option<usize>,
+            want: LspError,
+        }
+        let cases = [
+            Case {
+                name: "the batch holds the deadline at its index",
+                error: stopped_by(2, LATE),
+                batch: vec![
+                    Ok(vec![0]),
+                    Err(stopped_by(2, LATE)),
+                    Err(ran_out_at(LATE)),
+                    Err(stopped_by(2, LATE)),
+                ],
+                at: Some(2),
+                want: ran_out_at(LATE),
+            },
+            Case {
+                name: "the index is past the batch",
+                error: stopped_by(9, LATE),
+                batch: vec![Ok(vec![0]), Err(stopped_by(9, LATE))],
+                at: None,
+                want: ran_out_at(LATE),
+            },
+            Case {
+                name: "another list: an answer at the index",
+                error: stopped_by(0, LATE),
+                batch: vec![Ok(vec![0]), Err(stopped_by(0, LATE))],
+                at: None,
+                want: ran_out_at(LATE),
+            },
+            Case {
+                name: "another list: another deadline at the index",
+                error: stopped_by(0, LATE),
+                batch: vec![Err(ran_out_at("/root/src/early.rs"))],
+                at: None,
+                want: ran_out_at(LATE),
+            },
+            Case {
+                name: "any other failure",
+                error: closed(),
+                batch: vec![Err(closed())],
+                at: None,
+                want: closed(),
+            },
+        ];
+        for case in cases {
+            let mut batch = case.batch;
+            let (at, error) = ran_out(case.error, &mut batch);
+            assert_eq!(
+                (at, format!("{error:?}")),
+                (case.at, format!("{:?}", case.want)),
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    /// A batch a silent server stopped fails the pass with the deadline of
+    /// the ask that ran out, never the stop of a retried ask before it, and no
+    /// ask of the next chunk is sent.
+    #[test]
+    fn a_stopped_batch_fails_the_pass_at_the_ask_that_ran_out() {
+        let asks = ten_asks("x");
+        let mut sent = Vec::new();
+        let mut progress = QueryProgress::new("test", "rust", asks.len());
+        // The second chunk is lines 4 to 7, so line 6 is its ask at index 2.
+        let failure = ask_in_chunks(
+            "imports",
+            &asks,
+            FOUR,
+            OnRefusal::Empty,
+            &mut progress,
+            |chunk| {
+                chunk
+                    .iter()
+                    .map(|ask| {
+                        sent.push(ask.line);
+                        match ask.line {
+                            5 | 7 => Err(stopped_by(2, LATE)),
+                            6 => Err(ran_out_at(LATE)),
+                            line => Ok(vec![line]),
+                        }
+                    })
+                    .collect()
+            },
+        )
+        .expect_err("the deadline fails the pass");
+        assert!(
+            matches!(
+                &failure,
+                PassFailure::Server(LspError::QueryDeadline { path, .. }) if path == LATE
+            ),
+            "{failure:?}"
+        );
+        assert_eq!(
+            sent,
+            (0..8).collect::<Vec<_>>(),
+            "chunk three is never sent"
+        );
+    }
 
     /// Each case's chunks hold every ask once, none longer than its chunk; a
     /// group's later asks go out after the chunk of its first; and a chunk
