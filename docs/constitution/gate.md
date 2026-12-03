@@ -825,6 +825,9 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # a shipped build must lack it.
 # `real_app_parked_frames` paints the parked main and Settings windows a new colour each round and
 # checks the screenshot shows it, with AppKit's occlusion read beside each round.
+# `real_app_saved_board_refresh` fails the board's refresh through the WebDriver build's fault
+# after a healthy read, needs the open card to stay readable under the saved-board notice, then
+# clears the fault and needs the board to catch up.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.

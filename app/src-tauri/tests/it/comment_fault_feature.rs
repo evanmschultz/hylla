@@ -13,6 +13,12 @@ fn comment_confirmation_fault_events_follow_the_wdio_feature() {
         "wdio-drop-comment-before-write",
         "wdio-comment-transport-armed",
         "wdio transport response dropped before write",
+        "HYLLA_WDIO_BOARD_REFRESH_CARD",
+        "wdio-board-refresh-arm",
+        "wdio-board-refresh-armed",
+        "wdio-board-refresh-clear",
+        "wdio-board-refresh-cleared",
+        "wdio: owned board refresh failed",
     ] {
         let present = binary
             .windows(event.len())

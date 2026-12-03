@@ -464,6 +464,8 @@ pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBo
 pub async fn hylla_kanban_board_mark(
     state: State<'_, HyllaState>,
 ) -> Result<KanbanBoardMark, String> {
+    #[cfg(feature = "wdio")]
+    crate::wdio_fault::board_refresh::check_poll()?;
     kanban_board_mark(state.work(), state.settings(), Some(state.board_sessions()))
         .await
         .map_err(|e| e.to_string())
@@ -477,7 +479,7 @@ pub async fn hylla_kanban_board_since(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::KanbanBoardSinceRequest,
 ) -> Result<hylla_fe_api::KanbanBoardChanges, String> {
-    hylla_fe_api::board_sync::kanban_board_since(
+    let changes = hylla_fe_api::board_sync::kanban_board_since(
         state.work(),
         state.settings(),
         Some(state.board_sessions()),
@@ -485,7 +487,10 @@ pub async fn hylla_kanban_board_since(
         &request,
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    #[cfg(feature = "wdio")]
+    crate::wdio_fault::board_refresh::observed(&changes);
+    Ok(changes)
 }
 
 /// The Tauri leg of the devserver's `POST /kanban_archived`: one page of the
