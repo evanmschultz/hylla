@@ -621,10 +621,11 @@ impl LockSlots {
 
 impl Slots for LockSlots {
     fn hold(&self) -> Option<Hold> {
-        self.hold_on(&self.disk)
+        self.hold_on(&self.disk, true)
     }
 
-    fn hold_on(&self, volume: &Path) -> Option<Hold> {
+    /// These slots read no memory pressure, so `own_live` changes nothing here.
+    fn hold_on(&self, volume: &Path, _own_live: bool) -> Option<Hold> {
         if let Some(reason) = self.admission_hold_on(volume) {
             return Some(reason);
         }
@@ -640,16 +641,18 @@ impl Slots for LockSlots {
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
-        self.take_on(holder, None, &self.disk)
+        self.take_on(holder, None, &self.disk, true)
     }
 
     /// These slots count no runs, so `cap` takes nothing more here: the service's own check of
-    /// [`Slots::live`] holds before it.
+    /// [`Slots::live`] holds before it. They read no memory pressure, so `own_live` changes
+    /// nothing.
     fn take_on(
         &self,
         holder: &str,
         _cap: Option<u32>,
         volume: &Path,
+        _own_live: bool,
     ) -> Result<Option<(PathBuf, String)>, TakeError> {
         if !heavy_run::valid_name(holder) {
             return Err(TakeError::Refused(format!(
@@ -2437,7 +2440,7 @@ mod tests {
             (&gate, Some(floor)),
             (&plain, Some("the build volume plain is not mounted")),
         ] {
-            let reason = s.hold_on(volume).map(|hold| hold.reason);
+            let reason = s.hold_on(volume, false).map(|hold| hold.reason);
             match held {
                 None => assert_eq!(reason, None, "{}", volume.display()),
                 Some(words) => assert!(
@@ -2446,7 +2449,7 @@ mod tests {
                     volume.display()
                 ),
             }
-            let taken = s.take_on("ada run=r1", None, volume).unwrap();
+            let taken = s.take_on("ada run=r1", None, volume, false).unwrap();
             assert_eq!(taken.is_some(), held.is_none(), "{}", volume.display());
             if let Some((slot, line)) = taken {
                 s.release(&slot, &line).unwrap();
@@ -2494,7 +2497,7 @@ mod tests {
         let floor = "free space on the build volume disk is below the service's floor";
         for (volume, reads) in [(&p.disk, 1), (&gate, 1)] {
             free_reads();
-            let hold = s.hold_on(volume).unwrap();
+            let hold = s.hold_on(volume, false).unwrap();
             assert_eq!(hold.reason, floor, "{}", volume.display());
             assert_eq!(
                 free_reads(),
@@ -2502,7 +2505,7 @@ mod tests {
                 "{}",
                 volume.display()
             );
-            assert_eq!(s.take_on("ada run=r1", None, volume), Ok(None));
+            assert_eq!(s.take_on("ada run=r1", None, volume, false), Ok(None));
             assert_eq!(
                 fs::read_dir(&p.locks).unwrap().count(),
                 0,
@@ -2518,9 +2521,9 @@ mod tests {
             device: two_mounted,
         });
         free_reads();
-        assert_eq!(s.hold_on(&p.disk), None);
+        assert_eq!(s.hold_on(&p.disk, false), None);
         assert_eq!(free_reads(), vec![p.disk.clone()]);
-        assert_eq!(s.hold_on(&gate), None);
+        assert_eq!(s.hold_on(&gate, false), None);
         assert_eq!(free_reads(), vec![p.disk.clone(), gate.clone()]);
     }
 
