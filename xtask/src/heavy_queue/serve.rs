@@ -427,9 +427,10 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             config.gate_marker_limit_secs()
         ),
         format!(
-            "heavy: admits a run only while the live runs' weight and its own stay within {}: a \
-             run weighs {} to {} by what it builds, and a lock this service did not take weighs \
-             {}, counted only while a run of this service is live",
+            "heavy: max_weight {}: while a run of this service is live, a new run waits until the \
+             live runs' weight and its own fit within it; a run weighs {} to {} by what it builds, \
+             and a lock this service did not take weighs {}; with no run of this service live, the \
+             weight cap holds nothing",
             config.max_weight,
             weight::LIGHT,
             weight::HEAVY,
@@ -572,17 +573,18 @@ fn beside_job_limit_line(beside: u32, max_runs: u32) -> String {
 fn memory_line(hold_pressure: HoldPressure, max_swap_pct: u32) -> String {
     let warn = match hold_pressure {
         HoldPressure::Warn => {
-            "warn holds while any run or lock is live, and admits one when none is; max_swap_pct \
-             is not read"
+            "a new run waits at memory pressure warn or over while a run of this service is \
+             live; max_swap_pct is not read"
                 .to_string()
         }
         HoldPressure::Critical => format!(
-            "warn holds only while any run or lock is live and swap is {max_swap_pct}% full or \
-             more (100 is off)"
+            "a new run waits at memory pressure warn while a run of this service is live and swap \
+             is {max_swap_pct}% full or more (100 is off)"
         ),
     };
     format!(
-        "heavy: hold_pressure {}: memory pressure critical holds every run; {warn}",
+        "heavy: hold_pressure {}: a new run waits at memory pressure critical always; {warn}; a \
+         lock this service did not take by itself never makes a new run wait at warn",
         hold_pressure.word()
     )
 }
@@ -906,14 +908,21 @@ mod tests {
     fn the_memory_start_line_names_only_the_holds_its_setting_can_reach() {
         let warn = memory_line(HoldPressure::Warn, 90);
         assert!(
-            warn.contains("warn holds while any run or lock is live"),
+            warn.contains("at memory pressure warn or over while a run of this service is live"),
             "{warn}"
         );
         assert!(warn.contains("max_swap_pct is not read"), "{warn}");
         assert!(!warn.contains("90"), "{warn}");
         let critical = memory_line(HoldPressure::Critical, 75);
         assert!(critical.contains("swap is 75% full or more"), "{critical}");
-        assert!(critical.contains("critical holds every run"), "{critical}");
+        assert!(
+            critical.contains("waits at memory pressure critical always"),
+            "{critical}"
+        );
+        assert!(
+            critical.contains("did not take by itself never makes a new run wait"),
+            "{critical}"
+        );
     }
 
     #[test]
