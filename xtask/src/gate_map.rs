@@ -934,6 +934,11 @@ pub const READS: &[(&str, &str)] = &[
         ".hylla/launcher/",
         "crates/hylla-settings/seed/lagom_policies.json",
     ),
+    // The sessions tests hold the client-write bound to the product's seeded value.
+    (
+        "crates/hylla-sessions/",
+        "crates/hylla-settings/seed/terminal_sessions.json",
+    ),
     // The reasoning-effort domain test reads the surfaces that spell the domain out.
     ("crates/hylla-config/", "README.md"),
     (
@@ -1748,8 +1753,9 @@ pub const MAC_GATES: [&str; 3] = [
 ];
 
 /// The developer's own machine tools: no hosted job runs their tests, since they name programs at
-/// his Mac's paths.
-#[cfg(test)]
+/// his Mac's paths, and on GitHub lint's workspace clippy and rustdoc check leave them out
+/// (`ci_job::LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`). `cargo xtask check-mine` lints them by `-p` when
+/// they change.
 pub const MAC_LEFT_OUT: &[&str] = &["hylla-lane", "hylla-build-clean"];
 
 /// The packages of [`MAC_PACKAGES`] the plan's test packages reach, space-separated: all of them
@@ -4224,6 +4230,23 @@ mod tests {
         );
     }
 
+    /// The sessions tests read their client-write bound from the seed: a change to that seed file
+    /// selects them beside the file's owner, and a change to another seed file does not.
+    #[test]
+    fn the_terminal_sessions_seed_selects_hylla_sessions_tests() {
+        let pkgs = real();
+        for (path, reaches) in [
+            ("crates/hylla-settings/seed/terminal_sessions.json", true),
+            ("crates/hylla-settings/seed/lsp_servers.json", false),
+        ] {
+            let p = of(&pkgs, &[path]);
+            assert!(p.everything.is_none(), "{path}: {:?}", p.everything);
+            let got = ws_names(&pkgs, &p);
+            assert!(got.contains("hylla-settings"), "{path}: {got:?}");
+            assert_eq!(got.contains("hylla-sessions"), reaches, "{path}: {got:?}");
+        }
+    }
+
     #[test]
     fn the_shell_plan_round_trips_through_bash() {
         let pkgs = real();
@@ -4682,7 +4705,8 @@ mod tests {
         };
         let marked = tempfile::tempdir().unwrap();
         let real = marked.path().canonicalize().unwrap();
-        let marker = crate::scratch::MARKER;
+        // The scratch root's marker, as gate.md names it: the gate's tests name no local tool.
+        let marker = ".hylla-scratch-root";
         std::fs::write(real.join(marker), format!("{}\n", real.display())).unwrap();
         let (ok, out) = run(Some(marked.path().to_str().unwrap()));
         assert!(ok, "{out}");
@@ -5655,6 +5679,49 @@ GATE_FLAKES=/owned/flakes
             "the scan found only {seen} reads out of a package"
         );
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// Every `READS` row names a read the scan sees: a row whose reader reads no such file routes a
+    /// change to tests that do not look at it, and claims a coupling the code does not have. The
+    /// scan does not follow a path joined to the workspace root, so those reads are listed here.
+    #[test]
+    fn every_reads_row_is_a_read_the_scan_sees() {
+        const FROM_THE_WORKSPACE_ROOT: &[(&str, &str)] = &[
+            (
+                "crates/hylla-test-support/",
+                "app/tests/e2e/fixtures/embedding-declaration.json",
+            ),
+            (
+                "crates/hylla-work/",
+                "app/src/modules/markdown/plain-words-vectors.json",
+            ),
+        ];
+        let pkgs = real();
+        let seen: BTreeSet<(String, String)> = scanned_reads(&pkgs)
+            .into_iter()
+            .map(|r| (pkgs.0[r.reader].dir.clone(), r.target))
+            .collect();
+        let stale: Vec<&(&str, &str)> = READS
+            .iter()
+            .filter(|(dir, target)| !seen.contains(&((*dir).to_owned(), (*target).to_owned())))
+            .filter(|row| !FROM_THE_WORKSPACE_ROOT.contains(row))
+            .collect();
+        assert!(stale.is_empty(), "READS rows no read backs: {stale:#?}");
+        // A row the scan cannot see is still a real read: a READS row whose file name its
+        // reader's sources name.
+        for row in FROM_THE_WORKSPACE_ROOT {
+            let (dir, target) = row;
+            assert!(READS.contains(row), "{row:?} is no READS row");
+            let name = target.rsplit('/').next().unwrap();
+            let mut sources = Vec::new();
+            rs_files(&root().join(dir), &mut sources);
+            assert!(
+                sources.iter().any(|f| std::fs::read_to_string(f)
+                    .unwrap_or_else(|e| panic!("{}: {e}", f.display()))
+                    .contains(name)),
+                "{dir}: no source names {name}"
+            );
+        }
     }
 
     /// The control on the scan above: without the `READS` table, the reads it declares are named.

@@ -220,6 +220,8 @@ mod tests {
 
     use super::*;
 
+    const NIGHTLY_WORKFLOW: &str = ".github/workflows/nightly.yml";
+
     /// A commit id made of one number.
     fn sha(n: u64) -> String {
         format!("{n:040x}")
@@ -706,21 +708,37 @@ mod tests {
     /// times" give old times to sources the run never rebuilt, and cargo then tests stale code.
     /// For the same reason a saving job builds the same set in every run: the hosted mac-crates
     /// job tests only the packages a change reaches, so it never saves or records, and only the
-    /// nightly's, which tests every package, writes that cache.
+    /// nightly's, which tests every package, writes that cache. The nightly's saves key on its
+    /// build-only step and run after a red test too (`!cancelled()`): a red test leaves a whole
+    /// build, and every pull request of the next day builds from it. Its mac-tauri saves the same
+    /// way, beside the hosted push run's save, which a newer merge most often cancels first.
     #[test]
     fn a_build_cache_is_saved_only_when_its_jobs_main_step_passed() {
         let root = crate::workspace_root().unwrap();
-        let cases: &[(&str, &[(&str, &str)])] = &[
+        // Each saving job, its main step's id, and, when its save runs after a red later step,
+        // that step's id and the ids of the steps whose failure holds the save.
+        type Saver = (
+            &'static str,
+            &'static str,
+            Option<(&'static str, &'static [&'static str])>,
+        );
+        let cases: &[(&str, &[Saver])] = &[
             (
                 super::super::HOSTED_GATE_WORKFLOW,
                 &[
-                    ("changes", "plan"),
-                    ("lint", "lint"),
-                    ("rust-build", "build"),
-                    ("mac-tauri", "suites"),
+                    ("changes", "plan", None),
+                    ("lint", "lint", None),
+                    ("rust-build", "build", None),
+                    ("mac-tauri", "suites", None),
                 ],
             ),
-            (".github/workflows/nightly.yml", &[("mac-crates", "tests")]),
+            (
+                NIGHTLY_WORKFLOW,
+                &[
+                    ("mac-crates", "build", Some(("tests", &["trim"]))),
+                    ("mac-tauri", "build", Some(("suites", &["drop", "trim"]))),
+                ],
+            ),
         ];
         for (workflow, expected) in cases {
             let yml = std::fs::read_to_string(root.join(workflow)).unwrap();
@@ -752,15 +770,43 @@ mod tests {
                     continue;
                 }
                 saving.push(*job);
-                let Some((_, id)) = expected.iter().find(|(j, _)| j == job) else {
+                let Some((_, id, after_red)) = expected.iter().find(|(j, _, _)| j == job) else {
                     panic!("{workflow}: job {job} saves a cache and names no main step here");
                 };
                 assert!(
                     steps.iter().any(|s| has(s, &format!("id: {id}"))),
                     "{workflow}: job {job} has no step with id {id}"
                 );
+                if let Some((_, before_save)) = after_red {
+                    let main = steps.iter().find(|s| has(s, &format!("id: {id}"))).unwrap();
+                    let nextest: Vec<&&str> = main
+                        .iter()
+                        .filter(|l| l.contains("cargo nextest run"))
+                        .collect();
+                    assert!(
+                        !nextest.is_empty() && nextest.iter().all(|l| l.contains("--no-run")),
+                        "{workflow}: job {job}'s step {id} must only build, so its success says \
+                         nothing of the tests: {nextest:?}"
+                    );
+                    for before in *before_save {
+                        assert!(
+                            steps.iter().any(|s| has(s, &format!("id: {before}"))),
+                            "{workflow}: job {job} has no step with id {before}"
+                        );
+                    }
+                }
+                let (status, unfailed) = match after_red {
+                    Some((_, before_save)) => (
+                        "!cancelled() && ",
+                        before_save
+                            .iter()
+                            .map(|s| format!("steps.{s}.outcome != 'failure' && "))
+                            .collect::<String>(),
+                    ),
+                    None => ("", String::new()),
+                };
                 let guard = format!(
-                    "if: ${{{{ steps.{id}.outcome == 'success' && env.SAVE_CACHE == 'true' }}}}"
+                    "if: ${{{{ {status}steps.{id}.outcome == 'success' && {unfailed}env.SAVE_CACHE == 'true' }}}}"
                 );
                 for step in steps {
                     if has(step, "uses: actions/cache/save@")
@@ -771,14 +817,199 @@ mod tests {
                             "{workflow}: job {job}, step {:?}, lacks: {guard}",
                             step[0].trim()
                         );
+                        if let Some((tests, _)) = after_red {
+                            assert!(
+                                !has(step, &format!("steps.{tests}.")),
+                                "{workflow}: job {job}, step {:?}, waits on the tests' outcome",
+                                step[0].trim()
+                            );
+                        }
                     }
                 }
             }
-            let named: Vec<&str> = expected.iter().map(|(j, _)| *j).collect();
+            let named: Vec<&str> = expected.iter().map(|(j, _, _)| *j).collect();
             assert_eq!(
                 saving, named,
                 "{workflow}: the jobs that save a build cache"
             );
+        }
+    }
+
+    /// The steps of `job` in `yml`, each as its lines from its `- name:` line on.
+    fn job_steps<'a>(yml: &'a str, job: &str) -> Vec<Vec<&'a str>> {
+        let (_, rest) = yml
+            .split_once(&format!("\n    {job}:\n"))
+            .unwrap_or_else(|| panic!("no job {job}"));
+        let mut steps: Vec<Vec<&str>> = Vec::new();
+        for line in rest.lines() {
+            if line.starts_with("    ") && !line.starts_with("     ") && line.ends_with(':') {
+                break;
+            }
+            if line.trim_start().starts_with("- name: ") {
+                steps.push(vec![line]);
+            } else if let Some(step) = steps.last_mut() {
+                step.push(line);
+            }
+        }
+        steps
+    }
+
+    /// When the nightly `mac-tauri` job's suites did not pass, it drops, before the save, what
+    /// they build at run time and its Build step does not, so no half-run build is recorded as
+    /// built on the commit: the pty daemon tests' `protocol-test` folder. The step runs after a red
+    /// suite only, and removes exactly that folder.
+    #[test]
+    fn the_nightly_mac_tauri_job_drops_what_its_suites_build_before_a_save() {
+        let root = crate::workspace_root().unwrap();
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        assert!(
+            read("app/src-tauri/src/modules/pty/daemon.rs")
+                .contains("target.join(\"protocol-test\")"),
+            "the pty daemon tests build somewhere else than protocol-test"
+        );
+        let nightly = read(NIGHTLY_WORKFLOW);
+        let steps = job_steps(&nightly, "mac-tauri");
+        let drops: Vec<&Vec<&str>> = steps
+            .iter()
+            .filter(|s| s.iter().any(|l| l.trim() == "id: drop"))
+            .collect();
+        assert_eq!(drops.len(), 1, "mac-tauri: one drop step");
+        let lines: Vec<&str> = drops[0].iter().map(|l| l.trim()).collect();
+        let guard = "if: ${{ !cancelled() && steps.build.outcome == 'success' && \
+                     steps.suites.outcome != 'success' && env.SAVE_CACHE == 'true' }}";
+        assert!(lines.contains(&guard), "mac-tauri: {lines:?} lacks {guard}");
+        let run = "run: rm -rf app/src-tauri/target/protocol-test";
+        assert!(lines.contains(&run), "mac-tauri: {lines:?} lacks {run}");
+        let at = |id: &str| {
+            steps
+                .iter()
+                .position(|s| s.iter().any(|l| l.trim() == format!("id: {id}")))
+                .unwrap_or_else(|| panic!("mac-tauri: no step {id}"))
+        };
+        let save = steps
+            .iter()
+            .position(|s| s.iter().any(|l| l.contains("uses: actions/cache/save@")))
+            .unwrap();
+        assert!(
+            at("suites") < at("drop") && at("drop") < save,
+            "mac-tauri: the drop runs after the suites and before the save"
+        );
+    }
+
+    /// The nightly `mac-crates` job needs no drop step: every scripted agent its tests build at
+    /// run time (`build_bin` in hylla-test-support) is a binary of hylla-test-support, a package
+    /// of `MAC_PACKAGES` with integration tests, and cargo builds a package's binaries when it
+    /// builds its integration tests. So the Build step (`--no-run` over the plan's packages, every
+    /// one of `MAC_PACKAGES` on the nightly) builds each agent fresh on the commit.
+    #[test]
+    fn the_nightly_mac_crates_build_makes_the_scripted_agents_so_nothing_is_dropped() {
+        let root = crate::workspace_root().unwrap();
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        let support = "crates/hylla-test-support";
+        let agents: Vec<String> = read(&format!("{support}/src/lib.rs"))
+            .split("build_bin(reference_bin, \"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            agents,
+            ["scripted_enrichment_agent", "scripted_node_agent"],
+            "the agents build_bin builds"
+        );
+        for agent in &agents {
+            assert!(
+                root.join(format!("{support}/src/bin/{agent}.rs")).is_file(),
+                "{agent} is no binary of {support}"
+            );
+        }
+        let manifest = read(&format!("{support}/Cargo.toml"));
+        assert!(
+            manifest.contains("name = \"hylla-test-support\"")
+                && !manifest.contains("autobins")
+                && !manifest.contains("autotests"),
+            "{support}/Cargo.toml: the package and its found binaries and tests"
+        );
+        assert!(
+            super::super::MAC_PACKAGES.contains(&"hylla-test-support"),
+            "hylla-test-support is a macOS package"
+        );
+        assert!(
+            root.join(format!("{support}/tests/it/main.rs")).is_file(),
+            "hylla-test-support has its integration test program"
+        );
+        let nightly = read(NIGHTLY_WORKFLOW);
+        let steps = job_steps(&nightly, "mac-crates");
+        assert!(
+            !steps
+                .iter()
+                .any(|s| s.iter().any(|l| l.trim() == "id: drop")),
+            "mac-crates: no drop step"
+        );
+        let build = steps
+            .iter()
+            .find(|s| s.iter().any(|l| l.trim() == "id: build"))
+            .expect("mac-crates: a Build step");
+        assert!(
+            build
+                .iter()
+                .any(|l| l.contains("PACKAGES: ${{ steps.plan.outputs.mac_packages }}"))
+                && build.iter().any(|l| {
+                    l.contains("cargo nextest run --locked --all-features")
+                        && l.contains("--no-run")
+                }),
+            "mac-crates: the Build step builds the plan's macOS packages' tests: {build:?}"
+        );
+    }
+
+    /// A nightly job that saves a hosted job's build cache restores it as that job does, and
+    /// saves it as that job does where that job saves: the same paths, the same key and fallback
+    /// keys, so the pull request's restore finds it, and the same "Source times" step, so the
+    /// commit it records means the same thing. Comment lines and a save's `if:` aside, the steps
+    /// match line for line.
+    #[test]
+    fn a_nightly_job_saves_its_hosted_jobs_cache_as_that_job_does() {
+        let root = crate::workspace_root().unwrap();
+        let read = |w: &str| std::fs::read_to_string(root.join(w)).unwrap();
+        let (hosted, nightly) = (
+            read(super::super::HOSTED_GATE_WORKFLOW),
+            read(NIGHTLY_WORKFLOW),
+        );
+        // The hosted mac-crates job restores and never saves (THE BUILD CACHE).
+        let restore = ["Restore the build cache", "Source times"];
+        let both = [
+            "Restore the build cache",
+            "Source times",
+            "Save the build cache",
+        ];
+        for (job, shared) in [("mac-crates", &restore[..]), ("mac-tauri", &both[..])] {
+            for step in shared {
+                let lines = |yml: &str, workflow: &str| -> Vec<String> {
+                    let (_, rest) = yml
+                        .split_once(&format!("\n    {job}:\n"))
+                        .unwrap_or_else(|| panic!("{workflow} has no job {job}"));
+                    let end = rest
+                        .match_indices("\n    ")
+                        .map(|(at, _)| at)
+                        .find(|at| !rest[at + 5..].starts_with([' ', '#']))
+                        .unwrap_or(rest.len());
+                    let (_, body) = rest[..end]
+                        .split_once(&format!("- name: {step}\n"))
+                        .unwrap_or_else(|| panic!("{workflow}'s {job} has no step {step:?}"));
+                    body.split("\n            - name: ")
+                        .next()
+                        .unwrap()
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("if: "))
+                        .map(str::to_owned)
+                        .collect()
+                };
+                assert_eq!(
+                    lines(&nightly, NIGHTLY_WORKFLOW),
+                    lines(&hosted, super::super::HOSTED_GATE_WORKFLOW),
+                    "{job}'s step {step:?} differs between the nightly and the hosted gate"
+                );
+            }
         }
     }
 }
