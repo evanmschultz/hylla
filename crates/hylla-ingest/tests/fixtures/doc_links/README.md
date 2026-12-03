@@ -7,3 +7,5 @@ Read [setup](/docs/setup.md#install), see [main](src/main.py) and [the site](htt
 ## Missing
 
 A [gone](docs/gone.md) file and a [bad anchor](docs/guide.md#nowhere).
+
+An [HTML anchor](docs/anchors.md#s9) of another file.
