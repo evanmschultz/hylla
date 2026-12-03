@@ -67,6 +67,15 @@ fn code_of(answer: &IngestAnswer) -> &str {
 /// the servers its pool started. A daemon served in a process has no way to be stopped, so its
 /// thread ends with this test's own process; it starts no process of its own.
 fn serving(dir: &Path, runner: Arc<dyn IngestRunner>) -> (IngestHost, std::path::PathBuf) {
+    serving_saying(dir, runner, |_| {})
+}
+
+/// [`serving`], with the handler's log lines given to `say`.
+fn serving_saying(
+    dir: &Path,
+    runner: Arc<dyn IngestRunner>,
+    say: fn(&str),
+) -> (IngestHost, std::path::PathBuf) {
     let socket = dir.join("s.sock");
     let daemon = Daemon::bind(Config {
         socket: socket.clone(),
@@ -77,7 +86,7 @@ fn serving(dir: &Path, runner: Arc<dyn IngestRunner>) -> (IngestHost, std::path:
     })
     .expect("bind a daemon");
     let host = IngestHost::start(None, |_| {}, Box::new(|_| {})).expect("an ingest host");
-    let handler = IngestAsks::new(&host, runner, |_| {}).into_handler();
+    let handler = IngestAsks::new(&host, runner, say).into_handler();
     let (set, was_set) = mpsc::channel();
     let hook = ServeHook::new(move |context| {
         // WHY: the receiver is gone only once the check has already failed.
@@ -291,11 +300,76 @@ fn an_ask_from_another_build_runs_and_names_the_daemons_build() {
             let line = line.unwrap_or_default();
             assert!(
                 line.contains(&format!("build {INGEST_BUILD}"))
-                    && line.contains(&format!("this command is {build}")),
+                    && line.contains(&format!("this command is build {build}")),
                 "{build}: {line}"
             );
         }
     }
+    drop(host);
+}
+
+/// The lines the handler of [`a_differing_build_is_logged_only_when_its_ask_runs`] logs. Only that
+/// test gives its handler [`say`].
+static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn say(line: &str) {
+    SAID.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(line.to_owned());
+}
+
+fn said() -> Vec<String> {
+    SAID.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// It fails when an ask from another build that runs logs no line, or more than one, or a line
+/// that does not name both builds, or one whose client build is not cut to 64 characters with
+/// its newline escaped; or when such an ask refused as busy logs a line.
+#[test]
+fn a_differing_build_is_logged_only_when_its_ask_runs() {
+    let dir = socket_dir();
+    let (started_tx, started) = mpsc::channel();
+    let (cancelled_tx, cancelled) = mpsc::channel();
+    let (host, socket) = serving_saying(
+        dir.path(),
+        Arc::new(Waiting {
+            started: Mutex::new(started_tx),
+            cancelled: Mutex::new(cancelled_tx),
+        }),
+        say,
+    );
+    let forged = format!("0.0.7\nhylla-core: forged {}TAIL", "x".repeat(60));
+    let runs = IngestAsk {
+        build: forged.clone(),
+        ..ask("a")
+    };
+    let mut stream = UnixStream::connect(&socket).expect("connect");
+    proto::write_json(&mut stream, Tag::Hello, &Hello { protocol: PROTOCOL }).expect("hello");
+    proto::write_json(&mut stream, Tag::IngestAsk, &runs).expect("the ask");
+    started.recv_timeout(BOUND).expect("the ingest started");
+    let lines = said();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let client: String = forged
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .replace('\n', "\\n");
+    assert!(
+        lines[0].contains(&format!("from build {client},"))
+            && lines[0].contains(&format!("this daemon's build {INGEST_BUILD}"))
+            && !lines[0].contains('\n')
+            && !lines[0].contains("TAIL"),
+        "{lines:?}"
+    );
+
+    let busy = ingest(&socket, &runs, BOUND, |_| {})
+        .expect("an answer")
+        .answer;
+    assert_eq!(code_of(&busy), BUSY_CODE, "{busy:?}");
+    assert_eq!(said().len(), 1, "{:?}", said());
+
+    drop(stream);
+    assert_eq!(cancelled.recv_timeout(BOUND), Ok(true));
     drop(host);
 }
 

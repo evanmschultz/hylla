@@ -763,19 +763,24 @@ pub struct IngestAnswered {
 
 impl IngestAnswered {
     /// The one line a command whose own build is `this` prints after the
-    /// daemon ran its ingest, when the daemon is another build; `None` when it
-    /// is the same build. The daemon runs an ask from any build, so this line
-    /// is how a person learns that a restart would ingest with the newer code.
+    /// daemon ingested for it, when the daemon is another build; `None` when
+    /// it is the same build, or when the answer is not [`IngestAnswer::Done`],
+    /// since then nothing was ingested. Builds are compared as plain strings,
+    /// never ordered, so the line holds whichever of the two is newer.
     #[must_use]
     pub fn other_build_line(&self, this: &str) -> Option<String> {
+        if !matches!(self.answer, IngestAnswer::Done { .. }) {
+            return None;
+        }
         let daemon = match self.build.as_deref() {
             Some(build) if build == this => return None,
             Some(build) => format!("build {build}"),
             None => "a build older than this command, which does not name itself".to_owned(),
         };
         Some(format!(
-            "ingested by the running daemon, {daemon}; this command is {this}; restart the \
-             daemon to ingest with the new build"
+            "ingested by the running daemon, {daemon}; this command is build {this}; the \
+             daemon and this command are different builds: restart the daemon to run this \
+             command's build"
         ))
     }
 }
@@ -1204,30 +1209,70 @@ mod tests {
         assert_eq!(older.answer, IngestAnswer::Cancelled { words: "w".into() });
     }
 
-    /// It fails when the same build gives a line, or when another build, or a
-    /// daemon that does not name its build, gives no line or one that does not
-    /// name both builds and the restart.
+    /// It fails when the same build gives a line, when an answer that
+    /// ingested nothing (refused, failed, cancelled) gives one, or when a done
+    /// ingest from another build, or from a daemon that does not name its
+    /// build, gives no line or one that does not name both builds and the
+    /// restart.
     #[test]
-    fn only_another_build_gives_the_restart_line() {
+    fn only_a_done_ingest_by_another_build_gives_the_restart_line() {
+        let done = || IngestAnswer::Done {
+            report: serde_json::Value::Null,
+        };
         let cases = [
-            ("same", Some("0.0.9"), "0.0.9", None),
-            ("older daemon", Some("0.0.8"), "0.0.9", Some("build 0.0.8")),
+            ("same", done(), Some("0.0.9"), "0.0.9", None),
+            (
+                "older daemon",
+                done(),
+                Some("0.0.8"),
+                "0.0.9",
+                Some("build 0.0.8"),
+            ),
             (
                 "newer daemon",
+                done(),
                 Some("0.0.10"),
                 "0.0.9",
                 Some("build 0.0.10"),
             ),
             (
                 "unnamed daemon",
+                done(),
                 None,
                 "0.0.9",
                 Some("does not name itself"),
             ),
+            (
+                "refused, other build",
+                IngestAnswer::Refused {
+                    code: "c".into(),
+                    words: "w".into(),
+                },
+                Some("0.0.8"),
+                "0.0.9",
+                None,
+            ),
+            (
+                "failed, other build",
+                IngestAnswer::Failed {
+                    code: "c".into(),
+                    words: "w".into(),
+                },
+                Some("0.0.8"),
+                "0.0.9",
+                None,
+            ),
+            (
+                "cancelled, other build",
+                IngestAnswer::Cancelled { words: "w".into() },
+                Some("0.0.8"),
+                "0.0.9",
+                None,
+            ),
         ];
-        for (name, daemon, this, names) in cases {
+        for (name, answer, daemon, this, names) in cases {
             let answered = IngestAnswered {
-                answer: IngestAnswer::Cancelled { words: "w".into() },
+                answer,
                 build: daemon.map(str::to_owned),
             };
             let line = answered.other_build_line(this);
@@ -1236,11 +1281,40 @@ mod tests {
                 assert!(
                     line.starts_with("ingested by the running daemon, ")
                         && line.contains(names)
-                        && line.contains(&format!("this command is {this};"))
-                        && line.ends_with("restart the daemon to ingest with the new build"),
+                        && line.contains(&format!("this command is build {this};"))
+                        && line.ends_with(
+                            "the daemon and this command are different builds: restart the \
+                             daemon to run this command's build"
+                        ),
                     "{name}: {line}"
                 );
             }
+        }
+    }
+
+    /// It fails when an answer serializes a top-level key `build`, which would
+    /// clash with the daemon's build that [`IngestAnswered`] flattens beside
+    /// it. A `build` inside a done report is the report's own and is fine.
+    #[test]
+    fn no_answer_has_a_top_level_build_key() {
+        let answers = [
+            IngestAnswer::Done {
+                report: serde_json::json!({"build": "x"}),
+            },
+            IngestAnswer::Refused {
+                code: "c".into(),
+                words: "w".into(),
+            },
+            IngestAnswer::Failed {
+                code: "c".into(),
+                words: "w".into(),
+            },
+            IngestAnswer::Cancelled { words: "w".into() },
+        ];
+        for answer in answers {
+            let value = serde_json::to_value(&answer).unwrap();
+            let object = value.as_object().unwrap_or_else(|| panic!("{value}"));
+            assert!(!object.contains_key("build"), "{value}");
         }
     }
 

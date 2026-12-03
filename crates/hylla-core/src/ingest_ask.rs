@@ -156,15 +156,6 @@ impl IngestAsks {
             reply.answer(refusal);
             return nothing;
         }
-        if ask.build != INGEST_BUILD {
-            // The answer names this daemon's build too; this line keeps the difference in the
-            // daemon's own log. The ask's build is cut, so an odd one cannot flood the log.
-            let client: String = ask.build.chars().take(64).collect();
-            (self.say)(&format!(
-                "hylla-core: ingest ask: from build {client}, run by this daemon's build \
-                 {INGEST_BUILD}"
-            ));
-        }
         let Some(pool) = self.pool.upgrade() else {
             reply.answer(refused(
                 NOT_HOSTED_CODE,
@@ -188,6 +179,21 @@ impl IngestAsks {
                 ),
             ));
             return nothing;
+        }
+        if ask.build != INGEST_BUILD {
+            // The answer names this daemon's build too; this line keeps the difference in the
+            // daemon's own log. The ask's build comes from the client: it is cut, so an odd one
+            // cannot flood the log, and escaped, so a newline in it cannot forge a log line.
+            let client: String = ask
+                .build
+                .chars()
+                .take(64)
+                .flat_map(char::escape_debug)
+                .collect();
+            (self.say)(&format!(
+                "hylla-core: ingest ask: from build {client}, run by this daemon's build \
+                 {INGEST_BUILD}"
+            ));
         }
         let held = Held {
             busy: Arc::clone(&self.busy),
