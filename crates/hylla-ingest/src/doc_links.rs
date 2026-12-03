@@ -30,7 +30,7 @@ use hylla_model::{
 };
 
 use crate::builder::MarkdownSection;
-use crate::builder::doc::{AnchorAttribute, HtmlAnchor};
+use crate::builder::doc::{AnchorAttribute, HtmlAnchor, without_inline_html};
 use crate::report::DocLinkReport;
 
 /// What wrote a `links-to` edge.
@@ -320,12 +320,14 @@ fn anchor_key(fragment: &str) -> String {
     percent_decode(fragment).to_lowercase()
 }
 
-/// GitHub's anchor for a heading titled `title`: lower case, each space a
-/// hyphen, and every character dropped that is not a letter, a digit, a
-/// hyphen or an underscore.
+/// GitHub's anchor for a heading titled `title`: its text with inline HTML
+/// dropped (`without_inline_html`), lower case, each space a hyphen, and
+/// every character dropped that is not a letter, a digit, a hyphen or an
+/// underscore. GitHub reads the rendered heading's text, so a tag adds
+/// nothing and the space beside it stays (`node.text` in html-pipeline's
+/// `TableOfContentsFilter`).
 pub fn github_slug(title: &str) -> String {
-    title
-        .trim()
+    without_inline_html(title.trim())
         .to_lowercase()
         .chars()
         .filter_map(|c| match c {
@@ -463,6 +465,12 @@ mod tests {
                 Some("<a id=\"h\"></a>Sub"),
             ),
             (
+                "a heading's slug is made without its inline HTML",
+                "# A\n\n## <a id=\"h\"></a>Sub\n",
+                "sub",
+                Some("<a id=\"h\"></a>Sub"),
+            ),
+            (
                 "the deepest section that holds it",
                 "# A\n\n## Sub\n\nx <a id=\"d\"></a>\n",
                 "d",
@@ -529,6 +537,17 @@ mod tests {
         }
     }
 
+    /// A heading that holds an `<a id>` is named by its id and by its slug,
+    /// and both name the one section.
+    #[test]
+    fn a_heading_s_id_and_its_slug_name_the_same_section() {
+        let src = "# A\n\n## <a id=\"h\"></a>Sub\n\n## Sub\n";
+        let by_id = named_by(src, "h");
+        assert_eq!(by_id.as_deref(), Some("<a id=\"h\"></a>Sub"));
+        assert_eq!(named_by(src, "sub"), by_id, "the slug");
+        assert_eq!(named_by(src, "sub-1").as_deref(), Some("Sub"), "the repeat");
+    }
+
     #[test]
     fn a_heading_s_anchor_follows_github_s_slug_rule() {
         let cases: &[(&str, &[&str], &[&str])] = &[
@@ -572,6 +591,48 @@ mod tests {
                 "a repeat of a generated name is counted on its own base",
                 &["a", "a", "a-1", "a"],
                 &["a", "a-1", "a-1-1", "a-2"],
+            ),
+            (
+                "an inline tag is dropped and its text kept",
+                &["<a id=\"h\"></a>Sub"],
+                &["sub"],
+            ),
+            ("nested tags", &["<b><i>Deep</i> text</b>"], &["deep-text"]),
+            (
+                "a quoted attribute may hold a >",
+                &["<span title=\"a > b\" data-x='>'>Q</span>"],
+                &["q"],
+            ),
+            ("a self-closing tag", &["Line<br/>break"], &["linebreak"]),
+            (
+                "an HTML comment",
+                &["Before<!-- a <b> note -->After"],
+                &["beforeafter"],
+            ),
+            ("an unclosed comment is text", &["a <!-- b"], &["a----b"]),
+            ("a < that opens no tag", &["a < b"], &["a--b"]),
+            ("a bare generic reads as a tag", &["Vec<T>"], &["vec"]),
+            (
+                "inline code keeps its tags as text",
+                &["`Vec<T>` and `<b>`"],
+                &["vect-and-b"],
+            ),
+            ("a backslash-escaped < opens no tag", &["\\<b>x"], &["bx"]),
+            ("an autolink is no tag", &["<https://x.io>"], &["httpsxio"]),
+            (
+                "the space beside a dropped tag stays",
+                &["<a id=\"h\"></a> Sub"],
+                &["-sub"],
+            ),
+            (
+                "emphasis is unchanged",
+                &["*em* and **strong** and <em>tag</em>"],
+                &["em-and-strong-and-tag"],
+            ),
+            (
+                "a repeat is counted after the tags are dropped",
+                &["<a id=\"x\"></a>Sub", "Sub", "<b>Sub</b>"],
+                &["sub", "sub-1", "sub-2"],
             ),
         ];
         for (name, titles, want) in cases {
