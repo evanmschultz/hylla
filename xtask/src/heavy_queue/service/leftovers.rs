@@ -47,8 +47,8 @@
 //! with members) writes nothing. The audit gets one `leftover-freed` line for each free, with the
 //! run, its slot, the kind of proof and the readings, and one `leftover-check-failed` line the
 //! first time a check of a run fails, a held output or hold file, a replaced one and a probe that
-//! failed among them, and one more when a later check finds a cause only the attested reconcile
-//! lifts. A probe that failed is read again at each tick, and a later read may pass. A lock whose
+//! failed among them, and one more when a later check refuses the rest-of-proof reading with
+//! `Rest(Short::Attest)`, which only the attested reconcile lifts. A probe that failed is read again at each tick, and a later read may pass. A lock whose
 //! line is gone is recorded free; a replacement lock on the slot is never touched, and nothing is
 //! ever signalled. A process that left the run's group is seen while it keeps the child's stdout,
 //! since that stdout carries the lock the service took on the output file, and while it keeps the

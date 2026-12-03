@@ -3085,7 +3085,8 @@ pub(super) enum Refused {
     /// the run was started with no hold file and its kind has no older proof
     /// ([`without_hold_file`]).
     Rest(Short),
-    /// A check before the rest of the proof refused.
+    /// Any other refusal: a check before the rest of the proof, the attested path, or a check of
+    /// the recorded evidence.
     Other(String),
 }
 
