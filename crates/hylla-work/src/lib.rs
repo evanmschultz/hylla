@@ -2899,8 +2899,8 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
 ///
 /// This and [`WorkGraph`]'s own second handles are the only production opens
 /// of the board file, and the only ones in the [`StoreRole::Work`] role, which
-/// lets the schema open accept a Compact stamp. The guard test
-/// `tests/board_open_sites.rs` fails when another production open appears.
+/// lets the schema open accept a Compact stamp. The lint check
+/// `cargo xtask board-open-sites` fails when another production open appears.
 ///
 /// Separate handles and processes share one `work.db`; without a declared lock
 /// wait a rival's write surfaces as an error instead of a wait, and the adapter
