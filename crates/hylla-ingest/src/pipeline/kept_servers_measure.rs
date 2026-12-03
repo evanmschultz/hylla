@@ -1,7 +1,7 @@
 //! Measures an ingest repeated with its language servers kept. Seven ingests
 //! of a scratch clone of a real repository share one session pool: a cold
 //! one, then one after each kind of commit the pool must either follow or
-//! restart for. Each prints its phases, its servers, their peak memory and a
+//! restart for. Each prints its phases, its servers, their resident memory and a
 //! digest of the edges it left, so a run with kept servers can be set against
 //! a cold one, and a change to the pool can be checked against the same graph.
 
@@ -207,39 +207,14 @@ fn descendants(table: &HashMap<u32, (u32, String)>, roots: &[u32]) -> BTreeSet<(
     found
 }
 
-/// The most memory `pid` has held in its life, in KiB, and what measured it.
-/// Read-only: it reads the kernel's accounting and signals nothing.
-#[cfg(target_os = "macos")]
-fn peak_kib(pid: u32) -> Option<(u64, &'static str)> {
-    let pid = libc::c_int::try_from(pid).ok()?;
-    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
-    // SAFETY: for RUSAGE_INFO_V4 the call writes at most one rusage_info_v4
-    // into the buffer, which is that size; it reads nothing else of ours.
-    let answer =
-        unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
-    if answer != 0 {
-        return None;
-    }
-    // SAFETY: the call succeeded, so it wrote the whole struct, and the
-    // buffer started zeroed besides.
-    let info = unsafe { info.assume_init() };
-    Some((
-        info.ri_lifetime_max_phys_footprint / 1024,
-        "lifetime_max_phys_footprint",
-    ))
-}
-
-#[cfg(target_os = "linux")]
-fn peak_kib(pid: u32) -> Option<(u64, &'static str)> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let line = status.lines().find(|l| l.starts_with("VmHWM:"))?;
-    let kib = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some((kib, "VmHWM"))
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn peak_kib(_pid: u32) -> Option<(u64, &'static str)> {
-    None
+/// The resident memory `pid` holds now, in KiB; `None` when it is gone.
+/// Read-only: it runs `ps` and signals nothing.
+fn rss_kib(pid: u32) -> Option<u64> {
+    let out = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
 /// Sets `cachePriming.enable` in every rust-analyzer candidate's
@@ -426,7 +401,7 @@ struct Seen {
     descendants: BTreeSet<(u32, String)>,
 }
 
-/// Prints the servers `measured` held, their peak memory and their
+/// Prints the servers `measured` held, their resident memory and their
 /// descendants, and records each for the look after close.
 fn look_at_servers(n: u32, measured: &Measured, seen: &mut Seen) {
     let table = process_table();
@@ -435,11 +410,11 @@ fn look_at_servers(n: u32, measured: &Measured, seen: &mut Seen) {
             .get(&pid)
             .map(|(_, program)| program.clone())
             .unwrap_or_default();
-        let peak = match peak_kib(pid) {
-            Some((kib, source)) => format!("peak_kib={kib} source={source}"),
-            None => "peak_kib=unknown".to_owned(),
+        let rss = match rss_kib(pid) {
+            Some(kib) => format!("rss_kib={kib}"),
+            None => "rss_kib=unknown".to_owned(),
         };
-        println!("MEASURE server ingest={n} pid={pid} program={program} {peak}");
+        println!("MEASURE server ingest={n} pid={pid} program={program} {rss}");
         if !program.is_empty() && !seen.servers.iter().any(|(p, _)| *p == pid) {
             seen.servers.push((pid, program));
         }
