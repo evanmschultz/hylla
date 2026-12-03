@@ -2460,6 +2460,26 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     await shot("board-14-file-in-editor");
 
     // Changed, then closed: asked to save or revert; Save writes the file.
+    // The shipped auto save also saves when the window loses focus, and a
+    // window kept behind others loses it whenever another app's window moves:
+    // the file would be saved under the test, and closing it would have no
+    // changes to ask about. Unsaved is this step's premise, so it says so in
+    // the app's own settings.
+    expect(
+      await wd.invoke("hylla_app_store_set", {
+        store: "settings",
+        key: "editorAutoSaveMode",
+        value: "off",
+      }),
+      "auto save turned off",
+    ).toHaveProperty("ok");
+    expect(
+      await wd.invoke("plugin:event|emit", {
+        event: "hylla://prefs-changed",
+        payload: { key: "editorAutoSaveMode", value: "off" },
+      }),
+      "the windows told",
+    ).toHaveProperty("ok");
     const editor = await wd.until("the editor's text", () =>
       wd.find(".cm-content"),
     );
@@ -2775,6 +2795,9 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         `First note.\n\n${long}`,
         `Second note.\n\n${long}`,
       ]);
+      // The card opens on its last comment, the one before it folded to its
+      // first line; a folded comment's text is drawn only once it is
+      // unfolded, so a folded first note is there by that line alone.
       await wd.until(
         "both initial comments in the current thread",
         () =>
@@ -2783,8 +2806,10 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
              const entries = [...(panel?.querySelectorAll('[data-testid="kanban-thread"] [data-entry-id]') ?? [])];
              const ready = panel && entries.length === 2 &&
                !panel.querySelector('[data-testid="kanban-thread-loading"], [data-testid="kanban-thread-stale"]') &&
-               entries.some((entry) => entry.textContent?.includes("First note.")) &&
-               entries.some((entry) => entry.textContent?.includes("Second note."));
+               ["First note.", "Second note."].every((note, i) =>
+                 entries[i].querySelector(":scope > [hidden]") !== null ||
+                 entries[i].textContent?.includes(note)) &&
+               entries[1].textContent?.includes("Second note.");
              return ready ? true : null;`,
           ),
         30_000,
