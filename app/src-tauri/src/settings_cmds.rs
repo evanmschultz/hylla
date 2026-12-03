@@ -3145,4 +3145,127 @@ mod tests {
             None
         );
     }
+
+    /// What the nested-move stand-in runs in a process of its own.
+    const NESTED_MOVE_ENV: &str = "HYLLA_TEST_NESTED_MOVE_STAND_IN";
+
+    /// A person's move of a nested card into "Waiting on you", over Tauri's IPC, fits the
+    /// stack of a worker of the app's own runtime in this build. The move runs in a process
+    /// of its own, since a stack overflow aborts the whole process.
+    #[test]
+    fn a_nested_cards_move_over_ipc_fits_a_worker_stack() {
+        let name = module_path!()
+            .split_once("::")
+            .map(|(_, rest)| format!("{rest}::nested_move_stand_in"))
+            .expect("a crate-qualified module path");
+        let out = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .args([name.as_str(), "--exact", "--ignored", "--nocapture"])
+            .env(NESTED_MOVE_ENV, "1")
+            // The stack the app's workers get, not one a runner's setting widened.
+            .env_remove("RUST_MIN_STACK")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the stand-in starts");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains(MOVED),
+            "the move did not finish: {:?}\n{said}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The line the stand-in prints once its move has landed, so a run that matched no
+    /// test cannot pass.
+    const MOVED: &str = "nested move landed";
+
+    /// Not a test: the move the test above runs in a process of its own. Ignored so a
+    /// normal run reports it skipped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[ignore = "run by a_nested_cards_move_over_ipc_fits_a_worker_stack in a process of its own"]
+    async fn nested_move_stand_in() {
+        use tauri::Manager as _;
+
+        assert!(
+            std::env::var_os(NESTED_MOVE_ENV).is_some(),
+            "run only by a_nested_cards_move_over_ipc_fits_a_worker_stack"
+        );
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![hylla_card_move])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        // A parent, a child under it and a grandchild under that, as the board makes them.
+        let columns = hylla_fe_api::DeclaredColumns::new(["ready", "blocked"]).expect("columns");
+        let maker = Author::new("orchestrator").expect("author");
+        let board = hylla_work::Board::new(state.work(), state.settings());
+        let mut above: Option<hylla_model::NodeId> = None;
+        let mut child = None;
+        for (key, column) in [
+            ("parent", "ready"),
+            ("child", "ready"),
+            ("grandchild", "blocked"),
+        ] {
+            let card = state
+                .work()
+                .create_card(
+                    hylla_fe_api::NewCard {
+                        key: format!("nested-{key}"),
+                        author: maker.clone(),
+                        title: format!("Nested {key}"),
+                        column: column.to_owned(),
+                        body: "A nested card.".to_owned(),
+                        to: Vec::new(),
+                    },
+                    &columns,
+                )
+                .await
+                .expect("a card");
+            let card = match &above {
+                Some(parent) => board
+                    .reparent(&card, &maker, Some(parent))
+                    .await
+                    .expect("nested"),
+                None => card,
+            };
+            if key == "child" {
+                child = Some(card.clone());
+            }
+            above = Some(card.id);
+        }
+        let child: hylla_work::WorkNode = child.expect("the child");
+        let version = state
+            .work()
+            .node(&child.id)
+            .await
+            .expect("the child")
+            .uuid
+            .to_string();
+        app.manage(state);
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("the main window");
+        let request = serde_json::json!({ "request": {
+            "card_id": child.id.as_str(),
+            "card_version": version,
+            "column": "waiting_on_human",
+        }});
+        let moved = tauri::test::get_ipc_response(
+            &window,
+            tauri::webview::InvokeRequest {
+                cmd: "hylla_card_move".to_owned(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().expect("the app origin"),
+                body: tauri::ipc::InvokeBody::Json(request),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+            },
+        )
+        .map(|r| r.deserialize::<serde_json::Value>().expect("a json answer"));
+        let moved = moved.expect("the move lands");
+        assert_eq!(moved["column"], serde_json::json!("waiting_on_human"));
+        println!("{MOVED}");
+    }
 }

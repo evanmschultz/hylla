@@ -6174,14 +6174,14 @@ impl WorkGraph {
     /// [`WorkError::UndeclaredColumn`], [`WorkError::EmptyTitle`] or
     /// [`WorkError::BadTitle`] for a new title, [`WorkError::BadTag`],
     /// [`WorkError::BadRecipient`], [`WorkError::Drift`], or storage failure.
-    pub async fn change_card(
+    pub fn change_card(
         &self,
         expected: &WorkNode,
         change: CardChange,
         orders: Vec<OrderWrite>,
         line: ChangeLine,
         columns: &DeclaredColumns,
-    ) -> Result<WorkNode, WorkError> {
+    ) -> impl Future<Output = Result<WorkNode, WorkError>> {
         self.change_card_read_at(
             expected,
             change,
@@ -6191,7 +6191,6 @@ impl WorkGraph {
             None,
             (Vec::new(), Vec::new()),
         )
-        .await
     }
 
     /// [`change_card`](Self::change_card) with the links the card's text
@@ -6258,8 +6257,13 @@ impl WorkGraph {
     /// the column it moves into as `guard` read it, or as read now, and with
     /// `queue_parts`, the queue's own rows and riders, in the same write. Its rows land
     /// after the card's, and its riders after the change line, which anchors the write.
+    ///
+    /// The write's future is boxed and this function is a plain one, so a move holds a
+    /// pointer to it rather than its whole state, and adds no frame of its own: in a debug
+    /// build each async caller's frame keeps copies of the futures it awaits, and a chain
+    /// of such frames under a move can pass a 2 MiB worker stack.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn change_card_read_at(
+    pub(crate) fn change_card_read_at(
         &self,
         expected: &WorkNode,
         change: CardChange,
@@ -6268,8 +6272,8 @@ impl WorkGraph {
         columns: &DeclaredColumns,
         guard: Option<ColumnGuard>,
         queue_parts: queue::WriteParts,
-    ) -> Result<WorkNode, WorkError> {
-        self.change_card_landing(
+    ) -> impl Future<Output = Result<WorkNode, WorkError>> {
+        Box::pin(self.change_card_landing(
             expected,
             change,
             None,
@@ -6278,8 +6282,7 @@ impl WorkGraph {
             columns,
             guard,
             queue_parts,
-        )
-        .await
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
