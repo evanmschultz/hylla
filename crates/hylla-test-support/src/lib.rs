@@ -74,10 +74,46 @@ pub fn build_scripted_node_agent(reference_bin: &std::path::Path) -> std::path::
     build_bin(reference_bin, "scripted_node_agent")
 }
 
+/// Build `recording_lsp_server` beside the calling test binary and return its path, on the same
+/// terms as [`build_scripted_enrichment_agent`]: a language server stand-in that records the
+/// `initialize` params it is sent.
+///
+/// # Panics
+/// As [`build_scripted_enrichment_agent`], or when this test binary does not sit in
+/// `<profile>/deps`.
+#[must_use]
+pub fn build_recording_lsp_server() -> std::path::PathBuf {
+    build_in(&own_profile_dir(), "recording_lsp_server")
+}
+
+/// Build `refusing_board_mcp` beside the calling test binary and return its path, on the same
+/// terms as [`build_recording_lsp_server`]: an MCP server stand-in whose board refuses a read.
+///
+/// # Panics
+/// As [`build_recording_lsp_server`].
+#[must_use]
+pub fn build_refusing_board_mcp() -> std::path::PathBuf {
+    build_in(&own_profile_dir(), "refusing_board_mcp")
+}
+
+/// The profile directory of the running test binary, which cargo puts in `<profile>/deps`; for
+/// a crate whose tests have no `CARGO_BIN_EXE_*` to name it by.
+fn own_profile_dir() -> std::path::PathBuf {
+    let me = std::env::current_exe().expect("this test binary");
+    me.parent()
+        .and_then(std::path::Path::parent)
+        .unwrap_or_else(|| panic!("{me:?} does not sit in <profile>/deps"))
+        .to_path_buf()
+}
+
 fn build_bin(reference_bin: &std::path::Path, name: &str) -> std::path::PathBuf {
     let profile_dir = reference_bin
         .parent()
         .unwrap_or_else(|| panic!("{reference_bin:?} has no profile directory"));
+    build_in(profile_dir, name)
+}
+
+fn build_in(profile_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     let target_dir = profile_dir
         .parent()
         .unwrap_or_else(|| panic!("{profile_dir:?} has no target directory"));

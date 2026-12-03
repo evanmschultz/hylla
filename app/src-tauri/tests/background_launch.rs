@@ -1904,31 +1904,64 @@ impl Drop for Holder {
     }
 }
 
+/// The claim file [`claim_holder`] locks; set only by [`hold_elsewhere`].
+const HOLD_PATH: &str = "HYLLA_TEST_CLAIM_HOLD_PATH";
+/// How many seconds [`claim_holder`] holds its claim; set only by [`hold_elsewhere`].
+const HOLD_SECS: &str = "HYLLA_TEST_CLAIM_HOLD_SECS";
+/// The line [`claim_holder`] prints once its lock is held.
+const HELD_LINE: &str = "CLAIM-HELD";
+
+/// Another process holding a claim for [`hold_elsewhere`], which runs this in a
+/// copy of this suite's own binary.
+#[cfg(unix)]
+#[test]
+#[ignore = "a child of hold_elsewhere, run only by it"]
+fn claim_holder() {
+    use std::io::Write as _;
+    let path =
+        std::env::var_os(HOLD_PATH).expect("run only by hold_elsewhere, which names the claim");
+    let secs: f64 = std::env::var(HOLD_SECS)
+        .expect("run only by hold_elsewhere, which names the hold")
+        .parse()
+        .expect("a hold in seconds");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(&path)
+        .expect("open the claim");
+    file.lock().expect("lock the claim");
+    let mut out = std::io::stdout();
+    writeln!(out, "{HELD_LINE}").expect("say it is held");
+    out.flush().expect("say it is held");
+    std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+}
+
 /// Holds an exclusive `flock` on `path` from another process, the way another
 /// lane's test process holds its claim; returns once it is held.
 #[cfg(unix)]
 fn hold_elsewhere(path: &Path, secs: f64) -> Holder {
     use std::io::BufRead as _;
-    let mut child = std::process::Command::new("python3")
-        .args([
-            "-c",
-            "import fcntl, sys, time\n\
-             f = open(sys.argv[1], 'a+')\n\
-             fcntl.flock(f, fcntl.LOCK_EX)\n\
-             print('held', flush=True)\n\
-             time.sleep(float(sys.argv[2]))\n",
-        ])
-        .arg(path)
-        .arg(secs.to_string())
+    let me = std::env::current_exe().expect("this suite's binary");
+    let mut child = std::process::Command::new(background::this_suite(&me))
+        .args(["claim_holder", "--exact", "--ignored", "--nocapture"])
+        .env(HOLD_PATH, path)
+        .env(HOLD_SECS, secs.to_string())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("start a holder");
+    let mut reader = std::io::BufReader::new(child.stdout.take().expect("its stdout"));
+    let mut holder = Holder(child);
+    // The test harness prints its own lines around the holder's.
+    let mut held = false;
     let mut line = String::new();
-    let read =
-        std::io::BufReader::new(child.stdout.as_mut().expect("its stdout")).read_line(&mut line);
-    let holder = Holder(child);
-    read.expect("read the holder");
-    assert_eq!(line.trim(), "held", "the holder never took the lock");
+    while !held && reader.read_line(&mut line).expect("read the holder") > 0 {
+        held = line.contains(HELD_LINE);
+        line.clear();
+    }
+    assert!(held, "the holder never took the lock");
+    // Kept open, so the harness's last lines never meet a closed pipe.
+    holder.0.stdout = Some(reader.into_inner());
     holder
 }
 
