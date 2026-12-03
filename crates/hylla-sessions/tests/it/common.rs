@@ -1,7 +1,7 @@
 //! Shared by the test binaries that start the real daemon.
 
 use std::io::{BufRead, BufReader};
-use std::process::Child;
+use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -72,4 +72,54 @@ pub fn settle(child: &mut Child) -> mpsc::Receiver<(bool, String)> {
         let _ = tx.send((serving, seen));
     });
     rx
+}
+
+/// How long a shell may stay unreaped after its exit is told: the waiter
+/// reaps it right after, or launchd does once the daemon that started it has
+/// exited. The rest is slack for a loaded machine.
+#[cfg(unix)]
+#[allow(dead_code, reason = "the race binary starts no shell")]
+pub const REAPED_AFTER_EXIT: Duration = Duration::from_secs(5);
+
+/// Whether `pid` exists: a process still running, or a zombie no one has
+/// reaped yet.
+#[cfg(unix)]
+#[allow(dead_code, reason = "the race binary starts no shell")]
+pub fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only asks whether the pid exists.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+/// Waits until `pid` is gone, ended and reaped, for at most `bound`. A
+/// daemon tells a shell's exit, or forgets a closed session, before its
+/// waiter reaps the shell, and a daemon that exits first leaves the reap to
+/// launchd; until then the shell is a zombie, which signal 0 still finds. The
+/// error says what the process still is.
+#[cfg(unix)]
+#[allow(dead_code, reason = "the race binary starts no shell")]
+pub fn reaped_within(pid: u32, bound: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + bound;
+    while alive(pid) {
+        if Instant::now() >= deadline {
+            return Err(format!("pid {pid} is {} after {bound:?}", state_of(pid)));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// What a process that outlived its bound is, read from `ps`, for the
+/// failure message only.
+#[cfg(unix)]
+#[allow(dead_code, reason = "the race binary starts no shell")]
+fn state_of(pid: u32) -> &'static str {
+    let stat = Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output();
+    match stat.map(|out| String::from_utf8_lossy(&out.stdout).trim().chars().next()) {
+        Ok(Some('Z')) => "an unreaped zombie",
+        Ok(Some(_)) => "still running",
+        Ok(None) => "gone only after its bound",
+        Err(_) => "alive, its state unread",
+    }
 }
