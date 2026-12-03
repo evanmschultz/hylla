@@ -26,7 +26,7 @@ const URL: &str = "https://github.invalid/o/r.git";
 /// (the merge has H as first parent), `merge-arms-auto` (the merge only arms auto-merge),
 /// `mergeable` (what `pr view --json=mergeable` says, `MERGEABLE` when absent), `mergeable-fails`
 /// (its text is that read's error), `list-fails.<k>` (its text is the k-th `pr list`'s error),
-/// `run-jobs` (what `run view --json=jobs` prints, `{"jobs":[]}` when absent), `run-view-fails`
+/// `run-jobs` (what `run view --json=attempt,jobs` prints, `{"jobs":[]}` when absent), `run-view-fails`
 /// (its text is that read's error); and `prs/<n>/pinned` keeps a pull request's head from
 /// following its branch.
 const GH: &str = r#"#!/bin/sh
@@ -1761,7 +1761,7 @@ fn a_wait_names_the_jobs_github_still_queues_or_runs_and_merges_nothing_when_it_
             .collect();
         assert_eq!(
             jobs_reads,
-            vec!["run view 7 --json=jobs".to_owned(); reads],
+            vec!["run view 7 --json=attempt,jobs".to_owned(); reads],
             "{name}"
         );
     }
@@ -2609,7 +2609,7 @@ fn a_lane_ahead_of_a_pushed_head_whose_run_has_a_failed_job_pushes_its_head() {
     );
     l.knob(
         "run-jobs",
-        r#"{"jobs":[{"name":"lint","status":"completed","conclusion":"failure"},{"name":"mac crates","status":"in_progress","conclusion":""}]}"#,
+        r#"{"attempt":1,"jobs":[{"name":"lint","status":"completed","conclusion":"failure"},{"name":"mac crates","status":"in_progress","conclusion":""}]}"#,
     );
     let out = l.land(&["--as", "orch", "--hosted"]);
     let (o, e) = (stdout(&out), stderr(&out));
@@ -2631,6 +2631,43 @@ fn a_lane_ahead_of_a_pushed_head_whose_run_has_a_failed_job_pushes_its_head() {
         vec![hosted_proof(&l, &r), hosted_proof(&l, &local)]
     );
     assert!(!l.in_origin_main(&local));
+    assert_eq!(run_reads(&l), vec!["run view 7 --json=attempt,jobs"]);
+}
+
+/// The `run view` calls in the stub gh's log.
+fn run_reads(l: &Land) -> Vec<String> {
+    l.gh_calls()
+        .into_iter()
+        .filter(|c| c.starts_with("run view"))
+        .collect()
+}
+
+#[test]
+fn a_lane_ahead_of_a_pushed_head_whose_run_jobs_cannot_be_read_refuses_and_pushes_nothing() {
+    let l = Land::new();
+    let r = l.head.clone();
+    let local = l.commit_over_pushed_head();
+    let running = "the hosted gate's run is in_progress and its gate check has not started";
+    l.proof(
+        &format!("gate-proof: hosted-pending {r}: {running}; run {RUN}"),
+        3,
+    );
+    l.knob("run-view-fails", "gh: Server Error (HTTP 502)");
+    let out = l.land(&["--as", "orch", "--hosted"]);
+    assert_refused(
+        &out,
+        &format!("the lane's head {local} holds commits newer than the pushed head {r}"),
+    );
+    let e = stderr(&out);
+    assert!(
+        e.contains("its run's jobs could not be read: gh ")
+            && e.contains("failed (exit 1): gh: Server Error (HTTP 502)"),
+        "{e}"
+    );
+    assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &r)]);
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(r.as_str()));
+    assert_eq!(l.ref_updates("feat-l"), 1, "only the push by hand");
+    assert_eq!(run_reads(&l), vec!["run view 7 --json=attempt,jobs"]);
 }
 
 #[test]

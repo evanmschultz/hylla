@@ -13,9 +13,9 @@
 //! lands the tip and leaves the newer commits unpushed in the lane, `--push-head` pushes HEAD and
 //! cancels the tip's run, and with neither the landing refuses; any open pull request of the
 //! branch counts, whatever head GitHub shows on it yet, and a closed one for the tip refuses as
-//! above. A tip whose run was refused, or whose run in flight has a job other than `gate` that
-//! concluded `failure` or `timed_out`, is worth nothing, so HEAD is pushed in its place with no
-//! flag; jobs that cannot be read refuse as before. Every wait of one run shares the one `--wait` budget, counted from its first wait; the looks again
+//! above. A tip whose run was refused, or whose run's first attempt, in flight, has a job other
+//! than `gate` that concluded `failure` or `timed_out`, is worth nothing, so HEAD is pushed in its
+//! place with no flag; a re-run in flight, and jobs that cannot be read, refuse as before. Every wait of one run shares the one `--wait` budget, counted from its first wait; the looks again
 //! for a head this run just pushed (at most 4 x 30 s) spend none of it. The proof
 //! is asked again right before the merge. A local proof judges H on origin/main, so origin/main
 //! is read before and after it, and a base that moved in between, or one GitHub shows other than
@@ -603,8 +603,8 @@ fn judge_open(pr: &Pr, head: &str, mode: Mode, wait: Wait, at: &Judge<'_>) -> Re
             // The run's jobs are read once each time, never again on an error: a failed read
             // lists nothing and the wait goes on.
             let unfinished = |state: &str| {
-                let jobs = once.jobs(run_of(state)?).ok()?;
-                unfinished_jobs(&jobs, at.clock.unix_now())
+                let read = once.jobs(run_of(state)?).ok()?;
+                unfinished_jobs(&read.jobs, at.clock.unix_now())
             };
             let mut watch = NoRun::default();
             await_hosted(
@@ -789,13 +789,23 @@ impl WaitClock {
 struct Job {
     name: String,
     status: String,
-    /// How a completed job ended (`success`, `failure`, `timed_out`, `cancelled`, ...); none
-    /// while it runs.
+    /// How a completed job ended (`success`, `failure`, `timed_out`, `cancelled`, ...); gh gives
+    /// `""` while it runs.
     #[serde(default)]
     conclusion: Option<String>,
     /// When GitHub started the job; for a job still queued, when GitHub queued it.
     #[serde(default)]
     started_at: Option<String>,
+}
+
+/// One read of a hosted gate run, as `gh run view --json=attempt,jobs` gives it.
+#[derive(Debug, Clone, Deserialize)]
+struct RunJobs {
+    /// The run's attempt the jobs belong to: 1 for its first, more for a re-run; `None` when gh
+    /// names none.
+    #[serde(default)]
+    attempt: Option<u64>,
+    jobs: Vec<Job>,
 }
 
 /// The run id in the URL a pending state ends with (`run https://<host>/<owner>/<repo>/actions/runs/<id>`);
@@ -846,14 +856,16 @@ enum Over {
 }
 
 /// What happens over the pushed head `r` that `local` holds real commits over, by `proof`, R's
-/// hosted proof, and `jobs`, one read of the jobs of the run a pending state names. A pending run
-/// with a job that already failed can only end red: the gate job fails every needed job whose
-/// result is `failure`, selected or not, and a timed-out job's result is `failure` too.
+/// hosted proof, and `jobs`, one read of the jobs of the run a pending state names. A pending first
+/// attempt with a job that already failed can only end red: the gate job fails every needed job
+/// whose result is `failure`, selected or not, and a timed-out job's result is `failure` too. A
+/// later attempt is a re-run, which our rules allow after a timeout; GitHub may still list the
+/// earlier attempt's failed job for a moment, and a push would cancel the re-run, so it refuses.
 fn over_pushed_head(
     r: &str,
     local: &str,
     proof: Result<()>,
-    jobs: impl FnOnce(&str) -> Result<Vec<Job>>,
+    jobs: impl FnOnce(&str) -> Result<RunJobs>,
 ) -> Result<Over> {
     match proof {
         Ok(()) => Ok(Over::Refuse("passed".to_owned())),
@@ -863,11 +875,17 @@ fn over_pushed_head(
                 return Ok(pending(""));
             };
             Ok(match jobs(run) {
-                Ok(jobs) => match failed_jobs(&jobs) {
-                    Some(failed) => Over::Push(format!(
+                Ok(read) => match (failed_jobs(&read.jobs), read.attempt) {
+                    (None, _) => pending(""),
+                    (Some(failed), Some(1)) => Over::Push(format!(
                         "the pushed head {r}'s hosted run can only end red: {failed}; pushing the lane's head {local}, which holds newer commits, and its push replaces that run"
                     )),
-                    None => pending(""),
+                    (Some(_), Some(n)) => pending(&format!(
+                        "; its run is on attempt {n}, a re-run that a push would cancel"
+                    )),
+                    (Some(_), None) => pending(
+                        "; its run names no attempt, so a re-run that a push would cancel cannot be ruled out",
+                    ),
                 },
                 Err(e) => {
                     let why = e.to_string();
@@ -2064,19 +2082,14 @@ impl Gh<'_> {
             })
     }
 
-    /// The jobs of the hosted gate's run `run`, read once: a failed read is never read again.
-    fn jobs(&self, run: &str) -> Result<Vec<Job>> {
-        #[derive(Deserialize)]
-        struct Jobs {
-            jobs: Vec<Job>,
-        }
-        let text = self.run(&["run", "view", run, "--json=jobs"])?;
-        serde_json::from_str::<Jobs>(&text)
-            .map(|j| j.jobs)
-            .map_err(|e| Error::Parse {
-                what: format!("gh run view {run} --json=jobs"),
-                detail: e.to_string(),
-            })
+    /// The attempt and jobs of the hosted gate's run `run`, read once: a failed read is never read
+    /// again.
+    fn jobs(&self, run: &str) -> Result<RunJobs> {
+        let text = self.run(&["run", "view", run, "--json=attempt,jobs"])?;
+        serde_json::from_str(&text).map_err(|e| Error::Parse {
+            what: format!("gh run view {run} --json=attempt,jobs"),
+            detail: e.to_string(),
+        })
     }
 
     fn view(&self, number: u64) -> Result<Pr> {
@@ -3200,15 +3213,31 @@ mod tests {
         };
         let green = || job("lint", "completed", Some("success"));
         let mac = || job("mac crates", "in_progress", None);
-        let unreadable =
-            || Error::Failed("gh run view 7 --json=jobs failed (exit 1): HTTP 502\nmore".into());
+        let first = |jobs: Vec<Job>| {
+            Ok(RunJobs {
+                attempt: Some(1),
+                jobs,
+            })
+        };
+        // A re-run in flight, as gate-proof words it: GitHub still lists the earlier attempt's
+        // failed job.
+        let rerun = format!(
+            "a run for this commit is still in flight (the hosted gate's run is in_progress), so its last gate check, failure, is not its verdict yet; run {RUN}"
+        );
+        // A failed gh read, as `Gh::run` gives it: the last lines of gh's stderr, here one.
+        let unreadable = || Error::Command {
+            program: "gh".into(),
+            args: "-C /l run view 7 --json=attempt,jobs --repo=github.com/o/r".into(),
+            code: "1".into(),
+            detail: "gh: Server Error (HTTP 502)".into(),
+        };
         // Each case: its name, R's proof, what the one read of the jobs gives (`None`: no read is
         // expected), whether the lane's head is pushed, the exit the landing ends with (a push
         // goes on as a first push does: no verdict yet for the new head, 75), and its words.
         type Case = (
             &'static str,
             Result<()>,
-            Option<Result<Vec<Job>>>,
+            Option<Result<RunJobs>>,
             bool,
             u8,
             String,
@@ -3225,7 +3254,7 @@ mod tests {
             (
                 "run in progress, every finished job green",
                 pending(&running),
-                Some(Ok(vec![green(), job("rust tests 1/6", "completed", Some("success")), mac()])),
+                Some(first(vec![green(), job("rust tests 1/6", "completed", Some("success")), mac()])),
                 false,
                 EXIT_REFUSED,
                 format!("has no verdict yet ({running})"),
@@ -3233,7 +3262,7 @@ mod tests {
             (
                 "run in progress, a needed job failed",
                 pending(&running),
-                Some(Ok(vec![green(), job("rust tests 2/6", "completed", Some("failure")), mac()])),
+                Some(first(vec![green(), job("rust tests 2/6", "completed", Some("failure")), mac()])),
                 true,
                 EXIT_PENDING,
                 format!("the pushed head {R}'s hosted run can only end red: job rust tests 2/6 concluded failure; pushing the lane's head {L}, which holds newer commits, and its push replaces that run"),
@@ -3241,7 +3270,7 @@ mod tests {
             (
                 "run in progress, a job timed out",
                 pending(&running),
-                Some(Ok(vec![job("lint", "completed", Some("timed_out")), mac()])),
+                Some(first(vec![job("lint", "completed", Some("timed_out")), mac()])),
                 true,
                 EXIT_PENDING,
                 "job lint concluded timed_out;".into(),
@@ -3249,7 +3278,7 @@ mod tests {
             (
                 "run in progress, a job cancelled only",
                 pending(&running),
-                Some(Ok(vec![green(), job("frontend", "completed", Some("cancelled")), job("quick", "completed", Some("skipped")), job("x", "completed", Some("neutral")), mac()])),
+                Some(first(vec![green(), job("frontend", "completed", Some("cancelled")), job("quick", "completed", Some("skipped")), job("x", "completed", Some("neutral")), mac()])),
                 false,
                 EXIT_REFUSED,
                 format!("has no verdict yet ({running})"),
@@ -3257,7 +3286,7 @@ mod tests {
             (
                 "run in progress, only the gate job itself failed",
                 pending(&running),
-                Some(Ok(vec![green(), job("gate", "completed", Some("failure"))])),
+                Some(first(vec![green(), job("gate", "completed", Some("failure"))])),
                 false,
                 EXIT_REFUSED,
                 format!("has no verdict yet ({running})"),
@@ -3268,7 +3297,23 @@ mod tests {
                 Some(Err(unreadable())),
                 false,
                 EXIT_REFUSED,
-                format!("has no verdict yet ({running}; its run's jobs could not be read: gh run view 7 --json=jobs failed (exit 1): HTTP 502)"),
+                format!("has no verdict yet ({running}; its run's jobs could not be read: gh -C /l run view 7 --json=attempt,jobs --repo=github.com/o/r failed (exit 1): gh: Server Error (HTTP 502))"),
+            ),
+            (
+                "re-run in flight, the earlier attempt's failed job still listed",
+                pending(&rerun),
+                Some(Ok(RunJobs { attempt: Some(2), jobs: vec![green(), job("rust tests 2/6", "completed", Some("failure")), mac()] })),
+                false,
+                EXIT_REFUSED,
+                format!("has no verdict yet ({rerun}; its run is on attempt 2, a re-run that a push would cancel)"),
+            ),
+            (
+                "run in progress, a needed job failed, no attempt named",
+                pending(&running),
+                Some(Ok(RunJobs { attempt: None, jobs: vec![job("lint", "completed", Some("failure")), mac()] })),
+                false,
+                EXIT_REFUSED,
+                format!("has no verdict yet ({running}; its run names no attempt, so a re-run that a push would cancel cannot be ruled out)"),
             ),
             (
                 "run completed red",
@@ -3366,6 +3411,68 @@ mod tests {
         ] {
             assert_eq!(unfinished_jobs(&jobs, now).as_deref(), want, "{want:?}");
         }
+    }
+
+    /// [`failed_jobs`] reads any failed job other than `gate` as a red run; that holds only while
+    /// `gate` needs every other job and none of them may fail without failing the run.
+    #[test]
+    fn the_hosted_gate_job_needs_every_other_job_and_none_may_fail_quietly() {
+        let path = Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.github/workflows/hosted-gate.yml");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let body = text
+            .split_once("\njobs:\n")
+            .unwrap_or_else(|| panic!("{path}: no top-level `jobs:` key"))
+            .1;
+        // Each job is a key at four spaces; a job's own keys sit at eight.
+        let mut jobs: Vec<(&str, Vec<&str>)> = Vec::new();
+        for line in body.lines() {
+            if let Some(key) = line.strip_prefix("    ").and_then(|l| l.strip_suffix(':'))
+                && !key.starts_with([' ', '#'])
+            {
+                jobs.push((key, Vec::new()));
+            } else if line.starts_with("        ") && !line.starts_with("         ") {
+                let (_, own) = jobs
+                    .last_mut()
+                    .unwrap_or_else(|| panic!("{path}: a job key's line before any job: {line}"));
+                own.push(line.trim());
+            } else if !line.is_empty()
+                && !line.starts_with("    ")
+                && !line.trim_start().starts_with('#')
+            {
+                panic!(
+                    "{path}: a line outside the jobs ends the list in a way this test does not read: {line}"
+                );
+            }
+        }
+        let names: Vec<&str> = jobs.iter().map(|(name, _)| *name).collect();
+        assert!(
+            names.len() > 1 && names.contains(&GATE_JOB),
+            "{path}: jobs {names:?}"
+        );
+        for (name, own) in &jobs {
+            assert!(
+                !own.iter().any(|k| k.starts_with("continue-on-error:")),
+                "{path}: job {name} has a job-level continue-on-error, so its failure does not fail the run"
+            );
+        }
+        let (_, gate) = jobs
+            .iter()
+            .find(|(name, _)| *name == GATE_JOB)
+            .expect("gate job");
+        let needs = gate
+            .iter()
+            .find_map(|k| k.strip_prefix("needs: ["))
+            .and_then(|k| k.strip_suffix(']'))
+            .unwrap_or_else(|| panic!("{path}: the gate job's `needs:` is not one `[a, b]` line"));
+        let mut needs: Vec<&str> = needs.split(',').map(str::trim).collect();
+        needs.sort_unstable();
+        let mut others: Vec<&str> = names.into_iter().filter(|n| *n != GATE_JOB).collect();
+        others.sort_unstable();
+        assert_eq!(
+            needs, others,
+            "{path}: the gate job must need every other job"
+        );
     }
 
     #[test]
