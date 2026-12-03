@@ -3363,10 +3363,13 @@ mod tests {
         let job = facts.job.unwrap();
         assert_eq!(job.cwd, ada, "the config is read where the run starts");
         assert_eq!(admitted.home, job.home);
+        let mut env = admitted.env;
         assert_eq!(
-            admitted.env, job.env,
-            "the run gets the env it was checked with"
+            env.remove(request::SCRATCH_ROOT_ENV),
+            Some(t.config.disk.display().to_string()),
+            "the run's scratch root is its build volume"
         );
+        assert_eq!(env, job.env, "the run gets the env it was checked with");
     }
 
     #[test]
@@ -3998,6 +4001,7 @@ mod tests {
             keys,
             [
                 "CARGO_HOME",
+                "CASCADE_SCRATCH_ROOT",
                 "HOME",
                 "LANG",
                 "PATH",
@@ -4019,7 +4023,12 @@ mod tests {
             "the owned folders are still named"
         );
         assert_eq!(admitted.cwd, ada);
-        assert_eq!(admitted.env, facts.job.unwrap().env);
+        let mut env = admitted.env;
+        assert_eq!(
+            env.remove(request::SCRATCH_ROOT_ENV),
+            Some(t.config.disk.display().to_string())
+        );
+        assert_eq!(env, facts.job.unwrap().env);
     }
 
     #[test]
@@ -4245,7 +4254,12 @@ mod tests {
         assert_eq!(facts.dependency_inputs, Ok(()));
         let admitted = request::check(&t.config, &request, &facts).unwrap();
         assert_eq!(admitted.jobs.jobs, 6);
-        assert_eq!(admitted.env, facts.job.unwrap().env);
+        let mut env = admitted.env;
+        assert_eq!(
+            env.remove(request::SCRATCH_ROOT_ENV),
+            Some(t.config.disk.display().to_string())
+        );
+        assert_eq!(env, facts.job.unwrap().env);
         // Every other fact still holds it: a gate checkout is refused all the same.
         fs::write(ada.join(GATE_CHECKOUT), "").unwrap();
         let facts = reader.read(&t.config, &request);
