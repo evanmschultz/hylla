@@ -22,8 +22,9 @@
 # Never name a larger runner here: larger runners are billed, also for a public repository.
 # ubuntu-24.04 (4 cores, 16 GB) and macos-26 (3 Apple M1 cores, 7 GB) are standard runners.
 #
-# Build cache: `browser` restores hosted-gate.yml's xtask cache and saves no Rust cache; its
-# setup-node keeps the pnpm store under a key of the lock files. `mac-crates` and
+# Build cache: `browser-build` and `browser` restore hosted-gate.yml's mac-crates cache, read
+# only, and save no Rust cache; `browser`'s setup-node keeps the pnpm store under a key of the
+# lock files. `mac-crates` and
 # `mac-tauri` keep one each. Each restores and saves the cache of
 # hosted-gate.yml's job of its name, under that job's key, when its build step passed, whatever its
 # tests then say. `mac-crates` is that cache's only saver: the hosted job tests only the packages
@@ -763,12 +764,13 @@ jobs:
     # built once for every shard of `browser`, with the arguments the Playwright config builds them
     # with (`E2E_BINARY_BUILDS` in xtask/src/ci_job.rs, which a test holds to this step). Each shard
     # pins them from this job's artifact (`HYLLA_E2E_PREBUILT_DIR`), so no shard builds Rust but
-    # xtask.
+    # xtask. It runs on macOS, as the shards do: the programs are built for the platform they run on,
+    # and the product runs only on macOS for now (see `browser`).
     browser-build:
         name: browser build
         # Off while the repository is private: then every runner minute is billed.
         if: github.event.repository.private == false && github.event.repository.visibility == 'public'
-        runs-on: ubuntu-24.04
+        runs-on: macos-26
         timeout-minutes: 60
         permissions:
             contents: read
@@ -778,15 +780,46 @@ jobs:
               with:
                   persist-credentials: false
 
-            - name: Free runner disk
-              run: |
-                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-                  df -h /
+            - name: Disk space
+              run: df -h /
 
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
                   toolchain: 1.99.0
+
+            # hosted-gate.yml's mac-crates cache, read only: it holds xtask and the workspace's
+            # macOS builds from the night's mac-crates job.
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
+            # only the files that differ from the cached build's commit get the current one.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
 
             # Each in a cargo call of its own, as the config builds them: one call would unify
             # features across the three packages and build other programs.
@@ -825,19 +858,24 @@ jobs:
     # value until its own deadline carries a `Timeout:` line, so it counts as timed out and is
     # run again too (docs/constitution/gate.md). It holds no merge: a red case is a card
     # on its test. Each shard's summary lists its red cases and the artifact that holds their
-    # evidence.
+    # evidence. It runs on macOS because the product does: on another platform every board write
+    # warns that Hylla could not check who holds a name (crates/hylla-work/src/queue_holder.rs).
     browser:
         name: browser ${{ matrix.shard }}/6
         needs: browser-build
         # Off while the repository is private: then every runner minute is billed.
         if: github.event.repository.private == false && github.event.repository.visibility == 'public'
-        runs-on: ubuntu-24.04
-        timeout-minutes: 90
+        runs-on: macos-26
+        # A macOS runner has 3 cores, so Playwright's default (half the cores) gives a shard one
+        # worker. A shard's suite took up to 46 minutes on two, so its step has 100 minutes.
+        timeout-minutes: 120
         permissions:
             contents: read
         strategy:
             # A red shard stops no other: each holds other tests.
             fail-fast: false
+            # GitHub runs at most 5 macOS jobs of an account at once, and the night has three more.
+            max-parallel: 3
             matrix:
                 shard: [1, 2, 3, 4, 5, 6]
         env:
@@ -856,7 +894,8 @@ jobs:
                   toolchain: 1.99.0
                   components: rust-analyzer, rust-src
 
-            # hosted-gate.yml's xtask cache, read only, so xtask builds from main's newest build.
+            # hosted-gate.yml's mac-crates cache, read only: it holds xtask and the workspace's
+            # macOS builds from the night's mac-crates job.
             - name: Restore the build cache
               id: cache
               uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -866,10 +905,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-
 
             # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
             # only the files that differ from the cached build's commit get the current one.
@@ -952,10 +991,10 @@ jobs:
               working-directory: app
               run: pnpm install --frozen-lockfile
 
-            # The two engines the configs' projects name, at the pinned Playwright's own builds,
-            # with the system libraries they need.
+            # The two engines the configs' projects name, at the pinned Playwright's own builds.
+            # macOS needs no system libraries for them.
             - name: Install the browsers
-              run: pnpm -C app exec playwright install --with-deps chromium webkit
+              run: pnpm -C app exec playwright install chromium webkit
 
             - name: Download the binaries
               uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -983,7 +1022,7 @@ jobs:
             # skips the two steps below, so a hung suite would leave no summary and no evidence.
             - name: Browser suite
               id: browser
-              timeout-minutes: 70
+              timeout-minutes: 100
               env:
                   XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6
                   HYLLA_E2E_PREBUILT_DIR: ${{ runner.temp }}/e2e-bins
