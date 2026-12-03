@@ -1125,7 +1125,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   end it compares what the tree holds: the head, an open merge, the status of tracked and untracked
   files, the bytes of `git diff HEAD`, and the size and time of each untracked file. A difference
   is `FAIL head-unmoved` and names the first changed path. A new file that git does not ignore
-  counts. A git failure is `FAIL lane-git`. The
+  counts. A git failure is `FAIL lane-git`. A plan that fails under the lock is `FAIL plan`, and a missing run service client is `FAIL heavy-client`; each ends with the total line, and no check runs. When the changed path is a new file, the line says to commit it if a check wrote it, then run again. The
   last line counts passed, failed, skipped and left. A check skipped because its tool is missing
   here (no `app/node_modules` or `mobile/node_modules`, no cargo-shear) makes the run exit
   non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
