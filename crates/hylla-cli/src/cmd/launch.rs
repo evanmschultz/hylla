@@ -506,8 +506,13 @@ pub(crate) mod unix {
         }
     }
 
-    /// Prints the line a person reads just before the program starts.
+    /// Prints the lines a person reads just before the program starts: the core's line for a
+    /// name taken over from a record of an earlier boot, when there is one, then what starts.
     pub(super) fn print_starting(starting: &Starting) {
+        if let Some(took_over) = &starting.took_over {
+            // WHY ignored: a closed stderr must not stop the program from starting.
+            let _ = writeln!(std::io::stderr(), "hylla launch: {took_over}");
+        }
         // WHY ignored: a closed stderr must not stop the program from starting.
         let _ = writeln!(
             std::io::stderr(),

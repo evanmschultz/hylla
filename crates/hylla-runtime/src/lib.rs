@@ -50,8 +50,8 @@ pub use launch::{
     AGENT_NAME_VAR, AGENT_TYPE_VAR, BOARD_SERVER, ChildEnd, ChildSpec, LaunchAsk, LaunchCalls,
     LaunchError, LaunchFault, LaunchPreview, LaunchStep, LaunchType, LaunchWho, Launched,
     PreviewProgram, PromptFileError, PromptFileFault, PromptFrom, RecordState, Starting,
-    StopSignal, TerminalSignals, child_spec, launch_agent, launch_preview, launch_types, save_call,
-    start_scope,
+    StopSignal, TerminalSignals, TookOver, child_spec, launch_agent, launch_preview, launch_types,
+    save_call, start_scope,
 };
 
 /// Launch rows: the start profiles and start components a launch in one folder may pick from.

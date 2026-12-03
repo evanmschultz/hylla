@@ -30,14 +30,20 @@
 //! host that saved it says nothing of the agent. Lost changes the state alone; the record
 //! keeps its name.
 //!
+//! [`SettingsDb::agent_record_save_taking_over`] uses the same proof of an earlier boot for
+//! the record that holds a launch's given name, and ends that record in the launch's own save,
+//! which frees the name. An end is final, so there a failed try of the host's lock counts as
+//! held: only a lock taken without waiting, or a missing lock file, lets it end the record.
+//!
 //! The pass only marks records. It never removes a file or a folder: a gone host's folder
 //! stays until a cleanup can prove that what it removes is that host's and nothing else.
 //!
 //! Lock order, as [`crate::board_claim`] states it for this crate: a host lock is only ever
 //! tried, never waited on, and every host lock is taken before the store write transaction
-//! opens. The write runs inside the closure the store turn owns, and that closure owns the
-//! host locks until the transaction has ended, so a caller that stops waiting cannot free a
-//! lock before the commit.
+//! opens. The pass's write runs inside the closure the store turn owns, and that closure owns
+//! the host locks until the transaction has ended, so a caller that stops waiting cannot free a
+//! lock before the commit. A take-over lets its probe's lock go before it writes: a host id is
+//! never claimed again, and its write ends only the row it read, still holding the name.
 //!
 //! Two machines on one shared data folder are out of scope, as they are for the records. Off
 //! Unix a host stores no lock identity and the pass proves nothing.
@@ -53,7 +59,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::agent_records::{AgentState, parse_short_id};
+use crate::agent_records::{
+    AgentRecord, AgentState, NewAgentRecord, check_new, parse_short_id, save_in, utc_rfc3339,
+};
 use crate::db::{Query as _, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::{SealDriverError, SettingsDb, SettingsError, ShortId};
@@ -561,6 +569,43 @@ fn probe(_lock_path: &Path) -> Probe {
     Probe::Absent
 }
 
+/// Tries the published lock of the host `id` under `hosts` once, never waiting. The path
+/// must still name the locked file: a lock file moved aside and taken there is not the
+/// published claim.
+fn probe_published(hosts: &Path, id: &str) -> Probe {
+    let path = host_folder(hosts, id).join(LOCK_FILE);
+    match probe(&path) {
+        Probe::Taken { lock, identity } => match named_identity(&path) {
+            Ok(Some(named)) if named == identity => Probe::Taken { lock, identity },
+            Ok(_) => Probe::Absent,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Probe::Absent,
+            Err(e) => Probe::Failed(e.kind()),
+        },
+        other => other,
+    }
+}
+
+/// The proof that a record is of an earlier boot, as the module states it: the record's stored
+/// boot id, in a boot id's shape and beside a host id a claim gives and a lock identity that
+/// parses, is not `now`, the boot id read today. Answers the stored boot id and the host whose
+/// lock is tried next; `None` proves nothing. No process outlives its boot, so such a record is
+/// lost, with a terminal or without, unless its host's lock is found held: a held lock wins,
+/// since a second kernel that shares the data root reads another boot id while its agents
+/// live. A failed read today, or a record with no stored boot id, proves nothing.
+fn earlier_boot<'a>(
+    stored: Option<&'a str>,
+    now: Option<&str>,
+    host: Option<&'a str>,
+    lock: Option<&str>,
+) -> Option<(&'a str, &'a str)> {
+    let (stored, today, host) = (stored?, now?, host?);
+    (is_boot_id(stored)
+        && stored != today
+        && is_host_id(host)
+        && lock.and_then(HostLockIdentity::parse).is_some())
+    .then_some((stored, host))
+}
+
 /// Runs `work` off the async workers. `None` when the runtime dropped it unfinished; a
 /// panic inside it goes on as a panic.
 async fn blocking<T, F>(work: F) -> Option<T>
@@ -629,21 +674,15 @@ impl SettingsDb {
                 has_terminal,
             } = row;
             let identity = host_lock.as_deref().and_then(HostLockIdentity::parse);
-            // No process outlives its boot: a record of an earlier boot is lost, with a
-            // terminal or without, unless its host's lock is held. A held lock wins: a second
-            // kernel that shares this data root reads another boot id while its agents live.
-            // A boot id counts only in its shape and beside a host the save would store; a
-            // failed read today proves nothing.
-            if let (Some(stored), Some(today), Some(host)) =
-                (host_boot, now.as_deref(), host.as_deref())
-                && is_boot_id(&stored)
-                && stored != today
-                && is_host_id(host)
-                && identity.is_some()
-            {
+            if let Some((stored, host)) = earlier_boot(
+                host_boot.as_deref(),
+                now.as_deref(),
+                host.as_deref(),
+                host_lock.as_deref(),
+            ) {
                 let row = EarlierBoot {
                     short_id,
-                    boot: stored,
+                    boot: stored.to_owned(),
                     host: host.to_owned(),
                 };
                 if own.as_deref() == Some(host) {
@@ -690,18 +729,7 @@ impl SettingsDb {
             tried
                 .into_iter()
                 .map(|id| {
-                    let path = host_folder(&root, &id).join(LOCK_FILE);
-                    let found = match probe(&path) {
-                        // The path must still name the locked file: a lock file moved aside
-                        // and taken there is not the published claim.
-                        Probe::Taken { lock, identity } => match named_identity(&path) {
-                            Ok(Some(named)) if named == identity => Probe::Taken { lock, identity },
-                            Ok(_) => Probe::Absent,
-                            Err(e) if e.kind() == io::ErrorKind::NotFound => Probe::Absent,
-                            Err(e) => Probe::Failed(e.kind()),
-                        },
-                        other => other,
-                    };
+                    let found = probe_published(&root, &id);
                     (id, found)
                 })
                 .collect::<Vec<_>>()
@@ -818,6 +846,177 @@ impl SettingsDb {
     }
 }
 
+/// What [`SettingsDb::agent_record_save_taking_over`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameSave {
+    /// The record was saved as starting and holds its name.
+    Saved {
+        /// The record as written.
+        record: Box<AgentRecord>,
+        /// The short id of the record of an earlier boot that held the name and was ended in
+        /// the same transaction; `None` when no record was ended.
+        took_over_from: Option<ShortId>,
+    },
+    /// A record of an earlier boot of another agent type holds the name. A name is taken over
+    /// only for the type its record had, so nothing was written.
+    HeldByAnotherType {
+        /// The short id of the record that holds the name.
+        holder: ShortId,
+        /// The id of that record's agent type.
+        holder_type_id: String,
+    },
+}
+
+/// The record that holds a name, as a take-over reads it.
+struct NameHolder {
+    short_id: ShortId,
+    type_id: String,
+    host: Option<String>,
+    host_lock: Option<String>,
+    host_boot: Option<String>,
+}
+
+impl SettingsDb {
+    /// Saves `agent` as [`Self::agent_record_save`] does. When the exact name is held by a
+    /// record of an earlier boot, as the lost pass proves it, and its host's lock was taken
+    /// without waiting or its lock file is missing, that record is ended first, in the same transaction as the save: its state, its end
+    /// time and `holds_name` change as a person's end changes them, and its row and short id
+    /// stay. Its end time is `agent.started_at`: when the earlier boot ended is not known.
+    /// `hosts` is the data root's agent hosts folder.
+    ///
+    /// Any other holder refuses the save as [`Self::agent_record_save`] does: a record of this
+    /// boot, one with no stored boot id, one whose host's lock is held or could not be tried,
+    /// the save's own host, or any record when today's boot id cannot be read. So does a holder that the write no longer
+    /// finds as it was read: a second launch that read the same holder finds the name held by the
+    /// first launch's record. Nothing on the board is read or written: the name's duties and
+    /// assignments go on under the name.
+    ///
+    /// # Errors
+    /// As [`Self::agent_record_save`]. A holder of another agent type is no error:
+    /// [`NameSave::HeldByAnotherType`].
+    pub async fn agent_record_save_taking_over(
+        &self,
+        agent: &NewAgentRecord,
+        hosts: &Path,
+    ) -> Result<NameSave, SettingsError> {
+        self.agent_record_save_taking_over_with(agent, hosts, &SystemBoot, || async {})
+            .await
+    }
+
+    /// [`Self::agent_record_save_taking_over`], reading the current boot id from `boot` and
+    /// running `after_probe` once the holder's lock was tried and before anything is written,
+    /// so a test can hold a save there.
+    pub(crate) async fn agent_record_save_taking_over_with<F, Fut>(
+        &self,
+        agent: &NewAgentRecord,
+        hosts: &Path,
+        boot: &dyn BootIdentity,
+        after_probe: F,
+    ) -> Result<NameSave, SettingsError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        check_new(agent)?;
+        let started_at = utc_rfc3339(agent.started_at)?;
+        let now = boot_now(boot);
+        let own = agent.host.as_ref().map(|host| host.id.as_str());
+        let mut ends: Option<(ShortId, String)> = None;
+        if let Some(holder) = self.name_holder(&agent.name).await?
+            && let Some((stored, host)) = earlier_boot(
+                holder.host_boot.as_deref(),
+                now.as_deref(),
+                holder.host.as_deref(),
+                holder.host_lock.as_deref(),
+            )
+            && own != Some(host)
+        {
+            let (root, id) = (hosts.to_path_buf(), host.to_owned());
+            // An end is final, so only a lock taken or a lock file absent frees the name: a
+            // failed try, or a host the runtime dropped unprobed, proves nothing.
+            let free = blocking(move || {
+                matches!(
+                    probe_published(&root, &id),
+                    Probe::Taken { .. } | Probe::Absent
+                )
+            })
+            .await
+            .unwrap_or(false);
+            if free {
+                if holder.type_id != agent.type_id {
+                    return Ok(NameSave::HeldByAnotherType {
+                        holder: holder.short_id,
+                        holder_type_id: holder.type_id,
+                    });
+                }
+                ends = Some((holder.short_id.clone(), stored.to_owned()));
+            }
+        }
+        after_probe().await;
+        let agent = agent.clone();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                let took_over_from = match ends {
+                    Some((short_id, boot)) => {
+                        // The short id, the stored boot and a held name name the very row the
+                        // read found, as long as it still holds the name.
+                        let changed = tx
+                            .run(
+                                "UPDATE agent_records SET state = ?3, ended_at = ?4, \
+                                 holds_name = 0 \
+                                 WHERE short_id = ?1 AND host_boot = ?2 AND holds_name = 1 \
+                                   AND state IN (?5, ?6, ?7)",
+                                vec![
+                                    Value::Text(short_id.as_str().to_owned()),
+                                    Value::Text(boot),
+                                    Value::Text(AgentState::Ended.as_str().to_owned()),
+                                    Value::Text(started_at.clone()),
+                                    Value::Text(AgentState::Starting.as_str().to_owned()),
+                                    Value::Text(AgentState::Living.as_str().to_owned()),
+                                    Value::Text(AgentState::Lost.as_str().to_owned()),
+                                ],
+                            )
+                            .seal()?;
+                        (changed == 1).then_some(short_id)
+                    }
+                    None => None,
+                };
+                let record = Box::new(save_in(&tx, &agent, started_at)?);
+                commit_with_lock_retry(tx)?;
+                Ok(NameSave::Saved {
+                    record,
+                    took_over_from,
+                })
+            })
+            .await
+    }
+
+    /// The record that holds exactly `name`, as a take-over reads it. One plain read: no
+    /// transaction.
+    async fn name_holder(&self, name: &str) -> Result<Option<NameHolder>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT short_id, type_id, host, host_lock, host_boot FROM agent_records \
+                 WHERE name = ?1 AND holds_name = 1",
+                [Value::Text(name.to_owned())],
+            )
+            .await
+            .seal()?;
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        Ok(Some(NameHolder {
+            short_id: parse_short_id(&row.get::<String>(0).seal()?, "agent_records")?,
+            type_id: row.get(1).seal()?,
+            host: row.get(2).seal()?,
+            host_lock: row.get(3).seal()?,
+            host_boot: row.get(4).seal()?,
+        }))
+    }
+}
+
 /// Marks lost, in one immediate transaction, each record of an earlier boot and each record of
 /// each gone host that still stands as the pass read it. Answers the records marked by boot
 /// and by lock, and hands the hosts back with their locks still held: first those written,
@@ -894,6 +1093,7 @@ fn mark_lost(
 #[cfg(unix)]
 mod tests {
     use std::io::{BufRead as _, BufReader, Read as _};
+    use std::os::unix::fs::PermissionsExt as _;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -1569,6 +1769,363 @@ mod tests {
             .await
             .expect("pass");
         assert!(!pass.needs_a_look(), "{pass}");
+    }
+
+    /// Every table but the two of agent records, every row and column, to show a take-over
+    /// writes nothing else: the board's queue, its names and every other row keyed by a name.
+    async fn other_tables(db: &SettingsDb) -> Vec<(String, Vec<Vec<Value>>)> {
+        let names: Vec<String> = db
+            .conn()
+            .query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND name NOT LIKE 'sqlite_%' \
+                 AND name NOT IN ('agent_records', 'agent_short_ids_given') ORDER BY name",
+                (),
+            )
+            .await
+            .expect("the tables")
+            .map(|row| row.get::<String>(0).expect("a name"))
+            .collect();
+        let mut out = Vec::new();
+        for name in names {
+            let rows = db
+                .conn()
+                .query(&format!("SELECT * FROM \"{name}\""), ())
+                .await
+                .expect("the rows")
+                .map(|row| {
+                    (0..row.column_count())
+                        .map(|index| row.get::<Value>(index).expect("a cell"))
+                        .collect()
+                })
+                .collect();
+            out.push((name, rows));
+        }
+        out
+    }
+
+    /// Every agent record and every given short id, as stored.
+    async fn record_tables(db: &SettingsDb) -> Vec<Vec<Value>> {
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT * FROM agent_records ORDER BY short_id",
+            "SELECT * FROM agent_short_ids_given ORDER BY short_id",
+        ] {
+            out.extend(
+                db.conn()
+                    .query(sql, ())
+                    .await
+                    .expect("the rows")
+                    .map(|row| {
+                        (0..row.column_count())
+                            .map(|index| row.get::<Value>(index).expect("a cell"))
+                            .collect::<Vec<_>>()
+                    }),
+            );
+        }
+        out
+    }
+
+    /// A launch's save of `name` under the short id `short_id`, of `type_id`, by a host of
+    /// this boot.
+    fn launch_record(type_id: &str, short_id: &str, name: &str, own: &AgentHost) -> NewAgentRecord {
+        NewAgentRecord {
+            started_at: OffsetDateTime::from_unix_timestamp(1_800_000_500).expect("a time"),
+            ..new_record(
+                type_id,
+                &ShortId::parse(short_id).expect("a short id"),
+                name,
+                mark(own),
+                None,
+            )
+        }
+    }
+
+    /// A save that gives a held name takes it over only from a record the lost pass's own proof
+    /// calls of an earlier boot, whose host's lock is not held: that record is ended, keeps its
+    /// row and short id, and frees the name for the new record, which gets a new short id, in
+    /// one write. Every other holder refuses the save as a plain save does, and writes nothing.
+    /// No other table changes. Red: in `agent_record_save_taking_over_with`, change `if free {` to
+    /// `if true {` (the held case takes over), or let `Probe::Failed` count as free (an
+    /// unreadable lock file takes over), or change `earlier_boot(` there to return
+    /// `Some` for any stored boot (this boot, no boot and a malformed boot take over).
+    #[tokio::test]
+    async fn a_launch_takes_over_a_name_only_from_a_record_of_an_earlier_boot() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Holder {
+            EarlierBootLockFree,
+            EarlierBootMarkedLost,
+            EarlierBootWithTerminal,
+            EarlierBootLockHeld,
+            EarlierBootLockUnreadable,
+            ThisBootLiving,
+            ThisBootLostByLock,
+            NoStoredBoot,
+            MalformedBoot,
+            TodayUnread,
+            NameFree,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        enum Want {
+            TakenOver,
+            Refused,
+            Saved,
+        }
+        for (holder, want) in [
+            (Holder::EarlierBootLockFree, Want::TakenOver),
+            (Holder::EarlierBootMarkedLost, Want::TakenOver),
+            (Holder::EarlierBootWithTerminal, Want::TakenOver),
+            (Holder::EarlierBootLockHeld, Want::Refused),
+            (Holder::EarlierBootLockUnreadable, Want::Refused),
+            (Holder::ThisBootLiving, Want::Refused),
+            (Holder::ThisBootLostByLock, Want::Refused),
+            (Holder::NoStoredBoot, Want::Refused),
+            (Holder::MalformedBoot, Want::Refused),
+            (Holder::TodayUnread, Want::Refused),
+            (Holder::NameFree, Want::Saved),
+        ] {
+            let (db, type_id) = store_with_type().await;
+            let hosts = tempfile::tempdir().expect("tempdir");
+            let boot = match holder {
+                Holder::ThisBootLiving | Holder::ThisBootLostByLock => &NOW,
+                _ => &EARLIER,
+            };
+            let old_host = AgentHost::claim_in_boot(hosts.path(), boot).expect("claim");
+            let old_lock = host_folder(hosts.path(), old_host.id()).join(LOCK_FILE);
+            let old_mark = match holder {
+                Holder::NoStoredBoot => mark(&old_host).map(|m| AgentHostMark { boot: None, ..m }),
+                _ => mark(&old_host),
+            };
+            let terminal = (holder == Holder::EarlierBootWithTerminal).then_some("term-1");
+            let old = if holder == Holder::NameFree {
+                None
+            } else {
+                let id = save(&db, &type_id, "aaaaaa", "orch1", old_mark, terminal).await;
+                db.agent_record_mark_living(&id).await.expect("living");
+                Some(id)
+            };
+            if holder == Holder::MalformedBoot {
+                db.conn()
+                    .execute("UPDATE agent_records SET host_boot = 'two words'", ())
+                    .await
+                    .expect("written around the store");
+            }
+            let kept = matches!(holder, Holder::EarlierBootLockHeld | Holder::ThisBootLiving)
+                .then_some(old_host);
+            if holder == Holder::EarlierBootLockUnreadable {
+                // A failed try of the lock proves nothing, so it must count as held.
+                std::fs::set_permissions(&old_lock, std::fs::Permissions::from_mode(0o000))
+                    .expect("make the lock file unreadable");
+                assert!(
+                    File::open(&old_lock).is_err(),
+                    "control: the lock file cannot be opened"
+                );
+            }
+            if matches!(
+                holder,
+                Holder::EarlierBootMarkedLost | Holder::ThisBootLostByLock
+            ) {
+                let pass = pass_in(&db, hosts.path(), &NOW).await;
+                assert_eq!(pass.marked_lost.len(), 1, "{holder:?}: {pass}");
+            }
+            const UNREAD: Boot = Boot(None);
+            let today = if holder == Holder::TodayUnread {
+                &UNREAD
+            } else {
+                &NOW
+            };
+            let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("claim");
+            let new = launch_record(&type_id, "bbbbbb", "orch1", &own);
+            let (records_before, others_before) =
+                (record_tables(&db).await, other_tables(&db).await);
+
+            let saved = db
+                .agent_record_save_taking_over_with(&new, hosts.path(), today, || async {})
+                .await;
+            let why = format!("{holder:?}: {saved:?}");
+            assert_eq!(other_tables(&db).await, others_before, "{why}");
+            match want {
+                Want::Refused => {
+                    assert!(
+                        matches!(&saved, Err(SettingsError::AgentRecordTaken { field: "name", value }) if value == "orch1"),
+                        "{why}"
+                    );
+                    assert_eq!(record_tables(&db).await, records_before, "{why}");
+                }
+                Want::Saved | Want::TakenOver => {
+                    let Ok(NameSave::Saved {
+                        record,
+                        took_over_from,
+                    }) = saved
+                    else {
+                        panic!("{why}");
+                    };
+                    assert_eq!(took_over_from, old.clone(), "{holder:?}");
+                    assert_eq!(record.agent, new, "{holder:?}");
+                    assert_eq!(record.state, AgentState::Starting, "{holder:?}");
+                    let holding = db
+                        .agent_record_holding_name("orch1")
+                        .await
+                        .expect("read")
+                        .expect("the name is held");
+                    assert_eq!(holding.agent.short_id, new.short_id, "{holder:?}");
+                }
+            }
+            if want == Want::TakenOver {
+                let old = old.expect("a holder");
+                let ended = db
+                    .agent_record_get(&old)
+                    .await
+                    .expect("read")
+                    .expect("the old row is kept");
+                assert_eq!(ended.state, AgentState::Ended, "{holder:?}");
+                assert!(!ended.holds_name, "{holder:?}");
+                assert_eq!(ended.ended_at, Some(new.started_at), "{holder:?}");
+                assert_eq!(ended.agent.name, "orch1", "{holder:?}");
+                assert_ne!(old, new.short_id, "{holder:?}");
+                let given = db.agent_short_ids_given().await.expect("given");
+                assert!(
+                    given.contains(&old) && given.contains(&new.short_id),
+                    "{holder:?}"
+                );
+            }
+            drop(kept);
+        }
+    }
+
+    /// A record of an earlier boot of another agent type keeps the name, and nothing is
+    /// written: a name is taken over only for the type its record had. Red: in
+    /// `agent_record_save_taking_over_with`, change `if holder.type_id != agent.type_id {` to
+    /// `if false {`.
+    #[tokio::test]
+    async fn a_launch_of_another_type_does_not_take_the_name_over() {
+        let (db, type_id) = store_with_type().await;
+        let mut other = db
+            .agent_type_get(&type_id)
+            .await
+            .expect("read")
+            .expect("the type")
+            .declaration;
+        other.name = "planner".to_owned();
+        let other = db
+            .agent_type_upsert(None, &other.stated())
+            .await
+            .expect("a second type")
+            .id;
+        let hosts = tempfile::tempdir().expect("tempdir");
+        let old_host = AgentHost::claim_in_boot(hosts.path(), &EARLIER).expect("claim");
+        let old = save(&db, &type_id, "aaaaaa", "orch1", mark(&old_host), None).await;
+        drop(old_host);
+        let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("claim");
+        let before = (record_tables(&db).await, other_tables(&db).await);
+
+        let saved = db
+            .agent_record_save_taking_over_with(
+                &launch_record(&other, "bbbbbb", "orch1", &own),
+                hosts.path(),
+                &NOW,
+                || async {},
+            )
+            .await
+            .expect("no error");
+        assert_eq!(
+            saved,
+            NameSave::HeldByAnotherType {
+                holder: old,
+                holder_type_id: type_id,
+            }
+        );
+        assert_eq!((record_tables(&db).await, other_tables(&db).await), before);
+    }
+
+    /// Two launches of one name at once, on two connections to one store, both read the record
+    /// of an earlier boot and try its lock before either writes: exactly one takes the name
+    /// over, and the other is refused as held, by the first launch's record, which is of this
+    /// boot. Red: in `agent_record_save_taking_over_with`, drop `AND holds_name = 1` and the
+    /// state guard from the end write, and change `(changed == 1).then_some(short_id)` to
+    /// `Some(short_id)`, with `first_clash` skipped: both save.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_launches_at_once_take_a_name_over_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let one = SettingsDb::open(&path).await.expect("open");
+        let declared = {
+            let (scratch, scratch_type) = store_with_type().await;
+            scratch
+                .agent_type_get(&scratch_type)
+                .await
+                .expect("read")
+                .expect("the type")
+                .declaration
+        };
+        let type_id = one
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("a stored type")
+            .id;
+        let two = SettingsDb::open(&path).await.expect("open again");
+        let hosts = tempfile::tempdir().expect("tempdir");
+        let old_host = AgentHost::claim_in_boot(hosts.path(), &EARLIER).expect("claim");
+        let old = save(&one, &type_id, "aaaaaa", "orch1", mark(&old_host), None).await;
+        drop(old_host);
+        let (host_a, host_b) = (
+            AgentHost::claim_in_boot(hosts.path(), &NOW).expect("claim"),
+            AgentHost::claim_in_boot(hosts.path(), &NOW).expect("claim"),
+        );
+        let (a, b) = (
+            launch_record(&type_id, "bbbbbb", "orch1", &host_a),
+            launch_record(&type_id, "cccccc", "orch1", &host_b),
+        );
+        let meet = Arc::new(tokio::sync::Barrier::new(2));
+        let wait = || {
+            let meet = Arc::clone(&meet);
+            async move {
+                meet.wait().await;
+            }
+        };
+        let (first, second) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(
+                one.agent_record_save_taking_over_with(&a, hosts.path(), &NOW, wait),
+                two.agent_record_save_taking_over_with(&b, hosts.path(), &NOW, wait),
+            )
+        })
+        .await
+        .expect("both launches met after their probe and answered");
+        let answers = [first, second];
+        let took: Vec<&ShortId> = answers
+            .iter()
+            .filter_map(|answer| match answer {
+                Ok(NameSave::Saved {
+                    record,
+                    took_over_from: Some(from),
+                }) if *from == old => Some(&record.agent.short_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(took.len(), 1, "{answers:?}");
+        let refused = answers
+            .iter()
+            .filter(|answer| {
+                matches!(
+                    answer,
+                    Err(SettingsError::AgentRecordTaken { field: "name", .. })
+                )
+            })
+            .count();
+        assert_eq!(refused, 1, "{answers:?}");
+        let holding = one
+            .agent_record_holding_name("orch1")
+            .await
+            .expect("read")
+            .expect("held");
+        assert_eq!(&holding.agent.short_id, took[0]);
+        let ended = one
+            .agent_record_get(&old)
+            .await
+            .expect("read")
+            .expect("kept");
+        assert_eq!(ended.state, AgentState::Ended);
+        drop((host_a, host_b));
     }
 
     const CHILD_ENV: &str = "HYLLA_AGENT_HOST_CHILD";

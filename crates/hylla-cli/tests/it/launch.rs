@@ -18,9 +18,11 @@ use hylla_config::{DATA_DIR_VAR, TEST_NO_REAL_DATA_DIR_VAR};
 use hylla_runtime::{AGENT_NAME_VAR, AGENT_TYPE_VAR};
 #[cfg(target_os = "macos")]
 use hylla_runtime::{DrawAgent, board_admission, draw_agent};
-use hylla_settings::{AgentRecord, ProfileName, SettingsDb, StartPart};
 #[cfg(target_os = "macos")]
-use hylla_settings::{AgentState, StartEntry};
+use hylla_settings::{
+    AgentHostMark, AgentState, HostLockIdentity, NewAgentRecord, ShortId, StartEntry,
+};
+use hylla_settings::{AgentRecord, ProfileName, SettingsDb, StartPart};
 use serde_json::Value;
 
 use crate::settings_rows;
@@ -252,6 +254,7 @@ impl Root {
             working_folder: None,
             started_at: std::time::SystemTime::now(),
             host: None,
+            take_over: None,
         })
         .await
         .expect("a saved start");
@@ -445,6 +448,63 @@ async fn a_type_and_a_name_start_a_new_agent_under_that_name() {
     assert_eq!(record.agent.name, "ana");
     assert_eq!(root.written("name"), "ana");
     assert_eq!(root.written("type"), "builder");
+}
+
+/// A type and `--name` take the name over from a living record of an earlier boot of this Mac:
+/// the command prints the core's line that the old conversation was lost, the old record is
+/// ended and kept under its short id, and a new record under a new short id ran and ended.
+///
+/// Red: in `print_starting` in `crates/hylla-cli/src/cmd/launch.rs`, drop the
+/// `if let Some(took_over) = &starting.took_over {` block.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_held_by_a_record_of_an_earlier_boot_is_taken_over_and_said() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let settings = root.settings();
+    let old = ShortId::parse("aaaaaa").expect("a short id");
+    settings
+        .agent_record_save(&NewAgentRecord {
+            short_id: old.clone(),
+            name: "ana".to_owned(),
+            type_id: Root::builder(&settings).await.id,
+            terminal: None,
+            start_folder: root.start().to_str().expect("utf8").into(),
+            hylla_made_start_folder: false,
+            working_folder: None,
+            started_at: std::time::SystemTime::now().into(),
+            // A host of a boot no boot of this machine reads, with no folder under the agent
+            // hosts folder, so its lock is not held.
+            host: Some(AgentHostMark {
+                id: "1-2-3".to_owned(),
+                lock: HostLockIdentity { dev: 1, ino: 2 },
+                boot: Some("00000000-0000-4000-8000-000000000000".to_owned()),
+            }),
+        })
+        .await
+        .expect("the record of an earlier boot");
+    settings
+        .agent_record_mark_living(&old)
+        .await
+        .expect("living");
+    let launched = root.run(&["launch", "builder", "--name=ana"]);
+    let stderr = stderr_of(&launched);
+    assert_eq!(launched.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains(
+            "hylla launch: took over the name ana from agent record aaaaaa, of an earlier boot \
+             of this Mac: that record is ended, and its conversation was lost."
+        ),
+        "{stderr}"
+    );
+    let (given, kept) = root.records().await;
+    assert_eq!((given, kept.len()), (2, 2), "{kept:?}");
+    for record in &kept {
+        assert_eq!(record.state, AgentState::Ended, "{record:?}");
+        assert_eq!(record.agent.name, "ana", "{record:?}");
+    }
+    assert!(kept.iter().any(|record| record.agent.short_id == old));
+    assert_eq!(root.written("name"), "ana");
 }
 
 /// The refusal of `--name` with no type, as the command prints it.

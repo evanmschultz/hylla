@@ -31,6 +31,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -39,8 +40,8 @@ use futures::future::Either;
 use hylla_config::DataDirs;
 use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, WorkflowAgentSpawner};
 use hylla_settings::{
-    AgentHost, NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError, StoredNameError,
-    readable_name_from_stored, short_id as draw_short_id,
+    AgentHost, NameSave, NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError,
+    StoredNameError, readable_name_from_stored, short_id as draw_short_id,
 };
 use hylla_work::queue_holder::{Admission, HolderObservation, HolderUnknown, admission_read};
 use hylla_work::{Author, EndedMarks, WorkGraph};
@@ -256,6 +257,22 @@ pub enum AgentStartError {
         name: String,
         /// Who holds it.
         by: TakenBy,
+    },
+    /// The given name is held by a record of an earlier boot of this machine, of another agent
+    /// type. A name is taken over only for the type its record had, so nothing was saved.
+    #[error(
+        "the name {name} is held by agent record {holder} of an earlier boot of this Mac, which \
+         is of another agent type than {type_name}. A launch takes over a name only for the \
+         type its record had. Nothing was saved. Give another name, or launch that record's \
+         type."
+    )]
+    NameHeldByAnotherType {
+        /// The name the caller gave.
+        name: String,
+        /// The short id of the record that holds it.
+        holder: ShortId,
+        /// The name of the agent type this start asked for.
+        type_name: String,
     },
 }
 
@@ -592,12 +609,13 @@ where
             rule: &rule,
             type_name: &type_name,
             given: None,
+            take_over: None,
         };
         let mut draw = || Uuid::new_v4().as_fields().0;
         let wanted = || !reply.is_closed() && !caller.is_cancelled();
         draw_and_save(&store, &naming, fill, &mut draw, &wanted, &*admission).await
     };
-    let NewAgentRecord { short_id, name, .. } = match saved {
+    let NewAgentRecord { short_id, name, .. } = match saved.map(|saved| saved.record) {
         Ok(record) => record,
         Err(refusal) => {
             // The prepared run, and its tree with it, is gone before the caller hears why.
@@ -676,6 +694,10 @@ pub struct DrawAgent {
     /// dropped claim proves the host gone, and the lost pass may then mark a record that has no
     /// terminal.
     pub host: Option<Arc<AgentHost>>,
+    /// The data root's agent hosts folder, when a given name may be taken over: a given name
+    /// held by a record of an earlier boot is then taken over, as
+    /// [`SettingsDb::agent_record_save_taking_over`] says. `None` takes over no name.
+    pub take_over: Option<PathBuf>,
 }
 
 /// The name and short id one saved record holds.
@@ -685,6 +707,9 @@ pub struct DrawnAgent {
     pub short_id: ShortId,
     /// The agent's readable name, which its record holds.
     pub name: String,
+    /// The short id of the record of an earlier boot whose name this save took over, and which
+    /// it ended; `None` when it took over no name.
+    pub took_over_from: Option<ShortId>,
 }
 
 /// Draws an agent's short id, and its name from the stored type `input.type_id` unless
@@ -764,8 +789,11 @@ async fn own_draw(
         let wanted = || !reply.is_closed();
         draw_with(&input.settings, &input, &wanted).await
     };
-    let NewAgentRecord { short_id, name, .. } = match saved {
-        Ok(record) => record,
+    let Saved {
+        record: NewAgentRecord { short_id, name, .. },
+        took_over_from,
+    } = match saved {
+        Ok(saved) => saved,
         Err(refusal) => {
             // WHY: a caller that went away needs no answer.
             let _ = reply.send(Err(refusal));
@@ -775,6 +803,7 @@ async fn own_draw(
     let drawn = DrawnAgent {
         short_id: short_id.clone(),
         name: name.clone(),
+        took_over_from,
     };
     if reply.send(Ok(drawn)).is_ok() && taken.await.is_ok() {
         return;
@@ -798,11 +827,7 @@ async fn own_draw(
 /// [`draw_and_save`] does, while `wanted` answers true. A given name that is not a board name
 /// is refused before any read of what is taken. The type is read from `input.settings`; `store`
 /// is apart only so a test can stand in for it.
-async fn draw_with<S, W>(
-    store: &S,
-    input: &DrawAgent,
-    wanted: &W,
-) -> Result<NewAgentRecord, AgentStartError>
+async fn draw_with<S, W>(store: &S, input: &DrawAgent, wanted: &W) -> Result<Saved, AgentStartError>
 where
     S: RecordStore,
     W: Fn() -> bool,
@@ -826,6 +851,7 @@ where
         rule: &declared.naming_rule,
         type_name: &declared.name,
         given: input.name.as_deref(),
+        take_over: input.take_over.as_deref(),
     };
     let fill = |short_id: &ShortId, name: &str| NewAgentRecord {
         short_id: short_id.clone(),
@@ -864,6 +890,17 @@ trait RecordStore {
     /// Saves the record as starting.
     async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError>;
 
+    /// Saves the record as starting, taking its name over from a record of an earlier boot
+    /// with the agent hosts folder `hosts`, as [`SettingsDb::agent_record_save_taking_over`]
+    /// does. A stand-in store saves as [`RecordStore::save`] does and takes over no name.
+    async fn save_taking_over(
+        &self,
+        record: &NewAgentRecord,
+        _hosts: &Path,
+    ) -> Result<TakeOver, SettingsError> {
+        self.save(record).await.map(|()| TakeOver::Saved(None))
+    }
+
     /// Every spelling of `name`, as the board's names give it now.
     async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError>;
 
@@ -880,6 +917,19 @@ impl RecordStore for SettingsDb {
 
     async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError> {
         self.agent_record_save(record).await.map(|_saved| ())
+    }
+
+    async fn save_taking_over(
+        &self,
+        record: &NewAgentRecord,
+        hosts: &Path,
+    ) -> Result<TakeOver, SettingsError> {
+        Ok(
+            match self.agent_record_save_taking_over(record, hosts).await? {
+                NameSave::Saved { took_over_from, .. } => TakeOver::Saved(took_over_from),
+                NameSave::HeldByAnotherType { holder, .. } => TakeOver::HeldByAnotherType(holder),
+            },
+        )
     }
 
     async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError> {
@@ -901,6 +951,25 @@ struct Naming<'a> {
     type_name: &'a str,
     /// The name the caller gave, used in place of the rule's; `None` draws by the rule.
     given: Option<&'a str>,
+    /// The agent hosts folder, when a given name held by a record of an earlier boot is taken
+    /// over; `None` takes over no name.
+    take_over: Option<&'a Path>,
+}
+
+/// What a save that may take a name over answered.
+#[derive(Debug)]
+enum TakeOver {
+    /// Saved; the short id of the record of an earlier boot it ended, if any.
+    Saved(Option<ShortId>),
+    /// A record of an earlier boot of another type holds the name; nothing was saved.
+    HeldByAnotherType(ShortId),
+}
+
+/// A saved record, and the record of an earlier boot whose name its save took over.
+#[derive(Debug)]
+struct Saved {
+    record: NewAgentRecord,
+    took_over_from: Option<ShortId>,
 }
 
 /// Draws a short id and a name, saves the record `fill` makes of them, and admits the name
@@ -925,7 +994,10 @@ struct Naming<'a> {
 ///
 /// A given name in `naming` is saved as it is, and the rule is not read. A save refused for
 /// that name, or a serve that holds it, refuses the start with [`AgentStartError::NameTaken`]
-/// at once; a taken short id is drawn again under the same name.
+/// at once; a taken short id is drawn again under the same name. When `naming` names an agent
+/// hosts folder, a given name held by a record of an earlier boot is taken over in the save,
+/// and the answer names that record; one of another type refuses the start with
+/// [`AgentStartError::NameHeldByAnotherType`].
 ///
 /// # Errors
 /// [`AgentStartError::Read`], [`AgentStartError::ShortId`] or [`AgentStartError::Name`] when a
@@ -933,8 +1005,9 @@ struct Naming<'a> {
 /// taken name or short id; [`AgentStartError::NotAdmitted`] when a lock could not be read;
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
 /// [`AgentStartError::NameTaken`] when a record or a serve holds the given name;
-/// [`AgentStartError::SavesUsedUp`] once every save was refused or found its name held;
-/// [`AgentStartError::Cancelled`] when `wanted` answered false before a read or a save.
+/// [`AgentStartError::NameHeldByAnotherType`] when a record of an earlier boot of another type
+/// holds it; [`AgentStartError::SavesUsedUp`] once every save was refused or found its name
+/// held; [`AgentStartError::Cancelled`] when `wanted` answered false before a read or a save.
 async fn draw_and_save<S, F, W, A, R>(
     store: &S,
     naming: &Naming<'_>,
@@ -942,7 +1015,7 @@ async fn draw_and_save<S, F, W, A, R>(
     draw: &mut impl FnMut() -> u32,
     wanted: &W,
     admit: &A,
-) -> Result<NewAgentRecord, AgentStartError>
+) -> Result<Saved, AgentStartError>
 where
     S: RecordStore,
     F: Fn(&ShortId, &str) -> NewAgentRecord,
@@ -966,8 +1039,19 @@ where
         if !wanted() {
             return Err(AgentStartError::Cancelled);
         }
-        match store.save(&record).await {
-            Ok(()) => {}
+        let saved = match (naming.given, naming.take_over) {
+            (Some(_), Some(hosts)) => store.save_taking_over(&record, hosts).await,
+            _ => store.save(&record).await.map(|()| TakeOver::Saved(None)),
+        };
+        let took_over_from = match saved {
+            Ok(TakeOver::Saved(took_over_from)) => took_over_from,
+            Ok(TakeOver::HeldByAnotherType(holder)) => {
+                return Err(AgentStartError::NameHeldByAnotherType {
+                    name,
+                    holder,
+                    type_name: naming.type_name.to_owned(),
+                });
+            }
             Err(SettingsError::AgentRecordTaken { field: "name", .. }) => {
                 if naming.given.is_some() {
                     return Err(AgentStartError::NameTaken {
@@ -982,9 +1066,12 @@ where
                 field: "short_id", ..
             }) => continue,
             Err(err) => return Err(AgentStartError::Save(err)),
-        }
+        };
         if admitted(store, &record, admit).await? {
-            return Ok(record);
+            return Ok(Saved {
+                record,
+                took_over_from,
+            });
         }
         if naming.given.is_some() {
             return Err(AgentStartError::NameTaken {
@@ -3774,6 +3861,7 @@ mod tests {
             rule,
             type_name: "builder",
             given: None,
+            take_over: None,
         };
         let fill = |short_id: &ShortId, name: &str| NewAgentRecord {
             type_id: type_id.to_owned(),
@@ -3784,7 +3872,9 @@ mod tests {
             n += 1;
             n
         };
-        draw_and_save(store, &naming, fill, &mut draw, &|| true, admit).await
+        draw_and_save(store, &naming, fill, &mut draw, &|| true, admit)
+            .await
+            .map(|saved| saved.record)
     }
 
     /// The save answers that the name is taken twice, then saves: three saves, each after a new
@@ -3888,6 +3978,7 @@ mod tests {
             rule: "{type}",
             type_name: "builder",
             given: None,
+            take_over: None,
         };
         let mut n = 0_u32;
         let mut draw = || {
@@ -4758,6 +4849,7 @@ mod tests {
             started_at: started_at(),
             host: None,
             name: None,
+            take_over: None,
         }
     }
 
@@ -4823,7 +4915,9 @@ mod tests {
             name: Some(name.to_owned()),
             ..draw_input(&db, &type_id, None, admit_sync(read))
         };
-        draw_with(store, &input, &|| true).await
+        draw_with(store, &input, &|| true)
+            .await
+            .map(|saved| saved.record)
     }
 
     /// A given name is saved exactly as given, under a rule with a counter, in one save with its
@@ -5009,7 +5103,10 @@ mod tests {
         })
         .await
         .expect("both draws met at their first read and answered");
-        let (a, b) = (a.expect("the first draw"), b.expect("the second draw"));
+        let (a, b) = (
+            a.expect("the first draw").record,
+            b.expect("the second draw").record,
+        );
         let names = BTreeSet::from([a.name.clone(), b.name.clone()]);
         assert_eq!(
             names,
