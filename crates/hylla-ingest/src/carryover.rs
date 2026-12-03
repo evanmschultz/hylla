@@ -5,11 +5,13 @@
 //! the way up to the artifact. Without this, every re-ingest
 //! re-spends the whole corpus's tokens.
 //!
-//! "Changed" is a node that is new, whose [`hylla_model::content_fingerprint`]
-//! drifted (it folds in the file hashes, so any edit to a file drifts every
-//! node located in it), or whose own dependencies are not the ones it had: a
-//! summary built from a callee that is gone describes a call that is not
-//! there. "Depends on" is [`Edge::is_dependency_ordering`] plus containment: a
+//! "Changed" is a node that is new, whose own bytes changed (its kind, name,
+//! text, file or own span hash), or whose own dependencies are not the ones it
+//! had: a summary built from a callee that is gone describes a call that is
+//! not there. A node that only moved in its file, or whose file changed
+//! elsewhere, says what it said before, so it seeds nothing; the keep step
+//! still writes its row with its new place, because it compares whole rows.
+//! "Depends on" is [`Edge::is_dependency_ordering`] plus containment: a
 //! container's summary accumulates from its children, which is what carries
 //! staleness up to the artifact node.
 //!
@@ -20,9 +22,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 
+use camino::Utf8Path;
 use hylla_llm::EmbedOutcome;
 use hylla_llm::fallback::{FallbackAction, FallbackEvent, FallbackField};
-use hylla_model::{Edge, EdgeFamily, EnrichmentStatus, HashHex, Node, NodeId, Snapshot};
+use hylla_model::{Edge, EdgeFamily, EnrichmentStatus, HashHex, Node, NodeCore, NodeId, Snapshot};
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
 
 use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, EmbeddingLowerError};
@@ -76,6 +79,133 @@ fn dependencies<'a>(
     out
 }
 
+/// Whether what `after` says differs from what `before` said: its kind, its
+/// name, its text, its file, the hash of its own span, or the comment block
+/// directly above it.
+///
+/// The span hash covers the node's own normalized bytes and no offset, so a
+/// node moved by an edit above it reads as unchanged. Its place and its
+/// file's hashes are left out: they change with any edit to the file, and a
+/// node seeded by them would restate every node that depends on it. A node
+/// with no locator, such as a source file whose text is its content, is
+/// compared by that content.
+///
+/// A declaration's span starts below its doc comment and its attributes, yet
+/// both say what it is (the developer's ruling: editing only the doc comment
+/// changes the item), so the block above it, read from the pieces that tile
+/// its file on each side, is compared too.
+fn own_bytes_changed(
+    before: &NodeCore,
+    before_pieces: &PiecesAbove<'_>,
+    after: &NodeCore,
+    after_pieces: &PiecesAbove<'_>,
+) -> bool {
+    fn span(core: &NodeCore) -> Option<(&Utf8Path, &HashHex)> {
+        core.locator
+            .as_ref()
+            .map(|l| (l.file_path.as_path(), &l.region_hash))
+    }
+    before.kind != after.kind
+        || before.name != after.name
+        || before.content != after.content
+        || span(before) != span(after)
+        || before_pieces.leading_block(before) != after_pieces.leading_block(after)
+}
+
+/// The pieces of one side's files that hold their own bytes, by the file and
+/// the byte each ends at: what sits directly above any located node.
+struct PiecesAbove<'a>(HashMap<(&'a Utf8Path, u64), (u64, &'a str)>);
+
+impl<'a> PiecesAbove<'a> {
+    fn of(nodes: impl Iterator<Item = &'a Node>) -> Self {
+        let mut ends: HashMap<(&Utf8Path, u64), (u64, &str)> = HashMap::new();
+        for node in nodes {
+            let (Some(at), Some(text)) = (node.core.locator.as_ref(), node.core.content.as_deref())
+            else {
+                continue;
+            };
+            if at.start_byte >= at.end_byte {
+                continue;
+            }
+            // Where two pieces end at one byte (a split part, a marker inside
+            // a declaration), the longer holds the bytes of both.
+            let slot = ends
+                .entry((at.file_path.as_path(), at.end_byte))
+                .or_insert((at.start_byte, text));
+            if at.start_byte < slot.0 {
+                *slot = (at.start_byte, text);
+            }
+        }
+        Self(ends)
+    }
+
+    /// The comment and attribute lines directly above `core`, and what
+    /// precedes it on its own line, each trimmed. Read back through the
+    /// pieces that end where the one below starts, until a line ends the
+    /// block or the file's pieces run out.
+    fn leading_block(&self, core: &NodeCore) -> Vec<String> {
+        let Some(at) = core.locator.as_ref() else {
+            return Vec::new();
+        };
+        let file = at.file_path.as_path();
+        let mut start = at.start_byte;
+        let mut above: Vec<&str> = Vec::new();
+        loop {
+            let piece = self.0.get(&(file, start));
+            if let Some(&(piece_start, text)) = piece {
+                above.insert(0, text);
+                start = piece_start;
+            }
+            let text = above.concat();
+            let (lines, ended) = leading_lines(&text);
+            if ended || piece.is_none() {
+                return lines.into_iter().map(str::to_owned).collect();
+            }
+        }
+    }
+}
+
+/// The trimmed comment and attribute lines at the end of `text`, which runs
+/// up to a declaration's first byte, nearest first, after what precedes the
+/// declaration on its own line; and whether a line above them ends the
+/// block. A blank line, a line of code, or a file's own header line (`//!`,
+/// `/*!`, `#!`) ends it. A line comment (`//`, `#`), an attribute or
+/// decorator (`#[`, `@`) and a block comment (`/* … */`) continue it: the
+/// markers of every language the seed declares.
+fn leading_lines(text: &str) -> (Vec<&str>, bool) {
+    let (above, own_line) = text.rsplit_once('\n').unwrap_or(("", text));
+    let mut out: Vec<&str> = Vec::new();
+    let own_line = own_line.trim();
+    if !own_line.is_empty() {
+        out.push(own_line);
+    }
+    if !text.contains('\n') {
+        return (out, false);
+    }
+    let mut in_block_comment = false;
+    for line in above.split('\n').rev() {
+        let line = line.trim();
+        if in_block_comment {
+            out.push(line);
+            in_block_comment = !line.contains("/*");
+            continue;
+        }
+        let header = ["//!", "/*!", "#!"].iter().any(|m| line.starts_with(m));
+        if line.is_empty() || header {
+            return (out, true);
+        }
+        if line.ends_with("*/") {
+            out.push(line);
+            in_block_comment = !line.contains("/*");
+        } else if ["//", "#", "@"].iter().any(|m| line.starts_with(m)) {
+            out.push(line);
+        } else {
+            return (out, true);
+        }
+    }
+    (out, false)
+}
+
 /// Every candidate node that owes a new generation: new, changed, depending on
 /// other nodes than before, or depending — transitively — on one that is.
 #[must_use]
@@ -96,12 +226,14 @@ pub fn restated(
     let before = dependencies(previous_edges.iter());
     let after = dependencies(edges.iter());
 
+    let pieces_before = PiecesAbove::of(previous.values());
+    let pieces_after = PiecesAbove::of(nodes.iter());
     let mut stale: Vec<bool> = nodes
         .iter()
         .map(|n| match previous.get(&n.core.id) {
             None => true,
             Some(prev) => {
-                prev.core.content_fingerprint() != n.core.content_fingerprint()
+                own_bytes_changed(&prev.core, &pieces_before, &n.core, &pieces_after)
                     || before.get(&n.core.id) != after.get(&n.core.id)
             }
         })
@@ -319,7 +451,8 @@ pub fn lower_carried_summaries(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ConfidenceTier, Enrichment, NodeCore, NodeIdBuilder, Scope, SnapshotWindow,
+        ArtifactRef, ConfidenceTier, Enrichment, Locator, NodeCore, NodeIdBuilder, Scope,
+        SnapshotWindow,
     };
 
     use super::*;
@@ -521,6 +654,203 @@ mod tests {
             "nothing it depends on changed"
         );
         assert_eq!(report.summaries_invalidated, 2, "{report:?}");
+    }
+
+    /// `node` placed at `start` in `file.rs`, whose whole bytes hash to
+    /// `file_hash`, its own span hashing to `region`.
+    fn located(path: &str, content: &str, start: u64, file_hash: &str, region: &str) -> Node {
+        let mut n = summarized(path, content);
+        n.core.locator = Some(Locator {
+            file_path: "file.rs".into(),
+            start_byte: start,
+            end_byte: start + content.len() as u64,
+            start_line: u32::try_from(start).expect("small") + 1,
+            start_col: 0,
+            end_line: u32::try_from(start).expect("small") + 2,
+            end_col: 0,
+            region_hash: HashHex::parse(region).expect("hex"),
+            file_raw_hash: HashHex::parse(file_hash).expect("hex"),
+            file_norm_hash: HashHex::parse(file_hash).expect("hex"),
+        });
+        n
+    }
+
+    /// A comment above `callee` moves it and changes its file's hashes, not
+    /// one byte of its own: neither it nor `caller` owes a new summary. A
+    /// change of its own span does, and reaches `caller`.
+    #[test]
+    fn a_node_is_stale_by_its_own_bytes_not_by_its_place_or_its_files() {
+        const OLD_FILE: &str = "1111111111111111";
+        const NEW_FILE: &str = "2222222222222222";
+        const BODY: &str = "aaaaaaaaaaaaaaaa";
+        const EDITED: &str = "bbbbbbbbbbbbbbbb";
+        let edges = vec![edge(
+            "caller",
+            "callee",
+            EdgeFamily::DependsOn,
+            Some("calls"),
+        )];
+        for (case, region, stale) in [("moved", BODY, false), ("edited", EDITED, true)] {
+            let previous = previous_of(vec![
+                located("callee", "body", 0, OLD_FILE, BODY),
+                summarized("caller", "caller body"),
+            ]);
+            let mut candidate = vec![
+                located("callee", "body", 10, NEW_FILE, region),
+                node("caller", "caller body"),
+            ];
+            for n in &mut candidate {
+                n.enrichment = None;
+            }
+            carry_summaries(&previous, &edges, &mut candidate, &edges);
+            for path in ["callee", "caller"] {
+                assert_eq!(
+                    summary_of(&candidate, path).is_none(),
+                    stale,
+                    "{case}: {path}"
+                );
+            }
+        }
+    }
+
+    /// The nodes of `file.rs` laid out end to end from `pieces`: a named
+    /// piece is a declaration, an unnamed one the interstitial run between
+    /// declarations, as the parser tiles a file. Every declaration's own span
+    /// hashes alike, so only the runs differ between two layouts.
+    fn laid_out(pieces: &[(Option<&str>, &str)]) -> Vec<Node> {
+        let mut at = 0;
+        let mut out = Vec::new();
+        for (ordinal, (name, text)) in pieces.iter().enumerate() {
+            if text.is_empty() {
+                continue;
+            }
+            let mut n = match name {
+                Some(name) => node(name, text),
+                None => {
+                    let mut gap = node(&format!("interstitial {ordinal}"), text);
+                    gap.core.kind = crate::builder::code::INTERSTITIAL_KIND.into();
+                    gap
+                }
+            };
+            n.core.locator = located("", text, at, "1111111111111111", "aaaaaaaaaaaaaaaa")
+                .core
+                .locator;
+            at += text.len() as u64;
+            out.push(n);
+        }
+        out
+    }
+
+    /// The developer's ruling: the comment block directly above an item, and
+    /// its attributes, are part of it, though its span starts below them.
+    /// `shape` and `other` sit in `file.rs` between the runs `above_shape`
+    /// and `above_other`; `square` implements `shape` and `user` calls
+    /// `other`, from other files. Each row edits the runs and names which of
+    /// the four owe a new summary.
+    #[test]
+    fn the_comment_block_directly_above_an_item_is_part_of_it() {
+        let edges = vec![
+            edge("square", "shape", EdgeFamily::DependsOn, Some("implements")),
+            edge("user", "other", EdgeFamily::DependsOn, Some("calls")),
+        ];
+        // An attribute is a declaration of its own, as the parser reads
+        // Rust: `#[inline]` is a piece between the doc and the item.
+        let layout = |above_shape: &str, above_other: &str| {
+            let (doc, attribute) = match above_shape.split_once("#[inline]") {
+                Some((doc, after)) => (doc, ["#[inline]", after]),
+                None => (above_shape, ["", ""]),
+            };
+            let mut nodes = laid_out(&[
+                (None, doc),
+                (Some("attribute"), attribute[0]),
+                (None, attribute[1]),
+                (Some("shape"), "pub trait Shape {}"),
+                (None, above_other),
+                (Some("other"), "pub fn other() {}"),
+                (None, "\n"),
+            ]);
+            nodes.push(node("square", "impl Shape for Square {}"));
+            nodes.push(node("user", "fn user() { other() }"));
+            nodes
+        };
+        let header = "//! The file.\n\n";
+        let rows: [(&str, [&str; 4], &[&str]); 11] = [
+            (
+                "a /// doc added above a trait",
+                [
+                    header,
+                    &format!("{header}/// Anything with an area.\n"),
+                    "\n\n",
+                    "\n\n",
+                ],
+                &["shape", "square"],
+            ),
+            (
+                "a JSDoc added above a function",
+                [
+                    "import { x } from \"y\";\n\n",
+                    "import { x } from \"y\";\n\n/**\n * Anything with an area.\n */\n",
+                    "\n\n",
+                    "\n\n",
+                ],
+                &["shape", "square"],
+            ),
+            (
+                "a // line added directly above",
+                ["", "// What it does.\n", "\n\n", "\n\n"],
+                &["shape", "square"],
+            ),
+            (
+                "a /// doc edited",
+                ["/// Old words.\n", "/// New words.\n", "\n\n", "\n\n"],
+                &["shape", "square"],
+            ),
+            (
+                "an attribute added above",
+                ["/// Doc.\n", "/// Doc.\n#[inline]\n", "\n\n", "\n\n"],
+                &["shape", "square"],
+            ),
+            (
+                "a comment added two lines above, a blank line between",
+                ["", "// A note.\n\n", "\n\n", "\n\n// A note.\n\n"],
+                &[],
+            ),
+            (
+                "a comment added above another item",
+                [header, header, "\n\n", "\n\n// About other.\n"],
+                &["other", "user"],
+            ),
+            (
+                "the file's own inner doc added at its top",
+                ["", "//! The file.\n", "\n\n", "\n\n"],
+                &[],
+            ),
+            (
+                "a licence block added at the top, a blank line below it",
+                ["", "// Licence: MIT.\n\n", "\n\n", "\n\n"],
+                &[],
+            ),
+            (
+                "the item moved down by a blank line",
+                ["/// Doc.\n", "\n/// Doc.\n", "\n\n", "\n\n\n"],
+                &[],
+            ),
+            (
+                "a comment at the end of the line above, on code",
+                ["use a::b;\n", "use a::b; // why\n", "\n\n", "\n\n"],
+                &[],
+            ),
+        ];
+        for (case, [shape_before, shape_after, other_before, other_after], owed) in rows {
+            let previous = previous_of(layout(shape_before, other_before));
+            let candidate = layout(shape_after, other_after);
+            let stale = restated(&previous, &edges, &candidate, &edges);
+            let owe: BTreeSet<&str> = ["shape", "square", "other", "user"]
+                .into_iter()
+                .filter(|name| stale.contains(&id(name)))
+                .collect();
+            assert_eq!(owe, owed.iter().copied().collect(), "{case}");
+        }
     }
 
     /// Mutual recursion is a cycle in the dependency graph: it must settle,

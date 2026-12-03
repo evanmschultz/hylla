@@ -9890,6 +9890,244 @@ mod tests {
         assert!(second.unchanged.files >= 1, "d.rs is kept: {second:?}");
     }
 
+    /// The tree the own-bytes tests ingest: `lib.rs` declares `shared`,
+    /// `user` in `a.rs` calls it, `caller` in `b.rs` calls `user`, and
+    /// `lone` in `c.rs` calls nothing.
+    const OWN_BYTES_TREE: [(&str, &str); 5] = [
+        (
+            "rust/Cargo.toml",
+            "[package]\nname = \"own_bytes\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        ),
+        (
+            "rust/src/lib.rs",
+            "pub mod a;\npub mod b;\npub mod c;\n\npub fn shared() -> i32 {\n    1\n}\n",
+        ),
+        (
+            "rust/src/a.rs",
+            "pub fn user() -> i32 {\n    crate::shared()\n}\n",
+        ),
+        (
+            "rust/src/b.rs",
+            "pub fn caller() -> i32 {\n    crate::a::user()\n}\n",
+        ),
+        ("rust/src/c.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
+    ];
+
+    /// The id of one function of [`OWN_BYTES_TREE`].
+    fn own_bytes_unit(artifact: &ArtifactRef, name: &str) -> NodeId {
+        let file = match name {
+            "shared" => "lib",
+            "user" => "a",
+            "caller" => "b",
+            _ => "c",
+        };
+        hylla_model::NodeIdBuilder::new(artifact)
+            .segment(format!("rust/src/{file}.rs"))
+            .segment(name)
+            .build()
+    }
+
+    /// Ingests [`OWN_BYTES_TREE`] at snapshot 1, summarises each of its
+    /// functions, replaces the files `edits` name, and ingests again at
+    /// snapshot 2 with the same warm server. Returns the store, its scope, the
+    /// artifact and each function's open row after the first ingest.
+    async fn ingested_again_after(
+        edits: &[(&str, String)],
+    ) -> (SqliteStorage, Scope, ArtifactRef, BTreeMap<String, Node>) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        let mut tree: Vec<(&str, String)> = OWN_BYTES_TREE
+            .iter()
+            .map(|(path, body)| (*path, (*body).to_owned()))
+            .collect();
+        let commit = |tree: &[(&str, String)]| {
+            let files: Vec<(&str, &str)> = tree.iter().map(|(p, b)| (*p, b.as_str())).collect();
+            commit_files(&root, &files);
+        };
+        commit(&tree);
+        let server = warm_rust_server(&[&calls(&[("user", "shared"), ("caller", "user")])]);
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/own-bytes", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                server
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    // Kept warm across commits, as the shipped pool keeps it.
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+            )
+            .with_session_pool(crate::LspSessionPool::new());
+        // `commit_files` writes no index, so git reports the tree dirty.
+        pipeline
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                true,
+            )
+            .await
+            .expect("first ingest");
+        let found: BTreeSet<(String, String)> =
+            call_edges(&storage, &artifact).await.into_iter().collect();
+        for (from, to) in [("user", "shared"), ("caller", "user")] {
+            assert!(
+                found.contains(&(from.to_owned(), to.to_owned())),
+                "the fixture needs {from} -> {to}: {found:?}"
+            );
+        }
+        let mut first = BTreeMap::new();
+        for name in ["shared", "user", "caller", "lone"] {
+            let id = own_bytes_unit(&artifact, name);
+            summarize(&storage, &scope, &id, &format!("about {name}")).await;
+            first.insert(
+                name.to_owned(),
+                storage.get_node(&scope, &id).await.expect("open row"),
+            );
+        }
+
+        for (path, body) in edits {
+            let at = tree
+                .iter()
+                .position(|(p, _)| p == path)
+                .expect("an edit names a file of the tree");
+            tree[at].1.clone_from(body);
+        }
+        commit(&tree);
+        pipeline
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                true,
+            )
+            .await
+            .expect("second ingest");
+        (storage, scope, artifact, first)
+    }
+
+    /// The open row of one function of [`OWN_BYTES_TREE`].
+    async fn open_row(
+        storage: &SqliteStorage,
+        scope: &Scope,
+        artifact: &ArtifactRef,
+        name: &str,
+    ) -> Node {
+        storage
+            .get_node(scope, &own_bytes_unit(artifact, name))
+            .await
+            .expect("open row")
+    }
+
+    /// Where a row starts in its file: its first line and its first byte.
+    fn starts_at(node: &Node) -> (u32, u64) {
+        let locator = node.core.locator.as_ref().expect("a function is located");
+        (locator.start_line, locator.start_byte)
+    }
+
+    /// A comment above and below `shared` changes no byte of it. `shared` is
+    /// written again, because its row holds its place and its file's hashes,
+    /// and both moved; it keeps its summary, since what it says did not
+    /// change. `user` and `caller` depend on nothing that changed: both keep
+    /// the rows and the summaries they had.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_comment_in_a_depended_on_file_restates_none_of_its_dependants() {
+        let note = "// a note\n";
+        let lib = format!("{note}{}// another note\n", OWN_BYTES_TREE[1].1);
+        let (storage, scope, artifact, first) =
+            ingested_again_after(&[("rust/src/lib.rs", lib)]).await;
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+
+        let shared = open_row(&storage, &scope, &artifact, "shared").await;
+        assert_eq!(shared.version.snapshot_start, at(2), "its place moved");
+        let (line, byte) = starts_at(&first["shared"]);
+        assert_eq!(
+            starts_at(&shared),
+            (line + 1, byte + note.len() as u64),
+            "the store holds where shared is now"
+        );
+        assert_eq!(
+            shared.enrichment.as_ref().map(|e| e.summary.as_str()),
+            Some("about shared"),
+            "no byte of shared changed"
+        );
+        for name in ["user", "caller", "lone"] {
+            let row = open_row(&storage, &scope, &artifact, name).await;
+            assert_eq!(
+                row.version.snapshot_start,
+                at(1),
+                "{name} depends on no byte that changed"
+            );
+            assert_eq!(
+                row.enrichment.as_ref().map(|e| e.summary.clone()),
+                Some(format!("about {name}")),
+                "{name} keeps its summary"
+            );
+        }
+    }
+
+    /// A change to `shared`'s body restates both its dependants and takes
+    /// their summaries, as a change of what a node depends on always does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_changed_body_in_a_depended_on_file_restates_every_dependant() {
+        let lib = OWN_BYTES_TREE[1].1.replace("    1\n", "    2\n");
+        let (storage, scope, artifact, _) = ingested_again_after(&[("rust/src/lib.rs", lib)]).await;
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        for name in ["shared", "user", "caller"] {
+            let row = open_row(&storage, &scope, &artifact, name).await;
+            assert_eq!(row.version.snapshot_start, at(2), "{name} owes a new row");
+            assert_eq!(
+                row.enrichment, None,
+                "{name}'s summary described the old body"
+            );
+        }
+        let lone = open_row(&storage, &scope, &artifact, "lone").await;
+        assert_eq!(
+            lone.version.snapshot_start,
+            at(1),
+            "nothing lone needs changed"
+        );
+    }
+
+    /// A comment above `user`, a blank line between, is no doc of it and
+    /// moves it two lines down. Its row is written with its new place and
+    /// keeps its summary; `caller`, which calls it, keeps its row and its
+    /// summary.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_comment_above_a_function_moves_its_row_and_restates_none_of_its_dependants() {
+        let note = "// a note\n\n";
+        let a = format!("{note}{}", OWN_BYTES_TREE[2].1);
+        let (storage, scope, artifact, first) = ingested_again_after(&[("rust/src/a.rs", a)]).await;
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        let user = open_row(&storage, &scope, &artifact, "user").await;
+        assert_eq!(user.version.snapshot_start, at(2), "its place moved");
+        let (line, byte) = starts_at(&first["user"]);
+        assert_eq!(
+            starts_at(&user),
+            (line + 2, byte + note.len() as u64),
+            "the store holds where user is now"
+        );
+        assert_eq!(
+            user.enrichment.as_ref().map(|e| e.summary.as_str()),
+            Some("about user"),
+            "no byte of user changed"
+        );
+        let caller = open_row(&storage, &scope, &artifact, "caller").await;
+        assert_eq!(
+            caller.version.snapshot_start,
+            at(1),
+            "caller depends on no byte that changed"
+        );
+        assert_eq!(
+            caller.enrichment.as_ref().map(|e| e.summary.as_str()),
+            Some("about caller")
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn call_hierarchy_builds_calls_edges_between_declared_units() {
         let dir = TempDir::new().expect("tempdir");
