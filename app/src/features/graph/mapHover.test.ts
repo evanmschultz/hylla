@@ -1,0 +1,255 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createMapHover,
+  type MapHoverPoint,
+  mapHoverWords,
+  restingPointer,
+} from "./mapHover";
+import { toGraphology } from "./toGraphology";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/** A pointer event as the renderer passes it on. */
+const pointer = (pointerType: string, buttons = 0) => ({
+  pointerType,
+  buttons,
+});
+
+describe("restingPointer", () => {
+  it("names a mouse or a pen with no button down, and nothing else", () => {
+    const cases: [string, unknown, string | null][] = [
+      ["a resting mouse", pointer("mouse"), "mouse"],
+      ["a resting pen", pointer("pen"), "pen"],
+      ["a finger", pointer("touch"), null],
+      ["a mouse with a button down", pointer("mouse", 1), null],
+      ["a pen pressed", pointer("pen", 1), null],
+      ["a zoom's event", { sourceEvent: pointer("mouse") }, null],
+      ["no event", undefined, null],
+      ["null", null, null],
+    ];
+    for (const [name, event, type] of cases) {
+      expect(restingPointer(event), name).toBe(type);
+    }
+  });
+});
+
+describe("createMapHover", () => {
+  const at = (id: string): MapHoverPoint => ({
+    id,
+    index: id.charCodeAt(0),
+    position: [id.charCodeAt(0), 2],
+  });
+
+  it("shows a point's box only after a resting pointer stays on it, as the table says", () => {
+    type Step =
+      | { at: "over"; id: string; event?: unknown }
+      | { at: "wait"; ms: number }
+      | { at: "still"; still: boolean }
+      | { at: "clear" };
+    const cases: { name: string; steps: Step[]; log: string[] }[] = [
+      {
+        name: "99 ms is not a rest",
+        steps: [
+          { at: "over", id: "a" },
+          { at: "wait", ms: 99 },
+        ],
+        log: [],
+      },
+      {
+        name: "100 ms is",
+        steps: [
+          { at: "over", id: "a" },
+          { at: "wait", ms: 100 },
+        ],
+        log: ["a"],
+      },
+      {
+        name: "a pen rests too",
+        steps: [
+          { at: "over", id: "a", event: pointer("pen") },
+          { at: "wait", ms: 100 },
+        ],
+        log: ["a"],
+      },
+      {
+        name: "a finger never does",
+        steps: [
+          { at: "over", id: "a", event: pointer("touch") },
+          { at: "wait", ms: 500 },
+        ],
+        log: [],
+      },
+      {
+        name: "a pressed mouse never does",
+        steps: [
+          { at: "over", id: "a", event: pointer("mouse", 1) },
+          { at: "wait", ms: 500 },
+        ],
+        log: [],
+      },
+      {
+        name: "a point a zoom brought under the pointer does not",
+        steps: [
+          { at: "over", id: "a", event: { sourceEvent: pointer("mouse") } },
+          { at: "wait", ms: 500 },
+        ],
+        log: [],
+      },
+      {
+        name: "nothing rests while the points still move",
+        steps: [
+          { at: "still", still: false },
+          { at: "over", id: "a" },
+          { at: "wait", ms: 500 },
+        ],
+        log: [],
+      },
+      {
+        name: "another point hides the shown box at once and shows its own after the rest",
+        steps: [
+          { at: "over", id: "a" },
+          { at: "wait", ms: 100 },
+          { at: "over", id: "b" },
+          { at: "wait", ms: 99 },
+          { at: "wait", ms: 1 },
+        ],
+        log: ["a", "-", "b"],
+      },
+      {
+        name: "clear before the rest shows nothing",
+        steps: [
+          { at: "over", id: "a" },
+          { at: "wait", ms: 50 },
+          { at: "clear" },
+          { at: "wait", ms: 500 },
+        ],
+        log: [],
+      },
+      {
+        name: "clear hides a shown box",
+        steps: [
+          { at: "over", id: "a" },
+          { at: "wait", ms: 100 },
+          { at: "clear" },
+        ],
+        log: ["a", "-"],
+      },
+      {
+        name: "a finger leaves a shown box as it is",
+        steps: [
+          { at: "over", id: "a" },
+          { at: "wait", ms: 100 },
+          { at: "over", id: "b", event: pointer("touch") },
+          { at: "wait", ms: 500 },
+        ],
+        log: ["a"],
+      },
+    ];
+    for (const c of cases) {
+      let still = true;
+      const log: string[] = [];
+      const hover = createMapHover(
+        (point) => log.push(point?.id ?? "-"),
+        () => still,
+      );
+      for (const step of c.steps) {
+        if (step.at === "over")
+          hover.over(at(step.id), step.event ?? pointer("mouse"));
+        else if (step.at === "wait") vi.advanceTimersByTime(step.ms);
+        else if (step.at === "still") still = step.still;
+        else hover.clear();
+      }
+      expect(log, c.name).toEqual(c.log);
+      hover.clear();
+      expect(vi.getTimerCount(), c.name).toBe(0);
+    }
+  });
+
+  it("shows the point the pointer rests on, with its index and place", () => {
+    const shown: (MapHoverPoint | null)[] = [];
+    const hover = createMapHover(
+      (point) => shown.push(point),
+      () => true,
+    );
+    hover.over(at("a"), pointer("mouse"));
+    vi.advanceTimersByTime(100);
+    expect(shown).toEqual([at("a")]);
+    expect(hover.shown()).toEqual(at("a"));
+    hover.clear();
+    expect(shown).toEqual([at("a"), null]);
+    expect(hover.shown()).toBeNull();
+  });
+});
+
+describe("mapHoverWords", () => {
+  const graph = toGraphology({
+    nodes: [
+      {
+        id: "a@main/parse",
+        name: "parse",
+        kind: "code.function_item",
+        has_children: false,
+        enriched: true,
+      },
+      {
+        id: "a@main/Lexer",
+        name: "Lexer",
+        kind: "code.struct_item",
+        has_children: true,
+        enriched: false,
+      },
+      {
+        id: "a@main/blank",
+        name: "  ",
+        kind: "code.mod_item",
+        has_children: false,
+        enriched: true,
+      },
+      {
+        id: "a@main/app/src/features/graph/a/very/long/path/to/its/file.ts",
+        name: "app/src/features/graph/a/very/long/path/to/its/file.ts",
+        kind: "code.file",
+        has_children: false,
+        enriched: true,
+      },
+    ],
+    edges: [],
+    node_total: 4,
+    edge_total: 0,
+    truncated: false,
+    excluded: {
+      nodes: 0,
+      nodes_by_kind: {},
+      edges_dangling_filtered: 0,
+      edges_dangling_unresolved: 0,
+    },
+    concept_groups: [],
+  });
+
+  it("gives a node's whole name and its kind in words, as the flow's hover box does", () => {
+    const cases: [string, { title: string; detail: string } | null][] = [
+      ["a@main/parse", { title: "parse", detail: "function item" }],
+      [
+        "a@main/Lexer",
+        { title: "Lexer", detail: "struct item · no summary yet" },
+      ],
+      ["a@main/blank", { title: "a@main/blank", detail: "mod item" }],
+      [
+        "a@main/app/src/features/graph/a/very/long/path/to/its/file.ts",
+        {
+          title: "app/src/features/graph/a/very/long/path/to/its/file.ts",
+          detail: "file",
+        },
+      ],
+      ["a@main/gone", null],
+    ];
+    for (const [id, words] of cases) {
+      expect(mapHoverWords(graph, id), id).toEqual(words);
+    }
+  });
+});
