@@ -328,7 +328,8 @@ threads-required = 2
 test-group = 'real-server'
 
 # `hylla_test_support::build_scripted_*_agent` runs `cargo build` for its agent binary once in each
-# test process; cargo rebuilds it only when an input changed.
+# test process, unless the run's programs come prebuilt; cargo rebuilds it only when an input
+# changed.
 [[profile.default.overrides]]
 filter = '''package(=hylla-cli) & binary(=it) & (
     test(/^one_node_agents::/)
