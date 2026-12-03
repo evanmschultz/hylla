@@ -881,7 +881,7 @@ export function EdgesByReason({
   const reasons: readonly [string, string, number][] = [
     ["filtered", "an end was filtered out", excluded.edges_dangling_filtered],
     ["unresolved", "an end was never read", excluded.edges_dangling_unresolved],
-    ["left-out", "to packages left out", excluded.edges_left_out],
+    ["left-out", "to packages left out", excluded.edges_left_out ?? 0],
   ];
   return (
     <>

@@ -98,7 +98,6 @@ function graphServer() {
         JSON.stringify({
           scope: SCOPE,
           kinds: [],
-          include_packages: false,
           include_concept_groups: true,
         })
     ) {

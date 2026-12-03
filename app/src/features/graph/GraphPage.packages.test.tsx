@@ -179,6 +179,10 @@ describe("the graph page's packages switch", () => {
       expect(
         desktop.views.map((query) => query.include_packages),
         kept,
+      ).toEqual([kept === "shown" ? true : undefined]);
+      expect(
+        desktop.views.map((query) => "include_packages" in query),
+        kept,
       ).toEqual([kept === "shown"]);
       unmount();
     }

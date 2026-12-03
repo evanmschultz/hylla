@@ -130,7 +130,7 @@ describe("the packages switch", () => {
     }
     render(<Page />);
     await waitFor(() => expect(queries()).toHaveLength(1));
-    expect(queries()[0].include_packages).toBe(false);
+    expect("include_packages" in queries()[0]).toBe(false);
 
     act(() => {
       fireEvent.click(screen.getByRole("switch", { name: PACKAGES_NAME }));

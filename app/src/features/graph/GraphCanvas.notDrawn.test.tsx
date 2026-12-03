@@ -50,4 +50,14 @@ describe("the edges not drawn", () => {
     // The canvas dropped the two dangling buckets: 2 + 1.
     expect(sum).toBe(notDrawnEdgeCount(3, excluded));
   });
+
+  it("read a missing left-out count as none", () => {
+    const { edges_left_out: _gone, ...older } = exclusions(2, 1, 0);
+    const excluded = older as unknown as GraphExclusions;
+    render(<EdgesByReason excluded={excluded} />);
+    expect(
+      screen.getByTestId("graph-not-drawn-edges-left-out").textContent,
+    ).toBe("to packages left out0");
+    expect(notDrawnEdgeCount(3, excluded)).toBe(3);
+  });
 });

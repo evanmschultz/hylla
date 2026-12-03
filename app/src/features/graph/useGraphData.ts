@@ -3,7 +3,8 @@
  * The ONLY reader of the backend for {@link useGraphStore}. One effect owns the
  * full lifecycle: scope resolution → `graph_view` fetch → cheap `graph_head`
  * poll that refetches the (expensive) view ONLY when the marker moves (F1 seam,
- * `crates/hylla-fe-api/src/api.rs:64-70`). A pick in the artifact picker, the
+ * in `crates/hylla-fe-api/src/api.rs`). The packages field goes out only when on:
+ * an older Mac app refuses a field it does not know. A pick in the artifact picker, the
  * page's Retry button and the bar's packages switch only write the store; this
  * hook sees each and reads.
  *
@@ -395,7 +396,7 @@ export function useGraphData(client?: HyllaClient): void {
           {
             scope,
             kinds: [],
-            include_packages: includePackages,
+            ...(includePackages ? { include_packages: true } : {}),
             include_concept_groups: true,
           },
           {
