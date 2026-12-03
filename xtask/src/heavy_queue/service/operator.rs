@@ -1223,7 +1223,12 @@ pub(super) fn stop_line(id: RunId, stopped: &Stopped) -> String {
             killed,
         }) => {
             let when = "if it is still this service's unreaped child";
-            let kill = if *armed_now {
+            let kill = if *armed_now && *killed {
+                format!(
+                    "; this act armed one SIGKILL, which was sent to its group after the grace of \
+                     {grace_ms} ms"
+                )
+            } else if *armed_now {
                 format!(
                     "; this act armed one SIGKILL, which follows after the grace of {grace_ms} ms \
                      {when}"
@@ -2230,12 +2235,14 @@ mod tests {
         };
         let here = "this act armed one SIGKILL, which follows after the grace of 30000 ms \
                     if it is still this service's unreaped child";
+        let fired = "this act armed one SIGKILL, which was sent to its group after the grace of \
+                     30000 ms";
         let before = "one SIGKILL is already armed";
         let sent = "its one SIGKILL was already sent";
         // (name, kill_armed, armed_now, killed, the SIGKILL clause, or none)
         let cases = [
             ("armed here, waits", true, true, false, Some(here)),
-            ("armed here, grace over", false, true, true, Some(here)),
+            ("armed here, grace over", false, true, true, Some(fired)),
             ("armed before", true, false, false, Some(before)),
             ("sent before", false, false, true, Some(sent)),
             ("no SIGKILL", false, false, false, None),
@@ -2247,7 +2254,10 @@ mod tests {
             match clause {
                 Some(clause) => {
                     assert!(got.contains(clause), "{name}: {got}");
-                    for other in [here, before, sent] {
+                    if clause == fired {
+                        assert!(!got.contains("follows"), "{name}: {got}");
+                    }
+                    for other in [here, fired, before, sent] {
                         assert!(other == clause || !got.contains(other), "{name}: {got}");
                     }
                 }
