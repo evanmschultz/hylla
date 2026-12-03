@@ -278,7 +278,19 @@ impl HyllaServer {
 
     /// Runs `calls` against a copy of `settings.db` and asks the person to
     /// approve what they changed. Applies nothing.
-    pub(crate) async fn ask_for_settings_change(
+    pub(crate) fn ask_for_settings_change(
+        &self,
+        calls: Vec<SettingsCall>,
+        reason: Option<String>,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<CallToolResult, rmcp::ErrorData>> + Send + '_ {
+        // Boxed, so the dispatch of every tool call holds a pointer rather than copies of this
+        // request's whole state: in a debug build those copies pass a 2 MiB worker stack.
+        Box::pin(self.settings_change_asked(calls, reason, context))
+    }
+
+    /// [`ask_for_settings_change`](Self::ask_for_settings_change), unboxed.
+    async fn settings_change_asked(
         &self,
         calls: Vec<SettingsCall>,
         reason: Option<String>,
