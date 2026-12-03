@@ -237,6 +237,9 @@ pub enum Effect {
 const OWNED_PROCESS_TEST: &str = "app/tests/owned-process.test.ts";
 const PHONE_VITE_TEST: &str = "app/tests/phone-vite.test.ts";
 const WORK_WRITES_TEST: &str = "app/tests/work-writes.test.ts";
+/// Reads every script under app/tests, e2e/ and real-app/ too, for an unlisted signal site, and no
+/// test imports what it reads, so every rule under app/tests/ names it.
+const SIGNAL_SITES_TEST: &str = "app/tests/signal-sites.test.ts";
 
 pub struct Rule {
     pub pat: Pat,
@@ -258,6 +261,27 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("docs/constitution/gate.md"),
         effects: &[T(Tier::GateTests)],
         why: "xtask's tests read and run the gate recipe out of it",
+    },
+    // xtask's doc-foundation and doc-counts tests read these and hold them to the code.
+    Rule {
+        pat: Pat::File("docs/constitution/architecture.md"),
+        effects: &[T(Tier::GateTests)],
+        why: "xtask's doc-foundation test holds its clauses",
+    },
+    Rule {
+        pat: Pat::File("docs/constitution/preamble.md"),
+        effects: &[T(Tier::GateTests)],
+        why: "xtask's doc-foundation test holds its clauses",
+    },
+    Rule {
+        pat: Pat::File("docs/constitution/crates.md"),
+        effects: &[T(Tier::GateTests)],
+        why: "xtask's doc-foundation and doc-counts tests hold its clauses and crate table",
+    },
+    Rule {
+        pat: Pat::File("docs/MVP_EXECUTION_PLAN.md"),
+        effects: &[T(Tier::GateTests)],
+        why: "xtask's doc-foundation test holds its clauses",
     },
     // The scanners' configuration: lint's advisory-ignores check reads both, and the
     // deps-security job selects itself by path (`PATH_JOBS`).
@@ -732,7 +756,11 @@ pub const RULES: &[Rule] = &[
     // whatever its name, so it stays with the rule after this one and runs the whole tier.
     Rule {
         pat: Pat::InExt("app/tests/e2e/", ".spec.ts"),
-        effects: &[T(Tier::FrontendStatic), E2eSpec],
+        effects: &[
+            T(Tier::FrontendStatic),
+            E2eSpec,
+            VitestTests(&[SIGNAL_SITES_TEST]),
+        ],
         why: "one Playwright spec",
     },
     // The real-app specs import some of the e2e helpers.
@@ -742,13 +770,18 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             T(Tier::E2e),
             RealAppIfNative,
-            VitestTests(&[WORK_WRITES_TEST]),
+            VitestTests(&[WORK_WRITES_TEST, SIGNAL_SITES_TEST]),
         ],
         why: "the MCP session runner the work-writes test starts by path",
     },
     Rule {
         pat: Pat::Under("app/tests/e2e/"),
-        effects: &[T(Tier::FrontendStatic), T(Tier::E2e), RealAppIfNative],
+        effects: &[
+            T(Tier::FrontendStatic),
+            T(Tier::E2e),
+            RealAppIfNative,
+            VitestTests(&[SIGNAL_SITES_TEST]),
+        ],
         why: "the Playwright specs",
     },
     Rule {
@@ -757,22 +790,35 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             T(Tier::RealApp),
+            VitestTests(&[SIGNAL_SITES_TEST]),
         ],
         why: "the real-app specs",
     },
     Rule {
         pat: Pat::File("app/tests/global-setup.ts"),
-        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        effects: &[
+            T(Tier::FrontendStatic),
+            T(Tier::E2e),
+            VitestTests(&[SIGNAL_SITES_TEST]),
+        ],
         why: "the Playwright global setup",
     },
     Rule {
         pat: Pat::File("app/tests/stale-setup.ts"),
-        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        effects: &[
+            T(Tier::FrontendStatic),
+            T(Tier::E2e),
+            VitestTests(&[SIGNAL_SITES_TEST]),
+        ],
         why: "the stale-list Playwright setup",
     },
     Rule {
         pat: Pat::File("app/tests/vite-warm-entry.ts"),
-        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        effects: &[
+            T(Tier::FrontendStatic),
+            T(Tier::E2e),
+            VitestTests(&[SIGNAL_SITES_TEST]),
+        ],
         why: "the Playwright Vite entry warm-up",
     },
     Rule {
@@ -782,6 +828,7 @@ pub const RULES: &[Rule] = &[
             VitestRelated(Project::App),
             VitestRealPrograms,
             T(Tier::E2e),
+            VitestTests(&[SIGNAL_SITES_TEST]),
         ],
         why: "the browser tier's page-server lifetime owner",
     },
@@ -792,6 +839,7 @@ pub const RULES: &[Rule] = &[
             VitestRelated(Project::App),
             VitestRealPrograms,
             T(Tier::E2e),
+            VitestTests(&[SIGNAL_SITES_TEST]),
         ],
         why: "the page-server exit and normal-teardown controls",
     },
@@ -802,6 +850,7 @@ pub const RULES: &[Rule] = &[
             VitestRelated(Project::App),
             VitestRealPrograms,
             T(Tier::E2e),
+            VitestTests(&[SIGNAL_SITES_TEST]),
         ],
         why: "how the browser tier's runner stops when its page server fails",
     },
@@ -809,17 +858,29 @@ pub const RULES: &[Rule] = &[
     // its own Node config, from inside its leak check; neither is in the unit run.
     Rule {
         pat: Pat::File("app/tests/page-server.test.ts"),
-        effects: &[T(Tier::FrontendStatic), VitestRealPrograms],
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRealPrograms,
+            VitestTests(&[SIGNAL_SITES_TEST]),
+        ],
         why: "the page-server suite, which starts real Playwright runs",
     },
     Rule {
         pat: Pat::File("app/tests/page-server-leaves-nothing.test.ts"),
-        effects: &[T(Tier::FrontendStatic), VitestRealPrograms],
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRealPrograms,
+            VitestTests(&[SIGNAL_SITES_TEST]),
+        ],
         why: "the page-server suite's leak check, which runs that suite",
     },
     Rule {
         pat: Pat::File("app/tests/page-server.vitest.config.ts"),
-        effects: &[T(Tier::FrontendStatic), VitestRealPrograms],
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRealPrograms,
+            VitestTests(&[SIGNAL_SITES_TEST]),
+        ],
         why: "the Node config the page-server suite runs under",
     },
     Rule {
@@ -828,6 +889,7 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             VitestRealPrograms,
+            VitestTests(&[SIGNAL_SITES_TEST]),
         ],
         why: "how the leak check reads the page-server suite's report",
     },
@@ -837,6 +899,7 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             T(Tier::E2e),
+            VitestTests(&[SIGNAL_SITES_TEST]),
         ],
         why: "the Playwright setup process owner",
     },
@@ -844,7 +907,7 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("app/tests/owned-child.mjs"),
         effects: &[
             T(Tier::FrontendStatic),
-            VitestTests(&[OWNED_PROCESS_TEST, PHONE_VITE_TEST]),
+            VitestTests(&[OWNED_PROCESS_TEST, PHONE_VITE_TEST, SIGNAL_SITES_TEST]),
             T(Tier::E2e),
         ],
         why: "the wrapper that ends an owned process's group for the Playwright setup",
@@ -853,7 +916,7 @@ pub const RULES: &[Rule] = &[
         pat: Pat::Under("app/tests/fixtures/owned-child/"),
         effects: &[
             T(Tier::FrontendStatic),
-            VitestTests(&[OWNED_PROCESS_TEST]),
+            VitestTests(&[OWNED_PROCESS_TEST, SIGNAL_SITES_TEST]),
             T(Tier::E2e),
         ],
         why: "the owned-child wrapper's controls",
@@ -865,12 +928,17 @@ pub const RULES: &[Rule] = &[
             VitestRelated(Project::App),
             VitestRealPrograms,
             T(Tier::E2e),
+            VitestTests(&[SIGNAL_SITES_TEST]),
         ],
         why: "how a Playwright spec reads a nested runner's failure",
     },
     Rule {
         pat: Pat::Under("app/tests/fixtures/vite-warm-entry/"),
-        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        effects: &[
+            T(Tier::FrontendStatic),
+            T(Tier::E2e),
+            VitestTests(&[SIGNAL_SITES_TEST]),
+        ],
         why: "the Playwright warm-entry controls and expiry probes",
     },
     Rule {
@@ -894,6 +962,7 @@ pub const RULES: &[Rule] = &[
             VitestRealPrograms,
             T(Tier::E2e),
             T(Tier::RealApp),
+            VitestTests(&[SIGNAL_SITES_TEST]),
         ],
         why: "how the e2e setup and the real-app driver raise an owned deadline's expiry",
     },
@@ -903,6 +972,7 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             RealAppIfNative,
+            VitestTests(&[SIGNAL_SITES_TEST]),
         ],
         why: "app tests run by vitest; the real-app specs import some of the helpers",
     },
@@ -4203,20 +4273,36 @@ mod tests {
         }
     }
 
-    /// xtask's own tests read and run the recipe in gate.md, so a recipe edit runs them, and
-    /// only them among the Rust tiers.
+    /// xtask's own tests read the recipe in gate.md and run it, and hold the pinned docs to the
+    /// code (doc-foundation, doc-counts), so an edit of one runs them, and only them among the
+    /// Rust tiers. None of them lands as docs only.
     #[test]
-    fn a_recipe_change_runs_the_gate_tests() {
+    fn a_doc_xtask_reads_runs_the_gate_tests() {
         let pkgs = real();
-        let p = of(&pkgs, &["docs/constitution/gate.md"]);
-        assert!(p.everything.is_none(), "{:?}", p.everything);
-        let runs = run_set(&p);
-        assert!(runs.contains("gate-tests"), "{runs:?}");
-        assert!(
-            !runs.contains("tests") && !runs.contains("clippy"),
-            "{runs:?}"
-        );
-        assert!(p.reached.is_empty(), "the recipe reaches no package");
+        for f in [
+            "docs/constitution/gate.md",
+            "docs/constitution/architecture.md",
+            "docs/constitution/preamble.md",
+            "docs/constitution/crates.md",
+            "docs/MVP_EXECUTION_PLAN.md",
+        ] {
+            assert!(root().join(f).is_file(), "{f} is gone");
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            let runs = run_set(&p);
+            assert!(runs.contains("gate-tests"), "{f}: {runs:?}");
+            assert!(
+                !runs.contains("tests") && !runs.contains("clippy"),
+                "{f}: {runs:?}"
+            );
+            assert!(p.reached.is_empty(), "{f} reaches no package");
+            assert!(
+                !crate::gate_stamp::receipt_docs_path(f),
+                "{f} lands as docs only"
+            );
+        }
+        let plain = of(&pkgs, &["docs/notes.md"]);
+        assert_eq!(run_set(&plain), BTreeSet::new());
     }
 
     #[test]
@@ -6944,7 +7030,10 @@ GATE_FLAKES=/owned/flakes
         };
         assert_eq!(line(&ordinary), "GATE_VITEST_REAL_PROGRAMS=()");
         let alone = of(&pkgs, &["app/tests/page-server.test.ts"]);
-        assert_eq!(alone.app, Vitest::None);
+        assert_eq!(
+            alone.app,
+            Vitest::Related(BTreeSet::from([SIGNAL_SITES_TEST.to_owned()]))
+        );
         assert_eq!(
             line(&alone),
             "GATE_VITEST_REAL_PROGRAMS=('run' '--allowOnly=false' '--project=real-programs')"
@@ -6960,17 +7049,20 @@ GATE_FLAKES=/owned/flakes
         let cases: &[(&str, &[&str])] = &[
             (
                 "app/tests/owned-child.mjs",
-                &[OWNED_PROCESS_TEST, PHONE_VITE_TEST],
+                &[OWNED_PROCESS_TEST, PHONE_VITE_TEST, SIGNAL_SITES_TEST],
             ),
             (
                 "app/tests/fixtures/owned-child/parent.mjs",
-                &[OWNED_PROCESS_TEST],
+                &[OWNED_PROCESS_TEST, SIGNAL_SITES_TEST],
             ),
             (
                 "app/tests/fixtures/owned-child/holder.mjs",
-                &[OWNED_PROCESS_TEST],
+                &[OWNED_PROCESS_TEST, SIGNAL_SITES_TEST],
             ),
-            ("app/tests/e2e/serve-session.ts", &[WORK_WRITES_TEST]),
+            (
+                "app/tests/e2e/serve-session.ts",
+                &[WORK_WRITES_TEST, SIGNAL_SITES_TEST],
+            ),
         ];
         for (file, tests) in cases {
             let plan = of(&pkgs, &[file]);
@@ -6996,6 +7088,72 @@ GATE_FLAKES=/owned/flakes
             for t in *tests {
                 assert!(line.contains(t), "{file}: {line}");
             }
+        }
+    }
+
+    /// The signal-sites test reads every script under app/tests, and no test imports what it
+    /// reads: a script anywhere below, e2e/ and real-app/ too, runs it, and no Rust tier.
+    #[test]
+    fn a_script_under_app_tests_runs_the_signal_sites_test() {
+        let pkgs = real();
+        assert!(
+            root().join(SIGNAL_SITES_TEST).is_file(),
+            "{SIGNAL_SITES_TEST} is gone"
+        );
+        let cases: &[(&str, &[&str])] = &[
+            ("app/tests/e2e/graph.spec.ts", &["e2e"]),
+            ("app/tests/e2e/backend.ts", &["e2e"]),
+            ("app/tests/e2e/mount/compose.tsx", &["e2e"]),
+            ("app/tests/real-app/webdriver.ts", &["real-app"]),
+            ("app/tests/real-app/new-helper.ts", &["real-app"]),
+            ("app/tests/new-helper.ts", &[]),
+        ];
+        for (file, also) in cases {
+            let p = of(&pkgs, &[file]);
+            assert!(p.everything.is_none(), "{file}: {:?}", p.everything);
+            let runs = run_set(&p);
+            for t in ["frontend-static", "vitest-app"].iter().chain(also.iter()) {
+                assert!(runs.contains(*t), "{file}: no {t}: {runs:?}");
+            }
+            for t in ["tests", "gate-tests", "clippy", "foundation", "tauri-test"] {
+                assert!(!runs.contains(t), "{file} selects {t}: {runs:?}");
+            }
+            let Vitest::Related(ref named) = p.app else {
+                panic!("{file}: the app plan is {:?}", p.app);
+            };
+            assert!(named.contains(SIGNAL_SITES_TEST), "{file}: {named:?}");
+        }
+        let spec = of(&pkgs, &["app/tests/e2e/graph.spec.ts"]);
+        assert!(!run_set(&spec).contains("real-app"));
+        let real_app = of(&pkgs, &["app/tests/real-app/new-helper.ts"]);
+        assert!(!run_set(&real_app).contains("e2e"));
+        // The control: app source outside app/tests runs only the tests that import it.
+        assert_eq!(
+            of(&pkgs, &["app/src/app/App.tsx"]).app,
+            Vitest::Related(BTreeSet::from(["app/src/app/App.tsx".to_owned()]))
+        );
+    }
+
+    /// Every rule that can match a script under app/tests names the signal-sites test, so a rule
+    /// added there later cannot leave a new signal site unchecked.
+    #[test]
+    fn every_rule_under_app_tests_names_the_signal_sites_test() {
+        for rule in RULES {
+            let (base, script) = match rule.pat {
+                Pat::Under(d) | Pat::UnderNotExt(d, _) => (d, true),
+                Pat::InExt(d, e) | Pat::UnderExt(d, e) => (d, !e.ends_with(".json")),
+                Pat::File(f) => (f, !f.ends_with(".json")),
+            };
+            if !base.starts_with("app/tests/") || !script {
+                continue;
+            }
+            assert!(
+                rule.effects
+                    .iter()
+                    .any(|e| matches!(e, VitestTests(t) if t.contains(&SIGNAL_SITES_TEST))),
+                "{base}: {}",
+                rule.why
+            );
         }
     }
 
