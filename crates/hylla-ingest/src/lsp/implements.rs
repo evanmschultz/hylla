@@ -462,6 +462,13 @@ type Known = HashMap<String, HashMap<(u32, u32), Vec<SymbolLocation>>>;
 /// non-empty answers. A batch answered with more or fewer answers than
 /// positions fails every query that reads it: pairing them up would hand a
 /// site another site's answer.
+///
+/// A chunk whose implementation answers hold a failure that is no refusal
+/// follows no site: the chunk fails either way, so a server that went silent
+/// costs one `query_deadline`, not two. A refusal still lets the sites before
+/// it be followed, since a refusal at one of them is the failure the chunk
+/// names. When bage stopped a batch, the pass fails with the deadline of the
+/// ask that ran out ([`symbols::ran_out`]).
 fn follow<'d>(
     root: &Utf8Path,
     chunk: &[Ask<'_>],
@@ -485,6 +492,9 @@ fn follow<'d>(
     let mut sites: Vec<Site<'d>> = Vec::new();
     let mut steps: Vec<Result<Vec<Step>, LspError>> = Vec::with_capacity(queries.len());
     let mut stopped = false;
+    // A first-hop failure that is no refusal fails the chunk whatever the
+    // sites would answer.
+    let mut failed = false;
     for (query, answer) in queries.iter().zip(send(Hop::Implementation, &asked)) {
         if stopped {
             steps.push(Ok(Vec::new()));
@@ -494,6 +504,7 @@ fn follow<'d>(
             Ok(answer) => answer,
             Err(e) => {
                 unsupported |= matches!(e, LspError::Unsupported { .. });
+                failed = !matches!(e, LspError::Refused { .. });
                 stopped = true;
                 steps.push(Err(e));
                 continue;
@@ -535,6 +546,20 @@ fn follow<'d>(
             });
         }
         steps.push(Ok(own));
+    }
+
+    // On a silent server each batch costs a whole deadline, so no site is
+    // followed for a chunk that fails anyway. No query before the failure
+    // holds an unplaceable site: that would have stopped the loop first.
+    if failed {
+        return Followed {
+            per_query: steps
+                .into_iter()
+                .map(|steps| steps.map(|_| Vec::new()))
+                .collect(),
+            unsupported,
+            site_refusal: None,
+        };
     }
 
     let is_known = |site: &Site<'_>| {
@@ -675,7 +700,8 @@ fn share(
     std::mem::replace(answer, Err(again))
 }
 
-/// The same failure again, variant and fields. `LspError` is not `Clone`
+/// The same failure again, variant and fields, a `BatchStopped`'s copy of
+/// the deadline that stopped its batch too. `LspError` is not `Clone`
 /// because `std::io::Error` is not, so an I/O source is rebuilt with its own
 /// kind and message.
 fn copied(error: &LspError) -> LspError {
@@ -750,6 +776,19 @@ fn copied(error: &LspError) -> LspError {
             path: path.clone(),
             after: *after,
             last: last.clone(),
+        },
+        E::BatchStopped {
+            method,
+            path,
+            sent,
+            at,
+            cause,
+        } => E::BatchStopped {
+            method: method.clone(),
+            path: path.clone(),
+            sent: *sent,
+            at: *at,
+            cause: Box::new(copied(cause)),
         },
         E::NotReadyDeadline {
             method,
@@ -1090,6 +1129,135 @@ mod tests {
         );
     }
 
+    /// What an implementation ask ends with, in a case of
+    /// `no_definition_batch_follows_a_failure_that_fails_the_chunk`.
+    type Planted = fn() -> LspError;
+
+    /// The deadline the ask on `line` ran out, on a silent server.
+    fn ran_out(line: u32) -> LspError {
+        LspError::QueryDeadline {
+            method: "textDocument/implementation".to_owned(),
+            path: format!("/root/src/lib.rs:{line}"),
+            after: std::time::Duration::from_secs(600),
+            last: "no response after 600s".to_owned(),
+        }
+    }
+
+    /// The first chunk's definition batch follows the sites of the queries
+    /// before its first failure, unless that failure fails the chunk anyway:
+    /// a refusal is followed past, since a refusal at an earlier site is the
+    /// one the chunk names, but after a deadline or a closed server no
+    /// definition batch goes out, so a silent server costs one deadline, not
+    /// two. A batch the server stopped fails the pass with the deadline of the
+    /// ask that ran out. With nothing failing every site is followed.
+    #[test]
+    fn no_definition_batch_follows_a_failure_that_fails_the_chunk() {
+        struct Case {
+            name: &'static str,
+            /// Query 1's implementation answer, and query 2's and 3's when set.
+            one: Option<Planted>,
+            rest: Option<(Planted, Planted)>,
+            followed: &'static [u32],
+            failure: Option<String>,
+        }
+        let cases = [
+            Case {
+                name: "nothing failed",
+                one: None,
+                rest: None,
+                followed: &[10, 11, 12, 14, 15, 16, 17, 18, 19],
+                failure: None,
+            },
+            Case {
+                name: "a refusal",
+                one: Some(|| LspError::Refused {
+                    method: "textDocument/implementation".to_owned(),
+                    code: Some(0),
+                    message: "no identifier found".to_owned(),
+                }),
+                rest: None,
+                followed: &[10],
+                failure: Some("Refused".to_owned()),
+            },
+            Case {
+                name: "a deadline",
+                one: Some(|| ran_out(1)),
+                rest: None,
+                followed: &[],
+                failure: Some(format!("Server({:?})", ran_out(1))),
+            },
+            Case {
+                name: "a closed server",
+                one: Some(|| LspError::Closed {
+                    method: "textDocument/implementation".to_owned(),
+                }),
+                rest: None,
+                followed: &[],
+                failure: Some("Server(Closed".to_owned()),
+            },
+            Case {
+                name: "a batch stopped at query 2, before it a retried query 1",
+                one: Some(|| LspError::BatchStopped {
+                    method: "textDocument/implementation".to_owned(),
+                    path: "/root/src/lib.rs:1".to_owned(),
+                    sent: true,
+                    at: 2,
+                    cause: Box::new(ran_out(2)),
+                }),
+                rest: Some((
+                    || ran_out(2),
+                    || LspError::BatchStopped {
+                        method: "textDocument/implementation".to_owned(),
+                        path: "/root/src/lib.rs:3".to_owned(),
+                        sent: false,
+                        at: 2,
+                        cause: Box::new(ran_out(2)),
+                    },
+                )),
+                followed: &[],
+                failure: Some(format!("Server({:?})", ran_out(2))),
+            },
+        ];
+        let world = World::new();
+        for case in cases {
+            let mut sent = Vec::new();
+            let answered = world.answered(|hop, asked| {
+                asked
+                    .iter()
+                    .map(|q| {
+                        sent.push((hop, q.line));
+                        let planted = match (hop, q.line) {
+                            (Hop::Implementation, 1) => case.one,
+                            (Hop::Implementation, 2) => case.rest.map(|(two, _)| two),
+                            (Hop::Implementation, 3) => case.rest.map(|(_, three)| three),
+                            _ => None,
+                        };
+                        planted.map_or_else(|| Ok(vec![below(q, 10)]), |error| Err(error()))
+                    })
+                    .collect()
+            });
+            let followed: Vec<u32> = sent
+                .iter()
+                .filter(|(hop, _)| *hop == Hop::Definition)
+                .map(|(_, line)| *line)
+                .collect();
+            assert_eq!(followed, case.followed, "{}: sites followed", case.name);
+            match (answered, &case.failure) {
+                (Ok(answered), None) => assert_eq!(answered.found.len(), 9, "{}", case.name),
+                (Err(failure), Some(want)) => assert!(
+                    format!("{failure:?}").starts_with(want.as_str()),
+                    "{}: {failure:?}, want {want}",
+                    case.name
+                ),
+                (answered, want) => panic!(
+                    "{}: {:?}, want {want:?}",
+                    case.name,
+                    answered.map(|a| a.found.len())
+                ),
+            }
+        }
+    }
+
     /// The server's answer at `line` and `character` of `file`, a
     /// root-relative path.
     fn at(file: &str, line: u32, character: u32) -> SymbolLocation {
@@ -1311,6 +1479,21 @@ mod tests {
                         path: "/root/src/lib.rs".to_owned(),
                         after,
                         last: "content modified".to_owned(),
+                    },
+                ),
+                (
+                    "batch stopped",
+                    LspError::BatchStopped {
+                        method: method(),
+                        path: "/root/src/lib.rs".to_owned(),
+                        sent: true,
+                        at: 2,
+                        cause: Box::new(LspError::QueryDeadline {
+                            method: method(),
+                            path: "/root/src/other.rs".to_owned(),
+                            after,
+                            last: "no response".to_owned(),
+                        }),
                     },
                 ),
             ]
