@@ -944,6 +944,88 @@ pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
         Ok(src) => out.extend(e2e_bins_problems(&src)),
         Err(e) => out.push(format!("{E2E_BINS}: {e}")),
     }
+    out.extend(e2e_config_problems(root));
+    out
+}
+
+/// What the e2e job's configs, as the tree at `root` holds them, no longer match: a config the
+/// job runs that is gone, a warm-entry config that no longer finds its own probe and setup, and
+/// a narrowed spec name or project the configs no longer declare.
+fn e2e_config_problems(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let read = |f: &str| std::fs::read_to_string(root.join("app").join(f));
+    for config in E2E_CONFIGS {
+        if !root.join("app").join(config).is_file() {
+            out.push(format!("app/{config}: the e2e job runs it, and it is gone"));
+        }
+    }
+    for config in E2E_SETUP_CONFIGS {
+        let Ok(source) = read(config) else {
+            out.push(format!(
+                "app/{config}: the e2e job runs it, and it cannot be read"
+            ));
+            continue;
+        };
+        let path = root.join("app").join(config);
+        let stem = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".config.ts"))
+            .unwrap_or_default();
+        let dir = path.parent().unwrap_or(root);
+        for want in [
+            "testDir: \".\"".to_owned(),
+            format!("testMatch: \"{stem}.probe.ts\""),
+            format!("globalSetup: \"./{stem}.setup.ts\""),
+        ] {
+            if !source.contains(&want) {
+                out.push(format!("app/{config} no longer holds {want}"));
+            }
+        }
+        for own in [format!("{stem}.probe.ts"), format!("{stem}.setup.ts")] {
+            if !dir.join(&own).is_file() {
+                out.push(format!("app/{config}: its {own} is gone"));
+            }
+        }
+    }
+    match read("playwright.config.ts") {
+        Ok(main) => {
+            let quiet =
+                format!("export const QUIET_BOARD_SPECS = /{E2E_QUIET_SPEC}\\.spec\\.ts$/;");
+            if !main.contains(&quiet) {
+                out.push(format!("app/playwright.config.ts no longer holds {quiet}"));
+            }
+            if !chromium_projects(&main)
+                .iter()
+                .any(|p| p == E2E_NARROW_SIDE_PROJECT)
+            {
+                out.push(format!(
+                    "app/playwright.config.ts declares no Chromium project {E2E_NARROW_SIDE_PROJECT}"
+                ));
+            }
+        }
+        Err(e) => out.push(format!("app/playwright.config.ts: {e}")),
+    }
+    for (f, want) in [
+        (
+            "playwright.stale.config.ts",
+            format!("testMatch: /{E2E_STALE_SPEC}\\.spec\\.ts$/,"),
+        ),
+        (
+            "playwright.stale.config.ts",
+            "projects: CHROMIUM_VIEWPORTS.map(".to_owned(),
+        ),
+        (
+            "playwright.quiet.config.ts",
+            "projects: CHROMIUM_VIEWPORTS.map(".to_owned(),
+        ),
+    ] {
+        match read(f) {
+            Ok(src) if src.contains(&want) => {}
+            Ok(_) => out.push(format!("app/{f} no longer holds {want}")),
+            Err(e) => out.push(format!("app/{f}: {e}")),
+        }
+    }
     out
 }
 
@@ -1163,6 +1245,20 @@ fn e2e_parity(root: &Path) -> Result<()> {
     problems.extend(crate::gate_flakes::vitest_pin_problems(root));
     if !problems.is_empty() {
         bail!("e2e parity:\n{}", problems.join("\n"));
+    }
+    Ok(())
+}
+
+/// The label of lint's front-end scans step.
+pub(crate) const FRONT_END_SCANS: &str = "front-end scans";
+
+/// The gate map's front-end scans hold their controls on the tree
+/// ([`crate::ts_imports::tree_problems`]). xtask's tests read the same tree, and they do not run
+/// for a front-end change; this step does.
+fn front_end_scans(root: &Path) -> Result<()> {
+    let problems = crate::ts_imports::tree_problems(root);
+    if !problems.is_empty() {
+        bail!("{FRONT_END_SCANS}:\n{}", problems.join("\n"));
     }
     Ok(())
 }
@@ -1649,6 +1745,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             let mut out = first_steps();
             out.extend([
                 task("e2e parity", e2e_parity),
+                task(FRONT_END_SCANS, front_end_scans),
                 // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
                 // ignore no date governs is the one nobody re-reads.
                 task("advisory ignores", advisory_ignores::check),
@@ -8212,30 +8309,46 @@ pub(crate) mod tests {
     /// Chromium project the narrowed lines run on.
     #[test]
     fn the_narrowed_spec_names_are_held_to_the_playwright_configs() {
-        let read = |f: &str| std::fs::read_to_string(root().join(f)).unwrap();
-        let main = read("app/playwright.config.ts");
-        assert!(
-            main.contains(&format!(
-                "export const QUIET_BOARD_SPECS = /{E2E_QUIET_SPEC}\\.spec\\.ts$/;"
-            )),
-            "QUIET_BOARD_SPECS is no longer /{E2E_QUIET_SPEC}\\.spec\\.ts$/"
-        );
-        let stale = read("app/playwright.stale.config.ts");
-        assert!(
-            stale.contains(&format!("testMatch: /{E2E_STALE_SPEC}\\.spec\\.ts$/,")),
-            "the stale config's testMatch is no longer /{E2E_STALE_SPEC}\\.spec\\.ts$/"
-        );
-        let chromium = chromium_projects(&main);
-        assert!(
-            chromium.iter().any(|p| p == E2E_NARROW_SIDE_PROJECT),
-            "{chromium:?}"
-        );
-        for f in [
-            "app/playwright.quiet.config.ts",
-            "app/playwright.stale.config.ts",
+        assert_eq!(e2e_config_problems(&root()), Vec::<String>::new());
+        // Each anchor, changed in a copy of the configs, is named; lint's parity check asks this.
+        let configs = [
+            "playwright.config.ts",
+            "playwright.stale.config.ts",
+            "playwright.quiet.config.ts",
+        ];
+        for (file, from) in [
+            ("playwright.config.ts", "export const QUIET_BOARD_SPECS"),
+            ("playwright.config.ts", E2E_NARROW_SIDE_PROJECT),
+            ("playwright.stale.config.ts", "testMatch: /"),
+            ("playwright.quiet.config.ts", "CHROMIUM_VIEWPORTS.map("),
         ] {
-            assert!(read(f).contains("projects: CHROMIUM_VIEWPORTS.map("), "{f}");
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join("app")).unwrap();
+            for c in configs {
+                let src = std::fs::read_to_string(root().join("app").join(c)).unwrap();
+                let src = if c == file {
+                    src.replace(from, "renamed")
+                } else {
+                    src
+                };
+                std::fs::write(d.path().join("app").join(c), src).unwrap();
+            }
+            let p = e2e_config_problems(d.path());
+            assert!(p.iter().any(|m| m.contains(file)), "{file}: {from}: {p:?}");
         }
+    }
+
+    /// The front-end scans hold on the real tree, and `ci-job lint` asks them on every change that
+    /// is not prose: xtask's own tests, which read the same tree, do not run for a front-end change.
+    #[test]
+    fn the_front_end_scans_hold_and_lint_asks_them() {
+        front_end_scans(&root()).unwrap();
+        let lint = steps(job("lint").unwrap(), &root());
+        assert!(
+            lint.iter()
+                .any(|step| matches!(step.action, Action::Task(check)
+            if std::ptr::fn_addr_eq(check, front_end_scans as fn(&Path) -> Result<()>)))
+        );
     }
 
     /// `ci-job changed` hands the plan's e2e specs to the e2e job: a spec-only change narrows it,

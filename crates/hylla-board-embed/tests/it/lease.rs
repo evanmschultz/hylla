@@ -680,6 +680,43 @@ async fn a_stop_while_the_claim_is_unanswered_gives_the_written_lease_up() {
     );
 }
 
+/// A host that drops a turn while its claim is unanswered and then runs
+/// another turn: that claim's lease is live, so the new claim is refused.
+/// The refusal answers no claim with a fence, so a later stop still gives
+/// the written lease up.
+#[tokio::test]
+async fn a_refused_claim_after_a_dropped_one_leaves_the_stop_to_give_the_lease_up() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.store.row().claim_unanswered = true;
+    let mut worker = rig.worker("w1");
+    {
+        let turn = worker.turn();
+        tokio::pin!(turn);
+        let written = async {
+            while rig.store.row().owner.is_none() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            turn = &mut turn => panic!("the claim never answers: {turn:?}"),
+            () = written => {}
+        }
+    }
+    rig.store.row().claim_unanswered = false;
+
+    let refused = worker.turn().await;
+
+    assert!(
+        matches!(&refused, Turn::NoLease { owner: Some(owner), .. } if owner == "w1"),
+        "control: the dropped claim's lease refuses the next: {refused:?}"
+    );
+    assert_eq!(worker.fence(), None, "control: no fence came back");
+    worker.stop().await.expect("stop");
+    assert_eq!(rig.store.row().owner, None, "the stop gave the lease up");
+}
+
 #[tokio::test]
 async fn the_loop_sleeps_on_the_timer_and_gives_the_lease_up_when_told_to_stop() {
     let rig = Rig::new();

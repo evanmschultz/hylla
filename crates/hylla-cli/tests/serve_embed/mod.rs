@@ -271,22 +271,61 @@ pub fn card_embedded_by_a_serve(data_dir: &Path, key: &str) {
     )
     .expect("initialize");
     let deadline = Instant::now() + Duration::from_secs(30);
-    let embedded = loop {
+    // The lease row is read while the serve still runs, so a failure names
+    // who held the lease as its worker saw it.
+    let lease = loop {
         if open_card_vectors(data_dir, key) > 0 {
-            break true;
+            break None;
         }
         if Instant::now() > deadline {
-            break false;
+            break Some(lease_rows(data_dir));
         }
         std::thread::sleep(Duration::from_millis(50));
     };
     drop(stdin);
     let output = child.wait_with_output().expect("wait for serve");
-    assert!(
-        embedded,
-        "the serve's board embed worker stored no vector for {key}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    if let Some(lease) = lease {
+        panic!(
+            "the serve's board embed worker stored no vector for {key}\nlease: {lease}\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Each `board_embed_state` row of `work.db` as one line: its owner, epoch
+/// and lease end against this process's wall clock now.
+fn lease_rows(data_dir: &Path) -> String {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let conn = match rusqlite::Connection::open_with_flags(data_dir.join("work.db"), flags) {
+        Ok(conn) => conn,
+        Err(e) => return format!("work.db could not be opened: {e}"),
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        });
+    let rows = conn
+        .prepare("SELECT owner, epoch, lease_until_ms FROM board_embed_state")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| {
+                    let owner: Option<String> = row.get(0)?;
+                    let epoch: i64 = row.get(1)?;
+                    let until: Option<i64> = row.get(2)?;
+                    let end = until.map_or_else(
+                        || "no lease end".to_owned(),
+                        |until| format!("lease ends {until} ms, {} ms from now", until - now_ms),
+                    );
+                    Ok(format!("owner {owner:?}, epoch {epoch}, {end}"))
+                })?
+                .collect::<Result<Vec<_>, _>>()
+        });
+    match rows {
+        Ok(rows) if rows.is_empty() => format!("no board_embed_state row (now {now_ms} ms)"),
+        Ok(rows) => format!("{} (now {now_ms} ms)", rows.join("; ")),
+        Err(e) => format!("board_embed_state could not be read: {e}"),
+    }
 }
 
 /// One call on its own session; returns the response and the session.

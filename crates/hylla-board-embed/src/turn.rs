@@ -7,8 +7,12 @@ use crate::settings::Settings;
 pub enum Turn {
     /// Board embedding is off; no lease is kept.
     Off,
-    /// Another worker holds the lease.
-    NoLease,
+    /// Another worker holds the lease: its owner and when it ends, as the
+    /// store read them after the claim.
+    NoLease {
+        owner: Option<String>,
+        lease_until_ms: Option<i64>,
+    },
     /// The provider has no key; the lease was given up.
     NoKey { wait_ms: i64 },
     /// The model could not be readied for another reason; the lease was
@@ -73,7 +77,7 @@ impl Turn {
             } if *embedded > 0 || *too_long > 0 => 0,
             Self::Closed { .. } | Self::Filled { .. } => 0,
             Self::Off
-            | Self::NoLease
+            | Self::NoLease { .. }
             | Self::Stopped { .. }
             | Self::Unusable { .. }
             | Self::NothingSent { .. }
