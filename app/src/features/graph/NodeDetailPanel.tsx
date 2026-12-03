@@ -52,7 +52,6 @@ import {
   type NodeDetail,
   type NodeId,
 } from "@/lib/hylla";
-import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import * as React from "react";
 import { useGraphLayout } from "./graphLayout";
 import {
@@ -63,7 +62,7 @@ import {
 } from "./stage";
 import { useGraphStore } from "./store";
 import { type SelectedFoldControl, selectedFoldLabel } from "./useFold";
-import { NO_SOURCE_WORDS, useOpenNodeSource } from "./useOpenNodeSource";
+import { useNodeSourceAction } from "./useOpenNodeSource";
 
 /** Best-effort human message from an unknown throw (no console-only errors). */
 function describeError(err: unknown): string {
@@ -317,54 +316,10 @@ export function NodeDetailPanel({
     [view, selection],
   );
 
-  const openSource = useOpenNodeSource(client);
-  const head = useGraphStore((s) => s.head);
-  /** What the last open of a node's source said: it holds for that node, in
-   * that scope, at that head, so a new ingest lets the person try again. */
-  const [sourceNote, setSourceNote] = React.useState<{
-    for: NodeId;
-    via: typeof openSource;
-    at: typeof head;
-    words: string;
-    refused: boolean;
-  } | null>(null);
-  const openSourceOf = React.useCallback(() => {
-    if (openSource === null || selection === null) return;
-    const asked = selection;
-    const at = head;
-    // A new try drops the last one's note, so a later open that works shows
-    // no old error.
-    setSourceNote(null);
-    openSource(asked).then(
-      (reason) => {
-        if (reason !== null)
-          setSourceNote({
-            for: asked,
-            via: openSource,
-            at,
-            words: NO_SOURCE_WORDS[reason],
-            refused: true,
-          });
-      },
-      (err: unknown) =>
-        setSourceNote({
-          for: asked,
-          via: openSource,
-          at,
-          words: `Can't open the source: ${describeError(err)}`,
-          refused: false,
-        }),
-    );
-  }, [openSource, selection, head]);
+  const source = useNodeSourceAction(selection, client);
 
   if (!detailPanelShown(selection)) return null;
-  const note =
-    sourceNote !== null &&
-    sourceNote.for === selection &&
-    sourceNote.via === openSource &&
-    sourceNote.at === head
-      ? sourceNote
-      : null;
+  const note = source.note;
   const pinRefused = !flow && !pinned && pinReach(selection) === "filtered";
 
   // A box opened from the bar lies over the sheet, as the thing just asked
@@ -419,16 +374,14 @@ export function NodeDetailPanel({
   );
   // Only the detail read for this selection: the last node's never shows.
   const shown = status === "ready" && detailFor === selection ? detail : null;
-  // The phone has no checkout to open a file from, so it offers no source; a
-  // node that is part of no file has none to open.
-  const sourceButton = openSource !== null &&
-    !isPhoneBuild() &&
+  // A node that is part of no file has no source to open.
+  const sourceButton = source.open !== null &&
     shown?.node.core.locator !== null && (
       <Button
         type="button"
         variant="outline"
         size={touch ? "touch" : "sm"}
-        onClick={openSourceOf}
+        onClick={source.open}
         disabled={note?.refused === true}
         aria-label="Open source in the editor"
         className={touchClass(touch)}
