@@ -31,7 +31,7 @@
 //!              unless ignored with a reason in that manifest's cargo-shear metadata
 //!   duplicate-deps
 //!              cargo-deny bans per graph: two versions of one crate fail unless listed with a reason
-//!   env-guard  deny std::env::var/vars reads outside hylla-config
+//!   env-guard  deny std::env::var/vars reads outside hylla-config; every declared env name parses
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
