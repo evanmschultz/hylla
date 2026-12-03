@@ -443,7 +443,11 @@ and runs only what it selects.
   "untracked: … not pushed, not gated; commit it to gate it".
 - **How it selects:** `RULES` maps path shapes to tiers. A path inside a Rust package selects it
   and every package that depends on it through a path dependency, in all three Cargo graphs
-  (`cargo metadata`). `READS` adds the files a package's tests read from outside it. A front-end
+  (`cargo metadata`). `READS` adds the files a package's tests read from outside it, and
+  `VITEST_READS` the files an app test reads by path from outside its folder (a Rust file, a
+  seed, a shared style sheet): a change to one runs that test, or every test that imports the
+  test-support file that reads it. A phone source file (`mobile/src-tauri/src/*.rs`) also selects
+  the desktop crate, whose shipped-command lock reads every one. A front-end
   file the Tauri crates' vitest contract specs import, at any depth, selects that crate, and so does
   what vitest reads to run those projects: `app/vite.config.ts`, `app/package.json`, the app's
   lock and workspace file, `app/tsconfig.json`, and the IPC shim the `desktop-link` project's
@@ -522,13 +526,22 @@ and runs only what it selects.
   `crates.md` or `docs/MVP_EXECUTION_PLAN.md`: xtask's doc-foundation and doc-counts tests hold
   them to the code. None of these five is prose, so none lands as docs only. xtask's own suite
   (`gate-tests`) runs for any change that is neither prose nor front end, since it reads every
-  package's source.
+  package's source. So a front-end change does not run xtask's tests that read front-end files;
+  lint holds what those tests would see instead: `front-end scans` (the contract walk, the native
+  scan and their controls, `ts_imports::tree_problems`) and `e2e parity` (the e2e job's configs,
+  their warm-entry and narrowed-spec anchors, the vitest pins).
 - **Narrowing:** `clippy` and `discovery` build `--workspace --all-features`, and so do the `tests`
   partitions, which then run only the reached packages through a nextest filterset
   (`-E 'package(=a) | package(=b)'`). `doctests` take `-p` for the reached libraries.
   The app's vitest takes `vitest related` when only app code and tests changed. A script anywhere
-  under `app/tests/`, `e2e/` and `real-app/` too, also runs `app/tests/signal-sites.test.ts`:
-  it reads every script there, and no test imports what it reads.
+  under `app/tests/`, `e2e/` and `real-app/` too, also runs `app/tests/signal-sites.test.ts` and
+  `screenshot-paths.test.ts`, and one under `app/tests/e2e/` `axe-chains.test.ts` and
+  `e2e-failure-evidence.test.ts`: they read every script there, and no test imports what they
+  read. Any file under `app/src/` runs the app/src walkers (`APP_SRC_WALKERS` in
+  `xtask/src/gate_map.rs`: touch size, device words, storage names, fonts, zoom, the settings
+  index, hard px, rem font sizes, safe area, type sizes, pills, class strings, licences, hover
+  titles, window focus, and the phone bundle build). xtask's tests fail when a test that lists a
+  folder is not named, or a rule that can match a walked file does not name its walker.
 - **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.

@@ -241,6 +241,43 @@ const WORK_WRITES_TEST: &str = "app/tests/work-writes.test.ts";
 /// Reads every script under app/tests, e2e/ and real-app/ too, for an unlisted signal site, and no
 /// test imports what it reads, so every rule under app/tests/ names it.
 const SIGNAL_SITES_TEST: &str = "app/tests/signal-sites.test.ts";
+/// Reads every script under app/tests for a picture saved beside the code.
+const SCREENSHOT_PATHS_TEST: &str = "app/tests/screenshot-paths.test.ts";
+/// Read every script under app/tests/e2e: the axe chains and the specs' failure evidence.
+const AXE_CHAINS_TEST: &str = "app/tests/axe-chains.test.ts";
+const E2E_EVIDENCE_TEST: &str = "app/tests/e2e-failure-evidence.test.ts";
+
+/// The app tests that walk app/tests, which no test imports: every rule under app/tests/ names
+/// them (`every_rule_a_walker_reads_names_it`).
+const APP_TESTS_WALKERS: &[&str] = &[SIGNAL_SITES_TEST, SCREENSHOT_PATHS_TEST];
+/// The walkers of app/tests that also read every Playwright script under app/tests/e2e.
+const E2E_WALKERS: &[&str] = &[
+    SIGNAL_SITES_TEST,
+    SCREENSHOT_PATHS_TEST,
+    AXE_CHAINS_TEST,
+    E2E_EVIDENCE_TEST,
+];
+/// The app tests that walk app/src (or build it, as the phone bundle check does) and hold every
+/// file there to a rule. No test imports what they read, so the `app/src/` rule names them.
+const APP_SRC_WALKERS: &[&str] = &[
+    "app/src/components/ui/touch-size.test.ts",
+    "app/src/features/graph/noHoverTitle.test.ts",
+    "app/src/lib/deviceWords.test.ts",
+    "app/src/lib/storageNames.test.ts",
+    "app/src/lib/windowForward.test.ts",
+    "app/src/mobile/MobileApp.test.tsx",
+    "app/src/modules/settings/fontSettings.test.ts",
+    "app/src/modules/settings/phoneTerminalFontSize.test.ts",
+    "app/src/modules/settings/zoomLevel.test.ts",
+    "app/src/settings/licences.test.ts",
+    "app/src/settings/settingsIndex.test.ts",
+    "app/src/styles/class-strings.test.ts",
+    "app/src/styles/hardPx.test.ts",
+    "app/src/styles/no-pills.test.ts",
+    "app/src/styles/remFontSizes.test.ts",
+    "app/src/styles/safeArea.test.ts",
+    "app/src/styles/typeSizes.test.ts",
+];
 
 pub struct Rule {
     pub pat: Pat,
@@ -644,6 +681,13 @@ pub const RULES: &[Rule] = &[
         effects: &[Owner],
         why: "desktop app Rust",
     },
+    // The desktop crate's shipped-command lock reads every phone source file for the commands the
+    // phone defines and registers; nothing depends on the desktop crate.
+    Rule {
+        pat: Pat::UnderExt("mobile/src-tauri/src/", ".rs"),
+        effects: &[Owner, PackageAt("app/src-tauri/")],
+        why: "phone app Rust, which the desktop's shipped-command lock reads",
+    },
     Rule {
         pat: Pat::Under("mobile/src-tauri/"),
         effects: &[Owner],
@@ -749,6 +793,7 @@ pub const RULES: &[Rule] = &[
             VitestRelated(Project::App),
             T(Tier::E2e),
             RealAppIfNative,
+            VitestTests(APP_SRC_WALKERS),
         ],
         why: "app front-end source, which the desktop app embeds and the browser tier serves",
     },
@@ -757,11 +802,7 @@ pub const RULES: &[Rule] = &[
     // whatever its name, so it stays with the rule after this one and runs the whole tier.
     Rule {
         pat: Pat::InExt("app/tests/e2e/", ".spec.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            E2eSpec,
-            VitestTests(&[SIGNAL_SITES_TEST]),
-        ],
+        effects: &[T(Tier::FrontendStatic), E2eSpec, VitestTests(E2E_WALKERS)],
         why: "one Playwright spec",
     },
     // The real-app specs import some of the e2e helpers.
@@ -771,7 +812,8 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             T(Tier::E2e),
             RealAppIfNative,
-            VitestTests(&[WORK_WRITES_TEST, SIGNAL_SITES_TEST]),
+            VitestTests(&[WORK_WRITES_TEST]),
+            VitestTests(E2E_WALKERS),
         ],
         why: "the MCP session runner the work-writes test starts by path",
     },
@@ -781,7 +823,7 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             T(Tier::E2e),
             RealAppIfNative,
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(E2E_WALKERS),
         ],
         why: "the Playwright specs",
     },
@@ -791,7 +833,7 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             T(Tier::RealApp),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the real-app specs",
     },
@@ -800,7 +842,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             T(Tier::E2e),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the Playwright global setup",
     },
@@ -809,7 +851,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             T(Tier::E2e),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the stale-list Playwright setup",
     },
@@ -818,7 +860,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             T(Tier::E2e),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the Playwright Vite entry warm-up",
     },
@@ -829,7 +871,7 @@ pub const RULES: &[Rule] = &[
             VitestRelated(Project::App),
             VitestRealPrograms,
             T(Tier::E2e),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the browser tier's page-server lifetime owner",
     },
@@ -840,7 +882,7 @@ pub const RULES: &[Rule] = &[
             VitestRelated(Project::App),
             VitestRealPrograms,
             T(Tier::E2e),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the page-server exit and normal-teardown controls",
     },
@@ -851,7 +893,7 @@ pub const RULES: &[Rule] = &[
             VitestRelated(Project::App),
             VitestRealPrograms,
             T(Tier::E2e),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "how the browser tier's runner stops when its page server fails",
     },
@@ -862,7 +904,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             VitestRealPrograms,
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the page-server suite, which starts real Playwright runs",
     },
@@ -871,7 +913,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             VitestRealPrograms,
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the page-server suite's leak check, which runs that suite",
     },
@@ -880,7 +922,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             VitestRealPrograms,
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the Node config the page-server suite runs under",
     },
@@ -890,7 +932,7 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             VitestRealPrograms,
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "how the leak check reads the page-server suite's report",
     },
@@ -900,7 +942,7 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             T(Tier::E2e),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the Playwright setup process owner",
     },
@@ -908,7 +950,8 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("app/tests/owned-child.mjs"),
         effects: &[
             T(Tier::FrontendStatic),
-            VitestTests(&[OWNED_PROCESS_TEST, PHONE_VITE_TEST, SIGNAL_SITES_TEST]),
+            VitestTests(&[OWNED_PROCESS_TEST, PHONE_VITE_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
             T(Tier::E2e),
         ],
         why: "the wrapper that ends an owned process's group for the Playwright setup",
@@ -917,7 +960,8 @@ pub const RULES: &[Rule] = &[
         pat: Pat::Under("app/tests/fixtures/owned-child/"),
         effects: &[
             T(Tier::FrontendStatic),
-            VitestTests(&[OWNED_PROCESS_TEST, SIGNAL_SITES_TEST]),
+            VitestTests(&[OWNED_PROCESS_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
             T(Tier::E2e),
         ],
         why: "the owned-child wrapper's controls",
@@ -929,7 +973,7 @@ pub const RULES: &[Rule] = &[
             VitestRelated(Project::App),
             VitestRealPrograms,
             T(Tier::E2e),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "how a Playwright spec reads a nested runner's failure",
     },
@@ -938,7 +982,7 @@ pub const RULES: &[Rule] = &[
         effects: &[
             T(Tier::FrontendStatic),
             T(Tier::E2e),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "the Playwright warm-entry controls and expiry probes",
     },
@@ -963,7 +1007,7 @@ pub const RULES: &[Rule] = &[
             VitestRealPrograms,
             T(Tier::E2e),
             T(Tier::RealApp),
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "how the e2e setup and the real-app driver raise an owned deadline's expiry",
     },
@@ -973,7 +1017,7 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             RealAppIfNative,
-            VitestTests(&[SIGNAL_SITES_TEST]),
+            VitestTests(APP_TESTS_WALKERS),
         ],
         why: "app tests run by vitest; the real-app specs import some of the helpers",
     },
@@ -1043,8 +1087,6 @@ pub const READS: &[(&str, &str)] = &[
     ),
     // The desktop crate's tests hold its Rust to the front end's own copies. Nothing depends on
     // the desktop crate, so a compiled-in read selects everything it reaches as well.
-    // The shipped-command lock checks recovery registration in both hosts.
-    ("app/src-tauri/", "mobile/src-tauri/src/lib.rs"),
     ("app/src-tauri/", "app/src/lib/appStore.ts"),
     ("app/src-tauri/", "app/src/modules/terminal/lib/reattach.ts"),
     (
@@ -1068,6 +1110,58 @@ pub const READS: &[(&str, &str)] = &[
     (
         "app/src-tauri/",
         "app/src/modules/terminal/lib/terminalOwner.ts",
+    ),
+];
+
+/// `(reader, file)`: files an app vitest file reads by path from outside its own folder, which
+/// no import makes `vitest related` see. A change to one runs the reader: a test file runs alone,
+/// a test-support file runs every test that imports it. A folder an app test walks is a
+/// [`RULES`] entry instead. `every_read_of_an_app_test_outside_its_folder_is_routed` holds this to
+/// the source.
+pub const VITEST_READS: &[(&str, &str)] = &[
+    // The seeded workflow event names, byte-equal to the Rust golden.
+    (
+        "app/src/lib/hylla/client.test.ts",
+        "crates/hylla-workflow/src/event.rs",
+    ),
+    // The question poller's fallback cadence and the settings host's shipped notices.
+    (
+        "app/src/modules/notices/notices.test.ts",
+        "crates/hylla-settings/seed/notices.json",
+    ),
+    (
+        "app/src/settings/sections/settingsHost.test-support.ts",
+        "crates/hylla-settings/seed/notices.json",
+    ),
+    (
+        "app/src/settings/sections/settingsHost.test-support.ts",
+        "crates/hylla-settings/seed/notice_read_sync.json",
+    ),
+    // The phone lock's store name and shipped state.
+    (
+        "app/src/mobile/UnlockWithSetting.test.tsx",
+        "mobile/src-tauri/src/phone_lock.rs",
+    ),
+    (
+        "app/src/mobile/phoneStore.test.ts",
+        "mobile/src-tauri/src/phone_lock.rs",
+    ),
+    // The shared style sheet's tokens and the phone's select rule.
+    (
+        "app/src/features/flow/flowColors.test.ts",
+        "app/src/styles/globals.css",
+    ),
+    (
+        "app/src/lib/useZoom.phone.test.ts",
+        "app/src/styles/globals.css",
+    ),
+    (
+        "app/src/modules/theme/themes/contrast.test.ts",
+        "app/src/styles/globals.css",
+    ),
+    (
+        "app/src/styles/readable.test.ts",
+        "app/src/mobile/phoneSelect.css",
     ),
 ];
 
@@ -2500,6 +2594,11 @@ pub fn plan_with(
             .filter(|(_, f)| f == path)
             .map(|(r, _)| *r)
             .collect();
+        let vitest_readers: Vec<&str> = VITEST_READS
+            .iter()
+            .filter(|(_, f)| f == path)
+            .map(|(r, _)| *r)
+            .collect();
         let Some(rule) = rule_for(path) else {
             force(
                 format!("{path}: no rule in the map names it"),
@@ -2697,7 +2796,13 @@ pub fn plan_with(
                 ),
             }
         }
-        let prose = is_prose(rule) && readers.is_empty();
+        if !vitest_readers.is_empty() {
+            for r in &vitest_readers {
+                related(&mut app, (*r).to_owned());
+            }
+            said.push(format!("read by {}", vitest_readers.join(" ")));
+        }
+        let prose = is_prose(rule) && readers.is_empty() && vitest_readers.is_empty();
         if !prose {
             not_prose.get_or_insert(path);
         }
@@ -4224,8 +4329,13 @@ mod tests {
         }
         assert_eq!(
             p.app,
-            Vitest::Related(BTreeSet::from(["app/src/app/App.tsx".to_owned()]))
+            Vitest::Related(named(&["app/src/app/App.tsx"], APP_SRC_WALKERS))
         );
+    }
+
+    /// `files` and `tests` as the set a related app run is given.
+    fn named(files: &[&str], tests: &[&str]) -> BTreeSet<String> {
+        files.iter().chain(tests).map(|f| (*f).to_owned()).collect()
     }
 
     /// A front-end change runs the real app only when it reaches native code: a file that calls
@@ -5988,7 +6098,7 @@ GATE_FLAKES=/owned/flakes
                 // runs only the packages the map reaches. So a front-end file xtask's TESTS read is
                 // not re-read on a front-end-only change; a check that must hold on one belongs in
                 // `ci-job lint`, which runs for every change that is not prose (as
-                // `ci_job::e2e_parity_problems` does).
+                // `ci_job::e2e_parity_problems` and `ts_imports::tree_problems` do).
                 continue;
             }
             // A test-only read reaches the reader alone; anything else, and every compiled-in
@@ -7086,10 +7196,7 @@ GATE_FLAKES=/owned/flakes
         };
         assert_eq!(line(&ordinary), "GATE_VITEST_REAL_PROGRAMS=()");
         let alone = of(&pkgs, &["app/tests/page-server.test.ts"]);
-        assert_eq!(
-            alone.app,
-            Vitest::Related(BTreeSet::from([SIGNAL_SITES_TEST.to_owned()]))
-        );
+        assert_eq!(alone.app, Vitest::Related(named(&[], APP_TESTS_WALKERS)));
         assert_eq!(
             line(&alone),
             "GATE_VITEST_REAL_PROGRAMS=('run' '--allowOnly=false' '--project=real-programs')"
@@ -7174,42 +7281,459 @@ GATE_FLAKES=/owned/flakes
             for t in ["tests", "gate-tests", "clippy", "foundation", "tauri-test"] {
                 assert!(!runs.contains(t), "{file} selects {t}: {runs:?}");
             }
-            let Vitest::Related(ref named) = p.app else {
+            let Vitest::Related(ref run) = p.app else {
                 panic!("{file}: the app plan is {:?}", p.app);
             };
-            assert!(named.contains(SIGNAL_SITES_TEST), "{file}: {named:?}");
+            let walkers = if file.starts_with("app/tests/e2e/") {
+                E2E_WALKERS
+            } else {
+                APP_TESTS_WALKERS
+            };
+            for w in walkers {
+                assert!(run.contains(*w), "{file}: no {w}: {run:?}");
+            }
         }
         let spec = of(&pkgs, &["app/tests/e2e/graph.spec.ts"]);
         assert!(!run_set(&spec).contains("real-app"));
         let real_app = of(&pkgs, &["app/tests/real-app/new-helper.ts"]);
         assert!(!run_set(&real_app).contains("e2e"));
-        // The control: app source outside app/tests runs only the tests that import it.
+        let Vitest::Related(ref run) = real_app.app else {
+            panic!("the real-app helper's app plan is {:?}", real_app.app);
+        };
+        assert!(!run.contains(AXE_CHAINS_TEST), "{run:?}");
+        // The control: app source outside app/tests runs the tests that import it and the app/src
+        // walkers, never the app/tests walkers.
         assert_eq!(
             of(&pkgs, &["app/src/app/App.tsx"]).app,
-            Vitest::Related(BTreeSet::from(["app/src/app/App.tsx".to_owned()]))
+            Vitest::Related(named(&["app/src/app/App.tsx"], APP_SRC_WALKERS))
         );
     }
 
-    /// Every rule that can match a script under app/tests names the signal-sites test, so a rule
-    /// added there later cannot leave a new signal site unchecked.
+    /// `(app test, folder it walks, extensions it reads)`: the app tests that read every file of a
+    /// folder, which no test imports.
+    const WALKS: &[(&str, &str, &[&str])] = &[
+        (SIGNAL_SITES_TEST, "app/tests/", SCRIPTS),
+        (SCREENSHOT_PATHS_TEST, "app/tests/", SCRIPTS),
+        (AXE_CHAINS_TEST, "app/tests/e2e/", TS),
+        (E2E_EVIDENCE_TEST, "app/tests/e2e/", &[".spec.ts"]),
+        (
+            "app/src/components/ui/touch-size.test.ts",
+            "app/src/",
+            &[".tsx", ".css"],
+        ),
+        (
+            "app/src/features/graph/noHoverTitle.test.ts",
+            "app/src/features/graph/",
+            TS,
+        ),
+        (
+            "app/src/features/graph/noHoverTitle.test.ts",
+            "app/src/components/",
+            TS,
+        ),
+        ("app/src/lib/deviceWords.test.ts", "app/src/", TS),
+        ("app/src/lib/storageNames.test.ts", "app/src/", TS),
+        ("app/src/lib/windowForward.test.ts", "app/src/", TS),
+        // It builds the phone bundle out of app/src.
+        ("app/src/mobile/MobileApp.test.tsx", "app/src/", TS_CSS),
+        (
+            "app/src/modules/settings/fontSettings.test.ts",
+            "app/src/",
+            TS,
+        ),
+        (
+            "app/src/modules/settings/phoneTerminalFontSize.test.ts",
+            "app/src/",
+            TS,
+        ),
+        (
+            "app/src/modules/settings/zoomLevel.test.ts",
+            "app/src/",
+            TS_CSS,
+        ),
+        (
+            "app/src/settings/licences.test.ts",
+            "app/src/styles/",
+            &[".css"],
+        ),
+        (
+            "app/src/settings/settingsIndex.test.ts",
+            "app/src/settings/",
+            TS,
+        ),
+        (
+            "app/src/settings/settingsIndex.test.ts",
+            "app/src/features/pairing/",
+            TS,
+        ),
+        ("app/src/styles/class-strings.test.ts", "app/src/", TS_CSS),
+        ("app/src/styles/hardPx.test.ts", "app/src/", TS_CSS),
+        ("app/src/styles/no-pills.test.ts", "app/src/", TS_CSS),
+        ("app/src/styles/remFontSizes.test.ts", "app/src/", TS_CSS),
+        ("app/src/styles/safeArea.test.ts", "app/src/", TS_CSS),
+        ("app/src/styles/typeSizes.test.ts", "app/src/", TS_CSS),
+    ];
+    const SCRIPTS: &[&str] = &[".js", ".cjs", ".mjs", ".ts", ".tsx"];
+    const TS: &[&str] = &[".ts", ".tsx"];
+    const TS_CSS: &[&str] = &[".ts", ".tsx", ".css"];
+
+    /// The app tests that list a folder of their own making, and walk no app source.
+    const NOT_WALKS: &[(&str, &str)] = &[
+        (
+            "app/tests/page-server.test.ts",
+            "lists the report and failure folders its runs write",
+        ),
+        (
+            "app/tests/page-server-leaves-nothing.test.ts",
+            "lists the temporary folder its run used",
+        ),
+        (
+            "app/tests/serve-folder.test.ts",
+            "lists the serve folders it made",
+        ),
+        (
+            "app/tests/serve-folder-owned.test.ts",
+            "lists the serve folder it made",
+        ),
+        (
+            "app/tests/standalone-repo-load.test.ts",
+            "lists the temporary folder for its own leftovers",
+        ),
+    ];
+
+    /// A vitest file of the app's unit runs: a test or a test's support file. The real-app tests
+    /// and the Playwright specs run in their own tiers.
+    fn is_app_test(f: &str) -> bool {
+        (f.starts_with("app/src/") || f.starts_with("app/tests/"))
+            && !f.starts_with("app/tests/real-app/")
+            && !f.ends_with(".spec.ts")
+            && (f.contains(".test.") || f.contains(".test-support."))
+            && [".ts", ".tsx", ".mjs", ".js"]
+                .iter()
+                .any(|e| f.ends_with(e))
+    }
+
+    /// Whether the plan runs the app test `test`.
+    fn selects(p: &Plan, test: &str) -> bool {
+        p.everything.is_some()
+            || p.app == Vitest::Full
+            || matches!(&p.app, Vitest::Related(s) if s.contains(test))
+    }
+
+    /// Whether `pat` can match a file under `dir` whose name ends in one of `exts`.
+    fn may_match(pat: &Pat, dir: &str, exts: &[&str]) -> bool {
+        let near = |d: &str| d.starts_with(dir) || dir.starts_with(d);
+        match pat {
+            Pat::Under(d) => near(d),
+            Pat::UnderNotExt(d, x) => near(d) && exts.iter().any(|e| !e.ends_with(x)),
+            Pat::UnderExt(d, e) | Pat::InExt(d, e) => {
+                near(d) && exts.iter().any(|w| e.ends_with(w) || w.ends_with(e))
+            }
+            Pat::File(f) => f.starts_with(dir) && exts.iter().any(|w| f.ends_with(w)),
+        }
+    }
+
+    /// Every rule that can match a file an app test walks names that test, or runs the whole app
+    /// suite or every tier, so a rule added there later cannot leave the walk unrun. Each walker
+    /// is on disk, and a real file it walks runs it.
     #[test]
-    fn every_rule_under_app_tests_names_the_signal_sites_test() {
-        for rule in RULES {
-            let (base, script) = match rule.pat {
-                Pat::Under(d) | Pat::UnderNotExt(d, _) => (d, true),
-                Pat::InExt(d, e) | Pat::UnderExt(d, e) => (d, !e.ends_with(".json")),
-                Pat::File(f) => (f, !f.ends_with(".json")),
-            };
-            if !base.starts_with("app/tests/") || !script {
+    fn every_rule_a_walker_reads_names_it() {
+        for (i, rule) in RULES.iter().enumerate() {
+            if rule
+                .effects
+                .iter()
+                .any(|e| matches!(e, Everything | VitestFull(Project::App)))
+            {
                 continue;
             }
-            assert!(
-                rule.effects
+            for (test, dir, exts) in WALKS {
+                // An earlier rule over a folder that holds `dir` decides every file there.
+                let shadowed = RULES[..i]
                     .iter()
-                    .any(|e| matches!(e, VitestTests(t) if t.contains(&SIGNAL_SITES_TEST))),
-                "{base}: {}",
-                rule.why
+                    .any(|r| matches!(r.pat, Pat::Under(d) if dir.starts_with(d)));
+                if !shadowed && may_match(&rule.pat, dir, exts) {
+                    assert!(
+                        rule.effects
+                            .iter()
+                            .any(|e| matches!(e, VitestTests(t) if t.contains(test))),
+                        "{test} walks {dir}, and the rule for {} does not name it",
+                        rule.why
+                    );
+                }
+            }
+        }
+        let pkgs = real();
+        let tracked = ci_job::git(&root(), &["ls-files", "--", "app/"])
+            .unwrap()
+            .unwrap();
+        for (test, dir, exts) in WALKS {
+            assert!(root().join(test).is_file(), "{test} is gone");
+            let sample = tracked
+                .lines()
+                .find(|f| {
+                    f.starts_with(dir)
+                        && !f.contains(".test.")
+                        && exts.iter().any(|e| f.ends_with(e))
+                })
+                .unwrap_or_else(|| panic!("{test}: no file it walks under {dir}"));
+            let p = of(&pkgs, &[sample]);
+            assert!(
+                selects(&p, test),
+                "{sample} does not run {test}: {:?}",
+                p.app
             );
+        }
+    }
+
+    /// Every app test that lists a folder is a `WALKS` row or names why it walks only what it
+    /// made, so a new walker of app source cannot go unselected; and every row still lists one.
+    #[test]
+    fn every_app_test_that_lists_a_folder_is_a_walker_or_named() {
+        let files = ci_job::git(&root(), &["ls-files", "--", "app/src", "app/tests"])
+            .unwrap()
+            .unwrap();
+        let mut seen = BTreeSet::new();
+        for f in files.lines().filter(|f| is_app_test(f)) {
+            let src = std::fs::read_to_string(root().join(f)).unwrap();
+            if !["readdirSync(", "readdir(", "glob("]
+                .iter()
+                .any(|c| src.contains(c))
+            {
+                continue;
+            }
+            seen.insert(f.to_owned());
+            assert!(
+                WALKS.iter().any(|(t, _, _)| *t == f) || NOT_WALKS.iter().any(|(t, _)| *t == f),
+                "{f} lists a folder: name what it walks in WALKS, or why it walks no app source in \
+                 NOT_WALKS"
+            );
+        }
+        for t in WALKS
+            .iter()
+            .map(|(t, _, _)| t)
+            .chain(NOT_WALKS.iter().map(|(t, _)| t))
+        {
+            assert!(seen.contains(*t), "{t} lists no folder now: drop its row");
+        }
+    }
+
+    /// Literals in app tests that name a file outside the test's folder and are no read of it.
+    const NOT_APP_READS: &[(&str, &str, &str)] = &[
+        (
+            "app/src/features/kanban/KanbanCardDetail.asides.test.tsx",
+            "app/src/main.tsx",
+            "a link target the test passes as data",
+        ),
+        (
+            "app/src/mobile/phoneInputs.test.ts",
+            "app/src/styles/globals.css",
+            "an import of the phone entry, which the test reads from that entry",
+        ),
+    ];
+
+    /// `rel` joined to the folder `dir`, or `None` when it climbs above the root.
+    fn joined(dir: &str, rel: &str) -> Option<String> {
+        let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+        for seg in rel.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                s => parts.push(s),
+            }
+        }
+        Some(parts.join("/"))
+    }
+
+    /// Every tracked file an app test names by path outside its own folder, and does not import
+    /// from inside app/, runs that test: by `VITEST_READS`, a rule, or the whole app suite. A
+    /// path is a double-quoted literal, relative to the test's folder (`../`) or to the root.
+    /// Every `VITEST_READS` and `NOT_APP_READS` row is a literal the scan sees.
+    #[test]
+    fn every_read_of_an_app_test_outside_its_folder_is_routed() {
+        let pkgs = real();
+        let tracked: BTreeSet<String> = ci_job::git(&root(), &["ls-files"])
+            .unwrap()
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let roots = [
+            "crates/",
+            "mobile/",
+            "app/",
+            "fixtures/",
+            "docs/",
+            "scripts/",
+        ];
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut problems = Vec::new();
+        for f in tracked.iter().filter(|f| is_app_test(f)) {
+            let dir = &f[..=f.rfind('/').unwrap()];
+            let src = std::fs::read_to_string(root().join(f)).unwrap();
+            for line in src.lines() {
+                let parts: Vec<&str> = line.split('"').collect();
+                for k in (1..parts.len().saturating_sub(1)).step_by(2) {
+                    let lit = parts[k];
+                    let target = if lit.starts_with("./") || lit.starts_with("../") {
+                        match joined(dir, lit) {
+                            Some(t) => t,
+                            None => continue,
+                        }
+                    } else if roots.iter().any(|r| lit.starts_with(r)) {
+                        lit.to_owned()
+                    } else {
+                        continue;
+                    };
+                    if !tracked.contains(&target) || target.starts_with(dir) {
+                        continue;
+                    }
+                    let before = parts[..k].join("\"");
+                    let before = before.trim_end();
+                    let import = ["from", "import", "import("]
+                        .iter()
+                        .any(|w| before.ends_with(w));
+                    if import && target.starts_with("app/") {
+                        continue;
+                    }
+                    seen.insert((f.clone(), target.clone()));
+                    if NOT_APP_READS.iter().any(|(r, t, _)| r == f && *t == target) {
+                        continue;
+                    }
+                    let p = of(&pkgs, &[&target]);
+                    if !selects(&p, f) {
+                        problems.push(format!(
+                            "{f} reads {target}, and a change to it does not run {f}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        for (r, t) in VITEST_READS
+            .iter()
+            .copied()
+            .chain(NOT_APP_READS.iter().map(|(r, t, _)| (*r, *t)))
+        {
+            assert!(
+                seen.contains(&(r.to_owned(), t.to_owned())),
+                "({r}, {t}) is no read the scan sees: drop the row"
+            );
+        }
+    }
+
+    /// A file an app test reads by path from outside its folder, a file an app test walks, or a
+    /// phone source file the desktop's shipped-command lock reads runs its reader; a neighbour
+    /// none of them reads does not.
+    #[test]
+    fn a_file_read_from_outside_its_readers_folder_runs_the_reader() {
+        let pkgs = real();
+        let client = "app/src/lib/hylla/client.test.ts";
+        let notices = "app/src/modules/notices/notices.test.ts";
+        let host = "app/src/settings/sections/settingsHost.test-support.ts";
+        let unlock = "app/src/mobile/UnlockWithSetting.test.tsx";
+        let store = "app/src/mobile/phoneStore.test.ts";
+        let flow = "app/src/features/flow/flowColors.test.ts";
+        let readable = "app/src/styles/readable.test.ts";
+        let touch = APP_SRC_WALKERS[0];
+        // (changed file, the app tests it runs, the app tests it does not, whether it reaches the
+        // desktop crate when that is what the case is about). A workspace crate reaches the desktop
+        // through its dependents already.
+        let cases: &[(&str, &[&str], &[&str], Option<bool>)] = &[
+            (
+                "crates/hylla-workflow/src/event.rs",
+                &[client],
+                &[notices],
+                None,
+            ),
+            ("crates/hylla-workflow/src/lib.rs", &[], &[client], None),
+            (
+                "crates/hylla-settings/seed/notices.json",
+                &[notices, host],
+                &[client],
+                None,
+            ),
+            (
+                "crates/hylla-settings/seed/notice_read_sync.json",
+                &[host],
+                &[notices],
+                None,
+            ),
+            (
+                "crates/hylla-settings/seed/phone_link.json",
+                &[],
+                &[notices, host],
+                None,
+            ),
+            (
+                "mobile/src-tauri/src/phone_lock.rs",
+                &[unlock, store],
+                &[],
+                Some(true),
+            ),
+            ("mobile/src-tauri/src/lib.rs", &[], &[unlock], Some(true)),
+            (
+                "mobile/src-tauri/src/link_commands.rs",
+                &[],
+                &[store],
+                Some(true),
+            ),
+            ("mobile/src-tauri/build.rs", &[], &[unlock], Some(false)),
+            (
+                "app/src/styles/globals.css",
+                &[flow, touch],
+                &[readable],
+                None,
+            ),
+            (
+                "app/src/mobile/phoneSelect.css",
+                &[readable, touch],
+                &[flow],
+                None,
+            ),
+            (
+                "app/src/features/kanban/BoardColumns.tsx",
+                APP_SRC_WALKERS,
+                &[SIGNAL_SITES_TEST, AXE_CHAINS_TEST, client],
+                None,
+            ),
+            (
+                "app/tests/e2e/new-helper.ts",
+                E2E_WALKERS,
+                &[touch, client],
+                None,
+            ),
+            (
+                "app/tests/new-helper.ts",
+                APP_TESTS_WALKERS,
+                &[AXE_CHAINS_TEST, E2E_EVIDENCE_TEST, touch],
+                None,
+            ),
+        ];
+        let desktop = pkgs.at("app/src-tauri/").expect("the desktop crate");
+        for (file, runs, not, reaches) in cases {
+            let p = of(&pkgs, &[file]);
+            assert!(p.everything.is_none(), "{file}: {:?}", p.everything);
+            for t in *runs {
+                assert!(selects(&p, t), "{file} does not run {t}: {:?}", p.app);
+                assert!(root().join(t).is_file(), "{t} is gone");
+            }
+            for t in *not {
+                assert!(!selects(&p, t), "{file} runs {t}: {:?}", p.app);
+            }
+            let suites = run_set(&p);
+            if let Some(reaches) = reaches {
+                assert_eq!(p.reached.contains(&desktop), *reaches, "{file}");
+                assert_eq!(
+                    suites.contains("tauri-test"),
+                    *reaches,
+                    "{file}: {suites:?}"
+                );
+            }
+            if !runs.is_empty() {
+                assert!(suites.contains("vitest-app"), "{file}: {suites:?}");
+            }
         }
     }
 
