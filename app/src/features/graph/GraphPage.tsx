@@ -21,7 +21,7 @@ import {
   useGraphPresent,
 } from "./graphLayout";
 import { IngestLauncher } from "./IngestLauncher";
-import { NodeDetailPanel } from "./NodeDetailPanel";
+import { type GoIn, NodeDetailPanel } from "./NodeDetailPanel";
 import { SearchPane } from "./SearchPane";
 import { detailPanelShown } from "./stage";
 import { type GraphRead, useGraphStore } from "./store";
@@ -205,6 +205,8 @@ function GraphBody({
     if (paneLayout === "flow") setRendererReady(false);
   }, [paneLayout]);
   const framed = useGraphHosts() !== null;
+  /** The flow's way in to its selected box, for the info box's Go in. */
+  const [goIn, setGoIn] = React.useState<GoIn | null>(null);
   /** The node's info box, set while it is mounted. The canvas reads it as a
    * ref, so it measures a box mounted in the same commit as its selection. */
   const sheetRef = React.useRef<HTMLElement | null>(null);
@@ -213,7 +215,7 @@ function GraphBody({
   /** Where focus goes when the info box closes over the flow. */
   const flowElement = React.useCallback(
     (): HTMLElement | null =>
-      flowRootRef.current?.querySelector<HTMLElement>('[role="region"]') ??
+      flowRootRef.current?.querySelector<HTMLElement>("section.flow-surface") ??
       null,
     [],
   );
@@ -321,6 +323,7 @@ function GraphBody({
           <CodeFlowPane
             touch={layout.band === "phone" || isPhoneBuild()}
             room={room === "none" ? null : room}
+            onGoInChange={setGoIn}
           />
         </div>
         {/* The map's search sits in the canvas; with no canvas the flow
@@ -333,6 +336,7 @@ function GraphBody({
             selectedFold={NO_FOLD}
             returnFocusTo={flowElement}
             flow
+            goIn={goIn}
           />
         </div>
       </div>

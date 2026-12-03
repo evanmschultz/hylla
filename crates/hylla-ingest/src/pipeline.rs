@@ -3912,6 +3912,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::testing::{
+        LOADING_LIB, loading_server_candidate, refuse, scripted_server, scripted_server_program,
+        shipped_requirements,
+    };
 
     const TEST_EMBEDDING_MODEL: &str = "test/publication-effects-v1";
 
@@ -6692,12 +6696,6 @@ mod tests {
         }
     }
 
-    /// The shipped language declaration, for a test that declares its own
-    /// server candidates.
-    fn shipped_requirements() -> BTreeMap<String, bool> {
-        hylla_settings::shipped_language_requirements().expect("shipped seed parses")
-    }
-
     fn session_bounds(initialize_timeout: std::time::Duration) -> crate::SessionBounds {
         use std::time::Duration;
         crate::SessionBounds {
@@ -6922,7 +6920,7 @@ mod tests {
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/reuse", "main").unwrap();
         let pool = crate::LspSessionPool::new();
-        let declared = rust_analyzer()
+        let declared = loading_server(std::time::Duration::ZERO, "")
             .in_workspace_root(workspace)
             .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
             .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
@@ -7138,7 +7136,7 @@ mod tests {
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
-                rust_analyzer()
+                loading_server(std::time::Duration::ZERO, "")
                     .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -7155,7 +7153,7 @@ mod tests {
         assert_eq!(spawned.len(), 1);
         assert!(
             !alive(spawned[0].0),
-            "rust-analyzer outlived the failed ingest"
+            "the server outlived the failed ingest"
         );
     }
 
@@ -7236,26 +7234,47 @@ mod tests {
         (storage, outcome)
     }
 
+    /// The timings name the warm-up and the calls phase whether the calls
+    /// pass succeeds or fails: one server ends its load and answers, the other
+    /// never ends it and is refused by the declared ready deadline. The load
+    /// starts at the first document the warm-up opens, so the warm-up always
+    /// waits for it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn real_server_timing_covers_success_and_a_failed_calls_phase() {
-        for wired in [false, true] {
-            let (_dir, root) = helpers_crate(wired);
+    async fn server_timing_covers_success_and_a_failed_calls_phase() {
+        let deadline = std::time::Duration::from_millis(300);
+        for ready in [false, true] {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            std::fs::write(root.join("lib.rs"), LOADING_LIB).expect("write fixture");
+            let load = if ready {
+                std::time::Duration::from_millis(20)
+            } else {
+                std::time::Duration::from_secs(3600)
+            };
+            let servers = scripted_server(
+                &[
+                    [load.as_millis().to_string(), String::new()].as_slice(),
+                    &crate::testing::load_on("textDocument/didOpen"),
+                ]
+                .concat(),
+                quiescent_signal,
+            );
             let artifact = ArtifactRef::new("github.com/me/failed-calls-timing", "main").unwrap();
             let (_ws, workspace) = workspace_base();
             let storage = vector_store(crate::testing::dimension()).await;
             let (blobs, _bd) = blob_store();
-            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-            bounds.ready_deadline = if wired {
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.ready_deadline = if ready {
                 std::time::Duration::from_secs(120)
             } else {
-                std::time::Duration::from_millis(1500)
+                deadline
             };
             let pipeline =
                 IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
                     .with_content_embedding(crate::testing::content_embedding_runtime())
                     .with_embedding_units(crate::testing::shipped_embedding_units())
                     .with_language_servers(
-                        rust_analyzer()
+                        servers
                             .in_workspace_root(workspace)
                             .with_session_bounds(bounds)
                             .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -7287,15 +7306,15 @@ mod tests {
                 warn_close_failures(lease.release().await);
             }
             let summary = timings.summary();
-            if wired {
-                outcome.expect("the declared module opens the real server gate");
+            if ready {
+                outcome.expect("the server ends its load and answers");
                 assert!(summary.lsp_warmup_ms > 0, "{summary:?}");
                 // The questions are proven asked by the edge their answers
                 // made, never by their time: once the server has loaded, they
                 // can all be answered inside one millisecond.
                 assert_eq!(
                     call_edges(&storage, &artifact).await,
-                    [("f".to_owned(), "assist".to_owned())],
+                    [("caller".to_owned(), "callee".to_owned())],
                     "{summary:?}"
                 );
                 assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
@@ -7304,7 +7323,10 @@ mod tests {
                     matches!(outcome, Err(IngestError::CallEdges(_))),
                     "{outcome:?}"
                 );
-                assert!(summary.lsp_warmup_ms >= 1500, "{summary:?}");
+                assert!(
+                    u128::from(summary.lsp_warmup_ms) >= deadline.as_millis(),
+                    "{summary:?}"
+                );
                 assert_untouched(&storage, &artifact).await;
             }
             assert!(
@@ -7376,171 +7398,11 @@ mod tests {
         );
     }
 
-    /// A server whose load takes a declared time and which, like
-    /// rust-analyzer, resolves a declaration to itself and answers every call
-    /// hierarchy EMPTY until that load ends. It reports the end as a status
-    /// notification only when asked to. A script, because how long a real
-    /// server loads depends on the machine and this one's load is an argument.
-    const LOADING_SERVER: &str = r#"
-import json, re, sys, threading, time
-
-load_seconds = int(sys.argv[1]) / 1000
-mute = sys.argv[2] if len(sys.argv) > 2 else None
-# rust-analyzer reloading its workspace mid-pass: the first call-hierarchy
-# question starts a reload of this long, announced as not quiescent, and is
-# answered empty, as is every one until the reload ends.
-reload_seconds = int(sys.argv[3]) / 1000 if len(sys.argv) > 3 else 0
-# Which question starts the reload: its method, and text its asked line must
-# hold, so one pass's question starts it and no earlier pass's does.
-reload_on = sys.argv[4] if len(sys.argv) > 4 else "textDocument/prepareCallHierarchy"
-reload_at = sys.argv[5] if len(sys.argv) > 5 else ""
-out = threading.Lock()
-docs = {}
-loaded = threading.Event()
-reloading = threading.Event()
-reports_status = False
-
-
-def read():
-    length = 0
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line:
-            return None
-        line = line.strip()
-        if not line:
-            break
-        if line.lower().startswith(b"content-length:"):
-            length = int(line.split(b":")[1])
-    return json.loads(sys.stdin.buffer.read(length))
-
-
-def write(msg):
-    body = json.dumps(msg).encode()
-    with out:
-        sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-        sys.stdout.buffer.flush()
-
-
-def status(quiescent):
-    if reports_status:
-        write({"jsonrpc": "2.0", "method": "experimental/serverStatus",
-               "params": {"health": "ok", "quiescent": quiescent}})
-
-
-def load():
-    status(False)
-    time.sleep(load_seconds)
-    loaded.set()
-    status(True)
-
-
-def reload():
-    time.sleep(reload_seconds)
-    loaded.set()
-    status(True)
-
-
-def span(line, start, end):
-    return {"start": {"line": line, "character": start},
-            "end": {"line": line, "character": end}}
-
-
-def declaration(uri, name):
-    for number, line in enumerate(docs[uri].split("\n")):
-        at = line.find("fn " + name + "(")
-        if at >= 0:
-            here = span(number, at + 3, at + 3 + len(name))
-            return {"name": name, "kind": 12, "uri": uri,
-                    "range": here, "selectionRange": here}
-    return None
-
-
-def name_at(uri, position):
-    line = docs[uri].split("\n")[position["line"]]
-    for found in re.finditer(r"\w+", line):
-        if found.start() <= position["character"] <= found.end():
-            return found.group()
-    return None
-
-
-def outgoing(item):
-    if not loaded.is_set() or item["name"] != "caller":
-        return []
-    uri = item["uri"]
-    for number, line in enumerate(docs[uri].split("\n")):
-        at = line.find("callee()")
-        if at >= 0 and "fn " not in line:
-            return [{"to": declaration(uri, "callee"),
-                     "fromRanges": [span(number, at, at + 6)]}]
-    return []
-
-
-def starts_reload(method, params):
-    if method != reload_on:
-        return False
-    if not reload_at:
-        return True
-    at = params.get("position") or {}
-    lines = docs.get(params["textDocument"]["uri"], "").split("\n")
-    line = at.get("line", len(lines))
-    return line < len(lines) and reload_at in lines[line]
-
-
-def answer(method, params):
-    if method == "initialize":
-        return {"capabilities": {"definitionProvider": True,
-                                 "callHierarchyProvider": True,
-                                 "implementationProvider": True,
-                                 "typeHierarchyProvider": True}}
-    if reload_seconds and not reloading.is_set() and starts_reload(method, params):
-        reloading.set()
-        loaded.clear()
-        status(False)
-        threading.Thread(target=reload, daemon=True).start()
-    if method == "textDocument/definition":
-        at = params["position"]
-        return [{"uri": params["textDocument"]["uri"],
-                 "range": span(at["line"], at["character"], at["character"])}]
-    if method == "textDocument/prepareCallHierarchy":
-        if reload_seconds and not loaded.is_set():
-            return []
-        uri = params["textDocument"]["uri"]
-        found = declaration(uri, name_at(uri, params["position"]) or "")
-        return [found] if found else []
-    if method == "callHierarchy/outgoingCalls":
-        return outgoing(params["item"])
-    return None
-
-
-while True:
-    msg = read()
-    if msg is None:
-        break
-    method = msg.get("method")
-    params = msg.get("params") or {}
-    if method == "exit":
-        break
-    if method == "initialize":
-        experimental = (params.get("capabilities") or {}).get("experimental") or {}
-        reports_status = bool(experimental.get("serverStatusNotification"))
-    if method == "initialized":
-        threading.Thread(target=load, daemon=True).start()
-    if method == "textDocument/didOpen":
-        doc = params["textDocument"]
-        docs[doc["uri"]] = doc["text"]
-    if "id" in msg and method != mute:
-        write({"jsonrpc": "2.0", "id": msg["id"], "result": answer(method, params)})
-"#;
-
-    const LOADING_LIB: &str =
-        "pub fn caller() -> i32 {\n    callee()\n}\n\npub fn callee() -> i32 {\n    1\n}\n";
-
-    /// [`LOADING_SERVER`] declared as the rust server, written under `dir`,
-    /// loading for `load`, never answering `mute`, and declaring the status
-    /// notification it reports the end of its load with.
-    fn loading_server(dir: &TempDir, load: std::time::Duration, mute: &str) -> LanguageServers {
-        loading_server_declared(dir, load, mute, quiescent_signal)
+    /// The scripted server declared as the rust server, loading for `load`,
+    /// never answering `mute`, and declaring the status notification it
+    /// reports the end of its load with.
+    fn loading_server(load: std::time::Duration, mute: &str) -> LanguageServers {
+        loading_server_declared(load, mute, quiescent_signal)
     }
 
     /// `candidate` declaring rust-analyzer's own ready signal.
@@ -7558,40 +7420,14 @@ while True:
         }
     }
 
-    /// [`LOADING_SERVER`] declared as the rust server with whatever status
+    /// The scripted server declared as the rust server with whatever status
     /// declaration `declare` adds to its bare candidate.
     fn loading_server_declared(
-        dir: &TempDir,
         load: std::time::Duration,
         mute: &str,
         declare: impl FnOnce(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
     ) -> LanguageServers {
-        scripted_server(
-            dir,
-            &[load.as_millis().to_string(), mute.to_owned()],
-            declare,
-        )
-    }
-
-    /// [`LOADING_SERVER`] run with `args`, declared as the rust server.
-    fn scripted_server(
-        dir: &TempDir,
-        args: &[String],
-        declare: impl FnOnce(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
-    ) -> LanguageServers {
-        let script = dir.path().join("loading_server.py");
-        std::fs::write(&script, LOADING_SERVER).expect("write server script");
-        let argv = ["-B".to_owned(), script.to_string_lossy().into_owned()]
-            .into_iter()
-            .chain(args.iter().cloned())
-            .collect();
-        LanguageServers::new([(
-            "rust".to_owned(),
-            vec![declare(crate::lsp::detect::ServerCandidate::new(
-                "python3", argv,
-            ))],
-        )])
-        .with_language_requirements(shipped_requirements())
+        scripted_server(&[load.as_millis().to_string(), mute.to_owned()], declare)
     }
 
     /// The shape rust-analyzer gave under load: the server reloads its
@@ -7603,10 +7439,8 @@ while True:
     /// asked again once the server is ready, so the edge is there.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_empty_call_hierarchy_item_from_a_reloading_server_is_asked_again() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/reloading", "main").unwrap();
         let servers = scripted_server(
-            &scripts,
             &["0".to_owned(), String::new(), "1500".to_owned()],
             quiescent_signal,
         );
@@ -7630,7 +7464,6 @@ while True:
     /// the report names it rather than reading it as calling nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_declaration_a_ready_server_places_no_callable_at_is_named() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/unplaced", "main").unwrap();
         // The server finds `fn name(` only, so a space before the paren hides
         // the declaration from it, as a disabled `cfg` hides one from
@@ -7638,7 +7471,7 @@ while True:
         let lib = format!("{LOADING_LIB}\npub fn hidden () -> i32 {{\n    2\n}}\n");
         let (storage, outcome) = ingest_lib_with_server(
             &lib,
-            loading_server(&scripts, std::time::Duration::ZERO, ""),
+            loading_server(std::time::Duration::ZERO, ""),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -7893,15 +7726,11 @@ while True:
     /// never mistaken for code that calls nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_with_no_declared_ready_signal_is_named_in_the_report() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/unsignalled", "main").unwrap();
         let (storage, outcome) = ingest_with_loading_server(
-            loading_server_declared(
-                &scripts,
-                std::time::Duration::from_secs(3600),
-                "",
-                |candidate| candidate,
-            ),
+            loading_server_declared(std::time::Duration::from_secs(3600), "", |candidate| {
+                candidate
+            }),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -7911,7 +7740,7 @@ while True:
             report.servers_without_ready_signal,
             [crate::report::ServerWithoutReadySignal {
                 language: "rust".to_owned(),
-                command: "python3".to_owned(),
+                command: scripted_server_program(),
             }]
         );
         assert_eq!(
@@ -7983,22 +7812,16 @@ while True:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn missing_tool_refuses_ingest_with_server_remedy_and_no_publication() {
-        let scripts = TempDir::new().expect("tempdir");
-        let script = scripts.path().join("missing_tool.py");
-        let body = LOADING_SERVER.replace(
-            "    if \"id\" in msg and method != mute:",
-            "    if method == 'textDocument/definition':\n        write({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}})\n        continue\n    if \"id\" in msg and method != mute:",
-        );
-        assert_ne!(body, LOADING_SERVER, "fixture injection must be reached");
-        std::fs::write(&script, body).expect("write server");
-        let mut candidate = crate::ServerCandidate::new(
-            "python3",
-            vec![
-                "-B".into(),
-                script.to_string_lossy().into_owned(),
-                "0".into(),
-                String::new(),
-            ],
+        let mut candidate = loading_server_candidate(
+            &[
+                ["0".to_owned(), String::new()].as_slice(),
+                &refuse(
+                    "textDocument/definition",
+                    "",
+                    "needed [compiler-tool] missing",
+                ),
+            ]
+            .concat(),
         );
         candidate.install_hint = Some("install-custom-toolchain".into());
         candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
@@ -8017,7 +7840,7 @@ while True:
         let error = outcome.expect_err("missing tool refuses ingest");
         assert!(
             matches!(&error, IngestError::CallEdges(CallEdgeError::MissingExecutable(missing))
-            if missing.command == "python3" && missing.executable == "compiler-tool")
+            if missing.command == scripted_server_program() && missing.executable == "compiler-tool")
         );
         assert!(
             error.to_string().contains("install-custom-toolchain"),
@@ -8038,11 +7861,10 @@ while True:
     /// answers "calls nothing" and the ingest would publish without the edge.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_still_loading_is_waited_for_not_read_as_calling_nothing() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/loading", "main").unwrap();
         let load = std::time::Duration::from_millis(1500);
         let (storage, outcome) = ingest_with_loading_server(
-            loading_server(&scripts, load, ""),
+            loading_server(load, ""),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -8066,12 +7888,11 @@ while True:
     /// likely cause rather than the machine, and nothing is published.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_slower_than_the_declared_ready_deadline_refuses_the_ingest() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/too-slow", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
         bounds.ready_deadline = std::time::Duration::from_millis(300);
         let (storage, outcome) = ingest_with_loading_server(
-            loading_server(&scripts, std::time::Duration::from_secs(3600), ""),
+            loading_server(std::time::Duration::from_secs(3600), ""),
             bounds,
             &artifact,
         )
@@ -8087,7 +7908,7 @@ while True:
                 timed.command.as_str(),
                 timed.path.as_str()
             ),
-            ("rust", "python3", "lib.rs")
+            ("rust", scripted_server_program().as_str(), "lib.rs")
         );
         assert_eq!(
             (timed.bound, timed.after),
@@ -8095,8 +7916,9 @@ while True:
         );
         assert!(timed.still_loading, "its own signal said it was loading");
         let text = error.to_string();
+        let command = format!("`{}`", scripted_server_program());
         for needle in [
-            "`python3`",
+            command.as_str(),
             "lib.rs",
             "ready_deadline_ms = 300 ms",
             "was still loading its project",
@@ -8124,14 +7946,12 @@ while True:
     /// nothing is published.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_probe_that_never_resolves_refuses_by_the_declared_ready_deadline() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/unresolved", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
         bounds.call_timeout = std::time::Duration::from_millis(100);
         bounds.ready_deadline = std::time::Duration::from_millis(300);
         let (storage, outcome) = ingest_with_loading_server(
             loading_server_declared(
-                &scripts,
                 std::time::Duration::ZERO,
                 "textDocument/definition",
                 |candidate| candidate,
@@ -8152,7 +7972,12 @@ while True:
                 timed.path.as_str(),
                 timed.request.as_str()
             ),
-            ("rust", "python3", "lib.rs", "the readiness probe")
+            (
+                "rust",
+                scripted_server_program().as_str(),
+                "lib.rs",
+                "the readiness probe"
+            )
         );
         assert_eq!(
             (timed.bound, timed.after),
@@ -8189,16 +8014,13 @@ while True:
     /// report.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_follows_no_package_import_out_of_its_file_ingests_and_names_it() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/packages-only", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
         bounds.ready_deadline = std::time::Duration::from_secs(60);
         let started = std::time::Instant::now();
         let (storage, outcome) = ingest_lib_with_server(
             PACKAGE_ONLY_LIB,
-            loading_server_declared(&scripts, std::time::Duration::ZERO, "", |candidate| {
-                candidate
-            }),
+            loading_server_declared(std::time::Duration::ZERO, "", |candidate| candidate),
             bounds,
             &artifact,
         )
@@ -8229,11 +8051,10 @@ while True:
     /// a signalled server: a package's own declaration can be in the file.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_signalled_server_is_ready_on_a_package_import_answered_in_its_own_file() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/packages-only-signalled", "main").unwrap();
         let (_storage, outcome) = ingest_lib_with_server(
             PACKAGE_ONLY_LIB,
-            loading_server(&scripts, std::time::Duration::ZERO, ""),
+            loading_server(std::time::Duration::ZERO, ""),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -8246,17 +8067,12 @@ while True:
     /// file; the silence is never read as "calls nothing".
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unanswered_call_hierarchy_request_refuses_by_the_declared_query_deadline() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/silent", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
         bounds.call_timeout = std::time::Duration::from_millis(200);
         bounds.query_deadline = std::time::Duration::from_millis(300);
         let (storage, outcome) = ingest_with_loading_server(
-            loading_server(
-                &scripts,
-                std::time::Duration::ZERO,
-                "callHierarchy/outgoingCalls",
-            ),
+            loading_server(std::time::Duration::ZERO, "callHierarchy/outgoingCalls"),
             bounds,
             &artifact,
         )
@@ -8304,13 +8120,11 @@ while True:
     /// nothing is published.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_stops_being_ready_mid_pass_refuses_by_the_declared_query_deadline() {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/never-ready-again", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
         bounds.query_deadline = std::time::Duration::from_millis(300);
         let (storage, outcome) = ingest_with_loading_server(
             scripted_server(
-                &scripts,
                 &["0".to_owned(), String::new(), "3600000".to_owned()],
                 quiescent_signal,
             ),
@@ -8332,7 +8146,7 @@ while True:
             ),
             (
                 "rust",
-                "python3",
+                scripted_server_program().as_str(),
                 "lib.rs",
                 "`textDocument/prepareCallHierarchy`"
             )
@@ -8376,17 +8190,11 @@ while True:
     }
 
     async fn failed_pool_retention(missing: bool) {
-        let scripts = TempDir::new().expect("scripts");
-        let script = scripts.path().join("missing_warm.py");
-        let body = LOADING_SERVER.replace("    if \"id\" in msg and method != mute:",
-            "    if method == 'textDocument/definition':\n        write({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}})\n        continue\n    if \"id\" in msg and method != mute:");
-        assert_ne!(body, LOADING_SERVER);
-        let body = if missing {
-            body
+        let failure = if missing {
+            "needed [compiler-tool] missing"
         } else {
-            body.replace("needed [compiler-tool] missing", "ordinary query failure")
+            "ordinary query failure"
         };
-        std::fs::write(&script, body).expect("script");
         let dir = TempDir::new().expect("repo");
         let root = utf8_root(&dir);
         commit_main(
@@ -8394,14 +8202,12 @@ while True:
             &[("Cargo.toml", ROOT_LIB_MANIFEST), ("lib.rs", LOADING_LIB)],
         );
         let (_ws, workspace) = workspace_base();
-        let mut candidate = crate::ServerCandidate::new(
-            "python3",
-            vec![
-                "-B".into(),
-                script.to_string_lossy().into_owned(),
-                "0".into(),
-                String::new(),
-            ],
+        let mut candidate = loading_server_candidate(
+            &[
+                ["0".to_owned(), String::new()].as_slice(),
+                &refuse("textDocument/definition", "", failure),
+            ]
+            .concat(),
         );
         candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
             prefix: "needed [".into(),
@@ -8451,23 +8257,12 @@ while True:
         method: &str,
         at: &str,
     ) -> IngestError<<PdfiumDocLoader as DocLoader>::Error> {
-        let scripts = TempDir::new().expect("tempdir");
-        let script = scripts.path().join("missing_at.py");
-        let body = LOADING_SERVER.replace("    if \"id\" in msg and method != mute:",
-            "    if 'id' in msg and starts_reload(method, params):\n        write({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}})\n        continue\n    if \"id\" in msg and method != mute:");
-        assert_ne!(body, LOADING_SERVER);
-        std::fs::write(&script, body).expect("fixture");
-        let mut candidate = quiescent_signal(crate::ServerCandidate::new(
-            "python3",
-            vec![
-                "-B".into(),
-                script.to_string_lossy().into_owned(),
-                "0".into(),
-                String::new(),
-                "0".into(),
-                method.into(),
-                at.into(),
-            ],
+        let mut candidate = quiescent_signal(loading_server_candidate(
+            &[
+                ["0".to_owned(), String::new()].as_slice(),
+                &refuse(method, at, "needed [compiler-tool] missing"),
+            ]
+            .concat(),
         ));
         candidate.install_hint = Some("install-server".into());
         candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
@@ -8562,7 +8357,7 @@ while True:
         ));
     }
 
-    /// Ingests `files` under [`LOADING_SERVER`], which withdraws its ready
+    /// Ingests `files` under the scripted server, which withdraws its ready
     /// signal for good at the first `method` question asked on a line holding
     /// `at`; returns the refusal, and the server-not-ready it carries, after
     /// checking it names the file, the request, the signal, the bound and the
@@ -8575,14 +8370,12 @@ while True:
         IngestError<<PdfiumDocLoader as DocLoader>::Error>,
         crate::lsp::calls::ServerNotReady,
     ) {
-        let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/withdrawn-mid-pass", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
         bounds.query_deadline = std::time::Duration::from_millis(300);
         let (storage, outcome) = ingest_files_with_server(
             files,
             scripted_server(
-                &scripts,
                 &[
                     "0".to_owned(),
                     String::new(),
@@ -8615,7 +8408,7 @@ while True:
             ),
             (
                 "rust",
-                "python3",
+                scripted_server_program().as_str(),
                 format!("`{method}`").as_str(),
                 "query_deadline_ms",
                 std::time::Duration::from_millis(300)
@@ -9974,50 +9767,6 @@ while True:
         }
     }
 
-    /// Runs the real server named by its arguments, relaying both streams
-    /// untouched, and sends one more `window/showMessage` right after the
-    /// server's own "Finished loading packages.": what gopls does when it has
-    /// anything else to say after its load.
-    const SAYS_MORE_AFTER_LOAD: &str = r#"
-import json, os, subprocess, sys, threading
-
-server = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-
-
-def pump_in():
-    while True:
-        chunk = sys.stdin.buffer.read1(65536)
-        if not chunk:
-            break
-        server.stdin.write(chunk)
-        server.stdin.flush()
-    server.stdin.close()
-
-
-threading.Thread(target=pump_in, daemon=True).start()
-out = sys.stdout.buffer
-while True:
-    length = None
-    while True:
-        line = server.stdout.readline()
-        if not line:
-            # A normal exit finalises stdin while pump_in still reads it,
-            # which Python 3.14 aborts on; nothing is left to flush here.
-            os._exit(server.wait())
-        if line in (b"\r\n", b"\n"):
-            break
-        if line.lower().startswith(b"content-length:"):
-            length = int(line.split(b":")[1])
-    body = server.stdout.read(length)
-    out.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-    out.flush()
-    if b"Finished loading packages." in body:
-        more = json.dumps({"jsonrpc": "2.0", "method": "window/showMessage",
-                           "params": {"type": 3, "message": "Something else entirely."}}).encode()
-        out.write(b"Content-Length: %d\r\n\r\n" % len(more) + more)
-        out.flush()
-"#;
-
     /// Ingests a Go module under real gopls declared as a fresh install
     /// declares it, except that its ready signal reads as `mode`, while gopls
     /// sends another `window/showMessage` straight after its load.
@@ -10040,9 +9789,6 @@ while True:
         ] {
             std::fs::write(root.join(path), text).expect("write fixture");
         }
-        let scripts = TempDir::new().expect("tempdir");
-        let script = scripts.path().join("says_more.py");
-        std::fs::write(&script, SAYS_MORE_AFTER_LOAD).expect("write relay");
         let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
         let go = shipped
             .iter()
@@ -10055,12 +9801,23 @@ while True:
             "gopls ships one ready signal: {declared:?}"
         );
         declared.ready_signals[0].mode = mode;
+        // The scripted server relays real gopls untouched, and sends one more
+        // `window/showMessage` right after gopls's own "Finished loading
+        // packages.": what gopls does when it has anything else to say.
         declared.args = vec![
-            "-B".to_owned(),
-            script.to_string_lossy().into_owned(),
+            "relay".to_owned(),
+            "--when".to_owned(),
+            "Finished loading packages.".to_owned(),
+            "--say".to_owned(),
+            serde_json::json!([{
+                "method": "window/showMessage",
+                "params": {"type": 3, "message": "Something else entirely."},
+            }])
+            .to_string(),
+            "--".to_owned(),
             declared.command.clone(),
         ];
-        declared.command = "python3".to_owned();
+        declared.command = scripted_server_program();
         let servers = LanguageServers::new([("go".to_owned(), vec![as_declared(&declared)])])
             .with_root_markers([(
                 "go".to_owned(),
@@ -10107,40 +9864,86 @@ while True:
         );
     }
 
-    /// The control: the same gopls and the same later message, with the
-    /// signal read as `latest`, holds every answer until a bound runs out
-    /// and refuses the ingest naming that signal.
+    /// gopls's shipped load signal, read as `mode`.
+    fn gopls_load_signal(mode: crate::lsp::detect::ReadyMode) -> crate::lsp::detect::ReadySignal {
+        let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
+        let go = shipped
+            .iter()
+            .find(|d| d.language() == "go")
+            .expect("go ships a server");
+        let signal = &go.candidates()[0].ready_signals[0];
+        crate::lsp::detect::ReadySignal {
+            method: signal.method.clone(),
+            when: signal.when.clone(),
+            mode,
+        }
+    }
+
+    /// The server sends gopls's load message, then something else on the same
+    /// method, as gopls may. Read as `latest`, the later message withdraws the
+    /// signal: every answer is held until a bound runs out, and the refusal
+    /// names the signal. The control: read as `once`, the same two messages
+    /// let the ingest answer and its call join.
+    /// [`a_once_signal_holds_through_a_later_gopls_message`] proves that real
+    /// gopls sends the message the signal matches.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_latest_signal_is_withdrawn_by_a_later_gopls_message() {
-        let artifact = ArtifactRef::new("github.com/me/go-says-more-latest", "main").unwrap();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(10);
-        bounds.query_deadline = std::time::Duration::from_secs(5);
-        let (storage, outcome) = ingest_go_saying_more_after_load(
-            hylla_settings::LspReadyMode::Latest,
-            bounds,
-            &artifact,
-        )
-        .await;
-        let error = outcome.expect_err("a `latest` signal is un-met by the later message");
-        assert!(
-            matches!(
-                error,
-                IngestError::CallEdges(CallEdgeError::TimedOut(_) | CallEdgeError::NotReady(_))
+    async fn a_latest_signal_is_withdrawn_by_a_later_message() {
+        let notes = crate::testing::after_load(&[
+            (
+                "window/showMessage",
+                serde_json::json!({"type": 3, "message": "Finished loading packages."}),
             ),
-            "{error:?}"
-        );
-        assert!(
-            error.to_string().contains("window/showMessage"),
-            "the refusal does not name the signal: {error}"
-        );
-        assert!(
-            matches!(
-                Storage::get_artifact(&storage, &artifact).await,
-                Err(StorageError::ArtifactNotFound(_))
+            (
+                "window/showMessage",
+                serde_json::json!({"type": 3, "message": "Something else entirely."}),
             ),
-            "a refused ingest published the artifact"
-        );
+        ]);
+        for latest in [false, true] {
+            let mode = if latest {
+                crate::lsp::detect::ReadyMode::Latest
+            } else {
+                crate::lsp::detect::ReadyMode::Once
+            };
+            let servers = scripted_server(
+                &[["0".to_owned(), String::new()].as_slice(), &notes].concat(),
+                |candidate| crate::lsp::detect::ServerCandidate {
+                    ready_signals: vec![gopls_load_signal(mode)],
+                    ..candidate
+                },
+            );
+            let artifact = ArtifactRef::new("github.com/me/says-more-after-load", "main").unwrap();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.ready_deadline = std::time::Duration::from_millis(300);
+            bounds.query_deadline = std::time::Duration::from_secs(1);
+            let (storage, outcome) = ingest_with_loading_server(servers, bounds, &artifact).await;
+            if !latest {
+                outcome.expect("a `once` signal is met by the load message");
+                assert_eq!(
+                    call_edges(&storage, &artifact).await,
+                    [("caller".to_owned(), "callee".to_owned())]
+                );
+                continue;
+            }
+            let error = outcome.expect_err("a `latest` signal is un-met by the later message");
+            assert!(
+                matches!(
+                    error,
+                    IngestError::CallEdges(CallEdgeError::TimedOut(_) | CallEdgeError::NotReady(_))
+                ),
+                "{error:?}"
+            );
+            assert!(
+                error.to_string().contains("window/showMessage"),
+                "the refusal does not name the signal: {error}"
+            );
+            assert!(
+                matches!(
+                    Storage::get_artifact(&storage, &artifact).await,
+                    Err(StorageError::ArtifactNotFound(_))
+                ),
+                "a refused ingest published the artifact"
+            );
+        }
     }
 
     /// A real Go ingest under gopls names Go in the report as never asked for

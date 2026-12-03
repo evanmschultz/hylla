@@ -74,7 +74,18 @@ Nobody commits on `main` or in the main checkout.
   merge needs the index to match HEAD), and is test-merged first with
   `git merge-tree --write-tree`: on a conflict it is named and left untouched, so no
   `merge --abort` runs over its changes. In a lane with no change to a tracked file, a conflict is
-  aborted, so the lane is as it was, and named. Merge commits take git's own message. When git
+  aborted, so the lane is as it was, and named. Merge commits take git's own message. A lane
+  that needs `origin/main` while a cargo build runs in it is skipped, because a build that reads
+  the files while a merge moves them compiles one crate from the old tree and the next from the
+  new one and fails with a false error. The line is `<lane> skipped: a build is running in it
+  (cargo holds <lock file>); sync it again when the run ends`. A build runs while another process
+  holds one of cargo's lock files (`.cargo-lock`, `.cargo-build-lock`, `.cargo-artifact-lock`)
+  in a profile folder of the lane's build folders: the folder `.hylla/cargo-build.toml` names, or
+  `target` in the lane when it names none, each with its `-tauri` and `-mobile` siblings, and the
+  folder `.hylla/cargo-tauri.toml` names. Each lock is tried exclusively without waiting and let
+  go at once; none is made, and a missing folder holds no build. A lock that cannot be tried
+  counts as a build, so a doubt never merges. This sees a run of the run service and a plain cargo
+  alike. A lane already current is never asked. When git
   refuses a lane's merge because another git process holds its index lock (git's `Unable to
   create '<path>/index.lock': File exists.`), git has not begun the merge, so nothing is aborted:
   the sync pauses 2 s and tries that lane again, at most 5 tries in all. Before each new try it
@@ -83,7 +94,8 @@ Nobody commits on `main` or in the main checkout.
   holds its lock; run lane sync --as orch --lane <lane> again`. The sync never removes a lock file.
 - `lane sync --as <orch> --keep-conflict <absolute path>`: the same for that one lane, never
   with `--lane` or `--all`, but a conflict is not aborted: the merge stays in progress and the
-  line names every conflicting file. Resolve and stage each, then run
+  line names every conflicting file. A lane with a live build is skipped as above. Resolve and
+  stage each, then run
   `lane commit --as <orch> --conclude-merge` in the lane. The exit code is 3 while the conflict
   is kept.
 - `lane release --as <orch> <absolute path>`: removes a lane with
@@ -192,7 +204,8 @@ Nobody commits on `main` or in the main checkout.
      auto-merge off with `gh pr merge N --disable-auto` and fails, so nothing lands unproven
      later. Print `landed H as M (#N)`.
   7. Sync every other lane as `lane sync --all` does: the main checkout fast-forwards, each
-     lane gets one line, and the gate's checkout is skipped while its round runs. The lane that
+     lane gets one line, the gate's checkout is skipped while its round runs, and a lane with a
+     live cargo build is skipped as `lane sync` skips it. The lane that
      landed is left out and keeps its HEAD (H, or with `--hosted` at times H plus clean merges
      of `origin/main`, as below), so a second run picks H again and finds its pull request; for a
      lane that is not the gate's checkout, `lane cut --slot` starts its next branch. When M changed `.hylla/constitutions.json` (against its first parent), run the
@@ -376,7 +389,15 @@ Nobody commits on `main` or in the main checkout.
   head, which cancels the pushed head's run.` A refused proof (a red, cancelled or skipped gate, or a
   finished run with no gate check) is worth nothing: it prints `the pushed head R has no passing
   hosted gate (<reason>); pushing the lane's head L, which holds newer commits` and goes on with
-  HEAD as H, as a builder's fix of a red run needs. With no open pull request but a closed one for
+  HEAD as H, as a builder's fix of a red run needs. A run with no verdict yet is worth nothing
+  too once a job of it other than `gate` completed with `failure` or `timed_out`: the `gate` job
+  fails on every needed job whose result is `failure`, and a timed-out job's result is `failure`.
+  It reads the run's jobs once with `gh run view <run> --json=jobs`, prints `the pushed head R's
+  hosted run can only end red: job <name> concluded <conclusion>; pushing the lane's head L, which
+  holds newer commits, and its push replaces that run` and goes on with HEAD as H, as a first push
+  does (75 with no verdict yet for H). A cancelled, skipped or neutral job does not count. When the
+  jobs cannot be read, it refuses as above, its state ending `; its run's jobs could not be read:
+  <error>`. With no open pull request but a closed one for
   R, it refuses with the closed words above (77, nothing pushed); `--push-head` pushes HEAD to a new
   pull request. With neither, HEAD is pushed as before. `--push-head` pushes HEAD with no look at R and prints `pushing the lane's head L over
   the pushed head R, as --push-head asks; the push cancels the pushed head's hosted run`.
@@ -468,7 +489,7 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
   or runs; the branch is pushed and the pull request open, and nothing failed or was merged. Run
   it again later, or with `--wait` or a longer `--wait-minutes`.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
-  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a lane ahead of a pushed head whose run passed or has no verdict yet (nothing is pushed; `--pushed-head` lands that head, `--push-head` pushes the lane's), `--pushed-head` with no pushed head to land, a main checkout not ready to run the
+  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a lane ahead of a pushed head whose run passed or has no verdict yet and no failed or timed-out job (nothing is pushed; `--pushed-head` lands that head, `--push-head` pushes the lane's), `--pushed-head` with no pushed head to land, a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
   head, several open pull requests from the branch, and, on every route but `--hosted`, an
   `origin/main` that moved during the proof and a GitHub `main` other than the one just proven. The message is one

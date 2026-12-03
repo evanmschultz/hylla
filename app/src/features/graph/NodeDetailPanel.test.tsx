@@ -16,7 +16,7 @@ import {
   GraphLayoutProvider,
   graphLayoutFor,
 } from "./graphLayout";
-import { NodeDetailPanel } from "./NodeDetailPanel";
+import { type GoIn, NodeDetailPanel } from "./NodeDetailPanel";
 import { useGraphStore } from "./store";
 
 (
@@ -674,5 +674,67 @@ describe("the phone sheet's compact header", () => {
     const body = screen.getByTestId("node-detail-body");
     expect(body.className.split(/\s+/)).toContain("min-h-[60%]");
     expect(body.className.split(/\s+/)).not.toContain("min-h-0");
+  });
+});
+
+describe("the Go in button", () => {
+  /** The panel in the flow, offered `goIn`; focus goes back to `back`. */
+  function renderGoIn(goIn: GoIn | null, back: HTMLElement | null = null) {
+    return render(
+      <NodeDetailPanel
+        client={client}
+        selectedFold={selectedFold}
+        flow
+        goIn={goIn}
+        returnFocusTo={() => back}
+      />,
+    );
+  }
+  const goInButton = () => screen.queryByRole("button", { name: "Go in" });
+
+  const cases = [
+    { name: "a node the flow can go in to", goIn: "Z", shown: true },
+    { name: "the node the flow is already in", goIn: null, shown: false },
+    { name: "an offer made for another node", goIn: "Y", shown: false },
+  ] as const;
+  for (const c of cases) {
+    it(`is ${c.shown ? "shown" : "hidden"} for ${c.name}`, () => {
+      renderGoIn(c.goIn === null ? null : { id: c.goIn, run: vi.fn() });
+      expect(goInButton() !== null).toBe(c.shown);
+    });
+  }
+
+  it("goes in by the flow's own dive, and hands focus to the flow", () => {
+    const run = vi.fn();
+    const back = document.createElement("div");
+    back.tabIndex = -1;
+    document.body.append(back);
+    try {
+      renderGoIn({ id: "Z", run }, back);
+      fireEvent.click(goInButton() as HTMLElement);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(back);
+    } finally {
+      back.remove();
+    }
+  });
+
+  it("is a plain button the keys reach and press", () => {
+    const run = vi.fn();
+    renderGoIn({ id: "Z", run });
+    const button = goInButton() as HTMLButtonElement;
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.type).toBe("button");
+    expect(button.disabled).toBe(false);
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    // Enter or Space on a focused button is a click with no pointer (detail 0).
+    fireEvent.click(button, { detail: 0 });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not offered on the map, where nothing goes in", () => {
+    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    expect(goInButton()).toBeNull();
   });
 });

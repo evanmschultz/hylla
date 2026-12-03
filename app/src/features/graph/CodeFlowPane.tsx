@@ -29,7 +29,11 @@
  */
 
 import { CodeFlowModeChoice } from "@/features/flow/CodeFlowModeChoice";
-import { FlowPane, type FlowPaneWords } from "@/features/flow/FlowPane";
+import {
+  FlowPane,
+  type FlowPaneWords,
+  type GoIn,
+} from "@/features/flow/FlowPane";
 import {
   CODE_NOUNS,
   codeFlowLeftOut,
@@ -143,6 +147,7 @@ export function CodeFlowPane({
   store,
   touch = false,
   room = null,
+  onGoInChange,
 }: {
   /** Injected client (tests); defaults to auto-detect. */
   readonly client?: HyllaClient;
@@ -153,6 +158,8 @@ export function CodeFlowPane({
   readonly touch?: boolean;
   /** The info box's room beside the pane, or null when it has none. */
   readonly room?: "side" | "bottom" | null;
+  /** Told the way in to the selected box, for the info box's Go in. */
+  readonly onGoInChange?: (goIn: GoIn | null) => void;
 }): ReactElement {
   const scope = useGraphStore((s) => s.scope);
   const selection = useGraphStore((s) => s.selection);
@@ -281,6 +288,7 @@ export function CodeFlowPane({
           onSelect={onSelect}
           selected={selection}
           room={paneRoom}
+          onGoInChange={onGoInChange}
           choices={
             <CodeFlowModeChoice value={mode} onChange={setMode} touch={touch} />
           }

@@ -542,14 +542,7 @@ impl Edge for RealEdge<'_> {
     }
 
     fn cargo_holds(&self, folder: &Path) -> Result<bool, String> {
-        for profile in profile_dirs(folder) {
-            match hold_locks(&profile) {
-                Ok(_) => {}
-                Err(Held::Busy) => return Ok(true),
-                Err(Held::Failed(e)) => return Err(e),
-            }
-        }
-        Ok(false)
+        held_cargo_lock(folder).map(|held| held.is_some())
     }
 
     fn files_open(&self, folder: &Path) -> Result<bool, String> {
@@ -753,6 +746,20 @@ pub fn profile_dirs(target: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The first cargo lock file in a profile folder of the build folder `folder` that another
+/// process holds: a cargo build runs there. `None` when no lock is held, none exists or the
+/// folder is not there; a lock that cannot be tried is an error. No lock file is made.
+pub fn held_cargo_lock(folder: &Path) -> Result<Option<PathBuf>, String> {
+    for profile in profile_dirs(folder) {
+        match hold_locks(&profile) {
+            Ok(_) => {}
+            Err(Held::Busy(lock)) => return Ok(Some(lock)),
+            Err(Held::Failed(e)) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
 fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
 }
@@ -760,8 +767,8 @@ fn is_real_dir(path: &Path) -> bool {
 /// Why cargo's locks in a profile folder could not be held.
 #[derive(Debug, PartialEq, Eq)]
 enum Held {
-    /// Another process holds one: a cargo build runs there.
-    Busy,
+    /// Another process holds the named one: a cargo build runs there.
+    Busy(PathBuf),
     Failed(String),
 }
 
@@ -789,7 +796,7 @@ fn hold_locks(profile: &Path) -> Result<Vec<fs::File>, Held> {
             .map_err(|e| Held::Failed(format!("open {}: {e}", path.display())))?;
         match file.try_lock() {
             Ok(()) => held.push(file),
-            Err(fs::TryLockError::WouldBlock) => return Err(Held::Busy),
+            Err(fs::TryLockError::WouldBlock) => return Err(Held::Busy(path)),
             Err(fs::TryLockError::Error(e)) => {
                 return Err(Held::Failed(format!("lock {}: {e}", path.display())));
             }
