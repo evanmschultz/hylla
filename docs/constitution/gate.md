@@ -528,7 +528,8 @@ and runs only what it selects.
   (`gate-tests`) runs for any change that is neither prose nor front end, since it reads every
   package's source. So a front-end change does not run xtask's tests that read front-end files;
   lint holds what those tests would see instead: `front-end scans` (the contract walk, the native
-  scan and their controls, `ts_imports::tree_problems`) and `e2e parity` (the e2e job's configs,
+  scan and their controls, `ts_imports::tree_problems`; the app tests' folder walks and path
+  reads, `gate_map::app_test_problems`) and `e2e parity` (the e2e job's configs,
   their warm-entry and narrowed-spec anchors, the vitest pins).
 - **Narrowing:** `clippy` and `discovery` build `--workspace --all-features`, and so do the `tests`
   partitions, which then run only the reached packages through a nextest filterset
@@ -542,8 +543,8 @@ and runs only what it selects.
   device words, storage names, fonts, the phone terminal font size, zoom, the settings index,
   hard px, rem font sizes, safe area, type sizes, pills, class strings, licences, hover titles and
   window focus). `cargo xtask check-mine` runs those walker files by name, not their folders.
-  xtask's tests fail when a test that lists a
-  folder is not named, or a rule that can match a walked file does not name its walker.
+  Lint's `front-end scans` fail when a test that lists a folder is not named, and xtask's tests
+  when a rule that can match a walked file does not name its walker.
 - **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.

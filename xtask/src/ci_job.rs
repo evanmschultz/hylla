@@ -961,9 +961,12 @@ fn e2e_config_problems(root: &Path) -> Vec<String> {
     }
     for config in E2E_SETUP_CONFIGS {
         let Ok(source) = read(config) else {
-            out.push(format!(
-                "app/{config}: the e2e job runs it, and it cannot be read"
-            ));
+            // A config that is gone is named once, by the loop above.
+            if root.join("app").join(config).is_file() {
+                out.push(format!(
+                    "app/{config}: the e2e job runs it, and it cannot be read"
+                ));
+            }
             continue;
         };
         let path = root.join("app").join(config);
@@ -1253,10 +1256,12 @@ fn e2e_parity(root: &Path) -> Result<()> {
 pub(crate) const FRONT_END_SCANS: &str = "front-end scans";
 
 /// The gate map's front-end scans hold their controls on the tree
-/// ([`crate::ts_imports::tree_problems`]). xtask's tests read the same tree, and they do not run
-/// for a front-end change; this step does.
+/// ([`crate::ts_imports::tree_problems`]), and its app-test tables hold the app tests' folder
+/// walks and path reads ([`gate_map::app_test_problems`]). xtask's tests read the same tree, and
+/// they do not run for a front-end change; this step does.
 fn front_end_scans(root: &Path) -> Result<()> {
-    let problems = crate::ts_imports::tree_problems(root);
+    let mut problems = crate::ts_imports::tree_problems(root);
+    problems.extend(gate_map::app_test_problems(root));
     if !problems.is_empty() {
         bail!("{FRONT_END_SCANS}:\n{}", problems.join("\n"));
     }
@@ -1745,7 +1750,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             let mut out = first_steps();
             out.extend([
                 task("e2e parity", e2e_parity),
-                task(FRONT_END_SCANS, front_end_scans),
+                // Independent: a red parity check must not hide a scan's own finding.
+                independent(task(FRONT_END_SCANS, front_end_scans)),
                 // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
                 // ignore no date governs is the one nobody re-reads.
                 task("advisory ignores", advisory_ignores::check),

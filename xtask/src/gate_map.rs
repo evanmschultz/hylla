@@ -1115,8 +1115,7 @@ pub const READS: &[(&str, &str)] = &[
 /// `(reader, file)`: files an app vitest file reads by path, which no import makes
 /// `vitest related` see. A change to one runs the reader: a test file runs alone,
 /// a test-support file runs every test that imports it. A folder an app test walks is a
-/// [`RULES`] entry instead. `every_read_of_an_app_test_is_routed` holds this to
-/// the source.
+/// [`RULES`] entry instead. [`app_test_problems`] holds this to the source.
 pub const VITEST_READS: &[(&str, &str)] = &[
     // The seeded workflow event names, byte-equal to the Rust golden.
     (
@@ -4019,6 +4018,330 @@ fn short(sha: &str) -> &str {
 
 #[cfg(test)]
 mod hosted_reach;
+
+/// `(app test, folder it walks, extensions it reads)`: the app tests that read every file of a
+/// folder, which no test imports.
+const WALKS: &[(&str, &str, &[&str])] = &[
+    (SIGNAL_SITES_TEST, "app/tests/", SCRIPTS),
+    (SCREENSHOT_PATHS_TEST, "app/tests/", SCRIPTS),
+    (AXE_CHAINS_TEST, "app/tests/e2e/", TS),
+    (E2E_EVIDENCE_TEST, "app/tests/e2e/", &[".spec.ts"]),
+    (
+        "app/src/components/ui/touch-size.test.ts",
+        "app/src/",
+        &[".tsx", ".css"],
+    ),
+    (
+        "app/src/features/graph/noHoverTitle.test.ts",
+        "app/src/features/graph/",
+        TS,
+    ),
+    (
+        "app/src/features/graph/noHoverTitle.test.ts",
+        "app/src/components/",
+        TS,
+    ),
+    ("app/src/lib/deviceWords.test.ts", "app/src/", TS),
+    ("app/src/lib/storageNames.test.ts", "app/src/", TS),
+    ("app/src/lib/windowForward.test.ts", "app/src/", TS),
+    (
+        "app/src/modules/settings/fontSettings.test.ts",
+        "app/src/",
+        TS,
+    ),
+    (
+        "app/src/modules/settings/phoneTerminalFontSize.test.ts",
+        "app/src/",
+        TS,
+    ),
+    (
+        "app/src/modules/settings/zoomLevel.test.ts",
+        "app/src/",
+        TS_CSS,
+    ),
+    (
+        "app/src/settings/licences.test.ts",
+        "app/src/styles/",
+        &[".css"],
+    ),
+    (
+        "app/src/settings/settingsIndex.test.ts",
+        "app/src/settings/",
+        TS,
+    ),
+    (
+        "app/src/settings/settingsIndex.test.ts",
+        "app/src/features/pairing/",
+        TS,
+    ),
+    ("app/src/styles/class-strings.test.ts", "app/src/", TS_CSS),
+    ("app/src/styles/hardPx.test.ts", "app/src/", TS_CSS),
+    ("app/src/styles/no-pills.test.ts", "app/src/", TS_CSS),
+    ("app/src/styles/remFontSizes.test.ts", "app/src/", TS_CSS),
+    ("app/src/styles/safeArea.test.ts", "app/src/", TS_CSS),
+    ("app/src/styles/typeSizes.test.ts", "app/src/", TS_CSS),
+];
+const SCRIPTS: &[&str] = &[".js", ".cjs", ".mjs", ".ts", ".tsx"];
+const TS: &[&str] = &[".ts", ".tsx"];
+const TS_CSS: &[&str] = &[".ts", ".tsx", ".css"];
+
+/// The app tests that list a folder of their own making, and walk no app source.
+const NOT_WALKS: &[(&str, &str)] = &[
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "lists the assets folder of the phone bundle its own build writes",
+    ),
+    (
+        "app/tests/page-server.test.ts",
+        "lists the report and failure folders its runs write",
+    ),
+    (
+        "app/tests/page-server-leaves-nothing.test.ts",
+        "lists the temporary folder its run used",
+    ),
+    (
+        "app/tests/serve-folder.test.ts",
+        "lists the serve folders it made",
+    ),
+    (
+        "app/tests/serve-folder-owned.test.ts",
+        "lists the serve folder it made",
+    ),
+    (
+        "app/tests/standalone-repo-load.test.ts",
+        "lists the temporary folder for its own leftovers",
+    ),
+];
+
+/// A vitest file of the app's unit runs: a test or a test's support file. The real-app tests
+/// and the Playwright specs run in their own tiers.
+fn is_app_test(f: &str) -> bool {
+    (f.starts_with("app/src/") || f.starts_with("app/tests/"))
+        && !f.starts_with("app/tests/real-app/")
+        && !f.ends_with(".spec.ts")
+        && (f.contains(".test.") || f.contains(".test-support."))
+        && [".ts", ".tsx", ".mjs", ".js"]
+            .iter()
+            .any(|e| f.ends_with(e))
+}
+
+/// Whether the plan runs the app test `test`.
+fn runs_app_test(p: &Plan, test: &str) -> bool {
+    p.everything.is_some()
+        || p.app == Vitest::Full
+        || matches!(&p.app, Vitest::Related(s) if s.contains(test))
+}
+
+/// Literals in app tests that name a file and are no read of it.
+const NOT_APP_READS: &[(&str, &str, &str)] = &[
+    (
+        "app/src/features/kanban/KanbanCardDetail.asides.test.tsx",
+        "app/src/main.tsx",
+        "a link target the test passes as data",
+    ),
+    (
+        "app/src/mobile/phoneInputs.test.ts",
+        "app/src/styles/globals.css",
+        "an import of the phone entry, which the test reads from that entry",
+    ),
+];
+
+/// `(reader, entry, page)`: a build the reader runs starts at the entry, which the page the
+/// reader names by path loads, so no literal names the entry itself.
+const BUILT_FROM: &[(&str, &str, &str)] = &[(
+    "app/src/mobile/MobileApp.test.tsx",
+    "app/src/mobile/main.tsx",
+    "app/mobile.html",
+)];
+
+/// What the app tests' folder walks and path reads, as the tree at `root` holds them, no longer
+/// match the map: a walker gone or not run by a file it walks, a test that lists a folder and is
+/// named in no table, a file an app test reads by path whose change does not run it, and a
+/// `WALKS`, `NOT_WALKS`, `VITEST_READS` or `NOT_APP_READS` row the tree no longer bears out.
+/// `ci-job lint` asks it for every change that is not prose: a front-end change runs no xtask
+/// test, and a front-end change is what adds a walker or a read.
+pub fn app_test_problems(root: &Path) -> Vec<String> {
+    let pkgs = match Packages::load(root) {
+        Ok(p) => p,
+        Err(e) => {
+            return vec![format!(
+                "the app-test scans cannot load the packages: {e:#}"
+            )];
+        }
+    };
+    let tracked: BTreeSet<String> = match ci_job::git(root, &["ls-files"]) {
+        Ok(Some(t)) => t.lines().map(str::to_owned).collect(),
+        Ok(None) => return vec!["the app-test scans: `git ls-files` failed".to_owned()],
+        Err(e) => return vec![format!("the app-test scans: {e:#}")],
+    };
+    let mut out = walker_problems(root, &pkgs, &tracked);
+    out.extend(folder_lister_problems(root, &tracked));
+    out.extend(app_read_problems(root, &pkgs, &tracked));
+    out
+}
+
+/// Each `WALKS` test is on disk, and a tracked file it walks runs it.
+fn walker_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (test, dir, exts) in WALKS {
+        if !root.join(test).is_file() {
+            out.push(format!(
+                "{test} is gone: a WALKS row in xtask/src/gate_map.rs names it"
+            ));
+            continue;
+        }
+        let Some(sample) = tracked.iter().find(|f| {
+            f.starts_with(dir) && !f.contains(".test.") && exts.iter().any(|e| f.ends_with(e))
+        }) else {
+            out.push(format!("{test}: no file it walks under {dir}"));
+            continue;
+        };
+        let p = plan(pkgs, std::slice::from_ref(sample));
+        if !runs_app_test(&p, test) {
+            out.push(format!("{sample} does not run {test}, which walks {dir}"));
+        }
+    }
+    out
+}
+
+/// What an app test calls to list a folder.
+const LISTS_A_FOLDER: [&str; 3] = ["readdirSync(", "readdir(", "glob("];
+
+/// Every app test that lists a folder is a `WALKS` row or names why it walks only what it made
+/// (`NOT_WALKS`), so a new walker of app source cannot go unselected; and every row still lists
+/// one.
+fn folder_lister_problems(root: &Path, tracked: &BTreeSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for f in tracked.iter().filter(|f| is_app_test(f)) {
+        let src = match std::fs::read_to_string(root.join(f)) {
+            Ok(s) => s,
+            Err(e) => {
+                out.push(format!("{f}: {e}"));
+                continue;
+            }
+        };
+        let Some(at) = src
+            .lines()
+            .position(|l| LISTS_A_FOLDER.iter().any(|c| l.contains(c)))
+        else {
+            continue;
+        };
+        seen.insert(f.as_str());
+        if !WALKS.iter().any(|(t, _, _)| t == f) && !NOT_WALKS.iter().any(|(t, _)| t == f) {
+            out.push(format!(
+                "{f}:{}: lists a folder: name what it walks in WALKS, or why it walks no app \
+                 source in NOT_WALKS (xtask/src/gate_map.rs)",
+                at + 1
+            ));
+        }
+    }
+    let rows: BTreeSet<&str> = WALKS
+        .iter()
+        .map(|(t, _, _)| *t)
+        .chain(NOT_WALKS.iter().map(|(t, _)| *t))
+        .collect();
+    for t in rows.difference(&seen) {
+        out.push(format!(
+            "{t} lists no folder now: drop its row in xtask/src/gate_map.rs"
+        ));
+    }
+    out
+}
+
+/// Where a double-quoted literal of an app test names a file from the repository root.
+const APP_READ_ROOTS: [&str; 6] = [
+    "crates/",
+    "mobile/",
+    "app/",
+    "fixtures/",
+    "docs/",
+    "scripts/",
+];
+
+/// Every tracked file an app test names by path, and does not import from inside app/, runs
+/// that test: by `VITEST_READS`, a rule, or the whole app suite. A path is a double-quoted
+/// literal: a bare file name in the test's own folder, or a path relative to that folder
+/// (`./`, `../`) or to the root. Every `VITEST_READS` and `NOT_APP_READS` row is a literal the
+/// scan sees.
+fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -> Vec<String> {
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut out = Vec::new();
+    for f in tracked.iter().filter(|f| is_app_test(f)) {
+        let dir = f.rfind('/').map_or("", |i| &f[..=i]);
+        // An unreadable test is named by the folder-lister scan.
+        let Ok(src) = std::fs::read_to_string(root.join(f)) else {
+            continue;
+        };
+        for (n, line) in src.lines().enumerate() {
+            let parts: Vec<&str> = line.split('"').collect();
+            for k in (1..parts.len().saturating_sub(1)).step_by(2) {
+                let lit = parts[k];
+                let target = if lit.starts_with("./") || lit.starts_with("../") {
+                    match joined(dir, lit) {
+                        Some(t) => t,
+                        None => continue,
+                    }
+                } else if APP_READ_ROOTS.iter().any(|r| lit.starts_with(r)) {
+                    lit.to_owned()
+                } else if !lit.is_empty() && !lit.contains('/') {
+                    format!("{dir}{lit}")
+                } else {
+                    continue;
+                };
+                if !tracked.contains(&target) || target == *f {
+                    continue;
+                }
+                let before = parts[..k].join("\"");
+                let before = before.trim_end();
+                let import = ["from", "import", "import("]
+                    .iter()
+                    .any(|w| before.ends_with(w));
+                if import && target.starts_with("app/") {
+                    continue;
+                }
+                if !seen.insert((f.clone(), target.clone()))
+                    || NOT_APP_READS.iter().any(|(r, t, _)| r == f && *t == target)
+                {
+                    continue;
+                }
+                if !runs_app_test(&plan(pkgs, std::slice::from_ref(&target)), f) {
+                    out.push(format!(
+                        "{f}:{}: reads {target}, and a change to it does not run {f}: add a \
+                         VITEST_READS row, or a NOT_APP_READS row when it is no read \
+                         (xtask/src/gate_map.rs)",
+                        n + 1
+                    ));
+                }
+            }
+        }
+    }
+    for (r, t, page) in BUILT_FROM {
+        if !VITEST_READS.contains(&(*r, *t)) {
+            out.push(format!("({r}, {t}) is no VITEST_READS row"));
+        }
+        if !seen.contains(&((*r).to_owned(), (*page).to_owned())) {
+            out.push(format!("{r} reads no {page}"));
+        }
+        let loads = format!("\"/{}\"", t.trim_start_matches("app/"));
+        if !std::fs::read_to_string(root.join(page)).is_ok_and(|s| s.contains(&loads)) {
+            out.push(format!("{page} loads no {loads}"));
+        }
+    }
+    for (r, t) in VITEST_READS
+        .iter()
+        .copied()
+        .filter(|(r, t)| !BUILT_FROM.iter().any(|(br, bt, _)| br == r && bt == t))
+        .chain(NOT_APP_READS.iter().map(|(r, t, _)| (*r, *t)))
+    {
+        if !seen.contains(&(r.to_owned(), t.to_owned())) {
+            out.push(format!(
+                "({r}, {t}) is no read the scan sees: drop the row in xtask/src/gate_map.rs"
+            ));
+        }
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -7555,117 +7878,13 @@ GATE_FLAKES=/owned/flakes
         );
     }
 
-    /// `(app test, folder it walks, extensions it reads)`: the app tests that read every file of a
-    /// folder, which no test imports.
-    const WALKS: &[(&str, &str, &[&str])] = &[
-        (SIGNAL_SITES_TEST, "app/tests/", SCRIPTS),
-        (SCREENSHOT_PATHS_TEST, "app/tests/", SCRIPTS),
-        (AXE_CHAINS_TEST, "app/tests/e2e/", TS),
-        (E2E_EVIDENCE_TEST, "app/tests/e2e/", &[".spec.ts"]),
-        (
-            "app/src/components/ui/touch-size.test.ts",
-            "app/src/",
-            &[".tsx", ".css"],
-        ),
-        (
-            "app/src/features/graph/noHoverTitle.test.ts",
-            "app/src/features/graph/",
-            TS,
-        ),
-        (
-            "app/src/features/graph/noHoverTitle.test.ts",
-            "app/src/components/",
-            TS,
-        ),
-        ("app/src/lib/deviceWords.test.ts", "app/src/", TS),
-        ("app/src/lib/storageNames.test.ts", "app/src/", TS),
-        ("app/src/lib/windowForward.test.ts", "app/src/", TS),
-        (
-            "app/src/modules/settings/fontSettings.test.ts",
-            "app/src/",
-            TS,
-        ),
-        (
-            "app/src/modules/settings/phoneTerminalFontSize.test.ts",
-            "app/src/",
-            TS,
-        ),
-        (
-            "app/src/modules/settings/zoomLevel.test.ts",
-            "app/src/",
-            TS_CSS,
-        ),
-        (
-            "app/src/settings/licences.test.ts",
-            "app/src/styles/",
-            &[".css"],
-        ),
-        (
-            "app/src/settings/settingsIndex.test.ts",
-            "app/src/settings/",
-            TS,
-        ),
-        (
-            "app/src/settings/settingsIndex.test.ts",
-            "app/src/features/pairing/",
-            TS,
-        ),
-        ("app/src/styles/class-strings.test.ts", "app/src/", TS_CSS),
-        ("app/src/styles/hardPx.test.ts", "app/src/", TS_CSS),
-        ("app/src/styles/no-pills.test.ts", "app/src/", TS_CSS),
-        ("app/src/styles/remFontSizes.test.ts", "app/src/", TS_CSS),
-        ("app/src/styles/safeArea.test.ts", "app/src/", TS_CSS),
-        ("app/src/styles/typeSizes.test.ts", "app/src/", TS_CSS),
-    ];
-    const SCRIPTS: &[&str] = &[".js", ".cjs", ".mjs", ".ts", ".tsx"];
-    const TS: &[&str] = &[".ts", ".tsx"];
-    const TS_CSS: &[&str] = &[".ts", ".tsx", ".css"];
-
-    /// The app tests that list a folder of their own making, and walk no app source.
-    const NOT_WALKS: &[(&str, &str)] = &[
-        (
-            "app/src/mobile/MobileApp.test.tsx",
-            "lists the assets folder of the phone bundle its own build writes",
-        ),
-        (
-            "app/tests/page-server.test.ts",
-            "lists the report and failure folders its runs write",
-        ),
-        (
-            "app/tests/page-server-leaves-nothing.test.ts",
-            "lists the temporary folder its run used",
-        ),
-        (
-            "app/tests/serve-folder.test.ts",
-            "lists the serve folders it made",
-        ),
-        (
-            "app/tests/serve-folder-owned.test.ts",
-            "lists the serve folder it made",
-        ),
-        (
-            "app/tests/standalone-repo-load.test.ts",
-            "lists the temporary folder for its own leftovers",
-        ),
-    ];
-
-    /// A vitest file of the app's unit runs: a test or a test's support file. The real-app tests
-    /// and the Playwright specs run in their own tiers.
-    fn is_app_test(f: &str) -> bool {
-        (f.starts_with("app/src/") || f.starts_with("app/tests/"))
-            && !f.starts_with("app/tests/real-app/")
-            && !f.ends_with(".spec.ts")
-            && (f.contains(".test.") || f.contains(".test-support."))
-            && [".ts", ".tsx", ".mjs", ".js"]
-                .iter()
-                .any(|e| f.ends_with(e))
-    }
-
-    /// Whether the plan runs the app test `test`.
-    fn selects(p: &Plan, test: &str) -> bool {
-        p.everything.is_some()
-            || p.app == Vitest::Full
-            || matches!(&p.app, Vitest::Related(s) if s.contains(test))
+    fn tracked() -> BTreeSet<String> {
+        ci_job::git(&root(), &["ls-files"])
+            .unwrap()
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Whether `pat` can match a file under `dir` whose name ends in one of `exts`.
@@ -7710,192 +7929,112 @@ GATE_FLAKES=/owned/flakes
                 }
             }
         }
-        let pkgs = real();
-        let tracked = ci_job::git(&root(), &["ls-files", "--", "app/"])
-            .unwrap()
-            .unwrap();
-        for (test, dir, exts) in WALKS {
-            assert!(root().join(test).is_file(), "{test} is gone");
-            let sample = tracked
-                .lines()
-                .find(|f| {
-                    f.starts_with(dir)
-                        && !f.contains(".test.")
-                        && exts.iter().any(|e| f.ends_with(e))
-                })
-                .unwrap_or_else(|| panic!("{test}: no file it walks under {dir}"));
-            let p = of(&pkgs, &[sample]);
-            assert!(
-                selects(&p, test),
-                "{sample} does not run {test}: {:?}",
-                p.app
-            );
-        }
+        assert_eq!(
+            walker_problems(&root(), &real(), &tracked()),
+            Vec::<String>::new()
+        );
     }
 
-    /// Every app test that lists a folder is a `WALKS` row or names why it walks only what it
-    /// made, so a new walker of app source cannot go unselected; and every row still lists one.
+    /// Every app test that lists a folder is a `WALKS` row or named in `NOT_WALKS`, and every
+    /// row still lists one. A front-end change runs lint, not this suite, so lint's front-end
+    /// scans ask the same scan; each case below is a test file in a scratch tree.
     #[test]
     fn every_app_test_that_lists_a_folder_is_a_walker_or_named() {
-        let files = ci_job::git(&root(), &["ls-files", "--", "app/src", "app/tests"])
-            .unwrap()
-            .unwrap();
-        let mut seen = BTreeSet::new();
-        for f in files.lines().filter(|f| is_app_test(f)) {
-            let src = std::fs::read_to_string(root().join(f)).unwrap();
-            if !["readdirSync(", "readdir(", "glob("]
-                .iter()
-                .any(|c| src.contains(c))
-            {
-                continue;
+        assert_eq!(
+            folder_lister_problems(&root(), &tracked()),
+            Vec::<String>::new()
+        );
+        let runs = run_set(&of(&real(), &["app/src/lib/deviceWords.test.ts"]));
+        assert!(
+            runs.contains("lint") && !runs.contains("gate-tests"),
+            "{runs:?}"
+        );
+        // (case, file, source, the problem it gives, if any)
+        let cases: &[(&str, &str, &str, Option<&str>)] = &[
+            (
+                "an unnamed test that lists a folder",
+                "app/src/lib/newWalker.test.ts",
+                "import x from \"y\";\nconst all = readdirSync(dir);\n",
+                Some("app/src/lib/newWalker.test.ts:2: lists a folder"),
+            ),
+            (
+                "a WALKS row",
+                "app/src/lib/deviceWords.test.ts",
+                "glob(\"*.ts\");\n",
+                None,
+            ),
+            (
+                "a NOT_WALKS row",
+                "app/tests/serve-folder.test.ts",
+                "readdir(made);\n",
+                None,
+            ),
+            (
+                "no test file",
+                "app/src/lib/walk.ts",
+                "readdirSync(dir);\n",
+                None,
+            ),
+        ];
+        for (case, file, src, want) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, src).unwrap();
+            let p = folder_lister_problems(d.path(), &BTreeSet::from([(*file).to_owned()]));
+            let about: Vec<&String> = p.iter().filter(|m| m.starts_with(file)).collect();
+            match want {
+                Some(w) => assert!(about.iter().any(|m| m.starts_with(w)), "{case}: {p:?}"),
+                None => assert!(about.is_empty(), "{case}: {p:?}"),
             }
-            seen.insert(f.to_owned());
-            assert!(
-                WALKS.iter().any(|(t, _, _)| *t == f) || NOT_WALKS.iter().any(|(t, _)| *t == f),
-                "{f} lists a folder: name what it walks in WALKS, or why it walks no app source in \
-                 NOT_WALKS"
-            );
-        }
-        for t in WALKS
-            .iter()
-            .map(|(t, _, _)| t)
-            .chain(NOT_WALKS.iter().map(|(t, _)| t))
-        {
-            assert!(seen.contains(*t), "{t} lists no folder now: drop its row");
         }
     }
 
-    /// Literals in app tests that name a file and are no read of it.
-    const NOT_APP_READS: &[(&str, &str, &str)] = &[
-        (
-            "app/src/features/kanban/KanbanCardDetail.asides.test.tsx",
-            "app/src/main.tsx",
-            "a link target the test passes as data",
-        ),
-        (
-            "app/src/mobile/phoneInputs.test.ts",
-            "app/src/styles/globals.css",
-            "an import of the phone entry, which the test reads from that entry",
-        ),
-    ];
-
-    /// `rel` joined to the folder `dir`, or `None` when it climbs above the root.
-    fn joined(dir: &str, rel: &str) -> Option<String> {
-        let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
-        for seg in rel.split('/') {
-            match seg {
-                "" | "." => {}
-                ".." => {
-                    parts.pop()?;
-                }
-                s => parts.push(s),
-            }
-        }
-        Some(parts.join("/"))
-    }
-
-    /// Every tracked file an app test names by path, and does not import from inside app/, runs
-    /// that test: by `VITEST_READS`, a rule, or the whole app suite. A path is a double-quoted
-    /// literal: a bare file name in the test's own folder, or a path relative to that folder
-    /// (`./`, `../`) or to the root.
-    /// Every `VITEST_READS` and `NOT_APP_READS` row is a literal the scan sees.
+    /// Every tracked file an app test reads by path runs that test, and every `VITEST_READS` and
+    /// `NOT_APP_READS` row is a read the scan sees; lint's front-end scans ask the same scan.
+    /// Each case below is a test file in a scratch tree that reads a real tracked file.
     #[test]
     fn every_read_of_an_app_test_is_routed() {
         let pkgs = real();
-        let tracked: BTreeSet<String> = ci_job::git(&root(), &["ls-files"])
-            .unwrap()
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        let roots = [
-            "crates/",
-            "mobile/",
-            "app/",
-            "fixtures/",
-            "docs/",
-            "scripts/",
+        assert_eq!(
+            app_read_problems(&root(), &pkgs, &tracked()),
+            Vec::<String>::new()
+        );
+        let lib = "crates/hylla-workflow/src/lib.rs";
+        let event = "crates/hylla-workflow/src/event.rs";
+        let client = "app/src/lib/hylla/client.test.ts";
+        // (case, test file, the file it reads, whether the read is a problem)
+        let cases: &[(&str, &str, &str, bool)] = &[
+            (
+                "a read no row routes",
+                "app/src/lib/reads.test.ts",
+                lib,
+                true,
+            ),
+            ("a VITEST_READS row", client, event, false),
+            (
+                "an import from inside app/",
+                "app/src/lib/reads.test.ts",
+                "app/src/lib/hylla/client.ts",
+                false,
+            ),
         ];
-        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-        let mut problems = Vec::new();
-        for f in tracked.iter().filter(|f| is_app_test(f)) {
-            let dir = &f[..=f.rfind('/').unwrap()];
-            let src = std::fs::read_to_string(root().join(f)).unwrap();
-            for line in src.lines() {
-                let parts: Vec<&str> = line.split('"').collect();
-                for k in (1..parts.len().saturating_sub(1)).step_by(2) {
-                    let lit = parts[k];
-                    let target = if lit.starts_with("./") || lit.starts_with("../") {
-                        match joined(dir, lit) {
-                            Some(t) => t,
-                            None => continue,
-                        }
-                    } else if roots.iter().any(|r| lit.starts_with(r)) {
-                        lit.to_owned()
-                    } else if !lit.is_empty() && !lit.contains('/') {
-                        format!("{dir}{lit}")
-                    } else {
-                        continue;
-                    };
-                    if !tracked.contains(&target) || target == *f {
-                        continue;
-                    }
-                    let before = parts[..k].join("\"");
-                    let before = before.trim_end();
-                    let import = ["from", "import", "import("]
-                        .iter()
-                        .any(|w| before.ends_with(w));
-                    if import && target.starts_with("app/") {
-                        continue;
-                    }
-                    seen.insert((f.clone(), target.clone()));
-                    if NOT_APP_READS.iter().any(|(r, t, _)| r == f && *t == target) {
-                        continue;
-                    }
-                    let p = of(&pkgs, &[&target]);
-                    if !selects(&p, f) {
-                        problems.push(format!(
-                            "{f} reads {target}, and a change to it does not run {f}"
-                        ));
-                    }
-                }
-            }
-        }
-        assert!(problems.is_empty(), "{}", problems.join("\n"));
-        // `(reader, entry, page)`: a build the reader runs starts at the entry, which the page the
-        // reader names by path loads, so no literal names the entry itself.
-        const BUILT_FROM: &[(&str, &str, &str)] = &[(
-            "app/src/mobile/MobileApp.test.tsx",
-            "app/src/mobile/main.tsx",
-            "app/mobile.html",
-        )];
-        for (r, t, page) in BUILT_FROM {
-            assert!(
-                VITEST_READS.contains(&(*r, *t)),
-                "({r}, {t}) is no VITEST_READS row"
-            );
-            assert!(
-                seen.contains(&((*r).to_owned(), (*page).to_owned())),
-                "{r} reads no {page}"
-            );
-            let loads = format!("\"/{}\"", t.trim_start_matches("app/"));
-            assert!(
-                std::fs::read_to_string(root().join(page))
-                    .unwrap()
-                    .contains(&loads),
-                "{page} loads no {loads}"
-            );
-        }
-        for (r, t) in VITEST_READS
-            .iter()
-            .copied()
-            .filter(|(r, t)| !BUILT_FROM.iter().any(|(br, bt, _)| br == r && bt == t))
-            .chain(NOT_APP_READS.iter().map(|(r, t, _)| (*r, *t)))
-        {
-            assert!(
-                seen.contains(&(r.to_owned(), t.to_owned())),
-                "({r}, {t}) is no read the scan sees: drop the row"
-            );
+        for (case, test, target, bad) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join(test);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let src = if target.starts_with("app/") {
+                format!("import x from \"{target}\";\n")
+            } else {
+                format!("const s = readFileSync(\"{target}\");\n")
+            };
+            std::fs::write(&path, src).unwrap();
+            let tracked = BTreeSet::from([(*test).to_owned(), (*target).to_owned()]);
+            let p = app_read_problems(d.path(), &pkgs, &tracked);
+            let flagged = p
+                .iter()
+                .any(|m| m.starts_with(&format!("{test}:1: reads {target}")));
+            assert_eq!(flagged, *bad, "{case}: {p:?}");
         }
     }
 
@@ -7999,11 +8138,11 @@ GATE_FLAKES=/owned/flakes
             let p = of(&pkgs, &[file]);
             assert!(p.everything.is_none(), "{file}: {:?}", p.everything);
             for t in *runs {
-                assert!(selects(&p, t), "{file} does not run {t}: {:?}", p.app);
+                assert!(runs_app_test(&p, t), "{file} does not run {t}: {:?}", p.app);
                 assert!(root().join(t).is_file(), "{t} is gone");
             }
             for t in *not {
-                assert!(!selects(&p, t), "{file} runs {t}: {:?}", p.app);
+                assert!(!runs_app_test(&p, t), "{file} runs {t}: {:?}", p.app);
             }
             let suites = run_set(&p);
             if let Some(reaches) = reaches {
